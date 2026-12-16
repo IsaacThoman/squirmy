@@ -12,6 +12,12 @@ Use **Playback device** to move the session to another device or control the one
 
 With TalkBack, activate the mini-player to hear the Now Playing heading and song. In a song’s options, keep swiping forward at the last visible row to expand the sheet, or use **Expand for more actions** on the song title. To reorder the queue, focus a song and choose **Move up** or **Move down** from its accessibility actions; at either end of its list they carry it into the list above or below. TalkBack announces its new position.
 
+## Listening together
+
+Open **Playback device → Listen together**. Show the QR code or choose **Copy link** or **Share link**. Anyone with the link can control playback and edit the queue. Reopen **Listening together** to remove someone, replace the link or end the session.
+
+To join, scan the code or open the link in a browser. The remote works without installing Squirmy or signing in. A name is optional. Search for music, control playback or edit the queue. Audio stays on the host's selected device. See [Listening together](../server/playback.md#listening-together).
+
 ## Audio format
 
 **Settings → Audio format** lists **Lossy**, **Dolby Atmos**, **Lossless** and **Hi-Res Lossless** in the order Squirmy tries them (by default **Lossy** and **Dolby Atmos** come first with **Acquire on demand** on, followed by **Lossless** and **Hi-Res Lossless** off). Use the arrows beside a format to move it up or down. Squirmy plays the highest format on the list that the phone supports and the album has, and falls back down the list when it doesn't. Android phones play stereo, so Dolby Atmos says **Not supported on this phone** and is skipped. If you can fetch music, **Acquire on demand** has a switch for each format: on, a format the album lacks is fetched as you play instead of falling back. These settings belong to your account and apply on the web and your other devices too.

@@ -1,201 +1,153 @@
-import { queryKeys, type JamInfo, type JamMember, type JamQueuePolicy } from '@squirmy/contracts'
+import { queryKeys, type JamInfo, type JamMember, type JamRequest } from '@squirmy/contracts'
 import { useQuery } from '@tanstack/react-query'
-import { Crown, UserMinus, UserPlus, Users } from 'lucide-react'
+import { Crown, RefreshCw, Share, UserMinus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { ActionError } from '@/api/errors'
 import { useApi } from '@/api/services'
 import { Button } from '@/components/ui/button'
 import { CopyField } from '@/components/ui/copy-field'
-import { Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
+import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
+import { Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
-import { Select } from '@/components/ui/select'
+import { FormError } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { usePlayer, type Player } from '@/player/player-context'
-import { JamDialogContext, jamError, jamLink, useOpenJam } from './listen-together'
+import { JamDialogContext, jamError, useOpenJam } from './listen-together'
 
-/**
- * Listening together: the dialog the player opens to start, share and run a jam, and the one
- * that asks when someone invites this user. Wraps the shell, so the player bar and the device
- * picker can open it.
- */
+/** Both the device picker and the player bar open the same host controls. */
 export function ListenTogetherProvider({ children }: { children: ReactNode }) {
   const player = usePlayer()
+  const { jam, canJam, detached } = player.state
   const [open, setOpen] = useState(false)
+  // A successful start can be acknowledged before the session arrives. Once
+  // we have seen it, an end on another device should dismiss the dialog.
+  const [start, setStart] = useState<'pending' | { error: string }>()
+  if (jam && start) setStart(undefined)
+  if (open && (!canJam || detached || (!jam && !start))) setOpen(false)
+
+  const show = async () => {
+    if (!canJam || detached) return
+    setOpen(true)
+    if (jam || start === 'pending') return
+    setStart('pending')
+    const result = await player.controls.jam({ action: 'start' })
+    if (!result.ok) setStart({ error: jamError(result) })
+  }
+
   return (
-    <JamDialogContext value={() => setOpen(true)}>
+    <JamDialogContext value={() => void show()}>
       {children}
-      {player.state.canJam && (
-        <>
-          <Dialog open={open} onOpenChange={setOpen}>
-            {open && <JamDialog player={player} onClose={() => setOpen(false)} />}
-          </Dialog>
-          <JamInviteDialog player={player} onJoined={() => setOpen(true)} />
-        </>
+      {canJam && !detached && (
+        <Dialog open={open} onOpenChange={setOpen}>
+          {open && (jam ? <RunningJam player={player} jam={jam} onDone={() => setOpen(false)} /> : (
+            <DialogContent title="Listen together">
+              {start && start !== 'pending' ? (
+                <>
+                  <FormError message={start.error} />
+                  <DialogFooter>
+                    <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+                    <Button variant="primary" onClick={() => void show()}>Try again</Button>
+                  </DialogFooter>
+                </>
+              ) : <Spinner className="mx-auto my-6" label="Starting session" />}
+            </DialogContent>
+          ))}
+        </Dialog>
       )}
     </JamDialogContext>
   )
 }
 
-const POLICY_OPTIONS = [
-  { value: 'everyone', label: 'Everyone' },
-  { value: 'host', label: 'Only me' },
-] as const satisfies readonly { value: JamQueuePolicy; label: string }[]
+type Confirmation = { title: string; description: string; confirmLabel: string; request: JamRequest }
 
-function JamDialog({ player, onClose }: { player: Player; onClose: () => void }) {
-  const { jam } = player.state
-  if (!jam) return <StartJam player={player} onClose={onClose} />
-  return <RunningJam player={player} jam={jam} onClose={onClose} />
-}
-
-function StartJam({ player, onClose }: { player: Player; onClose: () => void }) {
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const start = async () => {
-    setPending(true)
-    const result = await player.controls.jam({ action: 'start' })
-    setPending(false)
-    if (!result.ok) setError(jamError(result))
-  }
-  return (
-    <DialogContent title="Listen together" description="Invite people on this server to hear what you play, each on their own device, in step. You choose what plays.">
-      {player.state.detached && <p className="text-sm text-muted-foreground">This tab plays separately. Rejoin your other devices to start a listening session.</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter>
-        <Button variant="outline" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" pending={pending} disabled={player.state.detached} onClick={() => void start()}><Users />Start listening together</Button>
-      </DialogFooter>
-    </DialogContent>
-  )
-}
-
-function RunningJam({ player, jam, onClose }: { player: Player; jam: JamInfo; onClose: () => void }) {
-  const hosting = jam.role === 'host'
-  const host = jam.members.find(member => member.userId === jam.hostUserId)
-  const [error, setError] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
-  const send = async (request: Parameters<Player['controls']['jam']>[0], close = false) => {
-    setPending(true)
+function RunningJam({ player, jam, onDone }: { player: Player; jam: JamInfo; onDone: () => void }) {
+  const [confirmation, setConfirmation] = useState<Confirmation>()
+  const confirm = async (request: JamRequest) => {
     const result = await player.controls.jam(request)
-    setPending(false)
-    if (!result.ok) return setError(jamError(result))
-    setError(null)
-    if (close) onClose()
+    if (!result.ok) throw new ActionError(jamError(result))
+    if (request.action === 'end') onDone()
   }
+  const guests = jam.members.length - 1
   return (
     <DialogContent
       title="Listening together"
-      description={hosting ? 'Everyone hears what you play. Share the link with people on this server.' : `You’re listening with ${host?.name ?? 'the host'}. They choose what plays.`}
+      description="Anyone with the link can search, add songs and control playback without signing in. Guests’ devices stay silent."
+      onOpenAutoFocus={event => {
+        // Keep the QR code in view instead of selecting the link on open.
+        event.preventDefault()
+        if (event.target instanceof HTMLElement) event.target.focus()
+      }}
     >
-      <section aria-label="People listening">
-        <ul className="flex flex-col gap-1">
+      <JamLink key={jam.id} id={jam.id} onRotate={() => setConfirmation({
+        title: 'Create a new link?', description: 'The old link and QR code will stop working. Current guests stay connected.',
+        confirmLabel: 'Create new link', request: { action: 'rotate' },
+      })} />
+      <section aria-label="People in this session" className="shrink-0 border-t pt-3">
+        <h3 aria-live="polite" className="mb-2 text-xs font-medium text-muted-foreground">{guests === 0 ? 'Waiting for guests' : `${guests} ${guests === 1 ? 'guest' : 'guests'}`}</h3>
+        <ul className="max-h-44 overflow-y-auto">
           {jam.members.map(member => (
-            <li key={member.userId} className="flex items-center gap-3 py-1">
+            <li key={member.userId} className="flex min-h-11 items-center gap-3 px-1">
               <MemberAvatar name={member.name} />
-              <span className="min-w-0 flex-1 truncate text-sm">{member.name}</span>
-              {member.userId === jam.hostUserId && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Crown aria-hidden className="size-3.5" />Host</span>}
-              {hosting && member.userId !== jam.hostUserId && (
-                <IconButton label={`Remove ${member.name}`} size="sm" disabled={pending} onClick={() => void send({ action: 'remove', userId: member.userId })}><UserMinus /></IconButton>
-              )}
+              <bdi className="min-w-0 flex-1 truncate text-sm">{member.name}</bdi>
+              {member.userId === jam.hostUserId
+                ? <span className="flex items-center gap-1 text-xs text-muted-foreground"><Crown aria-hidden className="size-3.5" />Host</span>
+                : <IconButton label={`Remove ${member.name}`} size="sm" onClick={() => setConfirmation({
+                  title: `Remove ${member.name}?`, description: 'They’ll disconnect and the link and QR code will change. Other guests stay connected.',
+                  confirmLabel: 'Remove', request: { action: 'remove', userId: member.userId },
+                })}><UserMinus /></IconButton>}
             </li>
           ))}
         </ul>
       </section>
-      {hosting && <CopyField value={jamLink(jam.id)} label="Invite link" />}
-      {hosting && <InvitePeople player={player} jam={jam} />}
-      {hosting ? (
-        <label className="flex items-center justify-between gap-3 text-sm">
-          <span>Who can add songs</span>
-          <Select
-            label="Who can add songs"
-            size="sm"
-            value={jam.queuePolicy}
-            options={POLICY_OPTIONS}
-            disabled={pending}
-            onValueChange={queuePolicy => void send({ action: 'settings', queuePolicy })}
-          />
-        </label>
-      ) : (
-        <p className="text-sm text-muted-foreground">{jam.queuePolicy === 'everyone' ? 'Anything you play is added to the queue for everyone.' : 'Only the host adds songs.'}</p>
-      )}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <DialogFooter>
-        <DialogClose asChild><Button variant="outline">Close</Button></DialogClose>
-        {hosting
-          ? <Button variant="danger" pending={pending} onClick={() => void send({ action: 'end' }, true)}>End for everyone</Button>
-          : <Button variant="danger" pending={pending} onClick={() => void send({ action: 'leave' }, true)}>Leave</Button>}
+        <Button variant="danger" onClick={() => setConfirmation({
+          title: 'End this session?', description: 'Guests will disconnect and the link will stop working. Your playback and queue stay as they are.',
+          confirmLabel: 'End session', request: { action: 'end' },
+        })}>End session</Button>
+        <DialogClose asChild><Button variant="outline">Done</Button></DialogClose>
       </DialogFooter>
+      {confirmation && (
+        <ConfirmDialog open {...confirmation} onOpenChange={next => { if (!next) setConfirmation(undefined) }} onConfirm={() => confirm(confirmation.request)} />
+      )}
     </DialogContent>
   )
 }
 
-/** The server's other people, to invite one by one: each gets an invite wherever they are signed in. */
-function InvitePeople({ player, jam }: { player: Player; jam: JamInfo }) {
+/** Fetch the secret only while the dialog is visible. A new link gets a new query and resets copy feedback. */
+function JamLink({ id, onRotate }: { id: string; onRotate: () => void }) {
   const api = useApi()
-  const people = useQuery({ queryKey: queryKeys.jamPeople(), queryFn: () => api.sessions.jamPeople() })
-  const [invited, setInvited] = useState<ReadonlySet<string>>(new Set())
-  const listed = new Set(jam.members.map(member => member.userId))
-  const others = (people.data?.items ?? []).filter(person => !listed.has(person.userId))
-  if (!others.length) return null
-  return (
-    <section aria-label="Invite people" className="flex flex-col gap-1">
-      <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Invite</p>
-      <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
-        {others.map(person => (
-          <li key={person.userId} className="flex items-center gap-3 py-1">
-            <MemberAvatar name={person.name} />
-            <span className="min-w-0 flex-1 truncate text-sm">{person.name}</span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={invited.has(person.userId)}
-              onClick={async () => {
-                const result = await player.controls.jam({ action: 'invite', userIds: [person.userId] })
-                if (result.ok) setInvited(new Set([...invited, person.userId]))
-              }}
-            >
-              {invited.has(person.userId) ? 'Invited' : <><UserPlus />Invite</>}
-            </Button>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
-
-/** Asks whether to join when someone invites this user; joining replaces what this account plays. */
-function JamInviteDialog({ player, onJoined }: { player: Player; onJoined: () => void }) {
-  const invite = player.state.jamInvite
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const open = Boolean(invite) && player.state.jam?.id !== invite?.jamId
-  const close = () => {
-    setError(null)
-    player.controls.dismissJamInvite()
+  const link = useQuery({ queryKey: queryKeys.jamLink(id), queryFn: () => api.sessions.jamLink(), retry: false, gcTime: 0 })
+  const [codeFailed, setCodeFailed] = useState(false)
+  const [shareFailed, setShareFailed] = useState(false)
+  const share = async (url: string) => {
+    setShareFailed(false)
+    try {
+      await navigator.share({ title: 'Listen together on Squirmy', url })
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) setShareFailed(true)
+    }
   }
+
+  if (!link.data) return link.isError ? (
+    <div className="space-y-2">
+      <FormError message="Couldn’t load the link." />
+      <Button variant="outline" onClick={() => void link.refetch()}>Try again</Button>
+    </div>
+  ) : <Spinner className="mx-auto my-6" label="Loading QR code" />
+  const { url, qrCodeDataUrl } = link.data
   return (
-    <Dialog open={open} onOpenChange={next => !next && close()}>
-      {invite && (
-        <DialogContent title={`${invite.hostName} invited you to listen together`} description="You’ll hear what they play, in step, on this device.">
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <DialogFooter>
-            <Button variant="outline" onClick={close}>Not now</Button>
-            <Button
-              variant="primary"
-              pending={pending}
-              onClick={async () => {
-                setPending(true)
-                const result = await player.controls.jam({ action: 'join', jamId: invite.jamId })
-                setPending(false)
-                if (!result.ok) return setError(jamError(result))
-                close()
-                onJoined()
-              }}
-            >
-              Join
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      )}
-    </Dialog>
+    <div className="flex shrink-0 flex-col gap-2">
+      {codeFailed
+        ? <FormError message="Couldn’t display the QR code. Share the link instead." />
+        : <img src={qrCodeDataUrl} alt="Scan to control playback" onError={() => setCodeFailed(true)}
+          className="mx-auto mb-2 aspect-square w-52 max-w-full rounded-lg bg-white p-2 ring-1 ring-border" />}
+      <CopyField value={url} label="Guest link" copyLabel="Copy link" />
+      <div className="flex flex-wrap justify-center gap-2">
+        {typeof navigator.share === 'function' && <Button size="sm" variant="ghost" onClick={() => void share(url)}><Share />Share</Button>}
+        <Button size="sm" variant="ghost" onClick={onRotate}><RefreshCw />New link</Button>
+      </div>
+      {shareFailed && <FormError message="Couldn’t share. Try copying the link instead." />}
+    </div>
   )
 }
 
@@ -205,7 +157,7 @@ const AVATAR_TONES = ['bg-sky-600', 'bg-violet-600', 'bg-emerald-600', 'bg-amber
 export function MemberAvatar({ name, className }: { name: string; className?: string }) {
   let hash = 0
   for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  const initials = name.trim().split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase() ?? '').join('') || '?'
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]?.toUpperCase() ?? '').join('') || '?'
   return (
     <span aria-hidden className={cn('flex size-7 shrink-0 select-none items-center justify-center rounded-full text-[11px] font-semibold text-white', AVATAR_TONES[hash % AVATAR_TONES.length], className)}>
       {initials}
@@ -225,20 +177,20 @@ export function MemberStack({ members, max = 3 }: { members: readonly JamMember[
   )
 }
 
-/** The player bar's button while in a jam: who is listening, opening the dialog. */
-export function JamButton({ player, className }: { player: Player; className?: string }) {
+/** The player bar's button while in a jam: the guests and a shortcut to the QR code. */
+export function JamButton({ player, className, compact }: { player: Player; className?: string; compact?: boolean }) {
   const open = useOpenJam()
   const { jam } = player.state
-  if (!jam || !open) return null
-  const others = jam.members.length - 1
+  if (!jam || !open || player.state.detached || !player.state.canJam) return null
+  const guests = jam.members.length - 1
   return (
     <button
       type="button"
       onClick={open}
-      aria-label={`Listening together with ${others} ${others === 1 ? 'other' : 'others'}`}
-      className={cn('flex h-8 items-center gap-1.5 rounded-full px-2 text-xs font-medium text-primary outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring', className)}
+      aria-label={`Listening together with ${guests} ${guests === 1 ? 'guest' : 'guests'}`}
+      className={cn('touch-target relative flex h-8 items-center gap-1.5 rounded-full px-2 text-xs font-medium text-primary outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring', className)}
     >
-      <MemberStack members={jam.members} />
+      <MemberStack members={jam.members} max={compact ? 2 : 3} />
     </button>
   )
 }

@@ -21,6 +21,10 @@ vi.mock('fastify', async (load) => {
 
 /** Native routes clients never call through the API client, and why. */
 const notForClients = new Set([
+  // The standalone remote has no account client, cookie, or user session.
+  'POST /jam/join', 'GET /jam/session', 'POST /jam/command', 'POST /jam/name', 'POST /jam/leave',
+  'GET /jam/search', 'GET /jam/albums/:', 'GET /jam/artists/:', 'GET /jam/artists/:/releases',
+  'GET /jam/tracks/:', 'GET /jam/tracks/:/lyrics', 'POST /jam/tracks/summaries',
   // Signed URLs from a playback descriptor; `streamUrl` resolves them.
   'GET /stream/:',
   'GET /stream/:/:',

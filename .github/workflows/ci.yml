@@ -266,6 +266,8 @@ jobs:
       # The Apple Watch app needs its own App ID (docs/architecture.md, "TestFlight"), so releases
       # leave it out until the repository variable SQUIRMY_IOS_WATCH is set to 1.
       SQUIRMY_IOS_WATCH: ${{ vars.SQUIRMY_IOS_WATCH == '1' && '1' || '0' }}
+      # HTTPS hosts with an App Clip experience and matching site association.
+      SQUIRMY_IOS_APP_CLIP_DOMAINS: ${{ vars.SQUIRMY_IOS_APP_CLIP_DOMAINS }}
     steps:
       - name: Check out the release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

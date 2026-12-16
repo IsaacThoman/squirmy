@@ -17,7 +17,7 @@ import { formatDuration, formatRelative } from '@/lib/format'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
-import { PlayerControlsContext, useCurrentElsewhere, useJamRights, useTrackPlayback } from '@/player/player-context'
+import { PlayerControlsContext, useCurrentElsewhere, useTrackPlayback } from '@/player/player-context'
 import { ArtistLinks } from './ArtistLinks'
 import { Cover } from './Cover'
 import { Equalizer } from './Equalizer'
@@ -277,19 +277,18 @@ type TrackRowMenuHostProps = {
   extraMenu?: MenuEntry[]
   reorder?: Reorder
   onAlbumPage: boolean
-  rights: ReturnType<typeof useJamRights>
   continueHere?: () => void
 }
 
 /** Mounted only while a track row's menu is open, so closed rows subscribe to nothing menu-only. */
-function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, canBlock, extraMenu, reorder, onAlbumPage, rights, continueHere }: TrackRowMenuHostProps) {
+function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, canBlock, extraMenu, reorder, onAlbumPage, continueHere }: TrackRowMenuHostProps) {
   const navigate = useNavigate()
   const viewer = useViewer()
   const offline = useOffline()
   const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], !forceUnavailable && track.availability === 'server' && isPlayable(track, viewer))
   const entries = selected && picked?.several()
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, canBlock, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
+    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, canBlock, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
   return <AnchoredMenu {...menuProps} entries={entries} />
 }
 
@@ -306,7 +305,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   }, [present, index, onMenuRow])
   const viewer = useViewer()
   const controls = useContext(PlayerControlsContext)
-  const rights = useJamRights()
   const rowSelection = useContext(SelectionContext)
   const picked = usePickedTracks()
   const selected = useSelected(selectionKey)
@@ -497,8 +495,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         )}
         {variant === 'playlist' && addedAt !== undefined && <div className="hidden truncate text-sm text-muted-foreground @2xl:block">{formatRelative(addedAt)}</div>}
 
-        <div className={cn(actionsColumn, onContinue && rights.transport && continueRoom[variant])}>
-          {continueHere && rights.transport && (
+        <div className={cn(actionsColumn, onContinue && continueRoom[variant])}>
+          {continueHere && (
             <IconButton label="Continue from here" size="sm" className={rowAction} onClick={continueHere}>
               <ArrowDownFromLine />
             </IconButton>
@@ -526,7 +524,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
               extraMenu={extraMenu}
               reorder={reorder}
               onAlbumPage={variant === 'album'}
-              rights={rights}
               continueHere={continueHere}
             />
           )}
@@ -538,7 +535,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 
 /** The names of the columns, laid out as a row is so that they sit over them. */
 function ListHeader({ variant, dated, continuable, className }: { variant: TrackListVariant; dated: boolean; continuable: boolean; className?: string }) {
-  const rights = useJamRights()
   return (
     <div aria-hidden className={cn('mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground', className)}>
       <div className={cn('grid h-8 items-center gap-x-3', columnsOf(variant, dated))}>
@@ -547,7 +543,7 @@ function ListHeader({ variant, dated, continuable, className }: { variant: Track
         {albumColumnOf(variant, dated) && <span className={albumColumnOf(variant, dated)}>Album</span>}
         {variant === 'playlist' && dated && <span className="hidden @2xl:block">Added</span>}
         {/* The clock sits over the durations, which end where the menu button starts. */}
-        <span className={cn(actionsColumn, continuable && rights.transport && continueRoom[variant], 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
+        <span className={cn(actionsColumn, continuable && continueRoom[variant], 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
       </div>
     </div>
   )

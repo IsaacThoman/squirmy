@@ -62,7 +62,7 @@ export const ranked = (list: Ranked[]) => list.map(({ type, id, score }) => ({ t
 const emptyPage = { result: empty, more: [] as SearchKind[], status: 'ready' } as const
 
 /** Counts before deduplication and availability filtering determine which provider lists can continue. */
-export async function catalogPage(userId: string, query: SearchQuery, options: { shown?: Promise<StubIds>; types?: SearchKind[]; interactive?: boolean } = {}) {
+export async function catalogPage(userId: string, query: SearchQuery, options: { shown?: Promise<StubIds>; types?: SearchKind[]; interactive?: boolean; allowsExplicit?: boolean } = {}) {
   const { q, limit, type, offset, scope, ...facets } = query
   const key = matchKey(q)
   if (tooShort(q, key)) return emptyPage
@@ -77,7 +77,7 @@ export async function catalogPage(userId: string, query: SearchQuery, options: {
       ? interactiveLookup(q, limit, { offset, types })
       : searchCatalog(q, limit, undefined, { offset, types }).then((lookup) => ({ status: 'ready', lookup } as const)),
     options.shown ?? (key ? searchLibrary(userId, key, limit + offset, { types, scope }) : { artists: [], albums: [], tracks: [] }),
-    explicitAllowed(userId),
+    options.allowsExplicit ?? explicitAllowed(userId),
   ])
   if (answer.status === 'failed') throw answer.error
   if (answer.status === 'pending') return { ...emptyPage, status: answer.status }

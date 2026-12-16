@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catalog'
-import { users } from '@/fixtures/server'
+import { currentUser, users } from '@/fixtures/server'
 import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -61,10 +61,10 @@ describe('album page', () => {
     expect(await screen.findByRole('heading', { name: 'Blue Hour' })).toBeInTheDocument()
   })
 
-  it('opens a song mix as a Jam guest and applies the host’s rules when asked to play it', async () => {
+  it('opens a song mix during a session and starts playback when asked', async () => {
     const { services, api, socket } = fakeServices()
     socket.serverSet(session => ({
-      ...session, jam: { id: 'abcdefghijklmnopqrstuv', hostUserId: robin.id, queuePolicy: 'host', startedAt: 0, role: 'member', members: [] },
+      ...session, jam: { id: '01900000-0000-7000-8000-0000000000a3', hostUserId: currentUser.id, startedAt: 0, members: [{ userId: currentUser.id, name: 'Alex Kim', joinedAt: 0 }] },
     }))
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const track = blueHour.discs[0]!.tracks[0]!
@@ -75,8 +75,7 @@ describe('album page', () => {
     expect(socket.session.current).toBeNull()
 
     await userEvent.click(await albumMenuItem('Play'))
-    expect(await screen.findByText(/Only the host can choose what plays/)).toBeInTheDocument()
-    expect(socket.commands).not.toContainEqual(expect.objectContaining({ type: 'playTracks' }))
+    await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({ type: 'playTracks' })))
   })
 
   it('disables similar mixes for songs and albums the listener cannot play', async () => {

@@ -32,6 +32,12 @@ const Env = z.object({
     }
     return [...origins]
   }),
+  /** The signed parent application's full identifier, including its Apple App ID prefix. */
+  SQUIRMY_IOS_APP_CLIP_PARENT_ID: z.preprocess(value => value === '' ? undefined : value,
+    z.string().max(250).regex(/^[A-Z0-9]{10}\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/).optional()),
+  /** The parent app's numeric App Store ID for Safari's Smart App Banner. */
+  SQUIRMY_IOS_APP_STORE_ID: z.preprocess(value => value === '' ? undefined : value,
+    z.string().regex(/^[1-9][0-9]{0,19}$/).optional()),
   /** Publish the direct HTTP port to Apple TVs on the local network via Bonjour. */
   SQUIRMY_LAN_DISCOVERY: z.enum(['true', 'false', '1', '0', '']).optional().transform(value => value === 'true' || value === '1'),
   /** Set by a desktop supervisor that owns stdin; EOF or a `shutdown` line stops the server cleanly. */

@@ -48,7 +48,7 @@ People waiting are listed first in **Admin → Users**, under **Waiting for appr
 - **Approve…** asks for their role and whether they **Can upload music** and **Can fetch missing music**. Their waiting screen opens the app on its own as soon as you approve, on the web and in the iOS app.
 - **Deny** deletes the account. While new accounts are open or need approval, they can sign up again.
 
-Until it is approved, an account can read only its own account and the server's name and settings for sign-in. Everything else answers `pending_approval`: the library, playback and streaming, settings, app passwords and API tokens, [Subsonic apps](./subsonic.md) (error 50), and listening together.
+Until it is approved, an account can read only its own account and the server's name and settings for sign-in. Everything else answers `pending_approval`: the library, playback and streaming, settings, app passwords and API tokens, [Subsonic apps](./subsonic.md) (error 50), and hosting a [Listen Together session](./playback.md#listening-together). Guest links work independently of accounts.
 
 ### Adding people yourself
 

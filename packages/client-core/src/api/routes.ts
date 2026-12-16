@@ -179,8 +179,7 @@ export const apiRoutes = {
 
   'sessions.session': 'GET /me/session',
   'sessions.devices': 'GET /me/devices',
-  'sessions.jam': 'GET /jams/:id',
-  'sessions.jamPeople': 'GET /jams/people',
+  'sessions.jamLink': 'GET /me/jam/link',
 
   'search.find': 'GET /search',
   'search.library': 'GET /search',

@@ -1,6 +1,8 @@
-import type { SearchItem } from '@squirmy/client-core'
+import type { SearchFilter, SearchItem } from '@squirmy/client-core'
 import { albumTypeLabel } from '@/lib/catalog'
 import { cn } from '@/lib/utils'
+
+export const filterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' }
 
 /** How a result reads in a list: its artwork (round for artists), its name, and "Kind · Artist" under it. */
 export function searchItemText(item: SearchItem): { title: string; detail: string } {

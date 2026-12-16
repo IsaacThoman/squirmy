@@ -23,6 +23,9 @@ services:
       # The address people use, such as https://music.example.com.
       PUBLIC_URL: ${PUBLIC_URL:-}
       SQUIRMY_MUSIC_ORIGINS: ${SQUIRMY_MUSIC_ORIGINS:-}
+      # Optional, for a signed iOS build with this domain in its App Clip entitlements.
+      SQUIRMY_IOS_APP_CLIP_PARENT_ID: ${SQUIRMY_IOS_APP_CLIP_PARENT_ID:-}
+      SQUIRMY_IOS_APP_STORE_ID: ${SQUIRMY_IOS_APP_STORE_ID:-}
       SQUIRMY_LAN_DISCOVERY: ${SQUIRMY_LAN_DISCOVERY:-}
       # Which proxies to believe about the client's address: true for one proxy on this
       # machine or a private network. See docs/server/reverse-proxy.md.

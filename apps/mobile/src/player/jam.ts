@@ -1,14 +1,53 @@
-/** The jam's id from an invite link (`…/jam/<id>`), or the id itself when that is what was pasted; null for anything else. */
-export function jamIdFrom(text: string): string | null {
-  const trimmed = text.trim();
-  const match = /\/jam\/([^/?#\s]+)/.exec(trimmed);
-  let id = trimmed;
-  if (match) {
-    try {
-      id = decodeURIComponent(match[1]!);
-    } catch {
-      return null;
-    }
+import { plural } from '@squirmy/client-core';
+import type { JamInfo, JamRequest } from '@squirmy/contracts';
+import * as Haptics from 'expo-haptics';
+import { useEffect, useRef, useState } from 'react';
+import { announce } from '../inlineFeedback';
+import { usePlaybackActions } from '../playback';
+
+export const jamDescription = 'Anyone with the link can search, add songs and control playback without signing in. Guests’ devices stay silent.';
+
+export function guestCount(jam: JamInfo): string {
+  return jam.members.length === 1 ? 'Waiting for guests' : plural(jam.members.length - 1, 'guest');
+}
+
+export function jamFailure(error: string): string {
+  switch (error) {
+    case 'offline': return 'Can’t do that while offline.';
+    case 'unsupported': return 'Update your Squirmy server to let guests control playback.';
+    case 'timeout': return 'The server didn’t answer. Try again.';
+    case 'rate_limited': return 'Wait a moment and try again.';
+    case 'not_in_jam': return 'That listening session has ended.';
+    case 'jam_detached': return 'This device plays separately. Rejoin your other devices first.';
+    default: return 'Something went wrong. Try again.';
   }
-  return /^[\w-]{16,64}$/.test(id) ? id : null;
+}
+
+/** Show refusals in the sheet. A late reply must not reopen a dismissed device picker. */
+export function useJamRun() {
+  const actions = usePlaybackActions();
+  const [busy, setBusy] = useState<JamRequest | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const run = async (request: JamRequest, then?: () => void) => {
+    if (busy) return;
+    void Haptics.selectionAsync();
+    setBusy(request);
+    setFailure(null);
+    const result = await actions.jam(request);
+    if (!mounted.current) return;
+    setBusy(null);
+    if (!result.ok) {
+      const message = jamFailure(result.error);
+      setFailure(message);
+      announce(message);
+      return;
+    }
+    then?.();
+  };
+  return { busy, failure, run };
 }

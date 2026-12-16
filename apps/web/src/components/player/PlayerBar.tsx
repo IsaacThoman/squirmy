@@ -10,7 +10,7 @@ import { errorMessage } from '@/api/errors'
 import { draggedMusic } from '@/lib/drag'
 import { cn } from '@/lib/utils'
 import { useDroppedMusic } from '@/player/use-dropped-music'
-import { hostControls, playingElsewhere, useJamRights, usePosition, type Player } from '@/player/player-context'
+import { playingElsewhere, usePosition, type Player } from '@/player/player-context'
 import { STILL_LOADING_LABEL, useLoadingSpinner, useStillLoading } from '@/player/use-still-loading'
 import { DevicesPopover } from './Devices'
 import { JamButton } from './ListenTogether'
@@ -87,16 +87,14 @@ function sameFit(a: number, b: number) {
  */
 /**
  * Songs or a card dropped on the player play next: the bar says so while they are over it, and
- * the status line once they are in. In someone's jam it takes them only where the jam lets
- * everyone add songs, and the status line says they were added for everyone.
+ * the status line once they are in.
  */
 function usePlayNextDrop(player: PlayerChromeProps['player']) {
   const songsOf = useDroppedMusic()
-  const rights = useJamRights()
   const [over, setOver] = useState(false)
   const handlers = {
     onDragOver: (event: DragEvent) => {
-      if (!rights.add || !draggedMusic(event)) return
+      if (!draggedMusic(event)) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
       setOver(true)
@@ -107,7 +105,7 @@ function usePlayNextDrop(player: PlayerChromeProps['player']) {
     onDrop: (event: DragEvent) => {
       const music = draggedMusic(event)
       setOver(false)
-      if (!music || !rights.add) return
+      if (!music) return
       event.preventDefault()
       songsOf(music).then(
         tracks => player.controls.enqueue(tracks, 'next'),
@@ -201,8 +199,8 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
         </div>)}
 
         <div className={cn('flex min-w-0 flex-col items-center gap-0.5', stacked && 'col-span-2 row-start-2')}>
-          <TransportButtons player={player} disabled={!item || hostControls(state)} modeClassName={stacked ? undefined : 'hidden @[36rem]:inline-flex'} />
-          <SeekBar durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(state)} />
+          <TransportButtons player={player} disabled={!item} modeClassName={stacked ? undefined : 'hidden @[36rem]:inline-flex'} />
+          <SeekBar durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item} />
         </div>
 
         <div className={cn('flex min-w-0 items-center justify-end gap-1', stacked && 'col-start-2 row-start-1')}>
@@ -289,10 +287,13 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
   const late = useStillLoading(item?.entry, state.waiting)
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
   const devices = !state.singleDevice && (
-    <DevicesPopover
-      player={player}
-      trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
-    />
+    <>
+      <JamButton player={player} compact />
+      <DevicesPopover
+        player={player}
+        trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
+      />
+    </>
   )
   if (!item) {
     return (
@@ -324,7 +325,7 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
         </button>
         {devices}
         {/* A 40px disc whose touch target is 44px (the icon button's own). */}
-        <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} disabled={hostControls(state)} className="mx-1 size-10 [&_svg]:size-5" />
+        <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} className="mx-1 size-10 [&_svg]:size-5" />
       </div>
       {/* Outside the button, which names only the song. */}
       <PlayerStatusLine status={state.status} className="-mt-2 pb-1.5 pl-16 pr-3" />

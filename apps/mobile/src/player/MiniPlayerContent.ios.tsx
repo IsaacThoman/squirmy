@@ -6,7 +6,7 @@ import { Pressable, StyleSheet, useWindowDimensions, View, type HostInstance } f
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import NowPlaying from '../../modules/now-playing';
 import { IconButton } from '../native/Controls';
-import { useHostControls, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput } from '../playback';
+import { useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput } from '../playback';
 import { heartColor } from '../library/heart';
 import { holdFeedback, selectionFeedback } from './design';
 import { playbackDestination, playbackDestinationAccessibility, playbackRoutePicker, showRoutePickerFrom } from './destination';
@@ -16,8 +16,7 @@ import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover } from '../ui';
 import { miniCoverSize, usePlayerTransition } from './transition';
 import type { MiniPlayerContentProps } from './MiniPlayerContent';
-import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
-import { playbackStatus, useStatusLines } from './usePlaybackStatus';
+import { useStatusLines } from './usePlaybackStatus';
 import { MarqueeTitle, miniTitleInset } from './MarqueeTitle.ios';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 
@@ -51,15 +50,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   const current = useCurrentEntryId();
   const track = useCurrentTrack();
   const playing = useIsPlaying();
-  const hostControls = useHostControls();
   const actions = usePlaybackActions();
-  const togglePlay = () => {
-    if (hostControls) {
-      selectionFeedback();
-      return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-    }
-    actions.playPause();
-  };
   const { previous, next } = useSkipNeighbours();
   const loading = useLoading();
   // An aside (offline, the song isn't on the phone) leaves the artist: Now Playing says it.
@@ -108,7 +99,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
         <HStack spacing={0} modifiers={[frame({ maxHeight: Infinity })]}>
           {showHeart && <Heart preview={preview} />}
           <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
-            busy={loading !== 'none'} size={compact ? 19 : 21} width={playWidth} onPress={preview ? undefined : togglePlay} />
+            busy={loading !== 'none'} size={compact ? 19 : 21} width={playWidth} onPress={preview ? undefined : actions.playPause} />
         </HStack>
       </Host>
     </Animated.View>

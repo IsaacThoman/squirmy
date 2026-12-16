@@ -15,7 +15,10 @@ import { seekBarPosition } from './progress'
 export const touchTarget = 'pointer-coarse:size-11'
 
 type TransportButtonsProps = {
-  player: Player
+  player: {
+    state: Pick<Player['state'], 'current' | 'playing' | 'waiting' | 'shuffle' | 'repeat'>
+    controls: Pick<Player['controls'], 'previous' | 'togglePlay' | 'next' | 'setShuffle' | 'cycleRepeat'>
+  }
   large?: boolean
   disabled?: boolean
   /** Classes for shuffle and repeat, which a narrow bar can leave to the queue and Now Playing. */

@@ -45,7 +45,7 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
 /**
  * Now Playing's ⋯: a system menu in fixed order (it never turns upside down when it opens upward)
  * in three groups (`nowPlayingMenuSections`): a row of symbols for what keeps the song or shares
- * it, one list of where it leads and the player's Playback Speed and Sleep Timer, and last, in
+ * it, one list of where it leads and the player's controls, and last, in
  * red, Block. Its entries go to the native menu as one prop and become items only as it opens.
  */
 export function TrackMenuButton({ track }: TrackMenuButtonProps) {

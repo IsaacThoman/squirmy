@@ -49,7 +49,6 @@ public struct Session: Sendable, Hashable {
   public var fromManual: Bool { get { state.fromManual } set { state.fromManual = newValue } }
   public var volumes: [String: Double] { get { state.volumes } set { state.volumes = newValue } }
   public var sleepTimer: SleepTimer? { get { state.sleepTimer } set { state.sleepTimer = newValue } }
-  public var jam: JamInfo? { get { state.jam } set { state.jam = newValue } }
   public var manual: [QueueEntry] { get { queue.manual } set { queue.manual = newValue } }
   public var upcoming: [QueueEntry] { get { queue.queue } set { queue.queue = newValue } }
   public var history: [QueueEntry] { get { queue.history } set { queue.history = newValue } }
@@ -60,8 +59,6 @@ public struct Session: Sendable, Hashable {
   /// What plays after the current entry before any repeat or suggestion: `manual`, then `queue`.
   public var upcomingEntries: [QueueEntry] { manual.isEmpty ? upcoming : manual + upcoming }
 
-  /// The session follows someone else's jam.
-  public var followsJam: Bool { jam?.role == .member }
 }
 
 /// The input of one reduction.

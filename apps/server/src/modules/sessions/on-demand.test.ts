@@ -5,14 +5,14 @@ import path from 'node:path'
 import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { AlbumDetail, PlaybackDescriptor, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
+import { AlbumDetail, JamJoined, JamLink, JamSnapshot, PlaybackDescriptor, TrackSummary, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
 import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders, libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders, libraryRoots, mediaFiles, recordings, releases, releaseTracks, versionPicks } from '../../database/schema.js'
 import { jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -138,6 +138,57 @@ describe('sessions with on-demand tracks', () => {
   })
   const jobsFor = (ids: string[]) => db.select({ recordingId: acquisitionJobs.recordingId, status: acquisitionJobs.status }).from(acquisitionJobs)
     .where(inArray(acquisitionJobs.recordingId, ids)).orderBy(acquisitionJobs.id)
+
+  async function startRemote(host: User) {
+    const phone = await device(host)
+    expect(await phone.client.jam({ action: 'start' })).toMatchObject({ ok: true })
+    const link = body(await app.inject({ url: '/api/v1/me/jam/link', headers: host.headers }), JamLink)
+    const token = new URL(link.url).pathname.split('/').at(-1)!
+    const joined = body(await app.inject({ method: 'POST', url: '/api/v1/jam/join', payload: { token } }), JamJoined)
+    return { phone, joined, headers: { 'x-jam-token': joined.guestToken } }
+  }
+
+  it('uses the host’s preferred on-demand edition while keeping version picks private', async () => {
+    const { albumId, ids } = await remoteAlbum(2)
+    const host = await signIn({ canAcquire: true })
+    const releaseId = newId()
+    await db.insert(releases).values({ id: releaseId, albumId, title: 'Alternate edition', trackCount: 1, fetchedAt: new Date() })
+    await db.insert(releaseTracks).values({ id: newId(), releaseId, recordingId: ids[1]!, disc: 1, position: 1, title: 'Far 2' })
+    await db.insert(versionPicks).values({ userId: host.id, entityType: 'album', entityId: albumId, releaseId, tier: 'lossless' })
+    const { headers } = await startRemote(host)
+    const detail = body(await app.inject({ url: `/api/v1/jam/albums/${albumId}?wait=0`, headers }), AlbumDetail)
+    expect(detail.discs[0]!.tracks.map(song => song.id)).toEqual([ids[1]])
+    expect(detail).toMatchObject({ ownedVersions: [], versionId: null, canAcquireFormats: false })
+  })
+
+  it('delivers a song chosen by an anonymous remote only when the host may acquire it', async () => {
+    const album = await remoteAlbum(1, () => 'Radio Lights')
+    const trackId = album.ids[0]!
+    const command = { type: 'playTracks', tracks: [{ trackId, albumId: album.albumId, durationMs: 0 }], seed: 1 }
+    for (const canAcquire of [false, true]) {
+      const host = await signIn({ canAcquire })
+      const { phone, joined, headers } = await startRemote(host)
+      const get = (path: string) => app.inject({ url: `/api/v1/jam${path}`, headers })
+      const track = () => get(`/tracks/${trackId}`).then(response => body(response, TrackSummary))
+      expect((await track()).availability).toBe(canAcquire ? 'on_demand' : 'none')
+      const response = await app.inject({ method: 'POST', url: '/api/v1/jam/command', headers, payload: { commandId: newId(), command } })
+      if (!canAcquire) {
+        expect(response.statusCode).toBe(409)
+        expect(await jobsFor(album.ids)).toEqual([])
+        continue
+      }
+      expect(response.statusCode).toBe(200)
+      await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({
+        trackId, state: 'ready', addedBy: joined.participantId,
+      }))
+      expect(body(await get('/session'), JamSnapshot).state).toMatchObject({ playing: true, current: { trackId, state: 'ready' } })
+      const requests = await db.select({ requester: acquisitionJobs.requestedBy }).from(acquisitionJobs).where(eq(acquisitionJobs.recordingId, trackId))
+      expect(requests).toEqual([{ requester: host.id }])
+      const playback = `/api/v1/tracks/${trackId}/playback`
+      expect((await app.inject({ url: playback, headers })).statusCode).toBe(401)
+      expect(body(await app.inject({ url: playback, headers: host.headers }), PlaybackDescriptor).trackId).toBe(trackId)
+    }
+  }, 60_000)
 
   it('checks an opened album, publishes its miss live, and reuses both answers', async () => {
     mock.settings.has = lacking

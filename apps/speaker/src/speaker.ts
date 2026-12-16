@@ -1,4 +1,4 @@
-import { createApiClient, followsJam, SessionClient } from '@squirmy/client-core'
+import { createApiClient, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { type ClientDevice, queryKeys, type StreamQuality, type TrackSummary, type UserSettings } from '@squirmy/contracts'
 import { io } from 'socket.io-client'
@@ -88,7 +88,7 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
   /** Moves past a song that cannot play, as the apps do, unless several in a row failed. */
   function skip(entryId: string) {
     const { session, isActiveDevice } = client.getSnapshot()
-    if (!isActiveDevice || session.current?.id !== entryId || followsJam(session)) return
+    if (!isActiveDevice || session.current?.id !== entryId) return
     failures++
     if (failures >= FAILURES_BEFORE_PAUSE) {
       onLog(`${failures} songs in a row could not play; pausing`)

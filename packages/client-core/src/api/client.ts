@@ -80,8 +80,7 @@ import {
   DuplicatePage,
   type DuplicateQuery,
   HealthPage,
-  JamPerson,
-  JamPreview,
+  JamLink,
   QualityPage,
   type RemoveDuplicate,
   type TagEdit,
@@ -363,7 +362,6 @@ const DeviceList = page(DeviceInfo)
 const SyncSnapshotFrame = SyncSnapshotPage.extend({
   albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), mixes: z.array(z.unknown()).default([]), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
 }).transform((page) => page as SyncSnapshotPage)
-const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
 const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage, mix: MixPage } as const
 type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
@@ -712,8 +710,7 @@ export function createApiClient(options: ApiClientOptions) {
       session: () => get('/me/session', SessionSnapshot),
       controlPlayback: (body: PlaybackControl) => send('POST', '/me/session/command', SessionSnapshot, body),
       devices: () => get('/me/devices', DeviceList),
-      jam: (jamId: string) => get(`/jams/${id(jamId)}`, JamPreview),
-      jamPeople: () => get('/jams/people', JamPeople),
+      jamLink: () => get('/me/jam/link', JamLink),
     },
     search: {
       find: search,

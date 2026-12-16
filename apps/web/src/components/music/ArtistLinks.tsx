@@ -16,7 +16,14 @@ export type Credited = Pick<TrackSummary, 'artistCredit' | 'artists'>
  * the links, which stay in the Tab order: a row leaves out those its ellipsis cuts, which its menu
  * offers instead.
  */
-export function ArtistLinks({ credit, plain = false, focusable, onNavigate }: { credit: Credited; plain?: boolean; focusable?: (index: number) => boolean; onNavigate?: () => void }) {
+export function ArtistLinks({ credit, plain = false, focusable, onNavigate, openArtist }: {
+  credit: Credited
+  plain?: boolean
+  focusable?: (index: number) => boolean
+  onNavigate?: () => void
+  /** Stay inside a public remote instead of linking to the signed-in artist page. */
+  openArtist?: (id: string) => void
+}) {
   const parts = creditParts(credit.artistCredit, credit.artists)
   // Each link's place among the links, skipping the words between them ("feat.", "&").
   const order = (index: number) => parts.slice(0, index).filter(part => part.artist).length
@@ -24,9 +31,11 @@ export function ArtistLinks({ credit, plain = false, focusable, onNavigate }: { 
     <>
       {parts.map((part, index) => (
         <Fragment key={index}>
-          {part.artist
-            ? <PrefetchLink kind="artist" id={part.artist.id} to={`/artist/${part.artist.id}`} tabIndex={!focusable || focusable(order(index)) ? undefined : -1} onClick={onNavigate} className={cn('hover:underline', !plain && 'hover:text-foreground')}>{part.text}</PrefetchLink>
-            : part.text}
+          {!part.artist
+            ? part.text
+            : openArtist
+              ? <button type="button" onClick={() => openArtist(part.artist!.id)} className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">{part.text}</button>
+              : <PrefetchLink kind="artist" id={part.artist.id} to={`/artist/${part.artist.id}`} tabIndex={!focusable || focusable(order(index)) ? undefined : -1} onClick={onNavigate} className={cn('hover:underline', !plain && 'hover:text-foreground')}>{part.text}</PrefetchLink>}
         </Fragment>
       ))}
     </>

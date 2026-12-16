@@ -2,22 +2,21 @@ import { HStack, NavigationLink, RNHostView, Section, Slider, Spacer, Text, VSta
 import { accessibilityLabel, font, foregroundStyle, lineLimit, tint } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { SystemVolumeSlider } from '../modules/now-playing';
 import { closeSheet } from './closeSheet';
 import { titleCase } from './dialogButtons';
 import { isAccessibilitySize } from './fontScale';
-import { RunningJam, useJamRun } from './ListenTogetherSheet';
+import { JamContent } from './ListenTogetherSheet';
 import { TrackCover, Symbol } from './native/Controls';
 import { usePlaybackState } from './playback';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring } from './player/detach';
-import { jamIdFrom } from './player/jam';
+import { guestCount, jamDescription, useJamRun } from './player/jam';
 import { whereItPlays } from './player/session';
 import { useVolumeSlider } from './player/volume';
 import { RouteRow, SeparateDevices, useDeviceMoves } from './SessionSheets';
 import { SheetPage, SheetRowLabel, SheetStack, useSheetNavigation } from './SheetStack';
-import { SheetAction, SheetField, SheetInfo, SheetNote, SheetRow, SheetRows } from './SheetUI';
+import { SheetInfo, SheetNote, SheetRow, SheetRows } from './SheetUI';
 import { radii, useColors } from './theme';
 import { deviceNoun } from './thisDevice';
 
@@ -25,8 +24,8 @@ import { deviceNoun } from './thisDevice';
  * iPhone and iPad: Playback Device, as Apple's output pickers read. What plays and its volume
  * first, then where it plays (this device, the account's other devices, and AirPlay and
  * Bluetooth through the system's route picker), all in the sheet's first height. Then one
- * Listen Together section: Start, or Join with a Link, each pushed inside this sheet rather than
- * a second sheet over it. Squirmy's own devices are not AirPlay routes, so the system's
+ * Listen Together section opens the guest link and QR code inside the same sheet.
+ * Squirmy's own devices are not AirPlay routes, so the system's
  * `AVRoutePickerView` can't list them: it is the AirPlay row's picker instead. Android keeps
  * its sheet (`DeviceSheet`, SessionSheets.tsx).
  */
@@ -34,18 +33,11 @@ import { deviceNoun } from './thisDevice';
 export function DevicePicker() {
   const router = useRouter();
   const close = () => closeSheet(router);
-  return <SheetStack pages={page => <DevicePage page={page} />}>
+  return <SheetStack pages={page => page === 'listen-together' ? <ListenTogetherPage /> : null}>
     <SheetPage title="Playback Device" onClose={close}>
       <Devices />
     </SheetPage>
   </SheetStack>;
-}
-
-/** The pages pushed inside the sheet: the listening session, and joining one from a link. */
-function DevicePage({ page }: { page: string }) {
-  if (page === 'listen-together') return <ListenTogetherPage />;
-  if (page === 'join') return <JoinPage />;
-  return null;
 }
 
 function Devices() {
@@ -150,66 +142,27 @@ function SystemVolumeRow({ label }: { label: string }) {
   </HStack>;
 }
 
-/** A row that pushes `page` inside the sheet, with the system's chevron. */
-function PushRow({ page, title, subtitle, icon }: { page: string; title: string; subtitle?: string; icon: string }) {
-  return <NavigationLink value={page}>
-    <SheetRowLabel title={title} subtitle={subtitle} icon={icon} />
-  </NavigationLink>;
-}
-
-/**
- * Listen Together, one section: in a session, who is in it, opening the session's page; else
- * Start (which opens that page once the server has made the session) and Join with a Link.
- */
 function ListenTogetherRows() {
   const { jam } = usePlaybackState();
   const { push } = useSheetNavigation();
   const { busy, failure, run } = useJamRun();
-  if (jam) {
-    const people = `${jam.members.length} ${jam.members.length === 1 ? 'Person' : 'People'}`;
-    return <SheetRows title="Listen Together">
-      <PushRow page="listen-together" title="Listening Together" icon="person.2.fill"
-        subtitle={jam.role === 'host' ? `${people} · You’re Hosting` : people} />
-    </SheetRows>;
-  }
+  if (jam) return <SheetRows title="Listen Together">
+    <NavigationLink value="listen-together">
+      <SheetRowLabel title="Listening Together" icon="person.2.fill" subtitle={titleCase(guestCount(jam))} />
+    </NavigationLink>
+  </SheetRows>;
   return <>
-    <SheetRows title="Listen Together" footer="People on this server hear what you play, in step, on their own devices.">
-      <SheetRow title={busy === 'start' ? 'Starting…' : 'Start Listening Together'} icon="person.2.fill" busy={busy === 'start'}
-        onPress={() => void run('start', { action: 'start' }, () => push('listen-together'))} />
-      <PushRow page="join" title="Join with a Link" icon="link" />
+    <SheetRows title="Listen Together" footer={jamDescription}>
+      <SheetRow title={busy ? 'Starting…' : 'Start Listening Together'} icon="person.2.fill" busy={Boolean(busy)}
+        onPress={() => void run({ action: 'start' }, () => push('listen-together'))} />
     </SheetRows>
     {failure && <SheetNote error>{failure}</SheetNote>}
   </>;
 }
 
-/** The session this device is in, pushed inside the sheet: who listens, inviting, and leaving or ending it. */
 function ListenTogetherPage() {
-  const { jam } = usePlaybackState();
   const { pop } = useSheetNavigation();
-  const { busy, failure, run } = useJamRun();
-  return <SheetPage title={jam ? 'Listening Together' : 'Listen Together'}>
-    {jam ? <RunningJam jam={jam} busy={busy} run={run} onDone={pop} />
-      : <SheetNote>This listening session has ended.</SheetNote>}
-    {failure && <SheetNote error>{failure}</SheetNote>}
-  </SheetPage>;
-}
-
-/** Join with a Link: the link someone shared, then ✓ joins and goes back to the device list, now in the session. */
-function JoinPage() {
-  const { pop } = useSheetNavigation();
-  const { busy, failure, run } = useJamRun();
-  const [link, setLink] = useState('');
-  const [invalid, setInvalid] = useState(false);
-  const join = () => {
-    const jamId = jamIdFrom(link);
-    setInvalid(!jamId);
-    if (jamId) void run('join', { action: 'join', jamId }, pop);
-  };
-  return <SheetPage title="Join with a Link">
-    <SheetField label="Invite Link" value={link} onChange={value => { setLink(value); setInvalid(false); }} onSubmit={join} autoFocus url />
-    {invalid ? <SheetNote error>That isn’t an invite link. Paste the link someone shared with you.</SheetNote>
-      : failure ? <SheetNote error>{failure}</SheetNote>
-      : <SheetNote>Paste the link someone on this server shared with you.</SheetNote>}
-    <SheetAction title={busy === 'join' ? 'Joining…' : 'Join'} confirms disabled={!link.trim() || busy !== null} onPress={join} />
+  return <SheetPage title="Listening Together">
+    <JamContent onDone={pop} />
   </SheetPage>;
 }

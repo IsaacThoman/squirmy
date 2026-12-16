@@ -13,7 +13,7 @@ import { BrandMark } from './BrandMark';
 import { NativeCover, Symbol, TrackCover, hitShape, plainButton } from './native/Controls';
 import type {
   SheetActionProps, SheetFactsProps, SheetFieldProps, SheetFrameProps, SheetLoadingProps, SheetNoteProps, SheetPickerRowProps, SheetScrollProps, SheetInfoProps, SheetRowProps, SheetRowsProps,
-  SheetSliderProps, TrackSummaryProps,
+  SheetPictureProps, SheetSliderProps, TrackSummaryProps,
 } from './SheetUI';
 import { titleCase } from './dialogButtons';
 import { isAccessibilitySize } from './fontScale';
@@ -85,6 +85,15 @@ export function SheetNote({ mark, error, children }: SheetNoteProps) {
 
 const markSize = 36;
 const clearRow = [listRowBackground('clear'), listRowInsets({ top: 0, leading: 20, bottom: 0, trailing: 20 })];
+
+/** A fixed-size picture, such as a QR code, centred across the form. */
+export function SheetPicture({ children }: SheetPictureProps) {
+  return <Section modifiers={clearRow}>
+    <VStack modifiers={[frame({ maxWidth: Infinity })]}>
+      <RNHostView matchContents>{children}</RNHostView>
+    </VStack>
+  </Section>;
+}
 
 /**
  * A form row that picks one of a few values from a menu, the value in secondary text with the

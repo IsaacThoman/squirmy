@@ -10,6 +10,9 @@ describe('redactUrl', () => {
     expect(redactUrl('/api/v1/scrobble/lastfm/callback?state=a.b.c&token=tok')).toBe('/api/v1/scrobble/lastfm/callback?state=[redacted]&token=[redacted]')
     // An encoded key is still the same parameter to the server.
     expect(redactUrl('/rest/ping?%70=secret&u=a')).toBe('/rest/ping?%70=[redacted]&u=a')
+    expect(redactUrl('/jam/secret?token=secret')).toBe('/jam/[redacted]?token=[redacted]')
+    expect(redactUrl('/jam/secret')).toBe('/jam/[redacted]')
+    expect(redactUrl('/api/v1/jam/session')).toBe('/api/v1/jam/session')
     expect(redactUrl('/api/v1/tracks')).toBe('/api/v1/tracks')
     // The router also reads a query after `#`.
     expect(redactUrl('/rest/ping.view#u=mira&p=secret')).toBe('/rest/ping.view#u=mira&p=[redacted]')

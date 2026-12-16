@@ -1,0 +1,302 @@
+import Foundation
+#if SWIFT_PACKAGE
+import SquirmyKit
+#endif
+
+/// Only the associated origin can receive a participant credential. The token is a
+/// single URL-safe path component, never a caller-supplied server address.
+struct JamInvitation: Equatable, Sendable {
+  let origin: URL
+  let token: String
+  var url: URL { origin.appending(path: "jam").appending(path: token) }
+
+  #if targetEnvironment(simulator)
+  /// A local experience can exercise the same entry point without a signed
+  /// associated domain. The override is absent from all device builds.
+  static var simulatorURL: URL? {
+    let value = ProcessInfo.processInfo.environment["_XCAppClipURL"] ?? UserDefaults.standard.string(forKey: "SquirmyClipURL")
+    return value.flatMap(URL.init(string:))
+  }
+  #endif
+
+  init?(_ url: URL?, domains: [String] = Bundle.main.object(forInfoDictionaryKey: "SquirmyClipDomains") as? [String] ?? []) {
+    guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
+    var allowed = parts.scheme?.lowercased() == "https" && (parts.port == nil || parts.port == 443) && domains.contains(host)
+    #if targetEnvironment(simulator)
+    // Xcode's _XCAppClipURL can point to a developer's server on this Mac.
+    if parts.scheme == "http", ["localhost", "127.0.0.1"].contains(host) { allowed = true }
+    #endif
+    let path = parts.percentEncodedPath
+    guard allowed, path.hasPrefix("/jam/") else { return nil }
+    let token = String(path.dropFirst(5).dropLast(path.hasSuffix("/") ? 1 : 0))
+    guard token.utf8.count == 32, token.utf8.allSatisfy({ byte in
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+    }) else { return nil }
+    parts.path = ""
+    parts.query = nil
+    parts.fragment = nil
+    parts.host = host
+    parts.scheme = parts.scheme?.lowercased()
+    if parts.port == 443, parts.scheme == "https" { parts.port = nil }
+    guard let origin = parts.url else { return nil }
+    self.origin = origin
+    self.token = token
+  }
+}
+
+struct JamGuest: Decodable, Equatable, Sendable {
+  let userId: String
+  let name: String
+}
+
+struct JamSnapshot: Decodable, Sendable {
+  let version: Int
+  let queueVersion: Int
+  let serverTime: Double
+  let hostName: String
+  let members: [JamGuest]
+  let deviceName: String?
+  var outputId: String?
+  let volume: Double
+  let state: SessionState
+  var queue: SessionQueue?
+
+  var visibleLists: [UpcomingList] {
+    state.autoplay ? UpcomingList.allCases : [.manual, .queue]
+  }
+
+  var visibleCount: Int {
+    guard let queue else { return 0 }
+    return visibleLists.reduce(0) { $0 + $1.entries(in: queue).count }
+  }
+
+  var canPlayQueue: Bool {
+    guard let queue else { return false }
+    return visibleLists.contains { $0.entries(in: queue).contains(where: \.isPlayable) }
+  }
+}
+
+struct JamJoined: Decodable, Sendable {
+  let participantId: String
+  let guestToken: String
+  let snapshot: JamSnapshot
+}
+
+struct JamJoin: Encodable, Sendable {
+  let token: String
+  let guestToken: String?
+}
+
+enum UpcomingList: String, CaseIterable, Encodable, Sendable {
+  case manual, queue, autoplayQueue
+
+  func entries(in queue: SessionQueue) -> [QueueEntry] {
+    switch self {
+    case .manual: queue.manual
+    case .queue: queue.queue
+    case .autoplayQueue: queue.autoplayQueue
+    }
+  }
+}
+
+/// Remote volume always applies to the active output. The guest never names a device.
+struct GuestVolume: Encodable, Sendable {
+  let type = "setVolume"
+  let value: Double
+}
+
+struct QueueMove: Encodable, Sendable {
+  let type = "moveInQueue"
+  let entryId: String
+  let toIndex: Int
+  let toList: UpcomingList
+}
+
+struct JamCommand<Command: Encodable & Sendable>: Encodable, Sendable {
+  let commandId: String
+  let command: Command
+  var ifOutputId: String?
+  var ifEntryId: String?
+
+  /// A queued scrub or volume edit may outlive the song or speaker it targeted.
+  func stillApplies(to live: JamSnapshot?) -> Bool {
+    if let ifOutputId, ifOutputId != live?.outputId { return false }
+    if let ifEntryId, ifEntryId != live?.state.current?.id { return false }
+    return true
+  }
+}
+
+struct GuestName: Encodable, Sendable {
+  let name: String
+}
+
+struct JamFailure: Error, Decodable, Sendable, LocalizedError {
+  let code: String
+  let message: String
+
+  var terminal: Bool {
+    ["jam_not_found", "jam_ended", "jam_expired", "jam_removed", "jam_full"].contains(code)
+  }
+
+  var title: String {
+    switch code {
+    case "jam_removed": "You Were Removed"
+    case "jam_not_found": "Link Unavailable"
+    case "jam_ended": "Session Ended"
+    case "jam_expired": "Your Session Expired"
+    case "jam_full": "Session Full"
+    default: "Can’t Connect"
+    }
+  }
+
+  var errorDescription: String? {
+    switch code {
+    case "jam_removed": "The host removed you from Listen Together."
+    case "jam_not_found": "Ask the host for a new link or scan the current code."
+    case "jam_ended": "The host ended Listen Together."
+    case "jam_expired": "Scan the code again to rejoin."
+    case "rate_limited": "Too many requests. Try again in a moment."
+    case "nothing_playable": "These songs aren’t available to play."
+    case "queue_full": "The queue is full. Remove a song first."
+    case "device_unavailable": "Ask the host to select a playback device."
+    case "output_changed": "Playback changed before that adjustment reached the host. Try again."
+    case "nothing_to_undo": "That edit can no longer be undone."
+    default: message
+    }
+  }
+}
+
+/// An isolated session for the App Clip and the installed app. Even when there's an
+/// account on this device, this client can't read its cookies or follow redirects.
+struct JamAPI: Sendable {
+  let invitation: JamInvitation
+  var token: String?
+  private let session: URLSession
+
+  private final class DirectOnly: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+      completionHandler(nil)
+    }
+  }
+
+  static func configuration() -> URLSessionConfiguration {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    config.timeoutIntervalForRequest = 25
+    return config
+  }
+
+  private static let connection = URLSession(configuration: configuration(), delegate: DirectOnly(), delegateQueue: nil)
+
+  init(_ invitation: JamInvitation, token: String? = nil, session: URLSession? = nil) {
+    self.invitation = invitation
+    self.token = token
+    self.session = session ?? Self.connection
+  }
+
+  func join(resume: String?) async throws -> JamJoined {
+    try await post("join", JamJoin(token: invitation.token, guestToken: resume))
+  }
+
+  func snapshot(after version: Int?, queueVersion: Int?) async throws -> JamSnapshot {
+    try await request("/session", query: ["version": version.map(String.init), "queueVersion": queueVersion.map(String.init)])
+  }
+
+  func command<T: Encodable & Sendable>(_ envelope: JamCommand<T>) async throws {
+    let _: Ok = try await post("command", envelope)
+  }
+
+  func name(_ name: String) async throws {
+    let _: Ok = try await post("name", GuestName(name: name.trimmingCharacters(in: .whitespacesAndNewlines)))
+  }
+
+  func leave() async throws {
+    let _: Ok = try await post("leave", [String: String]())
+  }
+
+  func summaries(_ entries: [JamTrackKey]) async throws -> TrackSummariesResponse {
+    try await post("tracks/summaries", ["tracks": entries])
+  }
+
+  func search(_ query: String, scope: JamScope, filter: JamFilter = JamFilter(), offset: Int) async throws -> JamResults {
+    try await request("/search", query: [
+      "q": query, "limit": String(JamResults.pageSize), "offset": String(offset),
+      "type": scope == .all ? nil : scope.rawValue,
+      "genre": filter.genreValue, "decade": filter.decade.map(String.init), "quality": filter.quality,
+      "catalog": filter.collectionOnly ? "false" : nil,
+    ])
+  }
+
+  func album(_ id: String, wait: Bool) async throws -> AlbumDetail {
+    try await request("/albums/\(identifier(id))", query: ["wait": wait ? "15000" : nil])
+  }
+
+  func artist(_ id: String, wait: Bool) async throws -> ArtistDetail {
+    try await request("/artists/\(identifier(id))", query: ["wait": wait ? "15000" : nil])
+  }
+
+  func releases(_ id: String, section: ArtistSectionKey, cursor: String?) async throws -> Page<AlbumSummary> {
+    try await request("/artists/\(identifier(id))/releases", query: [
+      "section": section.rawValue, "limit": "50", "cursor": cursor,
+    ])
+  }
+
+  func lyrics(_ id: String, wait: Bool) async throws -> Lyrics {
+    try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil])
+  }
+
+  private func identifier(_ id: String) throws -> String {
+    guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
+    return id
+  }
+
+  private func post<T: Decodable & Sendable>(_ path: String, _ payload: some Encodable & Sendable) async throws -> T {
+    try await request("/\(path)", body: JSONEncoder().encode(payload))
+  }
+
+  private func request<T: Decodable & Sendable>(_ path: String, query: [String: String?] = [:], body: Data? = nil) async throws -> T {
+    var parts = URLComponents(url: invitation.origin, resolvingAgainstBaseURL: false)
+    parts?.path = "/api/v1/jam" + path
+    let items = query.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+    if !items.isEmpty {
+      parts?.queryItems = items.sorted { $0.name < $1.name }
+      let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+      parts?.percentEncodedQuery = encoded
+    }
+    guard let url = parts?.url else { throw URLError(.badURL) }
+    var request = URLRequest(url: url)
+    if let body {
+      request.httpMethod = "POST"
+      request.httpBody = body
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    if path != "/join" {
+      guard let token else { throw URLError(.userAuthenticationRequired) }
+      request.setValue(token, forHTTPHeaderField: "X-Jam-Token")
+    }
+    let (data, response) = try await session.data(for: request)
+    try Task.checkCancellation()
+    guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+    guard (200..<300).contains(response.statusCode) else {
+      if let failure = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) { throw failure.error }
+      throw URLError(.badServerResponse)
+    }
+    return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  /// Public artwork uses the same cookie-free connection, without a participant token.
+  func artwork(_ id: String, size: Int) async throws -> Data {
+    guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
+    let url = invitation.origin.appending(path: "/api/v1/art/\(id)/\(size)")
+    let (bytes, response) = try await session.data(from: url)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+    return bytes
+  }
+
+  private struct ErrorEnvelope: Decodable { let error: JamFailure }
+}

@@ -120,6 +120,8 @@ export async function buildApp(options: { logStream?: { write(line: string): voi
   // static files need no session.
   app.addHook('onRequest', async (request) => {
     if (!request.url.startsWith(`${API_PREFIX}/`)) return
+    // A remote always has its own authority, even in a browser signed in to this server.
+    if (request.routeOptions.url?.startsWith(`${API_PREFIX}/jam/`)) return
     const bearer = bearerToken(request)
     if (bearer?.startsWith('sq_')) {
       const token = await authenticateApiToken(bearer)

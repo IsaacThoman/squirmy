@@ -197,9 +197,9 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
  * server holds (`shownVersion`) and its other versions (`albumVersionIds`). Fetches missing
  * detail first.
  */
-export async function albumDetail(userId: string, id: string, options: DetailOptions = {}): Promise<AlbumDetail> {
+export async function albumDetail(userId: string, id: string, options: DetailOptions & { playbackUserId?: string } = {}): Promise<AlbumDetail> {
   const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'), options)
-  return albumPage(userId, id, { online: true, settled })
+  return albumPage(userId, id, { online: true, settled, playbackUserId: options.playbackUserId })
 }
 
 /** Sync reads the same page without starting enrichment or acquisition. */
@@ -320,18 +320,20 @@ export async function syncAlbumDetails(userId: string, ids: readonly string[]): 
   return ids.flatMap((id) => detailById.get(id) ?? [])
 }
 
-async function albumPage(userId: string, id: string, { online, settled }: { online: boolean; settled: boolean }): Promise<AlbumDetail> {
+async function albumPage(userId: string, id: string, { online, settled, playbackUserId = userId }: {
+  online: boolean; settled: boolean; playbackUserId?: string
+}): Promise<AlbumDetail> {
   // Completing a stub may merge it into the album's existing row.
   const albumId = await resolveOrThrow('albums', id, 'album')
-  const [viewerCanAcquire, hasProviders] = online
+  const [mayAcquire, hasProviders] = online
     ? await Promise.all([
-        db.execute<{ mayAcquire: boolean }>(sql`select (role = 'admin' or can_acquire) as "mayAcquire" from users where id = ${userId}`).then(([row]) => Boolean(row?.mayAcquire)),
+        db.execute<{ mayAcquire: boolean }>(sql`select (role = 'admin' or can_acquire) as "mayAcquire" from users where id = ${playbackUserId}`).then(([row]) => Boolean(row?.mayAcquire)),
         hasActiveAcquisitionProvider(),
       ])
     : [false, false]
-  const canAcquireFormats = online && viewerCanAcquire && hasProviders
-  // The edition whose songs the page lists: the viewer's pick, else the album's own.
-  const shown = await shownVersion(userId, albumId, { canAcquire: canAcquireFormats })
+  const canAcquireFormats = userId === playbackUserId && mayAcquire && hasProviders
+  // A guest sees the edition and clean tracks the host plays. Likes and library stay with the viewer.
+  const shown = await shownVersion(playbackUserId, albumId, { canAcquire: mayAcquire && hasProviders })
   const summaries = albumSummaries([albumId])
   const [[summary], [extra], tracks, { wantlistEnabled }, related] = await Promise.all([
     summaries,
@@ -367,7 +369,7 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   if (online) void warmAlbums(related.versions.map((version) => version.id))
 
   // Clean versions stand in for explicit songs for a user who has explicit content off.
-  const trackRows = await cleanTrackList(userId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
+  const trackRows = await cleanTrackList(playbackUserId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
   if (online) await queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
   const discs: AlbumDisc[] = []
   for (const [index, track] of tracks.entries()) {

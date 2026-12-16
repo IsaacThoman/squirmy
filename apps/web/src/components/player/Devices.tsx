@@ -140,7 +140,7 @@ export function DeviceList({ player, onTransferred }: { player: Player; onTransf
   )
 }
 
-/** Listening together with people on this server: starting it, or who is in it. Only where the server can. */
+/** Start a listening session or manage the current one. */
 function ListenTogetherRow({ player, onOpen }: { player: Player; onOpen?: () => void }) {
   const open = useOpenJam()
   const { jam, canJam } = player.state
@@ -149,8 +149,8 @@ function ListenTogetherRow({ player, onOpen }: { player: Player; onOpen?: () => 
     onOpen?.()
     open()
   }
-  if (!jam) return <div className="mt-1 border-t pt-1"><ActionRow icon={<Users className="size-4" />} title="Listen together" detail="Invite people on this server to listen with you." onClick={show} /></div>
-  const host = jam.members.find(member => member.userId === jam.hostUserId)
+  if (!jam) return <div className="mt-1 border-t pt-1"><ActionRow icon={<Users className="size-4" />} title="Listen together" detail="Share a QR code or link so guests can control playback." onClick={show} /></div>
+  const guests = jam.members.length - 1
   return (
     <div className="mt-1 border-t pt-1">
       <button type="button" onClick={show} className={rowClass}>
@@ -158,7 +158,7 @@ function ListenTogetherRow({ player, onOpen }: { player: Player; onOpen?: () => 
         <span className="min-w-0 flex-1">
           <span className="block text-sm text-primary">Listening together</span>
           <span className="block truncate text-xs text-muted-foreground">
-            {jam.role === 'host' ? `You’re hosting · ${jam.members.length} ${jam.members.length === 1 ? 'person' : 'people'}` : `With ${host?.name ?? 'the host'}`}
+            You’re hosting · {guests} {guests === 1 ? 'guest' : 'guests'}
           </span>
         </span>
       </button>

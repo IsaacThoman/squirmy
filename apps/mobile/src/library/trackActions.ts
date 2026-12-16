@@ -13,7 +13,6 @@ import { useCanPlay, useDownloadManager, useTrackDownload, useViewer } from '../
 import { songsId, type TrackDownload } from '../downloads/model';
 import { useCurrentTrackState, usePlaybackActions } from '../playback';
 import { usePlayerTransition } from '../player/transition';
-import { useQueueEdits } from '../player/useQueueEdits';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import { useCapabilities } from './capabilities';
 import { pageHref } from './links';
@@ -159,7 +158,6 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   const likeFailure = useLikeFailure('track', track?.id);
   const wantFailure = useWantFailure(track?.id);
   const playlists = usePlaylistActions();
-  const edits = useQueueEdits();
   const { perform } = useTrackActionRunner();
   if (!track) return [];
   const playlist = options.playlist && {
@@ -172,11 +170,6 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
     canDownload: capabilities.canDownload, blocks: capabilities.blocks, similarSongs: capabilities.similarTrack, playlists: capabilities.playlists,
   },
     { playlist, album: options.album, artist: options.artist, continueHere: options.continueHere })
-    .filter(action => {
-      if ((action.id === 'play' || action.id === 'resume') && !edits.control) return false;
-      if ((action.id === 'next' || action.id === 'last') && !edits.enqueue) return false;
-      return true;
-    })
     .map(function bind(action): TrackAction {
       return {
         ...action,

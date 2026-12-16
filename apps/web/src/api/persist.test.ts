@@ -76,7 +76,7 @@ describe('isPersisted', () => {
     for (const key of [queryKeys.home(), [...queryKeys.libraryAlbums(), { sort: 'recent' }], queryKeys.album('a'), queryKeys.artist('b'), queryKeys.playlists(), queryKeys.wants(), [...queryKeys.likes(), 'track']]) {
       expect(isPersisted(key), JSON.stringify(key)).toBe(true)
     }
-    for (const key of [queryKeys.me(), [...queryKeys.search(), 'library', 'x'], queryKeys.lyrics('t'), queryKeys.albumFormats('a'), queryKeys.adminUsers(), [...queryKeys.library(), 'stats'], ['app-passwords'], ['imports'], ['setup-status']]) {
+    for (const key of [queryKeys.me(), queryKeys.jamLink('id'), [...queryKeys.search(), 'library', 'x'], queryKeys.lyrics('t'), queryKeys.albumFormats('a'), queryKeys.adminUsers(), [...queryKeys.library(), 'stats'], ['app-passwords'], ['imports'], ['setup-status']]) {
       expect(isPersisted(key), JSON.stringify(key)).toBe(false)
     }
   })

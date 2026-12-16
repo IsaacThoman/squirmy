@@ -1,6 +1,6 @@
 // Walks playback in real Chromium against a real server with the demo library: albums,
 // transport, the queue, likes, the search page, quick search (Cmd/Ctrl+K), playlists, lyrics,
-// gapless track ends, then two devices of one user and a second user who must see none of it.
+// gapless track ends, two devices of one user, a second user's isolation, and Listen Together.
 //
 // 1. node scripts/e2e-playback.mjs --prepare <music dir>
 //    Writes a synced .lrc next to "Mira Vale/Blue Hour/01 Night Swimming.flac" from
@@ -87,8 +87,9 @@ function instrumentAudio() {
   const Native = window.Audio
   const record = { elements: [], events: [] }
   window.__audio = record
-  record.trackStart = () => window.squirmyPageEngine?.inspect?.().current?.start ?? 0
-  record.entry = () => window.squirmyPageEngine?.inspect?.().current?.entryId ?? ''
+  const current = () => window.squirmyPageEngine?.activeEngine().inspect?.().current
+  record.trackStart = () => current()?.start ?? 0
+  record.entry = () => current()?.entryId ?? ''
   const watch = setInterval(() => {
     const engine = window.squirmyPageEngine
     if (!engine) return
@@ -173,7 +174,8 @@ if (status.needsSetup) {
 }
 const a = await signedIn(browser, admin)
 await api(a.context, 'PATCH', '/admin/settings', { musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
-const scanned = await until(() => api(a.context, 'GET', '/admin/library/stats'), stats => stats.tracks >= 117 && stats.pending === 0, 180_000, 1000)
+// With metadata providers disabled, imported tracks can stay pending an external match.
+const scanned = await until(() => api(a.context, 'GET', '/admin/library/stats'), stats => stats.tracks >= 117, 180_000, 1000)
 check('the demo library is scanned', scanned.tracks >= 117, `${scanned.albums} albums, ${scanned.tracks} tracks`)
 const blueHour = (await api(a.context, 'GET', '/collection/albums?sort=title&limit=200')).items.find(album => album.title === 'Blue Hour')
 const page = a.page
@@ -184,16 +186,16 @@ await step('album playback', async () => {
   // Quiet: the tones are near silent already; the volume goes down to 20% as well.
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   for (let press = 0; press < 16; press += 1) await page.keyboard.press('ArrowDown')
-  // Until the first sound the player's button spins: never a plain Pause over silence.
+  // The transport delays its spinner for six seconds to avoid flickering on normal starts.
   const watched = page.evaluate(() => new Promise(resolve => {
     const start = performance.now()
-    const bare = []
+    let spinner = null
     const tick = () => {
       const at = Math.round(performance.now() - start)
-      if (window.__audio.elements.some(audio => !audio.paused && audio.currentTime > 0)) return resolve({ bare, at })
+      if (window.__audio.elements.some(audio => !audio.paused && audio.currentTime > 0)) return resolve({ spinner, at })
       const button = document.querySelector('section[aria-label="Player"] button[aria-label="Pause"]')
-      if (button && button.getAttribute('aria-busy') !== 'true') bare.push(at)
-      if (at > 8000) return resolve({ bare, at: null })
+      if (button?.getAttribute('aria-busy') === 'true') spinner ??= at
+      if (at > 8000) return resolve({ spinner, at: null })
       requestAnimationFrame(tick)
     }
     tick()
@@ -204,7 +206,7 @@ await step('album playback', async () => {
   await page.getByRole('link', { name: 'Night Swimming', exact: true }).waitFor()
   check('playing an album starts its first track', true, await page.title())
   const start = await watched
-  check('the play button spins until the first sound', start.at !== null && start.bare.length === 0, `sound after ${start.at} ms${start.bare.length ? `, a bare Pause at ${start.bare[0]} ms` : ''}`)
+  check('short waits do not flash the loading spinner', start.at !== null && (start.spinner === null || start.spinner >= 6000), `sound after ${start.at} ms`)
   check('the audio element is advancing', await advancing(page))
   const session = await api(a.context, 'GET', '/me/session')
   check('this browser became the active device', session.state.activeDeviceId !== null && session.state.playing)
@@ -217,7 +219,8 @@ await step('transport', async () => {
   check('pause stops the audio', paused === null)
   await seekTo(page, 0.5)
   const target = await until(() => seekValue(page), value => value > 100_000, 2000)
-  const element = await audioPosition(page)
+  // The scrubber updates optimistically. Wait for the media element to finish seeking too.
+  const element = await until(() => audioPosition(page), value => Math.abs(value - target) < 1500, 2000)
   check('seeking moves the audio', Math.abs(element - target) < 1500, `${target} ms, audio at ${element} ms`)
   await transport(page, 'Play').click()
   check('play resumes', await advancing(page))
@@ -232,9 +235,10 @@ await step('transport', async () => {
 await step('queue', async () => {
   await transport(page, 'Queue').click()
   const queue = page.getByRole('complementary', { name: 'Queue' })
-  const next = queue.getByRole('region', { name: /^(Continue Playing|Up Next)$/ })
+  const next = queue.getByRole('region', { name: 'Next from: Blue Hour' })
   const order = () => next.getByRole('button', { name: /^Play / }).evaluateAll(rows => rows.map(row => row.getAttribute('aria-label').slice(5)))
-  check('up next lists the rest of the album', (await order()).join(' / ') === 'Soft Signal / Blue in the Dark / Underwater Light / Stay Until Morning', (await order()).join(' / '))
+  const upcoming = await until(order, value => value.length === 4)
+  check('up next lists the rest of the album', upcoming.join(' / ') === 'Soft Signal / Blue in the Dark / Underwater Light / Stay Until Morning', upcoming.join(' / '))
   await next.getByRole('button', { name: 'Play Underwater Light', exact: true }).press('ArrowUp')
   const moved = await until(order, value => value[1] === 'Underwater Light')
   const server = await until(() => api(a.context, 'GET', '/me/session'), snapshot => snapshot.queue.queue.length === 4 && snapshot.queue.queue[1].trackId !== snapshot.queue.queue[2].trackId)
@@ -290,7 +294,7 @@ await step('search', async () => {
   const asked = []
   const listen = request => {
     const url = new URL(request.url())
-    if (url.pathname.startsWith('/api/v1/search/')) asked.push(`${url.pathname.split('/').pop()}:${url.searchParams.get('q')}`)
+    if (url.pathname === '/api/v1/search') asked.push(url.searchParams.get('q'))
   }
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Search' }).click()
   await page.getByRole('heading', { name: 'Search', level: 1 }).waitFor()
@@ -302,15 +306,8 @@ await step('search', async () => {
   await sleep(500)
   page.off('request', listen)
   check('library results come from the server', true)
-  // The library search waits 60 ms for typing to pause, so a slow keystroke on a loaded machine
-  // may send an earlier prefix; what must hold is that the last library request and the one
-  // catalog request are for the settled query, and nothing else is asked.
-  const library = asked.filter(request => request.startsWith('library:'))
-  const catalog = asked.filter(request => request.startsWith('catalog:'))
-  check('typing settles on the whole query, in both searches',
-    library.at(-1) === 'library:blue hour' && library.every(request => 'blue hour'.startsWith(request.slice('library:'.length)))
-      && catalog.length === 1 && catalog[0] === 'catalog:blue hour' && library.length + catalog.length === asked.length,
-    asked.join(', '))
+  // Library and catalog share a debounced request. This library has no external providers.
+  check('typing settles on one combined search for the whole query', asked.length === 1 && asked[0] === 'blue hour', asked.join(', '))
   // One ranked list, every kind mixed, each row saying what it is: no sections, none named for the library.
   const rows = await results.getByRole('listitem').allTextContents()
   check('one list, the album named first, each row saying what it is', /^Blue Hour(Album|EP|Single) · Mira Vale/.test(rows[0] ?? '') && rows.every(row => / · |Artist|Playlist/.test(row)), rows.slice(0, 4).join(' / '))
@@ -325,7 +322,8 @@ await step('quick search', async () => {
   const selected = () => dialog.locator('[role="option"][aria-selected="true"]').textContent()
   /** Moves the highlight with the arrow keys to the first option matching `pattern`. */
   async function arrowTo(pattern) {
-    const texts = await options.allTextContents()
+    // A command like “Go to Blue Hour” can appear before the album with the same title.
+    const texts = await until(() => options.allTextContents(), rows => rows.some(text => pattern.test(text)))
     const index = texts.findIndex(text => pattern.test(text))
     if (index < 0) throw new Error(`no option like ${pattern}: ${texts.join(' | ')}`)
     for (let press = 0; press < index; press += 1) await field.press('ArrowDown')
@@ -344,8 +342,6 @@ await step('quick search', async () => {
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.pressSequentially('blue hour', { delay: 30 })
-  await dialog.getByRole('listbox', { name: 'Results' }).getByRole('option', { name: /Blue Hour/ }).first().waitFor()
-  await sleep(400)
   const albumOption = await arrowTo(/^Blue Hour(Album|EP|Single)/)
   check('the arrow keys move the highlight', albumOption.startsWith('Blue Hour'), albumOption)
   await field.press('Enter')
@@ -355,8 +351,6 @@ await step('quick search', async () => {
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.pressSequentially('underwater light', { delay: 30 })
-  await dialog.getByRole('option', { name: /Underwater Light/ }).first().waitFor()
-  await sleep(400)
   const songOption = await arrowTo(/^Underwater LightSong/)
   check('a song offers to play', songOption.includes('Play'), songOption)
   await field.press('Enter')
@@ -366,8 +360,7 @@ await step('quick search', async () => {
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.pressSequentially('mira', { delay: 30 })
-  await dialog.getByRole('option', { name: /See all results for/ }).waitFor()
-  await sleep(400)
+  await dialog.getByRole('listbox', { name: 'Results' }).getByRole('option', { name: /Mira Vale/ }).first().waitFor()
   await arrowTo(/^See all results for/)
   await field.press('Enter')
   await page.waitForURL(url => url.pathname === '/search' && url.searchParams.get('q') === 'mira')
@@ -376,18 +369,23 @@ await step('quick search', async () => {
 })
 
 await step('playlists', async () => {
-  await page.getByRole('button', { name: 'New playlist' }).first().click()
+  await page.getByRole('button', { name: 'New playlist or mix' }).click()
+  await page.getByRole('menuitem', { name: 'Playlist', exact: true }).click()
   await page.getByLabel('Name', { exact: true }).fill('E2E Mix')
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click()
   await page.getByRole('heading', { name: 'E2E Mix', level: 1 }).waitFor()
   check('a new playlist opens', true)
+  const playlistId = page.url().split('/').pop()
   await page.goto(`${base}/album/${blueHour.id}`)
   for (const title of ['Soft Signal', 'Underwater Light']) {
     await page.getByRole('button', { name: `More options for ${title}` }).click()
     await page.getByRole('menuitem', { name: 'Add to playlist' }).click()
     await page.getByRole('menuitem', { name: 'E2E Mix' }).click()
-    // The menu item says it worked for a moment before its menu closes.
-    await page.getByRole('menuitem', { name: 'Added to E2E Mix' }).waitFor()
+    // The temporary confirmation can disappear when a playlist query refreshes.
+    // Check the saved track and let the menu close before opening the next one.
+    const added = await until(() => api(a.context, 'GET', `/playlists/${playlistId}`), detail => detail.items.at(-1)?.track.title === title)
+    if (added.items.at(-1)?.track.title !== title) throw new Error(`The playlist did not save ${title}`)
+    await page.getByRole('menu').first().waitFor({ state: 'hidden' })
   }
   const sidebarLink = sidebarPlaylists(page).getByRole('link', { name: /E2E Mix/ })
   await page.getByRole('list', { name: 'Blue Hour tracks' }).getByRole('listitem').filter({ hasText: 'Stay Until Morning' }).dragTo(sidebarLink)
@@ -400,7 +398,7 @@ await step('playlists', async () => {
   await page.getByRole('button', { name: 'More options for Underwater Light' }).click()
   await page.getByRole('menuitem', { name: 'Move up' }).click()
   const moved = await until(rows, value => value[0] === 'Underwater Light')
-  const saved = await until(() => api(a.context, 'GET', `/playlists/${page.url().split('/').pop()}`), detail => detail.items[0].track.title === 'Underwater Light')
+  const saved = await until(() => api(a.context, 'GET', `/playlists/${playlistId}`), detail => detail.items[0].track.title === 'Underwater Light')
   check('reordering sticks', moved[0] === 'Underwater Light' && saved.items[0].track.title === 'Underwater Light', moved.join(' / '))
   // A playlist plays from its songs' rows: the first, now Underwater Light.
   await page.getByRole('list', { name: 'E2E Mix tracks' }).getByRole('button', { name: 'Play Underwater Light', exact: true }).click()
@@ -596,6 +594,67 @@ await step('another user', async () => {
   await page.getByText('Songs you like appear here').waitFor()
   check('with likes of its own', true)
   await c.close()
+})
+
+await step('listen together', async () => {
+  // The second guest already has an account cookie. It must be as silent and as
+  // independent of that account as the phone that has never signed in.
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  await phone.addInitScript(instrumentAudio)
+  const visitor = await phone.newPage()
+  const other = await signedIn(browser, member)
+  const unexpected = []
+  for (const guest of [visitor, other.page]) {
+    guest.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (request.resourceType() === 'media' || (path.startsWith('/api/') && !/^\/api\/v1\/(jam|art)\//.test(path))) unexpected.push(path)
+    })
+    guest.on('websocket', socket => {
+      if (new URL(socket.url()).pathname.startsWith('/socket.io')) unexpected.push('account socket')
+    })
+  }
+  try {
+    await transport(page, 'Devices').click()
+    await page.getByRole('button', { name: /^Listen together/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Listening together' })
+    const url = await dialog.getByLabel('Guest link').inputValue()
+    const code = dialog.getByAltText('Scan to control playback')
+    await code.evaluate(image => image.decode())
+    check('the host can display a QR code and a shareable link', /^\/jam\/[\w-]{32}$/.test(new URL(url).pathname))
+    await visitor.goto(url)
+    await visitor.getByText('Set name', { exact: true }).click()
+    await visitor.getByLabel('Your name').fill('Piper')
+    await transport(visitor, 'Save name').click()
+    await dialog.getByRole('button', { name: 'Remove Piper' }).waitFor()
+    await other.page.goto(url)
+    await dialog.getByText('2 guests').waitFor()
+    await transport(visitor, 'Search').click()
+    await visitor.getByRole('searchbox').fill('Night Swimming')
+    await transport(visitor, 'Play Night Swimming').click()
+    await other.page.getByRole('heading', { name: 'Night Swimming' }).waitFor()
+    check('a song chosen by an anonymous guest plays on the host', await advancing(page))
+    await transport(other.page, 'Pause').click()
+    check('another guest can pause it', await until(() => sounding(page), value => !value) === null)
+    await visitor.getByRole('searchbox').fill('Soft Signal')
+    await transport(visitor, 'Add Soft Signal to queue').click()
+    await transport(other.page, 'Remove Soft Signal from queue').click()
+    await transport(other.page, 'Undo').click()
+    await transport(other.page, 'Remove Soft Signal from queue').waitFor()
+    await visitor.reload()
+    await visitor.getByText('Piper', { exact: true }).waitFor()
+    check('refresh preserves the guest identity', (await api(a.context, 'GET', '/me/session')).state.jam.members.length === 3)
+    const silent = await Promise.all([visitor, other.page].map(guest => guest.evaluate(() => !window.__audio.elements.length)))
+    check('neither guest creates a player or uses the account API', silent.every(Boolean) && !unexpected.length, unexpected.join(', '))
+    check('the signed-in visitor’s own session stays empty', !(await api(other.context, 'GET', '/me/session')).state.current)
+    await dialog.getByRole('button', { name: 'End session' }).click()
+    await page.getByRole('button', { name: 'End session', exact: true }).last().click()
+    for (const guest of [visitor, other.page]) await guest.getByRole('heading', { name: 'This listening session has ended' }).waitFor()
+    const after = await api(a.context, 'GET', '/me/session')
+    check('both remotes disconnect and the queue stays with the host', !after.state.jam && after.queue.manual.length > 0)
+  } finally {
+    await phone.close()
+    await other.context.close()
+  }
 })
 
 await browser.close()

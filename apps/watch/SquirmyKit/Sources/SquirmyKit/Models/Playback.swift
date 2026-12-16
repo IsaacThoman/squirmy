@@ -2,6 +2,14 @@ import Foundation
 
 /// Mirrors `packages/contracts/src/playback.ts`.
 
+/// Relative descriptor and share URLs resolve against the server root. A local file is absolute.
+public func resolveStreamURL(base: URL, _ url: String) -> URL? {
+  if let absolute = URL(string: url), absolute.scheme != nil { return absolute }
+  var root = base.absoluteString
+  if root.hasSuffix("/") { root.removeLast() }
+  return URL(string: root + (url.hasPrefix("/") ? "" : "/") + url)
+}
+
 /// `original` serves the file untouched; the rest are the server's transcodes.
 public enum StreamProfile: String, TolerantEnum {
   case original

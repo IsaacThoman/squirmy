@@ -79,7 +79,7 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
   const { setLiked } = useLibraryActions();
   const likes = useLikeChanges();
   const trackStore = useTrackStore();
-  const { actions, connection, current, hostControls: followingJam, queue, session, track, thisDeviceId } = usePlaybackState();
+  const { actions, connection, current, queue, session, track, thisDeviceId } = usePlaybackState();
 
   const [screens, setScreens] = useState<Screen[]>(noScreens);
   const screensRef = useRef(screens);
@@ -153,10 +153,10 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
   }, [native, car.active, car.generation, state.status]);
 
   const live = useRef({
-    account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, followingJam, thisDeviceId,
+    account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, thisDeviceId,
   });
   live.current = {
-    account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, followingJam, thisDeviceId,
+    account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, thisDeviceId,
   };
   const [gate] = useState(() => new ReadinessGate());
   useEffect(() => gate.notify());
@@ -239,10 +239,6 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
             if (canContinue()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
             return;
           }
-          if (live.current.followingJam) {
-            await native.showAlert('Listening together', 'Only the host can choose what plays.');
-            return;
-          }
         }
         switch (action.type) {
           case 'open': return await open(action.route);
@@ -252,10 +248,6 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
             if (action.loadTracks) {
               if (!await waitForReady()) {
                 if (canContinue()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
-                return;
-              }
-              if (live.current.followingJam) {
-                await native.showAlert('Listening together', 'Only the host can choose what plays.');
                 return;
               }
             }

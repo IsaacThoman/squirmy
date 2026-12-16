@@ -53,11 +53,7 @@ export async function explicitRecordings(ids: readonly string[]): Promise<Set<st
   return new Set(rows.map((row) => row.id))
 }
 
-/**
- * The user may not hear the recording: it is explicit and they have explicit content off. Its
- * stream is refused them, so a session that ran it for them (one following a jam, whose host
- * queued it) was silent on their device, and it is not a play of theirs.
- */
+/** Whether the explicit content setting keeps this user from hearing the recording. */
 export async function explicitBlockedFor(userId: string, recordingId: string): Promise<boolean> {
   if (await explicitAllowed(userId)) return false
   return (await explicitRecordings([recordingId])).has(recordingId)

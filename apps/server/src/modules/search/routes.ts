@@ -1,5 +1,5 @@
 import { hasSearchFacets, isCatalogSearchKind, SearchQuery, type SearchResponse, type SearchResults } from '@squirmy/contracts'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify'
 import { requireUser } from '../../lib/auth.js'
 import { matchKey } from '../../lib/text.js'
 import { explicitAllowed } from '../catalog/explicit.js'
@@ -15,7 +15,7 @@ export { oncePerTitle } from './catalog.js'
 
 const noIds: StubIds = { artists: [], albums: [], tracks: [] }
 
-async function libraryPage(userId: string, query: SearchQuery, key: string, matches: Promise<StubIds>): Promise<SearchResults> {
+async function libraryPage(userId: string, query: SearchQuery, key: string, matches: Promise<StubIds>, guestExplicit?: boolean): Promise<SearchResults> {
   const { q, limit, type, offset, genre, scope, ...facets } = query
   const universal = !type && scope === 'server' && !genre
   // Global search (everything, or songs) lists songs whose lyrics hold the query strongly
@@ -24,11 +24,11 @@ async function libraryPage(userId: string, query: SearchQuery, key: string, matc
   const lyricOptions = { limit, offset, scope: scope ?? 'library', facets } as const
   const [ids, playlists, foundLyrics, foundCredits, lyricStrength, allowsExplicit] = await Promise.all([
     matches,
-    (type === 'playlist' || universal) && !hasSearchFacets(facets) ? searchPlaylists(userId, key, limit, offset) : undefined,
+    guestExplicit === undefined && (type === 'playlist' || universal) && !hasSearchFacets(facets) ? searchPlaylists(userId, key, limit, offset) : undefined,
     type === 'lyrics' ? searchLyrics(userId, q, lyricOptions) : undefined,
     type === 'credits' || universal ? searchCredits(userId, key, limit, offset, scope ?? 'library', facets) : undefined,
     withLyricSongs ? lyricSongs(userId, q, lyricOptions) : new Map<string, number>(),
-    explicitAllowed(userId),
+    guestExplicit ?? explicitAllowed(userId),
   ])
   // Songs found by their lyrics or credits are songs too.
   const lyrics = foundLyrics?.filter((hit) => allowsExplicit || hit.track.explicit !== true)
@@ -47,31 +47,35 @@ async function libraryPage(userId: string, query: SearchQuery, key: string, matc
   }
 }
 
+/**
+ * A remote searches as its temporary participant id so neither candidates nor ranking
+ * see anyone's private likes or play history. Only explicit filtering comes from the host.
+ */
+export async function searchMusic(userId: string, query: SearchQuery, log: FastifyBaseLogger, guestExplicit?: boolean): Promise<SearchResponse> {
+  const { q, limit, type, offset, genre, scope, catalog, ...facets } = query
+  const key = matchKey(q)
+  const libraryOnlyKind = type !== undefined && !isCatalogSearchKind(type)
+  const withCatalog = catalog !== false && !genre && !libraryOnlyKind && !hasSearchFacets(facets) && !tooShort(q, key)
+  const withLibrary = key !== '' && (type === 'playlist' || !tooShort(q, key))
+  // Read the library window once. The catalog must also exclude matches from earlier pages.
+  const ids = withLibrary && !libraryOnlyKind
+    ? searchLibrary(userId, key, withCatalog ? offset + limit : limit, {
+      offset: withCatalog ? 0 : offset, types: type && isCatalogSearchKind(type) ? [type] : undefined, genre, scope, facets,
+    })
+    : Promise.resolve(noIds)
+  const matches = withCatalog && offset > 0 ? ids.then(({ artists, albums, tracks }) => ({
+    artists: artists.slice(offset), albums: albums.slice(offset), tracks: tracks.slice(offset),
+  })) : ids
+  const [library, remote] = await Promise.all([
+    withLibrary ? libraryPage(userId, query, key, matches, guestExplicit) : empty,
+    withCatalog ? catalogPage(userId, query, { shown: ids, interactive: true, allowsExplicit: guestExplicit }).catch((err: unknown) => {
+      log.warn({ err }, 'Catalog search failed')
+      return { result: empty, status: 'failed' as const }
+    }) : { result: empty, status: 'ready' as const },
+  ])
+  return { library, catalog: remote.result.provider ? remote.result : null, catalogStatus: remote.status }
+}
+
 export async function searchRoutes(app: FastifyInstance) {
-  app.get('/search', async (request): Promise<SearchResponse> => {
-    const user = requireUser(request)
-    const query = SearchQuery.parse(request.query)
-    const { q, limit, type, offset, genre, scope, catalog, ...facets } = query
-    const key = matchKey(q)
-    const libraryOnlyKind = type !== undefined && !isCatalogSearchKind(type)
-    const withCatalog = catalog !== false && !genre && !libraryOnlyKind && !hasSearchFacets(facets) && !tooShort(q, key)
-    const withLibrary = key !== '' && (type === 'playlist' || !tooShort(q, key))
-    // Read the library window once. The catalog must also exclude matches from earlier pages.
-    const ids = withLibrary && !libraryOnlyKind
-      ? searchLibrary(user.id, key, withCatalog ? offset + limit : limit, {
-        offset: withCatalog ? 0 : offset, types: type && isCatalogSearchKind(type) ? [type] : undefined, genre, scope, facets,
-      })
-      : Promise.resolve(noIds)
-    const matches = withCatalog && offset > 0 ? ids.then(({ artists, albums, tracks }) => ({
-      artists: artists.slice(offset), albums: albums.slice(offset), tracks: tracks.slice(offset),
-    })) : ids
-    const [library, remote] = await Promise.all([
-      withLibrary ? libraryPage(user.id, query, key, matches) : empty,
-      withCatalog ? catalogPage(user.id, query, { shown: ids, interactive: true }).catch((err: unknown) => {
-        request.log.warn({ err }, 'Catalog search failed')
-        return { result: empty, status: 'failed' as const }
-      }) : { result: empty, status: 'ready' as const },
-    ])
-    return { library, catalog: remote.result.provider ? remote.result : null, catalogStatus: remote.status }
-  })
+  app.get('/search', async request => searchMusic(requireUser(request).id, SearchQuery.parse(request.query), request.log))
 }

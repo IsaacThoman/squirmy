@@ -76,7 +76,7 @@ export class FakeSocket {
       const { device, canPlay } = payload as SessionHello
       this.deviceId = device.id
       this.devices = [{ ...device, canPlay, isActive: false, isCurrent: true, lastSeenAt: Date.now() }]
-      return ack(null, { serverTime: Date.now(), snapshot: this.snapshot(), devices: this.devices })
+      return ack(null, { serverTime: Date.now(), snapshot: this.snapshot(), devices: this.devices, supportsGuestRemotes: true })
     }
     if (event === 'time:sync') return ack(null, { clientTime: payload, serverTime: Date.now() })
     if (event === 'session:sync') return ack(null, { ok: true, snapshot: this.snapshot() })
@@ -230,8 +230,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
 
   const api = {
     sessions: {
-      jam: vi.fn(async (jamId: string) => ({ id: jamId, hostName: 'Robin', members: [{ userId: users[0]!.id, name: 'Robin' }], trackId: null })),
-      jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
+      jamLink: vi.fn(async () => ({ url: 'https://music.example.org/jam/abcdefghijklmnopqrstuv', qrCodeDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' })),
     },
     auth: {
       setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, cachePinsEnabled: false, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, supervised: false, ...status })),

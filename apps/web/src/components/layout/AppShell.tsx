@@ -17,7 +17,7 @@ import { useAppearance } from '@/lib/appearance'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
-import { hostControls, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
+import { PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { BackBreadcrumb } from './BackBreadcrumb'
 import { ErrorBoundary, ErrorMessage } from './ErrorBoundary'
@@ -522,9 +522,8 @@ function ShellShortcuts({ commands, onSearch }: { commands: ShellCommands; onSea
       const deviceId = state.activeDeviceId ?? state.thisDeviceId
       const run: Record<string, (() => void) | undefined> = {
         m: () => toggleMute(state.volume, deviceId, volume => controls.setVolume(volume)),
-        // The host's in a jam this user follows, as their buttons are.
-        s: hostControls(state) ? undefined : () => controls.setShuffle(!state.shuffle),
-        r: hostControls(state) ? undefined : controls.cycleRepeat,
+        s: () => controls.setShuffle(!state.shuffle),
+        r: controls.cycleRepeat,
         l: track && (() => void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)),
         q: commands.toggleQueue,
         y: track && commands.toggleLyrics,

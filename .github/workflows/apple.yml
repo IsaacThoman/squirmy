@@ -7,6 +7,7 @@ on:
     paths:
       - 'apps/mobile/modules/**'
       - 'apps/watch/**'
+      - 'apps/clip/**'
       - 'apps/mobile/assets/**'
       - 'apps/mobile/app.config.js'
       - 'apps/mobile/app.json'
@@ -46,6 +47,8 @@ jobs:
             tv: '1'
     env:
       EXPO_TV: ${{ matrix.tv }}
+      # Exercise the opt-in App Clip on the unsigned simulator build.
+      SQUIRMY_IOS_APP_CLIP_DOMAINS: music.example.com
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,6 +99,16 @@ jobs:
           test "$(read_key CFBundleIdentifier "$watch/PlugIns/SquirmyWatchWidgets.appex/Info.plist")" = "$phone.watchkitapp.widgets"
           test "$(read_key SquirmyWatchApp Info.plist)" = true
 
+      - name: Check the embedded Listen Together App Clip
+        if: matrix.tv == '0'
+        working-directory: apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app
+        run: |
+          clip=AppClips/SquirmyClip.app
+          test -x "$clip/SquirmyClip"
+          phone=$(plutil -extract CFBundleIdentifier raw Info.plist)
+          test "$(plutil -extract CFBundleIdentifier raw "$clip/Info.plist")" = "$phone.Clip"
+          test "$(plutil -extract SquirmyClipDomains.0 raw "$clip/Info.plist")" = music.example.com
+
       # Only now: a new simulator's first boot keeps the runner busy for minutes, which more
       # than doubled the compile's time when it booted alongside.
       - name: Open the app in a simulator and check that it starts
@@ -132,3 +145,5 @@ jobs:
 
       - name: Run swift test
         run: swift test --package-path apps/watch/SquirmyKit
+      - name: Test the Listen Together remote
+        run: swift test --package-path apps/clip

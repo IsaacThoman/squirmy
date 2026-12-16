@@ -13,9 +13,7 @@ const recordedButtons: RecordedButton[] = [];
 const mocks = vi.hoisted(() => ({
   scheme: 'dark' as 'dark' | 'light',
   heart: { icon: 'heart.fill' as const, label: 'Remove Trying on Shoes from library', selected: true, failed: false },
-  hostControls: false,
   playPause: vi.fn(),
-  report: vi.fn(),
 }));
 
 vi.mock('@expo/ui/swift-ui', () => ({
@@ -57,7 +55,6 @@ vi.mock('../native/Controls', () => ({
   },
 }));
 vi.mock('../playback', () => ({
-  useHostControls: () => mocks.hostControls,
   useLoading: () => 'none',
   useCurrentEntryId: () => 'entry-1',
   useCurrentTrack: () => ({
@@ -86,7 +83,6 @@ vi.mock('./transition', () => ({
   usePlayerTransition: () => ({ motion: { active: { value: false }, bubble: { value: null } } }),
 }));
 vi.mock('./usePlaybackStatus', () => ({
-  playbackStatus: { report: mocks.report },
   useStatusLines: () => ({ line: null }),
 }));
 vi.mock('./MarqueeTitle.ios', () => ({ miniTitleInset: 9, MarqueeTitle: ({ title }: { title: string }) => <span>{title}</span> }));
@@ -108,9 +104,7 @@ describe('MiniPlayerContent (iOS)', () => {
     recordedButtons.length = 0;
     mocks.scheme = 'dark';
     mocks.heart = { icon: 'heart.fill', label: 'Remove Trying on Shoes from library', selected: true, failed: false };
-    mocks.hostControls = false;
     mocks.playPause.mockReset();
-    mocks.report.mockReset();
   });
 
   it('ignores both container and keyboard safe areas so the software keyboard does not shift content inside the tab accessory', () => {
@@ -161,12 +155,10 @@ describe('MiniPlayerContent (iOS)', () => {
     expect(recordedButtons.find(button => button.symbol === 'exclamationmark.circle')?.color).toBe(palettesFor(false, false).dark.danger);
   });
 
-  it('reports host-only notice instead of toggling play/pause while following a Listen Together session', () => {
-    mocks.hostControls = true;
+  it('toggles playback directly from the mini player', () => {
     render(<MiniPlayerContent native />);
     const playButton = recordedButtons.find(button => button.symbol === 'pause.fill');
     playButton?.onPress?.();
-    expect(mocks.playPause).not.toHaveBeenCalled();
-    expect(mocks.report).toHaveBeenCalledWith({ message: 'Only the host controls playback.' });
+    expect(mocks.playPause).toHaveBeenCalledOnce();
   });
 });

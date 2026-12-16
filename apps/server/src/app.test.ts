@@ -3,7 +3,7 @@ import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { sql } from 'drizzle-orm'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from './app.js'
 import { resetConfig } from './config.js'
 import { db } from './database/client.js'
@@ -141,20 +141,26 @@ describe('server kernel', () => {
 
   describe('with a built web app', () => {
     let dist = ''
-    afterAll(async () => {
-      delete process.env.SQUIRMY_WEB_DIST
-      resetConfig()
-      await rm(dist, { recursive: true, force: true })
-    })
-
-    it('serves files, falls back to index.html and never shadows the API', async () => {
+    beforeAll(async () => {
       dist = await mkdtemp(path.join(tmpdir(), 'squirmy-web-'))
       await mkdir(path.join(dist, 'assets'))
-      await writeFile(path.join(dist, 'index.html'), '<!doctype html><title>Squirmy</title>')
+      await writeFile(path.join(dist, 'index.html'), '<!doctype html><head><title>Squirmy</title></head>')
       await writeFile(path.join(dist, 'assets', 'app-abc123.js'), `console.log(${JSON.stringify('squirmy '.repeat(400))})`)
       await writeFile(path.join(dist, 'assets', 'cover-abc123.png'), Buffer.alloc(4096, 1))
-      process.env.SQUIRMY_WEB_DIST = dist
+    })
+    beforeEach(() => {
+      vi.stubEnv('SQUIRMY_WEB_DIST', dist)
+      vi.stubEnv('SQUIRMY_IOS_APP_CLIP_PARENT_ID', '')
+      vi.stubEnv('SQUIRMY_IOS_APP_STORE_ID', '')
       resetConfig()
+    })
+    afterEach(() => {
+      vi.unstubAllEnvs()
+      resetConfig()
+    })
+    afterAll(() => rm(dist, { recursive: true, force: true }))
+
+    it('serves files, falls back to index.html and never shadows the API', async () => {
       const app = await buildApp()
 
       const asset = await app.inject({ url: '/assets/app-abc123.js' })
@@ -181,7 +187,16 @@ describe('server kernel', () => {
         expect(page.headers['content-security-policy']).not.toContain('upgrade-insecure-requests')
       }
 
-      for (const url of ['/api/v1/nothing', '/socket.io/x', '/api']) {
+      for (const url of ['/jam/temporary-invitation', '/jam/temporary-invitation/']) {
+        const invite = await app.inject({ url })
+        expect(invite.statusCode).toBe(200)
+        expect(invite.headers['cache-control']).toContain('no-store')
+        expect(invite.headers['referrer-policy']).toBe('no-referrer')
+        expect(invite.headers['x-robots-tag']).toContain('noindex')
+        expect(invite.body).not.toContain('apple-itunes-app')
+        expect(invite.body).not.toContain('temporary-invitation')
+      }
+      for (const url of ['/api/v1/nothing', '/socket.io/x', '/api', '/.well-known/apple-app-site-association']) {
         const response = await app.inject({ url })
         expect(response.statusCode, url).toBe(404)
         expect(response.json().error.code).toBe('not_found')
@@ -193,6 +208,30 @@ describe('server kernel', () => {
       expect((await app.inject({ method: 'POST', url: '/somewhere' })).statusCode).toBe(404)
       expect((await app.inject({ url: '/health' })).json().status).toBe('ok')
       await app.close()
+    })
+
+    it.each(['', '1234567890'])('associates only guest links and adds a banner with app id "%s"', async storeId => {
+      const parent = 'ABC1234567.com.example.music'
+      vi.stubEnv('SQUIRMY_IOS_APP_CLIP_PARENT_ID', parent)
+      vi.stubEnv('SQUIRMY_IOS_APP_STORE_ID', storeId)
+      resetConfig()
+      const app = await buildApp()
+      try {
+        const aasa = await app.inject({ url: '/.well-known/apple-app-site-association' })
+        expect(aasa.headers['content-type']).toContain('application/json')
+        expect(aasa.json()).toEqual({
+          appclips: { apps: [parent + '.Clip'] },
+          applinks: { details: [{ appIDs: [parent], components: [{ '/': '/jam/*' }] }] },
+        })
+        for (const url of ['/jam/invitation', '/jam/invitation/']) {
+          const page = await app.inject({ url })
+          if (storeId) expect(page.body).toContain('app-id=1234567890, app-clip-bundle-id=com.example.music.Clip, app-clip-display=card')
+          else expect(page.body).not.toContain('apple-itunes-app')
+        }
+        expect((await app.inject({ url: '/library' })).body).not.toContain('apple-itunes-app')
+      } finally {
+        await app.close()
+      }
     })
   })
 

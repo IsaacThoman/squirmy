@@ -197,31 +197,6 @@ public enum SleepTimerRequest: Codable, Sendable, Hashable {
   }
 }
 
-public struct JamMember: Codable, Sendable, Hashable {
-  public var userId: String
-  public var name: String
-  public var joinedAt: Double
-}
-
-public enum JamQueuePolicy: String, TolerantEnum {
-  case everyone, host
-  public static let fallback = JamQueuePolicy.host
-}
-
-public enum JamRole: String, TolerantEnum {
-  case host, member
-  public static let fallback = JamRole.member
-}
-
-public struct JamInfo: Codable, Sendable, Hashable {
-  public var id: String
-  public var hostUserId: String
-  public var members: [JamMember]
-  public var queuePolicy: JamQueuePolicy
-  public var startedAt: Double
-  public var role: JamRole
-}
-
 /// The small, frequently changing half of the session.
 public struct SessionState: Codable, Sendable, Hashable {
   public var current: QueueEntry?
@@ -243,12 +218,11 @@ public struct SessionState: Codable, Sendable, Hashable {
   /// Per-device volume, 0...1, keyed by device id.
   public var volumes: [String: Double]
   public var sleepTimer: SleepTimer?
-  public var jam: JamInfo?
 
   public init(
     current: QueueEntry? = nil, playing: Bool = false, positionMs: Double = 0, anchorAt: Double = 0, rate: Double = 1, stalled: Bool = false,
     activeDeviceId: String? = nil, shuffle: Bool = false, repeat: RepeatMode = .off, autoplay: Bool = true, context: PlaybackContext? = nil,
-    fromManual: Bool = false, volumes: [String: Double] = [:], sleepTimer: SleepTimer? = nil, jam: JamInfo? = nil
+    fromManual: Bool = false, volumes: [String: Double] = [:], sleepTimer: SleepTimer? = nil
   ) {
     self.current = current
     self.playing = playing
@@ -264,11 +238,10 @@ public struct SessionState: Codable, Sendable, Hashable {
     self.fromManual = fromManual
     self.volumes = volumes
     self.sleepTimer = sleepTimer
-    self.jam = jam
   }
 
   enum CodingKeys: String, CodingKey {
-    case current, playing, positionMs, anchorAt, rate, stalled, activeDeviceId, shuffle, `repeat`, autoplay, context, fromManual, volumes, sleepTimer, jam
+    case current, playing, positionMs, anchorAt, rate, stalled, activeDeviceId, shuffle, `repeat`, autoplay, context, fromManual, volumes, sleepTimer
   }
 
   public init(from decoder: Decoder) throws {
@@ -288,7 +261,6 @@ public struct SessionState: Codable, Sendable, Hashable {
     fromManual = try c.decodeIfPresent(Bool.self, forKey: .fromManual) ?? false
     volumes = try c.decodeIfPresent([String: Double].self, forKey: .volumes) ?? [:]
     sleepTimer = try? c.decodeIfPresent(SleepTimer.self, forKey: .sleepTimer)
-    jam = try? c.decodeIfPresent(JamInfo.self, forKey: .jam)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -307,7 +279,6 @@ public struct SessionState: Codable, Sendable, Hashable {
     try c.encode(fromManual, forKey: .fromManual)
     try c.encode(volumes, forKey: .volumes)
     try c.encodeIfPresent(sleepTimer, forKey: .sleepTimer)
-    try c.encodeIfPresent(jam, forKey: .jam)
   }
 }
 
@@ -963,11 +934,9 @@ public struct TimeSyncReply: Codable, Sendable {
 public enum ServerEvent: Decodable, Sendable, Hashable {
   case playbackFailed(trackId: String, failure: EntryFailure)
   case playbackUnavailable(trackId: String?, reason: String?, kind: String)
-  case jamInvite(jamId: String, hostName: String)
-  case jamLeft(jamId: String, reason: String)
   case other(String)
 
-  enum CodingKeys: String, CodingKey { case type, trackId, failure, reason, kind, jamId, hostName }
+  enum CodingKeys: String, CodingKey { case type, trackId, failure, reason, kind }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -977,10 +946,6 @@ public enum ServerEvent: Decodable, Sendable, Hashable {
       self = .playbackFailed(trackId: try c.decode(String.self, forKey: .trackId), failure: try c.decode(EntryFailure.self, forKey: .failure))
     case "playback.unavailable":
       self = .playbackUnavailable(trackId: try c.decodeIfPresent(String.self, forKey: .trackId), reason: try c.decodeIfPresent(String.self, forKey: .reason), kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "failures")
-    case "jam.invite":
-      self = .jamInvite(jamId: try c.decode(String.self, forKey: .jamId), hostName: try c.decode(String.self, forKey: .hostName))
-    case "jam.left":
-      self = .jamLeft(jamId: try c.decode(String.self, forKey: .jamId), reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "ended")
     default:
       self = .other(type)
     }

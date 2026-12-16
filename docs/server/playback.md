@@ -120,18 +120,56 @@ Set it from Now Playing: the moon button on the web, the **⋯** menu on iOS ([w
 
 ## Listening together
 
-**Listen together** lets people with accounts on the same server hear the same music at the same time, each on their own phone, browser or Apple TV. One person hosts: what they play plays for everyone, in step.
+**Listen together** lets friends use their phones as remotes for one shared queue. The music plays only on the host's selected device. Guests can join without an account, a password or an app.
 
-- **Starting and inviting.** The host starts it from the devices list ([web](../use/web.md#listening-together), [iOS](../use/ios.md#listening-together)), then shares the invite link or invites people from a list of the server's other users, who get an invite wherever they are signed in. The link works for anyone signed in to this server and only while the session lasts; it is long and random, so it can't be guessed. Nobody outside the server can use it.
-- **Who controls what.** The host plays, pauses, seeks, skips, shuffles and picks what plays. The host chooses who can add songs: **Everyone** (the default) or **Only me**. When everyone can, a member's Play adds the song to the queue for everyone, and members can take back songs they added. Each listener keeps their own volume and chooses which of their own devices plays. Up to 16 people can be in one session.
-- **In step.** Each device plays the music itself, from the same clock on the server, the way a device follows a seek. A member's device that drifts more than about a third of a second (a slow start, a stall) catches up by itself. The first device to reach the end of a song moves everyone on. When the host's device stops (it buffers, or goes away), everyone's clock waits for it; a member's device that stalls catches up and never holds anyone else back.
-- **Who added what.** The queue shows who added each song, with their initials.
-- **One version.** When the server has [several copies](library.md#several-copies-of-one-album) of a song, everyone hears the version the host picked (for the song or its album), each in the quality their device plays, so the editions' lengths and silences can't pull the session apart. A member's own picks apply again when they leave.
-- **Explicit content.** A member who has [explicit content](users.md#explicit-content) off doesn't hear the host's explicit songs: their device stays quiet for that song, says so, and plays along again from the next one, still in step. The song doesn't count as a play for them and isn't sent to their scrobbling services. Members can't add explicit songs for everyone either.
-- **History.** Plays count for each listener, with the usual rules for skips and completed plays (see [Listening history](#listening-history)), and scrobble from each listener's own account.
-- **Leaving.** A member who leaves, or whom the host removes, keeps what was playing, paused where it was. When the host ends the session, everyone's copy pauses the same way, and the host's own music plays on. Joining replaces what the member was playing.
-- **Limits.** A device that [plays separately](#devices-and-transferring-playback) can't join or host; rejoin your other devices first. Only the host's sleep timer works during the session, and it pauses everyone (a timer a member had set ends when they join). Only the host can undo queue edits during the session, and the host's Undo changes the queue for everyone. A server restart keeps the session. Apps from before this feature still follow along in a session, but don't show who is in it, and the server refuses their playback controls while they are a member.
-- **Privacy.** Nothing is shared until someone starts a session. Members see the names of the people in it (display name, else username) and what plays. The invite list shows the server's other users' names to the person inviting.
+1. Open the device picker on [web](../use/web.md#listening-together), [iOS](../use/ios.md#listening-together) or [Android](../use/android.md#listening-together) and start **Listen together**. If this device plays separately, rejoin your other devices first.
+2. Show the QR code or share the link. Both open the same remote. A guest can enter a name at any time or keep the name Squirmy assigns.
+3. Everyone can play, pause, skip, seek, set the volume and playback speed, and change shuffle, repeat, Autoplay or the sleep timer. Guests can play music immediately, queue it next or last, and move or remove anyone's upcoming songs. The queue shows who added a song.
+4. Open the session again to manage it. **New link** retires the current code and link. Removing a guest also replaces the link so they cannot simply reopen it. Other guests stay connected. **End session** closes all remotes and keeps the host's queue and playback in place.
+
+**Share the link with people you trust.** A guest sees the host's display name (or username), output name, people in the session, current song and upcoming queue. The remote can search the server's collection and wider catalog, browse artists and albums and read lyrics. The host's private library, playlists, listening history, other devices and account settings stay private. Opening the remote from a browser already signed in to Squirmy leaves that account's queue alone.
+
+The host's playback settings and permissions apply, including explicit content, blocked music, versions and [on-demand acquisition](./acquisition.md). A guest selecting a song can cause a fetch for the host. Only the host's playback contributes listening history and scrobbles. The link never gives a guest an audio stream.
+
+A session can hold up to 256 guests. Refreshing the page keeps the same guest. Closing a tab or locking a phone leaves that guest on the list so they can reconnect. Choose **Leave session** in the remote to leave immediately.
+
+If the host's output disconnects, return to Squirmy on that device or pick another one. The remote reconnects after a network interruption. A session closes when the host ends it, after 12 hours without changes, on server restart or when the host account is disabled or deleted. Starting another session gives you a fresh link.
+
+### Making the link reachable
+
+Guests must be able to reach the server at the address shown. Set [`PUBLIC_URL`](./configuration.md#environment-variables) to the address your guests use, especially behind a [reverse proxy](./reverse-proxy.md). Otherwise Squirmy uses the address of the request. If you open a server listening on all interfaces via localhost, Squirmy tries a LAN address for the code. On a private network, connect the phones to the same Wi-Fi and check the address on a phone first.
+
+Use HTTPS when sharing across networks. Keep invitation paths under `/jam/` and the `X-Jam-Token` header out of proxy logs. Forward `/jam/*` to the web app and `/api/v1/jam/*` to Squirmy. A remote can keep a request open for 15 seconds waiting for playback changes. If you put a separate sign-in service in front of Squirmy, guests also need access to the web assets and artwork.
+
+### iOS App Clip
+
+The web remote works without Apple configuration. To also offer a native App Clip from your own HTTPS domain, build and sign Squirmy for that domain. A single iOS build can include several exact hostnames. A link on an unrelated host still opens the web remote.
+
+1. Register the parent app and its App Clip with Apple. The Clip uses the parent's bundle ID plus `.Clip`. Enable Associated Domains and use matching signing profiles. Follow the [iOS build setup](../use/ios.md#getting-the-app), then run this from `apps/mobile` before building the iOS app. Use comma-separated DNS names without a scheme, port, path or wildcard.
+
+   ```sh
+   export SQUIRMY_IOS_APP_CLIP_DOMAINS=music.example.com
+   npx expo prebuild --platform ios --clean
+   ```
+
+   Keep the variable set when you build. Prebuild generates the `SquirmyClip` target, embeds it in the phone app and adds the associated domains to both targets. Leave the variable unset for an ordinary build. Prebuild with `--clean` regenerates the native project.
+
+2. Set the server's `PUBLIC_URL` to `https://music.example.com` and `SQUIRMY_IOS_APP_CLIP_PARENT_ID` to the signed parent **application identifier**, for example `ABCDE12345.com.example.music`. To also offer [a Safari banner and App Clip card](https://developer.apple.com/documentation/appclip/supporting-invocations-from-your-website-and-the-messages-app) on guest links, set `SQUIRMY_IOS_APP_STORE_ID` to the full app’s numeric App Store ID. Restart Squirmy. Check that `https://music.example.com/.well-known/apple-app-site-association` returns JSON over HTTPS without a redirect.
+
+   If your proxy already serves an association file for [passkeys](./authentication.md#ios-associated-domains), merge the entries below into it and keep your existing `webcredentials` section. Substitute the identifiers from your build.
+
+   ```json
+   {
+     "appclips": { "apps": ["ABCDE12345.com.example.music.Clip"] },
+     "applinks": {
+       "details": [
+         { "appIDs": ["ABCDE12345.com.example.music"], "components": [{ "/": "/jam/*" }] }
+       ]
+     }
+   }
+   ```
+
+3. Upload the signed build and [configure an App Clip experience](https://developer.apple.com/documentation/appclip/configuring-the-launch-experience-of-your-app-clip) in App Store Connect for your invocation URL prefix, such as `https://music.example.com/jam/`. Verify [the domain association](https://developer.apple.com/documentation/appclip/associating-your-app-clip-with-your-website) and test a live code. The full iOS app handles the same link when installed. Without an available experience, guests can continue in the browser.
 
 ## Devices and transferring playback
 

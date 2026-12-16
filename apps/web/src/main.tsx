@@ -3,7 +3,7 @@ import './zod-config'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router'
+import { BrowserRouter, matchPath } from 'react-router'
 import { restoreBeforeRender, startPersisting } from '@/api/persist'
 import { homeQuery } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
@@ -16,41 +16,47 @@ import { startDensity } from '@/lib/density'
 import { registerServiceWorker } from '@/lib/service-worker'
 import { claimTabDevice } from '@/lib/device'
 import { EngineProvider } from '@/player/engine/EngineProvider'
-import { AppRoutes } from './App'
+import { AppRoutes, JAM_PATH } from './App'
 import '@fontsource-variable/inter'
 import './index.css'
 
 startAppearance()
 startDensity()
-// Start precaching as soon as the entry module runs, even before the first tab is controlled.
-void registerServiceWorker()
-// The player waits for this tab's device; asked now, it is usually settled before the first
-// render, which then does not stop at the splash screen.
-void claimTabDevice()
-const queryClient = createQueryClient()
-const services = createServices()
+// An invite can open in a browser already signed in as someone else. The remote has
+// its own services and memory-only cache. Never claim a device, warm an audio output,
+// restore the account's queries or prefetch Home in that tab.
+async function application() {
+  if (matchPath(JAM_PATH, location.pathname)) return <AppRoutes />
 
-// The last session's pages first, so a reload paints them before any request returns.
-await restoreBeforeRender(queryClient, () => void queryClient.prefetchQuery(homeQuery(services.api)))
-startPersisting(queryClient)
+  void registerServiceWorker()
+  void claimTabDevice()
+  const queryClient = createQueryClient()
+  const services = createServices()
+  await restoreBeforeRender(queryClient, () => void queryClient.prefetchQuery(homeQuery(services.api)))
+  startPersisting(queryClient)
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
+  return (
     <ServicesContext value={services}>
       <QueryClientProvider client={queryClient}>
         <ExternalSessionProvider>
-          <BrowserRouter>
-            <TooltipProvider delayDuration={500} skipDelayDuration={200}>
-              <EngineProvider>
-                {/* The last resort: the shell has its own for pages, so this catches sign-in, setup and the shell itself. */}
-                <ErrorBoundary className="min-h-dvh justify-center">
-                  <AppRoutes />
-                </ErrorBoundary>
-              </EngineProvider>
-            </TooltipProvider>
-          </BrowserRouter>
+          <EngineProvider>
+            <AppRoutes />
+          </EngineProvider>
         </ExternalSessionProvider>
       </QueryClientProvider>
     </ServicesContext>
+  )
+}
+
+const app = await application()
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <BrowserRouter>
+      <TooltipProvider delayDuration={500} skipDelayDuration={200}>
+        <ErrorBoundary className="min-h-dvh justify-center">
+          {app}
+        </ErrorBoundary>
+      </TooltipProvider>
+    </BrowserRouter>
   </StrictMode>,
 )

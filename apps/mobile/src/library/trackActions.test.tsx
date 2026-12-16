@@ -50,9 +50,6 @@ vi.mock('../playback', () => ({
   useCurrentTrackState: () => null,
   usePlaybackActions: () => ({ enqueue: mocks.enqueue }),
 }));
-vi.mock('../player/useQueueEdits', () => ({
-  useQueueEdits: () => ({ control: true, enqueue: true, move: true, remove: () => true }),
-}));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('./queued', () => ({ reportQueued: mocks.reportQueued }));

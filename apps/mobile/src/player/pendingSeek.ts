@@ -1,4 +1,4 @@
-import { followsJam, type SessionClientSnapshot } from '@squirmy/client-core';
+import type { SessionClientSnapshot } from '@squirmy/client-core';
 import type { SessionCommand } from '@squirmy/contracts';
 
 /** The parts of the session client a pending seek reads and drives. */
@@ -22,7 +22,6 @@ export class PendingSeek {
 
   seek(positionMs: number): void {
     const { session } = this.client.getSnapshot();
-    if (followsJam(session)) return;
     const current = session.current;
     if (current?.state === 'preparing') {
       this.pending = { entryId: current.id, positionMs };
@@ -35,13 +34,13 @@ export class PendingSeek {
     if (had) this.emit();
   }
 
-  /** Call after each session change: sends a kept seek once its song is ready, and forgets it when the song changed, failed, or joined a jam. */
+  /** Call after each session change: sends a kept seek once its song is ready, and forgets it when the song changed or failed. */
   update(): void {
     const pending = this.pending;
     if (!pending) return;
     const { session } = this.client.getSnapshot();
     const current = session.current;
-    if (followsJam(session) || pending.entryId !== current?.id || current.state === 'failed') return this.drop();
+    if (pending.entryId !== current?.id || current.state === 'failed') return this.drop();
     if (current.state !== 'ready') return;
     // Sent before the position is read again, so it reads where the seek landed.
     this.pending = null;

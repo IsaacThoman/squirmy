@@ -42,6 +42,7 @@ type Held = { session: Session; version: number; queueVersion: number }
  */
 class FakeServer implements Held {
   session = createInitialSession()
+  supportsGuestRemotes = true
   version = 1
   queueVersion = 1
   /** Own sessions of detached devices, by device id. */
@@ -143,7 +144,7 @@ class FakeServer implements Held {
     const scope = held === this ? { type: 'shared' as const } : { type: 'device' as const, deviceId }
     const snapshot = { version: held.version, queueVersion: held.queueVersion, state, queue, scope }
     const signal = this.signal && this.signal.entryId === held.session.current?.id && this.signal.deviceId === held.session.activeDeviceId ? this.signal : null
-    return { serverTime: this.now(), snapshot, devices: this.devices(), ...(signal ? { signal } : {}) }
+    return { serverTime: this.now(), snapshot, devices: this.devices(), ...(this.supportsGuestRemotes ? { supportsGuestRemotes: true } : {}), ...(signal ? { signal } : {}) }
   }
 
   /** As the server's `applyReport`: a report from the active device that disagrees with the clock by more than a second, or changes whether it is stalled, re-anchors it. */
@@ -400,8 +401,8 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, userId, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
-  canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string; userId?: string
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
+  canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
   clock?: { now: () => number; steadyNow: () => number }
   engine?: FakeEngine
@@ -415,7 +416,6 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
   const client = new SessionClient({
     transport,
     device: { id, name: 'Phone', kind: 'ios' },
-    userId,
     player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter } : undefined,
     restore,
     onDetachedEnded: ended,
@@ -1994,7 +1994,7 @@ describe('SessionClient detaching', () => {
     expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: false })
     expect(await player.client.detach()).toEqual({ ok: false, error: 'offline' })
     await player.settle()
-    expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: true })
+    expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: true, canJam: true })
     expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false, prepareHandoff: true }])
     expect(await player.client.attach()).toEqual({ ok: true })
 
@@ -2013,7 +2013,7 @@ describe('SessionClient detaching', () => {
     const loads = calls('load').length
 
     await detached(phone, web)
-    expect(client.getSnapshot()).toMatchObject({ detached: true, isActiveDevice: true, session: { playing: true, activeDeviceId: PHONE, current: { id: entryId } } })
+    expect(client.getSnapshot()).toMatchObject({ detached: true, canJam: false, isActiveDevice: true, session: { playing: true, activeDeviceId: PHONE, current: { id: entryId } } })
     expect(engine.getStatus()).toMatchObject({ state: 'playing', entryId, positionMs: 30_000 })
     expect(calls('load')).toHaveLength(loads)
     expect(calls('stop')).toEqual([])
@@ -2806,71 +2806,33 @@ describe('SessionClient playback reliability', () => {
   })
 })
 
-describe('SessionClient listen together member rules', () => {
-  const HOST = '01900000-0000-7000-8000-000000000001'
-  const GUEST = '01900000-0000-7000-8000-000000000002'
-  const memberJam = (queuePolicy: 'everyone' | 'host' = 'everyone') => ({
-    id: 'abcdefghijklmnopqrstuv',
-    hostUserId: HOST,
-    members: [{ userId: HOST, name: 'Host', joinedAt: 1 }, { userId: GUEST, name: 'Guest', joinedAt: 2 }],
-    queuePolicy,
-    startedAt: 1,
-    role: 'member' as const,
-  })
-
-  it('hides sleep timer while following someone else’s jam and restores it on leaving', async () => {
+describe('SessionClient hosting a shared remote', () => {
+  it('never starts or presents the retired streaming room on an older server', async () => {
     const server = new FakeServer()
-    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, PHONE)
-    server.session = { ...server.session, jam: memberJam() }
-    const { client, settle } = setup({ server, userId: GUEST })
+    server.supportsGuestRemotes = false
+    const legacy = { id: track(3), hostUserId: track(4), members: [], startedAt: 1, role: 'member' }
+    server.session = { ...server.session, jam: legacy }
+    const { client, settle } = setup({ server })
     await settle()
-    expect(client.getSnapshot().canSetSleepTimer).toBe(false)
-    expect(client.dispatch({ type: 'setSleepTimer', timer: { kind: 'track' } })).toBeNull()
-
-    // Leaving the jam restores sleep timer capability.
-    const { jam: _jam, ...solo } = server.session
-    server.replaceSession(solo)
+    expect(client.getSnapshot().canJam).toBe(false)
+    expect(client.getSnapshot().session.jam).toBeUndefined()
+    expect(await client.jam({ action: 'start' })).toEqual({ ok: false, error: 'unsupported' })
+    server.apply({ type: 'setAutoplay', value: false })
     await settle()
-    expect(client.getSnapshot().canSetSleepTimer).toBe(true)
+    expect(client.getSnapshot().session.jam).toBeUndefined()
   })
 
-  it('allows a member to remove only manual entries they added themselves', async () => {
-    const server = new FakeServer()
-    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, PHONE)
-    server.session = {
-      ...server.session,
-      jam: memberJam('everyone'),
-      manual: [
-        { id: 'm-guest', trackId: track(2), albumId: null, durationMs: 200_000, state: 'ready', addedBy: GUEST },
-        { id: 'm-host', trackId: track(3), albumId: null, durationMs: 200_000, state: 'ready', addedBy: HOST },
-      ],
-    }
-    const { client, settle } = setup({ server, userId: GUEST })
-    await settle()
-    expect(client.dispatch({ type: 'removeFromQueue', entryId: 'm-host' })).toBeNull()
-    expect(client.dispatch({ type: 'removeFromQueue', entryId: 'm-guest' })).not.toBeNull()
-  })
-
-  it('holds local audio stopped without queuing synthetic pause/seek when restoring a saved member jam session', async () => {
+  it('keeps playback controls local to the output and leaves ephemeral guests out of offline saves', async () => {
     const server = new FakeServer()
     server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 }, PHONE)
-    server.session = { ...server.session, jam: memberJam('everyone') }
-    const { state, queue } = splitSession(server.session)
-    const saved: SavedSession = { version: server.version, state, queue, pending: [], savedAt: Date.now() }
-
-    const { client, engine, calls, settle } = setup({ server, restore: saved, userId: GUEST })
-    // Must not queue synthetic pause/seek commands that the server would reject with jam_host_only.
-    expect(client.save().pending).toEqual([])
+    const jam = { id: track(3), hostUserId: track(4), members: [{ userId: track(4), name: 'Host', joinedAt: 1 }], startedAt: 1 }
+    server.session = { ...server.session, jam }
+    const { client, settle } = setup({ server })
     await settle()
-    // Even after hello reconnects into the playing jam, audio stays stopped/unloaded.
-    expect(client.getSnapshot().session.playing).toBe(true)
-    expect(engine.getStatus().state).toBe('idle')
-    expect(calls('load')).toEqual([])
-
-    // Explicit user interaction releases the hold and loads local audio synced to the jam.
-    client.dispatch({ type: 'play' })
+    expect(client.getSnapshot()).toMatchObject({ session: { jam }, canSetSleepTimer: true, canUndo: true, isActiveDevice: true })
+    expect(client.save().state.jam).toBeUndefined()
+    expect(client.dispatch({ type: 'next' })).not.toBeNull()
     await settle()
-    expect(calls('load')).toHaveLength(1)
-    expect(engine.getStatus().state).toBe('playing')
+    expect(server.session.current?.trackId).toBe(track(2))
   })
 })
