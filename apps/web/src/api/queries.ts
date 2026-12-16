@@ -1,5 +1,5 @@
 import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
-import { ApiError, type ApiClient } from '@squirmy/client-core'
+import { ApiError, type ApiClient, type ArtistSongKind } from '@squirmy/client-core'
 import {
   Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type CreateCustomMixRequest, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixDetail, type MixSeed,
   type MixSnapshotRequest, type MixSummary, type Page, type TrackSummary, type UpdateCustomMixRequest, type UploaderFilter,
@@ -62,7 +62,10 @@ export const mixQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.m
 
 /** A mix made for the user. Under Home's key, so a new day's mixes refresh an open mix too. */
 export function useMix(id: string) {
-  return useQuery(mixQuery(useApi(), id))
+  return useQuery({
+    ...mixQuery(useApi(), id),
+    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
+  })
 }
 
 /** The user's own custom mixes, newest first. */
@@ -213,6 +216,16 @@ export function useArtist(id: string, { enabled = true, poll = true }: { enabled
     isPending: artist => Boolean(artist.detailPending),
   })
   return query
+}
+
+export function useArtistSongs(id: string, kind: ArtistSongKind, enabled = true) {
+  const api = useApi()
+  return useQuery({
+    queryKey: queryKeys.artistSongs(id, kind),
+    queryFn: () => byId(id, () => api.catalog.artistSongs(id, kind)),
+    enabled,
+    staleTime: 0,
+  })
 }
 
 /** One section of an artist page, a page at a time as it scrolls ("See all"). */

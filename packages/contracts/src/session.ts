@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ArtistSongsQuery } from './catalog.js'
 import { ClientDevice } from './auth.js'
 import { Id } from './common.js'
 import { NormalizationMode, PlaybackSource, StreamProfile, TranscodeReason } from './playback.js'
@@ -1091,6 +1092,8 @@ export const queryKeys = {
   artistReleases: (id: string, section: string) => ['artist', id, 'releases', section] as const,
   track: (id: string) => ['track', id] as const,
   lyrics: (id: string) => ['lyrics', id] as const,
+  /** Refresh the selected artist list with the listener's hearts or plays. */
+  artistSongs: (id: string, kind: ArtistSongsQuery['kind']) => ['home', 'artist-songs', id, kind] as const,
   likes: () => ['likes'] as const,
   playlists: () => ['playlists'] as const,
   playlist: (id: string) => ['playlists', id] as const,

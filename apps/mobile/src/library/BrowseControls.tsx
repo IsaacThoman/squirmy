@@ -51,6 +51,8 @@ export type TitleMenuProps<T extends string> = {
   icon?: (option: T) => string | undefined;
   /** iOS: beside the iPad's tabs (`tabTitleRow`): one line, at the size the row takes. */
   inline?: boolean;
+  /** Match a section heading when choosing a list inside a page. */
+  section?: boolean;
 };
 /** An entry of a row's menu. `icon` is an SF Symbol name. `destructive`: it deletes something, and is drawn in red. */
 /** `quick`: one of the few actions a menu is mostly opened for (play, shuffle, queue), drawn as a button row atop Android's sheets. */
@@ -175,7 +177,7 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
 }
 
 /** A page's large title that is also a menu of what the page shows: an anchored menu, its sections under their headings. */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, section = false }: TitleMenuProps<T>) {
   const colors = useM3Colors();
   const menu = useDropdown();
   const entries = sections.flatMap(section => section.options.map((option, index): MenuEntry => ({
@@ -184,8 +186,8 @@ export function TitleMenu<T extends string>({ title, hint, sections, value, onCh
   return <View ref={menu.anchor} collapsable={false} style={styles.titleSlot}>
     <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint} onPress={menu.show}
       android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }} style={styles.titleMenu}>
-      <Text variant="displaySmallEmphasized" numberOfLines={2} style={styles.shrink}>{title}</Text>
-      <Icon name="chevron.down" size={28} color={colors.onSurfaceVariant} />
+      <Text variant={section ? 'titleLargeEmphasized' : 'displaySmallEmphasized'} numberOfLines={2} style={styles.shrink}>{title}</Text>
+      <Icon name="chevron.down" size={section ? 20 : 28} color={colors.onSurfaceVariant} />
     </Pressable>
     <DropdownMenu anchor={menu.anchor} visible={menu.open} onDismiss={menu.hide} entries={entries} />
   </View>;

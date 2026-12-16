@@ -1,4 +1,4 @@
-import { AlbumDetail, AlbumPage, ARTIST_SECTION_PREVIEW, ArtistDetail, HomeResponse, Lyrics, TrackPage, TrackSummariesResponse, TrackSummary } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, ARTIST_SECTION_PREVIEW, ArtistDetail, HomeResponse, LibraryItemPage, Lyrics, MixDetail, MixPage, SyncChanges, SyncSnapshotPage, TrackPage, TrackSummariesResponse, TrackSummary } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { ensureAlbumDetail, ensureArtistDetail } from '../enrichment/detail.js'
 import { recordCollectionPlay } from '../sessions/collection-plays.js'
+import { insertPlay } from '../sessions/plays.js'
 import { sectionOf, standingRows } from './pages.js'
 
 vi.mock('../enrichment/detail.js', () => ({
@@ -194,6 +195,79 @@ describe('catalog pages', () => {
     expect(detail.topTracks.slice(0, 4).map((track) => track.id)).toEqual([
       second!.recordingId, first!.recordingId, third!.recordingId, newer.tracks[0]!.recordingId,
     ])
+  })
+
+  it('keeps artist song lists personal, including guest credits and songs outside the stored top songs', async () => {
+    const other = await signIn()
+    const album = await createAlbum({ owned: true })
+    const guest = await createAlbum({ owned: true })
+    const one = album.tracks[0]!.recordingId
+    const two = album.tracks[1]!.recordingId
+    const skipped = album.tracks[2]!.recordingId
+    const featured = guest.tracks[0]!.recordingId
+    const unrelated = guest.tracks[1]!.recordingId
+    await db.insert(recordingArtists).values({ recordingId: featured, position: 1, artistId: album.artist.id, creditedName: album.artist.name })
+    await db.insert(artistTopTracks).values({ artistId: album.artist.id, recordingId: skipped, source: 'deezer', position: 0 })
+    for (const recordingId of [one, two, two, featured, unrelated]) await createPlay({ userId: user.id, recordingId, minutesAgo: recordingId === one ? 200_000 : 1 })
+    await createPlay({ userId: user.id, recordingId: skipped, completed: false })
+    await createPlay({ userId: other.id, recordingId: skipped })
+    await db.insert(likes).values([
+      { userId: user.id, entityType: 'recording', entityId: one, createdAt: new Date('2025-01-01') },
+      { userId: user.id, entityType: 'recording', entityId: featured, createdAt: new Date('2025-01-02') },
+      { userId: user.id, entityType: 'recording', entityId: unrelated },
+      { userId: other.id, entityType: 'recording', entityId: skipped },
+    ])
+    const url = `/artists/${album.artist.id}/songs?kind=`
+    const ids = async (kind: string, viewer = user) => body(await app.inject({
+      url: `/api/v1${url}${kind}`, headers: viewer.headers,
+    }), MixDetail).tracks.map(track => track.id)
+    expect(await ids('top')).toEqual([skipped])
+    expect(await ids('most-listened')).toEqual([two, featured, one])
+    expect(await ids('liked')).toEqual([featured, one])
+    expect(await ids('liked', other)).toEqual([skipped])
+    expect(await ids('most-listened', other)).toEqual([skipped])
+    expect(errorCode(await get(url + 'unknown'), 400)).toBe('invalid_request')
+    expect(errorCode(await get(`/artists/${newId()}/songs?kind=liked`), 404)).toBe('artist_not_found')
+  })
+
+  it('hearts each artist mix once and resolves its current songs from Library and sync', async () => {
+    const { artist, tracks } = await createAlbum({ owned: true })
+    const one = tracks[0]!.recordingId
+    const two = tracks[1]!.recordingId
+    const other = await signIn()
+    const open = async (kind: string) => body(await get(`/artists/${artist.id}/songs?kind=${kind}`), MixDetail)
+    const detail = async (id: string) => body(await get(`/mixes/${id}`), MixDetail)
+    const heart = async (path: string, method: 'PUT' | 'DELETE' = 'PUT') =>
+      expect((await app.inject({ method, url: `/api/v1/me/likes/${path}`, headers: user.headers })).statusCode).toBe(200)
+    const top = await open('top')
+    const played = await open('most-listened')
+    const liked = await open('liked')
+    expect(liked.tracks).toEqual([])
+    expect(played.tracks).toEqual([])
+    const ids = [top.id, played.id, liked.id]
+    for (const id of ids) await heart(`mix/${id}`)
+    expect(await open('liked')).toMatchObject({ id: liked.id, liked: true })
+    expect((await app.inject({ url: `/api/v1/mixes/${liked.id}`, headers: other.headers })).statusCode).toBe(404)
+    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${liked.id}`, headers: other.headers })).statusCode).toBe(404)
+    const start = body(await get('/sync/snapshot'), SyncSnapshotPage)
+    await heart(`track/${one}`)
+    const saved = body(await get(`/sync/changes?since=${start.seq}`), SyncChanges)
+    expect(saved.mixes).toMatchObject([{ id: liked.id, trackCount: 1 }])
+    await insertPlay({ userId: user.id, recordingId: two, startedAt: new Date(), completed: true, msPlayed: 180000 })
+    const listened = body(await get(`/sync/changes?since=${saved.seq}`), SyncChanges)
+    expect(listened.mixes.map(m => m.id).sort()).toEqual([top.id, played.id].sort())
+    await db.insert(artistTopTracks).values({ artistId: artist.id, recordingId: two, source: 'deezer', position: 0 })
+    expect((await detail(top.id)).tracks.map(t => t.id)).toEqual([two])
+    expect((await detail(played.id)).tracks.map(t => t.id)).toEqual([two])
+    expect((await detail(liked.id)).tracks.map(t => t.id)).toEqual([one])
+    expect(body(await get('/me/likes/mix'), MixPage).items.map(m => m.id).sort()).toEqual([...ids].sort())
+    const all = body(await get('/library/items'), LibraryItemPage)
+    expect(all.items.flatMap(item => item.kind === 'mix' ? item.mix.id : []).sort()).toEqual([...ids].sort())
+    await heart(`track/${one}`, 'DELETE')
+    expect(await detail(liked.id)).toMatchObject({ liked: true, tracks: [] })
+    await heart(`mix/${liked.id}`, 'DELETE')
+    expect(await open('liked')).toMatchObject({ id: liked.id, liked: false })
+    expect(body(await get('/me/likes/mix'), MixPage).items.map(m => m.id)).not.toContain(liked.id)
   })
 
   it('lists the discography in sections, with the first releases of each and counts', async () => {

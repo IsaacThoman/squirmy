@@ -1,8 +1,10 @@
+import { artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts'
-import { AudioWaveform, Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
+import { AudioWaveform, Ban, ChevronDown, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router'
-import type { MoreFailure } from '@/api/queries'
+import { Link, useNavigate, useSearchParams } from 'react-router'
+import { useIsExternal } from '@/auth/external'
+import { useArtistSongs, type MoreFailure } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { AlbumCard, ArtistCard, Monogram } from '@/components/music/Cards'
 import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
@@ -61,7 +63,19 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
   const navigate = useNavigate()
   const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   const context = { type: 'artist' as const, id: artist.id, title: artist.name }
-  const actions = useTrackActions(artist.topTracks, context)
+  const external = useIsExternal()
+  const [params, setParams] = useSearchParams()
+  const kind = external ? 'top' : artistSongKinds.find(value => value === params.get('songs')) ?? 'top'
+  const choose = (value: ArtistSongKind) => {
+    const next = new URLSearchParams(params)
+    if (value === 'top') next.delete('songs')
+    else next.set('songs', value)
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
+  const personal = useArtistSongs(artist.id, kind, kind !== 'top')
+  const songs = kind === 'top' ? artist.topTracks : personal.data?.tracks
+  const title = artistSongTitles[kind]
+  const actions = useTrackActions(songs ?? [], context)
   const contributions = artist.composedOrProduced ?? []
   const creditActions = useTrackActions(contributions, context)
   const wants = useAlbumWants()
@@ -112,10 +126,29 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
       <div className="@container flex flex-col gap-10 px-(--gutter) pb-10">
         {blocked && <BlockedArtistBanner name={artist.name} onUnblock={() => library.setArtistBlocked({ id: artist.id, name: artist.name }, false)} />}
 
-        {hasTop && (
-          <section>
-            <SectionHeader title="Top songs" />
-            <div className="-mx-2"><TrackList label="Top songs" tracks={artist.topTracks} variant="compact" header={false} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} {...actions} /></div>
+        {(hasTop || kind !== 'top') && (
+          <section aria-label={title}>
+            <SectionHeader
+              title={external ? title : (
+                <DropdownMenu
+                  align="start"
+                  trigger={(
+                    <button type="button" className="inline-flex items-center gap-1 rounded-md outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11">
+                      {title}<ChevronDown aria-hidden className="size-4 text-muted-foreground" />
+                    </button>
+                  )}
+                  entries={artistSongKinds.map(value => ({ label: artistSongTitles[value], checked: value === kind, onSelect: () => choose(value) }))}
+                />
+              )}
+              href={songs ? `/artist/${artist.id}/songs/${kind}` : undefined}
+            />
+            {songs === undefined
+              ? personal.error
+                ? <LoadError title="These songs didn’t load" error={personal.error} retrying={personal.isFetching} onRetry={() => void personal.refetch()} />
+                : <Spinner label="Loading songs" />
+              : songs.length
+                ? <div className="-mx-2"><TrackList key={kind} label={title} tracks={songs.slice(0, 5)} variant="compact" header={false} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} {...actions} /></div>
+                : <p role="status" className="text-sm text-muted-foreground">{artistSongEmpty[kind]}</p>}
           </section>
         )}
 
