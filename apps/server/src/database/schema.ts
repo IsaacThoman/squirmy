@@ -620,6 +620,12 @@ export const libraryRoots = pgTable('library_roots', {
   name: text('name').notNull(),
   path: text('path').notNull(),
   mode: text('mode').$type<LibraryRootMode>().notNull().default('read_only'),
+  /**
+   * `folder`: a folder on this server's disk. `provider`: the stand-in root of one
+   * acquisition provider's holdings (path `holding:<provider id>`), which has no folder: it
+   * is disabled, never scanned or watched, and listed nowhere an operator picks a folder.
+   */
+  kind: text('kind').$type<'folder' | 'provider'>().notNull().default('folder'),
   /** Path template for managed roots; null means the default template. */
   template: text('template'),
   enabled: boolean('enabled').notNull().default(true),
@@ -681,7 +687,7 @@ export const mediaFiles = pgTable('media_files', {
   matchLocked: boolean('match_locked').notNull().default(false),
   matchConfidence: real('match_confidence'),
   matchSource: text('match_source').$type<MatchSource>(),
-  /** scan | upload | inbox | provider:<provider id> */
+  /** scan | upload | inbox | provider:<provider id> | holding:<provider id> */
   source: text('source').notNull().default('scan'),
   /**
    * A provider delivered the file, so it is cache rather than collection: it never makes
@@ -689,6 +695,18 @@ export const mediaFiles = pgTable('media_files', {
    * Generated, so it cannot drift from `source`.
    */
   cached: boolean('cached').notNull().generatedAlwaysAs(sql`source like 'provider:%'`),
+  /**
+   * A holding: a file a provider keeps that counts as part of the collection, with no file
+   * on this server. `missing_since` is always set on one (the check below), so everything
+   * that asks for a present file leaves it out; here it means "not on this disk", not "a
+   * scan lost it". Details in `acquisition_holdings`.
+   */
+  remote: boolean('remote').notNull().generatedAlwaysAs(sql`source like 'holding:%'`),
+  /**
+   * Part of the collection (`collectionFile`): a holding, or a present file no provider
+   * delivered. Generated, so the membership indexes can be partial on it.
+   */
+  collected: boolean('collected').notNull().generatedAlwaysAs(sql`source like 'holding:%' or (missing_since is null and source not like 'provider:%')`),
   importId: uuid('import_id'),
   /** 0 discovered, 1 tags read (playable), 2 audio hash and loudness done. */
   probeStage: smallint('probe_stage').notNull().default(0),
@@ -725,11 +743,14 @@ export const mediaFiles = pgTable('media_files', {
   index('media_files_present_recent').on(t.addedAt, t.id).where(sql`${t.missingSince} is null`),
   index('media_files_present_album').on(t.albumId, t.addedAt, t.id).where(sql`${t.missingSince} is null`),
   index('media_files_present_recording').on(t.recordingId, t.addedAt, t.id).where(sql`${t.missingSince} is null`),
-  // Present collection files only: library membership and its "recently added" walks.
-  index('media_files_collection_recent').on(t.addedAt, t.id).where(sql`${t.missingSince} is null and not ${t.cached}`),
-  index('media_files_collection_album').on(t.albumId, t.addedAt, t.id).where(sql`${t.missingSince} is null and not ${t.cached}`),
-  index('media_files_collection_recording').on(t.recordingId, t.addedAt, t.id).where(sql`${t.missingSince} is null and not ${t.cached}`),
+  // Collection files only (holdings included): library membership and its "recently added" walks.
+  index('media_files_collection_recent').on(t.addedAt, t.id).where(sql`${t.collected}`),
+  index('media_files_collection_album').on(t.albumId, t.addedAt, t.id).where(sql`${t.collected}`),
+  index('media_files_collection_recording').on(t.recordingId, t.addedAt, t.id).where(sql`${t.collected}`),
+  // Holdings only: which recordings a provider's collection covers.
+  index('media_files_remote_recording').on(t.recordingId).where(sql`${t.remote}`),
   index('media_files_import').on(t.importId),
+  check('media_files_remote_not_present', sql`${t.source} not like 'holding:%' or ${t.missingSince} is not null`),
 ])
 
 /** File credits follow the file's current recording, including after a manual rematch. */
@@ -1384,9 +1405,72 @@ export const acquisitionProviders = pgTable('acquisition_providers', {
    * epoch count, so a fixed provider is asked again for what an older one could not supply.
    */
   missEpoch: integer('miss_epoch').notNull().default(0),
+  /**
+   * Set for a managed provider: the adapter the desktop app runs for it, under this row's id
+   * as its instance id. `baseUrl` and the secret then come from the desktop app. Null for a
+   * custom provider.
+   */
+  adapterId: text('adapter_id'),
+  /**
+   * The values the admin entered for the settings the provider declares, by field key,
+   * without `secret` fields. The provider holds them in memory only, so they are sent again
+   * whenever it says it is not configured. Null when none were saved.
+   */
+  settings: jsonb('settings').$type<Record<string, string | number | boolean>>(),
+  /** The `secret` fields' values: an encrypted JSON object by field key. Null when there are none. */
+  settingsSecretEncrypted: text('settings_secret_encrypted'),
+  /**
+   * The admin's choice that what this provider holds is part of the collection (holdings.ts).
+   * Only ever on for a provider whose capabilities declare `holdings`.
+   */
+  includeInCollection: boolean('include_in_collection').notNull().default(false),
+  /**
+   * Progress of the holdings sync, so a restarted run resumes: `run` numbers the runs (rows
+   * a full run did not see are removed), `cursor` is the next page of the run in progress,
+   * `full` whether that run lists everything, `checkpoint` what the provider gave at the end
+   * of the last finished run, and `revision` the capabilities revision that run answered.
+   */
+  holdingsRun: integer('holdings_run').notNull().default(0),
+  holdingsCursor: text('holdings_cursor'),
+  holdingsRunning: boolean('holdings_running').notNull().default(false),
+  holdingsFull: boolean('holdings_full').notNull().default(false),
+  holdingsCheckpoint: text('holdings_checkpoint'),
+  holdingsRevision: text('holdings_revision'),
+  holdingsSyncedAt: at('holdings_synced_at'),
+  holdingsError: text('holdings_error'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })
+
+/**
+ * What a holding (`media_files.remote`) is at its provider. One row per holding file; the
+ * provider's listing is the truth and the sync (holdings.ts) follows it.
+ */
+export const acquisitionHoldings = pgTable('acquisition_holdings', {
+  fileId: uuid('file_id').primaryKey().references(() => mediaFiles.id, { onDelete: 'cascade' }),
+  providerId: uuid('provider_id').notNull().references(() => acquisitionProviders.id, { onDelete: 'cascade' }),
+  /** The provider's id for the item, and its opaque version: unchanged means nothing to do. */
+  itemId: text('item_id').notNull(),
+  version: text('version'),
+  /** A checksum or ETag, when the provider gives one: reconnects an item that moved. */
+  contentId: text('content_id'),
+  /** The `ProviderOffer` a fetch of it sends back, built from the listing. */
+  offer: jsonb('offer').$type<Record<string, unknown>>().notNull(),
+  /** `artwork.id` from the listing, shared by an album's items. */
+  artworkRef: text('artwork_ref'),
+  /** The sync run that last listed it. */
+  seenRun: integer('seen_run').notNull().default(0),
+  /**
+   * The sync run that created its row. A full listing reconnects a moved item only once it
+   * has ended, to a row this run created, since only then is it known which rows went away.
+   */
+  addedRun: integer('added_run'),
+  /** After a failed fetch: not covered again before this. */
+  retryAfter: at('retry_after'),
+}, (t) => [
+  uniqueIndex('acquisition_holdings_item').on(t.providerId, t.itemId),
+  index('acquisition_holdings_content').on(t.providerId, t.contentId).where(sql`${t.contentId} is not null`),
+])
 
 export const acquisitionJobs = pgTable('acquisition_jobs', {
   id: id(),
@@ -1425,6 +1509,12 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
    * that, and only a failing streak that began before then is ended by the delivery.
    */
   deliveredAt: at('delivered_at'),
+  /**
+   * Set when the job fetches a holding (the id of its `media_files` row, kept after the row
+   * goes): its provider and offer are the holding's, its failures record no misses, and its
+   * delivery is checked by the holding rule (verify.ts).
+   */
+  holdingFileId: uuid('holding_file_id'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
   completedAt: at('completed_at'),

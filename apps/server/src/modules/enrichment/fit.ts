@@ -72,7 +72,7 @@ export async function fitStrayRecordings(tx: Transaction, albumId: string): Prom
       union all
       select s.id, s.title, s.duration_ms, s.isrcs, 'album', null, null, 1
       from media_files f join recordings s on s.id = f.recording_id
-      where f.album_id = ${albumId} and f.missing_since is null and ${stub}
+      where f.album_id = ${albumId} and (f.missing_since is null or f.remote) and ${stub}
       ${isrcs.length === 0 ? sql`` : sql`union all
       select s.id, s.title, s.duration_ms, s.isrcs, case when ${noFiles} then 'loose' else 'owned' end, null, null, 2
       from recordings s where s.isrcs && ${textArray(isrcs)} and ${stub}`}
@@ -119,7 +119,7 @@ async function joinHeldCopies(tx: Transaction, tracks: readonly TrackRef[]): Pro
   const bare = await tx.execute<{ id: string }>(sql`
     select r.id from recordings r
     where r.id = any(${uuidArray(tracks.map((track) => track.id))}) and r.isrcs <> '{}'
-      and not exists (select 1 from media_files f where f.recording_id = r.id and f.missing_since is null)`)
+      and not exists (select 1 from media_files f where f.recording_id = r.id and (f.missing_since is null or f.remote))`)
   let merged = 0
   for (const { id } of bare) {
     const track = tracks.find((one) => one.id === id)!
@@ -127,7 +127,7 @@ async function joinHeldCopies(tx: Transaction, tracks: readonly TrackRef[]): Pro
       select s.id, s.title, s.duration_ms as "durationMs", s.isrcs, null::smallint as disc, null::smallint as position
       from recordings s
       where s.isrcs && ${textArray([...track.isrcs])} and s.mbid is not null and s.merged_into_id is null and s.id <> ${id}
-        and exists (select 1 from media_files f where f.recording_id = s.id and f.missing_since is null)`)
+        and exists (select 1 from media_files f where f.recording_id = s.id and (f.missing_since is null or f.remote))`)
     const copy = identifyTrack({ ...track, disc: null, position: null }, held)
     if (!copy || !copy.isrcs.some((isrc) => track.isrcs.includes(isrc))) continue
     await mergeRecording(id, copy.id, tx)
@@ -163,7 +163,7 @@ export async function standInsFor(tx: Transaction, albumId: string, release: MbR
     union all
     select s.id, s.title, s.duration_ms, s.isrcs, null, null
     from media_files f join recordings s on s.id = f.recording_id
-    where f.album_id = ${albumId} and f.missing_since is null and s.mbid is null and s.merged_into_id is null`)
+    where f.album_id = ${albumId} and (f.missing_since is null or f.remote) and s.mbid is null and s.merged_into_id is null`)
   const adopted = new Map<string, { id: string; isrcs: string[] }>()
   if (locals.length === 0) return adopted
   const incoming: TrackRef[] = release.mediums.flatMap((medium) => medium.tracks.map((track) => ({
@@ -198,7 +198,7 @@ export async function hasStrayFiles(albumId: string, executor: Executor = db): P
   const [row] = await executor.execute<{ found: boolean }>(sql`
     select exists (
       select 1 from albums a
-      join media_files f on f.album_id = a.id and f.missing_since is null
+      join media_files f on f.album_id = a.id and (f.missing_since is null or f.remote)
       join recordings r on r.id = f.recording_id and r.mbid is null and r.merged_into_id is null
       where a.id = ${albumId}
         and not exists (select 1 from release_tracks rt where rt.release_id = ${canonicalRelease('a')} and rt.recording_id = r.id)

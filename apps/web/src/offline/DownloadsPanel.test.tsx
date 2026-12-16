@@ -42,7 +42,7 @@ describe('DownloadsPanel', () => {
 
     renderWithApp(
       <OnDemandContext value={{ viewer: { role: 'member', canAcquire: false, blockedArtistIds: [artistBlockedSong.artists[0]!.id] } }}>
-        <OfflineDownloadsContext value={{ store, error: null, download: vi.fn(async () => {}) }}>
+        <OfflineDownloadsContext value={{ store, canDownload: true, error: null, download: vi.fn(async () => {}) }}>
           <DownloadsPanel />
         </OfflineDownloadsContext>
       </OnDemandContext>,

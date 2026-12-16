@@ -8,10 +8,13 @@ import { Id, page, PageQuery } from './common.js'
  * - `on_demand`: no file yet, but an acquisition provider can supply one. For a requester
  *   it looks and plays exactly like `server` (the queue entry is `preparing` until the
  *   file arrives, shown as buffering); for anyone else it is unavailable.
+ * - `remote`: no file on the server, but a provider keeps one for the operator and its
+ *   holdings count as part of the collection. It looks and plays like `server` for
+ *   everyone, requester or not; the queue entry is `preparing` until the file arrives.
  * - `none`: no file and no provider covers it. Unavailable for everyone.
  * Unavailable tracks are gray, do not start, and are labelled "Not available".
  */
-export const TrackAvailability = z.enum(['none', 'on_demand', 'server'])
+export const TrackAvailability = z.enum(['none', 'on_demand', 'remote', 'server'])
 export type TrackAvailability = z.infer<typeof TrackAvailability>
 
 /**

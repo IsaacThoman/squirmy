@@ -99,7 +99,7 @@ async function matchBatch(tx: Transaction, ids: string[]): Promise<Matched[]> {
         select a.id as album_id, coalesce(a.title_key = split_part(p.album_key, '|', 2), false) as exact
         from (
           select f.album_id, 0 as priority
-          from media_files f where f.recording_id = r.id and f.missing_since is null
+          from media_files f where f.recording_id = r.id and (f.missing_since is null or f.remote)
           union all
           select rl.album_id, 1 from release_tracks rt join releases rl on rl.id = rt.release_id where rt.recording_id = r.id
           union all

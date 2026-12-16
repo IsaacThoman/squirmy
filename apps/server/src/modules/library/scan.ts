@@ -310,7 +310,9 @@ export async function purgeMissing(): Promise<number> {
   const cutoff = new Date(Date.now() - missingFileGraceDays * 24 * 60 * 60 * 1000)
   const purged = await db.transaction(async (tx) => {
     await lockCatalog(tx)
-    const deleted = await tx.delete(mediaFiles).where(and(isNotNull(mediaFiles.missingSince), lte(mediaFiles.missingSince, cutoff))).returning({ id: mediaFiles.id })
+    // Never a holding: `missing_since` on one says the file is at its provider, not lost,
+    // and only the holdings sync removes it.
+    const deleted = await tx.delete(mediaFiles).where(and(isNotNull(mediaFiles.missingSince), lte(mediaFiles.missingSince, cutoff), eq(mediaFiles.remote, false))).returning({ id: mediaFiles.id })
     if (deleted.length > 0) await removeOrphans(tx)
     return deleted.length
   })

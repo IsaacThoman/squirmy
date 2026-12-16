@@ -242,12 +242,12 @@ export async function upsertRelease(tx: Transaction, release: MbRelease, adoptio
     releaseId = newId()
     await tx.insert(releases).values({ id: releaseId, ...releaseValues })
   }
-  const owned = sql`exists (select 1 from ${mediaFiles} f where f.album_id = ${albums.id} and f.missing_since is null)`
+  const owned = sql`exists (select 1 from ${mediaFiles} f where f.album_id = ${albums.id} and (f.missing_since is null or f.remote))`
   const moving = options.movingFileIds?.length ? sql`and not (f.id = any(${uuidArray([...options.movingFileIds])}))` : sql``
   const held = sql`exists (
     select 1 from ${releases} current join ${mediaFiles} f on f.release_id = current.id
     where current.id = ${albums.canonicalReleaseId} and current.id <> ${releaseId} and current.mbid is not null
-      and f.missing_since is null ${moving})`
+      and (f.missing_since is null or f.remote) ${moving})`
   await tx.update(albums).set({ canonicalReleaseId: releaseId })
     .where(and(eq(albums.id, albumId), options.canonical === 'unless-owned' ? sql`not ${owned}` : options.canonical === 'unless-held' ? sql`not ${held}` : undefined))
 

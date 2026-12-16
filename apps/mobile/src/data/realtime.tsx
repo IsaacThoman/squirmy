@@ -25,13 +25,14 @@ type Keys = readonly (readonly unknown[])[];
  * `own`: the echo of a change this device made, whose result it already shows. `seq`: where
  * the server's sync log stood once it recorded the message (the library store catches up to it).
  */
-type MessageInfo = { own: boolean; seq?: string };
+type TrackFavorite = { trackId: string; liked: boolean };
+type MessageInfo = { own: boolean; seq?: string; favorite?: TrackFavorite };
 type InvalidateListener = (keys: Keys, info: MessageInfo) => void;
 /** Called after the cache took the changes in, with what they set. */
 type ChangesListener = (plan: ChangePlan, info: EntityChangeInfo) => void;
 
 type Realtime = {
-  /** The signed-in user's socket, shared with the session client. Null while signed out. */
+  /** The signed-in Squirmy user's socket. External accounts keep a local session. */
   socket: SquirmySocket | null;
   /**
    * The socket has been down for a few seconds and no request since was answered; only
@@ -40,6 +41,8 @@ type Realtime = {
   offline: boolean;
   /** Calls `listener` with the keys of every `invalidate` the server sends. */
   onInvalidate: (listener: InvalidateListener) => () => void;
+  /** Deliver changes to local subscribers for accounts with no server socket. */
+  emitExternalInvalidation: (keys: Keys, favorite?: TrackFavorite) => void;
   /** Calls `listener` for every batch of `changes` the server sends, once the cache has them. */
   onChanges: (listener: ChangesListener) => () => void;
   /**
@@ -66,6 +69,7 @@ const staleAfterMs = HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS;
 
 const RealtimeContext = createContext<Realtime>({
   socket: null, offline: false, onInvalidate: () => () => undefined, onChanges: () => () => undefined, expectEcho: () => undefined, setPlayingHere: () => undefined,
+  emitExternalInvalidation: () => undefined,
   holdOpen: () => () => undefined,
 });
 
@@ -85,10 +89,11 @@ const batchMs = 100;
  * which is not offline.
  */
 export function RealtimeProvider({ children }: PropsWithChildren) {
-  const { state, reach } = useAccount();
+  const { state, reach, api } = useAccount();
   const queryClient = useQueryClient();
   const serverUrl = state.status === 'signedIn' ? state.server.url : null;
-  const token = state.status === 'signedIn' ? state.token : null;
+  const external = state.status === 'signedIn' && state.server.external ? api : null;
+  const token = state.status === 'signedIn' && !state.server.external ? state.token : null;
   // Tagged with the session it was opened for: in the render that switches accounts the old
   // one is still in state, and nothing may be built on it for the new account.
   const [opened, setOpened] = useState<{ socket: SquirmySocket; session: string } | null>(null);
@@ -96,24 +101,102 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
   const socket = opened && opened.session === session ? opened.socket : null;
   const [offline, setOffline] = useState(false);
   const [listeners] = useState(() => new Set<InvalidateListener>());
+  const [emitExternalInvalidation] = useState(() => (keys: Keys, favorite?: TrackFavorite) => {
+    for (const listener of [...listeners]) listener(keys, { own: false, favorite });
+  });
   const [changeListeners] = useState(() => new Set<ChangesListener>());
   const [echoes] = useState(() => new Echoes());
   const playingHere = useRef(false);
   const presence = useRef<BackgroundPresence | null>(null);
+  const resumeChecks = useRef<(() => void) | null>(null);
   const [setPlayingHere] = useState(() => (playing: boolean) => {
+    const started = !playingHere.current && playing;
     playingHere.current = playing;
     presence.current?.setPlaying(playing);
+    if (started) resumeChecks.current?.();
   });
   // Holds outlive a new socket: each is taken on the one open when it was asked for, and on the next.
   const holds = useRef(new Set<{ releases: (() => void)[] }>());
   const [holdOpen] = useState(() => () => {
     const hold = { releases: presence.current ? [presence.current.hold()] : [] };
     holds.current.add(hold);
+    resumeChecks.current?.();
     return () => {
       holds.current.delete(hold);
       hold.releases.forEach(release => release());
     };
   });
+
+  // External accounts have no socket heartbeat. Only a failed request or a disconnected
+  // network makes them offline. A quiet server can stay reachable indefinitely, including
+  // over a LAN that has no internet access.
+  useEffect(() => {
+    if (!external) return;
+    let disposed = false;
+    let checking = false;
+    let disconnected = false;
+    let foreground = AppState.currentState !== 'background';
+    let unavailable = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // A download can keep playing through a dead zone with the screen locked. Resume
+    // streaming and submit the plays as soon as the network returns, even in the car.
+    const active = () => foreground || playingHere.current || holds.current.size > 0 || getCarPlayState().connected;
+    const check = () => {
+      if (disposed || disconnected || checking || !active()) return;
+      checking = true;
+      void external.auth.me().then(() => update(false), () => update(true)).finally(() => { checking = false; });
+    };
+    const update = (down: boolean) => {
+      if (disposed) return;
+      clearTimeout(retry);
+      down ||= disconnected;
+      const recovered = unavailable && !down;
+      unavailable = down;
+      setOffline(down);
+      if (recovered) void refreshAfterReconnect(queryClient);
+      if (unavailable && active() && !disconnected) retry = setTimeout(check, 15_000);
+    };
+    const resume = () => { if (unavailable) check(); };
+    resumeChecks.current = resume;
+    const stopCarPlay = subscribeCarPlay(resume);
+    const follow = () => update((reach.failedAt ?? -1) > (reach.answeredAt ?? -1));
+    const answers = reach.subscribe(follow);
+    follow();
+    const app = AppState.addEventListener('change', status => {
+      if (status === 'background') {
+        foreground = false;
+        if (!active()) clearTimeout(retry);
+      } else if (status === 'active' && !foreground) {
+        foreground = true;
+        if (unavailable) check();
+        else void refreshAfterReconnect(queryClient);
+      }
+    });
+    const networkChanged = ({ isConnected }: Network.NetworkState) => {
+      if (disposed || isConnected === undefined) return;
+      disconnected = !isConnected;
+      if (disconnected) update(true);
+      else if (unavailable) check();
+    };
+    let notified = false;
+    const network = Network.addNetworkStateListener(state => {
+      notified = true;
+      networkChanged(state);
+    });
+    void Network.getNetworkStateAsync().then(state => {
+      if (!notified) networkChanged(state);
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      resumeChecks.current = null;
+      stopCarPlay();
+      clearTimeout(retry);
+      answers();
+      app.remove();
+      network.remove();
+      setOffline(false);
+    };
+  }, [external, queryClient, reach]);
 
   useEffect(() => {
     if (!serverUrl || !token) return;
@@ -284,6 +367,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
   const value = useMemo<Realtime>(() => ({
     socket,
     offline,
+    emitExternalInvalidation,
     onInvalidate: listener => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -295,7 +379,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     expectEcho: echoes.expect,
     setPlayingHere,
     holdOpen,
-  }), [changeListeners, echoes, holdOpen, listeners, offline, setPlayingHere, socket]);
+  }), [changeListeners, echoes, emitExternalInvalidation, holdOpen, listeners, offline, setPlayingHere, socket]);
 
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
 }

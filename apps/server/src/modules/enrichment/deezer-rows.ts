@@ -101,7 +101,7 @@ async function deezerRecordingRow(tx: Transaction, track: DeezerTrack, artistRow
   if (!existing && isrc) {
     const same = await tx.execute<{ id: string }>(sql`
       select r.id from recordings r where r.isrcs @> array[${isrc}]::text[] and r.merged_into_id is null
-      order by exists (select 1 from media_files f where f.recording_id = r.id and f.missing_since is null) desc, r.mbid is not null desc, r.id
+      order by exists (select 1 from media_files f where f.recording_id = r.id and (f.missing_since is null or f.remote)) desc, r.mbid is not null desc, r.id
       limit 2`)
     // Two rows with one ISRC are already a muddle (a re-release counted as a new
     // recording); a third would not help, but neither would guessing between them.
@@ -419,7 +419,7 @@ async function deezerTrackAlbumRow(tx: Transaction, albumArtistId: string, credi
   const rows = await tx.execute<{ id: string; title: string; type: string }>(sql`
     select a.id, a.title, a.type from albums a
     where a.primary_artist_id = ${albumArtistId} and a.merged_into_id is null
-    order by exists (select 1 from media_files f where f.album_id = a.id and f.missing_since is null) desc,
+    order by exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) desc,
       a.mbid is not null desc, (a.type = ${type}) desc, a.detail_level desc, a.id`)
   const same = rows.find((row) => releaseKey(row.title) === key)
   const id = same?.id ?? newId()
@@ -523,7 +523,7 @@ async function topTrackRecording(tx: Transaction, artistId: string, track: Deeze
     where r.merged_into_id is null
       and (${hasIsrc ?? sql`false`} or (r.primary_artist_id = ${artistId} and r.match_key = ${creditKey(track.artist.name, track.title)}))
     order by ${hasIsrc ? sql`${hasIsrc} desc,` : sql``}
-      exists (select 1 from media_files f where f.recording_id = r.id and f.missing_since is null) desc,
+      exists (select 1 from media_files f where f.recording_id = r.id and (f.missing_since is null or f.remote)) desc,
       r.mbid is not null desc, r.id
     limit 1`)
   if (known) {

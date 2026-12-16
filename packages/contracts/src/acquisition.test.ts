@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  AcquireQuery, AcquisitionJob, AcquisitionPolicy, AcquisitionUsage, ClearAcquisitionCacheRequest, ClearAcquisitionCacheResponse, CreateAcquisitionProviderRequest, ProviderOffer, UpdateAcquisitionPolicy,
+  AcquireQuery, AcquisitionJob, AcquisitionPolicy, AcquisitionUsage, ClearAcquisitionCacheRequest, ClearAcquisitionCacheResponse, CreateAcquisitionProviderRequest, CreateCustomProviderRequest, ProviderCapabilities, ProviderOffer, ProviderSettingFields, UpdateAcquisitionPolicy,
   UpdateAcquisitionProviderRequest,
 } from './acquisition.js'
 
@@ -15,8 +15,28 @@ describe('acquisition patches', () => {
 
   it('can change everything a provider or the policy stores', () => {
     // Coverage comes from the provider's capabilities on create; a patch can only override it.
-    expect(Object.keys(UpdateAcquisitionProviderRequest.shape).sort()).toEqual([...Object.keys(CreateAcquisitionProviderRequest.shape), 'coverage'].sort())
+    // Settings are saved once the provider has said which it takes.
+    expect(Object.keys(UpdateAcquisitionProviderRequest.shape).sort()).toEqual([...Object.keys(CreateCustomProviderRequest.shape), 'coverage', 'includeInCollection', 'settings'].sort())
     expect(Object.keys(UpdateAcquisitionPolicy.shape).sort()).toEqual(Object.keys(AcquisitionPolicy.shape).sort())
+  })
+
+  it('reads a create request as a managed provider when it names an adapter, and as a custom one otherwise', () => {
+    expect(CreateAcquisitionProviderRequest.parse({ adapterId: 'cold-storage' })).toEqual({ adapterId: 'cold-storage', settings: {} })
+    expect(CreateAcquisitionProviderRequest.parse({ name: ' Shelf ', baseUrl: 'http://shelf.lan:4800', secret: 'long-enough' }))
+      .toEqual({ name: 'Shelf', baseUrl: 'http://shelf.lan:4800', secret: 'long-enough', enabled: true, priority: 0 })
+    expect(CreateAcquisitionProviderRequest.safeParse({ adapterId: 'Cold Storage', settings: {} }).success).toBe(false)
+    expect(CreateAcquisitionProviderRequest.safeParse({ name: 'Shelf' }).success).toBe(false)
+  })
+
+  it('reads the settings a provider declares, and refuses repeated keys or more than 24', () => {
+    const field = { key: 'folder', label: 'Folder', type: 'folder' }
+    const capabilities = { protocol: 1, name: 'Folder', coverage: 'must_resolve', kinds: ['recording'] }
+    expect(ProviderCapabilities.parse(capabilities).settings).toBeUndefined()
+    expect(ProviderCapabilities.parse({ ...capabilities, settings: { configured: false, fields: [field] } }).settings)
+      .toEqual({ configured: false, fields: [{ ...field, required: false }] })
+    expect(ProviderSettingFields.safeParse([field, field]).success).toBe(false)
+    expect(ProviderSettingFields.safeParse([{ ...field, key: 'Folder' }]).success).toBe(false)
+    expect(ProviderSettingFields.safeParse(Array.from({ length: 25 }, (_, index) => ({ ...field, key: `field${index}` }))).success).toBe(false)
   })
 
   it('reads a priced offer, which the server then ignores', () => {

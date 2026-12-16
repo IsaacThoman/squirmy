@@ -34,7 +34,7 @@ function hexToRgb(hex: string): Rgb {
   return [1, 3, 5].map(start => parseInt(value.slice(start, start + 2), 16) / 255) as Rgb
 }
 
-function rgbToHex(rgb: Rgb): string {
+export function rgbToHex(rgb: Rgb): string {
   return `#${rgb.map(channel => Math.round(Math.min(1, Math.max(0, channel)) * 255).toString(16).padStart(2, '0')).join('')}`
 }
 

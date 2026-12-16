@@ -10,11 +10,23 @@ import { track } from '../library-store/testRows';
 import { HttpReach } from './reachability';
 import { RealtimeProvider, useRealtime, useScanProgress } from './realtime';
 
-const mocks = vi.hoisted(() => ({ account: vi.fn(), io: vi.fn() }));
+const mocks = vi.hoisted(() => ({ account: vi.fn(), io: vi.fn(), network: vi.fn(), app: vi.fn() }));
 vi.mock('../account/AccountProvider', () => ({ useAccount: mocks.account }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
-vi.mock('expo-network', () => ({ addNetworkStateListener: () => ({ remove: () => undefined }) }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
+vi.mock('expo-network', () => ({
+  addNetworkStateListener: (listener: (state: { isConnected: boolean }) => void) => {
+    mocks.network.mockImplementation(listener);
+    return { remove: () => mocks.network.mockReset() };
+  },
+  getNetworkStateAsync: async () => ({ isConnected: true }),
+}));
+vi.mock('react-native', () => ({ AppState: {
+  currentState: 'active',
+  addEventListener: (_event: string, listener: (state: string) => void) => {
+    mocks.app.mockImplementation(listener);
+    return { remove: () => mocks.app.mockReset() };
+  },
+} }));
 vi.mock('./nativeSocket', () => ({ socketTransports: () => undefined }));
 vi.mock('../carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: () => () => undefined }));
 
@@ -69,6 +81,74 @@ describe('realtime entity batches', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('keeps an external server online while idle and recovers from a network change without opening a socket', async () => {
+    const reach = new HttpReach();
+    const me = vi.fn().mockResolvedValue({});
+    mocks.io.mockClear();
+    mocks.account.mockReturnValue({
+      state: { status: 'signedIn', server: { url: 'https://example.test', external: { kind: 'subsonic' } }, token: 'example' },
+      api: { auth: { me } }, reach,
+    });
+    const client = new QueryClient();
+    let last!: ReturnType<typeof useRealtime>;
+    function Probe() {
+      last = useRealtime();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}>
+        <RealtimeProvider><Probe /></RealtimeProvider>
+      </QueryClientProvider>));
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(mocks.io).not.toHaveBeenCalled();
+      expect(last).toMatchObject({ socket: null, offline: false });
+      const notify = last.emitExternalInvalidation;
+      const listener = vi.fn();
+      const unsubscribe = last.onInvalidate(listener);
+      const changes = [queryKeys.playlists()];
+      notify(changes);
+      expect(listener).toHaveBeenCalledWith(changes, { own: false });
+      unsubscribe();
+      await act(async () => { mocks.network({ isConnected: false }); });
+      expect(last.offline).toBe(true);
+      expect(last.emitExternalInvalidation).toBe(notify);
+      notify(changes);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(me).not.toHaveBeenCalled();
+      await act(async () => { mocks.network({ isConnected: true }); });
+      expect(me).toHaveBeenCalledOnce();
+      expect(last.offline).toBe(false);
+      const fail = reach.watch(async () => { throw new TypeError('Network unavailable'); });
+      await act(async () => {
+        await fail('/album', { method: 'GET', headers: {}, credentials: 'omit' }).catch(() => undefined);
+      });
+      expect(last.offline).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(me).toHaveBeenCalledTimes(2);
+      expect(last.offline).toBe(false);
+      await act(async () => {
+        mocks.app('background');
+        mocks.network({ isConnected: false });
+        mocks.network({ isConnected: true });
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(me).toHaveBeenCalledTimes(2);
+      expect(last.offline).toBe(true);
+      await act(async () => { last.setPlayingHere(true); });
+      expect(me).toHaveBeenCalledTimes(3);
+      expect(last.offline).toBe(false);
+      await act(async () => {
+        mocks.network({ isConnected: false });
+        mocks.network({ isConnected: true });
+      });
+      expect(me).toHaveBeenCalledTimes(4);
+      expect(last.offline).toBe(false);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('applies remote, local and remote patches in arrival order with independent refetch policy', async () => {

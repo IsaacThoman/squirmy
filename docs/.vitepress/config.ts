@@ -59,6 +59,7 @@ const sidebar = [
     collapsed: true,
     items: [
       { text: 'Product plan', link: '/plan' },
+      { text: 'Other music servers', link: '/other-music-servers' },
       { text: 'Architecture', link: '/architecture' },
       { text: 'Roadmap', link: '/roadmap' },
       { text: 'Provider protocol', link: '/provider-protocol' },

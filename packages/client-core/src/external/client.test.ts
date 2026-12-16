@@ -1,0 +1,89 @@
+import { describe, expect, it, vi } from 'vitest'
+import { artworkUrl, publicArtworkUrl, registerExternalArtwork, type FetchLike } from '../api/client.js'
+import { createExternalClient, externalUser } from './client.js'
+import { externalIds } from './identity.js'
+import type { ExternalAccount } from './types.js'
+
+const baseUrl = 'https://example.org/music'
+const account: ExternalAccount = {
+  kind: 'subsonic', username: 'Alex', userId: 'alex', serverId: 'one', deviceId: 'phone',
+  libraryId: 'folder', serverName: 'Music', version: '1.16.1', canDownload: true,
+}
+
+function setup() {
+  const saved = new Map<string, string>()
+  const storage = { get: (key: string) => saved.get(key) ?? null, set: (key: string, value: string) => { saved.set(key, value) } }
+  const fetch = vi.fn<FetchLike>()
+  const connect = () => createExternalClient({ account, baseUrl, token: 'key:private-credential', randomUUID: () => 'salt', storage, fetch })
+  return { saved, storage, fetch, connect }
+}
+
+describe('external account isolation', () => {
+  it('restores a later-page pin on page one, shows it once, and removes the saved preview on unpin', async () => {
+    const { connect, saved } = setup()
+    const artist = { id: '00000000-0000-8000-8000-000000000001', name: 'Late', image: null, mbid: null, inLibrary: true, blocked: false }
+    const login = () => {
+      const api = connect()
+      api.catalog.albums = async () => ({ items: [], nextCursor: null })
+      api.userdata.playlists = async () => ({ items: [], nextCursor: null })
+      api.catalog.artists = async query => query?.cursor
+        ? { items: [artist], nextCursor: null }
+        : { items: [], nextCursor: '1' }
+      return api
+    }
+    const initial = login()
+    await initial.userdata.pin('artist', artist.id)
+    initial.external.rememberPin!({ kind: 'artist', artist, pinned: true, playedAt: null })
+    const api = login()
+    const first = await api.catalog.items({ sort: 'recent' })
+    expect(first.items[0]).toMatchObject({ kind: 'artist', artist, pinned: true })
+    const next = await api.catalog.items({ sort: 'recent', cursor: first.nextCursor! })
+    expect(next.items).toEqual([])
+    await api.userdata.unpin('artist', artist.id)
+    expect(saved.get('pinPreviews')).toEqual('[]')
+    expect((await login().catalog.items({ sort: 'recent' })).items).toEqual([expect.objectContaining({ kind: 'liked' })])
+  })
+
+  it('keeps catalog IDs stable across launches and distinct across accounts, libraries, servers and media types', () => {
+    const { storage } = setup()
+    const user = externalUser(baseUrl, account)
+    for (const variant of [{ kind: 'jellyfin' as const }, { serverId: 'two' }, { userId: 'other' }, { libraryId: 'other' }]) {
+      expect(externalUser(baseUrl, { ...account, ...variant }).id).not.toBe(user.id)
+    }
+    expect(externalUser(baseUrl + '/other', account).id).not.toBe(user.id)
+    const { id } = externalIds(user.id, storage)
+    const key = id('album', 'disc/7?édition=上')
+    expect(key[14]).toBe('8')
+    expect(key).not.toEqual(id('artist', 'disc/7?édition=上'))
+    expect(externalIds(user.id, storage).remote(key)).toEqual('disc/7?édition=上')
+    expect(() => externalIds(user.id, setup().storage).remote(key)).toThrow('Open the item again')
+  })
+
+  it('never sends a native-only request or saves a credential with device preferences', async () => {
+    const { saved, connect, fetch } = setup()
+    const api = connect()
+    await expect(api.sessions.devices()).rejects.toMatchObject({ status: 501 })
+    await api.userdata.updateSettings({ showRatings: true })
+    expect((await connect().userdata.settings()).showRatings).toBe(true)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(JSON.stringify([...saved])).not.toContain('private-credential')
+  })
+
+  it('reuses a cover only within its registration, even with overlapping same-host cleanups', () => {
+    const { storage } = setup()
+    const id = externalIds('account', storage).id('artwork', '7')
+    const cover = { id, color: null, thumbhash: null }
+    const first = { artwork: vi.fn(() => 'private-one') }
+    const release = registerExternalArtwork(baseUrl, first)
+    expect(publicArtworkUrl(baseUrl, cover, 300)).toBeNull()
+    expect(first.artwork).not.toHaveBeenCalled()
+    expect(artworkUrl(baseUrl, cover, 300)).toBe('private-one')
+    expect(artworkUrl(baseUrl, cover, 300)).toBe('private-one')
+    expect(first.artwork).toHaveBeenCalledTimes(1)
+    const next = registerExternalArtwork(baseUrl, { artwork: () => 'private-two' })
+    release()
+    expect(artworkUrl(baseUrl, cover, 300)).toBe('private-two')
+    next()
+    expect(artworkUrl(baseUrl, cover, 300)).toBeNull()
+  })
+})

@@ -471,7 +471,7 @@ extension AppModel {
     if track.blocked { return "Song blocked" }
     if track.explicit == true, user?.allowsExplicit == false { return "Explicit content is off" }
     switch track.availability {
-    case .server: return nil
+    case .server, .remote: return nil
     case .onDemand: return user?.isRequester == true ? nil : "Not available"
     case .none: return "Not available"
     }

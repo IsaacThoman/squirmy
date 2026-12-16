@@ -269,7 +269,7 @@ describe('QueueContent', () => {
     expect(screen.getByRole('button', { name: 'Shuffle' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('waits three seconds before spinning the current row in the queue and clears immediately when playback starts', () => {
+  it('waits six seconds before spinning the current row in the queue and clears immediately when playback starts', () => {
     vi.useFakeTimers()
     try {
       const preparing = { ...items[0], entry: { ...items[0].entry, id: 'e-current-wait', state: 'preparing' as const } }

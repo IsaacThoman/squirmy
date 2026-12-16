@@ -91,7 +91,7 @@ async function linkTracksByIsrc(albumId: string): Promise<Map<number, number>> {
   const missing = await db.execute<{ id: string; isrc: string }>(sql`
     select distinct on (r.id) r.id, r.isrcs[1] as isrc
     from media_files f join recordings r on r.id = f.recording_id
-    where f.album_id = ${albumId} and f.missing_since is null and cardinality(r.isrcs) > 0
+    where f.album_id = ${albumId} and (f.missing_since is null or f.remote) and cardinality(r.isrcs) > 0
       and not exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'recording' and e.entity_id = r.id)
     order by r.id limit ${isrcLookups}`)
   const votes = new Map<number, number>()
@@ -153,7 +153,7 @@ async function addDescription(albumId: string, album: { mbid: string | null; des
 async function queueLyrics(albumId: string) {
   const rows = await db.execute<{ id: string }>(sql`
     select distinct f.recording_id as id from media_files f
-    where f.album_id = ${albumId} and f.missing_since is null and f.recording_id is not null
+    where f.album_id = ${albumId} and (f.missing_since is null or f.remote) and f.recording_id is not null
       and not exists (select 1 from lyrics l where l.recording_id = f.recording_id)`)
   await enqueueMany('enrichment.lyrics', rows.map((row) => ({ data: { recordingId: row.id }, singletonKey: row.id, priority: -5 })))
 }

@@ -1,6 +1,7 @@
 import { uuid } from 'expo';
 import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import { fileSizes } from '../../modules/folders';
+import { fetchCoverFile, verifyMedia } from '../downloads/mediaFile';
 import type { CacheFiles } from './manager';
 
 /**
@@ -19,7 +20,7 @@ function folder(): Directory {
  * so nothing has to survive a suspension, and a file is moved into the folder only when
  * it is complete.
  */
-export function cacheFiles(): CacheFiles {
+export function cacheFiles({ external = false } = {}): CacheFiles {
   const directory = folder();
   const file = (name: string) => new File(directory, name);
   return {
@@ -36,9 +37,8 @@ export function cacheFiles(): CacheFiles {
       });
       return { done, cancel: () => task.cancel() };
     },
-    fetchSmall: async (url, name) => {
-      await File.downloadFileAsync(url, file(name), { idempotent: true });
-    },
+    verifyAudio: external ? name => verifyMedia(file(name), 'audio') : undefined,
+    fetchSmall: (url, name) => fetchCoverFile(url, file(name), external),
     remove: name => {
       const target = file(name);
       if (target.exists) target.delete();

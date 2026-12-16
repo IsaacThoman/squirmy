@@ -3,10 +3,19 @@ import { ScrollView, StyleSheet, View, type TextInputProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../BrandMark';
 import { sentenceCase } from '../dialogButtons';
-import { Button, MaterialShape, Text, TextField, useKeyboardInset, useM3Colors, type TextFieldHandle } from '../material';
+import { Button, ConnectedButtonGroup, MaterialShape, Text, TextField, useKeyboardInset, useM3Colors, type TextFieldHandle } from '../material';
 import { Icon } from '../ui';
 import type { Server } from './server';
 import { displayAddress, serverVersion } from './address';
+
+export type ServerChoice = 'squirmy' | 'subsonic' | 'jellyfin';
+export type ServerPickerProps = { value: ServerChoice; onChange: (kind: ServerChoice) => void };
+
+export function ServerPicker({ value, onChange }: ServerPickerProps) {
+  return <ConnectedButtonGroup value={value} onChange={onChange} fill accessibilityLabel="Server type" options={[
+    { key: 'squirmy', label: 'Squirmy' }, { key: 'subsonic', label: 'Subsonic' }, { key: 'jellyfin', label: 'Jellyfin' },
+  ]} />;
+}
 
 export type FieldKind = 'url' | 'username' | 'password' | 'newPassword' | 'code';
 /** `clear` empties the field without rebuilding it: iOS offers to save a password whose filled field disappears. */
@@ -124,10 +133,10 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
     <View style={[styles.serverIcon, { backgroundColor: colors.secondaryContainer }]}>
       <Icon name="server.rack" size={24} color={colors.onSecondaryContainer} />
     </View>
-    <View style={styles.serverText} accessible accessibilityLabel={`${server.name}, ${displayAddress(server.url)}, ${serverVersion(server.version)}`}>
+    <View style={styles.serverText} accessible accessibilityLabel={[server.name, displayAddress(server.url), server.version && serverVersion(server.version)].filter(Boolean).join(', ')}>
       <Text variant="titleMedium" color={colors.onSurface} numberOfLines={1}>{server.name}</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1} ellipsizeMode="middle">{displayAddress(server.url)}</Text>
-      <Text variant="bodySmall" color={colors.onSurfaceVariant} numberOfLines={1}>{serverVersion(server.version)}</Text>
+      {Boolean(server.version) && <Text variant="bodySmall" color={colors.onSurfaceVariant} numberOfLines={1}>{serverVersion(server.version)}</Text>}
     </View>
     <Button label="Change" variant="text" accessibilityLabel="Change server" onPress={onChange} style={styles.change} />
   </View>;

@@ -48,7 +48,8 @@ export async function acquirableRecordingTiers(pairs: readonly { recordingId: st
 
 /**
  * Of the given unowned recordings (ids already redirect-resolved), the ones an enabled
- * provider can supply. Called by every list, so it reads only the coverage caches; with no
+ * provider can supply, covered holdings included (`remoteRecordings` in holdings.ts names those alone:
+ * they play for everyone, the rest only for users who may fetch). Called by every list, so it reads only the coverage caches; with no
  * enabled provider it returns at once without touching the database.
  */
 export async function onDemandRecordings(recordingIds: readonly string[]): Promise<Set<string>> {

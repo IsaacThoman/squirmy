@@ -53,7 +53,8 @@ Users      users, auth_sessions, app_passwords, devices
            likes (the heart: library saves), ratings, playlists, playlist_items, plays, wants,
            scrobble_deliveries
 
-Providers  acquisition_providers, acquisition_jobs, acquisition_offers, acquisition_misses
+Providers  acquisition_providers, acquisition_jobs, acquisition_offers, acquisition_misses,
+           acquisition_holdings
 
 Server     server_settings, http_cache and rate_limits (metadata clients),
            catalog_index and catalog_index_imports (local search index)
@@ -61,7 +62,7 @@ Server     server_settings, http_cache and rate_limits (metadata clients),
 
 - **The catalog is a lazy cache.** It holds everything you own plus whatever anyone has browsed, each row with a fetch time for refresh.
 - **Ownership is derived.** A recording is owned when a present file links to it; album availability follows from that.
-- **Availability on every track and album:** `none`, `on_demand` or `server` for tracks; `none`, `on_demand`, `partial` or `full` for albums. Clients overlay "on device" themselves.
+- **Availability on every track and album:** `none`, `on_demand`, `remote` (a provider keeps the file as part of the collection; it plays for everyone) or `server` for tracks; `none`, `on_demand`, `partial` or `full` for albums. Clients overlay "on device" themselves.
 - **Local-only rows.** Unidentified music gets catalog rows with no MusicBrainz ID, built from file tags.
 - **Merges.** When a local-only album is matched later, or MusicBrainz merges two IDs, one transaction re-points files and user data and leaves a redirect.
 - **Missing files get a grace period.** An unavailable drive keeps its file records until the library folder returns.
@@ -165,6 +166,7 @@ Off by default. This is a generic interface for a service that can supply missin
 - **Delivery reuses the import endpoint,** so files go through the normal identify-and-file pipeline.
 - **Verify before linking.** Check identifiers, title, artist and duration against the request. A mismatch is never linked to it: the file stays in the library as what it is, marked with the provider it came from, and the request fails.
 - **Playback.** An `on_demand` track enters `preparing`, and the socket announces when it is ready. The server prefetches the next queue entries.
+- **Holdings.** A provider that keeps music the operator owns can list it, and the operator can count it as part of the collection: its albums are in everyone's lists as if on disk, playing a song fetches it for anyone, and the copy is cache, deleted under the quota while the song stays in the collection.
 - **Policy on the server:** who may trigger fetches, preferred formats, storage quota, audit log.
 - **Reference adapters:** cold storage and a mock.
 

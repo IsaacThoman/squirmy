@@ -18,9 +18,9 @@ import { profiles } from '../../streaming/profiles.js'
 import { expectId } from '../ids.js'
 import { notAuthorized, notFound, sent, type Context, type Handler, type Payload } from '../protocol.js'
 import { xmlText } from '../serialize.js'
-import { hasPresentFile, servableArt } from '../sql.js'
+import { hasPresentFile, presentFiles, servableArt } from '../sql.js'
 import { exactLength, liveEncode, liveMime, planStream } from '../transcode.js'
-import { onDemandPolicy, playableFile } from '../on-demand.js'
+import { playableFile, waitPolicy } from '../on-demand.js'
 import { trackSummaries } from '../../catalog/summaries.js'
 import type { SubsonicUser } from '../auth.js'
 import { resolve } from './browsing.js'
@@ -118,7 +118,7 @@ async function artworkAsset(value: string, user: SubsonicUser): Promise<string |
         join recordings r on r.id = f.recording_id
         left join albums a on a.id = f.album_id
         cross join lateral (select coalesce(${servableArt('a.artwork_asset_id')}, ${servableArt('f.embedded_art_asset_id')}) as id) picture
-        where f.recording_id = ${id} and f.missing_since is null
+        where f.recording_id = ${id} and ${presentFiles('f')}
           ${allowsExplicit ? sql`` : sql`and coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`a.id`)}, false) is not true`}
         order by picture.id is null, f.lossless desc, f.added_at desc limit 1`
       break
@@ -142,9 +142,12 @@ async function artworkAsset(value: string, user: SubsonicUser): Promise<string |
   return (await catalogTrack(user, parsed.id))?.album?.artwork?.id ?? null
 }
 
-/** Metadata-only lookups never enqueue an audio fetch. */
+/**
+ * Metadata-only lookups never enqueue an audio fetch. A song with no file here is described
+ * when a stream of it could wait for one: for a user who may fetch, or a provider's holding.
+ */
 async function catalogTrack(user: SubsonicUser, id: string) {
-  if (!await onDemandPolicy(user)) return null
+  if (!await waitPolicy(user, id)) return null
   const [track] = await trackSummaries(user.id, [{ id }])
   if (!track || track.availability === 'none') return null
   if (await recordingBlockedFor(user.id, track.id)) return null

@@ -7,21 +7,73 @@
  * The provider supplies `resolve` (what it can offer for an item) and `fetch` (the files for
  * an offer it made). Nothing else is needed. Either may throw `ProviderBusyError` when its
  * source is rate limiting it, so the server asks again later instead of graying the tracks.
+ *
+ * A provider that wants to be set up from the server's admin page also declares `settings`:
+ * the kit then answers `PUT /settings`, checks the values against the declared fields, and
+ * refuses `resolve` and `acquire` as not configured until the provider accepted some.
+ * `adapterEnvironment` and `stopOnShutdown` cover being run by the desktop app.
+ *
+ * A provider whose files the operator owns can also declare `holdings`: the kit then
+ * answers `POST /holdings` (and `GET /holdings/artwork/{id}`), so the operator can count
+ * what it holds as part of the server's collection. `HoldingsLedger` does the paging and
+ * the "what changed since" bookkeeping for a provider that can list everything it has.
  */
-import { timingSafeEqual } from 'node:crypto'
-import { openAsBlob } from 'node:fs'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createReadStream, openAsBlob } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import type { Readable } from 'node:stream'
 import {
-  PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderResolveRequest,
-  type ProviderAcquireResponse, type ProviderCapabilities, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
-  type ProviderResolveResponse,
+  PROVIDER_HOLDINGS_PAGE, PROVIDER_LISTING_EXPIRED, PROVIDER_NOT_CONFIGURED, PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderHoldingsRequest, ProviderHoldingsResponse,
+  ProviderResolveRequest, ProviderSettingFields, ProviderSettingsRequest,
+  type ProviderAcquireResponse, type ProviderCapabilities, type ProviderHolding, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
+  type ProviderResolveResponse, type ProviderSettingField, type ProviderSettingsRejection, type ProviderSettingsResponse,
 } from '@squirmy/contracts'
 
 export { PROVIDER_PROTOCOL_VERSION }
 
 /** One file to deliver: where it is on disk, and the path it gets inside the server's import. */
 export type DeliveryFile = { path: string; name: string }
+
+/** Setting values after the kit checked them: one entry per declared field, null when unset and without a default. */
+export type SettingValues = Record<string, string | number | boolean | null>
+
+export type ProviderSettings = {
+  /** The fields, as `capabilities.settings.fields` and the adapter's `adapter.json` list them. */
+  fields: readonly ProviderSettingFieldInput[]
+  /**
+   * Takes new values into use. They already fit the fields: required ones are present,
+   * numbers are within bounds, defaults are filled in. Throw `ProviderSettingsError` for
+   * anything else that is wrong with them (a folder that is not there, a sign-in that
+   * fails); the provider then keeps what it had. Calls never overlap.
+   */
+  apply: (values: SettingValues) => Promise<void> | void
+}
+
+/** A field as written in code or `adapter.json`: `required` may be left out. */
+export type ProviderSettingFieldInput = Omit<ProviderSettingField, 'required'> & { required?: boolean }
+
+/** What a provider that lists its holdings supplies. `HoldingsLedger` has both `revision` and `list`. */
+export type ProviderHoldings = {
+  /** `capabilities.holdings.revision`: any text that changes whenever the list would. */
+  readonly revision: string
+  /**
+   * One page of the listing (docs/provider-protocol.md, "Holdings"). Throw
+   * `ListingExpiredError` for a cursor that can no longer be continued, and
+   * `ProviderBusyError` while the list is not ready.
+   */
+  list: (request: ProviderHoldingsRequest) => Promise<HoldingsPage> | HoldingsPage
+  /**
+   * The image behind an item's `artwork.id`, as a file on disk or as bytes; null when there
+   * is none. Leave out for a provider that lists no artwork.
+   */
+  artwork?: (id: string) => Promise<HoldingArtwork | null> | HoldingArtwork | null
+}
+
+/** A `POST /holdings` answer as a provider writes it: `removed` and `checkpoint` may be left out. */
+export type HoldingsPage = Omit<ProviderHoldingsResponse, 'removed' | 'checkpoint'> & { removed?: string[]; checkpoint?: string | null }
+export type HoldingArtwork = { contentType: string } & ({ path: string } | { data: Uint8Array })
 
 export type ProviderOptions = {
   /** The shared secret the server sends as a bearer token. */
@@ -30,7 +82,18 @@ export type ProviderOptions = {
    * What `GET /capabilities` answers. Set `version` to the provider's own version: when it
    * changes, the server asks again for the tracks an older version could not supply.
    */
-  capabilities: Omit<ProviderCapabilities, 'protocol'>
+  capabilities: Omit<ProviderCapabilities, 'protocol' | 'settings' | 'holdings'>
+  /**
+   * What the provider holds for the operator, when it can list it. Declares
+   * `capabilities.holdings` and answers `POST /holdings`. Every listed item's `offerId` must
+   * be one `fetch` accepts for as long as the item is listed.
+   */
+  holdings?: ProviderHoldings
+  /**
+   * Settings the admin enters on the server. Leave out for a provider configured where it
+   * runs (environment variables, a file). With it the provider starts not configured.
+   */
+  settings?: ProviderSettings
   /** Offers for one requested item; an empty list means it cannot be supplied. */
   resolve: (item: ProviderResolveItem) => Promise<ProviderOffer[]> | ProviderOffer[]
   /**
@@ -67,6 +130,8 @@ export type ProviderServer = {
   /** Starts listening and returns the base URL. Port 0 picks a free port. */
   listen: (port?: number, host?: string) => Promise<string>
   close: () => Promise<void>
+  /** False only for a provider with `settings` that has not accepted any yet. */
+  readonly configured: boolean
 }
 
 const maxBodyBytes = 1024 * 1024
@@ -84,10 +149,67 @@ export class ProviderBusyError extends Error {
   }
 }
 
+/**
+ * Thrown from `holdings.list` for a `cursor` that cannot be continued (the provider
+ * restarted, or its list changed too much since). The kit answers 409 `listing_expired`
+ * and the server starts the listing again from the first page.
+ */
+export class ListingExpiredError extends Error {
+  constructor(message = 'This listing can no longer be continued') {
+    super(message)
+    this.name = 'ListingExpiredError'
+  }
+}
+
+/** The `error` of the 409 a provider answers to `POST /holdings` with a cursor it cannot continue. */
+export const LISTING_EXPIRED = PROVIDER_LISTING_EXPIRED
+
+/**
+ * Thrown from `settings.apply` when the values cannot be used. `fields` says what is wrong
+ * with which field, by key; the admin page shows each message under its input.
+ */
+export class ProviderSettingsError extends Error {
+  constructor(message: string, readonly fields: Record<string, string> = {}) {
+    super(message)
+    this.name = 'ProviderSettingsError'
+  }
+}
+
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
   }
+}
+
+/**
+ * Checks values against the declared fields and fills in defaults. An empty string counts
+ * as unset. Throws `ProviderSettingsError` naming every field that does not fit.
+ */
+export function checkSettings(fields: readonly ProviderSettingField[], given: Record<string, unknown>): SettingValues {
+  const errors: Record<string, string> = {}
+  const values: SettingValues = {}
+  const known = new Set(fields.map((field) => field.key))
+  for (const key of Object.keys(given)) if (!known.has(key)) errors[key] = 'This is not one of the settings'
+  for (const field of fields) {
+    const raw = given[field.key]
+    const value = raw === undefined || raw === null || raw === '' ? field.default ?? null : raw
+    values[field.key] = value as SettingValues[string]
+    if (value === null) {
+      if (field.required) errors[field.key] = 'This is required'
+    } else if (field.type === 'number') {
+      if (typeof value !== 'number' || !Number.isFinite(value)) errors[field.key] = 'This must be a number'
+      else if (field.min !== undefined && value < field.min) errors[field.key] = `This must be at least ${field.min}`
+      else if (field.max !== undefined && value > field.max) errors[field.key] = `This must be at most ${field.max}`
+    } else if (field.type === 'boolean') {
+      if (typeof value !== 'boolean') errors[field.key] = 'This must be on or off'
+    } else if (typeof value !== 'string') {
+      errors[field.key] = 'This must be text'
+    } else if (field.type === 'select' && !field.options?.some((option) => option.value === value)) {
+      errors[field.key] = 'This is not one of the choices'
+    }
+  }
+  if (Object.keys(errors).length > 0) throw new ProviderSettingsError('Some settings are not valid', errors)
+  return values
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
@@ -153,6 +275,20 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
   const jobs = new Map<string, ProviderJob>()
   const closing = new AbortController()
   const onError = options.onError ?? ((error: unknown) => console.error('[provider]', error))
+  // Parsed once, so a mistake in the declared fields fails when the provider is created.
+  const fields = options.settings ? ProviderSettingFields.parse(options.settings.fields) : null
+  let configured = fields === null
+  let applying: Promise<unknown> = Promise.resolve()
+
+  /** `PUT /settings`: one at a time, so `apply` never runs twice at once. */
+  function applySettings(given: Record<string, unknown>): Promise<void> {
+    const next = applying.then(async () => {
+      await options.settings!.apply(checkSettings(fields!, given))
+      configured = true
+    })
+    applying = next.catch(() => {})
+    return next
+  }
 
   async function run(job: ProviderJob) {
     let fetched: Awaited<ReturnType<ProviderOptions['fetch']>> | undefined
@@ -176,7 +312,52 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
     const url = new URL(request.url ?? '/', 'http://provider')
     if (!authorized(request, options.secret)) throw new HttpError(401, 'Unauthorized')
     if (request.method === 'GET' && url.pathname === '/capabilities') {
-      return send(response, 200, { protocol: PROVIDER_PROTOCOL_VERSION, ...options.capabilities } satisfies ProviderCapabilities)
+      return send(response, 200, {
+        protocol: PROVIDER_PROTOCOL_VERSION, ...options.capabilities, ...(fields ? { settings: { configured, fields } } : {}),
+        ...(options.holdings ? { holdings: { revision: options.holdings.revision } } : {}),
+      } satisfies ProviderCapabilities)
+    }
+    if (request.method === 'PUT' && url.pathname === '/settings' && fields) {
+      const parsed = ProviderSettingsRequest.safeParse(await readJson(request))
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid request')
+      try {
+        await applySettings(parsed.data.values)
+      } catch (error) {
+        if (!(error instanceof ProviderSettingsError)) throw error
+        return send(response, 422, { error: error.message, fields: error.fields } satisfies ProviderSettingsRejection)
+      }
+      return send(response, 200, { configured: true } satisfies ProviderSettingsResponse)
+    }
+    // The server answers this by sending the settings it stores and asking once more.
+    if (!configured && request.method === 'POST' && (url.pathname === '/resolve' || url.pathname === '/acquire' || url.pathname === '/holdings')) {
+      return send(response, 503, { error: PROVIDER_NOT_CONFIGURED })
+    }
+    if (request.method === 'POST' && url.pathname === '/holdings' && options.holdings) {
+      const parsed = ProviderHoldingsRequest.safeParse(await readJson(request))
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid request')
+      try {
+        // Checked on the way out too: a listing the server would refuse is this provider's bug to see.
+        return send(response, 200, ProviderHoldingsResponse.parse(await options.holdings.list(parsed.data)))
+      } catch (error) {
+        if (error instanceof ListingExpiredError) return send(response, 409, { error: LISTING_EXPIRED })
+        if (!(error instanceof ProviderBusyError)) throw error
+        return send(response, 429, { error: error.message }, error.retryAfterSeconds === undefined ? {} : { 'retry-after': String(error.retryAfterSeconds) })
+      }
+    }
+    const art = request.method === 'GET' && options.holdings?.artwork ? /^\/holdings\/artwork\/([^/]+)$/.exec(url.pathname) : null
+    if (art) {
+      const image = await options.holdings!.artwork!(decodeURIComponent(art[1]!))
+      if (!image) throw new HttpError(404, 'No such artwork')
+      if ('data' in image) {
+        response.writeHead(200, { 'content-type': image.contentType, 'content-length': String(image.data.byteLength) })
+        response.end(image.data)
+        return
+      }
+      const info = await stat(image.path).catch(() => null)
+      if (!info?.isFile()) throw new HttpError(404, 'No such artwork')
+      response.writeHead(200, { 'content-type': image.contentType, 'content-length': String(info.size) })
+      createReadStream(image.path).on('error', () => response.destroy()).pipe(response)
+      return
     }
     if (request.method === 'POST' && url.pathname === '/resolve') {
       const parsed = ProviderResolveRequest.safeParse(await readJson(request))
@@ -231,6 +412,9 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
   return {
     server,
     jobs,
+    get configured() {
+      return configured
+    },
     listen: (port = 0, host = '127.0.0.1') => new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(port, host, () => {
@@ -247,6 +431,208 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       await Promise.allSettled([...jobs.values()].map((job) => job.done))
     },
   }
+}
+
+type LedgerCursor = { epoch: string; seq: number; since: number | null; phase: 'removed' | 'items'; after: string | null }
+
+const encodeCursor = (cursor: LedgerCursor) => Buffer.from(JSON.stringify([cursor.epoch, cursor.seq, cursor.since, cursor.phase, cursor.after])).toString('base64url')
+
+function decodeCursor(text: string): LedgerCursor | null {
+  try {
+    const [epoch, seq, since, phase, after] = JSON.parse(Buffer.from(text, 'base64url').toString('utf8')) as unknown[]
+    if (typeof epoch !== 'string' || typeof seq !== 'number' || (since !== null && typeof since !== 'number')) return null
+    if ((phase !== 'removed' && phase !== 'items') || (after !== null && typeof after !== 'string')) return null
+    return { epoch, seq, since, phase, after }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The listing side of holdings for a provider that can say everything it holds: give it
+ * the whole list whenever it may have changed (`replace`), and pass it as
+ * `ProviderOptions.holdings` (with `artwork` added when there is any).
+ *
+ * It keeps the items in memory with a counter that goes up with every change, so it can
+ * answer "what changed since" from a checkpoint it handed out: the items added or changed
+ * since, and the ids removed. A checkpoint from before a restart, or from further back than
+ * the removals it still remembers, gets everything instead (`full: true`). Pages are in id
+ * order, so an item that changes while the server is paging is either on a later page or
+ * in the next "what changed since".
+ */
+export class HoldingsLedger {
+  /** New with every start: checkpoints and cursors from another run of the provider are not understood. */
+  private readonly epoch = randomBytes(6).toString('hex')
+  private seq = 0
+  private readonly held = new Map<string, { item: ProviderHolding; seq: number }>()
+  private readonly gone = new Map<string, number>()
+  /** "What changed since" can be answered for checkpoints from this counter on. */
+  private floor = 0
+  private sorted: string[] | null = null
+
+  /** `maxRemoved`: how many removed ids are remembered for "what changed since" before older checkpoints get everything. */
+  constructor(private readonly options: { maxRemoved?: number } = {}) {}
+
+  get revision(): string {
+    return `${this.epoch}:${this.seq}`
+  }
+
+  get size(): number {
+    return this.held.size
+  }
+
+  /**
+   * Takes the whole list as it is now. An item counts as changed when its `version` differs.
+   * Returns whether anything changed.
+   */
+  replace(items: Iterable<ProviderHolding>): boolean {
+    const now = new Map<string, ProviderHolding>()
+    for (const item of items) now.set(item.id, item)
+    const seq = this.seq + 1
+    let changed = false
+    for (const [id, item] of now) {
+      if (this.held.get(id)?.item.version === item.version) continue
+      this.held.set(id, { item, seq })
+      this.gone.delete(id)
+      changed = true
+    }
+    for (const id of [...this.held.keys()]) {
+      if (now.has(id)) continue
+      this.held.delete(id)
+      this.gone.set(id, seq)
+      changed = true
+    }
+    if (!changed) return false
+    this.seq = seq
+    this.sorted = null
+    const keep = this.options.maxRemoved ?? 100_000
+    if (this.gone.size > keep) {
+      // Oldest first: a Map keeps insertion order, and a removal is always the newest entry.
+      for (const [id, removedAt] of this.gone) {
+        if (this.gone.size <= keep) break
+        this.gone.delete(id)
+        this.floor = Math.max(this.floor, removedAt)
+      }
+    }
+    return true
+  }
+
+  list = ({ cursor, since, limit }: ProviderHoldingsRequest): HoldingsPage => {
+    const size = Math.min(limit, PROVIDER_HOLDINGS_PAGE)
+    let at: LedgerCursor
+    if (cursor !== null) {
+      const known = decodeCursor(cursor)
+      if (!known || known.epoch !== this.epoch || (known.since !== null && known.since < this.floor)) throw new ListingExpiredError()
+      at = known
+    } else {
+      const [epoch, counter] = since?.split(':') ?? []
+      const from = epoch === this.epoch && counter !== undefined && /^\d+$/.test(counter) ? Number(counter) : null
+      const delta = from !== null && from >= this.floor && from <= this.seq
+      at = { epoch: this.epoch, seq: this.seq, since: delta ? from : null, phase: delta ? 'removed' : 'items', after: null }
+    }
+    const checkpoint = `${this.epoch}:${at.seq}`
+    const full = at.since === null
+    const removed: string[] = []
+    const items: ProviderHolding[] = []
+    const page = (next: LedgerCursor | null): HoldingsPage => ({ items, removed, next: next ? encodeCursor(next) : null, checkpoint, full })
+
+    if (at.phase === 'removed') {
+      const ids = [...this.gone].filter(([, removedAt]) => removedAt > at.since!).map(([id]) => id).sort()
+      const rest = at.after === null ? ids : ids.filter((id) => id > at.after!)
+      removed.push(...rest.slice(0, size))
+      if (rest.length > size) return page({ ...at, after: removed.at(-1)! })
+      at = { ...at, phase: 'items', after: null }
+    }
+    this.sorted ??= [...this.held.keys()].sort()
+    let index = at.after === null ? 0 : firstAfter(this.sorted, at.after)
+    const room = size - removed.length
+    for (; index < this.sorted.length && items.length < room; index += 1) {
+      const entry = this.held.get(this.sorted[index]!)!
+      if (full || entry.seq > at.since!) items.push(entry.item)
+    }
+    // Nothing fit beside the removals: the items start on the next page.
+    if (room === 0 && index < this.sorted.length) return page(at)
+    return page(index < this.sorted.length ? { ...at, after: this.sorted[index - 1]! } : null)
+  }
+}
+
+/** Index of the first entry of a sorted list that is greater than `value`. */
+function firstAfter(sorted: readonly string[], value: string): number {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (sorted[middle]! <= value) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/**
+ * How the adapter is being run. The desktop app sets `SQUIRMY_ADAPTER_MANAGED=1`, hands
+ * over the shared secret in `SQUIRMY_ADAPTER_SECRET` and chooses `PORT` and `HOST`; the
+ * adapter then takes its settings only from `PUT /settings`. Run by hand, `managed` is
+ * false and the adapter reads its own variables.
+ */
+export function adapterEnvironment(env: NodeJS.ProcessEnv = process.env): { managed: boolean; secret: string | undefined; port: number | undefined; host: string | undefined } {
+  const managed = env.SQUIRMY_ADAPTER_MANAGED === '1'
+  return { managed, secret: managed ? env.SQUIRMY_ADAPTER_SECRET : undefined, port: env.PORT ? Number(env.PORT) : undefined, host: env.HOST || undefined }
+}
+
+/**
+ * Calls `onShutdown` once when the input closes or a line `shutdown` arrives on it. The
+ * desktop app holds a managed adapter's stdin open and stops it this way, because Windows
+ * has no SIGTERM for console children, and a closed pipe also means the desktop app is gone.
+ * Returns a function that stops watching.
+ */
+export function watchShutdown(input: Readable, onShutdown: () => void): () => void {
+  let triggered = false
+  let pending = ''
+  const cleanup = () => {
+    input.off('data', onData)
+    input.off('end', trigger)
+    input.off('close', trigger)
+    input.pause()
+  }
+  const trigger = () => {
+    if (triggered) return
+    triggered = true
+    cleanup()
+    onShutdown()
+  }
+  const onData = (chunk: Buffer | string) => {
+    const lines = (pending + chunk.toString()).split('\n')
+    // Only "shutdown" matters, so a long partial line never needs keeping.
+    pending = (lines.pop() ?? '').slice(0, 64)
+    if (lines.some((line) => line.replace(/\r$/, '') === 'shutdown')) trigger()
+  }
+  if (input.readableEnded || input.destroyed) {
+    trigger()
+    return cleanup
+  }
+  input.on('data', onData)
+  input.on('end', trigger)
+  input.on('close', trigger)
+  input.resume()
+  return cleanup
+}
+
+/**
+ * Stops the adapter cleanly: `close` runs once, then the process exits. Always on SIGTERM
+ * and SIGINT; when `managed`, also when stdin closes or says `shutdown` (`watchShutdown`).
+ * Stdin is left alone otherwise, since a service started by hand often has none.
+ */
+export function stopOnShutdown(close: () => Promise<void>, options: { managed?: boolean; input?: Readable; exit?: (code: number) => void } = {}) {
+  const exit = options.exit ?? ((code: number) => process.exit(code))
+  let stopping = false
+  const stop = () => {
+    if (stopping) return
+    stopping = true
+    void close().then(() => exit(0), () => exit(1))
+  }
+  process.once('SIGTERM', stop)
+  process.once('SIGINT', stop)
+  if (options.managed) watchShutdown(options.input ?? process.stdin, stop)
 }
 
 /** Lowercase, no diacritics, punctuation as spaces, single spaces: for comparing titles and names. */

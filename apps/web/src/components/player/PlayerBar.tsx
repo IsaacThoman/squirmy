@@ -211,10 +211,12 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
           <JamButton player={player} />
           {lyricsFit && <IconButton label={lyricsOpen ? 'Hide lyrics' : 'Lyrics'} size="sm" pressed={lyricsOpen} disabled={!item} onClick={onToggleLyrics} className={touchTarget}><MessageSquareQuote /></IconButton>}
           <IconButton label={queueOpen ? 'Hide queue' : 'Queue'} size="sm" pressed={queueOpen} onClick={onToggleQueue} aria-expanded={queueOpen} data-queue-toggle="" className={touchTarget}><ListMusic /></IconButton>
-          <DevicesPopover
-            player={player}
-            trigger={<IconButton label="Devices" size="sm" className={cn(touchTarget, (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
-          />
+          {!state.singleDevice && (
+            <DevicesPopover
+              player={player}
+              trigger={<IconButton label="Devices" size="sm" className={cn(touchTarget, (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
+            />
+          )}
           {volumeFits && <VolumeControl volume={state.volume} deviceId={state.activeDeviceId ?? state.thisDeviceId} onChange={controls.setVolume} />}
           {popOutFits && popOutButton}
           {nowPlayingFits && <IconButton label="Now Playing" size="sm" disabled={!item} onClick={onOpenNowPlaying} className={touchTarget}><ChevronUp /></IconButton>}
@@ -286,7 +288,7 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
   const loading = useLoadingSpinner(item?.entry, state.waiting)
   const late = useStillLoading(item?.entry, state.waiting)
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
-  const devices = (
+  const devices = !state.singleDevice && (
     <DevicesPopover
       player={player}
       trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}

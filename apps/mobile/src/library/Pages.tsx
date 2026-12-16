@@ -35,6 +35,7 @@ import { useVersionPick } from './useVersionPick';
 import { versionFailure, versionsButton } from './versions';
 import { albumActions, albumMixAvailable, playActions } from './albumActions';
 import { artistMenu } from './artistMenu';
+import { useCapabilities } from './capabilities';
 import { similarSongsId, similarSongsSeed } from './similarSongs';
 import { reportQueued } from './queued';
 import { uniqueTracks } from './loadAll';
@@ -99,8 +100,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailabilityFlags();
+  const capabilities = useCapabilities();
   const settings = useUserSettings();
-  const formats = useAlbumFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const formats = useAlbumFormats(capabilities.formatPicker && !offline && !album.isPlaceholderData ? album.data : undefined, viewer);
   const pickVersion = useVersionPick();
   const versionPicks = useStartGuard();
   // A pick the server refused says so on the Versions button and under the buttons for a few
@@ -111,7 +113,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const likeFailure = useLikeFailure('album', id);
   const wantFailure = useWantFailure(id);
   const { setLiked, setWanted } = useLibraryActions();
-  const wantlist = useWantlistEnabled();
+  const wantlist = useWantlistEnabled() && capabilities.wantlist;
   const shareAlbum = useShare();
   const shareChoices = useShareChoices();
   const control = useDownloadControl(albumCollectionId(id), data?.title ?? '',
@@ -128,7 +130,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
   // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows.
   const similar = useSimilarMix({ type: 'album', id }, {
-    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
+    enabled: Boolean(capabilities.similarAlbum && album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
   });
   const allVersions = data?.versions;
   const shownId = data?.id;
@@ -158,7 +160,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   }, [link, moreBy, onOpen, versionsShown]);
   const playable = useAnyPlayable(tracks);
   // Kept on the watch from the server, so only once there is something on it to play.
-  const watchActions = useWatchActions(data && playable && !album.isPlaceholderData ? { kind: 'album', id: data.id, title: data.title } : null);
+  const watchActions = useWatchActions(capabilities.watch && data && playable && !album.isPlaceholderData ? { kind: 'album', id: data.id, title: data.title } : null);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   // Automatic follows the account's format order, without Dolby Atmos where this device can't decode it.
@@ -196,7 +198,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // The ⋯ menu, as on web: what the buttons do, then the queue, a playlist, the library, the
   // artists, and Share. The placeholder does not know the songs or whether it is saved.
   const menu = albumActions({
-    plays: playable, offline, songsKnown: !album.isPlaceholderData && tracks.length > 0, artists: data.artists, share: true,
+    plays: playable, offline, songsKnown: !album.isPlaceholderData && tracks.length > 0, artists: data.artists, share: capabilities.sharing,
     saved: album.isPlaceholderData ? undefined : { liked, failed: likeFailure !== undefined },
     want: wantButton.length ? { wanted, failed: wantFailure !== undefined } : undefined,
   }, {
@@ -205,14 +207,14 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       actions.enqueue(tracks, placement);
       reportQueued(data.title, placement);
     },
-    openSimilar: albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
-    addToPlaylist: () => onOpen(albumPlaylistSheet(data.id)),
+    openSimilar: capabilities.similarAlbum && albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
+    addToPlaylist: capabilities.playlists ? () => onOpen(albumPlaylistSheet(data.id)) : undefined,
     setSaved: saved => setLiked('album', data.id, saved, data.title),
     setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
-    share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }, `${data.title} · ${data.artistCredit}`),
+    share: capabilities.sharing ? () => shareAlbum({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }, `${data.title} · ${data.artistCredit}`) : undefined,
     // iOS: how long the link works is a submenu of Share, then the share sheet.
-    shareChoices: shareChoices({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }),
+    shareChoices: capabilities.sharing ? shareChoices({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }) : undefined,
   }).concat(watchActions);
   // Which format plays by default, for every song of the album: Audio Format in the ⋯ (a submenu
   // on iOS, a sheet of choices on Android). Picking one updates the album page and plays (and
@@ -227,7 +229,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     }));
   };
   // Only from the server's answer, never from a download kept offline: formats belong to the server.
-  const versions = album.data && !album.isPlaceholderData && !offline
+  const versions = capabilities.formatPicker && album.data && !album.isPlaceholderData && !offline
     ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion, {
         viewer,
         formats: formats.data?.items,
@@ -237,7 +239,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       })
     : false;
 
-  const format = album.isPlaceholderData ? null : albumFormat(data, formatOrder);
+  const format = !capabilities.formatPicker || album.isPlaceholderData ? null : albumFormat(data, formatOrder);
   const note = albumNote(data, viewer);
   const footerMeta = albumFooter(data);
   // iOS says the count and length under the songs, as a record's back does (`role: 'count'` keeps it out of the header).
@@ -414,6 +416,7 @@ const likedWatch: WatchTarget = { kind: 'liked', id: LIKED_SONGS_ID, title: 'Lik
 
 function LikedScreen(props: PageProps) {
   const liked = useLikedTracks();
+  const capabilities = useCapabilities();
   // The device's library holds every liked song: the page opens with the first of them and
   // takes the rest once its push has finished, so its list is laid out whole once, out of the
   // zoom's way, and doesn't grow (and lay out every row again) as it is scrolled.
@@ -431,7 +434,8 @@ function LikedScreen(props: PageProps) {
   // Kept songs stand in when the list can't load; with none, the page says why and offers to try again.
   if (!tracks || (liked.isError && !liked.data && !tracks.length)) return <PageFallback query={liked} what="your liked songs" onBack={props.onBack} />;
   // The songs kept on this device stand in whole; the server's list is whole once its last page is in.
-  return <TrackListPage item={likedCollection(props.link)} title="Liked Songs" info="Playlist" tracks={tracks} download={control} watch={likedWatch}
+  return <TrackListPage item={likedCollection(props.link)} title="Liked Songs" info="Playlist" tracks={tracks} download={control}
+    watch={capabilities.watch ? likedWatch : undefined}
     complete={!liked.data || !liked.hasNextPage}
     playAll={liked.data ? playAll : undefined}
     context={{ type: 'liked', id: null, title: 'Liked Songs' }} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
@@ -451,6 +455,7 @@ function HistoryScreen(props: PageProps) {
 
 function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
   const { state } = useAccount();
+  const capabilities = useCapabilities();
   const sharePlaylist = useShare();
   const shareChoices = useShareChoices();
   const playlist = usePlaylist(id);
@@ -476,11 +481,11 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   const playable = useAnyPlayable(tracks);
-  const watchActions = useWatchActions(data && loaded && playable ? { kind: 'playlist', id: data.id, title: data.name } : null);
+  const watchActions = useWatchActions(capabilities.watch && data && loaded && playable ? { kind: 'playlist', id: data.id, title: data.name } : null);
   // The kept copy has no item ids, and edits need the server.
   const viewer = state.status === 'signedIn' ? state.user.id : null;
-  const mine = Boolean(data) && data!.ownerId === viewer && Boolean(loaded) && !offline;
-  const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: Boolean(loaded), offline });
+  const mine = Boolean(data) && capabilities.playlists && data!.ownerId === viewer && Boolean(loaded) && !offline;
+  const editsItems = Boolean(data) && capabilities.playlists && playlistEditsItems(data!, { viewer, loaded: Boolean(loaded), offline });
   const firstScreen = useFirstScreenRows();
   const play = (shuffle?: boolean, start?: number) => {
     if (!data) return;
@@ -492,13 +497,14 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const currentIds = useRef(itemIds);
   currentIds.current = itemIds;
   // With fewer than two songs left there is nothing to reorder, and no button to finish with.
-  const reorderable = editsItems && tracks.length > 1;
+  const canReorder = capabilities.playlistReorderOwnerOnly ? mine : editsItems;
+  const reorderable = canReorder && tracks.length > 1;
   useEffect(() => {
     if (editing && !reorderable) setEditing(false);
   }, [editing, reorderable]);
   // iPhone: the tab bar and mini-player step aside while reordering, so neither covers a drag handle.
   useHideTabBarWhile(editing);
-  const names = useMemo(() => (data ? addedByNames(data) : undefined), [data]);
+  const names = useMemo(() => (capabilities.playlistCollaborators && data ? addedByNames(data) : undefined), [capabilities.playlistCollaborators, data]);
   const songListProps: SongListProps = {
     tracks,
     addedByNames: names,
@@ -555,7 +561,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // Whose it is under the title, only when it is someone else's (as Apple Music's), then what it is
     // with when it last changed ("Playlist · Updated today").
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
-    info={onIos ? [playlistInfoLabel(data), updatedLabel(data.updatedAt)].filter(Boolean).join(' · ') : playlistInfoLabel(data)}
+    info={onIos ? [playlistInfoLabel(data, { collaborative: capabilities.playlistCollaborators }), updatedLabel(data.updatedAt)].filter(Boolean).join(' · ')
+      : playlistInfoLabel(data, { collaborative: capabilities.playlistCollaborators })}
     description={data.description}
     download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
@@ -578,7 +585,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       // While the playlist is deleted the button waits for the server, with nothing to choose.
       deleting ? { icon: 'ellipsis', label: `Deleting ${data.name}`, busy: true, onPress: () => undefined }
         : menu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu },
-      (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }, data.name),
+      capabilities.sharing && (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }, data.name),
         // iOS: Share in ⋯ is a submenu of how long the link works.
         menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }) },
     ]}
@@ -596,12 +603,13 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const settled = useTransitionSettled(scrolled);
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailabilityFlags();
+  const capabilities = useCapabilities();
   const likeFailure = useLikeFailure('artist', id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
   const data = artist.data;
   const liked = useLiked('artist', id, data?.liked);
   const placeholder = artist.isPlaceholderData;
-  const blocked = Boolean(data?.blocked) || isArtistBlocked(id, viewer);
+  const blocked = capabilities.blocks && (Boolean(data?.blocked) || isArtistBlocked(id, viewer));
   const serverUrl = useServerUrl();
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
   const top = data.topTracks;
@@ -613,7 +621,10 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   };
   const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
   const playable = !blocked && (top.some(track => isPlayable(track, viewer)) || data.ownedReleaseCount > 0 || (canFetch(viewer) && data.releaseCount > 0));
-  const moreMenu = artistMenu({ offline, placeholder, blocked, playable, topSongs: top.length }, {
+  const moreMenu = artistMenu({
+    offline, placeholder, blocked, playable, topSongs: top.length,
+    similar: capabilities.similarArtist, share: capabilities.sharing, blocks: capabilities.blocks,
+  }, {
     play: shuffle => play(shuffle),
     enqueue: placement => {
       actions.enqueue(top, placement);
@@ -737,8 +748,9 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
   const [artistId, key] = splitId(id);
   const artist = useArtist(artistId);
   const { viewer } = useAvailabilityFlags();
+  const capabilities = useCapabilities();
   const { setArtistBlocked } = useLibraryActions();
-  const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
+  const blocked = capabilities.blocks && (Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer));
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);
   const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
@@ -781,13 +793,14 @@ function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) 
 function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: PageProps }) {
   const data = mix.data;
   const api = useSignedInApi();
+  const capabilities = useCapabilities();
   const { offline } = useRealtime();
   const liked = useLiked('mix', data?.id, data?.liked);
   const likeFailure = useLikeFailure('mix', data?.id);
   const { setLiked } = useLibraryActions();
   const commands = useMixCommands();
   const runsSheet = useMenuSheet();
-  const custom = Boolean(data?.custom);
+  const custom = capabilities.customMixes && Boolean(data?.custom);
   const runs = useQuery({
     queryKey: queryKeys.mixRuns(data?.id ?? ''),
     queryFn: () => api!.radio.mixRuns(data!.id),
@@ -795,7 +808,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
   });
   if (!data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   const past = runs.data?.items ?? [];
-  const extraMenu = mixActions(data, { offline, titleCase: Platform.OS === 'ios', featured: true }, {
+  const extraMenu = mixActions({ custom }, { offline, titleCase: Platform.OS === 'ios', featured: true, snapshot: capabilities.mixSnapshot }, {
     refresh: () => commands.refresh(data),
     edit: () => props.onOpen({ pathname: '/custom-mix', params: { id: data.id } }),
     snapshot: () => commands.snapshot(data, playlistId => props.onOpen(props.link('playlist', playlistId))),
@@ -813,13 +826,14 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
     : { info: mixInfo(data), meta: mixMeta(data) };
   return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
-    nav={custom ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
+    nav={custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
       {runsSheet.sheet}
     </>}
     extraMenu={extraMenu} busy={busy}
-    context={{ type: 'mix', id: data.id, title }} loadMore={noop} loadingMore={false} watch={{ kind: 'mix', id: data.id, title: data.name }}
+    context={{ type: 'mix', id: data.id, title }} loadMore={noop} loadingMore={false}
+    watch={capabilities.watch ? { kind: 'mix', id: data.id, title: data.name } : undefined}
     empty={custom ? emptyCustomMix : emptyMix} props={props} />;
 }
 
@@ -837,6 +851,7 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
 
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {
   const home = useHome();
+  const capabilities = useCapabilities();
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
   const mix = section?.mix;
   const liked = useLiked('mix', mix?.id, mix?.liked);
@@ -847,7 +862,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
     // The server's names are sentence case ("Most played"); iOS titles them as Home's headings.
     const title = onIos ? headingTitle(mix.name) : mix.name;
     return <TrackListPage item={mixCollection(mix, props.link)} title={title} {...onIos ? { byline: mix.description, info: 'Mix' } : { info: mix.description }} tracks={section.tracks}
-      nav={mix.custom ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
+      nav={mix.custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
       context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }
@@ -870,10 +885,11 @@ const noop = () => undefined;
 const noGenres: readonly string[] = [];
 
 export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
+  const capabilities = useCapabilities();
   const albums = useGenreAlbums(id);
   const recommended = useGenreRecommendations(id);
   const items = useMemo(() => albums.items.map(album => albumCollection(album, link)), [albums.items, link]);
-  const picks = useMemo(() => (recommended.data ?? []).map(album => albumCollection(album, link)), [recommended.data, link]);
+  const picks = useMemo(() => capabilities.genreRecommendations ? (recommended.data ?? []).map(album => albumCollection(album, link)) : [], [capabilities.genreRecommendations, link, recommended.data]);
   // Both in one grid of the same tiles; the user's own albums are headed only under picks.
   const sections = useMemo(() => [
     { title: 'Recommended', items: picks },
@@ -883,7 +899,7 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
   const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
   // iOS: as many tiles stand in as the genre has albums, from Search's list of genres.
   const expected = useGenres(onIos).data?.find(genre => genre.name === id)?.albumCount;
-  const recommendedLoading = recommended.isPending && recommended.fetchStatus !== 'paused';
+  const recommendedLoading = capabilities.genreRecommendations && recommended.isPending && recommended.fetchStatus !== 'paused';
   const showSkeleton = onIos && !picks.length && (albums.isPending || (!albums.items.length && recommendedLoading));
   return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined} expected={expected}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} loading={showSkeleton}

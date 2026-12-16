@@ -4,11 +4,13 @@ import Foundation
 
 /**
  * Where a track's audio can come from. `onDemand` plays for a requester (fetched when played)
- * and is unavailable for anyone else; `none` is unavailable for everyone.
+ * and is unavailable for anyone else; `remote` is a file a provider keeps as part of the
+ * collection, fetched when played, for everyone; `none` is unavailable for everyone.
  */
 public enum TrackAvailability: String, TolerantEnum {
   case none
   case onDemand = "on_demand"
+  case remote
   case server
   public static let fallback = TrackAvailability.none
 }

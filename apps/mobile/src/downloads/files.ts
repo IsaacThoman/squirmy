@@ -3,6 +3,7 @@ import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import * as Network from 'expo-network';
 import { fileSizes } from '../../modules/folders';
 import type { DownloadFiles, DownloadNetwork, Transfer } from './manager';
+import { fetchCoverFile, verifyMedia } from './mediaFile';
 import type { NetworkKind } from './model';
 
 /** Downloads live in the app's documents, where the system never clears them. */
@@ -16,10 +17,11 @@ function folder(): Directory {
  * The downloads folder on `expo-file-system`. Transfers use a background session, so they
  * continue while the app is suspended, and pause with resume data.
  */
-export function downloadFiles(): DownloadFiles {
+export function downloadFiles({ external = false } = {}): DownloadFiles {
   const directory = folder();
   const file = (name: string) => new File(directory, name);
   return {
+    verifyAudio: external ? name => verifyMedia(file(name), 'audio') : undefined,
     transfer: (url, name, onProgress): Transfer => {
       let task: DownloadTask | null = null;
       const done = (result: File | null) => result ? Number(file(name).size) : null;
@@ -41,9 +43,7 @@ export function downloadFiles(): DownloadFiles {
         finish: () => void task?.acknowledgeBackgroundCompletionAsync().catch(() => undefined),
       };
     },
-    fetch: async (url, name) => {
-      await File.downloadFileAsync(url, file(name), { idempotent: true });
-    },
+    fetch: (url, name) => fetchCoverFile(url, file(name), external),
     remove: name => {
       const target = file(name);
       if (target.exists) target.delete();

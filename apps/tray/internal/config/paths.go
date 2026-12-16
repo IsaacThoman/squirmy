@@ -19,6 +19,7 @@ type Paths struct {
 	LockFile     string
 	RelayKeyFile string
 	ControlInfo  string
+	AdaptersFile string
 }
 
 // ResolvePaths computes OS-standard paths, honoring explicit overrides.
@@ -65,6 +66,7 @@ func ResolvePaths(dataDirOverride, runtimeDirOverride string) (Paths, error) {
 		LockFile:     filepath.Join(dataDir, "squirmy-tray.lock"),
 		RelayKeyFile: filepath.Join(dataDir, "relay-identity.pem"),
 		ControlInfo:  filepath.Join(dataDir, "control.json"),
+		AdaptersFile: filepath.Join(dataDir, "adapters.json"),
 	}, nil
 }
 

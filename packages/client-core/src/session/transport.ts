@@ -11,6 +11,10 @@ export type AckCallback<E extends AckEvent> = (error: Error | null, reply?: AckR
  * `@squirmy/client-core/socket`) adapts a socket.io-client socket; tests use a fake.
  */
 export interface SessionTransport {
+  /** A device-local queue never advertises Connect or Listen together. */
+  readonly singleDevice?: boolean
+  /** Release timers and finish any open play when leaving a local queue. */
+  dispose?(): void
   isConnected(): boolean
   /** Called with true on every (re)connect and false on every disconnect. Returns an unsubscribe function. */
   onConnectionChange(listener: (connected: boolean) => void): () => void

@@ -7,6 +7,7 @@ import { fireEvent, render, screen } from '../../test/render';
 
 const harness = {
   offline: false,
+  external: undefined as { kind: 'subsonic' | 'jellyfin'; canDownload: boolean } | undefined,
   mix: {
     data: undefined as MixDetail | undefined,
     isError: false,
@@ -21,6 +22,9 @@ const harness = {
 };
 
 vi.mock('expo-router', () => ({ useRouter: () => harness.router }));
+vi.mock('../account/AccountProvider', () => ({
+  useAccount: () => ({ state: { status: 'signedIn', server: { url: 'https://music.example.com', external: harness.external } }, api: null }),
+}));
 vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('../data/queries', () => ({ useMix: () => harness.mix }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: harness.offline }) }));
@@ -43,7 +47,7 @@ vi.mock('../SheetUI', () => ({
   SheetLoading: ({ label = 'Loading' }: { label?: string }) => <div role="progressbar" aria-label={label} />,
 }));
 
-import { EditCustomMix } from './CustomMixSheet';
+import { CustomMixSheet, EditCustomMix } from './CustomMixSheet';
 
 const customMix = (overrides: Partial<MixDetail> = {}): MixDetail => ({
   id: 'mix-1',
@@ -75,6 +79,7 @@ const customMix = (overrides: Partial<MixDetail> = {}): MixDetail => ({
 
 beforeEach(() => {
   harness.offline = false;
+  harness.external = undefined;
   harness.mix = {
     data: undefined,
     isError: false,
@@ -257,5 +262,14 @@ describe('EditCustomMix', () => {
     expect(screen.queryByRole('button', { name: 'Try Again' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CustomMixSheet on external accounts', () => {
+  it('shows an unsupported notice instead of opening the custom mix form', () => {
+    harness.external = { kind: 'subsonic', canDownload: true };
+    render(<CustomMixSheet />);
+    expect(screen.getByText('Custom mixes need a Squirmy server.')).toBeTruthy();
+    expect(screen.queryByTestId('custom-mix-form')).toBeNull();
   });
 });

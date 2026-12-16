@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../account/AccountProvider', () => ({
+  useAccount: () => ({ state: { status: 'signedIn', server: {} } }),
   useSignedInApi: () => ({ userdata: { rate: mocks.rate } }),
   useServerUrl: () => 'http://localhost',
   useSharingEnabled: () => false,

@@ -27,6 +27,8 @@ type Bundle struct {
 	FPCalc     string
 	ServerMain string
 	WebDist    string
+	// AdaptersDir holds one folder per managed adapter, each with an adapter.json.
+	AdaptersDir string
 }
 
 // Resolve locates runtime binaries using environment overrides, versioned runtime
@@ -74,20 +76,21 @@ func Resolve(runtimeDir, activeVersion string) Bundle {
 	pgBinEnv := strings.TrimSpace(os.Getenv("SQUIRMY_PG_BIN_DIR"))
 
 	b := Bundle{
-		RootDir:    rootDir,
-		Version:    version,
-		Node:       resolveBinary("SQUIRMY_NODE_PATH", "node", searchRoots, []string{"node/bin", "node", "bin"}),
-		Postgres:   resolvePGBinary(pgBinEnv, "postgres", searchRoots),
-		InitDB:     resolvePGBinary(pgBinEnv, "initdb", searchRoots),
-		PGCtl:      resolvePGBinary(pgBinEnv, "pg_ctl", searchRoots),
-		PGIsReady:  resolvePGBinary(pgBinEnv, "pg_isready", searchRoots),
-		PGDump:     resolvePGBinary(pgBinEnv, "pg_dump", searchRoots),
-		PGRestore:  resolvePGBinary(pgBinEnv, "pg_restore", searchRoots),
-		FFmpeg:     resolveBinary("FFMPEG_PATH", "ffmpeg", searchRoots, []string{"ffmpeg/bin", "ffmpeg", "bin"}),
-		FFprobe:    resolveBinary("FFPROBE_PATH", "ffprobe", searchRoots, []string{"ffmpeg/bin", "ffmpeg", "bin"}),
-		FPCalc:     resolveBinary("FPCALC_PATH", "fpcalc", searchRoots, []string{"fpcalc", "bin"}),
-		ServerMain: resolveServerMain(searchRoots),
-		WebDist:    resolveWebDist(searchRoots),
+		RootDir:     rootDir,
+		Version:     version,
+		Node:        resolveBinary("SQUIRMY_NODE_PATH", "node", searchRoots, []string{"node/bin", "node", "bin"}),
+		Postgres:    resolvePGBinary(pgBinEnv, "postgres", searchRoots),
+		InitDB:      resolvePGBinary(pgBinEnv, "initdb", searchRoots),
+		PGCtl:       resolvePGBinary(pgBinEnv, "pg_ctl", searchRoots),
+		PGIsReady:   resolvePGBinary(pgBinEnv, "pg_isready", searchRoots),
+		PGDump:      resolvePGBinary(pgBinEnv, "pg_dump", searchRoots),
+		PGRestore:   resolvePGBinary(pgBinEnv, "pg_restore", searchRoots),
+		FFmpeg:      resolveBinary("FFMPEG_PATH", "ffmpeg", searchRoots, []string{"ffmpeg/bin", "ffmpeg", "bin"}),
+		FFprobe:     resolveBinary("FFPROBE_PATH", "ffprobe", searchRoots, []string{"ffmpeg/bin", "ffmpeg", "bin"}),
+		FPCalc:      resolveBinary("FPCALC_PATH", "fpcalc", searchRoots, []string{"fpcalc", "bin"}),
+		ServerMain:  resolveServerMain(searchRoots),
+		WebDist:     resolveWebDist(searchRoots),
+		AdaptersDir: resolveAdaptersDir(searchRoots),
 	}
 	return b
 }
@@ -284,6 +287,22 @@ func resolveWebDist(roots []string) string {
 			if isFile(filepath.Join(cand, "index.html")) {
 				return cand
 			}
+		}
+	}
+	return ""
+}
+
+// resolveAdaptersDir finds the folder of managed adapters: SQUIRMY_ADAPTERS_DIR (a
+// checkout's adapters folder, in development), or app/adapters in the first runtime
+// root that has one. Adapters are never mixed from two runtimes.
+func resolveAdaptersDir(roots []string) string {
+	if env := strings.TrimSpace(os.Getenv("SQUIRMY_ADAPTERS_DIR")); env != "" && isDir(env) {
+		return env
+	}
+	for _, root := range roots {
+		cand := filepath.Join(root, "app", "adapters")
+		if isDir(cand) {
+			return cand
 		}
 	}
 	return ""

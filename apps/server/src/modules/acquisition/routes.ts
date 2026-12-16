@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
+import { canFetch } from '@squirmy/client-core'
 import {
   AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, queryKeys, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
-  type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
+  type AcquireResponse, type AcquisitionCatalog, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
   type AcquisitionProviderList, type ClearAcquisitionCacheResponse, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
 } from '@squirmy/contracts'
 import { and, desc, eq, inArray, lt, sql, type SQL } from 'drizzle-orm'
@@ -22,7 +23,8 @@ import {
 } from './jobs.js'
 import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
-import { clearProviderMisses, createProvider, deleteProvider, listProviders, testProvider, updateProvider } from './providers.js'
+import { listCatalog } from './managed.js'
+import { clearProviderMisses, createProvider, deleteProvider, listProviders, restartProvider, syncProviderHoldings, testProvider, updateProvider } from './providers.js'
 import { requestedTier } from './tiers.js'
 import { providerServerRoutes } from './server-routes.js'
 
@@ -161,6 +163,16 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     return { ok: true }
   })
 
+  app.get('/admin/acquisition/catalog', async (request): Promise<AcquisitionCatalog> => {
+    requireAdmin(request)
+    return { items: await listCatalog() }
+  })
+
+  app.post('/admin/acquisition/providers/:id/restart', async (request): Promise<AcquisitionProvider> => {
+    requireAdmin(request)
+    return restartProvider(IdParams.parse(request.params).id)
+  })
+
   app.post('/admin/acquisition/providers/:id/test', async (request): Promise<AcquisitionProvider> => {
     requireAdmin(request)
     return testProvider(IdParams.parse(request.params).id)
@@ -169,6 +181,11 @@ export async function acquisitionRoutes(app: FastifyInstance) {
   app.post('/admin/acquisition/providers/:id/clear-misses', async (request): Promise<ClearProviderMissesResponse> => {
     requireAdmin(request)
     return clearProviderMisses(IdParams.parse(request.params).id)
+  })
+
+  app.post('/admin/acquisition/providers/:id/sync-holdings', async (request): Promise<AcquisitionProvider> => {
+    requireAdmin(request)
+    return syncProviderHoldings(IdParams.parse(request.params).id)
   })
 
   app.get('/admin/acquisition/policy', async (request): Promise<AcquisitionPolicy> => {
@@ -213,7 +230,9 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     const user = requireUser(request)
     const query = AcquireQuery.parse(request.query)
     const trackId = IdParams.parse(request.params).id
-    const tier = requestedTier(query) ?? await pickedTierFor(user.id, trackId, query.albumId ?? null)
+    // A picked format is a fetch of its own, for a user who may fetch. Anyone else asks for
+    // the track as it is, which a provider's holding answers (jobs.ts).
+    const tier = requestedTier(query) ?? (canFetch(user) ? await pickedTierFor(user.id, trackId, query.albumId ?? null) : null)
     const job = await requestTrack(user.id, trackId, query.albumId ?? null, query.origin ?? 'library', undefined, tier)
     reply.code(202)
     return { items: await jobsById([job.id]) }
@@ -226,7 +245,7 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     // asks for the files itself). This used to save the album for the default origin, so any
     // caller that only meant to fetch put albums in the user's library unasked.
     const query = AcquireQuery.parse(request.query)
-    const tier = requestedTier(query) ?? await albumPickedTier(user.id, albumId)
+    const tier = requestedTier(query) ?? (canFetch(user) ? await albumPickedTier(user.id, albumId) : null)
     const jobs = await requestAlbum(user.id, albumId, query.origin ?? 'library', tier)
     reply.code(202)
     return { items: await jobsById(jobs.map((job) => job.id)) }

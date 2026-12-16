@@ -103,6 +103,7 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
     playlists: library.playlists,
     canShare: library.sharingEnabled,
     canDownloadFile: library.canDownloadFiles,
+    canBlock: library.canBlock,
     ratings: library.showRatings,
     onPlay,
     context,

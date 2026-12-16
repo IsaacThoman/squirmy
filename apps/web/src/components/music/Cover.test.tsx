@@ -12,6 +12,27 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('Cover with crossfade', () => {
+  it('requests anonymous external art and retries display-only art once without ever sending a referrer', () => {
+    const { container } = render(<Cover artwork={first} artUrl={() => 'https://music.example.com/cover'} />)
+    const initial = container.querySelector('img')!
+    expect(initial).toHaveAttribute('crossorigin', 'anonymous')
+    expect(initial).toHaveAttribute('referrerpolicy', 'no-referrer')
+    fireEvent.error(initial)
+    const alternate = container.querySelector('img')!
+    expect(alternate).not.toHaveAttribute('crossorigin')
+    expect(alternate).toHaveAttribute('referrerpolicy', 'no-referrer')
+    fireEvent.error(alternate)
+    expect(images(container)).toEqual([])
+  })
+
+  it('releases the previous cover when the next song has no artwork', () => {
+    const { container, rerender } = render(<Cover artwork={first} artUrl={url} size={96} crossfade />)
+    fireEvent.load(container.querySelector('img')!)
+    rerender(<Cover artwork={null} artUrl={url} size={96} crossfade />)
+    act(() => vi.advanceTimersByTime(360))
+    expect(images(container)).toEqual([])
+  })
+
   it('keeps the cover before until the new one has loaded and faded up over it', () => {
     const { container, rerender } = render(<Cover artwork={first} artUrl={url} size={96} crossfade />)
     fireEvent.load(container.querySelector('img')!)

@@ -17,7 +17,8 @@ import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
-import { seedStubCatalog } from '../../test/library-seed.js'
+import { seedHoldings, seedStubCatalog } from '../../test/library-seed.js'
+import { invalidateProviders } from '../acquisition/providers.js'
 import { libraryItemsQuery } from './library-items.js'
 import { libraryAlbumsQuery, libraryArtistsQuery, libraryGenresQuery, libraryShape, libraryShapeQuery, libraryTracksQuery } from './library.js'
 
@@ -87,4 +88,79 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('library lists in a catalog of stubs'
     // The collection's artists; saving an album does not bring its artist in.
     expect(artists.items).toHaveLength(30)
   }, 120_000)
+})
+
+/**
+ * The same catalog once a provider's holdings count as part of the collection: 50,000
+ * remote rows on 5,000 albums next to the 200,000 stubs. The library is no longer small,
+ * and its pages must still come from their indexes, which the remote rows are part of.
+ */
+describe.skipIf(!process.env.SQUIRMY_PERF)('library lists in a catalog of stubs with 50,000 holdings', () => {
+  useTestDatabase()
+  let app: FastifyInstance
+  let user: Awaited<ReturnType<typeof signIn>>
+  const report: string[] = []
+  const HELD_ALBUMS = 5_000
+
+  beforeAll(async () => {
+    app = await buildApp()
+    user = await signIn({ settings: { libraryIncludesServerMusic: true } })
+    await seedStubCatalog({ stubs: 200_000, artists: 20_000, collectionAlbums: 30, savedAlbums: 20, fetchedAlbums: 2_000, tracksPerAlbum: TRACKS_PER_ALBUM, userId: user.id })
+    await seedHoldings({ albums: HELD_ALBUMS, tracksPerAlbum: 10 })
+    invalidateProviders()
+  }, 600_000)
+  afterEach(() => {
+    console.log(report.splice(0).join('\n'))
+  })
+  afterAll(async () => {
+    await app.close()
+  })
+
+  it('lists the library with the holdings, each page from an index', async () => {
+    const shapes = { albums: await libraryShape(user.id, 'albums'), tracks: await libraryShape(user.id, 'tracks') }
+    report.push(`shapes: albums ${shapes.albums}, tracks ${shapes.tracks}`)
+    const cases: [string, SQL][] = [
+      ['albums shape', libraryShapeQuery(user.id, 'albums')],
+      ['tracks shape', libraryShapeQuery(user.id, 'tracks')],
+    ]
+    for (const sort of ['recent', 'title', 'artist', 'year'] as const) cases.push([`albums ${sort}`, libraryAlbumsQuery(user.id, { sort, limit: 50 }, shapes.albums)])
+    for (const sort of ['recent', 'title', 'artist'] as const) cases.push([`tracks ${sort}`, libraryTracksQuery(user.id, { sort, limit: 50 }, shapes.tracks)])
+    cases.push(['artists', libraryArtistsQuery(user.id, { limit: 50 }, shapes.albums)])
+    for (const sort of ['played', 'recent', 'title', 'artist', 'year'] as const) cases.push([`items ${sort}`, await libraryItemsQuery(user.id, { sort, limit: 50 })])
+    const slow: string[] = []
+    for (const [name, query] of cases) {
+      const time = await explain(query)
+      report.push(`query ${name}: ${time.toFixed(2)} ms`)
+      if (time >= 50) slow.push(name)
+    }
+    if (process.env.SQUIRMY_PERF_COMPARE) {
+      await db.execute(sql`update media_files set source = 'scan', missing_since = null where remote`)
+      await db.execute(sql`vacuum (analyze)`)
+      for (const [name, query] of cases) report.push(`as local files, query ${name}: ${(await explain(query)).toFixed(2)} ms`)
+      return
+    }
+    expect(slow).toEqual([])
+
+    // Every held album is listed, with the 50 that were there before, and plays for everyone.
+    let albums = 0
+    let cursor: string | null = null
+    do {
+      const page: AlbumPage = body(await app.inject({ url: `/api/v1/library/albums?sort=title&limit=200${cursor ? `&cursor=${cursor}` : ''}`, headers: user.headers }), AlbumPage)
+      albums += page.items.length
+      cursor = page.nextCursor
+    } while (cursor)
+    expect(albums).toBe(50 + HELD_ALBUMS)
+    for (const url of ['/api/v1/library/albums?limit=50', '/api/v1/library/tracks?limit=50', '/api/v1/library/items?limit=50', '/api/v1/home']) {
+      const times: number[] = []
+      for (let run = 0; run < 3; run++) {
+        const started = performance.now()
+        expect((await app.inject({ url, headers: user.headers })).statusCode).toBe(200)
+        times.push(performance.now() - started)
+      }
+      report.push(`route ${url}: ${Math.min(...times).toFixed(1)} ms`)
+      expect(Math.min(...times), url).toBeLessThan(500)
+    }
+    const page = body(await app.inject({ url: '/api/v1/library/tracks?sort=recent&limit=50', headers: user.headers }), TrackPage)
+    expect(page.items.some((track) => track.availability === 'remote')).toBe(true)
+  }, 300_000)
 })

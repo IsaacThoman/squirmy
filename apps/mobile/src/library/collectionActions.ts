@@ -11,6 +11,7 @@ import { useViewer } from '../downloads/DownloadsProvider';
 import { usePlaybackActions } from '../playback';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { RowAction } from './BrowseControls';
+import { useCapabilities } from './capabilities';
 import { loadFailure } from '../data/errors';
 import { collectionActions, pinTarget, type CollectionRunners } from './collectionMenu';
 import { useStartGuard } from './pending';
@@ -61,13 +62,23 @@ export function useAlbumPlayer() {
  */
 export function usePinCollection() {
   const api = useSignedInApi();
+  const { pins } = useCapabilities();
   const queryClient = useQueryClient();
   return (item: Collection, pinned: boolean) => {
     const target = pinTarget(item);
-    if (!api || !target) return;
+    if (!api || !pins || !target) return;
     const [kind, id] = target;
     void (pinned ? api.userdata.pin(kind, id) : api.userdata.unpin(kind, id))
-      .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }))
+      .then(() => {
+        const preview = item.preview;
+        if (pinned && preview && api.external?.rememberPin) {
+          const info = { playedAt: null, pinned: true };
+          if (preview.kind === 'album') api.external.rememberPin({ ...info, kind: 'album', album: preview.summary });
+          if (preview.kind === 'artist') api.external.rememberPin({ ...info, kind: 'artist', artist: preview.summary });
+          if (preview.kind === 'playlist') api.external.rememberPin({ ...info, kind: 'playlist', playlist: preview.summary });
+        }
+        return queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
+      })
       .catch((error: unknown) => {
         const { connection, description } = loadFailure(error);
         showAlert(pinned ? `Couldn’t pin “${item.title}”` : `Couldn’t unpin “${item.title}”`, connection ? 'Check your connection to the server.' : description);
@@ -174,7 +185,9 @@ export function useCollectionPlayer() {
 function useTileShare() {
   const choices = useShareChoices();
   const serverUrl = useServerUrl();
+  const { sharing } = useCapabilities();
   return (item: Collection): RowAction | null => {
+    if (!sharing) return null;
     const page = item.kind === 'album' || item.kind === 'playlist' || item.kind === 'artist' ? item.kind : null;
     if (!page) return null;
     const linked = page !== 'artist' ? choices({
@@ -198,6 +211,7 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
   const router = useRouter();
   const { offline } = useRealtime();
   const viewer = useViewer();
+  const capabilities = useCapabilities();
   const albumPlayer = useAlbumPlayer();
   const playMix = useMixPlayer();
   const mixCommands = useMixCommands();
@@ -226,7 +240,15 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
     },
     full: { play: player.play, enqueue: player.enqueue, share },
   };
-  return useCallback((item: Collection) => collectionActions(item, { offline, viewer }, {
+  return useCallback((item: Collection) => collectionActions(item, {
+    offline, viewer,
+    sharing: capabilities.sharing,
+    similarAlbum: capabilities.similarAlbum,
+    similarArtist: capabilities.similarArtist,
+    playlists: capabilities.playlists,
+    customMixes: capabilities.customMixes,
+    pins: capabilities.pins,
+  }, {
     playAlbum: (albumId, shuffle) => latest.current.playAlbum(albumId, shuffle),
     enqueueAlbum: (collection, placement) => latest.current.enqueueAlbum(collection, placement),
     addAlbumToPlaylist: albumId => latest.current.addAlbumToPlaylist(albumId),
@@ -241,5 +263,5 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
       enqueue: (collection, placement) => latest.current.full!.enqueue(collection, placement),
       share: collection => latest.current.full!.share(collection),
     } } : {},
-  }), [offline, viewer]);
+  }), [capabilities.customMixes, capabilities.pins, capabilities.playlists, capabilities.sharing, capabilities.similarAlbum, capabilities.similarArtist, offline, viewer]);
 }

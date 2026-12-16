@@ -8,6 +8,7 @@ import { db } from '../../database/client.js'
 import { libraryRoots } from '../../database/schema.js'
 import { badRequest } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
+import { folderRoot } from '../library/roots.js'
 
 /** System folders: never an inbox, and neither is anything inside them. */
 const systemTrees = ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/libx32', '/proc', '/run', '/sbin', '/sys', '/usr', '/System', '/Library', '/Applications', '/private/etc']
@@ -51,7 +52,8 @@ export async function checkInboxPath(requested: string): Promise<string> {
   if (isSystemFolder(requested) || isSystemFolder(resolved)) {
     throw badRequest('The inbox must be a folder of its own, not the root, a home folder or a system folder', 'inbox_system_folder')
   }
-  for (const root of await db.select({ path: libraryRoots.path }).from(libraryRoots)) {
+  // Folders only: the stand-in root of a provider's holdings is none.
+  for (const root of await db.select({ path: libraryRoots.path }).from(libraryRoots).where(folderRoot)) {
     const rootPath = await realpath(root.path).catch(() => root.path)
     if (overlaps(rootPath, resolved) || overlaps(resolved, rootPath)) {
       throw badRequest(`The inbox may not be inside or contain the library root ${root.path}`, 'inbox_in_library')

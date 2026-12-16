@@ -103,3 +103,6 @@ export function rememberUsername(serverUrl: string, username: string): void {
     // Only a convenience: the field starts empty next time.
   }
 }
+
+export { externalStorage, forgetExternalStorage } from './externalStorage';
+export const randomUUID = () => uuid.v4();

@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LocalSessionTransport, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, startsPreparing, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueMoveList, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
@@ -8,6 +8,8 @@ import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, use
 import { useFollowPending } from '@/api/follow-pending'
 import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
+import { useExternalSession, type ExternalSession } from '@/auth/external'
+import { hasQueryCredentials } from '@/auth/external-url'
 import { useCurrentUser } from '@/auth/session'
 import { apiArtUrl } from '@/lib/artwork'
 import { explicitBlocked, isPlayable, isTrackBlocked, playableIfUnblocked } from '@/lib/catalog'
@@ -23,6 +25,7 @@ import { useEngine } from './engine/engine-context'
 import { AUDIO_BLOCKED_MESSAGE } from './engine/errors'
 import type { BrowserEngine } from './engine/types'
 import { MediaSessionAdapter, mediaArtwork, type MediaSessionTrack } from './engine/media-session'
+import { externalPlaybackReports } from './external-playback'
 import { Listening, type Audible } from './listening'
 import { markPlayedOptimistically } from './played'
 import {
@@ -88,11 +91,25 @@ function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, 
  * The session client of this tab. Downloads play from their blobs, and server streams
  * resolve at the current adaptive quality.
  */
-function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined, queryClient: QueryClient) {
+function createSession(api: ApiClient, socket: SquirmySocket | null, external: ExternalSession | null, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined, queryClient: QueryClient) {
   const abr = new AdaptiveBitrate(settings?.qualityWifi ?? 'original', settings?.adaptiveQuality ?? true)
   const atmosCapable = (engine.playbackQuery().codecs?.split(',').map(codec => codec.trim().toLowerCase()) ?? []).includes('eac3')
+  const reports = external && externalPlaybackReports(external.api.external.report)
+  const transport = external
+    ? new LocalSessionTransport({
+        report: reports?.report,
+        suggest: async trackId => {
+          if (!external.api.external.radio?.trackMix) return []
+          const mix = await external.api.radio.trackMix(trackId)
+          store.prime(mix.tracks)
+          return mix.tracks
+            .filter(track => track.id !== trackId && track.availability !== 'none')
+            .map(track => seedOf(track))
+        },
+      })
+    : createSocketTransport(socket!)
   const client: SessionClient = new SessionClient({
-    transport: createSocketTransport(socket),
+    transport,
     device,
     onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
     onJamEvent: event => {
@@ -128,6 +145,7 @@ function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevi
   })
   return {
     client,
+    reports,
     setQuality: (target: StreamQuality, enabled: boolean) => {
       if (abr.configure(target, enabled)) client.forgetPlayback()
     },
@@ -177,7 +195,7 @@ function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSee
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: prepare || track.availability === 'on_demand' ? 'preparing' : 'ready',
+    state: prepare || startsPreparing(track) ? 'preparing' : 'ready',
     ...(blocked ? { blocked: true } : {}),
   }
 }
@@ -191,6 +209,7 @@ function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSee
  */
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const api = useApi()
+  const external = useExternalSession()
   const queryClient = useQueryClient()
   const { socket } = useRealtime()
   const pageEngine = useEngine()
@@ -208,7 +227,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [offlinePlayback, viewer.blockedArtistIds, blockedKey])
   // The page's own engine; the dev page's instrumented replacement is not the session's.
   const [engine] = useState(() => {
-    if (!pageEngine || !socket) throw new Error('PlayerProvider needs an engine and the realtime socket')
+    if (!pageEngine || (!socket && !external)) throw new Error('PlayerProvider needs an engine and a session transport')
     return pageEngine
   })
   const [store] = useState(() => new TrackStore(request => {
@@ -220,7 +239,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
   const [invites] = useState(() => new InviteBox())
-  const [{ client, setQuality, resetQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites, offlinePlayback, settings, queryClient))
+  const [{ client, reports, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, invites, offlinePlayback, settings, queryClient))
   const jamInvite = useSyncExternalStore(invites.subscribe, invites.get)
   const [listening] = useState(() => new Listening(client, engine))
   const [clock] = useState(() => new PositionClock(() => listening.position()))
@@ -235,12 +254,23 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [summariesVersion, summariesArrived] = useReducer((count: number) => count + 1, 0)
 
   useEffect(() => {
-    client.start()
+    // LocalSessionTransport cannot be restarted after dispose. Start it once
+    // the StrictMode replay has settled, keeping socket startup synchronous.
+    let cancelled = false
+    let started = false
+    const start = () => {
+      if (cancelled) return
+      client.start()
+      started = true
+    }
+    if (reports) queueMicrotask(start)
+    else start()
     return () => {
-      client.dispose()
+      cancelled = true
+      if (started) client.dispose()
       offlinePlayback.dispose()
     }
-  }, [client, offlinePlayback])
+  }, [client, offlinePlayback, reports])
   const pastDownloads = useRef<DownloadIndex>(emptyDownloads)
   useEffect(() => {
     const previous = pastDownloads.current.tracks
@@ -257,7 +287,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [client, downloadIndex])
   useEffect(() => {
     if (offline) client.forgetPlayback()
-  }, [client, offline])
+    else void reports?.flush()
+  }, [client, offline, reports])
   const previousBlockedKey = useRef(blockedKey)
   useEffect(() => {
     if (previousBlockedKey.current !== blockedKey) {
@@ -609,7 +640,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, retryQueueSummaries])
 
   usePlaybackNotices(client, store, status)
-  useFreshSummaries(client, store, socket!)
+  useFreshSummaries(client, store, socket)
   useEngineErrors(engine, client, store, status, picked)
   useMediaSession(client, engine, controls, snapshot, audible, clock, track ?? null)
   useShortcuts(controls, clock, snapshot, tab.device.id)
@@ -660,13 +691,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     jam: session.jam,
     canJam: snapshot.canJam,
     jamInvite,
+    singleDevice: external !== null,
   }), [
     currentItem, playing, waiting, blocked, volume, session.volumes, session.shuffle, session.repeat,
     session.autoplay, session.context, manual, nextQueue, history, previous, autoplayQueue, devices,
     thisDeviceId, session.activeDeviceId, snapshot.away, shownLyrics.lyrics, shownLyrics.status,
     retryLyrics, snapshot.detached, snapshot.canDetach, statusLine, snapshot.outage, snapshot.signal,
     session.rate, snapshot.canSetRate, session.sleepTimer, snapshot.canSetSleepTimer, serverNow,
-    session.jam, snapshot.canJam, jamInvite,
+    session.jam, snapshot.canJam, jamInvite, external,
   ])
   const playerValue = useMemo(() => ({ state, controls }), [state, controls])
   const nowPlaying = useNowPlayingStore(state)
@@ -763,9 +795,10 @@ function usePlaybackNotices(client: SessionClient, store: TrackStore, status: St
  * hearts and library membership) are set on the stored summaries without a request. The
  * queue, the player and the system's media controls all show the store's summaries.
  */
-function useFreshSummaries(client: SessionClient, store: TrackStore, socket: SquirmySocket) {
+function useFreshSummaries(client: SessionClient, store: TrackStore, socket: SquirmySocket | null) {
   useEffect(() => refreshFetchedTracks(client, store), [client, store])
   useEffect(() => {
+    if (!socket) return
     const refresh = ({ keys }: { keys: readonly (readonly unknown[])[] }) => store.refreshInvalidated(keys)
     const patch = ({ changes }: EntityChanges) => store.patch(planChanges(changes).patches)
     socket.on('invalidate', refresh)
@@ -807,11 +840,17 @@ function useMediaSession(client: SessionClient, engine: BrowserEngine, controls:
   const metadata = useMemo<MediaSessionTrack | null>(() => {
     if (!shown) return null
     const artwork = shown.album?.artwork
+    const sample = artwork ? apiArtUrl(artwork, 96) : ''
+    // Never pass query-credentialed artwork URLs (e.g. Subsonic apiKey or t/s) to OS media controls.
+    const safeArtwork = artwork && sample && !hasQueryCredentials(sample) ? artwork : null
     return {
       title: shown.title,
       artist: shown.artistCredit,
       album: shown.album?.title ?? '',
-      artwork: artwork ? mediaArtwork(size => new URL(apiArtUrl(artwork, size), window.location.origin).href) : [],
+      artwork: safeArtwork ? mediaArtwork(size => {
+        const path = apiArtUrl(safeArtwork, size)
+        return path ? new URL(path, window.location.origin).href : ''
+      }) : [],
     }
   }, [shown])
 

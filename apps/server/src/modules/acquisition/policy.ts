@@ -48,8 +48,14 @@ export async function deliveryOrigin(): Promise<string> {
   return (deliveryBaseUrl ?? config.PUBLIC_URL ?? `http://localhost:${config.PORT}`).replace(/\/+$/, '')
 }
 
-/** The two URLs a provider delivers a job's files to. */
-export async function deliveryUrls(jobId: string): Promise<{ uploadUrl: string; completeUrl: string }> {
-  const base = `${await deliveryOrigin()}${API_PREFIX}/acquisition/deliveries/${jobId}`
+/**
+ * The two URLs a provider delivers a job's files to. A managed provider runs on this
+ * machine, so it is given this server on loopback whatever the delivery address or
+ * `PUBLIC_URL` say: with the relay on, `PUBLIC_URL` is the relay, and a local process must
+ * not upload through it.
+ */
+export async function deliveryUrls(jobId: string, provider: { managed: boolean }): Promise<{ uploadUrl: string; completeUrl: string }> {
+  const origin = provider.managed ? `http://127.0.0.1:${getConfig().PORT}` : await deliveryOrigin()
+  const base = `${origin}${API_PREFIX}/acquisition/deliveries/${jobId}`
   return { uploadUrl: `${base}/files`, completeUrl: `${base}/complete` }
 }

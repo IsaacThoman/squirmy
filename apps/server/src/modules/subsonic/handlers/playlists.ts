@@ -23,7 +23,7 @@ import { playlistVisibleTo } from '../../userdata/playlist-access.js'
 import { coverArtId, expectId, playlistId } from '../ids.js'
 import { invalidParameter, missingParameter, notAuthorized, notFound, type Context, type Handler, type Payload } from '../protocol.js'
 import { fileForSong, songs } from '../songs.js'
-import { seconds, servableArt } from '../sql.js'
+import { presentFiles, seconds, servableArt } from '../sql.js'
 
 type PlaylistRow = {
   id: string
@@ -54,7 +54,7 @@ async function playlistRows(userId: string, filter: { ids?: string[]; ownerId?: 
       select count(*)::int as "songCount", coalesce(sum(r.duration_ms), 0)::int8 as "durationMs"
       from playlist_items i join recordings r on r.id = i.recording_id
       where i.playlist_id = p.id
-        and exists (select 1 from media_files f where f.recording_id = i.recording_id and f.missing_since is null)
+        and exists (select 1 from media_files f where f.recording_id = i.recording_id and ${presentFiles('f')})
         and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
     ) stats
     left join lateral (

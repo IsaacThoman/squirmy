@@ -71,7 +71,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     };
     const network = downloadNetwork();
     const next = new StreamingCache({
-      account, index: cacheIndex(account), files: cacheFiles(), network, source,
+      account, index: cacheIndex(account), files: cacheFiles({ external: Boolean(live.current.api?.external) }), network, source,
       streams: engineStreams() ?? undefined,
       settings: {
         limitBytes: storedLimit(),
@@ -125,7 +125,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     if (audioFormatsChanged(previous, formatsKey)) cache.recheckAll();
   }, [account, cache, formatsKey]);
 
-  const online = Boolean(socket) && !offline;
+  const online = Boolean(socket || api?.external) && !offline;
   useEffect(() => cache?.setOnline(online), [cache, online]);
 
   const setLimit = useCallback((bytes: number) => {

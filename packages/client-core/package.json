@@ -24,6 +24,7 @@
     "test:zones": "TZ=America/Los_Angeles vitest run src/format.test.ts && TZ=Pacific/Auckland vitest run src/format.test.ts"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.0",
     "@squirmy/contracts": "0.0.0",
     "thumbhash": "^0.1.1",
     "zod": "^4.0.5"

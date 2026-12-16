@@ -2,10 +2,12 @@
  * Builds Subsonic songs (`Child` objects) in batches with a fixed number of queries.
  *
  * Subsonic describes files, so each song is shown through one present file of its
- * recording, chosen as the stream endpoint chooses (`selectFile`) with no codec list: the
- * file in the user's pick for the song, then the one on the requested album, then one in
- * the user's pick for its album, then lossless, higher bitrate and newest. The album, disc
- * and track number are that file's. Covered recordings can also carry provisional metadata before delivery.
+ * recording, or where holdings are shown one a provider keeps, chosen as the stream
+ * endpoint chooses (`selectFile`) with no codec list: the file in the user's pick for the
+ * song, then the one on the requested album, then a present file over a holding, then one
+ * in the user's pick for its album, then lossless, higher bitrate and newest. The album,
+ * disc and track number are that file's, so a song listed on an album is described as on
+ * that album even when the file on disk is on another. Covered recordings can also carry provisional metadata before delivery.
  */
 import path from 'node:path'
 import type { ProviderOffer } from '@squirmy/contracts'
@@ -29,16 +31,16 @@ import { sonicPoints } from '../sonic/index.js'
 import { mimeFor } from '../streaming/index.js'
 import { albumId, artistId, coverArtId, trackId } from './ids.js'
 import type { Payload } from './protocol.js'
-import { seconds, servableArt } from './sql.js'
+import { presentFiles, seconds, servableArt, showsHoldings } from './sql.js'
 
 /** The same file supplies metadata, duration and explicit status wherever a Subsonic song appears. */
 export function fileForSong(userId: string, recording: SQL, album: SQL, hasPicks = true): SQL {
   const songPick = hasPicks ? sql`${pickedBy(userId, 'recording', 'candidate', recording)} desc, ` : sql``
   const albumPick = hasPicks ? sql`${pickedBy(userId, 'album', 'candidate')} desc, ` : sql``
   return sql`select * from media_files candidate
-    where candidate.recording_id = ${recording} and candidate.missing_since is null
+    where candidate.recording_id = ${recording} and ${presentFiles('candidate')}
     order by ${songPick}(candidate.album_id = ${album}) is true desc,
-      ${albumPick}candidate.lossless desc, candidate.bitrate desc nulls last,
+      ${showsHoldings() ? sql`(candidate.missing_since is null) desc, ` : sql``}${albumPick}candidate.lossless desc, candidate.bitrate desc nulls last,
       candidate.added_at desc, candidate.id
     limit 1`
 }

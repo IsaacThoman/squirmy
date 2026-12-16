@@ -30,7 +30,7 @@ export type AuthEvent =
   /** The stored session was checked. `expired` when the server no longer accepts its token. */
   | { type: 'restored'; server: Server | null; token: string | null; user: User | null; expired?: boolean }
   | { type: 'connected'; server: Server }
-  | { type: 'signedIn'; token: string; user: User }
+  | { type: 'signedIn'; token: string; user: User; server?: Server }
   | { type: 'userLoaded'; user: User }
   /** The server answered `GET /setup/status` again: its name, version, sign-up rule or wantlist switch may have changed. */
   | { type: 'serverLoaded'; server: Server }
@@ -63,7 +63,7 @@ export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
         ? { status: 'signIn', server: event.server, notice: null }
         : state;
     case 'signedIn':
-      return state.status === 'signIn' ? session(state.server, event.token, event.user) : state;
+      return state.status === 'signIn' ? session(event.server ?? state.server, event.token, event.user) : state;
     case 'userLoaded':
       // An approval moves the waiting screen into the app.
       return hasSession(state) ? session(state.server, state.token, event.user) : state;

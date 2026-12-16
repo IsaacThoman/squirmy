@@ -65,6 +65,8 @@ type SharedProps = {
   canShare?: boolean
   /** The server lets this user download original audio files to disk. */
   canDownloadFile?: boolean
+  /** Whether the server supports blocking songs and artists. */
+  canBlock?: boolean
   /** What can be done to the rows picked with a click, ⌘/Ctrl-click, Shift-click or Shift+arrows. */
   batch?: TrackBatch
   /** Forces every row to appear grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
@@ -271,6 +273,7 @@ type TrackRowMenuHostProps = {
   act: (action: TrackAction) => void | Promise<unknown>
   canShare?: boolean
   canDownloadFile?: boolean
+  canBlock?: boolean
   extraMenu?: MenuEntry[]
   reorder?: Reorder
   onAlbumPage: boolean
@@ -279,14 +282,14 @@ type TrackRowMenuHostProps = {
 }
 
 /** Mounted only while a track row's menu is open, so closed rows subscribe to nothing menu-only. */
-function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, extraMenu, reorder, onAlbumPage, rights, continueHere }: TrackRowMenuHostProps) {
+function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, canBlock, extraMenu, reorder, onAlbumPage, rights, continueHere }: TrackRowMenuHostProps) {
   const navigate = useNavigate()
   const viewer = useViewer()
   const offline = useOffline()
   const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], !forceUnavailable && track.availability === 'server' && isPlayable(track, viewer))
   const entries = selected && picked?.several()
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
+    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, canBlock, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
   return <AnchoredMenu {...menuProps} entries={entries} />
 }
 
@@ -294,7 +297,7 @@ function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailab
  * One song. A song that plays looks the same wherever its file is (on the server, or fetched
  * as it plays); one that does not is gray and says "Not available".
  */
-export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, dropSide, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow, contained = true }: TrackRowProps) {
+export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, dropSide, style, albumCredit, canShare, canDownloadFile, canBlock, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow, contained = true }: TrackRowProps) {
   const { rowProps, trigger, menuProps, present } = useTrackRowMenu()
   useLayoutEffect(() => {
     if (!present || !onMenuRow) return
@@ -519,6 +522,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
               act={act}
               canShare={canShare}
               canDownloadFile={canDownloadFile}
+              canBlock={canBlock}
               extraMenu={extraMenu}
               reorder={reorder}
               onAlbumPage={variant === 'album'}

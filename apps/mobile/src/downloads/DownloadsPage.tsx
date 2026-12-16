@@ -40,7 +40,8 @@ export function DownloadsPage({ onClose }: { onClose?: () => void }) {
     {empty
       ? <Section modifiers={[listRowBackground('clear')]}>
         <ContentUnavailableView title="No Downloads" systemImage="arrow.down.circle"
-          description="Download an album, a playlist or Liked Songs to play it without a connection." />
+          description={screen.canDownload ? 'Download an album, a playlist or Liked Songs to play it without a connection.'
+            : 'This account can’t download new music.'} />
       </Section>
       : <Section>
         {/* The system's secondary color for a value is about 3:1 on these rows; the app's muted text is over 4.5:1. */}
@@ -61,10 +62,10 @@ export function DownloadsPage({ onClose }: { onClose?: () => void }) {
       <SheetPickerRow label="Quality" value={settings.downloadQuality} options={downloadQualityOptions} onChange={screen.setQuality} />
     </Section>}
     {/* The note describes a limit, so it only shows once there is one. */}
-    <Section footer={screen.cap ? <Text modifiers={[value]}>{capNote}</Text> : undefined}>
+    {screen.canDownload && <Section footer={screen.cap ? <Text modifiers={[value]}>{capNote}</Text> : undefined}>
       <SheetPickerRow label="Storage Limit" value={screen.cap ?? 0} options={capChoices} onChange={cap => screen.setCap(cap || null)} />
-    </Section>
-    {!empty && <Section>
+    </Section>}
+    {!empty && summary && <Section>
       <Button label="Remove All Downloads" role="destructive" onPress={screen.removeAll} />
     </Section>}
   </SheetPage>;

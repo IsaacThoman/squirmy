@@ -120,7 +120,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   const api = useSignedInApi();
   const account = useAccountKey();
   const queryClient = useQueryClient();
-  const { onInvalidate, onChanges, offline, expectEcho } = useRealtime();
+  const { onInvalidate, onChanges, offline, expectEcho, emitExternalInvalidation } = useRealtime();
   // One store per account, reading the current client: a new client (a token or server
   // update) must not drop the cached summaries or rebuild what is built on the store.
   const apiRef = useRef(api);
@@ -136,9 +136,17 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     // The server patches this phone too (it already shows the change, so that echo is not
     // refetched) and invalidates the lists that gain or lose the item: the library's, Liked
     // Songs and Home. A reconnect refreshes them if that is missed.
-    expectEcho(changedEntityKey(type, id));
-    return liked ? api.userdata.like(type, id) : api.userdata.unlike(type, id);
-  }) : null, [account, api, expectEcho]);
+    if (!api.external) expectEcho(changedEntityKey(type, id));
+    const sent = liked ? api.userdata.like(type, id) : api.userdata.unlike(type, id);
+    if (!api.external) return sent;
+    return sent.then(result => {
+      if (apiRef.current !== api) return result;
+      const keys = [queryKeys.likes(), queryKeys.library(), queryKeys.home()];
+      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      emitExternalInvalidation([queryKeys.likes()], type === 'track' ? { trackId: id, liked } : undefined);
+      return result;
+    });
+  }) : null, [account, api, emitExternalInvalidation, expectEcho, queryClient]);
   const [likes] = useState(() => new KeyedValues<boolean>());
   useEffect(() => likes.replace(queue?.pending.map(like => [`${like.type}:${like.id}`, like.liked] as const) ?? []), [likes, queue]);
 
@@ -467,10 +475,18 @@ export function usePlaylistActions() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const { failPlaylist, playlistEdits, tracks: trackStore } = useLibrary();
-  const settle = (playlist: PlaylistDetail | PlaylistSummary) => {
-    if ('items' in playlist) queryClient.setQueryData(queryKeys.playlist(playlist.id), playlist);
+  const { emitExternalInvalidation } = useRealtime();
+  const playlistsChanged = () => {
     void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
     void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
+    if (api?.external) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
+      emitExternalInvalidation([queryKeys.playlists()]);
+    }
+  };
+  const settle = (playlist: PlaylistDetail | PlaylistSummary) => {
+    if ('items' in playlist) queryClient.setQueryData(queryKeys.playlist(playlist.id), playlist);
+    playlistsChanged();
   };
   const cached = (id: string) => queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
   const run = <T,>(work: (api: Api) => Promise<T>) => api ? work(api) : Promise.reject(new Error('Signed out'));
@@ -493,8 +509,7 @@ export function usePlaylistActions() {
       queryClient.removeQueries({ queryKey: queryKeys.playlist(id) });
       // Nor does its saved page come back when something opens it again.
       forgetSavedPages(key => key[0] === queryKeys.playlist(id)[0] && key[1] === id);
-      void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
+      playlistsChanged();
     },
     onError: (_error, id) => failPlaylist(id, playlistEditFailure('delete')),
   });

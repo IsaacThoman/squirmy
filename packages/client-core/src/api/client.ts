@@ -25,6 +25,7 @@ import {
   AcquisitionJobList,
   type AcquisitionJobListQuery,
   AcquisitionPolicy,
+  AcquisitionCatalog,
   AcquisitionProvider,
   AcquisitionProviderList,
   AcquisitionUsage,
@@ -32,6 +33,7 @@ import {
   type CreateProviderPeerKeyRequest,
   ProviderPeerKey,
   ProviderPeerKeyList,
+  ProviderSettingsRejectedDetails,
   ProviderServerSettings,
   type UpdateProviderServerSettings,
   AlbumDetail,
@@ -237,6 +239,7 @@ export type FetchLike = (url: string, init: {
   headers: Record<string, string>
   body?: string
   credentials: 'include' | 'omit'
+  redirect?: 'error'
   signal?: AbortSignalLike
 }) => Promise<{ ok: boolean; status: number; statusText: string; text(): Promise<string> }>
 
@@ -330,6 +333,17 @@ export class ApiError extends Error {
   ) {
     super(message)
   }
+}
+
+/**
+ * The per-field messages of a save a provider rejected (`provider_settings_rejected`, from
+ * creating a managed provider or patching `settings`), by field key. Null for any other
+ * error. The error's `message` is the provider's summary.
+ */
+export function providerSettingErrors(error: unknown): Record<string, string> | null {
+  if (!(error instanceof ApiError) || error.code !== 'provider_settings_rejected') return null
+  const details = ProviderSettingsRejectedDetails.safeParse(error.details)
+  return details.success ? details.data.fields : {}
 }
 
 type Query = Record<string, string | number | boolean | null | undefined>
@@ -811,16 +825,31 @@ export function createApiClient(options: ApiClientOptions) {
     },
     acquisition: {
       providers: () => get('/admin/acquisition/providers', AcquisitionProviderList),
-      /** Calls the provider's `capabilities` straight away. The secret is never returned. */
+      /** The adapters the desktop app can run for this server. Empty when it is not run by the desktop app. */
+      catalog: () => get('/admin/acquisition/catalog', AcquisitionCatalog),
+      /**
+       * A custom provider (`baseUrl` and `secret`: its `capabilities` are called straight away,
+       * and the secret is never returned) or a managed one (`adapterId` and `settings`). Settings
+       * the provider rejects fail with 422 `provider_settings_rejected`; `providerSettingErrors`
+       * reads the per-field messages.
+       */
       createProvider: (body: Input<typeof CreateAcquisitionProviderRequest>) => send('POST', '/admin/acquisition/providers', AcquisitionProvider, body),
       updateProvider: (providerId: string, body: UpdateAcquisitionProviderRequest) =>
         send('PATCH', `/admin/acquisition/providers/${id(providerId)}`, AcquisitionProvider, body),
       deleteProvider: (providerId: string) => send('DELETE', `/admin/acquisition/providers/${id(providerId)}`, Ok),
+      /** Restarts a managed provider's process and gives it its settings again. */
+      restartProvider: (providerId: string) => send('POST', `/admin/acquisition/providers/${id(providerId)}/restart`, AcquisitionProvider),
       /** Calls `capabilities` again and records the answer or the error. */
       testProvider: (providerId: string) => send('POST', `/admin/acquisition/providers/${id(providerId)}/test`, AcquisitionProvider),
       /** "Retry unavailable tracks": the provider's misses stop counting, so its tracks are asked for again. */
       clearProviderMisses: (providerId: string) =>
         send('POST', `/admin/acquisition/providers/${id(providerId)}/clear-misses`, ClearProviderMissesResponse),
+      /**
+       * "Sync now" for a provider whose holdings are part of the collection: its whole listing
+       * is read again. Answers at once with `collection.state` `syncing`; 409
+       * `provider_not_in_collection` when the option is off.
+       */
+      syncProviderHoldings: (providerId: string) => send('POST', `/admin/acquisition/providers/${id(providerId)}/sync-holdings`, AcquisitionProvider),
       policy: () => get('/admin/acquisition/policy', AcquisitionPolicy),
       updatePolicy: (body: UpdateAcquisitionPolicy) => send('PATCH', '/admin/acquisition/policy', AcquisitionPolicy, body),
       /** Deletes cached provider deliveries by scope so they free space or re-fetch under the current policy. */
@@ -846,15 +875,50 @@ export function createApiClient(options: ApiClientOptions) {
 /** What `createApiClient` returns. */
 export type ApiClient = ReturnType<typeof createApiClient>
 
-/**
- * URL of an artwork rendition, or null without artwork. `size` is the display size in
- * pixels (multiply by the pixel ratio first); the smallest served size at least that
- * large is chosen, or the largest. The route needs no auth. The extension lets a CDN in
- * front of the server cache renditions (Cloudflare caches by extension).
- */
+type ArtworkBackend = { artwork(id: string, size: number): string }
+const externalArtwork = new Map<string, ArtworkBackend>()
+
+/** Applications register only the active account. URLs with credentials never enter catalog rows. */
+export function registerExternalArtwork(baseUrl: string, backend: ArtworkBackend): () => void {
+  const root = trimSlash(baseUrl)
+  // A salted Subsonic URL would otherwise change at every render. The cache belongs to
+  // this registration only, including when two accounts share the same server address.
+  const covers = new Map<string, string>()
+  const resolver: ArtworkBackend = {
+    artwork(id, size) {
+      const key = id + ':' + size
+      const cached = covers.get(key)
+      if (cached) return cached
+      const url = backend.artwork(id, size)
+      if (covers.size >= 2048) covers.delete(covers.keys().next().value!)
+      covers.set(key, url)
+      return url
+    },
+  }
+  externalArtwork.set(root, resolver)
+  return () => {
+    covers.clear()
+    if (externalArtwork.get(root) === resolver) externalArtwork.delete(root)
+  }
+}
+
+/** Safe to share with widgets, shortcuts and other consumers outside the app. */
+export function publicArtworkUrl(baseUrl: string, artwork: Artwork | null | undefined, size: number): string | null {
+  return artwork?.id[14] === '8' ? null : artworkUrl(baseUrl, artwork, size)
+}
+
+/** Native artwork is public. External renditions can contain session credentials. */
 export function artworkUrl(baseUrl: string, artwork: Artwork | null | undefined, size: number): string | null {
   if (!artwork) return null
   const served = ART_SIZES.find(candidate => candidate >= size) ?? ART_SIZES[ART_SIZES.length - 1]
+  // Only external artwork uses the account-specific UUIDv8 namespace.
+  if (artwork.id[14] === '8') {
+    try {
+      return externalArtwork.get(trimSlash(baseUrl))?.artwork(artwork.id, served!) ?? null
+    } catch {
+      return null
+    }
+  }
   return `${trimSlash(baseUrl)}${API_PREFIX}/art/${encodeURIComponent(artwork.id)}/${served}.webp`
 }
 

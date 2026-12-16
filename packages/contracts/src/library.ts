@@ -100,6 +100,11 @@ export const LibraryStats = z.object({
   inReview: z.number().int(),
   pending: z.number().int(),
   missing: z.number().int(),
+  /**
+   * Holdings: tracks a provider keeps that count as part of the collection. They are in
+   * `tracks`, `albums` and `artists`, not in `files` or `bytes`.
+   */
+  remote: z.number().int(),
   /** How far sonic analysis has got over the same files. */
   sonic: SonicProgress.optional(),
 })

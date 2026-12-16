@@ -200,7 +200,7 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
         .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
         .add(Player.COMMAND_SET_MEDIA_ITEM)
     }
-    val builder = state.buildUpon().setAvailableCommands(commands.build())
+    val availableCommands = commands.build()
     val player = getPlayer()
     // Before a decoder is ready, publish the saved track and its clock together. A held
     // silence source has its own zero-based timeline, unrelated to the song being restored.
@@ -211,12 +211,13 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
         .setDurationUs(recent.mediaMetadata.durationMs?.times(1000) ?: C.TIME_UNSET)
         .setIsSeekable(true).build()
       val buffering = engine.resuming || player.playWhenReady
-      return State.Builder().setAvailableCommands(commands.build())
+      return State.Builder().setAvailableCommands(availableCommands)
         .setPlaylist(listOf(data)).setCurrentMediaItemIndex(0)
         .setContentPositionMs(engine.recent.positionMs)
         .setPlaybackState(if (buffering) Player.STATE_BUFFERING else Player.STATE_READY)
         .setPlayWhenReady(buffering, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
     }
+    val builder = state.buildUpon().setAvailableCommands(availableCommands)
     val held = engine.heldMetadata
     if (held != null) {
       builder.setPlaylist(player.currentTimeline, Tracks.EMPTY, held)

@@ -57,6 +57,8 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 5. OpenSubsonic
 
+- [x] [Client connections to OpenSubsonic and Jellyfin](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
+
 - [x] `/rest` router with XML and JSON ([subsonic.md](./server/subsonic.md))
 - [x] App passwords and API keys
 - [x] Browsing, search, streaming, cover art, stars, playlists, scrobble, play queue, lyrics
@@ -95,6 +97,9 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 - [x] Acquisition provider protocol, on-demand playback, policy ([provider-protocol.md](./provider-protocol.md)), the web Providers admin screen, and fetching the selected format on play
 - [x] Reference adapters: cold storage and mock (`adapters/`)
+- [x] Managed providers: under the desktop app, adapters that ship with it are added from Admin → Providers and run by it, and a provider can take its settings from the admin page ([guide](./server/acquisition.md#managed-providers))
+- [x] Provider holdings in the collection: a provider that keeps the operator's own music lists it, the operator can count it as part of the collection, and its songs play for everyone, fetched when played, in the apps and in Subsonic (server, protocol, kit, cold-storage adapter; [guide](./server/acquisition.md#music-a-provider-holds))
+- [ ] Admin → Providers: the include-in-collection option, its sync status and Sync now on a provider's card (web)
 - [x] A song the provider doesn't have is skipped with a light notice and playback goes on; only an outage, or nothing left that is available, stops it (server, web and iOS)
 - [x] Gray out songs a provider lacks before they are played: resolve ahead of the queue and on album pages for `assume_available` providers
 - [x] Listening history import and export (web Settings)

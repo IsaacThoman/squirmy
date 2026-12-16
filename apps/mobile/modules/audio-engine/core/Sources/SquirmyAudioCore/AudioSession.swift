@@ -94,8 +94,8 @@ final class AudioSessionController: EngineSession {
       center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { [weak self] note in
         let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
         let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
-        if reason == .oldDeviceUnavailable { self?.engine?.outputLost() }
-        self?.report(reason: reason)
+        let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        self?.report(reason: reason, previous: previous)
       },
       center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
         self?.configured = false
@@ -109,19 +109,47 @@ final class AudioSessionController: EngineSession {
   /// what rate. The latency is what the output holds before a frame is heard: Bluetooth and
   /// AirPlay take frames well ahead of the clock.
   var route: OutputRoute {
+    route(for: AVAudioSession.sharedInstance().currentRoute.outputs)
+  }
+
+  private func route(for outputs: [AVAudioSessionPortDescription]) -> OutputRoute {
     let session = AVAudioSession.sharedInstance()
-    let airPlay = session.currentRoute.outputs.contains { $0.portType == .airPlay }
+    let airPlay = outputs.contains { $0.portType == .airPlay }
     return OutputRoute(airPlay: airPlay, sampleRate: session.sampleRate, latency: session.outputLatency + session.ioBufferDuration)
   }
 
-  private func report(reason: AVAudioSession.RouteChangeReason? = nil) {
-    let route = route
+  private func report(reason: AVAudioSession.RouteChangeReason? = nil, previous: AVAudioSessionRouteDescription? = nil) {
     let session = AVAudioSession.sharedInstance()
+    let ports = session.currentRoute.outputs
+    let route = route(for: ports)
+    let change: OutputRoute.Change
+    switch reason {
+    case .oldDeviceUnavailable:
+      change = .oldDeviceUnavailable
+    case .newDeviceAvailable, .routeConfigurationChange:
+      // A group can still appear as a single AirPlay port with the same identity.
+      change = .outputsChanged
+    default:
+      if route.airPlay, let previous, airPlayPorts(previous.outputs) != airPlayPorts(ports) {
+        change = .outputsChanged
+      } else {
+        change = .refresh
+      }
+    }
     // For the log: dropouts can depend on the route (Bluetooth, AirPlay) and its buffering.
-    let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue) “\($0.portName)”" }.joined(separator: ", ")
+    let outputs = ports.map { "\($0.portType.rawValue) “\($0.portName)”" }.joined(separator: ", ")
     log("route\(reason.map { " changed (\($0.rawValue))" } ?? ""): \(outputs.isEmpty ? "none" : outputs), \(Int(route.sampleRate)) Hz, "
       + "output latency \(Int(session.outputLatency * 1000)) ms, I/O buffer \(Int(session.ioBufferDuration * 1000)) ms")
-    engine?.routeChanged(airPlay: route.airPlay, sampleRate: route.sampleRate, latency: route.latency)
+    engine?.routeChanged(airPlay: route.airPlay, sampleRate: route.sampleRate, latency: route.latency, change: change)
+  }
+
+  private struct AirPlayPort: Hashable {
+    let uid: String
+    let name: String
+  }
+
+  private func airPlayPorts(_ ports: [AVAudioSessionPortDescription]) -> Set<AirPlayPort> {
+    Set(ports.filter { $0.portType == .airPlay }.map { AirPlayPort(uid: $0.uid, name: $0.portName) })
   }
 }
 #endif

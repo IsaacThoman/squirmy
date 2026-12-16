@@ -97,7 +97,7 @@ export async function trackSummaries(userId: string, refs: readonly TrackRef[]):
  */
 const albumCandidatesNoContext = sql`(
   select f.album_id, 1 as rank, 0 as own, 0 as kind, 0 as edition, 0 as year, f.id as tiebreak from media_files f
-  where f.recording_id = r.id and f.missing_since is null and f.album_id is not null
+  where f.recording_id = r.id and (f.missing_since is null or f.remote) and f.album_id is not null
   union all
   select rl.album_id, 2,
     case when ra.primary_artist_id = r.primary_artist_id then 0 else 1 end,
@@ -187,7 +187,7 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       union
       select p.recording_id as id from media_files p
       join likes s on s.user_id = ${userId} and s.entity_type = 'album' and s.entity_id = p.album_id
-      where p.recording_id = any(${idArray}) and p.missing_since is null`),
+      where p.recording_id = any(${idArray}) and (p.missing_since is null or p.remote)`),
     trackCredits(ids),
     trackWorks(ids),
     db.execute<{ id: string; rating: number }>(sql`

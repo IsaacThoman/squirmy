@@ -21,6 +21,69 @@ export const PROVIDER_PROTOCOL_VERSION = 1
 export const ProviderCoverage = z.enum(['assume_available', 'must_resolve'])
 export type ProviderCoverage = z.infer<typeof ProviderCoverage>
 
+/**
+ * One setting a provider can be given from the admin page. The provider declares them in
+ * `capabilities.settings.fields` (and, for an adapter the desktop app can run, in its
+ * `adapter.json`); the server draws a form from them and stores what the admin enters.
+ */
+export const ProviderSettingField = z.object({
+  key: z.string().regex(/^[a-z][A-Za-z0-9]{0,39}$/),
+  /** The form label. */
+  label: z.string().min(1).max(60),
+  /** `secret` is a text value that is stored encrypted and never returned. `folder` is a path on the provider's machine. */
+  type: z.enum(['text', 'secret', 'folder', 'number', 'boolean', 'select']),
+  required: z.boolean().default(false),
+  help: z.string().max(200).optional(),
+  placeholder: z.string().max(80).optional(),
+  /** What the provider uses when the value is unset; forms start from it. */
+  default: z.union([z.string(), z.number(), z.boolean()]).optional(),
+  /** The choices of a `select`. */
+  options: z.array(z.object({ value: z.string(), label: z.string() })).min(1).max(50).optional(),
+  /** Bounds of a `number`. */
+  min: z.number().optional(),
+  max: z.number().optional(),
+  /** A short word shown after a `number` input, e.g. "minutes". */
+  unit: z.string().max(20).optional(),
+})
+export type ProviderSettingField = z.infer<typeof ProviderSettingField>
+
+/** A provider's settings, in order: at most 24, with unique keys. */
+export const ProviderSettingFields = z.array(ProviderSettingField).max(24)
+  .refine((fields) => new Set(fields.map((field) => field.key)).size === fields.length, 'Setting keys must be unique')
+export type ProviderSettingFields = z.infer<typeof ProviderSettingFields>
+
+/** A setting's value. Null means unset, as does leaving the key out. */
+export const ProviderSettingValue = z.union([z.string().max(4000), z.number(), z.boolean(), z.null()])
+export type ProviderSettingValue = z.infer<typeof ProviderSettingValue>
+
+export const ProviderSettingValues = z.record(z.string(), ProviderSettingValue)
+export type ProviderSettingValues = z.infer<typeof ProviderSettingValues>
+
+/**
+ * `PUT {baseUrl}/settings`: every value, replacing what the provider held (not a merge).
+ * The provider keeps them in memory only; the server stores them and sends them again
+ * whenever the provider says it is not configured.
+ */
+export const ProviderSettingsRequest = z.object({ values: ProviderSettingValues })
+export type ProviderSettingsRequest = z.infer<typeof ProviderSettingsRequest>
+
+/** `PUT {baseUrl}/settings` answer when the values were accepted (200). */
+export const ProviderSettingsResponse = z.object({ configured: z.literal(true) })
+export type ProviderSettingsResponse = z.infer<typeof ProviderSettingsResponse>
+
+/** `PUT {baseUrl}/settings` answer when they were not (422): why, and per field where it is known. */
+export const ProviderSettingsRejection = z.object({
+  error: z.string(),
+  fields: z.record(z.string(), z.string()).optional(),
+})
+export type ProviderSettingsRejection = z.infer<typeof ProviderSettingsRejection>
+
+/** The `error` of the 503 a provider answers to `/resolve` and `/acquire` until it has settings it accepts. */
+export const PROVIDER_NOT_CONFIGURED = 'not_configured'
+
+/** The `error` of the 409 a provider answers to `/holdings` with a cursor it can no longer continue: the listing starts again. */
+export const PROVIDER_LISTING_EXPIRED = 'listing_expired'
+
 /** `GET {baseUrl}/capabilities` */
 export const ProviderCapabilities = z.object({
   protocol: z.literal(PROVIDER_PROTOCOL_VERSION),
@@ -38,6 +101,17 @@ export const ProviderCapabilities = z.object({
    * not supply before, since the new version may well supply them.
    */
   version: z.string().trim().min(1).max(80).nullable().optional(),
+  /**
+   * Present when the provider takes settings from the admin page (`PUT /settings`).
+   * `configured` is false until it has been given values it accepts.
+   */
+  settings: z.object({ configured: z.boolean(), fields: ProviderSettingFields }).optional(),
+  /**
+   * Present when the provider can list what it holds (`POST /holdings`), so the operator
+   * can count its holdings as part of the collection. `revision` is opaque and changes
+   * whenever the list would: the server lists again when it sees a new one.
+   */
+  holdings: z.object({ revision: z.string().max(200) }).optional(),
 })
 export type ProviderCapabilities = z.infer<typeof ProviderCapabilities>
 
@@ -184,9 +258,178 @@ export const ProviderDeliveryComplete = z.object({
 })
 export type ProviderDeliveryComplete = z.infer<typeof ProviderDeliveryComplete>
 
+/**
+ * What a held file's own tags say, as far as they identify it. All optional: files are often
+ * badly tagged, and the server matches a holding from these the way it matches a file on
+ * disk from the tags it reads.
+ */
+export const ProviderHoldingTags = z.object({
+  title: z.string().max(1000),
+  artist: z.string().max(1000),
+  artists: z.array(z.string().max(1000)).max(100),
+  album: z.string().max(1000),
+  albumArtist: z.string().max(1000),
+  /** As written: a year, or an ISO date. */
+  date: z.string().max(40),
+  year: z.number().int().min(0).max(9999),
+  track: z.number().int().min(0).max(32_000),
+  trackTotal: z.number().int().min(0).max(32_000),
+  disc: z.number().int().min(0).max(32_000),
+  discTotal: z.number().int().min(0).max(32_000),
+  genres: z.array(z.string().max(200)).max(100),
+  compilation: z.boolean(),
+  isrcs: z.array(z.string().max(40)).max(50),
+  barcode: z.string().max(40),
+  label: z.string().max(500),
+  catalogNumber: z.string().max(200),
+  mbRecordingId: z.string().uuid(),
+  mbTrackId: z.string().uuid(),
+  mbReleaseId: z.string().uuid(),
+  mbReleaseGroupId: z.string().uuid(),
+  mbArtistIds: z.array(z.string().uuid()).max(100),
+  mbAlbumArtistIds: z.array(z.string().uuid()).max(100),
+}).partial()
+export type ProviderHoldingTags = z.infer<typeof ProviderHoldingTags>
+
+/** One file a provider holds for the operator. */
+export const ProviderHolding = z.object({
+  /** The provider's id for the item, stable while it is the same item. */
+  id: z.string().min(1).max(200),
+  /** Opaque; changes whenever anything else here would (the file was replaced or retagged). */
+  version: z.string().min(1).max(200),
+  /** Sent back unchanged in `/acquire` to have the file delivered. */
+  offerId: z.string().min(1).max(500),
+  /**
+   * Where the item is at the provider, with forward slashes, relative and unique among its
+   * holdings. Files in one folder are grouped as one album, and it orders tracks without a number.
+   */
+  path: z.string().min(1).max(1000),
+  bytes: z.number().int().nonnegative().nullable().optional(),
+  modifiedAt: IsoDateTime.nullable().optional(),
+  durationMs: z.number().int().nonnegative(),
+  /** Container or codec name, e.g. flac, mp3, m4a. */
+  format: z.string().min(1).max(20),
+  lossless: z.boolean(),
+  bitrate: z.number().int().nonnegative().nullable().optional(),
+  sampleRate: z.number().int().nonnegative().nullable().optional(),
+  bitDepth: z.number().int().nonnegative().nullable().optional(),
+  channels: z.number().int().min(1).max(16).nullable().optional(),
+  tags: ProviderHoldingTags,
+  /**
+   * Identifies the content whatever its path (a checksum, an ETag). With it, an item that
+   * moved keeps its match and its plays; without it a move is a removal and an addition.
+   */
+  contentId: z.string().min(1).max(200).nullable().optional(),
+  /** A cover the provider can serve from `GET /holdings/artwork/{id}`, shared by the items of one album. */
+  artwork: z.object({ id: z.string().min(1).max(200) }).nullable().optional(),
+})
+export type ProviderHolding = z.infer<typeof ProviderHolding>
+
+/** The most items one `POST /holdings` answer may carry. */
+export const PROVIDER_HOLDINGS_PAGE = 500
+
+/**
+ * `POST {baseUrl}/holdings`: one page of what the provider holds. `cursor` is null for the
+ * first page of a listing and the previous page's `next` after that. `since` is the
+ * `checkpoint` of the last listing the server finished, or null when it wants everything.
+ */
+export const ProviderHoldingsRequest = z.object({
+  cursor: z.string().max(1000).nullable().default(null),
+  since: z.string().max(1000).nullable().default(null),
+  limit: z.number().int().min(1).max(PROVIDER_HOLDINGS_PAGE).default(PROVIDER_HOLDINGS_PAGE),
+})
+export type ProviderHoldingsRequest = z.infer<typeof ProviderHoldingsRequest>
+
+/**
+ * `POST {baseUrl}/holdings` response.
+ *
+ * `full: true`: the listing is everything the provider holds, page by page; when it ends
+ * (`next` null) the server removes the holdings it was not given. `full: false`: the listing
+ * is only what changed since `since`: `items` added or changed, `removed` ids gone; nothing
+ * else is touched. A provider that cannot tell what changed since `since` (or was given
+ * none) answers `full: true`. Every page of one listing says the same.
+ *
+ * `checkpoint` is what to send as `since` next time; it counts on the last page.
+ */
+export const ProviderHoldingsResponse = z.object({
+  items: z.array(ProviderHolding).max(PROVIDER_HOLDINGS_PAGE),
+  removed: z.array(z.string().min(1).max(200)).max(PROVIDER_HOLDINGS_PAGE).default([]),
+  next: z.string().max(1000).nullable(),
+  checkpoint: z.string().max(1000).nullable().default(null),
+  full: z.boolean(),
+})
+export type ProviderHoldingsResponse = z.infer<typeof ProviderHoldingsResponse>
+
 // ---------------------------------------------------------------------------
 // Admin and client API
 // ---------------------------------------------------------------------------
+
+/** The id of an adapter the desktop app ships (`adapter.json`). */
+export const AdapterId = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)
+
+/**
+ * `adapter.json` in an adapter's package folder: what the desktop app needs to offer and
+ * run it. `settings` is the same list the adapter answers in `capabilities.settings.fields`.
+ */
+export const AdapterManifest = z.object({
+  id: AdapterId,
+  name: z.string().min(1).max(80),
+  summary: z.string().max(200),
+  /** The script Node runs, relative to the adapter folder. */
+  entry: z.string().min(1),
+  settings: ProviderSettingFields,
+})
+export type AdapterManifest = z.infer<typeof AdapterManifest>
+
+/**
+ * How a managed provider's process is doing, as the desktop app reports it. `error` also
+ * covers what the server found itself: the desktop app cannot be reached, it no longer
+ * ships the adapter, or the server is not run by it any more. `error` (the text) says which.
+ */
+export const ManagedProviderStatus = z.object({
+  adapterId: AdapterId,
+  state: z.enum(['starting', 'running', 'stopped', 'error']),
+  error: z.string().nullable(),
+})
+export type ManagedProviderStatus = z.infer<typeof ManagedProviderStatus>
+
+/**
+ * A provider's settings as the admin API shows them. `values` holds what is stored, by
+ * field key; a key without a stored value is absent. A `secret` field's value is never
+ * returned: its entry is `true` when one is stored and absent otherwise.
+ */
+export const AcquisitionProviderSettings = z.object({
+  fields: ProviderSettingFields,
+  values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+  /** Whether the provider has accepted the stored values. */
+  configured: z.boolean(),
+})
+export type AcquisitionProviderSettings = z.infer<typeof AcquisitionProviderSettings>
+
+/**
+ * Where a provider's holdings stand as part of the collection. `off`: the option is off.
+ * `syncing`: its listing is being read, or is about to be for the first time. `synced`: the
+ * collection has what the last listing said. `error`: the last sync did not finish, or was
+ * not believed (`error` says why); what was there before is kept. `removing`: the option
+ * was turned off and its holdings are being taken out.
+ */
+export const ProviderCollectionState = z.enum(['off', 'syncing', 'synced', 'error', 'removing'])
+export type ProviderCollectionState = z.infer<typeof ProviderCollectionState>
+
+/** "Include in collection" for one provider: what it holds counts as part of the server's collection. */
+export const AcquisitionProviderCollection = z.object({
+  /** The provider can list what it holds (`capabilities.holdings`); the option can only be on when it can. */
+  supported: z.boolean(),
+  /** The admin's choice. */
+  enabled: z.boolean(),
+  state: ProviderCollectionState,
+  /** Files of the provider that are in the collection now. */
+  items: z.number().int().nonnegative(),
+  /** When a listing was last read to its end. */
+  lastSyncedAt: IsoDateTime.nullable(),
+  error: z.string().nullable(),
+})
+export type AcquisitionProviderCollection = z.infer<typeof AcquisitionProviderCollection>
 
 export const AcquisitionProvider = z.object({
   id: Id,
@@ -210,8 +453,29 @@ export const AcquisitionProvider = z.object({
    * current version and configuration, less than a day old.
    */
   unavailableTracks: z.number().int().nonnegative(),
+  /** Set for a provider the desktop app runs; null for a custom one the operator runs. */
+  managed: ManagedProviderStatus.nullable(),
+  /** Set for a provider that declares settings; null otherwise. */
+  settings: AcquisitionProviderSettings.nullable(),
+  collection: AcquisitionProviderCollection,
 })
 export type AcquisitionProvider = z.infer<typeof AcquisitionProvider>
+
+/** An adapter the desktop app can run for this server: its `adapter.json` without the entry point. */
+export const AcquisitionCatalogItem = z.object({
+  id: AdapterId,
+  name: z.string().min(1).max(80),
+  summary: z.string().max(200),
+  settings: ProviderSettingFields,
+})
+export type AcquisitionCatalogItem = z.infer<typeof AcquisitionCatalogItem>
+
+/**
+ * `GET /admin/acquisition/catalog`: the adapters this server can run as managed providers.
+ * Empty when the server is not run by the desktop app.
+ */
+export const AcquisitionCatalog = z.object({ items: z.array(AcquisitionCatalogItem) })
+export type AcquisitionCatalog = z.infer<typeof AcquisitionCatalog>
 
 /**
  * `POST /admin/acquisition/providers/:id/clear-misses`: the provider is asked again for every
@@ -228,10 +492,10 @@ export const AcquisitionProviderList = page(AcquisitionProvider)
 export type AcquisitionProviderList = z.infer<typeof AcquisitionProviderList>
 
 /**
- * `POST /admin/acquisition/providers`. The server calls `GET {baseUrl}/capabilities` right
- * away; an unreachable provider is still saved, with `lastError` set.
+ * A custom provider: one the operator runs. The server calls `GET {baseUrl}/capabilities`
+ * right away; an unreachable provider is still saved, with `lastError` set.
  */
-export const CreateAcquisitionProviderRequest = z.object({
+export const CreateCustomProviderRequest = z.object({
   name: z.string().trim().min(1).max(80),
   baseUrl: z.string().url(),
   /** Shared secret the server sends as a bearer token. Never returned. */
@@ -239,9 +503,37 @@ export const CreateAcquisitionProviderRequest = z.object({
   enabled: z.boolean().default(true),
   priority: z.number().int().default(0),
 })
+export type CreateCustomProviderRequest = z.infer<typeof CreateCustomProviderRequest>
+
+/**
+ * A managed provider: an adapter from `GET /admin/acquisition/catalog`, which the desktop
+ * app starts. `name` defaults to the adapter's. `settings` are the values for the adapter's
+ * fields; when it rejects them the request fails with 422 `provider_settings_rejected`
+ * (`ProviderSettingsRejectedDetails`) and nothing is created.
+ */
+export const CreateManagedProviderRequest = z.object({
+  adapterId: AdapterId,
+  name: z.string().trim().min(1).max(80).optional(),
+  settings: ProviderSettingValues.default({}),
+})
+export type CreateManagedProviderRequest = z.infer<typeof CreateManagedProviderRequest>
+
+/** `POST /admin/acquisition/providers`: a managed provider (it has `adapterId`) or a custom one. */
+export const CreateAcquisitionProviderRequest = z.union([CreateManagedProviderRequest, CreateCustomProviderRequest])
 export type CreateAcquisitionProviderRequest = z.infer<typeof CreateAcquisitionProviderRequest>
 
-/** `PATCH /admin/acquisition/providers/:id`. Keys left out keep their value, so nothing here has a default. */
+/**
+ * `details` of the 422 `provider_settings_rejected` error: the provider's message for each
+ * field it named. The error's own message is the provider's summary.
+ */
+export const ProviderSettingsRejectedDetails = z.object({ fields: z.record(z.string(), z.string()) })
+export type ProviderSettingsRejectedDetails = z.infer<typeof ProviderSettingsRejectedDetails>
+
+/**
+ * `PATCH /admin/acquisition/providers/:id`. Keys left out keep their value, so nothing here
+ * has a default. A managed provider's `baseUrl` and `secret` cannot be set
+ * (409 `provider_managed`).
+ */
 export const UpdateAcquisitionProviderRequest = z.object({
   name: z.string().trim().min(1).max(80),
   baseUrl: z.string().url(),
@@ -254,6 +546,20 @@ export const UpdateAcquisitionProviderRequest = z.object({
    * search results are playable on first sight instead of after a resolve.
    */
   coverage: ProviderCoverage,
+  /**
+   * Values for the settings the provider declares, replacing the stored ones: a key left
+   * out or null is unset. `secret` fields are the exception: left out keeps the stored
+   * value, null removes it. The provider is given the values before they are stored, and
+   * when it rejects them the request fails with 422 `provider_settings_rejected` and
+   * nothing changes.
+   */
+  settings: ProviderSettingValues,
+  /**
+   * Counts what the provider holds as part of the collection (`collection` on the provider).
+   * Turning it on needs a provider that lists its holdings (409 `provider_has_no_holdings`
+   * otherwise) and starts a sync; turning it off takes its holdings out of the collection.
+   */
+  includeInCollection: z.boolean(),
 }).partial()
 export type UpdateAcquisitionProviderRequest = z.infer<typeof UpdateAcquisitionProviderRequest>
 

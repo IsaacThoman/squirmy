@@ -26,6 +26,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   menuIndicator: () => null, padding: () => null, truncationMode: () => null,
 }));
 vi.mock('expo-glass-effect', () => ({ isLiquidGlassAvailable: () => false }));
+vi.mock('expo-image', () => ({ Image: {} }));
 vi.mock('../../modules/now-playing', () => ({ default: null }));
 vi.mock('../../modules/lists/controls', () => ({
   SearchFieldView: (props: SearchFieldViewProps) => {

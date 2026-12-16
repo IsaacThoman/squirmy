@@ -12,6 +12,7 @@ import { useCanPlay, useViewer } from './downloads/DownloadsProvider';
 import { unavailableReason } from './downloads/model';
 import { awaitsTrackList } from './data/albums';
 import { useAlbum, useAllPlaylists, useTrackFile, useTrackSonic, useTrackVersions } from './data/queries';
+import { useCapabilities } from './library/capabilities';
 import { CollectionCover, matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
@@ -112,7 +113,7 @@ export function DeviceSheet() {
     <Sheet title="Playback device">
       <TrackSummary track={track} playing={session.playing}
         subtitle={session.activeDeviceId ? whereItPlays({ ...output, name: outputPhrase }, session.playing ? 'Playing' : 'Paused') : undefined} />
-      <SheetRows>
+      {devices.length > 0 && <SheetRows>
         {devices.map(device => (
           <SheetRow key={device.id} title={device.name} icon={device.icon}
             // iOS names this device "This iPhone" and marks the one playing; the rest of its line repeats them.
@@ -124,7 +125,7 @@ export function DeviceSheet() {
               if (!device.active) actions.transfer(device.id);
             }} />
         ))}
-      </SheetRows>
+      </SheetRows>}
       {/* This phone's volume is the system's: its own slider, which the side buttons move too. */}
       {/* A device that went away has no volume to set until it is back. */}
       {session.activeDeviceId && !output.reconnecting && (output.isThisDevice && SystemVolumeSlider
@@ -247,12 +248,14 @@ export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: strin
 export function TrackInfoSheet() {
   const { track, signal, output, session, current } = usePlaybackState();
   const { offline } = useRealtime();
+  const capabilities = useCapabilities();
   const where = { signal, output: session.activeDeviceId ? output : null, playing: session.playing, entryState: current?.state ?? null };
   const reported = trackInfoSections(where);
   const file = useTrackFile(track?.id, current?.albumId, { enabled: !signal && !offline }).data;
   const sections = signal || !file ? reported : [...reported, fileSection(file)];
   const note = trackInfoNote(where);
-  const analysis = analysisRows(useTrackSonic(track?.id).data);
+  const sonic = useTrackSonic(capabilities.sonicAnalysis ? track?.id : undefined);
+  const analysis = capabilities.sonicAnalysis ? analysisRows(sonic.data) : [];
   return (
     <Sheet title="Track info">
       <TrackSummary track={track} subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
@@ -260,7 +263,7 @@ export function TrackInfoSheet() {
       {note && <SheetNote>{note}</SheetNote>}
       {/* The song's tempo and key, as the TV shows them, once the server has analysed it. */}
       {analysis.length > 0 && <SheetFacts title="Analysis" rows={analysis} />}
-      {current && <TrackVersionsSection trackId={current.trackId} albumId={current.albumId ?? null}
+      {current && capabilities.formatPicker && <TrackVersionsSection trackId={current.trackId} albumId={current.albumId ?? null}
         playing={signal?.trackId === current.trackId ? signal.source.versionId ?? undefined : undefined} />}
     </Sheet>
   );

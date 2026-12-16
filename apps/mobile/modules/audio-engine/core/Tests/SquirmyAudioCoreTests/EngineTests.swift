@@ -348,7 +348,7 @@ final class EngineTests: XCTestCase {
     harness.engine.load(harness.item("a", Fixtures.pair("flac", "flac").a), autoplay: true)
     harness.settle()
     harness.engine.interruptionBegan()
-    harness.engine.outputLost()
+    harness.engine.routeChanged(airPlay: false, sampleRate: Fixtures.rate, change: .oldDeviceUnavailable)
     harness.engine.interruptionEnded(shouldResume: true)
     harness.settle()
     XCTAssertFalse(harness.events.contains { if case .resumed = $0 { return true } else { return false } })

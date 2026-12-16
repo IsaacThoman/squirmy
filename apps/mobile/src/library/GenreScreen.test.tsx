@@ -48,7 +48,7 @@ vi.mock('./queued', () => ({ reportQueued: vi.fn() }));
 vi.mock('./versions', () => ({ versionFailure: () => '', versionsButton: () => false }));
 vi.mock('./SongListPage', () => ({ shortListSeparatorEnd: 0 }));
 vi.mock('../account/AccountProvider', () => ({
-  useAccount: () => ({ state: { status: 'signedIn', user: { id: 'u1' } } }),
+  useAccount: () => ({ state: { status: 'signedIn', server: {}, user: { id: 'u1' } } }),
   useServerUrl: () => 'https://music.example.com',
   useSignedInApi: () => ({}),
   useWantlistEnabled: () => false,

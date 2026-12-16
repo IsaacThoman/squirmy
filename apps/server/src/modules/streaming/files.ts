@@ -32,7 +32,9 @@ async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, r
     const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, file.rootId))
     rootLocation = root?.path ?? null
   }
-  if (!rootLocation) throw notFound('The file is not available', 'not_available')
+  // A provider's holdings hang from a stand-in root (`holding:<provider id>`) that is no
+  // folder: a holding is never on this disk, so it is not looked for relative to anything.
+  if (!rootLocation || !path.isAbsolute(rootLocation)) throw notFound('The file is not available', 'not_available')
   const base = path.resolve(rootLocation)
   const full = path.resolve(base, file.relPath)
   if (!full.startsWith(base + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')

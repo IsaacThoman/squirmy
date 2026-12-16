@@ -5,13 +5,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Linking, Platform } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
-import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
+import { SsoError, unsavedSignIn, useAccount, type LibraryChoice } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
-import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, type FieldHandle } from './AuthForm';
+import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, ServerPicker, type ServerChoice, type FieldHandle } from './AuthForm';
 import { useApprovalSocket } from './approval';
 import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
-import { ConnectError, findServer } from './server';
+import { ConnectError, externalServer, findServer } from './server';
 import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
@@ -37,13 +37,21 @@ const titles = Platform.OS === 'ios'
 const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
 const savedNote = `Accounts on this ${deviceNoun()}. One that’s still signed in opens at once.`;
 
+function librarySuffix(external?: import('@squirmy/client-core').ExternalAccount) {
+  if (!external?.libraries || external.libraries.length < 2) return '';
+  const library = external.libraries.find(item => item.id === external.libraryId);
+  return library ? ' · ' + library.name : '';
+}
+
 export function ConnectScreen() {
   const { state, accounts, connect, switchTo, cancelAdd } = useAccount();
   const previous = state.status === 'connect' ? state.previous : null;
   const [address, setAddress] = useState(previous ? displayAddress(previous.url) : '');
+  const [kind, setKind] = useState<ServerChoice>(previous?.protocol ?? 'squirmy');
   const search = useRef<AbortController | null>(null);
   const lookup = useMutation({
-    mutationFn: (input: string) => {
+    mutationFn: async (input: string) => {
+      if (kind !== 'squirmy') return externalServer(input, kind);
       search.current = new AbortController();
       return findServer(input, undefined, search.current.signal);
     },
@@ -65,8 +73,12 @@ export function ConnectScreen() {
   };
 
   return <AuthPage title={titles.connect} onCancel={cancelAdd ?? undefined}
-    message="Squirmy plays the music on your own server. Enter its address to get started.">
-    <AuthSection footer={problem?.message ?? addressHint} tone={problem ? 'error' : 'note'}>
+    message={kind === 'subsonic' ? 'Enter the address of your OpenSubsonic or Subsonic server, including Navidrome.'
+      : kind === 'jellyfin' ? 'Enter the address of the Jellyfin server that hosts your music.'
+        : 'Squirmy plays the music on your own server. Enter its address to get started.'}>
+    <ServerPicker value={kind} onChange={next => { cancel(); setKind(next); }} />
+    <AuthSection footer={problem?.message ?? (kind === 'squirmy' ? addressHint
+      : `For example music.example.com or http://192.168.1.20:${kind === 'jellyfin' ? '8096' : '4533'}.`)} tone={problem ? 'error' : 'note'}>
       <AuthField kind="url" placeholder="Server address" value={address} autoFocus={!previous} onSubmit={submit}
         onChange={value => {
           setAddress(value);
@@ -83,8 +95,42 @@ export function ConnectScreen() {
     {/* Back to an account already on this phone, as it was: adding one can be called off here. */}
     {accounts.length > 0 && !lookup.isPending && <AuthSection footer={savedNote}>
       {accounts.map(account => <AuthLink key={account.key} icon="person.crop.circle"
-        title={`${accountTitle(account)} on ${account.server.name}`} onPress={() => void switchTo(account.key)} />)}
+        title={`${accountTitle(account)} on ${account.server.name}${librarySuffix(account.server.external)}`} onPress={() => void switchTo(account.key)} />)}
     </AuthSection>}
+  </AuthPage>;
+}
+
+/** Keep the secret inside the request closure. Leaving the page cancels any pending sign-in. */
+function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (choice: LibraryChoice) => void }) {
+  const { quickConnect } = useAccount();
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    const fail = (reason: unknown) => {
+      if (!signal.aborted) setError(signInErrorMessage(reason, 'Jellyfin'));
+    };
+    void quickConnect().then(session => {
+      if (signal.aborted) return;
+      setCode(session.code);
+      const poll = () => {
+        void session.poll(signal).then(result => {
+          if (signal.aborted) return;
+          if (!result) timer = setTimeout(poll, 5000);
+          else if (result.choose) onChoice(result.choose);
+        }, fail);
+      };
+      timer = setTimeout(poll, 5000);
+    }, fail);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [quickConnect, onChoice]);
+  return <AuthPage title="Quick Connect" message={error || (code
+    ? 'Open Quick Connect in Jellyfin on a device where you’re signed in. Enter this code to approve sign-in.'
+    : 'Requesting a code from Jellyfin…')} onCancel={onBack}>
+    {Boolean(code && !error) && <AuthSection><AuthNote text={code} /></AuthSection>}
+    <AuthSection><AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={onBack} /></AuthSection>
   </AuthPage>;
 }
 
@@ -104,6 +150,9 @@ export function SignInScreen() {
     onError: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
   });
   const [mode, setMode] = useState<Mode>('signIn');
+  const [quick, setQuick] = useState(false);
+  const [apiKey, setApiKey] = useState(false);
+  const [choice, setChoice] = useState<LibraryChoice | null>(null);
   // Set once the password was right and the account wants a code from an authenticator app too.
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -133,14 +182,20 @@ export function SignInScreen() {
   const attempt = useMutation({
     mutationFn: async () => {
       if (challenge) return signInWithCode(challenge, code);
+      if (apiKey) return signIn('', password.trim(), true);
       return mode === 'signIn' ? signIn(username, password) : signUp(username, password);
     },
     onSuccess: result => {
+      if (result?.choose) {
+        clearPassword();
+        setChoice(result.choose);
+        return;
+      }
       if (result?.twoFactor) {
         setChallenge(result.twoFactor);
         return;
       }
-      rememberUsername(serverUrl, username.trim());
+      if (!apiKey && !(state.status === 'signIn' && state.server.protocol)) rememberUsername(serverUrl, username.trim());
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     },
     onError: error => {
@@ -166,7 +221,7 @@ export function SignInScreen() {
   // Sign-up makes a password account, which could not sign in while passwords are off.
   const canSignUp = server.newAccounts !== 'off' && server.passwordLogin !== false;
   const registering = mode === 'signUp' && canSignUp;
-  const ready = Boolean(username.trim() && password);
+  const ready = apiKey ? Boolean(password.trim()) : Boolean(username.trim() && (password || server.protocol === 'jellyfin'));
   // Shown until the next attempt: on iOS, changing a section's footer rebuilds its fields,
   // which would cut off typing in the password field.
   const ssoName = server.ssoName ?? 'single sign-on';
@@ -175,7 +230,9 @@ export function SignInScreen() {
     : passkey.error instanceof PasskeyError || (passkey.error instanceof ApiError && passkey.error.code === 'invalid_challenge')
       ? passkey.error.message
       : passkey.error ? signInErrorMessage(passkey.error, server.name)
-        : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
+        : apiKey && attempt.error instanceof ApiError && attempt.error.code === 'invalid_credentials'
+          ? 'That API key wasn’t accepted. Check the key and try again.'
+          : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
   const passwordsOff = server.passwordLogin === false && !registering;
   const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your password is sent unencrypted.' : null;
   const submit = () => {
@@ -186,6 +243,15 @@ export function SignInScreen() {
     }
   };
 
+  if (choice) return <AuthPage title="Music Library" message={`Choose the library to browse on ${server.name}.`} onCancel={onCancel && (() => { choice.cancel(); onCancel(); })}>
+    <AuthSection>
+      {server.protocol === 'subsonic' && <AuthLink title="All Music Folders" icon="music.note.list" onPress={() => void choice.select()} />}
+      {choice.libraries.map(library => <AuthLink key={library.id} title={library.name} icon="music.note.list" onPress={() => void choice.select(library.id)} />)}
+    </AuthSection>
+    <AuthSection><AuthLink title="Change Server" icon="chevron.backward" onPress={() => { choice.cancel(); changeServer(); }} /></AuthSection>
+  </AuthPage>;
+
+  if (quick) return <QuickConnect onBack={() => setQuick(false)} onChoice={setChoice} />;
   if (challenge) {
     const submitCode = () => {
       if (code.trim() && !attempt.isPending) attempt.mutate();
@@ -235,13 +301,26 @@ export function SignInScreen() {
     <AuthServer server={server} onChange={changeServer} />
     <AuthSection footer={error ?? warning ?? (registering ? 'Usernames are letters, numbers, dots, dashes and underscores. Passwords are at least 8 characters.' : null)}
       tone={error ? 'error' : 'note'}>
-      <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
-        autoFocus={focusesFirstField && (!remembered || registering)} onSubmit={() => passwordField.current?.focus()} />
-      <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder="Password" value={password}
-        onChange={setPassword} onSubmit={submit} autoFocus={focusesFirstField && !registering && Boolean(remembered)} />
+      {!apiKey && <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
+        autoFocus={focusesFirstField && (!remembered || registering)} onSubmit={() => passwordField.current?.focus()} />}
+      <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder={apiKey ? 'API key' : 'Password'} value={password}
+        onChange={setPassword} onSubmit={submit} autoFocus={focusesFirstField && !registering && (apiKey || Boolean(remembered))} />
     </AuthSection>
     <AuthSubmit title={registering ? 'Create Account' : 'Sign In'} busyTitle={registering ? 'Creating Account…' : 'Signing In…'}
       busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />
+    {server.protocol === 'jellyfin' && <AuthSection>
+      <AuthLink title="Use Quick Connect" icon="key" onPress={() => {
+        if (!attempt.isPending) { clearPassword(); attempt.reset(); setQuick(true); }
+      }} />
+    </AuthSection>}
+    {server.protocol === 'subsonic' && <AuthSection>
+      <AuthLink title={apiKey ? 'Use Username and Password' : 'Use an API Key'} icon="key" onPress={() => {
+        if (attempt.isPending) return;
+        clearPassword();
+        attempt.reset();
+        setApiKey(!apiKey);
+      }} />
+    </AuthSection>}
     {passkeyButton}
     {ssoButton}
     {(canSignUp || registering) && <AuthSection>
