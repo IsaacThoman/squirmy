@@ -33,7 +33,7 @@ const RENAMED: Record<string, EqPreset> = { flat: 'off', bass: 'bassBoost', treb
 export const FLAT: EqGains = EQ_PRESETS[0]!.gains
 
 /** What this browser's equalizer is set to: a preset, or the user's own bands, which are kept while a preset plays. */
-export type Equalizer = { preset: EqPreset; custom: EqGains }
+export type Equalizer = { preset: EqPreset; custom: EqGains; preampDb?: number | null }
 
 export const DEFAULT_EQUALIZER: Equalizer = { preset: 'off', custom: FLAT }
 
@@ -55,11 +55,14 @@ export function preampDb(gains: EqGains): number {
 /** A stored value made safe: ten finite gains within range, a known preset. */
 export function parseEqualizer(value: unknown): Equalizer {
   if (!value || typeof value !== 'object') return DEFAULT_EQUALIZER
-  const { preset: stored, custom } = value as { preset?: unknown; custom?: unknown }
+  const { preset: stored, custom, preampDb } = value as Partial<Equalizer>
   const preset = typeof stored === 'string' ? RENAMED[stored] ?? stored : stored
   const known = preset === 'custom' || EQ_PRESETS.some(candidate => candidate.id === preset)
   const bands = Array.isArray(custom) && custom.length === EQ_BANDS.length && custom.every(gain => typeof gain === 'number' && Number.isFinite(gain))
     ? custom.map(gain => Math.max(-EQ_MAX_DB, Math.min(EQ_MAX_DB, gain as number)))
     : FLAT
-  return { preset: known ? preset as EqPreset : 'off', custom: bands }
+  return {
+    preset: known ? preset as EqPreset : 'off', custom: bands,
+    ...(typeof preampDb === 'number' && Number.isFinite(preampDb) && { preampDb: Math.max(-12, Math.min(6, preampDb)) }),
+  }
 }

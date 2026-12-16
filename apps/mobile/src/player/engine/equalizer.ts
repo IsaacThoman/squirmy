@@ -1,3 +1,4 @@
+import type { EqualizerProfile } from '@squirmy/contracts';
 import type { NativeEqualizer } from '../../../modules/audio-engine';
 
 /**
@@ -24,6 +25,7 @@ export type EqualizerPreset = 'off' | 'bassBoost' | 'bassReducer' | 'trebleBoost
  * so that going back to Custom finds it. A null preamp is automatic.
  */
 export type EqualizerSetting = {
+  profileId?: string;
   preset: EqualizerPreset;
   custom: { bandsDb: number[]; preampDb: number | null };
 };
@@ -60,7 +62,7 @@ export const tvEqualizerOptions = equalizerOptions.filter(option => option.value
 
 export const defaultEqualizer: EqualizerSetting = { preset: 'off', custom: { bandsDb: flat(), preampDb: null } };
 
-export const equalizerNote = 'The equalizer belongs to this device, so you can set it for the headphones or speakers you use. Late Night fills out the bass and treble, which are harder to hear at a low volume.';
+export const equalizerNote = 'Choose a profile or preset for this device. Late Night fills out the bass and treble, which are harder to hear at a low volume.';
 
 export const customEqualizerNote = 'Each slider turns its band up or down by as much as 12 dB. The preamp turns everything down by the largest boost unless you set it, so a boost doesn’t distort.';
 
@@ -89,16 +91,52 @@ export function formatGain(gainDb: number): string {
 /** What was stored, or the default for anything unreadable (an older or damaged value). */
 export function readEqualizer(stored: unknown): EqualizerSetting {
   if (!stored || typeof stored !== 'object') return defaultEqualizer;
-  const { preset, custom } = stored as Partial<EqualizerSetting>;
+  const { preset, custom, profileId } = stored as Partial<EqualizerSetting>;
   const bands = custom && Array.isArray(custom.bandsDb) && custom.bandsDb.length === equalizerBands.length
     && custom.bandsDb.every(gain => typeof gain === 'number' && Number.isFinite(gain))
     ? custom.bandsDb.map(clampGain)
     : flat();
-  const preamp = custom && typeof custom.preampDb === 'number' && Number.isFinite(custom.preampDb) ? clampGain(custom.preampDb) : null;
-  return { preset: presetOrder.includes(preset as EqualizerPreset) ? preset as EqualizerPreset : 'off', custom: { bandsDb: bands, preampDb: preamp } };
+  const preamp = custom && typeof custom.preampDb === 'number' && Number.isFinite(custom.preampDb)
+    ? Math.min(maxPreampDb, clampGain(custom.preampDb)) : null;
+  return {
+    ...(typeof profileId === 'string' && profileId ? { profileId } : {}),
+    preset: preset && presetOrder.includes(preset) ? preset : 'off',
+    custom: { bandsDb: bands, preampDb: preamp },
+  };
 }
 
 /** Within the band range, in half decibels. */
 export function clampGain(gainDb: number): number {
   return Math.round(Math.max(-equalizerRangeDb, Math.min(equalizerRangeDb, gainDb)) * 2) / 2;
+}
+
+/** Keep the local custom curve intact while switching between presets and account profiles. */
+export function chooseEqualizer(setting: EqualizerSetting, value: string): EqualizerSetting {
+  const preset = equalizerOptions.find(option => option.value === value)?.value;
+  return preset ? { preset, custom: setting.custom } : { preset: 'off', profileId: value, custom: setting.custom };
+}
+
+export function equalizerChoices(profiles: readonly EqualizerProfile[] = [], includeCustom = true) {
+  return [
+    ...(includeCustom ? equalizerOptions : tvEqualizerOptions),
+    ...profiles.map(({ name, id }) => ({ label: profileLabel(name), value: id })),
+  ];
+}
+
+/** Keep user names like "Off" and "Bass Boost" distinct from presets in a picker. */
+const presetNames = new Set(['flat', ...equalizerOptions.map(o => o.label.toLowerCase())]);
+function profileLabel(name: string) {
+  return presetNames.has(name.toLowerCase()) ? `${name} (Profile)` : name;
+}
+
+export function equalizerLabel(setting: EqualizerSetting, profiles: readonly EqualizerProfile[] = []) {
+  const profile = profiles.find(p => p.id === setting.profileId);
+  return profile ? profileLabel(profile.name) : presetLabels[setting.preset];
+}
+
+export function editableCurve(setting: EqualizerSetting, profiles: readonly EqualizerProfile[]) {
+  const profile = profiles.find(p => p.id === setting.profileId);
+  if (profile) return { bandsDb: profile.bandsDb, preampDb: profile.preampDb };
+  if (setting.preset === 'custom') return setting.custom;
+  return { bandsDb: equalizerCurve(setting)?.bandsDb ?? flat(), preampDb: null };
 }

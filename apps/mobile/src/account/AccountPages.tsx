@@ -3,8 +3,9 @@ import { DownloadsPage } from '../downloads/DownloadsPage';
 import { SheetPage, SheetStack, useSheetNavigation } from '../SheetStack';
 import { useAccount } from './AccountProvider';
 import { DeleteAccountPage } from './DeleteAccountPage';
+import { equalizerPage } from './EqualizerPage';
 import { PairingSteps, pairingTitle } from './PairTvSheet';
-import { AudioFormatPage, CrossfadePage, EqualizerPage, NormalizationPage, PasskeysPage, SettingsPage, StoragePage, WatchPage } from './SettingsPage';
+import { AudioFormatPage, CrossfadePage, NormalizationPage, PasskeysPage, SettingsPage, StoragePage, WatchPage } from './SettingsPage';
 import { UploadAlbumPage, UploadsPage } from './UploadsPage';
 
 /*
@@ -21,7 +22,6 @@ export function accountPage(page: string): ReactNode {
     case 'settings/normalization': return <NormalizationPage />;
     case 'settings/audio-format': return <SquirmyOnly><AudioFormatPage /></SquirmyOnly>;
     case 'settings/crossfade': return <CrossfadePage />;
-    case 'settings/equalizer': return <EqualizerPage />;
     case 'settings/passkeys': return <SquirmyOnly><PasskeysPage /></SquirmyOnly>;
     case 'settings/storage': return <StoragePage />;
     case 'settings/watch': return <SquirmyOnly><WatchPage /></SquirmyOnly>;
@@ -31,7 +31,7 @@ export function accountPage(page: string): ReactNode {
     case 'pair': return <SquirmyOnly><PairPage /></SquirmyOnly>;
   }
   if (page.startsWith('uploads/')) return <SquirmyOnly><UploadAlbumPage albumId={page.slice('uploads/'.length)} /></SquirmyOnly>;
-  return null;
+  return equalizerPage(page);
 }
 
 /** A sheet whose first page is `children`, pushing the account pages. */

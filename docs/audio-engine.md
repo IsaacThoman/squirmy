@@ -186,8 +186,8 @@ A song chosen on another device, or one the user skips to, is not gapless by def
 - **The response is the curve.** Each filter is an octave and a half wide, with the cookbook's correction for the bilinear transform so the 16 kHz band does not narrow near half the sample rate; a curve with every band at +6 dB is then within 5.75 and 6.17 dB from 31 Hz to 16 kHz. Neighbouring bands overlap, so the filters' own gains are solved for (a linear solve with their measured interaction, then a few corrections with the exact response) to put the response at each centre on its band's setting: within 0.001 dB for the presets and for curves whose neighbours differ by up to 12 dB. A curve that swings further from band to band than octave-wide filters can follow is met as closely as filters within ±24 dB allow.
 - A change is heard after the lead; the new filters start from the old ones' state and the two outputs are crossfaded over 10 ms, so it does not click. A change that arrives while one is under way follows it once it is over.
 - Off, or flat with no preamp, passes the samples untouched; any curve sends every entry through the limiter.
-- Stored per device, since it belongs to the headphones or speakers, not to the account. Presets: Off, Bass Boost, Bass Reducer, Treble Boost, Vocal, Late Night (a loudness contour: fuller bass and treble for low volumes) and Custom. Off is the flat curve, so there is no separate Flat.
-- tvOS has the presets, without the band editor.
+- Named profiles sync through the account. Each player chooses its own EQ, with automatic switching by saved output on iOS and by selected browser output on the web. Presets: Off, Bass Boost, Bass Reducer, Treble Boost, Vocal, Late Night (a loudness contour: fuller bass and treble for low volumes) and Custom. Off is the flat curve, so there is no separate Flat.
+- tvOS offers presets and saved profiles without the band editor.
 
 ### Speed
 

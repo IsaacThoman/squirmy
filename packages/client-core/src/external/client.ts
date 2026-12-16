@@ -1,6 +1,6 @@
 import {
-  LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, parseUserSettings, LibraryItem, type LibraryPinKind,
-  type UserSettings,
+  changeEqualizerProfiles, EqualizerProfileInput, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, parseUserSettings,
+  LibraryItem, UpdateUserSettings, type EqualizerProfileChange, type LibraryPinKind, type UserSettings,
 } from '@squirmy/contracts'
 import { ApiError, createApiClient, type ApiClient, type FetchLike } from '../api/client.js'
 import { externalIds, externalUser, type ExternalStorage } from './identity.js'
@@ -135,6 +135,16 @@ export function createExternalClient(options: Options): ApiClient & { external: 
       return parseUserSettings({ libraryIncludesServerMusic: true })
     }
   }
+  const saveSettings = (value: UserSettings) => {
+    storage.set('settings', JSON.stringify(value))
+    return value
+  }
+  const editProfile = (change: EqualizerProfileChange) => {
+    const current = settings()
+    const result = changeEqualizerProfiles(current.equalizerProfiles ?? [], change, options.randomUUID)
+    if ('status' in result) throw new ApiError(result.status, result.code, result.message)
+    return saveSettings({ ...current, ...result })
+  }
   api.auth.me = async () => { await backend.check(); return user }
   api.auth.logout = async () => { await backend.logout?.(); return { ok: true } }
   api.auth.setupStatus = async () => ({
@@ -145,11 +155,10 @@ export function createExternalClient(options: Options): ApiClient & { external: 
   const { items, pin } = library(api, storage, backend)
   api.userdata = {
     ...api.userdata, settings: async () => settings(),
-    updateSettings: async changes => {
-      const value = parseUserSettings({ ...settings(), ...changes })
-      storage.set('settings', JSON.stringify(value))
-      return value
-    },
+    updateSettings: async changes => saveSettings(parseUserSettings({ ...settings(), ...UpdateUserSettings.parse(changes) })),
+    createEqualizerProfile: async input => editProfile({ kind: 'create', input: EqualizerProfileInput.parse(input) }),
+    updateEqualizerProfile: async (id, input) => editProfile({ kind: 'update', id, input: EqualizerProfileInput.parse(input) }),
+    deleteEqualizerProfile: async id => editProfile({ kind: 'delete', id }),
     pin: (kind, id) => pin(kind, id, true), unpin: (kind, id) => pin(kind, id, false),
     playlistFolders: async () => [], playlistCollaborators: async () => [], activity: async () => ({ items: [] }),
     cachePins: async () => ({ albumIds: [], playlistIds: [], trackIds: [] }),

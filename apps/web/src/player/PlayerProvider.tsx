@@ -21,7 +21,9 @@ import { useEventCallback } from '@/lib/use-event-callback'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
 import { useRealtime } from '@/realtime/realtime-context'
-import { useEngine } from './engine/engine-context'
+import { getAudioSettings, outputEqualizer, readOutputKey, subscribeAudioSettings } from './audio-settings'
+import { useEngine, useOutputDevice } from './engine/engine-context'
+import { eqGains } from './engine/equalizer'
 import { AUDIO_BLOCKED_MESSAGE } from './engine/errors'
 import type { BrowserEngine } from './engine/types'
 import { MediaSessionAdapter, mediaArtwork, type MediaSessionTrack } from './engine/media-session'
@@ -230,6 +232,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!pageEngine || (!socket && !external)) throw new Error('PlayerProvider needs an engine and a session transport')
     return pageEngine
   })
+  // The engine outlives sign-in. Only the signed-in player can resolve a saved profile.
+  const outputKey = readOutputKey(viewer.id, useOutputDevice())
+  const profiles = settings?.equalizerProfiles
+  useEffect(() => {
+    const apply = () => {
+      const { equalizer } = outputEqualizer(getAudioSettings(), outputKey, profiles)
+      engine.setEqualizer(eqGains(equalizer), equalizer.preset === 'custom' ? equalizer.preampDb : null)
+    }
+    apply()
+    return subscribeAudioSettings(apply)
+  }, [engine, outputKey, profiles])
   const [store] = useState(() => new TrackStore(request => {
     if (navigator.onLine) return api.catalog.trackSummaries(request)
     const index = downloads?.getIndex() ?? emptyDownloads

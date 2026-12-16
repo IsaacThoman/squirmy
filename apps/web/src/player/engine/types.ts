@@ -19,10 +19,10 @@ export interface BrowserEngine extends PlayerEngine {
   unlock(): void
   /** Call from a user gesture: opens the output before the first play. */
   warm(): void
-  /** This browser's equalizer bands in dB (see `EQ_BANDS`); null or all zero plays without it. */
-  setEqualizer(gains: EqGains | null): void
-  /** Plays through the output device `sinkId` ('' for the system's default). Rejects when the device is gone or not allowed. */
-  setOutputDevice(sinkId: string): Promise<void>
+  /** This browser's equalizer bands in dB (see `EQ_BANDS`); null preamp follows the largest boost. */
+  setEqualizer(gains: EqGains | null, preamp?: number | null): void
+  /** Plays through the output device `sinkId` ('' for the system's default). Rejects on failure, or calls unavailable if the context only opens later. */
+  setOutputDevice(sinkId: string, unavailable?: () => void): Promise<void>
   /** Crossfades between songs over `seconds` (0 is off), where the engine can (`CrossfadeEngine`). */
   setCrossfade?(seconds: number): void
   /** Fits each crossfade to the songs' outro and intro, where the engine can (`CrossfadeEngine`). */
