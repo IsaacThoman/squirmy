@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AlbumSummary, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
+import { AlbumSummary, ArtistSongsQuery, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
 import { CustomMixConfig, MixSchedule } from './mixes.js'
 
@@ -142,6 +142,8 @@ export const MixSummary = z.object({
   generatedAt: IsoDateTime,
   /** What a Similar songs mix was made from; null for Home's mixes. */
   seed: MixSeed.nullable(),
+  /** A live artist list. Its songs and ranking are resolved on each read. */
+  artistSongs: ArtistSongsQuery.extend({ artistId: Id }).optional(),
   /** The heart: the viewer saved this mix to their library (`PUT /me/likes/mix/:id`). Always true for custom mixes. */
   liked: z.boolean().default(false),
   /** True for a user-created custom mix with its own recipe and schedule. */
@@ -246,14 +248,12 @@ export type PlaylistFolderRequest = z.infer<typeof PlaylistFolderRequest>
 export const UpdatePlaylistRequest = CreatePlaylistRequest.partial().extend({ folderId: Id.nullable().optional() })
 export type UpdatePlaylistRequest = z.infer<typeof UpdatePlaylistRequest>
 
-export const PLAYLIST_ADD_LIMIT = 1000
-
 /**
  * Appends tracks in order. `albumId` defaults to the album the track would be shown in.
  * With `skipDuplicates`, tracks already in the playlist (or repeated in the request) are left out.
  */
 export const AddPlaylistItemsRequest = z.object({
-  tracks: z.array(z.object({ trackId: Id, albumId: Id.nullable().optional() })).min(1).max(PLAYLIST_ADD_LIMIT),
+  tracks: z.array(z.object({ trackId: Id, albumId: Id.nullable().optional() })).min(1).max(1000),
   skipDuplicates: z.boolean().optional(),
 })
 export type AddPlaylistItemsRequest = z.infer<typeof AddPlaylistItemsRequest>

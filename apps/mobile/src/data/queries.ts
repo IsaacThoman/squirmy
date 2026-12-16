@@ -138,6 +138,7 @@ export function useMix(id: string, enabled = true) {
     enabled: active,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
+    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
   });
   const tracks = query.data?.tracks;
   usePrimeStored(tracks && tracks === stored?.tracks ? tracks : undefined);
@@ -427,11 +428,10 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
   return query;
 }
 
-export function useArtistSongs(id: string, kind: ArtistSongKind) {
+export function useArtistSongs(id: string, kind: ArtistSongKind, enabled = true) {
   const prime = usePrime();
-  const personal = kind === 'top' ? undefined : kind;
-  return useApiQuery(personal ? queryKeys.artistSongs(id, personal) : ['artist', id, 'top'],
-    async api => prime(await api.catalog.artistSongs(id, personal!), result => result.tracks), { enabled: Boolean(personal) });
+  return useApiQuery(queryKeys.artistSongs(id, kind),
+    async api => prime(await api.catalog.artistSongs(id, kind), result => result.tracks), { enabled });
 }
 
 export function usePlaylistFolders(enabled: boolean) {

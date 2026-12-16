@@ -72,7 +72,7 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
     else next.set('songs', value)
     setParams(next, { replace: true, preventScrollReset: true })
   }
-  const personal = useArtistSongs(artist.id, kind)
+  const personal = useArtistSongs(artist.id, kind, kind !== 'top')
   const songs = kind === 'top' ? artist.topTracks : personal.data?.tracks
   const title = artistSongTitles[kind]
   const actions = useTrackActions(songs ?? [], context)
@@ -140,7 +140,7 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
                   entries={artistSongKinds.map(value => ({ label: artistSongTitles[value], checked: value === kind, onSelect: () => choose(value) }))}
                 />
               )}
-              href={songs?.length ? `/artist/${artist.id}/songs/${kind}` : undefined}
+              href={songs ? `/artist/${artist.id}/songs/${kind}` : undefined}
             />
             {songs === undefined
               ? personal.error

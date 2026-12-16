@@ -62,7 +62,10 @@ export const mixQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.m
 
 /** A mix made for the user. Under Home's key, so a new day's mixes refresh an open mix too. */
 export function useMix(id: string) {
-  return useQuery(mixQuery(useApi(), id))
+  return useQuery({
+    ...mixQuery(useApi(), id),
+    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
+  })
 }
 
 /** The user's own custom mixes, newest first. */
@@ -215,13 +218,13 @@ export function useArtist(id: string, { enabled = true, poll = true }: { enabled
   return query
 }
 
-export function useArtistSongs(id: string, kind: ArtistSongKind) {
+export function useArtistSongs(id: string, kind: ArtistSongKind, enabled = true) {
   const api = useApi()
-  const personal = kind === 'top' ? undefined : kind
   return useQuery({
-    queryKey: personal ? queryKeys.artistSongs(id, personal) : ['artist', id, 'top'],
-    queryFn: () => byId(id, () => api.catalog.artistSongs(id, personal!)),
-    enabled: Boolean(personal),
+    queryKey: queryKeys.artistSongs(id, kind),
+    queryFn: () => byId(id, () => api.catalog.artistSongs(id, kind)),
+    enabled,
+    staleTime: 0,
   })
 }
 

@@ -1,7 +1,7 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
-import { describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
+import { artistSongEmpty, describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
 import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -194,7 +194,9 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
               )}
             />
           )
-        : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
+        : mix.artistSongs
+          ? <EmptyState icon={<AudioLines />} title="No songs yet" description={artistSongEmpty[mix.artistSongs.kind]} />
+          : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
     />
   )
 }

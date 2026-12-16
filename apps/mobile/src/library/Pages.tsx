@@ -608,7 +608,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const { offline, viewer } = useAvailabilityFlags();
   const capabilities = useCapabilities();
   const [kind, setKind] = useState<ArtistSongKind>('top');
-  const personal = useArtistSongs(artist.data?.id ?? id, kind);
+  const personal = useArtistSongs(artist.data?.id ?? id, kind, kind !== 'top');
   const likeFailure = useLikeFailure('artist', id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
   const data = artist.data;
@@ -667,7 +667,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
         {(data.topTracks.length > 0 || kind !== 'top') && <TrackSection title={songHeading(kind)}
           control={capabilities.external ? undefined : <TitleMenu title={songHeading(kind)} section hint="Chooses which songs by this artist to show"
             sections={artistSongSections} value={kind} label={songHeading} onChange={setKind} />}
-          onSeeAll={selected.length ? () => onOpen(link('songs', songsId(kind, data.id))) : undefined}>
+          onSeeAll={songs ? () => onOpen(link('songs', songsId(kind, data.id))) : undefined}>
           {!songs ? <QueryState query={personal} what="these songs" />
             : songs.length ? <SongList key={kind} tracks={songs.slice(0, songLimit)} artist={data.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined}
               context={context} onPlay={start => play(undefined, start)} onContinue={start => actions.continueFrom(songs, start, context)} onTrackMenu={track => onTrackMenu(track)} />
@@ -779,11 +779,13 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
 
 /** Every song of a section that shows only its first few (an artist's top songs, or a Home row), or a mix's. */
 export function SongsScreen(props: PageProps) {
+  const { external } = useCapabilities();
   const [source, ref] = splitId(props.id);
   if (source === 'mix') return <SavedMixScreen mixId={ref} props={props} />;
   const seed = similarSongsSeed(source, ref);
   if (seed) return <SimilarMixScreen seed={seed} props={props} />;
   if (source === 'home') return <HomeSongsScreen sectionId={ref} props={props} />;
+  if (external) return <TopSongsScreen artistId={ref} props={props} />;
   const kind = artistSongKinds.find(value => value === source) ?? 'top';
   return <ArtistSongsScreen artistId={ref} kind={kind} props={props} />;
 }
@@ -845,29 +847,23 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     extraMenu={extraMenu} busy={busy}
     context={{ type: 'mix', id: data.id, title }} loadMore={noop} loadingMore={false}
     watch={capabilities.watch ? { kind: 'mix', id: data.id, title: data.name } : undefined}
-    empty={custom ? emptyCustomMix : emptyMix} props={props} />;
+    empty={data.artistSongs ? { title: 'No songs yet', description: artistSongEmpty[data.artistSongs.kind] } : custom ? emptyCustomMix : emptyMix} props={props} />;
 }
 
 function ArtistSongsScreen({ artistId, kind, props }: { artistId: string; kind: ArtistSongKind; props: PageProps }) {
+  return <MixScreen mix={useArtistSongs(artistId, kind)} props={props} />;
+}
+
+function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProps }) {
   const artist = useArtist(artistId);
-  const personal = useArtistSongs(artistId, kind);
-  const { offline } = useRealtime();
-  const capabilities = useCapabilities();
   if (!artist.data || artist.isPlaceholderData) return <PageFallback query={artist} what="these songs" onBack={props.onBack} />;
   const data = artist.data;
   // A cover made of the list's name and its songs' covers (`madeCover`), square as a list's is;
   // the artist's round portrait in a list's cover slot reads as a missing picture.
-  const tracks = kind === 'top' ? data.topTracks : personal.data?.tracks;
-  if (!tracks) return <PageFallback query={personal} what="these songs" onBack={props.onBack} />;
-  const title = songHeading(kind);
-  const item = { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: tracks.flatMap(track => track.album?.artwork ?? []) };
-  return <TrackListPage item={item} title={title} {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={tracks}
-    extraMenu={!offline && capabilities.playlists && tracks.length ? [{
-      title: onIos ? 'Save as Playlist' : 'Save as playlist', icon: 'text.badge.plus',
-      onPress: () => props.onOpen({ pathname: '/name-playlist', params: { mode: 'create', name: `${data.name} · ${title}`, artistSongs: props.id } }),
-    }] : []}
+  const item = { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) };
+  return <TrackListPage item={item} title="Top Songs" {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={data.topTracks}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={kind === 'top' ? emptyTopSongs : { title: 'No songs yet', description: artistSongEmpty[kind] }} props={props} />;
+    empty={emptyTopSongs} props={props} />;
 }
 
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {

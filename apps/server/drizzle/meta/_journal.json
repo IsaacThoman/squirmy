@@ -470,6 +470,13 @@
       "when": 1797245667667,
       "tag": "0066_holdings_added_run",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797383114292,
+      "tag": "0067_artist_song_mixes",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import { cachedInLibrary, entityIds, heartFields, heartRollback } from '@squirmy/client-core'
 import {
-  PLAYLIST_ADD_LIMIT, queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type ChangedEntity, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
+  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type ChangedEntity, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
   type PlaylistSummary, type TrackSummary, type User, type WantItem,
 } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
@@ -70,7 +70,7 @@ function* answersForEntity(client: QueryClient, entity: ChangedEntity): Iterable
 
 const wantedId = (target: WantTarget) => (target.type === 'album' ? target.album.id : target.track.id)
 const wantedTitle = (target: WantTarget) => (target.type === 'album' ? target.album.title : target.track.title)
-const playlistTracks = (tracks: TrackSummary[]) => tracks.slice(0, PLAYLIST_ADD_LIMIT).map(track => ({ trackId: track.id, albumId: track.album?.id ?? null }))
+const playlistTracks = (tracks: TrackSummary[]) => tracks.slice(0, 1000).map(track => ({ trackId: track.id, albumId: track.album?.id ?? null }))
 /** A promise whose rejection nobody has to handle: fire-and-forget callers leave failures to the control. */
 const handled = <T,>(promise: Promise<T>): Promise<T> => {
   promise.catch(() => {})

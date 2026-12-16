@@ -4,10 +4,10 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * hands it to a view in components/views.
  */
 import { artistSongEmpty, artistSongKinds, artistSongTitles, filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
-import type { ArtistDetail, HomeSection, MixDetail, TrackSummary, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
+import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
-import { Download, Folder, Image, Layers, Save, Users } from 'lucide-react'
+import { Download, Folder, Image, Layers, Users } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { moveItem } from '@/lib/reorder'
@@ -253,31 +253,29 @@ export function ArtistSongsPage() {
   const { id = '', kind: slug } = useParams()
   const external = useIsExternal()
   const kind = artistSongKinds.find(value => value === slug && (!external || value === 'top'))
+  const mix = useArtistSongs(id, kind ?? 'top', Boolean(kind) && !external)
+  if (!kind) return <NotFoundPage />
+  return external ? <ExternalTopSongs id={id} /> : <LoadedMix query={mix} />
+}
+
+function ExternalTopSongs({ id }: { id: string }) {
   const artist = useArtist(id)
-  const personal = useArtistSongs(id, kind ?? 'top')
   const controls = usePlayerControls()
   const library = useLibrary()
   const viewer = useViewer()
-  if (!kind) return <NotFoundPage />
-  const show = (data: ArtistDetail, tracks: TrackSummary[]) => (
-    <SongsView
-      artist={data}
-      section={{ id: data.id, title: artistSongTitles[kind], tracks }}
-      emptyMessage={artistSongEmpty[kind]}
-      menu={tracks.length ? [
-        { label: 'Save as playlist', icon: <Save />, onSelect: () => library.newPlaylist(tracks) },
-        ...mixMenuEntries({
-          onEnqueue: placement => controls.enqueue(tracks.filter(track => isPlayable(track, viewer)), placement),
-          playlists: library.playlists,
-          onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, tracks) : library.newPlaylist(tracks)),
-        }),
-      ] : []}
-    />
-  )
   return (
     <Loaded query={artist} skeleton={<CollectionSkeleton />}>
-      {data => kind === 'top' ? show(data, data.topTracks) : (
-        <Loaded query={personal} skeleton={<CollectionSkeleton />}>{songs => show(data, songs.tracks)}</Loaded>
+      {data => (
+        <SongsView
+          artist={data}
+          section={{ id: data.id, title: artistSongTitles.top, tracks: data.topTracks }}
+          emptyMessage={artistSongEmpty.top}
+          menu={mixMenuEntries({
+            onEnqueue: placement => controls.enqueue(data.topTracks.filter(track => isPlayable(track, viewer)), placement),
+            playlists: library.playlists,
+            onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, data.topTracks) : library.newPlaylist(data.topTracks)),
+          })}
+        />
       )}
     </Loaded>
   )

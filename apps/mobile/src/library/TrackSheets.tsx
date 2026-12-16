@@ -601,18 +601,17 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
 });
 
 /** Names a new playlist (adding the songs of `trackId` or, without one, of `albumId`, when given) or renames one. */
-export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mode, id, name, trackId, albumId, initialTracks }: {
-  mode: 'create' | 'rename'; id?: string; name?: string; trackId?: string; albumId?: string; initialTracks?: Track[];
+export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
+  mode: 'create' | 'rename'; id?: string; name?: string; trackId?: string; albumId?: string;
 }) {
   const control = useSheetControl();
   const router = useRouter();
   const colors = useM3Colors();
   const link = usePageLinks();
   const capabilities = useCapabilities();
-  const chosen = useSongsToAdd(trackId, albumId);
-  const songs = initialTracks ?? chosen.songs;
+  const { songs } = useSongsToAdd(trackId, albumId);
   // Songs were chosen to start the playlist with, whether or not they have loaded yet.
-  const withSongs = Boolean(initialTracks || trackId || albumId);
+  const withSongs = Boolean(trackId || albumId);
   const playlists = usePlaylistActions();
   // A new playlist is named after the song by default, and a song's title can be longer than a name may be.
   const [value, setValue] = useState((name ?? '').slice(0, PLAYLIST_NAME_MAX_LENGTH));

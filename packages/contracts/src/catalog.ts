@@ -404,11 +404,9 @@ export type DetailQuery = z.infer<typeof DetailQuery>
 export const ArtistReleasesQuery = PageQuery.extend({ section: ArtistSectionKey })
 export type ArtistReleasesQuery = z.infer<typeof ArtistReleasesQuery>
 
-/** Top songs come with the artist. Fetch a personal list only when the listener chooses it. */
-export const ArtistSongsQuery = z.object({ kind: z.enum(['most-listened', 'liked']) })
+/** The three live mixes available from an artist page. */
+export const ArtistSongsQuery = z.object({ kind: z.enum(['top', 'most-listened', 'liked']) })
 export type ArtistSongsQuery = z.infer<typeof ArtistSongsQuery>
-export const ArtistSongs = z.object({ tracks: z.array(TrackSummary) })
-export type ArtistSongs = z.infer<typeof ArtistSongs>
 
 export const ArtistDetail = ArtistSummary.extend({
   sortName: z.string().nullable(),

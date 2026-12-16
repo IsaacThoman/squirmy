@@ -61,13 +61,14 @@ export function homeMixSlugOf(userId: string, id: string): HomeMixSlug | null {
 }
 
 /**
- * SQL condition: the mix id `idExpr` belongs to `userId` — a daily mix, a Similar songs mix,
+ * SQL condition: the mix id `idExpr` belongs to `userId` — a daily, artist, custom or Similar songs mix,
  * or one of their built-in Home mixes (`Most played`, `Rediscover`).
  */
 export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
   return sql`(
     exists (select 1 from mixes m where m.id = ${idExpr} and m.user_id = ${userId})
     or exists (select 1 from similar_mixes sm where sm.id = ${idExpr} and sm.user_id = ${userId})
+    or exists (select 1 from artist_song_mixes am where am.id = ${idExpr} and am.user_id = ${userId})
     or exists (select 1 from custom_mixes cm where cm.id = ${idExpr} and cm.user_id = ${userId})
     or ${idExpr} = any(${uuidArray(homeMixIds(userId))})
   )`
@@ -96,7 +97,7 @@ export const homeMostPlayedQuery = (userId: string) => sql`
   order by top.plays desc, top."lastPlayed" desc`
 
 /** Up to four distinct covers from playable, unblocked tracks in play order. */
-function mosaicArtworks(tracks: readonly TrackSummary[], blockedArtists: ReadonlySet<string>): Artwork[] {
+export function mosaicArtworks(tracks: readonly TrackSummary[], blockedArtists: ReadonlySet<string>): Artwork[] {
   const seen = new Set<string>()
   const artworks: Artwork[] = []
   for (const track of tracks) {
@@ -199,32 +200,4 @@ export async function homeMixDetail(userId: string, id: string): Promise<MixDeta
   if (!slug) return null
   const [detail] = await homeMixDetails(userId, [slug])
   return detail ?? null
-}
-
-/** Live `MixSummary`s for any built-in Home mix ids present in `ids`, in `ids` order. */
-export async function homeMixSummaries(userId: string, ids: readonly string[]): Promise<MixSummary[]> {
-  const slugs = [...new Set(ids.flatMap((id) => {
-    const slug = homeMixSlugOf(userId, id)
-    return slug ? [slug] : []
-  }))]
-  if (slugs.length === 0) return []
-  const details = await homeMixDetails(userId, slugs)
-  return details.map(({ tracks: _tracks, ...summary }) => summary)
-}
-
-/** Track refs in any of `userId`'s saved Home mixes that match `recordingIds`, for sync deltas. */
-export async function homeMixTrackRefs(userId: string, savedIds: readonly string[], recordingIds: ReadonlySet<string>): Promise<{ id: string; albumId: string | null }[]> {
-  const slugs = [...new Set(savedIds.flatMap((id) => {
-    const slug = homeMixSlugOf(userId, id)
-    return slug ? [slug] : []
-  }))]
-  if (slugs.length === 0) return []
-  const details = await homeMixDetails(userId, slugs)
-  const refs: { id: string; albumId: string | null }[] = []
-  for (const mix of details) {
-    for (const track of mix.tracks) {
-      if (recordingIds.has(track.id)) refs.push({ id: track.id, albumId: track.album?.id ?? null })
-    }
-  }
-  return refs
 }

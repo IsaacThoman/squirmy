@@ -1093,7 +1093,7 @@ export const queryKeys = {
   track: (id: string) => ['track', id] as const,
   lyrics: (id: string) => ['lyrics', id] as const,
   /** Refresh the selected artist list with the listener's hearts or plays. */
-  artistSongs: (id: string, kind: ArtistSongsQuery['kind']) => [kind === 'liked' ? 'likes' : 'history', 'artist-songs', id] as const,
+  artistSongs: (id: string, kind: ArtistSongsQuery['kind']) => ['home', 'artist-songs', id, kind] as const,
   likes: () => ['likes'] as const,
   playlists: () => ['playlists'] as const,
   playlist: (id: string) => ['playlists', id] as const,

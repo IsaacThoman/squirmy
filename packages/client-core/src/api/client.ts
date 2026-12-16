@@ -47,7 +47,6 @@ import {
   ArtistDetail,
   ArtistPage,
   type ArtistReleasesQuery,
-  ArtistSongs,
   type ArtistSongsQuery,
   type DetailQuery,
   ArtistSummary,
@@ -627,7 +626,7 @@ export function createApiClient(options: ApiClientOptions) {
       home: (query: HomeQuery = {}) => get('/home', HomeResponse, query),
       /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
       artist: (artistId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/artists/${id(artistId)}`, ArtistDetail, query, options),
-      artistSongs: (artistId: string, kind: ArtistSongsQuery['kind']) => get(`/artists/${id(artistId)}/songs`, ArtistSongs, { kind }),
+      artistSongs: (artistId: string, kind: ArtistSongsQuery['kind']) => get(`/artists/${id(artistId)}/songs`, MixDetail, { kind }),
       /** One section of an artist page, paged ("See all"). */
       artistReleases: (artistId: string, query: Partial<ArtistReleasesQuery> & Pick<ArtistReleasesQuery, 'section'>) => get(`/artists/${id(artistId)}/releases`, AlbumPage, query),
       /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */

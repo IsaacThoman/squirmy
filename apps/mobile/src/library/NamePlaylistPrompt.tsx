@@ -1,4 +1,4 @@
-import { PLAYLIST_NAME_MAX_LENGTH, type PlaylistSummary, type TrackSummary } from '@squirmy/contracts';
+import { PLAYLIST_NAME_MAX_LENGTH, type PlaylistSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
@@ -24,9 +24,9 @@ import { useRouter } from 'expo-router';
  */
 export const SONG_LOAD_TIMEOUT_MS = 10_000;
 
-type Props = { mode: 'create' | 'rename'; id?: string; name?: string; trackId?: string; albumId?: string; initialTracks?: TrackSummary[] };
+type Props = { mode: 'create' | 'rename'; id?: string; name?: string; trackId?: string; albumId?: string };
 
-export function NamePlaylistPrompt({ mode, id, name, trackId, albumId, initialTracks }: Props) {
+export function NamePlaylistPrompt({ mode, id, name, trackId, albumId }: Props) {
   const close = useCloseOwnSheet();
   const router = useRouter();
   const link = usePageLinks();
@@ -41,12 +41,12 @@ export function NamePlaylistPrompt({ mode, id, name, trackId, albumId, initialTr
   const albumReady = Boolean(album) && !albumQuery.isPlaceholderData && !awaitsTrackList(album);
   // The songs to start the playlist with: one, an album's (once the server has them), or none.
   // Undefined while a chosen track or album has not loaded yet.
-  const songs = initialTracks ?? (wholeAlbum
+  const songs = wholeAlbum
     ? albumReady ? album!.discs.flatMap(disc => disc.tracks) : undefined
     : trackId
       ? track ? [track] : undefined
-      : []);
-  const withSongs = Boolean(initialTracks || trackId || albumId);
+      : [];
+  const withSongs = Boolean(trackId || albumId);
   const albumFetching = albumQuery.isFetching || albumQuery.fetchStatus === 'fetching';
   const albumFailed = Boolean(wholeAlbum) && songs === undefined && (albumQuery.fetchStatus === 'paused' || (albumQuery.isError && !albumFetching));
   const songsFailed = withSongs && songs === undefined && (offline || albumFailed);
