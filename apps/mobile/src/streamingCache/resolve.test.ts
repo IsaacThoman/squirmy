@@ -1,3 +1,4 @@
+import { ApiError } from '@squirmy/client-core';
 import type { PlaybackDescriptor, QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { resolvePlayback, type PlaybackSources } from './resolve';
@@ -44,6 +45,27 @@ describe('where an entry plays from', () => {
   it('streams rather than play a cached copy below the quality asked for', async () => {
     const lesser = sources({ lesser: true, server: true });
     expect((await resolvePlayback(entry, 'original', lesser)).url).toBe('/api/v1/stream/a?sig=x');
+  });
+
+  it('checks a saved queue entry and checks again before a network failure can fall back to disk', async () => {
+    const stale = sources({ download: true, cache: true });
+    await expect(resolvePlayback(entry, 'high', { ...stale, fileAllowed: () => false }, true)).rejects.toThrow('unreachable');
+    expect(stale.downloaded).not.toHaveBeenCalled();
+    expect(stale.cached).not.toHaveBeenCalled();
+    const limited = sources({ lesser: true });
+    const fileAllowed = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(resolvePlayback(entry, 'original', { ...limited, fileAllowed })).rejects.toThrow('unreachable');
+    expect(fileAllowed).toHaveBeenCalledTimes(2);
+    expect(limited.cached).toHaveBeenCalledOnce();
+  });
+
+  it.each(['explicit_not_allowed', 'track_blocked', 'artist_blocked'])('honors a server refusal even with a stale local file (%s)', async code => {
+    const stale = sources({ staleDownload: true, lesser: true });
+    const denied = new ApiError(403, code, 'Not allowed');
+    stale.server.mockRejectedValueOnce(denied);
+    await expect(resolvePlayback(entry, 'original', stale)).rejects.toBe(denied);
+    expect(stale.downloaded).toHaveBeenCalledTimes(1);
+    expect(stale.cached).toHaveBeenCalledTimes(1);
   });
 
   it('plays a lesser cached copy when the server cannot be asked, and fails when there is none', async () => {

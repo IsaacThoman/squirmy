@@ -31,12 +31,13 @@ export function SungLyricButton({ words, live = true, endMs, line, active, onPre
   const playing = useIsPlaying();
   const count = useWordsStarted(words, active && live);
   // Derived from the last count seen, during render, so the first frame of a new word is already right.
-  const [lighting, setLighting] = useState<Lighting & { words: readonly LyricWord[] }>({ words, count, fadeMs: 0 });
+  const [lighting, setLighting] = useState<Lighting & { words: readonly LyricWord[]; live: boolean }>({ words, live, count, fadeMs: 0 });
   let current: Lighting = lighting;
-  if (lighting.words !== words || lighting.count !== count) {
-    const fades = lighting.words === words && wordLightsUp(lighting.count, count, playing && live);
+  if (lighting.words !== words || lighting.count !== count || lighting.live !== live) {
+    // Revealing the page catches up immediately, even if just one word passed while hidden.
+    const fades = lighting.words === words && lighting.live && wordLightsUp(lighting.count, count, playing && live);
     current = { count, fadeMs: fades ? wordFadeMs(words, count, endMs) : 0 };
-    setLighting({ words, ...current });
+    setLighting({ words, live, ...current });
   }
   const lit = colors.onSurface;
   const coming = withAlpha(lit, comingWordAlpha);

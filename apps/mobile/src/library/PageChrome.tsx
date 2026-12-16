@@ -11,7 +11,7 @@ import Animated, { interpolate, useAnimatedReaction, useAnimatedRef, useAnimated
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
-import { displayFontScale, secondaryFontScale } from '../fontScale';
+import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import {
   appBar, artworkSeed, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
   tileColor, useChromePage, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
@@ -287,7 +287,8 @@ function DetailPageContent({
           {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} small={titleLayout.variant === 'titleLargeEmphasized' && !stacked}
             oneLine={stacked} size={titleLayout.artistSize} /> : null}
           <View style={styles.facts}>
-            {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{info}</Text> : null}
+            {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}
+              style={isAccessibilitySize(fontScale) && styles.accessibleFacts}>{info}</Text> : null}
             <DetailLines lines={lines} />
           </View>
         </View>
@@ -402,16 +403,20 @@ function HeaderCover({ item, title, size, radius }: { item: Collection; title: s
 /** The lines under the facts (the format, the song count, a download's status), with their actions. */
 function DetailLines({ lines }: { lines: readonly DetailLine[] }) {
   const colors = useM3Colors();
+  const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
   if (!lines.length) return null;
   // Plain lines share one line, as Material's supporting text does; one with an action keeps its own.
   const plain = lines.filter(line => !line.action);
   const acting = lines.filter(line => line.action);
   return <>
     {plain.length > 0 && <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}
+      textBreakStrategy="balanced" style={stacked && styles.accessibleFacts}
       accessibilityLabel={plain.map(line => line.spoken ?? line.text).join(', ')}>{plain.map(line => line.text).join(' · ')}</Text>}
-    {acting.map(line => <Pressable key={line.text} accessibilityRole="button" onPress={line.action!.onPress} hitSlop={8}>
-      <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>
-        {line.text} · <Text variant="labelLarge" color={colors.primary}>{line.action!.label}</Text>
+    {acting.map((line, index) => <Pressable key={index} accessibilityRole="button" accessibilityLabel={line.spoken}
+      onPress={line.action!.onPress} style={{ minHeight: 32, justifyContent: 'center' }} hitSlop={8}>
+      <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}
+        textBreakStrategy="balanced" style={stacked && styles.accessibleFacts}>
+        {line.text}{stacked ? '\n' : ' ·\u00a0'}<Text variant="labelLarge" color={colors.primary}>{line.action!.label.replaceAll(' ', '\u00a0')}</Text>
       </Text>
     </Pressable>)}
   </>;
@@ -724,6 +729,8 @@ const styles = StyleSheet.create({
   coverStacked: { alignSelf: 'flex-start' },
   coverShadow: { elevation: 3, overflow: 'hidden' },
   facts: { gap: 2, marginTop: 2 },
+  // Android's explicit line height keeps scaling after the font has stopped growing.
+  accessibleFacts: { lineHeight: undefined },
   done: { marginHorizontal: 8 },
   heroBody: { paddingHorizontal: gutter, gap: 4 },
   // Every length of title is the page's title: extra bold, as the display roles' emphasized forms are.

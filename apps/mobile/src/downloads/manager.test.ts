@@ -507,6 +507,55 @@ describe('DownloadManager queue', () => {
     expect(manager.isDownloaded(id(1))).toBe(true);
   });
 
+  it.each(['edit', 'echo'])('ignores a sync started before a block %s and accepts a later server update', async event => {
+    const { manager, source, index } = await setup();
+    manager.addTrack(track(1));
+    if (event === 'echo') manager.setBlocked(id(1), true);
+    let finish!: (songs: TrackSummary[]) => void;
+    source.summaries.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const syncing = manager.sync();
+    await vi.waitFor(() => expect(source.summaries).toHaveBeenCalledOnce());
+    const writes = index.writes.length;
+    manager.setBlocked(id(1), true);
+    if (event === 'echo') expect(index.writes).toHaveLength(writes);
+    finish([track(1)]);
+    await syncing;
+    expect(manager.savedTrack(id(1))?.blocked).toBe(true);
+    expect(index.row(id(1))?.track.blocked).toBe(true);
+    await manager.sync();
+    expect(manager.savedTrack(id(1))?.blocked).toBe(false);
+    manager.dispose();
+  });
+
+  it('keeps a standalone recording’s block over a relaunch, before hydration and on refusal', async () => {
+    const { manager, index, files, create, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    files.transfers[0]!.complete();
+    await settle();
+    const before = index.stored().downloads[0]!;
+    manager.setBlocked(id(1), true);
+    expect(index.stored().downloads).toEqual([{ ...before, track: { ...before.track, blocked: true } }]);
+    const savedWrites = index.writes.length;
+    manager.setBlocked(id(1), true);
+    manager.setBlocked(id(2), true);
+    expect(index.writes).toHaveLength(savedWrites);
+    manager.dispose();
+    manager.setBlocked(id(1), false);
+    const next = create();
+    await next.start();
+    expect(next.isDownloaded(id(1))).toBe(true);
+    expect(next.savedTrack(id(1))?.blocked).toBe(true);
+    next.dispose();
+    const last = create();
+    last.setBlocked(id(1), false);
+    await last.start();
+    await settle();
+    expect(last.savedTrack(id(1))).toEqual(before.track);
+    expect(index.stored().downloads[0]?.file).toBe(before.file);
+    last.dispose();
+  });
+
   it('plays a download from its file with its normalization', async () => {
     const { manager, files, settle } = await setup();
     manager.addTrack(track(1));
@@ -816,6 +865,51 @@ describe('DownloadManager sync', () => {
     await context.settle();
     return context;
   }
+
+  it('notifies offline lists once when a batch changes restrictions, including a later unblock', async () => {
+    const { manager, source, files, settle } = await setup();
+    manager.addTrack(track(1));
+    manager.addTrack(track(2));
+    await settle();
+    for (const transfer of files.transfers) transfer.complete();
+    await settle();
+    const before = manager.getFilesVersion();
+    const changed = vi.fn();
+    manager.subscribeFiles(changed);
+    const blocked = [1, 2].map(n => ({ ...track(n), blocked: true }));
+    source.summaries.mockResolvedValueOnce(blocked).mockResolvedValueOnce(blocked);
+    await manager.sync();
+    expect(manager.getFilesVersion()).toBe(before + 1);
+    expect(changed).toHaveBeenCalledOnce();
+    await manager.sync();
+    expect(changed).toHaveBeenCalledOnce();
+    await manager.sync();
+    expect(manager.getFilesVersion()).toBe(before + 2);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(files.transfers).toHaveLength(2);
+    expect(files.removed).toHaveLength(0);
+    manager.dispose();
+  });
+
+  it('refreshes availability when a playlist sync changes explicit tags or artist credits', async () => {
+    const { manager, source } = await downloaded([track(1)]);
+    const changed = vi.fn();
+    manager.subscribeFiles(changed);
+    const sync = async (song: TrackSummary) => {
+      source.collections.set(id(500), { tracks: [song], playlist: playlist([song]) });
+      await manager.syncKinds(['playlist']);
+    };
+    const explicit = { ...track(1), explicit: true };
+    await sync(explicit);
+    expect(changed).toHaveBeenCalledOnce();
+    const credited = { ...explicit, artists: [{ id: id(20), name: 'Singer' }] };
+    await sync(credited);
+    await sync({ ...credited, artists: [{ id: id(21), name: 'Singer' }] });
+    expect(changed).toHaveBeenCalledTimes(3);
+    await sync({ ...credited, rating: 4, artists: [{ id: id(21), name: 'Singer' }] });
+    expect(changed).toHaveBeenCalledTimes(3);
+    manager.dispose();
+  });
 
   it('picks up tracks added to a downloaded playlist and drops removed ones', async () => {
     const { manager, source, files, settle } = await downloaded([track(1), track(2)]);

@@ -1,7 +1,10 @@
 import { chunk, sameRow, type SongRowItem } from './rows';
 import type { Collection } from './shared';
 
-/** A row of the Library's list: a song, a row of tiles, a list row, or the heading over the songs. */
+/** A section of the Library's collections, under its title when it has one. */
+export type LibraryGroup = { id: string; title?: string; items: readonly Collection[] };
+
+/** A row of the Library's list: a song, a row of tiles, a list row, or a section heading. */
 export type LibraryRow =
   | { kind: 'song'; key: string; song: SongRowItem }
   | { kind: 'tiles'; key: string; items: readonly Collection[] }
@@ -16,15 +19,21 @@ export type LibraryRow =
  * tile would be thrown away and drawn again from nothing each time. Kept by place, the rows
  * on screen stay and show their new tiles (`CollectionGridRow` keys its tiles by column too).
  */
-export function libraryRows({ mode, items, songs, columns, showSongHeading = true }: {
-  mode: 'grid' | 'list'; items: readonly Collection[]; songs: readonly SongRowItem[]; columns: number; showSongHeading?: boolean;
+export function libraryRows({ mode, items, groups, songs, columns, showSongHeading = true }: {
+  mode: 'grid' | 'list'; items: readonly Collection[]; groups?: readonly LibraryGroup[];
+  songs: readonly SongRowItem[]; columns: number; showSongHeading?: boolean;
 }): LibraryRow[] {
   const songRows = songs.map((song): LibraryRow => ({ kind: 'song', key: song.key, song }));
-  const collections = (list: readonly Collection[]) => mode === 'grid'
-    ? chunk(list, columns).map((row, index): LibraryRow => ({ kind: 'tiles', key: `tiles:${index}`, items: row }))
+  const collections = (list: readonly Collection[], prefix = '') => mode === 'grid'
+    ? chunk(list, columns).map((row, index): LibraryRow => ({ kind: 'tiles', key: `tiles:${prefix}${index}`, items: row }))
     : list.map((item): LibraryRow => ({ kind: 'row', key: item.key, item }));
+  // Each section starts a fresh row, even when the previous grid ended with space left.
+  const grouped = groups?.flatMap(({ id, title, items: section }): LibraryRow[] => [
+    ...title && section.length ? [{ kind: 'heading' as const, key: `heading:${id}`, title }] : [],
+    ...collections(section, `${id}:`),
+  ]);
   return [
-    ...collections(items),
+    ...(grouped ?? collections(items)),
     ...(showSongHeading && songRows.length ? [{ kind: 'heading' as const, key: 'heading:songs', title: 'Songs' }] : []),
     ...songRows,
   ];

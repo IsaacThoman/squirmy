@@ -1,24 +1,24 @@
-import { queryKeys, type PlaybackContext } from '@squirmy/contracts';
+import { queryKeys, type PlaybackContext, type PlaylistDetail } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, type Href } from 'expo-router';
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { Platform, Share } from 'react-native';
 import { useServerUrl, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
-import { useLibraryStore } from '../library-store/hooks';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
 import { usePlaybackActions } from '../playback';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { RowAction } from './BrowseControls';
 import { loadFailure } from '../data/errors';
-import { collectionActions, pinTarget, type CollectionRunners } from './collectionMenu';
-import { useStartGuard } from './pending';
+import { collectionActions, pinTarget, type CollectionPlayer, type CollectionRunners } from './collectionMenu';
+import { useCollectionStart } from './useCollectionStart';
 import { reportQueued } from './queued';
 import type { Collection } from './shared';
 import { showAlert } from '../dialog';
 import { pageHref, useCurrentTab } from './links';
-import { loadRest, uniqueTracks } from './loadAll';
+import { loadQueueSongs, loadRest, maxPlayed, uniqueTracks } from './loadAll';
+import { emptyHistory, emptyLiked, emptyTopSongs } from './listEmpty';
 import { useShareChoices } from './shareLink';
 import { useMixCommands } from './useMixCommands';
 
@@ -28,29 +28,24 @@ import { useMixCommands } from './useMixCommands';
  * are ignored. The menu has closed by then, so a failure to queue shows in the player.
  */
 export function useAlbumPlayer() {
-  const api = useSignedInApi();
-  const queryClient = useQueryClient();
   const tracks = useTrackStore();
   const actions = usePlaybackActions();
-  const starts = useStartGuard();
-  const load = (api: Api, albumId: string) => queryClient.ensureQueryData({ queryKey: queryKeys.album(albumId), queryFn: () => api.catalog.album(albumId) })
-    .then(album => {
-      const list = album.discs.flatMap(disc => disc.tracks);
-      tracks.prime(list);
-      return { album, list };
-    });
+  const starts = useCollectionStart();
+  const load = async (api: Api, albumId: string) => {
+    const album = await starts.queryClient.ensureQueryData({ queryKey: queryKeys.album(albumId), queryFn: () => api.catalog.album(albumId) });
+    return { album, list: album.discs.flatMap(disc => disc.tracks) };
+  };
   const play = (albumId: string, shuffle = false) => {
-    if (!api) return;
-    starts.run(albumId, () => load(api, albumId).then(({ album, list }) => {
+    starts.run(albumId, api => load(api, albumId), ({ album, list }) => {
+      tracks.prime(list);
       actions.playTracks(list, { shuffle, context: { type: 'album', id: album.id, title: album.title } });
-    }, () => playbackStatus.report({ message: 'Couldn’t play this album' })));
+    }, 'Couldn’t play this album');
   };
   const enqueue = (albumId: string, title: string, placement: 'next' | 'last') => {
-    if (!api) return;
-    starts.run(`${albumId}:${placement}`, () => load(api, albumId).then(({ list }) => {
-      actions.enqueue(list, placement);
-      reportQueued(title, placement);
-    }, () => playbackStatus.report({ message: `Couldn’t queue “${title}”` })));
+    starts.run(`${albumId}:${placement}`, api => load(api, albumId), ({ list }) => {
+      tracks.prime(list);
+      if (actions.enqueue(list, placement)) reportQueued(title, placement);
+    }, `Couldn’t queue “${title}”`, 'enqueue');
   };
   return { play, enqueue, pending: starts.pending };
 }
@@ -80,17 +75,14 @@ export function usePinCollection() {
  * the server, as `useAlbumPlayer` does for an album.
  */
 export function useMixPlayer() {
-  const api = useSignedInApi();
-  const queryClient = useQueryClient();
   const tracks = useTrackStore();
   const actions = usePlaybackActions();
-  const starts = useStartGuard();
+  const starts = useCollectionStart();
   return (mixId: string, shuffle = false) => {
-    if (!api) return;
-    starts.run(mixId, () => queryClient.ensureQueryData({ queryKey: queryKeys.mix(mixId), queryFn: () => api.radio.mix(mixId) }).then(mix => {
+    starts.run(mixId, api => starts.queryClient.ensureQueryData({ queryKey: queryKeys.mix(mixId), queryFn: () => api.radio.mix(mixId) }), mix => {
       tracks.prime(mix.tracks);
       actions.playTracks(mix.tracks, { shuffle, context: { type: 'mix', id: mix.id, title: mix.name } });
-    }, () => playbackStatus.report({ message: 'Couldn’t play this mix' })));
+    }, 'Couldn’t play this mix');
   };
 }
 
@@ -100,35 +92,68 @@ type Song = Parameters<ReturnType<typeof usePlaybackActions>['playTracks']>[0][n
 /** The most songs a page of the server's lists holds. */
 const bulkPage = 200;
 
+function emptyCollectionMessage(item: Collection, unavailable = false) {
+  switch (item.kind) {
+    case 'liked': return unavailable ? 'No liked songs are available to play' : emptyLiked('phone').title;
+    case 'recent': return emptyHistory.title;
+    case 'artist': return emptyTopSongs.title;
+    default: return `“${item.title}” is empty`;
+  }
+}
+
 /**
- * iOS: plays or queues any collection from its tile (`CollectionRunners.full`): a playlist,
- * Liked Songs and Recently Played from the device's library when it holds them, else from the
- * server, an artist's top songs and a mix from their pages' answers. As for an album, taps while
- * one is loading are ignored, and a failure shows in the player.
+ * Plays or queues a collection from its tile. Playlists and Liked Songs come from the device's
+ * library when it holds them, Recently Played from the server, an artist's top songs and a
+ * mix from their pages' answers. As for an album, taps while one is loading are ignored,
+ * and a failure shows in the player.
  */
-export function useCollectionPlayer() {
-  const api = useSignedInApi();
-  const queryClient = useQueryClient();
+export function useCollectionPlayer(): CollectionPlayer {
   const tracks = useTrackStore();
-  const store = useLibraryStore();
   const actions = usePlaybackActions();
-  const starts = useStartGuard();
-  const load = async (api: Api, item: Collection): Promise<{ songs: readonly Song[]; context: PlaybackContext }> => {
+  const starts = useCollectionStart();
+  const { queryClient, store } = starts;
+  const loadLikes = async (api: Api, play: boolean, live: () => boolean) => {
+    const stored = store?.serves() ? store.index.likedTracks() : undefined;
+    // When adding to an existing queue, read one eligible song past the limit so the player
+    // can reject the whole request instead of reporting that a partial addition succeeded.
+    const songs: Song[] = [];
+    const limit = play ? maxPlayed : maxPlayed + 1;
+    let hasLikes = false;
+    let cursor: string | undefined;
+    do {
+      const page = stored ? { items: stored, nextCursor: null } : await api.userdata.likes('track', { cursor, limit: bulkPage });
+      if (!live()) break;
+      hasLikes ||= page.items.length > 0;
+      for (const song of page.items) {
+        if (actions.countsForQueue(song)) songs.push(song);
+        if (songs.length === limit) break;
+      }
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor && songs.length < limit);
+    return { songs, unavailable: hasLikes && !songs.length };
+  };
+  const load = async (api: Api, item: Collection, play: boolean, live: () => boolean): Promise<{ songs: readonly Song[]; context: PlaybackContext; unavailable?: boolean }> => {
     switch (item.kind) {
       case 'playlist': {
-        const playlist = store?.index.playlist(item.key) ?? await api.userdata.playlist(item.key);
+        // An edit shown on the playlist page can be newer than the last library pull.
+        const cached = queryClient.getQueryState<PlaylistDetail>(queryKeys.playlist(item.key));
+        const playlist = (!cached?.isInvalidated ? cached?.data : undefined)
+          ?? (store?.serves() ? store.index.playlist(item.key) : undefined)
+          ?? await api.userdata.playlist(item.key);
         return { songs: playlist.items.map(entry => entry.track), context: { type: 'playlist', id: playlist.id, title: playlist.name } };
       }
-      case 'liked': {
-        const stored = store?.serves() ? store.index.likedTracks() : undefined;
-        const page = (cursor?: string, limit = bulkPage) => api.userdata.likes('track', { cursor, limit });
-        const songs: readonly Song[] = stored ?? await page().then(first => loadRest(first.items, first.nextCursor, page));
-        return { songs, context: { type: 'liked', id: null, title: 'Liked Songs' } };
-      }
+      case 'liked':
+        return { ...await loadLikes(api, play, live), context: { type: 'liked', id: null, title: 'Liked Songs' } };
       case 'recent': {
-        const page = (cursor?: string, limit = bulkPage) => api.userdata.history({ cursor, limit });
-        const items = await page().then(first => loadRest(first.items, first.nextCursor, page));
-        return { songs: uniqueTracks(items.map(entry => entry.track)), context: { type: 'history', id: null, title: 'Recently Played' } };
+        const page = (cursor?: string, limit = bulkPage) => {
+          if (!live()) throw new Error('Selection changed');
+          return api.userdata.history({ cursor, limit });
+        };
+        const first = await page();
+        const songs = play
+          ? uniqueTracks((await loadRest(first.items, first.nextCursor, page)).map(entry => entry.track))
+          : await loadQueueSongs(first.items, first.nextCursor, page, items => items.map(entry => entry.track), actions.countsForQueue, true);
+        return { songs, context: { type: 'history', id: null, title: 'Recently Played' } };
       }
       case 'artist': {
         const artist = await queryClient.ensureQueryData({ queryKey: queryKeys.artist(item.key), queryFn: () => api.catalog.artist(item.key) });
@@ -144,25 +169,23 @@ export function useCollectionPlayer() {
       }
     }
   };
-  const loaded = (api: Api, item: Collection) => load(api, item).then(result => {
-    tracks.prime(result.songs);
-    if (!result.songs.length) throw new Error('empty');
-    return result;
-  });
-  const play = (item: Collection, shuffle: boolean) => {
-    if (!api) return;
-    starts.run(`${item.kind}:${item.key}`, () => loaded(api, item).then(({ songs, context }) => {
-      actions.playTracks(songs, { shuffle, context });
-    }, () => playbackStatus.report({ message: `Couldn’t play “${item.title}”` })));
+  const start = (item: Collection, action: { shuffle: boolean } | { placement: 'next' | 'last' }) => {
+    const play = 'shuffle' in action;
+    const key = `${item.kind}:${item.key}`;
+    starts.run(play ? key : `${key}:${action.placement}`, (api, live) => load(api, item, play, live), ({ songs, context, unavailable }) => {
+      if (!songs.length) {
+        playbackStatus.report({ message: emptyCollectionMessage(item, unavailable) });
+        return;
+      }
+      tracks.prime(songs);
+      if (play) actions.playTracks(songs, { shuffle: action.shuffle, context });
+      else if (actions.enqueue(songs, action.placement)) reportQueued(item.title, action.placement);
+    }, `Couldn’t ${play ? 'play' : 'queue'} “${item.title}”`, play ? 'play' : 'enqueue');
   };
-  const enqueue = (item: Collection, placement: 'next' | 'last') => {
-    if (!api) return;
-    starts.run(`${item.kind}:${item.key}:${placement}`, () => loaded(api, item).then(({ songs }) => {
-      actions.enqueue(songs, placement);
-      reportQueued(item.title, placement);
-    }, () => playbackStatus.report({ message: `Couldn’t queue “${item.title}”` })));
+  return {
+    play: (item, shuffle) => start(item, { shuffle }),
+    enqueue: (item, placement) => start(item, { placement }),
   };
-  return { play, enqueue };
 }
 
 /**
@@ -187,9 +210,6 @@ function useTileShare() {
   };
 }
 
-/** Full tile menus: the phone and iPad, never the TV (`src/tv/menus.ts`) or Android. */
-const fullMenus = Platform.OS === 'ios' && !Platform.isTV;
-
 /** The add-to-playlist sheet for every song of an album: no `trackId`. */
 export const albumPlaylistSheet = (albumId: string): Href => ({ pathname: '/add-to-playlist', params: { albumId } });
 
@@ -205,41 +225,36 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
   const pin = usePinCollection();
   const player = useCollectionPlayer();
   const share = useTileShare();
-  const latest = useRef<CollectionRunners>(null!);
-  latest.current = {
-    playAlbum: (albumId, shuffle) => albumPlayer.play(albumId, shuffle),
-    enqueueAlbum: (item, placement) => albumPlayer.enqueue(item.key, item.title, placement),
-    addAlbumToPlaylist: albumId => router.push(albumPlaylistSheet(albumId)),
-    open: href => router.push(href),
-    pin,
-    mix: {
-      play: (item, shuffle) => playMix(item.key, shuffle),
-      actions: item => {
-        const mix = { id: item.key, name: item.title };
-        return {
-          refresh: () => mixCommands.refresh(mix),
-          edit: () => router.push({ pathname: '/custom-mix', params: { id: item.key } }),
-          snapshot: () => mixCommands.snapshot(mix, playlistId => router.navigate(pageHref(tab, 'playlist', playlistId))),
-          remove: () => mixCommands.remove(mix),
-        };
+  const current = { albumPlayer, playMix, mixCommands, pin, player, router, share, tab };
+  const latest = useRef(current);
+  latest.current = current;
+  // All tiles share the runners. A menu that's already open still reads the latest commands.
+  const run = useMemo<CollectionRunners>(() => {
+    const playback: CollectionPlayer = {
+      play: (item, shuffle) => latest.current.player.play(item, shuffle),
+      enqueue: (item, placement) => latest.current.player.enqueue(item, placement),
+    };
+    return {
+      playAlbum: (id, shuffle) => latest.current.albumPlayer.play(id, shuffle),
+      enqueueAlbum: (item, placement) => latest.current.albumPlayer.enqueue(item.key, item.title, placement),
+      addAlbumToPlaylist: id => latest.current.router.push(albumPlaylistSheet(id)),
+      open: href => latest.current.router.push(href),
+      pin: (item, pinned) => latest.current.pin(item, pinned),
+      mix: {
+        play: (item, shuffle) => latest.current.playMix(item.key, shuffle),
+        actions: item => {
+          const mix = { id: item.key, name: item.title };
+          return {
+            refresh: () => latest.current.mixCommands.refresh(mix),
+            edit: () => latest.current.router.push({ pathname: '/custom-mix', params: { id: item.key } }),
+            snapshot: () => latest.current.mixCommands.snapshot(mix, playlistId => latest.current.router.navigate(pageHref(latest.current.tab, 'playlist', playlistId))),
+            remove: () => latest.current.mixCommands.remove(mix),
+          };
+        },
       },
-    },
-    full: { play: player.play, enqueue: player.enqueue, share },
-  };
-  return useCallback((item: Collection) => collectionActions(item, { offline, viewer }, {
-    playAlbum: (albumId, shuffle) => latest.current.playAlbum(albumId, shuffle),
-    enqueueAlbum: (collection, placement) => latest.current.enqueueAlbum(collection, placement),
-    addAlbumToPlaylist: albumId => latest.current.addAlbumToPlaylist(albumId),
-    open: href => latest.current.open(href),
-    pin: (collection, pinned) => latest.current.pin(collection, pinned),
-    mix: {
-      play: (collection, shuffle) => latest.current.mix!.play(collection, shuffle),
-      actions: collection => latest.current.mix!.actions(collection),
-    },
-    ...fullMenus ? { full: {
-      play: (collection, shuffle) => latest.current.full!.play(collection, shuffle),
-      enqueue: (collection, placement) => latest.current.full!.enqueue(collection, placement),
-      share: collection => latest.current.full!.share(collection),
-    } } : {},
-  }), [offline, viewer]);
+      ...!Platform.isTV && Platform.OS === 'ios' ? { full: { ...playback, share: item => latest.current.share(item) } } : {},
+      ...!Platform.isTV && Platform.OS === 'android' ? { quick: playback } : {},
+    };
+  }, []);
+  return useCallback((item: Collection) => collectionActions(item, { offline, viewer }, run), [offline, run, viewer]);
 }

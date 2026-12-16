@@ -44,10 +44,10 @@ export const upcoming: LineLook = { opacity: 0.62, blur: 0 };
 /** Lines' opacity by how many lines they are after the sung one (the last entry for any farther). */
 const ahead = [1, upcoming.opacity, 0.48, 0.38, 0.31, 0.26];
 /**
- * And before it: the lines already sung fade a step sooner. The one just sung is only faded,
- * never blurred, as it goes up under the chips (a blurred sliver there reads as a glitch).
+ * The line just sung stays readable for a glance back. It is quieter than the next line, and
+ * fades under the header without blurring. Earlier lines recede faster.
  */
-const behind = [1, 0.24, 0.2, 0.16];
+const behind = [1, 0.54, 0.2, 0.16];
 /**
  * Blur in points by distance, ahead and behind: none on the next line and the one just sung,
  * then about iOS's step (1.1 points a line), a little lighter so text two lines out still has a shape.
@@ -65,9 +65,8 @@ const scales = [1, 0.92, 0.89, 0.87, 0.86];
 export const farthestScale = scales[scales.length - 1]!;
 
 /**
- * In dark, light text at a given opacity reads brighter than dark text at the same opacity in
- * light: the lines around the sung one go this much dimmer, so the next line sits at about 45 %
- * and the sung one stands out as clearly as it does in light.
+ * Dim distant lines a little more in dark mode. Leave both sharp neighbours at reading
+ * strength so the line just sung stays visible against the brighter part of the gradient.
  */
 export const darkDim = 0.73;
 
@@ -83,7 +82,7 @@ export function followedLook(distance: number, { blur, reach, dark = false }: { 
   const away = Math.abs(distance);
   const steps = distance > 0 ? ahead : behind;
   const blurs = distance > 0 ? aheadBlur : behindBlur;
-  const opacity = steps[Math.min(away, steps.length - 1)]! * (dark ? darkDim : 1);
+  const opacity = steps[Math.min(away, steps.length - 1)]! * (dark && away > 1 ? darkDim : 1);
   return { opacity, blur: blur && away <= reach ? blurs[Math.min(away, blurs.length - 1)]! : 0 };
 }
 

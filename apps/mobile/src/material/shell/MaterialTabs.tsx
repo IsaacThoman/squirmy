@@ -6,6 +6,7 @@ import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
 import Player from '../../Player';
+import { layerAccess } from '../layerAccess';
 import { usePlayerShown } from '../../player/visibility';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
@@ -57,8 +58,8 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   const focused = useIsFocused();
   const playerShown = usePlayerShown();
   const renderTabBar = useCallback((props: BottomTabBarProps) => <ChromeScheme><BottomChrome {...props} tabs={tabs} /></ChromeScheme>, [tabs]);
-  return <View style={[styles.root, { backgroundColor: colors.surface }]} aria-hidden={!focused}>
-    <View style={styles.root} aria-hidden={playerShown}>
+  return <View style={[styles.root, { backgroundColor: colors.surface }]} {...layerAccess(focused)} pointerEvents="box-none">
+    <View style={styles.root} {...layerAccess(!playerShown)} pointerEvents="box-none">
       <Tabs
         tabBar={renderTabBar}
         screenOptions={tabScreenOptions}>

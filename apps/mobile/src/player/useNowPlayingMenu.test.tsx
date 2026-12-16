@@ -7,6 +7,8 @@ import { trackActions } from '../library/trackActionList';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 
 let shown = true;
+const push = vi.fn();
+vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
 vi.mock('./visibility', () => ({ usePlayerShown: () => shown }));
 vi.mock('../library/trackActions', () => ({
   useRunTrackAction: () => vi.fn(),
@@ -24,7 +26,7 @@ describe('useNowPlayingMenu', () => {
     const sections = () => result.current.entries.map(section => section.children!.map(item => item.title));
     expect(sections()).toEqual([
       ['Save to Library', 'Download', 'Add to Playlist', 'Share'],
-      ['Go to Album', 'Go to Artist', 'Track Info', 'Similar Songs', 'Add to Queue', 'Playback Speed', 'Sleep Timer'],
+      ['Go to Album', 'Go to Artist', 'Track Info', 'Similar Songs', 'Add to Queue', 'Playback Devices', 'Playback Speed', 'Sleep Timer'],
       ['Block'],
     ]);
     const last = () => result.current.entries.at(-1)!.children![0]!;
@@ -35,6 +37,14 @@ describe('useNowPlayingMenu', () => {
     expect(sections().at(-1)).toEqual(['Unblock']);
     expect(last().destructive).toBeFalsy();
     expect(last().children?.map(item => item.title)).toEqual(['Unblock Song', 'Unblock Artist']);
+  });
+
+  it('opens Squirmy’s device picker without needing to hold the AirPlay button', async () => {
+    const { result } = await act(async () => renderHook(() => useNowPlayingMenu(song), { wrapper: Playback }));
+    const devices = result.current.entries.flatMap(section => section.children ?? []).find(item => item.title === 'Playback Devices');
+    expect(devices).toBeDefined();
+    result.current.select(devices!.id);
+    expect(push).toHaveBeenCalledExactlyOnceWith('/devices');
   });
 
   it('stops counting down while collapsed and catches up when reopened', async () => {

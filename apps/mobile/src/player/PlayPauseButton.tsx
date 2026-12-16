@@ -59,11 +59,12 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
     transform: [{ rotate: `${(on.value - 1) * 90}deg` }, { scale: 0.7 + 0.3 * Math.min(1, Math.max(0, on.value)) }],
   }));
 
-  return <View style={[styles.slot, { width: spec.wide, height: spec.height }, dimmed && styles.dimmed]}>
-    <Animated.View style={[styles.container, { height: spec.height, backgroundColor: container }, shape]}>
+  const hitSlop = size === 'small' ? 4 : undefined;
+  return <View hitSlop={hitSlop} style={[styles.slot, { width: spec.wide, height: spec.height }, dimmed && styles.dimmed]}>
+    <Animated.View hitSlop={hitSlop} style={[styles.container, { height: spec.height, backgroundColor: container }, shape]}>
       <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy }}
         onPress={onPress}
-        hitSlop={size === 'small' ? 4 : undefined}
+        hitSlop={hitSlop}
         onPressIn={() => { pressed.value = withSpring(1, motion.effects.default); }}
         onPressOut={() => { pressed.value = withSpring(0, motion.effects.default); }}
         android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }}

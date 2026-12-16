@@ -84,11 +84,11 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
       accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>{facts.map(line => line.text).join(' · ')}</Text>}
     {rest.map((line, index) => {
       const { action } = line;
-      const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken}>
-        {line.text}{action && <> · <Text style={styles.action}>{action.label}</Text></>}
+      const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken} lineBreakStrategyIOS="standard">
+        {line.text}{action && <> ·{'\u00a0'}<Text style={styles.action}>{action.label.replaceAll(' ', '\u00a0')}</Text></>}
       </Text>;
       return action
-        ? <Pressable key={index} accessibilityRole="button" onPress={action.onPress} hitSlop={8} style={({ pressed }) => pressed && styles.pressed}>{text}</Pressable>
+        ? <Pressable key={index} accessibilityRole="button" accessibilityLabel={line.spoken} onPress={action.onPress} hitSlop={8} style={({ pressed }) => [styles.lineAction, pressed && styles.pressed]}>{text}</Pressable>
         : text;
     })}
     {menu.sheet}
@@ -156,6 +156,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // What the page is (its genre and year, "Playlist", "Mix") small and semibold under who, as Apple Music's album header.
   factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 2 },
   under: {},
+  lineAction: { minHeight: 28, justifyContent: 'center' },
   action: { color: colors.accent, fontWeight: '600' },
   pressed: { opacity: 0.6 },
 }));

@@ -61,7 +61,9 @@ export function Touchable({
     corner.value = withSpring(rest_, motion.spatial.fast);
   }, [corner, rest_]);
   const shape = useAnimatedStyle(() => ({ borderRadius: corner.value }));
-  return <Animated.View style={[
+  // Android decides whether to search a clipped view's children before hit-testing the
+  // Pressable. Give the ripple clip the same outer reach as the control inside it.
+  return <Animated.View hitSlop={hitSlop} style={[
     styles.container,
     { backgroundColor: containerColor, borderColor, borderWidth, elevation, borderRadius: rest_ },
     morphs && shape,

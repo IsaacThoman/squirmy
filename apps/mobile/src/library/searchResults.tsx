@@ -39,7 +39,7 @@ export type SearchListProps = {
   onOpen: (href: Href) => void;
   /** Android: where the list is scrolled, for the header over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
-  /** iOS: the results mix kinds (a search of everything), so each row says its kind ("Song ·"). */
+  /** The results mix kinds (a search of everything), so each song row says its kind ("Song ·"). */
   mixedKinds?: boolean;
 };
 

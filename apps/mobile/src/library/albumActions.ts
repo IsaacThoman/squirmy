@@ -98,11 +98,6 @@ function wantEntry({ wanted, failed }: { wanted: boolean; failed?: boolean }, se
   return wanted ? { title: 'Remove from wantlist', icon: 'star.slash', onPress } : { title: 'Add to wantlist', icon: 'star', onPress };
 }
 
-/** What VoiceOver hears once songs are queued: the queue may be out of sight, so it says it worked. */
-export function queuedMessage(placement: 'next' | 'last'): string {
-  return placement === 'next' ? 'Playing next' : 'Added to queue';
-}
-
 /**
  * The question asked before songs a playlist has already go in again, as on web: one song,
  * all of them, or some, where Skip adds only the others. Null when none is there yet.

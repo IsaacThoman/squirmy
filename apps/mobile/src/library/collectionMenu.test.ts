@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { besideArtist, collectionActions, pinTarget } from './collectionMenu';
-import { albumCollection, artistCollection } from './collections';
+import { albumCollection, artistCollection, likedCollection, mixCollection, playlistCollection, recentCollection } from './collections';
+import { artist, mix, playlist, track } from '../library-store/testRows';
 import type { Collection } from './shared';
 
 const album = albumCollection({
@@ -87,6 +88,56 @@ describe('collectionActions', () => {
     expect(pinTarget({ key: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: '', href: '/' })).toEqual(['liked', '00000000-0000-0000-0000-000000000000']);
     expect(pinTarget(album)).toEqual(['album', 'a1']);
     expect(pinTarget({ key: 'recent', kind: 'recent', title: 'Recently Played', subtitle: '', href: '/' })).toBeNull();
+  });
+
+  describe('Android collection sheets', () => {
+    const quick = () => ({ play: vi.fn(), enqueue: vi.fn() });
+    const link = (page: string, id: string) => `/${page}/${id}`;
+    const song = track('1', '2');
+    const playing = ['Play', 'Shuffle', 'Play next', 'Add to queue'];
+    const list = playlistCollection(playlist('3', [song]), link);
+    const liked = likedCollection(link);
+    const recently = recentCollection(link);
+    const performer = artistCollection(artist('4'), link);
+
+    it.each([list, liked, recently, performer])('gives $kind a working quick row above Open', item => {
+      const run = { ...runners(), quick: quick() };
+      const actions = collectionActions(item, online, run);
+      expect(actions.filter(action => action.quick).map(action => action.title)).toEqual(playing);
+      expect(actions.slice(4).map(action => action.title)).toEqual(item.kind === 'artist' ? ['Open', 'Similar songs'] : ['Open']);
+      for (const action of actions.slice(0, 5)) action.onPress();
+      expect(run.quick.play.mock.calls).toEqual([[item, false], [item, true]]);
+      expect(run.quick.enqueue.mock.calls).toEqual([[item, 'next'], [item, 'last']]);
+      expect(run.open).toHaveBeenCalledExactlyOnceWith(item.href);
+    });
+
+    it('retains pinning, offline and dimmed fallbacks, and the album’s own menu', () => {
+      const run = { ...runners(), quick: quick() };
+      const pinned = { ...list, pinned: true };
+      expect(collectionActions(pinned, online, run).map(action => action.title)).toEqual([...playing, 'Open', 'Unpin']);
+      expect(collectionActions({ ...recently, pinned: false }, online, run).map(action => action.title)).toEqual([...playing, 'Open']);
+      expect(collectionActions(album, online, run).map(action => action.title)).toEqual([...albumEntries, 'Go to artist']);
+      for (const item of [pinned, liked, recently, performer]) {
+        expect(collectionActions(item, { ...online, offline: true }, run).map(action => action.title)).toEqual(['Open']);
+        expect(collectionActions({ ...item, pinned: undefined, dim: true }, online, run).map(action => action.title)).toEqual(['Open']);
+      }
+      expect(collectionActions(playlistCollection(playlist('5', []), link), online, run).map(action => action.title)).toEqual(['Open']);
+      const viewer = { role: 'member' as const, canAcquire: true, blockedArtistIds: [performer.key] };
+      expect(collectionActions(performer, { ...online, viewer }, run).map(action => action.title)).toEqual(['Open']);
+    });
+
+    it('keeps a custom mix’s editing actions in sentence case, even for an empty mix', () => {
+      const run = { ...runners(), quick: quick(), mix: { play: vi.fn(), actions: () => ({ refresh: vi.fn(), edit: vi.fn(), snapshot: vi.fn(), remove: vi.fn() }) } };
+      const item = mixCollection(mix('6', [song], { custom: true }), link);
+      const rest = ['Open', 'Refresh now', 'Edit mix', 'Save as playlist', 'Delete mix'];
+      const actions = collectionActions(item, online, run);
+      expect(actions.map(action => action.title)).toEqual([...playing, ...rest]);
+      actions[3]!.onPress();
+      expect(run.quick.enqueue).toHaveBeenCalledWith(item, 'last');
+      const empty = mixCollection(mix('7', [], { custom: true }), link);
+      expect(collectionActions(empty, online, run).map(action => action.title)).toEqual(rest);
+      expect(collectionActions(item, { ...online, offline: true }, run).map(action => action.title)).toEqual(['Open']);
+    });
   });
 
   describe('on iOS, as its page’s ⋯', () => {

@@ -1,14 +1,17 @@
 import { mergeSearch, continuesQuery, filterKind, keepOrder, searchItemKey, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import {
-  addRecentSearch, parseRecentSearches, recentSearchesStorageKey, type RecentSearch,
+  addRecentSearch, parseRecentSearches, type RecentSearch,
 } from '@squirmy/client-core';
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAccountKey } from '../account/AccountProvider';
 import { useSearch, useSearchPages } from '../data/queries';
 import { useRealtime } from '../data/realtime';
-import { useViewer } from '../downloads/DownloadsProvider';
+import { recentSearchesJson, saveRecentSearches, subscribeRecentSearches } from '../data/recentSearches';
+import { useAvailability, useDownloadManager, useViewer } from '../downloads/DownloadsProvider';
+import { useLibraryStore } from '../library-store/hooks';
+import { useStreamingCache } from '../streamingCache/context';
 import { useShownSubscription } from '../screenVisibility';
-import { searchItems } from './search';
+import { needsSearchServer, searchItems } from './search';
 import { useLocalSearch } from './useLocalSearch';
 
 /** The results for what is typed and the filter chosen, however they were found. */
@@ -48,9 +51,12 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
   const viewer = useViewer();
   const { offline } = useRealtime();
   const term = text.trim();
-  const local = useLocalSearch(text, 'all', offline);
-  const { term: asked, query: search } = useSearch(filter === 'all' ? text : '');
-  const { term: pageTerm, query: pages } = useSearchPages(text, filterKind(filter));
+  const local = useLocalSearch(text, 'all', offline && !needsSearchServer(filter));
+  // The server may be down even when the phone has a network. Don't send a request for
+  // every edit while searching the device. Reconnecting restores the same text and scope.
+  const onlineText = offline ? '' : text;
+  const { term: asked, query: search } = useSearch(filter === 'all' ? onlineText : '');
+  const { term: pageTerm, query: pages } = useSearchPages(onlineText, filterKind(filter));
   const answered = asked === term && term.length > 0;
   const response = answered && !search.isPlaceholderData ? search.data : undefined;
   const catalogFailed = response?.catalogStatus === 'failed' || (response?.catalogStatus === 'pending' && search.isError);
@@ -119,9 +125,10 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
   const [shown, setShown] = useState<{ term: string; filter: SearchFilter; signature: string; list: SearchList } | null>(null);
   const signature = current?.items ? `${term}\n${filter}\n${current.items.map(searchItemKey).join(',')}` : null;
   if (current && signature !== null && signature !== shown?.signature) setShown({ term, filter, signature, list: current });
-  if (offline && term && local) {
-    const items = filter === 'all' ? local : local.filter(item => item.type === filter);
-    return { items, stale: false, pending: false, failed: false, catalogFailed: false, local: true, refetch: async () => {} };
+  // A query the local index cannot answer must never fall through to cached online results.
+  if (offline && term) {
+    const items = !local ? [] : filter === 'all' ? local : local.filter(item => item.type === filter);
+    return { items, stale: false, pending: local === undefined, failed: false, catalogFailed: false, local: true, refetch: async () => {} };
   }
   if (!term) return { items: null, stale: false, pending: false, failed: false, catalogFailed: false, refetch: async () => {} };
   if (current) return current;
@@ -135,18 +142,8 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
     : { items: null, stale: false, pending: true, failed: false, catalogFailed: false, refetch: async () => {} };
 }
 
-/** A listener per subscriber, told when this device's recently viewed results change. */
-const listeners = new Set<() => void>();
-const storage = () => (globalThis as { localStorage?: Storage }).localStorage;
-/**
- * What storage holds under each key, read once: a render reads it from here rather than from
- * storage (SQLite, synchronously) every time. Every write goes through `useRecentSearches`.
- */
-const stored = new Map<string, string | null>();
-function read(key: string): string | null {
-  if (!stored.has(key)) stored.set(key, storage()?.getItem(key) ?? null);
-  return stored.get(key)!;
-}
+const noSubscription = () => () => undefined;
+const noVersion = () => 0;
 
 /**
  * Results opened or played from Search, kept on this device per server and
@@ -154,22 +151,30 @@ function read(key: string): string | null {
  */
 export function useRecentSearches() {
   const account = useAccountKey();
-  const key = account ? recentSearchesStorageKey(account) : null;
-  const subscribe = useCallback((listener: () => void) => {
-    listeners.add(listener);
-    return () => { listeners.delete(listener); };
-  }, []);
-  const json = useSyncExternalStore(useShownSubscription(subscribe), () => (key ? read(key) : null));
-  const list = useMemo(() => parseRecentSearches(json), [json]);
+  const json = useSyncExternalStore(useShownSubscription(subscribeRecentSearches), () => account ? recentSearchesJson(account) : null);
+  // A recent result remembers where the song was found, not whether it can still
+  // play. A newer block can live in the library or just on a standalone file.
+  const stored = useMemo(() => parseRecentSearches(json), [json]);
+  const library = useLibraryStore();
+  const downloads = useDownloadManager();
+  const cache = useStreamingCache();
+  const availability = useAvailability();
+  const store = stored.some(entry => entry.type === 'track') ? library : null;
+  const version = useSyncExternalStore(useShownSubscription(store?.subscribe ?? noSubscription), store?.getVersion ?? noVersion);
+  const list = useMemo(() => {
+    if (availability.offline && store && !store.index.loaded) return stored.filter(entry => entry.type !== 'track');
+    return stored.map((entry): RecentSearch => {
+      if (entry.type !== 'track') return entry;
+      const { track } = entry;
+      const saved = downloads?.savedTrack(track.id) ?? cache?.savedTrack(track.id);
+      const row = saved ? { ...track, blocked: saved.blocked, explicit: saved.explicit, artists: saved.artists } : track;
+      const current = store?.index.loaded ? store.index.currentTrack(row) : row;
+      return current === track ? entry : { ...entry, track: current };
+    });
+  }, [availability, cache, downloads, store, stored, version]);
   const write = useCallback((next: (list: RecentSearch[]) => RecentSearch[] | null) => {
-    if (!key) return;
-    const value = next(parseRecentSearches(read(key)));
-    const text = value === null ? null : JSON.stringify(value);
-    if (text === null) storage()?.removeItem(key);
-    else storage()?.setItem(key, text);
-    stored.set(key, text);
-    for (const listener of listeners) listener();
-  }, [key]);
+    if (account) saveRecentSearches(account, next(parseRecentSearches(recentSearchesJson(account))));
+  }, [account]);
   return {
     list,
     add: useCallback((entry: RecentSearch) => write(current => addRecentSearch(current, entry)), [write]),

@@ -6,15 +6,16 @@ import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
 import { splitId } from '../library/pageIds';
-import { useGenres, useHome, usePagePrefetch, useLyrics, useSimilarMix, useUpdateSettings, type KeptLyrics } from './queries';
+import { libraryMatchLimit, useGenres, useHome, useLibraryMatches, usePagePrefetch, useLyrics, useSimilarMix, useUpdateSettings, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
   radio: { trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
   catalog: { lyrics: vi.fn(), album: vi.fn() },
+  search: { library: vi.fn() },
   userdata: { updateSettings: vi.fn() },
   prime: vi.fn(),
 }));
-vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio, catalog: fake.catalog, userdata: fake.userdata }) }));
+vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio, catalog: fake.catalog, userdata: fake.userdata, search: fake.search }) }));
 vi.mock('./library', () => ({ useTrackStore: () => ({ prime: fake.prime }) }));
 
 const track: TrackSummary = {
@@ -37,6 +38,26 @@ function renderMix(client: QueryClient, seed: MixSeed) {
   renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
   return refetch;
 }
+
+describe('useLibraryMatches', () => {
+  it('asks for the selected scope and caches both answers for the same term independently', async () => {
+    const client = new QueryClient();
+    fake.search.library.mockImplementation(async ({ scope }) => ({ albums: [{ id: scope }], artists: [], tracks: [] }));
+    for (const scope of ['library', 'server'] as const) {
+      let refetch!: ReturnType<typeof useLibraryMatches>['refetch'];
+      function Probe() {
+        refetch = useLibraryMatches('  tide ', scope).refetch;
+        return null;
+      }
+      renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+      await refetch();
+      expect(fake.search.library).toHaveBeenLastCalledWith({ q: 'tide', scope, limit: libraryMatchLimit }, expect.anything());
+    }
+    expect(client.getQueriesData({ queryKey: queryKeys.search() }).map(([, data]) => data)).toMatchObject([
+      { albums: [{ id: 'library' }] }, { albums: [{ id: 'server' }] },
+    ]);
+  });
+});
 
 describe('useSimilarMix', () => {
   beforeEach(() => vi.resetAllMocks());

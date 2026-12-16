@@ -153,6 +153,8 @@ export class DownloadManager {
   /** Like `version`, without the progress of the downloads under way: what the counts depend on. */
   private stateVersion = 0;
   private filesVersion = 0;
+  private blockRevision = 0;
+  private readonly lastBlock = new Map<string, number>();
   private online = false;
   private disposed = false;
   /** The index has been read; until then there are no downloads, and nothing starts. */
@@ -266,13 +268,13 @@ export class DownloadManager {
     return () => this.listeners.delete(listener);
   };
 
-  /** Called when a download finished or was removed, so playback can change where a track plays from. */
+  /** Called when a download arrives, goes away or its playback restrictions change. */
   onFilesChanged(listener: () => void): () => void {
     this.fileListeners.add(listener);
     return () => this.fileListeners.delete(listener);
   }
 
-  /** Stable `useSyncExternalStore` subscribe for file arrival/removal (skips 4 Hz progress ticks). */
+  /** Stable `useSyncExternalStore` subscription for offline availability (skips 4 Hz progress ticks). */
   subscribeFiles = (listener: () => void): (() => void) => this.onFilesChanged(listener);
 
   /** Subscribes to changes of one track's download state or progress. */
@@ -289,7 +291,7 @@ export class DownloadManager {
   /** Bumped on every change, progress included. */
   getVersion = (): number => this.version;
 
-  /** Bumped only when a file arrived or went, i.e. when what can play offline changed. */
+  /** Bumped when a file arrives, goes away or changes whether it can play. */
   getFilesVersion = (): number => this.filesVersion;
 
   /** The track has a file on the device. */
@@ -334,6 +336,29 @@ export class DownloadManager {
   /** Downloaded tracks of a collection, in its order, as last seen. */
   collectionTracks(id: string): TrackSummary[] {
     return (this.collections.get(id)?.trackIds ?? []).flatMap(trackId => this.rows.get(trackId)?.track ?? []);
+  }
+
+  /** The recording as the device last knew it, including songs outside the synced library. */
+  savedTrack(id: string): TrackSummary | undefined {
+    return this.rows.get(id)?.track;
+  }
+
+  /** A block changes whether a file plays, never its bytes or download state. */
+  setBlocked(id: string, blocked: boolean): void {
+    if (this.disposed || this.afterLoad(() => this.setBlocked(id, blocked))) return;
+    const row = this.rows.get(id);
+    if (!row) return;
+    // A sync begun after the optimistic edit can still predate its server echo.
+    this.lastBlock.set(id, ++this.blockRevision);
+    if (row.track.blocked === blocked) return;
+    this.put([{ ...row, track: { ...row.track, blocked } }]);
+  }
+
+  /** An answer already in flight when a block changed cannot undo that edit. */
+  private keepBlock(track: TrackSummary, at: number): TrackSummary {
+    if ((this.lastBlock.get(track.id) ?? 0) <= at) return track;
+    const current = this.savedTrack(track.id);
+    return current && current.blocked !== track.blocked ? { ...track, blocked: current.blocked } : track;
   }
 
   /** Every downloaded track, for hydrating queue rows with no connection. */
@@ -530,6 +555,7 @@ export class DownloadManager {
       return row?.state === 'fetching' ? [{ id, albumId: row.albumId }] : [];
     });
     for (let start = 0; start < waiting.length; start += summaryBatch) {
+      const at = this.blockRevision;
       let found: TrackSummary[];
       try {
         found = await this.ports.source.summaries(waiting.slice(start, start + summaryBatch));
@@ -537,7 +563,7 @@ export class DownloadManager {
         return;
       }
       if (this.disposed) return;
-      this.ensureRows(found.filter(track => this.rows.has(track.id)));
+      this.ensureRows(found.filter(track => this.rows.has(track.id)).map(track => this.keepBlock(track, at)));
     }
     this.pump();
   }
@@ -640,12 +666,22 @@ export class DownloadManager {
 
   private put(rows: readonly DownloadRow[]): void {
     if (!rows.length) return;
+    // A sync can be the first word of a restriction changed on another device.
+    let restrictionsChanged = false;
     for (const row of rows) {
-      this.usedBytes += fileBytes(row) - fileBytes(this.rows.get(row.trackId));
+      const previous = this.rows.get(row.trackId);
+      const old = previous?.track;
+      const { track } = row;
+      if (old && old !== track) {
+        restrictionsChanged ||= old.blocked !== track.blocked || old.explicit !== track.explicit
+          || old.artists.length !== track.artists.length || old.artists.some((artist, i) => artist.id !== track.artists[i]!.id);
+      }
+      this.usedBytes += fileBytes(row) - fileBytes(previous);
       this.rows.set(row.trackId, row);
     }
     this.ports.index.putDownloads(rows);
     this.changed();
+    if (restrictionsChanged) this.filesChanged();
   }
 
   private putCollection(row: CollectionRow): void {
@@ -666,6 +702,7 @@ export class DownloadManager {
       this.progress.delete(id);
       this.usedBytes -= fileBytes(this.rows.get(id));
       this.rows.delete(id);
+      this.lastBlock.delete(id);
     }
     this.ports.index.removeDownloads(ids);
     for (const name of files) this.ports.files.remove(name);
@@ -981,6 +1018,7 @@ export class DownloadManager {
     const { kind, id } = collection;
     if (kind === 'songs' || this.disposed || !this.online || !this.collections.has(id)) return;
     const latest = () => this.disposed ? undefined : this.collections.get(id);
+    const at = this.blockRevision;
     let content: CollectionContent;
     try {
       content = await this.ports.source.collection(kind, id.slice(id.indexOf(':') + 1));
@@ -995,7 +1033,7 @@ export class DownloadManager {
     const meta: Partial<CollectionRow> = album
       ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: withoutDiscs(album) }
       : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: withoutItems(playlist) } : {};
-    this.addCollection({ ...current, ...meta }, tracks);
+    this.addCollection({ ...current, ...meta }, at === this.blockRevision ? tracks : tracks.map(track => this.keepBlock(track, at)));
   }
 
   /** Flags songs downloaded on their own that the server no longer has. */
@@ -1007,6 +1045,7 @@ export class DownloadManager {
         const row = this.rows.get(id);
         return row ? [{ id, albumId: row.albumId }] : [];
       });
+      const at = this.blockRevision;
       let found: TrackSummary[];
       try {
         found = await this.ports.source.summaries(batch);
@@ -1014,7 +1053,7 @@ export class DownloadManager {
         return;
       }
       if (this.disposed) return;
-      const byId = new Map(found.map(track => [track.id, track]));
+      const byId = new Map(found.map(track => [track.id, this.keepBlock(track, at)]));
       this.put(batch.flatMap(({ id }) => {
         const row = this.rows.get(id);
         const track = byId.get(id);

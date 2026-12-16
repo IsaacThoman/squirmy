@@ -671,7 +671,7 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
   const api = useSignedInApi();
   const prime = usePrime();
   const queryKey = [...queryKeys.search(), 'combined-pages', kind, q];
-  const active = Boolean(api && q && kind);
+  const active = Boolean(api && text.trim() && q && kind);
   useScreenQueries(...active ? [queryKey] : []);
   const query = useInfiniteQuery({
     queryKey,
@@ -700,20 +700,20 @@ export const libraryMatchLimit = 50;
 export const libraryMatchMinLength = 2;
 
 /**
- * Albums, artists and songs with a file on the server (or saved) matching `text`, searched on
- * the server once typing pauses, best matches first. Disabled below `libraryMatchMinLength`
- * characters. The Library keeps to its own of them, On this server shows them all (`shownMatches`).
+ * Library and On this server ask for different sets of matches even for identical text.
+ * Keep their cached answers separate too: filtering a Library answer can't recover songs
+ * and albums the server didn't return.
  */
-export function useLibraryMatches(text: string) {
+export function useLibraryMatches(text: string, scope: 'library' | 'server') {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  const queryKey = [...queryKeys.search(), 'library', q, libraryMatchLimit];
+  const queryKey = [...queryKeys.search(), 'library', scope, q, libraryMatchLimit];
   const active = Boolean(api) && [...q].length >= libraryMatchMinLength;
   useScreenQueries(...active ? [queryKey] : []);
   const query = useQuery({
     queryKey,
-    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
+    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, scope, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
     enabled: active,
     placeholderData: keepPreviousData,
     staleTime: 60_000,

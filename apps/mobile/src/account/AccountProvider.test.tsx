@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recentSearchesStorageKey } from '@squirmy/client-core';
 import type { User } from '@squirmy/contracts';
+import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
+import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
 import { AccountProvider, useAccount } from './AccountProvider';
 import type { Server } from './server';
@@ -42,7 +45,8 @@ vi.mock('../../modules/audio-engine', () => ({ default: { clearCache: mocks.clea
 vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../data/handoff', () => ({ clearHandoffs: vi.fn() }));
 vi.mock('../data/prefetchQueue', () => ({ clearPrefetchQueue: vi.fn() }));
-vi.mock('../data/accountStorage', () => ({ removeAccountItems: vi.fn() }));
+vi.mock('expo-sqlite/localStorage/install', () => ({}));
+vi.mock('expo-sqlite/kv-store', () => ({ default: {} }));
 vi.mock('../library-store/database', () => ({ removeLibrary: vi.fn() }));
 vi.mock('../data/cache', () => ({
   cacheMaxAgeMs: 60_000,
@@ -87,6 +91,12 @@ vi.mock('./storage', () => ({
 
 beforeEach(() => {
   vi.stubGlobal('__DEV__', false);
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  });
   mocks.clearMusicMemory.mockClear();
   mocks.clearCache.mockClear();
   mocks.logout.mockClear();
@@ -104,6 +114,52 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it('keeps Recently Viewed on switch and sign-out, and forgets only the removed account on disk and in memory', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      saveRecentSearches(keyA, [{ type: 'track', track: track('a', null) }]);
+      saveRecentSearches(keyB, [{ type: 'track', track: track('b', null) }]);
+      const first = recentSearchesJson(keyA);
+      const second = recentSearchesJson(keyB);
+      expect(first).toContain('Song a');
+      expect(second).toContain('Song b');
+
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      expect(recentSearchesJson(keyA)).toBe(first);
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBe(first);
+
+      act(() => view.result.current.forget(keyA));
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBeNull();
+      expect(recentSearchesJson(keyA)).toBeNull();
+
+      act(() => view.result.current.signOut());
+      expect(recentSearchesJson(keyB)).toBe(second);
+      expect(localStorage.getItem(recentSearchesStorageKey(keyB))).toBe(second);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('clears Recently Viewed only after account deletion succeeds', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      saveRecentSearches(keyA, [{ type: 'track', track: track('a', null) }]);
+      const request = { currentPassword: 'secret' };
+      mocks.deleteAccount.mockRejectedValueOnce(new Error('refused'));
+      await act(async () => { await expect(view.result.current.deleteAccount(request)).rejects.toThrow('refused'); });
+      expect(recentSearchesJson(keyA)).toContain('Song a');
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toContain('Song a');
+
+      await act(async () => { await view.result.current.deleteAccount(request); });
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBeNull();
+      expect(recentSearchesJson(keyA)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('preserves addingFrom and cancelAdd when tapping Change server during Add Account', async () => {
     const view = renderHook(useAccount, { wrapper: AccountProvider });
     try {

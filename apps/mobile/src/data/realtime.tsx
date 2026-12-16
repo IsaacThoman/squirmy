@@ -44,9 +44,9 @@ type Realtime = {
   onChanges: (listener: ChangesListener) => () => void;
   /**
    * A request this device sends will make the server invalidate `key`. Its echo only marks
-   * the cached data stale: the caller has already updated it.
+   * the cached data stale: the caller has already updated it. Cancel the expectation on failure.
    */
-  expectEcho: (key: readonly unknown[]) => void;
+  expectEcho: Echoes['expect'];
   /**
    * Whether this phone plays the session now. In the background the socket stays open only
    * while it does (see `BackgroundPresence`).
@@ -65,7 +65,7 @@ const refusedRetryMs = 5000;
 const staleAfterMs = HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS;
 
 const RealtimeContext = createContext<Realtime>({
-  socket: null, offline: false, onInvalidate: () => () => undefined, onChanges: () => () => undefined, expectEcho: () => undefined, setPlayingHere: () => undefined,
+  socket: null, offline: false, onInvalidate: () => () => undefined, onChanges: () => () => undefined, expectEcho: () => () => undefined, setPlayingHere: () => undefined,
   holdOpen: () => () => undefined,
 });
 

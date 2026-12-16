@@ -83,6 +83,13 @@ class AudioEngineModule : Module() {
     }
   }
 
+  // On a cold launch Expo may deliver queued lifecycle events on the JS thread while
+  // holding the module registry lock. The main thread can be posting its own event to
+  // that registry, so a lifecycle callback must never wait for the main looper.
+  private fun lifecycleOnMain(block: () -> Unit) {
+    if (Looper.myLooper() === main.looper) block() else main.post(block)
+  }
+
   private val codecs by lazy {
     val types = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
       .filterNot { it.isEncoder }.flatMap { it.supportedTypes.toList() }.toSet()
@@ -158,7 +165,7 @@ class AudioEngineModule : Module() {
         engine.activityResume.also { engine.activityResume = null }
       }
     } }
-    OnActivityEntersForeground { onMain { AndroidAudioEngine.existing()?.service?.handOffToActivity() } }
+    OnActivityEntersForeground { lifecycleOnMain { AndroidAudioEngine.existing()?.service?.handOffToActivity() } }
 
     AsyncFunction("setNowPlayingItem") { entryId: String, item: NowPlayingItem ->
       engine().setMetadata(entryId, item)
@@ -169,7 +176,7 @@ class AudioEngineModule : Module() {
     AsyncFunction("clearNowPlaying") { engine().clearMetadata() }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
-      onMain {
+      lifecycleOnMain {
         attached?.listeners?.remove(eventSink)
         attached = null
       }

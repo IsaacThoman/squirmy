@@ -11,7 +11,7 @@ import { markKey, trackMark, unavailableReason } from '../downloads/model';
 import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
 import { useCurrentTrackState, usePlaybackActions, useSessionSelection, useTrackLoading } from '../playback';
 import type { SongListProps } from './SongList';
-import { sameRow, songRows, type SongRowItem } from './rows';
+import { playSongRow, sameRow, songRows, type SongRowItem } from './rows';
 import { nearRows, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction, type TrackActionOptions } from './trackActions';
 import { useShownSubscription } from '../screenVisibility';
@@ -87,6 +87,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
       playable,
       reason: playable ? undefined : unavailableReason(track, availability.offline, availability.viewer),
       mark: trackMark(manager?.track(track.id)),
+      local: playable && availability.offline ? (availability.downloaded(track.id) ? 'Downloaded' : 'Cached') : undefined,
       current,
       loading: current ? loading : 'none',
       elsewhere: current !== null && isOtherContext(row.context, session.context),
@@ -166,9 +167,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
           if (row.opens) songs.onUnavailable?.(row.index);
           return true;
         }
-        // The song playing (or paused) restarts from the beginning rather than pausing or rebuilding the queue.
-        if (latest.current.playback.restartIfCurrent(track.id, songs.context)) return true;
-        songs.onPlay(row.index);
+        playSongRow(songs, row.index, latest.current.playback);
         return true;
       }
       case 'heart': {
@@ -260,9 +259,9 @@ function useSectionRows(sections: readonly NativeSongSection[], listSection: (id
       return { id, listSection: listSection(id), noSwipes, rows: known.rows, ids: known.ids };
     }
     // A page added at the end (the same songs, and more after them) builds only the new rows.
-    const from = known && grewByPage(known.inputs, inputs) ? known.rows.length : 0;
+    const from = !songs.only && known && grewByPage(known.inputs, inputs) ? known.rows.length : 0;
     const added = songRows({
-      tracks: songs.tracks, numbered: songs.numbered, album: songs.album, artist: songs.artist, kind: songs.kind, addedByNames: songs.addedByNames,
+      tracks: songs.tracks, only: songs.only, numbered: songs.numbered, album: songs.album, artist: songs.artist, kind: songs.kind, addedByNames: songs.addedByNames,
       forceUnavailable: songs.forceUnavailable, context: songs.context, opens: Boolean(songs.onUnavailable),
       playlist: songs.playlist && { id: songs.playlist.id, itemIds: songs.playlist.itemIds },
     }, from);
@@ -303,11 +302,11 @@ function grewByPage(before: readonly unknown[], next: readonly unknown[]): boole
 function rowInputs(songs: SongListProps): readonly unknown[] {
   return [songs.tracks, songs.numbered, songs.album?.id, songs.album?.artistCredit, songs.artist, songs.kind, songs.addedByNames,
     songs.forceUnavailable, Boolean(songs.onUnavailable), songs.playlist?.id, songs.playlist?.itemIds, songs.noSwipes,
-    songs.context?.type, songs.context?.id, songs.context?.title];
+    songs.context?.type, songs.context?.id, songs.context?.title, songs.only];
 }
 
 function stateKey(state: SongRowState, noSwipes: boolean): string {
-  return `${state.liked}|${state.likeFailure}|${state.playable}|${state.reason}|${markKey(state.mark)}|${state.current}|${state.loading}|${state.elsewhere}|${
+  return `${state.liked}|${state.likeFailure}|${state.playable}|${state.local}|${state.reason}|${markKey(state.mark)}|${state.current}|${state.loading}|${state.elsewhere}|${
     state.cover?.uri}|${noSwipes}`;
 }
 

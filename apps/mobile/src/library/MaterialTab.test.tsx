@@ -2,12 +2,14 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TabAppBar } from './MaterialTab';
+import { TabAppBar, TabTitle, tabBarEnd } from './MaterialTab';
 
 type Props = { children?: ReactNode; [key: string]: unknown };
 
 const harness = vi.hoisted(() => ({
   user: { id: 'u1', username: 'jsmith', displayName: 'Zoe Smith' as string | null },
+  offline: false,
+  window: { width: 411, fontScale: 1 },
 }));
 
 vi.mock('react-native', () => ({
@@ -17,7 +19,11 @@ vi.mock('react-native', () => ({
   ScrollView: ({ children }: Props) => <div>{children}</div>,
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   TextInput: () => <input />,
-  View: ({ children }: Props) => <div>{children}</div>,
+  useWindowDimensions: () => harness.window,
+  View: ({ children, style }: Props) => {
+    const layout = Object.assign({}, ...[style].flat());
+    return <div data-end={layout.paddingEnd} data-top={layout.paddingTop}>{children}</div>;
+  },
 }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: ({ children }: Props) => <div>{children}</div> },
@@ -32,19 +38,20 @@ vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ t
 vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: 'signedIn', user: harness.user } }),
 }));
-vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
+vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: harness.offline }) }));
 vi.mock('../systemBack', () => ({ SystemBack: () => null }));
 vi.mock('../material', () => ({
   AppBarTitle: () => null,
-  Chip: () => null,
+  Chip: ({ label, icon, compact, maxFontSizeMultiplier }: { label: string; icon?: string; compact: boolean; maxFontSizeMultiplier: number }) =>
+    <button data-compact={compact} data-scale={maxFontSizeMultiplier} data-icon={icon}>{label}</button>,
   Dialog: () => null,
   DropdownMenu: () => null,
   IconButton: () => null,
   LinearProgress: () => null,
   SearchBar: () => null,
   SectionHeader: () => null,
-  Text: ({ children }: Props) => <span>{children}</span>,
-  TopAppBar: ({ trailing }: { trailing?: ReactNode }) => <div>{trailing}</div>,
+  Text: ({ children, allowFontScaling }: Props) => <span data-scaling={allowFontScaling}>{children}</span>,
+  TopAppBar: ({ trailing, collapseAt }: { trailing?: ReactNode; collapseAt?: number }) => <div data-collapse={collapseAt}>{trailing}</div>,
   appBar: { padding: 4, small: 64 },
   gutter: 16,
   haptics: { segmentTick: vi.fn() },
@@ -55,7 +62,55 @@ vi.mock('../material', () => ({
   withAlpha: (c: string) => c,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  harness.offline = false;
+  harness.window = { width: 411, fontScale: 1 };
+});
+
+describe('Android tab title and pinned actions', () => {
+  it.each([[1, 97], [1.75, 117], [2, 130], [3.2, 131]])('leaves a gap beside the labelled Offline chip at %s×', (fontScale, chipWidth) => {
+    harness.window = { width: 411, fontScale };
+    harness.offline = true;
+    const actions = tabBarEnd(0, true);
+    render(<>
+      <TabTitle title="Listen now" inline endRoom={actions} />
+      <TabAppBar title="Listen now" scrollY={undefined} account={vi.fn()} />
+    </>);
+    const heading = screen.getByText('Listen now').parentElement!;
+    const chip = screen.getByRole('button', { name: 'Offline' });
+    expect(heading.dataset.top).toBe('0');
+    expect(Number(heading.dataset.end) - actions - chipWidth - 4).toBeGreaterThanOrEqual(8);
+    expect(chip.dataset.icon).toBe('wifi.slash');
+    expect(chip.dataset.compact).toBe(String(fontScale > 1.3));
+    expect(chip.dataset.scale).toBe('2');
+    expect(chip.parentElement!.dataset.collapse).toBe('16');
+    expect(screen.getByRole('button', { name: 'Account' }).querySelector('span')!.dataset.scaling).toBe('false');
+  });
+
+  it('puts the heading below crowded actions and returns it to the inline position when back online', () => {
+    harness.window = { width: 320, fontScale: 2 };
+    harness.offline = true;
+    const actions = ['Downloads', 'Find'].map(label => ({ label, icon: label, onPress: vi.fn() }));
+    const bar = () => <>
+      <TabTitle title="Library" inline endRoom={tabBarEnd(actions.length, false)} />
+      <TabAppBar title="Library" scrollY={undefined} actions={actions} />
+    </>;
+    const { rerender } = render(bar());
+    const heading = screen.getByText('Library').parentElement!;
+    expect(heading.dataset.top).toBe('64');
+    expect(heading.dataset.end).toBe('16');
+    const chip = screen.getByRole('button', { name: 'Offline' });
+    expect(chip.dataset.icon).toBeUndefined();
+    expect(Number(chip.dataset.scale)).toBeGreaterThanOrEqual(1.75);
+    expect(chip.parentElement!.dataset.collapse).toBeUndefined();
+    harness.offline = false;
+    rerender(bar());
+    expect(heading.dataset.top).toBe('0');
+    expect(heading.dataset.end).toBe(String(tabBarEnd(actions.length, false)));
+    expect(screen.queryByRole('button', { name: 'Offline' })).toBeNull();
+  });
+});
 
 describe('MaterialTab AccountButton initial', () => {
   it('uses displayName initial when set, and falls back to username when displayName is null or blank', () => {
