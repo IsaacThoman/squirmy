@@ -2,18 +2,30 @@ import SwiftUI
 
 struct RemoteView: View {
   @StateObject private var client: JamClient
+  @State private var confirmed: Bool
   @State private var suspended = false
   @State private var restart = 0
   private let close: (() -> Void)?
 
   init(invitation: JamInvitation, close: (() -> Void)? = nil) {
     _client = StateObject(wrappedValue: JamClient(invitation))
+    _confirmed = State(initialValue: !invitation.bridged || JamMemory().isTrusted(invitation.origin))
     self.close = close
   }
 
   var body: some View {
     Group {
-      if let failure = client.ended {
+      if !confirmed {
+        RemoteEmpty(title: "Join Listen Together", symbol: "music.note.house",
+                    message: "Connect to \(client.invitation.serverLabel) as a guest? Playback and queue controls will be sent to this server.") {
+          Button("Join \(client.invitation.serverLabel)") {
+            JamMemory().trust(client.invitation.origin)
+            confirmed = true
+          }.buttonStyle(.borderedProminent)
+          Link("Open in Browser", destination: client.invitation.url)
+          if let close { Button("Cancel", action: close) }
+        }
+      } else if let failure = client.ended {
         let left = failure.code == "left"
         RemoteEmpty(title: left ? "You Left" : failure.title, symbol: "person.2.slash",
                     message: left ? "Open a link or scan a code to join again." : failure.localizedDescription) {
@@ -44,7 +56,7 @@ struct RemoteView: View {
             }
           }
       } else if client.disconnected {
-        RemoteEmpty(title: "Can’t Connect", symbol: "wifi.slash", message: "Make sure you can reach \(client.invitation.origin.host() ?? "the host’s server").") {
+        RemoteEmpty(title: "Can’t Connect", symbol: "wifi.slash", message: "Make sure you can reach \(client.invitation.serverLabel).") {
           Button("Try Again") { restart += 1 }.buttonStyle(.borderedProminent)
           Link("Open in Browser", destination: client.invitation.url)
           if let close { Button("Close", action: close) }
@@ -62,8 +74,8 @@ struct RemoteView: View {
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
       suspended = false
     }
-    .task(id: suspended ? -1 : restart) {
-      if !suspended { await client.follow() }
+    .task(id: confirmed && !suspended ? restart : -1) {
+      if confirmed && !suspended { await client.follow() }
     }
   }
 }

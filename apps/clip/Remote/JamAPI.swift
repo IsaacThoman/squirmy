@@ -3,12 +3,24 @@ import Foundation
 import SquirmyKit
 #endif
 
-/// Only the associated origin can receive a participant credential. The token is a
-/// single URL-safe path component, never a caller-supplied server address.
+/// Direct invitations use an associated origin directly (`/jam/<token>`).
+/// Bridged invitations arrive from an associated launch host (`/s/<authority>/<token>`)
+/// and target a public HTTPS Squirmy server after guest confirmation.
 struct JamInvitation: Equatable, Sendable {
   let origin: URL
   let token: String
+  let invocationURL: URL
+  let bridged: Bool
   var url: URL { origin.appending(path: "jam").appending(path: token) }
+  var serverLabel: String {
+    let host = origin.host() ?? origin.absoluteString
+    return origin.port.map { "\(host):\($0)" } ?? host
+  }
+
+  private static let localSuffixes: Set<String> = [
+    "local", "localhost", "localdomain", "internal", "lan",
+    "arpa", "intranet", "corp", "home", "invalid",
+  ]
 
   #if targetEnvironment(simulator)
   /// A local experience can exercise the same entry point without a signed
@@ -19,29 +31,109 @@ struct JamInvitation: Equatable, Sendable {
   }
   #endif
 
+  static func isValidToken(_ token: String) -> Bool {
+    token.utf8.count == 32 && token.utf8.allSatisfy { byte in
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+    }
+  }
+
+  static func isPublicHostname(_ raw: String) -> Bool {
+    let host = raw.lowercased()
+    guard (1...253).contains(host.utf8.count) else { return false }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard labels.count >= 2 else { return false }
+    for label in labels {
+      guard (1...63).contains(label.utf8.count),
+            let first = label.utf8.first, let last = label.utf8.last,
+            isASCIIAlphaNum(first), isASCIIAlphaNum(last),
+            label.utf8.allSatisfy({ isASCIIAlphaNum($0) || $0 == 45 }) else { return false }
+    }
+    let tld = String(labels.last!)
+    guard tld.utf8.count >= 2, tld.utf8.contains(where: { (97...122).contains($0) }),
+          !localSuffixes.contains(tld) else { return false }
+    return true
+  }
+
+  private static func isASCIIAlphaNum(_ byte: UInt8) -> Bool {
+    (97...122).contains(byte) || (48...57).contains(byte)
+  }
+
+  static func parseTargetOrigin(_ raw: String) -> (origin: URL, authority: String)? {
+    let normalized = raw.replacingOccurrences(of: "%3A", with: ":")
+      .replacingOccurrences(of: "%3a", with: ":")
+    guard !normalized.isEmpty, normalized.utf8.allSatisfy({ byte in
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte)
+        || byte == 45 || byte == 46 || byte == 58
+    }) else { return nil }
+    let pieces = normalized.split(separator: ":", omittingEmptySubsequences: false)
+    guard pieces.count == 1 || pieces.count == 2 else { return nil }
+    let host = String(pieces[0]).lowercased()
+    guard isPublicHostname(host) else { return nil }
+    var port: Int?
+    if pieces.count == 2 {
+      let portText = String(pieces[1])
+      guard !portText.isEmpty, portText.utf8.first != 48,
+            portText.utf8.allSatisfy({ (48...57).contains($0) }),
+            let value = Int(portText), (1...65535).contains(value) else { return nil }
+      port = value == 443 ? nil : value
+    }
+    var target = URLComponents()
+    target.scheme = "https"
+    target.host = host
+    target.port = port
+    guard let origin = target.url else { return nil }
+    return (origin, port.map { "\(host):\($0)" } ?? host)
+  }
+
   init?(_ url: URL?, domains: [String] = Bundle.main.object(forInfoDictionaryKey: "SquirmyClipDomains") as? [String] ?? []) {
     guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
           let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
-    var allowed = parts.scheme?.lowercased() == "https" && (parts.port == nil || parts.port == 443) && domains.contains(host)
+    let associated = parts.scheme?.lowercased() == "https" && (parts.port == nil || parts.port == 443) && domains.contains(host)
+    var allowedDirect = associated
     #if targetEnvironment(simulator)
     // Xcode's _XCAppClipURL can point to a developer's server on this Mac.
-    if parts.scheme == "http", ["localhost", "127.0.0.1"].contains(host) { allowed = true }
+    if parts.scheme == "http", ["localhost", "127.0.0.1"].contains(host) { allowedDirect = true }
     #endif
     let path = parts.percentEncodedPath
-    guard allowed, path.hasPrefix("/jam/") else { return nil }
-    let token = String(path.dropFirst(5).dropLast(path.hasSuffix("/") ? 1 : 0))
-    guard token.utf8.count == 32, token.utf8.allSatisfy({ byte in
-      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
-    }) else { return nil }
-    parts.path = ""
-    parts.query = nil
-    parts.fragment = nil
-    parts.host = host
-    parts.scheme = parts.scheme?.lowercased()
-    if parts.port == 443, parts.scheme == "https" { parts.port = nil }
-    guard let origin = parts.url else { return nil }
-    self.origin = origin
-    self.token = token
+
+    if allowedDirect, path.hasPrefix("/jam/") {
+      let token = String(path.dropFirst(5).dropLast(path.hasSuffix("/") ? 1 : 0))
+      guard Self.isValidToken(token) else { return nil }
+      parts.path = ""
+      parts.query = nil
+      parts.fragment = nil
+      parts.host = host
+      parts.scheme = parts.scheme?.lowercased()
+      if parts.port == 443, parts.scheme == "https" { parts.port = nil }
+      guard let origin = parts.url else { return nil }
+      self.origin = origin
+      self.token = token
+      self.invocationURL = origin.appending(path: "jam").appending(path: token)
+      self.bridged = false
+      return
+    }
+
+    if associated, path.hasPrefix("/s/") {
+      let rest = path.dropFirst(3)
+      let trimmed = rest.hasSuffix("/") ? rest.dropLast() : rest
+      let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+      guard segments.count == 2 else { return nil }
+      let token = String(segments[1])
+      guard Self.isValidToken(token),
+            let target = Self.parseTargetOrigin(String(segments[0])) else { return nil }
+      var canonical = URLComponents()
+      canonical.scheme = "https"
+      canonical.host = host
+      canonical.path = "/s/\(target.authority)/\(token)"
+      guard let invocationURL = canonical.url else { return nil }
+      self.origin = target.origin
+      self.token = token
+      self.invocationURL = invocationURL
+      self.bridged = true
+      return
+    }
+
+    return nil
   }
 }
 

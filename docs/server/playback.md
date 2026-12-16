@@ -147,7 +147,32 @@ Use HTTPS when sharing across networks. Keep invitation paths under `/jam/` and 
 
 ### iOS App Clip
 
-The web remote works without Apple configuration. To also offer a native App Clip from your own HTTPS domain, build and sign Squirmy for that domain. A single iOS build can include several exact hostnames. A link on an unrelated host still opens the web remote.
+The web remote works without Apple configuration. Because Apple requires every App Clip build to name exact HTTPS hostnames at build time, there are two ways to enable the native App Clip:
+
+#### Using a shared static launch bridge (any public HTTPS server)
+
+If your server is reachable over public HTTPS (`PUBLIC_URL=https://music.example.com`), you can point it at a static launch bridge associated with a signed iOS build (such as `https://jam.squirmy.fm`) without registering your own Apple Developer account or building iOS:
+
+```sh
+PUBLIC_URL=https://music.example.com
+SQUIRMY_IOS_APP_CLIP_BRIDGE_URL=https://jam.squirmy.fm
+```
+
+Restart Squirmy. Guest links then take the form `https://jam.squirmy.fm/s/music.example.com/<token>`. On iPhone, iOS opens the App Clip (or the installed Squirmy app), asks once to confirm your server’s hostname, and talks directly to `https://music.example.com` — no music, playback commands or metadata pass through the bridge. On Android and desktop browsers, the static bridge page displays your hostname and a button to open the web remote on your server. Plain HTTP, IP addresses and `.local` hosts always keep direct links for the browser remote.
+
+To host the static bridge yourself (for example on Cloudflare Pages, Netlify or any static HTTPS host):
+
+```sh
+SQUIRMY_IOS_APP_CLIP_PARENT_ID=ABCDE12345.com.isaacthoman.squirmy \
+SQUIRMY_IOS_APP_STORE_ID=1234567890 \
+node apps/clip/bridge/build.mjs
+```
+
+Deploy `apps/clip/bridge/dist`. The generated `_headers` and `_redirects` files configure `application/json` on `/.well-known/apple-app-site-association` and rewrite `/s/*` to `index.html` with `no-store`, `no-referrer` and a strict Content Security Policy. Build the iOS app with `SQUIRMY_IOS_APP_CLIP_DOMAINS=jam.squirmy.fm` and configure an App Clip experience in App Store Connect for `https://jam.squirmy.fm/s/`.
+
+#### Direct association on your own server domain
+
+To serve App Clip links directly from your server’s own HTTPS domain without a bridge, build and sign Squirmy for that domain. A single iOS build can include several exact hostnames. A link on an unrelated host still opens the web remote.
 
 1. Register the parent app and its App Clip with Apple. The Clip uses the parent's bundle ID plus `.Clip`. Enable Associated Domains and use matching signing profiles. Follow the [iOS build setup](../use/ios.md#getting-the-app), then run this from `apps/mobile` before building the iOS app. Use comma-separated DNS names without a scheme, port, path or wildcard.
 

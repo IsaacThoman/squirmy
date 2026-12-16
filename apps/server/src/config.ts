@@ -1,6 +1,25 @@
 import { z } from 'zod'
 import { parseTrustProxy } from './lib/proxy.js'
 
+const LOCAL_HOST_SUFFIXES = new Set([
+  'local', 'localhost', 'localdomain', 'internal', 'lan',
+  'arpa', 'intranet', 'corp', 'home', 'invalid',
+])
+
+/** Public DNS names suitable for HTTPS App Clip bridges (excludes IPs and local suffixes). */
+export function isPublicHostname(raw: string): boolean {
+  const host = raw.toLowerCase()
+  if (!host || host.length > 253) return false
+  const labels = host.split('.')
+  if (labels.length < 2) return false
+  for (const label of labels) {
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) return false
+  }
+  const tld = labels.at(-1)!
+  if (tld.length < 2 || !/[a-z]/.test(tld) || LOCAL_HOST_SUFFIXES.has(tld)) return false
+  return true
+}
+
 const Env = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('0.0.0.0'),
@@ -38,6 +57,19 @@ const Env = z.object({
   /** The parent app's numeric App Store ID for Safari's Smart App Banner. */
   SQUIRMY_IOS_APP_STORE_ID: z.preprocess(value => value === '' ? undefined : value,
     z.string().regex(/^[1-9][0-9]{0,19}$/).optional()),
+  /** Optional HTTPS App Clip launch host (for example https://jam.squirmy.fm) that wraps public HTTPS guest links. */
+  SQUIRMY_IOS_APP_CLIP_BRIDGE_URL: z.preprocess(
+    value => (typeof value === 'string' && value.trim() === '' ? undefined : typeof value === 'string' ? value.trim() : value),
+    z.string().transform((raw, context) => {
+      const url = URL.parse(raw)
+      if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/'
+        || url.search || url.hash || (url.port && url.port !== '443') || !isPublicHostname(url.hostname)) {
+        context.addIssue({ code: 'custom', message: 'SQUIRMY_IOS_APP_CLIP_BRIDGE_URL must be an https:// origin with a public DNS hostname and no path.' })
+        return z.NEVER
+      }
+      return url.origin
+    }).optional(),
+  ),
   /** Publish the direct HTTP port to Apple TVs on the local network via Bonjour. */
   SQUIRMY_LAN_DISCOVERY: z.enum(['true', 'false', '1', '0', '']).optional().transform(value => value === 'true' || value === '1'),
   /** Set by a desktop supervisor that owns stdin; EOF or a `shutdown` line stops the server cleanly. */

@@ -16,6 +16,9 @@ struct InvocationTests {
   func urls() {
     let target = invite("https://Music.Example.Test:443/jam/\(code)?ref=ignored#name")
     #expect(target.url.absoluteString == link)
+    #expect(target.invocationURL.absoluteString == link)
+    #expect(!target.bridged)
+    #expect(target.serverLabel == "music.example.test")
     #expect(target.token == code)
     #expect(target.origin.absoluteString == "https://music.example.test")
     #expect(invite("\(link)/") == target)
@@ -31,20 +34,69 @@ struct InvocationTests {
     #expect(JamInvitation(URL(string: link), domains: []) == nil)
   }
 
-  @Test("revocation survives a rescan, but a closed Clip never resumes another room by accident")
-  func memory() {
+  @Test("bridged links accept public HTTPS servers and reject local or malformed hosts")
+  func bridged() throws {
+    let bridge = ["jam.squirmy.fm"]
+    let parsed = try #require(JamInvitation(URL(string: "https://JAM.SQUIRMY.FM:443/s/Music.Example.Test:443/\(code)/?ref=1#x"), domains: bridge))
+    #expect(parsed.bridged)
+    #expect(parsed.origin.absoluteString == "https://music.example.test")
+    #expect(parsed.url.absoluteString == link)
+    #expect(parsed.invocationURL.absoluteString == "https://jam.squirmy.fm/s/music.example.test/\(code)")
+    #expect(parsed.serverLabel == "music.example.test")
+    #expect(parsed.token == code)
+
+    let customPort = try #require(JamInvitation(URL(string: "https://jam.squirmy.fm/s/music.example.test%3A8443/\(code)"), domains: bridge))
+    #expect(customPort.origin.absoluteString == "https://music.example.test:8443")
+    #expect(customPort.url.absoluteString == "https://music.example.test:8443/jam/\(code)")
+    #expect(customPort.invocationURL.absoluteString == "https://jam.squirmy.fm/s/music.example.test:8443/\(code)")
+    #expect(customPort.serverLabel == "music.example.test:8443")
+
+    for url in [
+      "http://jam.squirmy.fm/s/music.example.test/\(code)",
+      "https://jam.squirmy.fm:8443/s/music.example.test/\(code)",
+      "https://other.squirmy.fm/s/music.example.test/\(code)",
+      "https://jam.squirmy.fm/s/localhost/\(code)",
+      "https://jam.squirmy.fm/s/127.0.0.1/\(code)",
+      "https://jam.squirmy.fm/s/192.168.1.20/\(code)",
+      "https://jam.squirmy.fm/s/0x7f.0.0.1/\(code)",
+      "https://jam.squirmy.fm/s/[::1]/\(code)",
+      "https://jam.squirmy.fm/s/nas.local/\(code)",
+      "https://jam.squirmy.fm/s/music.internal/\(code)",
+      "https://jam.squirmy.fm/s/music.lan/\(code)",
+      "https://jam.squirmy.fm/s/music.home.arpa/\(code)",
+      "https://jam.squirmy.fm/s/singlelabel/\(code)",
+      "https://jam.squirmy.fm/s/music.example.test:0/\(code)",
+      "https://jam.squirmy.fm/s/music.example.test:0443/\(code)",
+      "https://jam.squirmy.fm/s/music.example.test:70000/\(code)",
+      "https://jam.squirmy.fm/s/user@music.example.test/\(code)",
+      "https://jam.squirmy.fm/s/music.example.test/\(code)/extra",
+      "https://jam.squirmy.fm/s/music.example.test/\(code)//",
+      "https://jam.squirmy.fm/s/music.example.test/\(code.dropLast())",
+      "https://jam.squirmy.fm/s//\(code)",
+    ] {
+      #expect(JamInvitation(URL(string: url), domains: bridge) == nil, "\(url)")
+    }
+  }
+
+  @Test("revocation survives a rescan, bridged resume keeps its launch link, and trusted hosts are remembered")
+  func memory() throws {
     let suite = UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let memory = JamMemory(defaults)
     let first = invite()
-    let second = invite("https://second.example.test/jam/\(code)")
+    let bridged = try #require(JamInvitation(URL(string: "https://jam.squirmy.fm/s/second.example.test/\(code)"), domains: ["jam.squirmy.fm"]))
     memory.remember(first, token: "one")
-    memory.remember(second, token: "two")
+    memory.remember(bridged, token: "two")
     #expect(memory.token(for: first) == "one")
-    #expect(memory.lastURL == second.url)
-    memory.finish(second, removed: true)
-    #expect(memory.token(for: second) == "two")
+    #expect(memory.token(for: bridged) == "two")
+    #expect(memory.lastURL == bridged.invocationURL)
+    #expect(JamInvitation(memory.lastURL, domains: ["jam.squirmy.fm"]) == bridged)
+    #expect(!memory.isTrusted(bridged.origin))
+    memory.trust(bridged.origin)
+    #expect(memory.isTrusted(bridged.origin))
+    memory.finish(bridged, removed: true)
+    #expect(memory.token(for: bridged) == "two")
     #expect(memory.lastURL == nil)
     memory.finish(first, removed: false)
     #expect(memory.token(for: first) == nil)
