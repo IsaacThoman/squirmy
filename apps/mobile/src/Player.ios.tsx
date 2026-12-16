@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { formatDuration, formatRemaining } from '@squirmy/client-core';
+import { formatDuration, formatPlaybackPosition, formatRemaining } from '@squirmy/client-core';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
@@ -20,15 +20,14 @@ import {
   grab, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
   usePosition, usePositionClock, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
-import { playbackStatus, useStatusLines } from './player/usePlaybackStatus';
-import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
+import { useStatusLines } from './player/usePlaybackStatus';
 import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { coversScreen } from './player/covers';
@@ -47,7 +46,7 @@ import { holdFeedback, selectionFeedback } from './player/design';
 import { playbackRoutePicker, showRoutePickerFrom } from './player/destination';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
-  metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
+  artistLines, metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
   titleLines, titleScaleCap, type Rhythm,
 } from './player/layout';
 import { MarqueeTitle } from './player/MarqueeTitle.ios';
@@ -71,7 +70,7 @@ const compactArtworkTop = 7;
 const miniCoverRadius = radii.rowCover;
 const cardRadius = 38;
 const handover = 50;
-const sheetRoutes = ['/devices', '/track-actions', '/track-info', '/add-to-playlist'];
+const sheetRoutes = ['/devices', '/listen-together', '/track-actions', '/track-info', '/add-to-playlist'];
 const modeMotion = { duration: 360, easing: Easing.inOut(Easing.cubic) };
 const panelMotion = { duration: 210 };
 /**
@@ -160,14 +159,15 @@ function NowPlaying() {
   const large = tablet && contentWidth >= 700;
   const paneWidth = tablet ? tabletPaneWidth(contentWidth, height, fontScale) : 0;
   const docked = paneWidth > 0;
-  const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale);
   const rhythm = rhythmFor(tablet ? (large ? 852 : Math.min(height, 667)) : height);
+  const deckHeight = availableHeight || height - (tablet ? 245 : 360);
+  const creditLines = artistLines(fontScale, deckHeight - rhythm.artworkGap);
+  const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale, creditLines);
   // Narrow reads: the session's other broadcasts (play and pause, the clock, the queue, other
   // devices) leave this whole tree alone, though it stays mounted while collapsed.
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
   const actions = usePlaybackActions();
-  const hostControls = useHostControls();
   const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, tablet ? tabletArtworkLimit : 440);
@@ -191,7 +191,6 @@ function NowPlaying() {
   const [shownAlternates, setShownAlternates] = useState<Record<LyricAlternate, boolean>>({ translation: true, romanized: false });
   const paneOpen = docked && page !== 'player';
   const smallScreen = height < 750;
-  const deckHeight = availableHeight || height - (tablet ? 245 : 360);
   const artworkRoom = metadataHeight + rhythm.artworkGap;
   // On iPad, held either way, the artwork is the centrepiece: as large as the window leaves it, centred,
   // with the title and the controls centred under it. Lyrics and the queue open beside it, the artwork
@@ -215,6 +214,7 @@ function NowPlaying() {
   // The artist stays while a song is slow to start: the play button's spinner says it is loading.
   const subtitle = (track?.artistCredit != null ? credited?.credit : null) ?? (slowLoading ? STILL_LOADING_LABEL : '');
   const lines = titleLines(fontScale);
+  const artistLimit = tablet ? Math.min(lines, 2) : creditLines;
   // At the accessibility sizes the title and artist grow on and the artwork shrinks for them (`metadataHeight`).
   const titleCap = titleScaleCap(fontScale);
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
@@ -275,12 +275,10 @@ function NowPlaying() {
   const transportDismiss = usePanGesture(dismissPan);
   const skipTrack = (direction: number) => {
     selectionFeedback();
-    if (hostControls) return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
     if (direction < 0) actions.next();
     else actions.previousTrack();
   };
   const skipSwipe = usePanGesture({
-    enabled: !hostControls,
     activeOffsetX: [-14, 14],
     failOffsetY: [-12, 12],
     onUpdate: (event) => {
@@ -490,7 +488,7 @@ function NowPlaying() {
           {!compact && lines === 1
             ? <MarqueeTitle key={currentId} title={title} visible={artworkPage} maxFontSizeMultiplier={titleCap}
               style={[styles.trackTitle, large && styles.largeTitle]} />
-            : <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
+            : <Text numberOfLines={compact ? 1 : lines} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
               style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>}
           {/* A status keeps two lines, its detail on the second. */}
           {status
@@ -499,7 +497,7 @@ function NowPlaying() {
               style={[compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist], styles.status]}>
               {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
             </Text>
-            : <Text numberOfLines={compact ? 1 : Math.min(lines, 2)} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
+            : <Text numberOfLines={compact ? 1 : artistLimit} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
               style={compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist]}>{subtitle}</Text>}
         </TrackLinksMenu>
       </View>
@@ -830,7 +828,6 @@ function Scrubber({ large }: { large: boolean }) {
   const { fontScale } = useWindowDimensions();
   const duration = useCurrentDurationMs();
   const current = useCurrentEntryId();
-  const hostControls = useHostControls();
   const actions = usePlaybackActions();
   // Collapsed, Now Playing stays mounted but unseen; its clock waits until it opens again.
   const shownPlayer = usePlayerShown();
@@ -873,20 +870,10 @@ function Scrubber({ large }: { large: boolean }) {
         label="Playback position"
         clock={clock}
         running={shownPlayer}
-        disabled={hostControls}
-        onDisabled={() => {
-          selectionFeedback();
-          playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-        }}
         accessibilityStep={10_000}
-        valueText={elapsed}
+        valueText={formatPlaybackPosition(shown, duration)}
         onChange={value => {
           if (!current) return;
-          if (hostControls) {
-            selectionFeedback();
-            playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-            return;
-          }
           setLanding(value);
           actions.seek(value);
         }}
@@ -909,9 +896,9 @@ function Scrubber({ large }: { large: boolean }) {
         </View>
       ) : (
         <View style={styles.timeRow}>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
+          <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
           <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
+          <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
             {formatRemaining(shown, duration)}
           </Animated.Text>
         </View>
@@ -945,23 +932,19 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
   const routed = !remote && !detached && route !== null;
   const outputIcon = detached ? DETACHED_SYMBOL : remote ? output.icon : route ? route.icon : 'airplay.audio';
   const outputName = detached ? DETACHED_LABEL : routed ? route.name : output.name;
-  const hostControls = useHostControls();
   const actions = usePlaybackActions();
   const loading = useLoading();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
-  // In someone else's listening session the host plays, pauses and skips; the buttons say so.
   const control = (run: () => void) => () => {
     selectionFeedback();
-    if (hostControls) return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
     run();
   };
-  const locked = hostControls ? styles.locked : undefined;
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
       <Scrubber key={entryId ?? 'none'} large={large} />
       <View style={[styles.transportButtons, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
-        <PlayerButton icon="backward.fill" label="Previous track" size={large ? 34 : 27} onPress={control(actions.previous)} style={locked} />
+        <PlayerButton icon="backward.fill" label="Previous track" size={large ? 34 : 27} onPress={control(actions.previous)} />
         <PlayerButton
           icon={playing ? 'pause.fill' : 'play.fill'}
           label={playPauseLabel(playing, loading)}
@@ -969,9 +952,9 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
           size={large ? 52 : 40}
           color={colors.text}
           onPress={control(actions.playPause)}
-          style={[styles.primaryButton, compact && styles.primaryButtonCompact, large && styles.primaryButtonLarge, locked]}
+          style={[styles.primaryButton, compact && styles.primaryButtonCompact, large && styles.primaryButtonLarge]}
         />
-        <PlayerButton icon="forward.fill" label="Next track" size={large ? 34 : 27} onPress={control(actions.next)} style={locked} />
+        <PlayerButton icon="forward.fill" label="Next track" size={large ? 34 : 27} onPress={control(actions.next)} />
       </View>
       {/* Choose the sound output in the device sheet. */}
       <View style={styles.volumeRow}>
@@ -1075,7 +1058,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   largeTitle: { fontSize: 28, lineHeight: 34 },
   largeArtist: { fontSize: 28, lineHeight: 34 },
   largeTime: { fontSize: 15 },
-  locked: { opacity: 0.4 },
   volumeRow: { flexDirection: 'row', alignItems: 'center' },
   // The speakers' outer edges at the scrubber's ends, and the same room between each and the track.
   // speaker.fill draws about 2 pt inside its 13 pt box; speaker.wave.3.fill about 1 pt inside its 15 pt one.

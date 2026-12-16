@@ -11,6 +11,7 @@ import { db } from '../../database/client.js'
 import { likes } from '../../database/schema.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { membership } from '../catalog/availability.js'
+import { savedArtistMixIds } from '../radio/index.js'
 import { likeStoredType } from './entities.js'
 
 /**
@@ -47,6 +48,10 @@ export async function announceUserChange(userId: string, type: LikeEntityType, i
   for (const [artist, inLibrary] of state.artists) {
     if (artist === id) fields.inLibrary = inLibrary
     else changes.push({ kind: 'patch', entity: 'artist', id: artist, fields: { inLibrary } })
+  }
+  if (type === 'track') {
+    const ids = await savedArtistMixIds(userId, id, 'like')
+    if (ids.length) changes.push({ kind: 'updated', entity: 'mix', ids })
   }
   // The entity itself first, so a device that reads only the first patch still has it right.
   await publishChanges({ user: userId }, [{ kind: 'patch', entity: type, id, fields }, ...changes])

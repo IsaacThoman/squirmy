@@ -128,6 +128,7 @@ Each library root is read-only or managed. In a managed root the server renames 
 
 - **One session per user, held by the server:** queue, current track, shuffle and repeat, position anchor, active device.
 - **One active device plays; every other client is a remote.** Opening the web app while the phone plays shows the same Now Playing, with transfer available in the device picker.
+- **Listen together** gives guests a silent remote through a QR code or link. Everyone can control the active device, edit the upcoming queue and search for music with the host's on-demand access. Guests need no account.
 - **Commands go through the server.** It runs the shared reducer, bumps a version and broadcasts. Clients apply commands optimistically and reconcile.
 - **The active device follows the session and reports back:** track ends, stalls, drift. Plays are recorded from those reports.
 - **Position is computed, not streamed.** Clients estimate the server clock offset and derive position from the anchor.
@@ -181,7 +182,7 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 - A native audio engine (`modules/audio-engine`, Core Audio on iOS/tvOS and Media3 on Android) follows the session, plays gaplessly with EQ, crossfade and a true-peak limiter, and drives lock-screen controls.
 - A real devices sheet.
 - Offline downloads: files through `expo-file-system`, an index in `expo-sqlite`, and a Wi-Fi-only option.
-- Android keeps compiling through the existing fallbacks but is not a focus. Subsonic clients cover it.
+- Android shares the Expo client, library and playback session with iOS. Its [Material 3 controls](./android-design.md), Media3 playback and system Back navigation follow Android conventions.
 
 **Apple TV**
 
@@ -198,8 +199,8 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 
 **Web**
 
-- Layout: a sidebar that folds to icons and is a drawer on phones, the main view, a player bar along the bottom, a queue panel beside the page.
-- Library: a combined view with sorting, a grid or list, and search within it. Filter chips narrow the view to playlists, albums, artists or songs.
+- On wide screens a collapsible sidebar and a queue panel frame the main view above the player bar. Phones keep Home, Library and Search below the mini-player, with other destinations in a drawer.
+- Library: a combined view with sorting, a grid or list, and search within it. Filter chips narrow the view to playlists, mixes, albums, artists or songs.
 - On this server: all of the server's music in the Library's view (albums, artists, songs), from Home's Recently added.
 - Search: a search page, and a quick search dialog from any page.
 - Settings in a dialog. Appearance is light, dark or the system's, with a choice of color themes, kept per browser.

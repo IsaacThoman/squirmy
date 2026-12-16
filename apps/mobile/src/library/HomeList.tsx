@@ -3,7 +3,7 @@ import type { HomeSection } from '@squirmy/contracts';
 import { memo, useCallback, useImperativeHandle, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedRef, useAnimatedScrollHandler } from 'react-native-reanimated';
-import { SectionHeader, Text, gutter, listPressDelay, shape, state, useM3Colors, withAlpha } from '../material';
+import { SectionHeader, Text, gutter, listPressDelay, shape, state, type as typography, useM3Colors, withAlpha } from '../material';
 import { useMenuSheet } from '../MenuSheet';
 import { usePlaybackActions } from '../playback';
 import { unavailableOpacity } from '../theme';
@@ -22,6 +22,7 @@ import { ZoomLink, ZoomSource } from './ZoomLink';
 const quickLimit = 8;
 const quickGap = 8;
 const quickHeight = 56;
+const quickPadding = 4;
 /** The least room a card's title needs beside its cover, at the default text size: a long word stays whole. */
 const quickTextRoom = 76;
 /** Between a rail's tiles. */
@@ -32,22 +33,25 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
 
 /**
- * One of Jump back in's cards: the cover flush with the card's start (an artist's round, inset),
+ * One of Jump back in's cards: the cover flush with the card's start (inset for artists or large text),
  * the title beside it, on `surfaceContainerHigh`. A long press shows its menu.
  */
-function QuickCardButton({ item, width, actions, onPress, onTouchStart }: {
-  item: Collection; width: number; actions: readonly RowAction[]; onPress?: () => void; onTouchStart?: () => void;
+function QuickCardButton({ item, width, inset, actions, onPress, onTouchStart }: {
+  item: Collection; width: number; inset: boolean; actions: readonly RowAction[]; onPress?: () => void; onTouchStart?: () => void;
 }) {
   const colors = useM3Colors();
   const menu = useMenuSheet();
+  const margin = item.round ? 8 : inset ? quickPadding : 0;
+  const size = quickHeight - 2 * margin;
+  const radius = item.round ? size / 2 : inset ? shape.small : 0;
   const [pressed, setPressed] = useState(false);
   return <AnimatedPressable accessibilityRole="button" accessibilityLabel={collectionLabel(item)} onPress={onPress} onTouchStart={onTouchStart}
     onLongPress={actions.length ? () => menu.open(item.title, actions) : undefined}
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.quick, { width, backgroundColor: colors.surfaceContainerHigh }, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-    <ZoomSource radius={item.round ? 20 : 0} style={[item.round ? styles.quickAvatar : styles.quickCover, item.dim && styles.dim]}>
-      <CollectionCover item={item} size={item.round ? 40 : quickHeight} radius={0} />
+    <ZoomSource radius={radius} style={[styles.quickCover, { width: size, height: size, borderRadius: radius, marginHorizontal: margin }, item.dim && styles.dim]}>
+      <CollectionCover item={item} size={size} radius={0} />
     </ZoomSource>
     <Text variant="titleSmall" numberOfLines={2} color={item.dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} style={styles.quickTitle}>{item.title}</Text>
     {menu.sheet}
@@ -63,13 +67,16 @@ const QuickGrid = memo(function QuickGrid({ section, link }: { section: HomeSect
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
   const items = useMemo(() => homeRailItems(section, link).slice(0, quickLimit).map(collectionDim), [collectionDim, link, section]);
+  // When wrapped rows can grow past the cover, inset the art evenly. Let the text
+  // set the row height so a single-line title still fits the same compact card.
+  const inset = (typography.titleSmall.lineHeight * fontScale + quickPadding) * 2 > quickHeight;
   // One to a row where two would leave the title too little room: large text, a narrow phone.
   const twoWide = Math.floor((width - gutter * 2 - quickGap) / 2);
   const columns = fontScale >= largeTextScale || twoWide - quickHeight - 20 < quickTextRoom * fontScale ? 1 : 2;
   const cardWidth = columns === 2 ? twoWide : width - gutter * 2;
   return <View style={styles.quickGrid}>
     {items.map(item => <ZoomLink key={item.key} href={item.href} preview={item.preview}>
-      <QuickCardButton item={item} width={cardWidth} actions={actionsFor(item)} />
+      <QuickCardButton item={item} width={cardWidth} inset={inset} actions={actionsFor(item)} />
     </ZoomLink>)}
   </View>;
 });
@@ -170,8 +177,7 @@ const styles = StyleSheet.create({
   railContent: { paddingHorizontal: gutter },
   railGap: { width: railGap },
   quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: quickGap, paddingHorizontal: gutter, marginTop: 4 },
-  quick: { height: quickHeight, borderRadius: shape.medium, overflow: 'hidden', flexDirection: 'row', alignItems: 'center' },
-  quickCover: { width: quickHeight, height: quickHeight },
-  quickAvatar: { width: 40, height: 40, marginHorizontal: 8, borderRadius: 20, overflow: 'hidden' },
-  quickTitle: { flex: 1, paddingStart: 12, paddingEnd: 8 },
+  quick: { minHeight: quickHeight, borderRadius: shape.medium, overflow: 'hidden', flexDirection: 'row', alignItems: 'center' },
+  quickCover: { overflow: 'hidden' },
+  quickTitle: { flex: 1, paddingStart: 12, paddingEnd: 8, paddingVertical: quickPadding },
 });

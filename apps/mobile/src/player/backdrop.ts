@@ -34,13 +34,12 @@ export type BackdropGlow = { top: number; bottom: number; w: number; h: number; 
 const locations: Backdrop['locations'] = [0, 0.38, 0.72, 1];
 /**
  * Tones and chroma by stop. Dark: deep, deepening down the page, each band in as much of the
- * cover's chroma as its tone holds. Light: a quiet surface at the top (under the bar and the
- * artwork) and the bottom, and the cover's colours glowing across the middle, behind the title
- * and the transport, as iOS's mesh glows: a pale page in one flat pastel reads washed out.
- * The stops differ in tone and chroma; the hue stays the cover's (`bands`).
+ * cover's chroma as its tone holds. In light mode the artwork colour reaches both system bars.
+ * A small lift at the ends
+ * separates the heading and controls from the artwork without fading the page to white.
  */
 const stops = {
-  light: { tones: [91, 83, 85, 94], lift: [1, 2.2, 2.2, 1], cap: [16, 44, 40, 12], floor: [0, 30, 26, 0] },
+  light: { tones: [85, 81, 83, 85], lift: [1.8, 2.2, 2.2, 1.8], cap: [32, 44, 42, 32], floor: [26, 30, 28, 26] },
   dark: { tones: [32, 26, 20, 15], lift: [1.5, 1.5, 1.5, 1.05], cap: [64, 64, 64, 64], floor: [0, 0, 0, 0] },
 } as const;
 
@@ -65,7 +64,7 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
   const cached = made.get(key);
   if (cached) return cached;
   // Without a cover, the scheme's primary family (its tertiary is another hue).
-  const fallback = [colors.primaryContainer, colors.primaryContainer, colors.secondaryContainer, colors.surfaceContainer]
+  const fallback = [colors.primaryContainer, colors.primaryContainer, colors.secondaryContainer, dark ? colors.surfaceContainer : colors.primaryContainer]
     .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
   const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? (dark ? oneColour(artwork.thumbhash) : null) ?? bands(artwork.thumbhash, dark) : null) ?? fallback;
   const stop = dark ? stops.dark : stops.light;

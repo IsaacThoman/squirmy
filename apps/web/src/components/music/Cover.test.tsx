@@ -5,8 +5,16 @@ import { Cover } from './Cover'
 
 const first: Artwork = { id: '00000000-0000-4000-8900-000000000101', color: '#344763', thumbhash: null }
 const second: Artwork = { id: '00000000-0000-4000-8900-000000000102', color: '#5a342a', thumbhash: null }
+const warm2x: Artwork = { id: '00000000-0000-4000-8900-000000000103', color: '#2a4a3c', thumbhash: null }
+const alternating: Artwork = { id: '00000000-0000-4000-8900-000000000104', color: '#4a3c2a', thumbhash: null }
+const failing: Artwork = { id: '00000000-0000-4000-8900-000000000105', color: '#3c2a4a', thumbhash: null }
 const url = (artwork: Artwork, size: number) => `/art/${artwork.id}/${size}`
 const images = (container: HTMLElement) => [...container.querySelectorAll('img')].map(image => image.getAttribute('src'))
+
+function loadAs(image: HTMLImageElement, currentSrc: string) {
+  Object.defineProperty(image, 'currentSrc', { value: currentSrc, configurable: true })
+  fireEvent.load(image)
+}
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -53,5 +61,84 @@ describe('Cover with crossfade', () => {
     fireEvent.load(container.querySelector('img')!)
     rerender(<Cover artwork={second} artUrl={url} size={96} />)
     expect(images(container)).toEqual([url(second, 96)])
+  })
+
+  it('still crossfades over the previous cover when the incoming artwork is already warm', () => {
+    // Pre-warm `second` at 2x.
+    const warmup = render(<Cover artwork={second} artUrl={url} size={96} />)
+    loadAs(warmup.container.querySelector('img')!, `${window.location.origin}${url(second, 300)}`)
+    warmup.unmount()
+
+    const { container, rerender } = render(<Cover artwork={first} artUrl={url} size={96} crossfade />)
+    fireEvent.load(container.querySelector('img')!)
+    rerender(<Cover artwork={second} artUrl={url} size={96} crossfade />)
+    const imgs = container.querySelectorAll('img')
+    expect(imgs).toHaveLength(2)
+    expect(imgs[1]).toHaveClass('opacity-0')
+    loadAs(imgs[1]!, `${window.location.origin}${url(second, 300)}`)
+    expect(imgs[1]).toHaveClass('opacity-100')
+    act(() => vi.advanceTimersByTime(360))
+    expect(images(container)).toEqual([url(second, 96)])
+  })
+})
+
+describe('Cover warm rendition reuse', () => {
+  it('paints immediately on a warm 2x srcset without replaying the fade, while keeping cold overlapping sizes loading', () => {
+    const firstMount = render(<Cover artwork={warm2x} artUrl={url} size={96} />)
+    const firstImg = firstMount.container.querySelector('img')!
+    expect(firstImg).toHaveClass('opacity-0')
+    // Browser selected the 2x candidate (300) for size=96.
+    loadAs(firstImg, `${window.location.origin}${url(warm2x, 300)}`)
+    expect(firstImg).toHaveClass('opacity-100')
+    firstMount.unmount()
+
+    // Remounting size=96 starts immediately loaded without waiting for onLoad.
+    const secondMount = render(<Cover artwork={warm2x} artUrl={url} size={96} />)
+    expect(secondMount.container.querySelector('img')).toHaveClass('opacity-100')
+    secondMount.unmount()
+
+    // Mounting size=300 (srcSet: 300 1x, 600 2x) must NOT falsely assume loaded just because 300 loaded for size=96.
+    const overlapMount = render(<Cover artwork={warm2x} artUrl={url} size={300} />)
+    expect(overlapMount.container.querySelector('img')).toHaveClass('opacity-0')
+    overlapMount.unmount()
+  })
+
+  it('does not replay the fade when alternating between warm thumbnail and large sizes', () => {
+    const view = render(<Cover artwork={alternating} artUrl={url} size={96} />)
+    loadAs(view.container.querySelector('img')!, `${window.location.origin}${url(alternating, 300)}`)
+    expect(view.container.querySelector('img')).toHaveClass('opacity-100')
+
+    // First time at large size (600) is cold and fades in over the thumbnail placeholder.
+    view.rerender(<Cover artwork={alternating} artUrl={url} size={600} />)
+    const largeImg = view.container.querySelector('img')!
+    expect(largeImg).toHaveClass('opacity-0')
+    loadAs(largeImg, `${window.location.origin}${url(alternating, 1200)}`)
+    expect(largeImg).toHaveClass('opacity-100')
+
+    // Alternating back to 96 and 600 paints immediately both ways.
+    view.rerender(<Cover artwork={alternating} artUrl={url} size={96} />)
+    expect(view.container.querySelector('img')).toHaveClass('opacity-100')
+
+    view.rerender(<Cover artwork={alternating} artUrl={url} size={600} />)
+    expect(view.container.querySelector('img')).toHaveClass('opacity-100')
+    view.unmount()
+  })
+
+  it('falls back on error and clears the warm cache for that failed rendition', () => {
+    const firstMount = render(<Cover artwork={failing} artUrl={url} size={96} />)
+    loadAs(firstMount.container.querySelector('img')!, `${window.location.origin}${url(failing, 300)}`)
+    firstMount.unmount()
+
+    const secondMount = render(<Cover artwork={failing} artUrl={url} size={96} />)
+    const img = secondMount.container.querySelector('img')!
+    expect(img).toHaveClass('opacity-100')
+    fireEvent.error(img)
+    expect(secondMount.container.querySelector('img')).toBeNull()
+    secondMount.unmount()
+
+    // Subsequent mount retries in loading state instead of staying falsely warm.
+    const thirdMount = render(<Cover artwork={failing} artUrl={url} size={96} />)
+    expect(thirdMount.container.querySelector('img')).toHaveClass('opacity-0')
+    thirdMount.unmount()
   })
 })

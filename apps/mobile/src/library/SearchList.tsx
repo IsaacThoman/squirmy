@@ -4,11 +4,13 @@ import { StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { Button, Text, gutter, motion, shape, typeStyle, useM3Colors } from '../material';
 import { displayFontScale } from '../fontScale';
+import { tileDownloadId } from '../downloads/model';
 import { CollectionRow } from './BrowseControls';
 import { sameRow, type SongListItems, type SongRowItem } from './rows';
 import { resultCollection, type CollectionResult, type SearchListProps } from './searchResults';
 import { CollectionCover, songRowLead, tapFeedback } from './shared';
 import { rowCoverSize, useSongListItems } from './songListRows';
+import { useAfter } from './useAfter';
 
 export type { SearchListProps } from './searchResults';
 
@@ -40,6 +42,7 @@ const ResultContent = memo(function ResultContent({ row, context }: { row: Resul
   // Placed and sized as a song row (its cover, its gaps, its menu column), so titles and buttons line up down the mixed list.
   return <View style={styles.songs}>
     <CollectionRow title={item.title} subtitle={item.subtitle} size={rowCoverSize} dim={item.dim} href={item.href} preview={item.preview}
+      downloadId={tileDownloadId(item.kind, item.key)}
       cover={<CollectionCover item={item} size={rowCoverSize} radius={item.round ? rowCoverSize / 2 : shape.small} background={context.placeholder} />}
       onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item)} />
   </View>;
@@ -78,18 +81,20 @@ function RecentHeading({ stacked, onClear }: { stacked: boolean; onClear: () => 
  * whose position the header above follows (`scrollY`); on iOS a native list draws them
  * (`SearchList.ios.tsx`). Rows pad themselves, so headers and the genre cards can reach the edges.
  */
-export function SearchList({ shown, active, songs: songProps, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer, onEndReached, bottomInset, scrollY }: SearchListProps) {
+export function SearchList({ shown, active, songs: songProps, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer, onEndReached, bottomInset, scrollY, mixedKinds }: SearchListProps) {
   const colors = useM3Colors();
   const onScroll = useAnimatedScrollHandler(event => {
     if (scrollY) scrollY.value = event.contentOffset.y;
   });
-  const songs = useSongListItems(songProps);
-  // Earlier results fade back while the next ones load, and the answer fades up over them: a
-  // Material effects spring on the UI thread rather than a jump.
-  const shade = useSharedValue(stale ? staleOpacity : 1);
+  // In Songs, Lyrics and Credits every row is a song. Leave the full line to the artist.
+  const songs = useSongListItems(active && !mixedKinds ? { ...songProps, kind: undefined } : songProps);
+  // Block stale touches immediately. Wait as long as iOS before fading, so fast refinements
+  // don't flash between keystrokes.
+  const faded = useAfter(stale, 300);
+  const shade = useSharedValue(1);
   useEffect(() => {
-    shade.value = withSpring(stale ? staleOpacity : 1, stale ? motion.effects.fast : motion.effects.default);
-  }, [shade, stale]);
+    shade.value = withSpring(faded ? staleOpacity : 1, faded ? motion.effects.fast : motion.effects.default);
+  }, [shade, faded]);
   const fade = useAnimatedStyle(() => ({ opacity: shade.value }));
   const rows = useMemo((): SearchRow[] => {
     const byTrack = new Map(songs.data.map(song => [song.track.id, song]));

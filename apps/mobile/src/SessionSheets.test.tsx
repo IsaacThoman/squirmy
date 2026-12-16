@@ -10,6 +10,7 @@ const harness = vi.hoisted(() => ({
   os: 'ios' as 'ios' | 'android',
   systemVolumeSlider: null as null | (() => ReactNode),
   closeSheet: vi.fn(),
+  replace: vi.fn(),
   showAlert: vi.fn((title: string, message: string | undefined, buttons: AlertButton[]) => {
     harness.alerts.push({ title, message, buttons });
   }),
@@ -30,6 +31,7 @@ const harness = vi.hoisted(() => ({
     jam: undefined,
     canJam: false,
     actions: {
+      jam: vi.fn(),
       setVolume: vi.fn(),
       attach: vi.fn(async () => ({ ok: true as const })),
       detach: vi.fn(async () => ({ ok: true as const })),
@@ -60,7 +62,7 @@ vi.mock('react-native', () => ({
   },
 }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn(() => Promise.resolve()) }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: harness.replace, back: vi.fn() }) }));
 vi.mock('./account/AccountProvider', () => ({
   useAccount: () => ({ state: {
     status: 'signedIn', user: { id: 'u1', username: 'user' },
@@ -96,7 +98,7 @@ vi.mock('./library/trackActions', () => ({
   useTrackActionRunner: () => ({ open: vi.fn() }),
   useTrackActions: () => [],
 }));
-vi.mock('./playback', () => ({ usePlaybackState: () => harness.playback }));
+vi.mock('./playback', () => ({ usePlaybackState: () => harness.playback, usePlaybackActions: () => harness.playback.actions }));
 vi.mock('./player/destination', () => ({ showRoutePickerAt: vi.fn() }));
 vi.mock('./player/useAudioRoute', () => ({ useAudioRoute: () => null }));
 vi.mock('./player/volume', () => ({ useVolumeSlider: (value: number, onChange: (v: number) => void) => [value, onChange] as const }));
@@ -194,6 +196,9 @@ beforeEach(() => {
   harness.playlistActions.repeated.mockReset().mockResolvedValue([]);
   harness.playlistActions.add.mockReset().mockResolvedValue({ skipped: false });
   harness.playback.detached = false;
+  harness.playback.canJam = false;
+  harness.playback.actions.jam.mockReset().mockResolvedValue({ ok: true });
+  harness.replace.mockReset();
   harness.playback.signal = null;
   harness.playback.track = sampleTrack;
   harness.playback.session = { activeDeviceId: 'phone', playing: false };
@@ -205,12 +210,30 @@ afterEach(() => {
 });
 
 describe('SessionSheets', () => {
+  it('opens the guest code after a single tap on Listen together, keeping failures in the device sheet', async () => {
+    harness.os = 'android';
+    harness.playback.canJam = true;
+    harness.playback.actions.jam.mockResolvedValueOnce({ ok: false, error: 'offline' });
+    const { DeviceSheet } = await import('./SessionSheets');
+    const view = render(<DeviceSheet />);
+    fireEvent.click(view.getByText('Listen together'));
+    await flush();
+    expect(harness.playback.actions.jam).toHaveBeenCalledWith({ action: 'start' });
+    expect(view.getByText('Can’t do that while offline.')).toBeTruthy();
+    expect(harness.replace).not.toHaveBeenCalled();
+    fireEvent.click(view.getByText('Listen together'));
+    await flush();
+    expect(harness.replace).toHaveBeenCalledWith({ pathname: '/listen-together', params: { from: 'devices' } });
+  });
+
   it('renders a SheetSlider volume fallback on Android while detached', async () => {
     harness.os = 'android';
     harness.systemVolumeSlider = null;
     harness.playback.detached = true;
+    harness.playback.canJam = true;
     const { DeviceSheet } = await import('./SessionSheets');
-    render(<DeviceSheet />);
+    const view = render(<DeviceSheet />);
+    expect(view.queryByText('Listen together')).toBeNull();
     expect(harness.renderedSliders).toEqual([{ label: 'Volume on this phone', value: 0.7 }]);
   });
 

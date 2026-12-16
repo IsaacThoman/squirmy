@@ -7,7 +7,7 @@ import { isPlayable } from '@/lib/catalog'
 import { useOffline } from '@/offline/context'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { useViewer } from '@/player/on-demand-context'
-import { useJamRights, usePlayerControls } from '@/player/player-context'
+import { usePlayerControls } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
 
 const noTracks: TrackSummary[] = []
@@ -37,11 +37,10 @@ export function useSongMenuEntries({ track, unavailable = false, queued, joins, 
   const viewer = useViewer()
   const controls = usePlayerControls()
   const actions = useTrackActions(noTracks)
-  const rights = useJamRights()
   const offline = useOffline()
   const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], track.availability === 'server')
   const act = (action: TrackAction) => {
-    if (queued && (action === 'play-next' || action === 'enqueue')) return controls.moveEntry(queued.entryId, action === 'play-next' ? 0 : queued.count - 1)
+    if (queued && (action === 'play-next' || action === 'enqueue')) return void controls.moveEntry(queued.entryId, action === 'play-next' ? 0 : queued.count - 1)
     if (joins && (action === 'play-next' || action === 'enqueue')) return controls.queueEntry(joins, track, action === 'play-next' ? 'next' : 'last')
     if (action === 'similar-songs') onNavigate?.()
     return actions.onAction(action, track, 0)
@@ -62,7 +61,6 @@ export function useSongMenuEntries({ track, unavailable = false, queued, joins, 
     },
     queued: queued && { index: queued.index, count: queued.count },
     extraMenu: [...download, ...(extraMenu ?? [])],
-    rights,
     blockedArtistIds: viewer?.blockedArtistIds,
   })
 }

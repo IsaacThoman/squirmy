@@ -80,13 +80,22 @@ final class StatusTests: XCTestCase {
     XCTAssertEqual(harness.status, EngineStatus(entryId: "c", state: .loading, positionMs: 250, playing: false, airPlay: false))
   }
 
-  func testWaitsForACommandAfterALoad() {
+  func testStopReportsIdleEvenWhileThePreviousOutputIsBlocked() {
     let harness = playing()
     let hold = Hold(harness.engine)
+    harness.engine.pause()
     harness.engine.load(harness.item("c", Fixtures.pair("flac", "flac").a), autoplay: true)
     harness.engine.stop()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { hold.release() }
+    let read = expectation(description: "status does not wait for audio teardown")
+    DispatchQueue.global().async {
+      XCTAssertEqual(harness.status, EngineStatus(entryId: nil, state: .idle, positionMs: 0, playing: false, airPlay: false))
+      read.fulfill()
+    }
+    wait(for: [read], timeout: 1)
+    hold.release()
+    harness.settle()
     XCTAssertEqual(harness.status.state, .idle)
+    XCTAssertNil(harness.status.entryId)
   }
 
   func testPublishesPlayingBeforeStatusEventInTick() throws {

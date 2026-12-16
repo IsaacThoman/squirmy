@@ -15,15 +15,13 @@ import { Icon } from '../ui';
  * while the queue shows (56 dp, in a 72 dp slot); "small" the mini-player's (40 dp tall in its 56 dp
  * card, touched over 48 dp).
  */
-export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', dimmed = false, easeColor = false }: {
+export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', easeColor = false }: {
   playing: boolean;
   /** The song is loading: the glyph gives way to a spinner. The button still works. */
   busy: boolean;
   label: string;
   onPress?: () => void;
   size?: 'large' | 'medium' | 'small';
-  /** Shown but not ours to press (a listening session's host plays and pauses). */
-  dimmed?: boolean;
   /** Its fill eases into a new scheme (the mini-player's, as the bottom chrome follows the page) rather than changing at once. */
   easeColor?: boolean;
 }) {
@@ -59,11 +57,12 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
     transform: [{ rotate: `${(on.value - 1) * 90}deg` }, { scale: 0.7 + 0.3 * Math.min(1, Math.max(0, on.value)) }],
   }));
 
-  return <View style={[styles.slot, { width: spec.wide, height: spec.height }, dimmed && styles.dimmed]}>
-    <Animated.View style={[styles.container, { height: spec.height, backgroundColor: container }, shape]}>
+  const hitSlop = size === 'small' ? 4 : undefined;
+  return <View hitSlop={hitSlop} style={[styles.slot, { width: spec.wide, height: spec.height }]}>
+    <Animated.View hitSlop={hitSlop} style={[styles.container, { height: spec.height, backgroundColor: container }, shape]}>
       <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy }}
         onPress={onPress}
-        hitSlop={size === 'small' ? 4 : undefined}
+        hitSlop={hitSlop}
         onPressIn={() => { pressed.value = withSpring(1, motion.effects.default); }}
         onPressOut={() => { pressed.value = withSpring(0, motion.effects.default); }}
         android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }}
@@ -90,5 +89,4 @@ const styles = StyleSheet.create({
   container: { overflow: 'hidden' },
   fill: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   glyph: { position: 'absolute' },
-  dimmed: { opacity: 0.4 },
 });

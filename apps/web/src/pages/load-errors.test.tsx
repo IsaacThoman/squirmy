@@ -1,7 +1,7 @@
 import { ApiError } from '@squirmy/client-core'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { userSettings } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
@@ -118,18 +118,18 @@ describe('a read that fails says so where its content would be, with a retry', (
 
   it('JoinJamPage: shows a retryable error on transient failure and ended-session copy on 404', async () => {
     const fake = fakeServices()
-    fake.api.sessions.jam.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'Temporarily unavailable'))
-    const { unmount } = renderWithApp(<AppRoutes />, '/jam/abcdefghijklmnopqrstuv', fake.services)
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Couldn’t load this listening session')
-    expect(screen.queryByText('This listening session has ended')).toBeNull()
-    await userEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByRole('heading', { name: /Listen with / })).toBeInTheDocument()
-    unmount()
-
-    const gone = fakeServices()
-    gone.api.sessions.jam.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Not found'))
-    renderWithApp(<AppRoutes />, '/jam/abcdefghijklmnopqrstuv', gone.services)
-    expect(await screen.findByRole('heading', { name: 'This listening session has ended' })).toBeInTheDocument()
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ error: { code: 'unavailable', message: 'Temporarily unavailable' } }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'jam_not_found', message: 'Not found' } }, { status: 404 }))
+    try {
+      renderWithApp(<AppRoutes />, '/jam/' + 'a'.repeat(32), fake.services)
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Couldn’t load this listening session')
+      expect(screen.queryByText('This listening session has ended')).toBeNull()
+      await userEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByRole('heading', { name: 'This listening session has ended' })).toBeInTheDocument()
+    } finally {
+      fetch.mockRestore()
+    }
   })
 })

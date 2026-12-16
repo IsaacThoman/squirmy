@@ -10,7 +10,7 @@ import {
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
 import {
-  albumDetail, allTracks, artistDetail, customMix, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
+  albumDetail, allTracks, artistDetail, customMix, genres, home, libraryAlbums, mixDetail, mixes, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
   searchFixtures, searchPage, similarMixDetail, wantlist,
 } from '@/fixtures/catalog'
 import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
@@ -76,7 +76,7 @@ export class FakeSocket {
       const { device, canPlay } = payload as SessionHello
       this.deviceId = device.id
       this.devices = [{ ...device, canPlay, isActive: false, isCurrent: true, lastSeenAt: Date.now() }]
-      return ack(null, { serverTime: Date.now(), snapshot: this.snapshot(), devices: this.devices })
+      return ack(null, { serverTime: Date.now(), snapshot: this.snapshot(), devices: this.devices, supportsGuestRemotes: true })
     }
     if (event === 'time:sync') return ack(null, { clientTime: payload, serverTime: Date.now() })
     if (event === 'session:sync') return ack(null, { ok: true, snapshot: this.snapshot() })
@@ -230,8 +230,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
 
   const api = {
     sessions: {
-      jam: vi.fn(async (jamId: string) => ({ id: jamId, hostName: 'Robin', members: [{ userId: users[0]!.id, name: 'Robin' }], trackId: null })),
-      jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
+      jamLink: vi.fn(async () => ({ url: 'https://music.example.org/jam/abcdefghijklmnopqrstuv', qrCodeDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' })),
     },
     auth: {
       setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, cachePinsEnabled: false, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, supervised: false, ...status })),
@@ -478,6 +477,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       genreRecommendations: vi.fn(async (): Promise<{ albums: AlbumSummary[] }> => ({ albums: [] })),
       album: vi.fn(async (id: string) => found(albumDetail(id))),
       artist: vi.fn(async (id: string) => found(artistDetail(id))),
+      artistSongs: vi.fn(async (_id: string, _kind: 'top' | 'liked' | 'most-listened'): Promise<MixDetail> => ({ ...mixes[0], tracks: likedTracks })),
       artistReleases: vi.fn(async (id: string, { section }: { section: string; cursor?: string }): Promise<AlbumPage> => list(found(artistDetail(id)).sections.find(item => item.key === section)?.items ?? [])),
       track: vi.fn(async (id: string) => found(allTracks.find(track => track.id === id))),
       lyrics: vi.fn(async (id: string) => found(lyricsFor(id))),

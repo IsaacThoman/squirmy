@@ -4,7 +4,7 @@ import Animated, { interpolate, interpolateColor, useAnimatedScrollHandler, useA
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { displayFontScale } from '../../fontScale';
 import { useM3Colors } from '../MaterialTheme';
-import { appBar, gutter } from '../tokens';
+import { appBar, gutter, minTouchTarget } from '../tokens';
 import { IconButton } from './IconButton';
 import { Text } from './Text';
 
@@ -100,9 +100,9 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
       : <View style={styles.inset} />}
     <Animated.View style={[styles.titleSlot, smallTitle]}>
       {/* The collapsed form of a page's emphasized title keeps its emphasis; a plain bar's title (and a contextual bar's) is regular. */}
-      <Text variant={filled || (variant === 'small' && titleAt === undefined) ? 'titleLarge' : 'titleLargeEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header"
+      <Text variant={filled || (variant === 'small' && titleAt === undefined) ? 'titleLarge' : 'titleLargeEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header" style={styles.singleLine}
         accessibilityElementsHidden={!filled && (variant !== 'small' || titleAt !== undefined)} importantForAccessibility={filled || (variant === 'small' && titleAt === undefined) ? 'auto' : 'no-hide-descendants'}>{title}</Text>
-      {subtitle ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{subtitle}</Text> : null}
+      {subtitle ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={displayFontScale} style={styles.singleLine}>{subtitle}</Text> : null}
     </Animated.View>
     <BackingContext value={overArt ? { style: backing, color: backingColor } : null}>
       <View style={styles.actions}>
@@ -162,8 +162,10 @@ const styles = StyleSheet.create({
   bar: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: appBar.padding },
   inset: { width: gutter - appBar.padding },
   titleSlot: { flex: 1, paddingHorizontal: 4 },
+  // Center the actual capped glyphs, even when the system's line-height scale is larger.
+  singleLine: { lineHeight: undefined, includeFontPadding: false },
   actions: { flexDirection: 'row', alignItems: 'center' },
-  slot: { alignItems: 'center', justifyContent: 'center' },
+  slot: { minWidth: minTouchTarget, minHeight: minTouchTarget, alignItems: 'center', justifyContent: 'center' },
   circle: { position: 'absolute', width: 40, height: 40, borderRadius: 20 },
   expanded: { paddingHorizontal: gutter, justifyContent: 'flex-end', gap: 4 },
 });

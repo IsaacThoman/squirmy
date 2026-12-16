@@ -41,7 +41,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Sleep timer held by the session: set anywhere, enforced by the server, faded out on the device that plays
 - [x] Queue changes as small diffs against a queue version, with the whole queue as a checkpoint
 - [x] Next in queue: songs queued by hand in a list of their own ahead of the context ("Next from: …"), kept when something new plays, and Continue from here for the song playing seen in another list (web, iOS and Apple TV)
-- [x] Listen together: a host's session that other users' sessions follow, each playing on their own device in step, with invites, a shared queue and per-listener plays (web and iOS)
+- [x] [Listen together](./server/playback.md#listening-together) with a QR code or link, silent guest remotes, optional names, the host’s Library with guest editing on by default, shared queue and playback controls, catalog search and on-demand playback under the host's permissions. Web works on every server, with an optional iOS App Clip for associated domains.
 - [x] Squirmy speaker: a headless Connect device for a Raspberry Pi or Linux box, paired like a TV, gapless and bit-perfect through ALSA or PulseAudio/PipeWire, with a Docker image and a systemd unit
 
 ## 4. Identify and reorganize
@@ -57,7 +57,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 5. OpenSubsonic
 
-- [x] [Client connections to OpenSubsonic and Jellyfin](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
+- [x] [Client connections to OpenSubsonic, Jellyfin, Plex and Emby](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
 
 - [x] `/rest` router with XML and JSON ([subsonic.md](./server/subsonic.md))
 - [x] App passwords and API keys
@@ -161,6 +161,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] M3. Fragmented MP4 transcodes and live seeking on iOS
 - [x] M4. Normalization with boost and a true-peak limiter, with a target setting
 - [x] M5. Equalizer, with presets on the phone and the TV and a custom curve on the phone
+- [x] [Synced EQ profiles](./use/ios.md#equalizer), editable on iOS and the web, selectable on Android and Apple TV, with saved output assignments on iOS and the web
 - [x] M6. Crossfade, never within an album played in order
 - [x] Android native Media3 engine, streaming cache, EQ, crossfade and system playback controls ([audio engine](./audio-engine.md#android-engine))
 - [ ] Android Auto validation, full library browsing and playback resumption

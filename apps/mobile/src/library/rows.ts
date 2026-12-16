@@ -74,16 +74,18 @@ export type LongSongListProps = {
   inset: number;
 };
 
-export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable' | 'context'> & {
+export function songRows({ tracks, only, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, opens = false }: Pick<SongListProps, 'tracks' | 'only' | 'numbered' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable' | 'context'> & {
   playlist?: Pick<NonNullable<SongListProps['playlist']>, 'id' | 'itemIds'>;
   /** The list has `onUnavailable`. */
   opens?: boolean;
 }, from = 0): SongRowItem[] {
   // From `from` on: the rows before it are a list's already (a page added at its end).
-  return tracks.slice(from).map((track, at) => {
-    const index = from + at;
+  const rows: SongRowItem[] = [];
+  for (let index = from; index < tracks.length; index++) {
+    const track = tracks[index]!;
+    if (only && !only.has(track)) continue;
     const itemId = playlist?.itemIds[index];
-    return {
+    rows.push({
       key: itemId ?? `${track.id}:${index}`,
       track,
       addedByName: addedByNames?.[index],
@@ -98,8 +100,9 @@ export function songRows({ tracks, numbered, playlist, album, artist, kind, adde
       opens: opens && Boolean(track.album),
       forceUnavailable,
       context,
-    };
-  });
+    });
+  }
+  return rows;
 }
 
 export const songRowKey = (row: SongRowItem) => row.key;
@@ -118,31 +121,26 @@ type RowPlayback = {
   continueFrom: (tracks: readonly TrackSummary[], index: number, context: PlaybackContext) => void;
 };
 
-/**
- * Stable handlers that always reach the latest props. Pressing the song that is playing (or
- * paused) restarts it from the beginning while keeping the queue: `restartIfCurrent` is the
- * playback action of that name, which says whether it did. In another list than the one playing
- * (`context`), it starts that list from the song.
- */
-export function useSongRowHandlers(
-  { tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue }: Pick<SongListProps, 'tracks' | 'onPlay' | 'onUnavailable' | 'onTrackMenu' | 'playlist' | 'context' | 'onContinue'>,
-  playback: RowPlayback,
-): SongRowHandlers {
-  const latest = useRef({ tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue, playback });
-  latest.current = { tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue, playback };
+/** A playing or paused song restarts in its queue unless this row starts a different list. */
+export function playSongRow(songs: SongListProps, index: number, playback: RowPlayback) {
+  const track = songs.tracks[index];
+  if (track && playback.restartIfCurrent(track.id, songs.context)) songs.onRestart?.();
+  else songs.onPlay(index);
+}
+
+/** Stable handlers that always reach the latest props. */
+export function useSongRowHandlers(songs: SongListProps, playback: RowPlayback): SongRowHandlers {
+  const latest = useRef({ songs, playback });
+  latest.current = { songs, playback };
   return useMemo(() => ({
-    play: index => {
-      const track = latest.current.tracks[index];
-      if (track && latest.current.playback.restartIfCurrent(track.id, latest.current.context)) return;
-      latest.current.onPlay(index);
-    },
-    unavailable: index => latest.current.onUnavailable?.(index),
-    menu: (track, index) => latest.current.onTrackMenu(track, index),
-    remove: itemId => latest.current.playlist?.onRemove(itemId),
+    play: index => playSongRow(latest.current.songs, index, latest.current.playback),
+    unavailable: index => latest.current.songs.onUnavailable?.(index),
+    menu: (track, index) => latest.current.songs.onTrackMenu(track, index),
+    remove: itemId => latest.current.songs.playlist?.onRemove(itemId),
     continueFrom: index => {
-      const { onContinue, playback, tracks, context } = latest.current;
+      const { onContinue, tracks, context } = latest.current.songs;
       if (onContinue) onContinue(index);
-      else if (context) playback.continueFrom(tracks, index, context);
+      else if (context) latest.current.playback.continueFrom(tracks, index, context);
     },
   }), []);
 }

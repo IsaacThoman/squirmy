@@ -47,6 +47,7 @@ import {
   ArtistDetail,
   ArtistPage,
   type ArtistReleasesQuery,
+  type ArtistSongsQuery,
   type DetailQuery,
   ArtistSummary,
   type Artwork,
@@ -80,8 +81,7 @@ import {
   DuplicatePage,
   type DuplicateQuery,
   HealthPage,
-  JamPerson,
-  JamPreview,
+  JamLink,
   QualityPage,
   type RemoveDuplicate,
   type TagEdit,
@@ -89,6 +89,7 @@ import {
   TagEditResult,
   DirectoryListing,
   type DirectoryQuery,
+  type EqualizerProfileInput,
   GenrePage,
   GenreRecommendations,
   type GenreRecommendationsQuery,
@@ -363,7 +364,6 @@ const DeviceList = page(DeviceInfo)
 const SyncSnapshotFrame = SyncSnapshotPage.extend({
   albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), mixes: z.array(z.unknown()).default([]), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
 }).transform((page) => page as SyncSnapshotPage)
-const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
 const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage, mix: MixPage } as const
 type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
@@ -625,6 +625,7 @@ export function createApiClient(options: ApiClientOptions) {
       home: (query: HomeQuery = {}) => get('/home', HomeResponse, query),
       /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
       artist: (artistId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/artists/${id(artistId)}`, ArtistDetail, query, options),
+      artistSongs: (artistId: string, kind: ArtistSongsQuery['kind']) => get(`/artists/${id(artistId)}/songs`, MixDetail, { kind }),
       /** One section of an artist page, paged ("See all"). */
       artistReleases: (artistId: string, query: Partial<ArtistReleasesQuery> & Pick<ArtistReleasesQuery, 'section'>) => get(`/artists/${id(artistId)}/releases`, AlbumPage, query),
       /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
@@ -650,6 +651,9 @@ export function createApiClient(options: ApiClientOptions) {
       settings: () => get('/me/settings', UserSettings),
       activity: () => get('/me/activity', ActivityResponse),
       updateSettings: (body: UpdateUserSettings) => send('PATCH', '/me/settings', UserSettings, body),
+      createEqualizerProfile: (body: EqualizerProfileInput) => send('POST', '/me/equalizer-profiles', UserSettings, body),
+      updateEqualizerProfile: (profileId: string, body: EqualizerProfileInput) => send('PUT', `/me/equalizer-profiles/${id(profileId)}`, UserSettings, body),
+      deleteEqualizerProfile: (profileId: string) => send('DELETE', `/me/equalizer-profiles/${id(profileId)}`, UserSettings),
       /**
        * The heart: saves to your library (the only way in). For a requester the server also
        * fetches what an album or track is missing.
@@ -712,8 +716,7 @@ export function createApiClient(options: ApiClientOptions) {
       session: () => get('/me/session', SessionSnapshot),
       controlPlayback: (body: PlaybackControl) => send('POST', '/me/session/command', SessionSnapshot, body),
       devices: () => get('/me/devices', DeviceList),
-      jam: (jamId: string) => get(`/jams/${id(jamId)}`, JamPreview),
-      jamPeople: () => get('/jams/people', JamPeople),
+      jamLink: () => get('/me/jam/link', JamLink),
     },
     search: {
       find: search,

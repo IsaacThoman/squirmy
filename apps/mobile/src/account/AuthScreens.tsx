@@ -1,4 +1,4 @@
-import { ApiError } from '@squirmy/client-core';
+import { ApiError, startPlexLink, type PlexServerChoice } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
@@ -11,8 +11,8 @@ import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthS
 import { useApprovalSocket } from './approval';
 import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
-import { ConnectError, externalServer, findServer } from './server';
-import { lastUsername, rememberUsername } from './storage';
+import { ConnectError, externalServer, fetchWithTimeout, findServer, protocolNames } from './server';
+import { clientDevice, lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
@@ -48,6 +48,7 @@ export function ConnectScreen() {
   const previous = state.status === 'connect' ? state.previous : null;
   const [address, setAddress] = useState(previous ? displayAddress(previous.url) : '');
   const [kind, setKind] = useState<ServerChoice>(previous?.protocol ?? 'squirmy');
+  const [link, setLink] = useState(false);
   const search = useRef<AbortController | null>(null);
   const lookup = useMutation({
     mutationFn: async (input: string) => {
@@ -72,13 +73,16 @@ export function ConnectScreen() {
     lookup.reset();
   };
 
+  if (link) return <PlexLink onBack={() => setLink(false)} />;
   return <AuthPage title={titles.connect} onCancel={cancelAdd ?? undefined}
     message={kind === 'subsonic' ? 'Enter the address of your OpenSubsonic or Subsonic server, including Navidrome.'
-      : kind === 'jellyfin' ? 'Enter the address of the Jellyfin server that hosts your music.'
+      : kind === 'plex' ? 'Link your Plex account to find your servers, or enter your Plex Media Server address to use a token.'
+      : kind !== 'squirmy' ? `Enter the address of the ${protocolNames[kind]} server that hosts your music.`
         : 'Squirmy plays the music on your own server. Enter its address to get started.'}>
     <ServerPicker value={kind} onChange={next => { cancel(); setKind(next); }} />
+    {kind === 'plex' && <AuthSection><AuthLink title="Link with Plex" icon="link" onPress={() => setLink(true)} /></AuthSection>}
     <AuthSection footer={problem?.message ?? (kind === 'squirmy' ? addressHint
-      : `For example music.example.com or http://192.168.1.20:${kind === 'jellyfin' ? '8096' : '4533'}.`)} tone={problem ? 'error' : 'note'}>
+      : `For example music.example.com or http://192.168.1.20:${kind === 'plex' ? '32400' : kind === 'subsonic' ? '4533' : '8096'}.`)} tone={problem ? 'error' : 'note'}>
       <AuthField kind="url" placeholder="Server address" value={address} autoFocus={!previous} onSubmit={submit}
         onChange={value => {
           setAddress(value);
@@ -97,6 +101,76 @@ export function ConnectScreen() {
       {accounts.map(account => <AuthLink key={account.key} icon="person.crop.circle"
         title={`${accountTitle(account)} on ${account.server.name}${librarySuffix(account.server.external)}`} onPress={() => void switchTo(account.key)} />)}
     </AuthSection>}
+  </AuthPage>;
+}
+
+/** Account authorization is completed at Plex. The browser never returns a token in a deep link. */
+function PlexLink({ onBack }: { onBack: () => void }) {
+  const { linkPlex } = useAccount();
+  const [code, setCode] = useState('');
+  const [servers, setServers] = useState<PlexServerChoice[]>([]);
+  const [libraries, setLibraries] = useState<LibraryChoice | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const connection = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    const fail = (e: unknown) => { if (!signal.aborted) setError(e instanceof ApiError ? e.message : signInErrorMessage(e, 'Plex')); };
+    void clientDevice().then(device => startPlexLink({ deviceId: device.id, fetch: fetchWithTimeout(15000) })).then(session => {
+      if (signal.aborted) return;
+      setCode(session.code);
+      const poll = () => {
+        void session.poll(signal).then(result => {
+          if (signal.aborted) return;
+          if (result) setServers(result);
+          else timer = setTimeout(poll, 3000);
+        }, fail);
+      };
+      timer = setTimeout(poll, 3000);
+    }, fail);
+    return () => { controller.abort(); connection.current?.abort(); clearTimeout(timer); };
+  }, []);
+  const choose = async (server: PlexServerChoice) => {
+    if (connection.current) return;
+    const controller = new AbortController();
+    connection.current = controller;
+    const { signal } = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await linkPlex(server, signal);
+      if (result?.choose && !signal.aborted) setLibraries(result.choose);
+    } catch (cause) {
+      if (!signal.aborted) setError(cause instanceof ApiError ? cause.message : signInErrorMessage(cause, server.name));
+    } finally {
+      if (connection.current === controller) connection.current = null;
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+  const back = () => {
+    if (connection.current) {
+      connection.current.abort();
+      connection.current = null;
+      setBusy(false);
+    } else if (libraries) { libraries.cancel(); setLibraries(null); }
+    else onBack();
+  };
+  const message = busy ? 'Connecting…' : libraries ? 'Choose a music library.'
+    : servers.length ? 'Choose a server address. HTTPS keeps the connection private.'
+    : code ? 'Enter this code at plex.tv/link to approve Squirmy, then return here.' : 'Requesting a code from Plex…';
+  return <AuthPage title="Link with Plex" message={error || message} onCancel={back}>
+    <SystemBack enabled onBack={back} />
+    {libraries ? <AuthSection>
+      {libraries.libraries.map(lib => <AuthLink key={lib.id} title={lib.name} onPress={() => void libraries.select(lib.id)} />)}
+    </AuthSection> : servers.length ? <AuthSection>
+      {servers.map(server => <AuthLink key={server.url} title={server.name + ' · ' + server.url} onPress={() => void choose(server)} />)}
+    </AuthSection> : code && !error ? <AuthSection>
+      <AuthNote text={code} />
+      <AuthLink title="Open Plex" icon="safari" onPress={() => void Linking.openURL('https://plex.tv/link/?pin=' + encodeURIComponent(code))} />
+    </AuthSection> : null}
+    <AuthSection><AuthLink title={busy ? 'Cancel Connection' : libraries ? 'Change Server' : 'Back'} icon="chevron.backward" onPress={back} /></AuthSection>
   </AuthPage>;
 }
 
@@ -182,6 +256,7 @@ export function SignInScreen() {
   const attempt = useMutation({
     mutationFn: async () => {
       if (challenge) return signInWithCode(challenge, code);
+      if (state.status === 'signIn' && state.server.protocol === 'plex') return signIn('', password.trim());
       if (apiKey) return signIn('', password.trim(), true);
       return mode === 'signIn' ? signIn(username, password) : signUp(username, password);
     },
@@ -221,7 +296,8 @@ export function SignInScreen() {
   // Sign-up makes a password account, which could not sign in while passwords are off.
   const canSignUp = server.newAccounts !== 'off' && server.passwordLogin !== false;
   const registering = mode === 'signUp' && canSignUp;
-  const ready = apiKey ? Boolean(password.trim()) : Boolean(username.trim() && (password || server.protocol === 'jellyfin'));
+  const plex = server.protocol === 'plex';
+  const ready = plex || (apiKey ? Boolean(password.trim()) : Boolean(username.trim() && (password || server.protocol === 'jellyfin' || server.protocol === 'emby')));
   // Shown until the next attempt: on iOS, changing a section's footer rebuilds its fields,
   // which would cut off typing in the password field.
   const ssoName = server.ssoName ?? 'single sign-on';
@@ -230,11 +306,12 @@ export function SignInScreen() {
     : passkey.error instanceof PasskeyError || (passkey.error instanceof ApiError && passkey.error.code === 'invalid_challenge')
       ? passkey.error.message
       : passkey.error ? signInErrorMessage(passkey.error, server.name)
+        : plex && attempt.error instanceof ApiError && attempt.error.code === 'invalid_credentials' ? attempt.error.message
         : apiKey && attempt.error instanceof ApiError && attempt.error.code === 'invalid_credentials'
           ? 'That API key wasn’t accepted. Check the key and try again.'
           : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
   const passwordsOff = server.passwordLogin === false && !registering;
-  const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your password is sent unencrypted.' : null;
+  const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your credentials are sent unencrypted.' : null;
   const submit = () => {
     if (ready && !attempt.isPending && !sso.isPending && !passkey.isPending) {
       sso.reset();
@@ -297,14 +374,15 @@ export function SignInScreen() {
       ? server.newAccounts === 'approval'
         ? `Create an account on ${server.name}. An admin approves new accounts before they can listen.`
         : `Create an account on ${server.name}.`
+      : plex ? 'Enter a Plex server token. Leave it blank only if this server allows local access without signing in.'
       : `Sign in to listen to ${server.name}.`)}>
     <AuthServer server={server} onChange={changeServer} />
     <AuthSection footer={error ?? warning ?? (registering ? 'Usernames are letters, numbers, dots, dashes and underscores. Passwords are at least 8 characters.' : null)}
       tone={error ? 'error' : 'note'}>
-      {!apiKey && <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
+      {!apiKey && !plex && <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
         autoFocus={focusesFirstField && (!remembered || registering)} onSubmit={() => passwordField.current?.focus()} />}
-      <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder={apiKey ? 'API key' : 'Password'} value={password}
-        onChange={setPassword} onSubmit={submit} autoFocus={focusesFirstField && !registering && (apiKey || Boolean(remembered))} />
+      <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder={plex ? 'Plex token' : apiKey ? 'API key' : 'Password'} value={password}
+        onChange={setPassword} onSubmit={submit} autoFocus={focusesFirstField && !registering && (plex || apiKey || Boolean(remembered))} />
     </AuthSection>
     <AuthSubmit title={registering ? 'Create Account' : 'Sign In'} busyTitle={registering ? 'Creating Account…' : 'Signing In…'}
       busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />

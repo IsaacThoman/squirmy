@@ -43,6 +43,7 @@ vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }));
 vi.mock('../data/albums', () => ({ awaitsTrackList: () => false }));
 vi.mock('../data/artists', () => ({ isArtistSectionKey: () => false, releaseGroups: () => [] }));
+vi.mock('./BrowseControls', () => ({ TitleMenu: () => null }));
 vi.mock('./AlbumButtons', () => ({}));
 vi.mock('./queued', () => ({ reportQueued: vi.fn() }));
 vi.mock('./versions', () => ({ versionFailure: () => '', versionsButton: () => false }));

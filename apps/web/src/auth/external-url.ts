@@ -59,6 +59,8 @@ export function createExternalMediaFetch(
     const response = await doFetch(url, {
       ...init,
       credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
       // A 307 or 308 can forward the sign-in body. Refuse it before the browser
       // sends another request, even if the caller supplied a redirect policy.
       redirect: 'error',
@@ -94,20 +96,17 @@ export function createExternalFetch(baseUrl: string, baseFetch?: typeof fetch): 
   }
 }
 
-/** True when a URL carries auth credentials in its query string (Subsonic salted token or API key). */
+/** Check both full artwork URLs and opaque server IDs with query suffixes. */
 export function hasQueryCredentials(url: string): boolean {
-  try {
-    const params = new URL(url, 'https://invalid.local').searchParams
-    for (const key of params.keys()) {
-      const lower = key.toLowerCase()
-      if (lower === 'apikey' || lower === 'p') return true
-    }
-    return params.has('t') && params.has('s')
-  } catch {
-    return false
+  if (!/[?&]/.test(url)) return false
+  // Read parameter names even after a second question mark in a server-provided path.
+  const params = new URLSearchParams(url.replace(/\?/g, '&'))
+  for (const key of params.keys()) {
+    if (/^(?:api_?key|access_?token|x-(?:plex|emby)-token|token|p|sig)$/i.test(key)) return true
   }
+  return params.has('t') && params.has('s')
 }
 
 export function externalServerLabel(kind: ExternalKind): string {
-  return kind === 'subsonic' ? 'OpenSubsonic' : 'Jellyfin'
+  return { subsonic: 'OpenSubsonic', jellyfin: 'Jellyfin', plex: 'Plex', emby: 'Emby' }[kind]
 }

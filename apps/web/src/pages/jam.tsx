@@ -1,70 +1,85 @@
-import { queryKeys } from '@squirmy/contracts'
-import { useQuery } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { Users } from 'lucide-react'
-import { useEffect } from 'react'
-import { Link, useParams } from 'react-router'
-import { isNotFound } from '@/api/queries'
-import { useApi } from '@/api/services'
+import { useEffect, useState } from 'react'
+import { useParams } from 'react-router'
+import { ServicesContext } from '@/api/services'
 import { Page } from '@/components/layout/Page'
-import { MemberStack } from '@/components/player/ListenTogether'
-import { useJoinJam } from '@/components/player/listen-together'
-import { Button } from '@/components/ui/button'
-import { EmptyState } from '@/components/ui/feedback'
+import { EmptyState, Spinner } from '@/components/ui/feedback'
 import { LoadError } from '@/components/ui/query-state'
+import { exitReason, join, type Exit } from '@/jam/api'
+import { guestViewer, JamRemote } from '@/jam/remote'
+import { RemoteView } from '@/jam/RemoteView'
+import { ArtUrlContext, serverArtUrl } from '@/lib/artwork'
 import { usePageTitle } from '@/lib/document-title'
+import { OnDemandContext } from '@/player/on-demand-context'
+import { PositionContext } from '@/player/player-context'
 
-/**
- * `/jam/:id`, where an invite link lands: whose listening session it is and who is in it, and
- * a button to join. Joining asks first because it replaces what this account was playing.
- */
-export function JoinJamPage() {
-  const { id = '' } = useParams()
-  const api = useApi()
-  const preview = useQuery({ queryKey: queryKeys.jam(id), queryFn: () => api.sessions.jam(id), retry: false })
-  const { join, error, pending, joined, canJam } = useJoinJam(id)
-  // Who is listening changes as this user joins or leaves, so the page asks again.
-  const { refetch } = preview
-  useEffect(() => { void refetch() }, [joined, refetch])
-  usePageTitle('Listen together')
-  const home = <Button asChild variant="outline"><Link to="/">Go home</Link></Button>
-  if (preview.isPending) return <Page><EmptyState icon={<Users />} title="Listen together" description="Looking up this listening session…" headingLevel={1} /></Page>
-  if (preview.error && !preview.data && !isNotFound(preview.error)) {
+const exits: Record<Exit, { title: string; description: string }> = {
+  ended: { title: 'This listening session has ended', description: 'Ask the host for a new link.' },
+  expired: { title: 'Your access has expired', description: 'Ask the host for a new link.' },
+  removed: { title: 'The host removed you from this session', description: 'Your remote has disconnected.' },
+  left: { title: 'You left the session', description: 'The music keeps playing for everyone else.' },
+}
+
+type Connection = { remote: JamRemote } | { error: unknown } | { exit: Exit } | null
+
+function Guest({ token }: { token: string }) {
+  const [attempt, setAttempt] = useState(0)
+  const [connection, setConnection] = useState<Connection>(null)
+  const retry = () => { setConnection(null); setAttempt(value => value + 1) }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const end = (exit: Exit) => { if (!signal.aborted) setConnection({ exit }) }
+    // Skip the discarded mount under Strict Mode. A second join would add two guests.
+    queueMicrotask(async () => {
+      if (signal.aborted) return
+      if (!/^[\w-]{32}$/.test(token)) return end('ended')
+      try {
+        const joined = await join(token, signal)
+        if (!signal.aborted) setConnection({ remote: new JamRemote(token, joined, end) })
+      } catch (error) {
+        if (signal.aborted) return
+        const reason = exitReason(error)
+        if (reason) end(reason)
+        else setConnection({ error })
+      }
+    })
+    return () => controller.abort()
+  }, [attempt, token])
+
+  if (!connection || !('remote' in connection)) {
     return (
-      <Page>
-        <LoadError
-          variant="page"
-          title="Couldn’t load this listening session"
-          error={preview.error}
-          retrying={preview.isFetching}
-          onRetry={() => void preview.refetch()}
-        />
+      <Page className="grid min-h-dvh place-items-center">
+        {!connection
+          ? <Spinner label="Joining the session" />
+          : 'exit' in connection
+            ? <EmptyState icon={<Users />} {...exits[connection.exit]} headingLevel={1} />
+            : <LoadError variant="page" title="Couldn’t load this listening session" error={connection.error} onRetry={retry} />}
       </Page>
     )
   }
-  if (!preview.data) return <Page><EmptyState icon={<Users />} title="This listening session has ended" description="Ask whoever sent the link to start a new one." headingLevel={1} action={home} /></Page>
-  const { hostName, members } = preview.data
-  const others = members.length - 1
+
+  const { remote } = connection
   return (
-    <Page>
-      <EmptyState
-        icon={<Users />}
-        title={`Listen with ${hostName}`}
-        description={joined
-          ? 'You’re in. What they play plays here too.'
-          : `${others > 0 ? `${hostName} and ${others} ${others === 1 ? 'other' : 'others'} are listening.` : `${hostName} is listening.`} Joining replaces what you’re playing, and you’ll hear the same music in step.`}
-        headingLevel={1}
-        action={(
-          <div className="flex flex-col items-center gap-3">
-            <MemberStack members={members.map(member => ({ ...member, joinedAt: 0 }))} max={6} />
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            {!canJam && <p className="text-sm text-muted-foreground">Connecting to the server…</p>}
-            <div className="flex gap-2">
-              {home}
-              {!joined && <Button variant="primary" pending={pending} disabled={!canJam} onClick={() => void join()}>Join</Button>}
-            </div>
-          </div>
-        )}
-      />
-    </Page>
+    <ServicesContext value={remote.api.services}>
+      <QueryClientProvider client={remote.queries}>
+        <OnDemandContext value={{ viewer: guestViewer }}>
+          <ArtUrlContext value={serverArtUrl}>
+            <PositionContext value={remote.clock}>
+              <RemoteView remote={remote} />
+            </PositionContext>
+          </ArtUrlContext>
+        </OnDemandContext>
+      </QueryClientProvider>
+    </ServicesContext>
   )
+}
+
+/** A public invite always opens a silent remote, even in a signed-in browser. */
+export function JoinJamPage() {
+  const { id = '' } = useParams()
+  usePageTitle('Listen together')
+  return <Guest key={id} token={id} />
 }

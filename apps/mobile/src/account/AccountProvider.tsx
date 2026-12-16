@@ -3,7 +3,7 @@ import AppIntents from '../../modules/app-intents';
 import NativeAudio from '../../modules/audio-engine';
 import {
   ApiError, createApiClient, createExternalClient, externalUser, loginExternal, registerExternalArtwork, startJellyfinConnect,
-  type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary,
+  type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary, type PlexServerChoice,
 } from '@squirmy/client-core';
 import { queryKeys, TwoFactorChallenge, type DeleteAccountRequest } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +24,7 @@ import { removeLibrary } from '../library-store/database';
 import { announce } from '../inlineFeedback';
 import { accountKey, type AccountChoice, type AccountStore } from './accounts';
 import { hasSession, reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
-import { clientName, fetchWithTimeout, serverFrom, type Server } from './server';
+import { clientName, externalServer, fetchWithTimeout, serverFrom, type Server } from './server';
 import { clientDevice, createAccountStore, externalStorage, forgetExternalStorage, keychain, randomUUID, rememberUsername } from './storage';
 import { deviceNoun } from '../thisDevice';
 
@@ -104,6 +104,7 @@ type AccountContextValue = {
    */
   acceptTvSession: (response: import('@squirmy/contracts').AuthResponse) => Promise<void>;
   signIn: (username: string, password: string, apiKey?: boolean) => Promise<{ twoFactor?: string; choose?: LibraryChoice } | void>;
+  linkPlex: (choice: PlexServerChoice, signal: AbortSignal) => Promise<{ choose: LibraryChoice } | void>;
   quickConnect: () => Promise<{ code: string; poll: (signal: AbortSignal) => Promise<{ choose?: LibraryChoice } | null> }>;
   signInWithCode: (challenge: string, code: string) => Promise<void>;
   /**
@@ -266,26 +267,26 @@ export function AccountProvider({ children }: PropsWithChildren) {
 
   const value = useMemo<AccountContextValue>(() => {
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
-    const open = async (user: { id: string }) => {
+    const open = async (user: { id: string }, url = server?.url) => {
       if (Platform.OS === 'android') Keyboard.dismiss();
       stopRestoring();
       clearHandoffs();
       clearPrefetchQueue();
       queryClient.clear();
       pagesRead.current = null;
-      if (server) await restoreCache(queryClient, accountKey(server.url, user.id));
+      if (url) await restoreCache(queryClient, accountKey(url, user.id));
     };
-    // A second Jellyfin login on the same DeviceId revokes the first library's token.
-    const jellyfinDeviceId = () => server?.external?.deviceId ?? randomUUID();
-    const finishExternal = async (auth: ExternalAuth, signal?: AbortSignal) => {
-      if (!server?.protocol) return;
+    // A second Jellyfin or Emby login on the same DeviceId revokes the first library's token.
+    const mediaDeviceId = () => server?.external?.deviceId ?? randomUUID();
+    const finishExternal = async (auth: ExternalAuth, signal?: AbortSignal, target = server) => {
+      if (!target?.protocol) return;
       let cancelled = false;
       let opening = false;
       const cancel = () => {
         if (cancelled) return;
         cancelled = true;
-        if (auth.account.kind === 'jellyfin') {
-          void apiFor(server.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
+        if (auth.account.kind === 'jellyfin' || auth.account.kind === 'emby') {
+          void apiFor(target.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
         }
       };
       if (signal?.aborted) return cancel();
@@ -295,19 +296,20 @@ export function AccountProvider({ children }: PropsWithChildren) {
         opening = true;
         const library = libraries.find(item => item.id === libraryId);
         const external = { ...auth.account, libraryId: library?.id };
-        const user = externalUser(server.url, external);
+        const user = externalUser(target.url, external);
         const name = external.serverName;
-        rememberUsername(server.url, user.username);
-        await open(user);
+        rememberUsername(target.url, user.username);
+        await open(user, target.url);
         if (cancelled || check?.aborted) return cancel();
+        if (state.status === 'connect') dispatch({ type: 'connected', server: target });
         dispatch({
           type: 'signedIn', token: auth.token, user,
-          server: { ...server, name, version: external.version, external },
+          server: { ...target, name, version: external.version, external },
         });
       };
-      const saved = server.external?.userId === auth.account.userId ? server.external.libraryId : undefined;
+      const saved = target.external?.userId === auth.account.userId ? target.external.libraryId : undefined;
       if (libraries.length > 1 && !libraries.some(item => item.id === saved)) return { choose: { libraries, select, cancel } };
-      return select(saved ?? auth.account.libraryId ?? libraries[0]?.id, signal);
+      return select(libraries.find(item => item.id === saved)?.id ?? auth.account.libraryId ?? libraries[0]?.id, signal);
     };
     const switchTo = async (key: string) => {
       const account = store.account(key);
@@ -339,10 +341,16 @@ export function AccountProvider({ children }: PropsWithChildren) {
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
+      linkPlex: async (choice, signal) => {
+        const target = externalServer(choice.url, 'plex');
+        const request = fetchWithTimeout(requestTimeoutMs);
+        const auth = await choice.login((url, init) => request(url, { ...init, signal }));
+        return finishExternal(auth, signal, target);
+      },
       quickConnect: async () => {
         if (server?.protocol !== 'jellyfin') throw new Error('Choose a Jellyfin server first.');
         const session = await startJellyfinConnect({
-          baseUrl: server.url, deviceId: jellyfinDeviceId(),
+          baseUrl: server.url, deviceId: mediaDeviceId(),
           fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
         });
         return {
@@ -356,7 +364,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
       },
       signIn: async (username, password, apiKey = false) => {
         if (server?.protocol) {
-          const deviceId = server.protocol === 'jellyfin' ? jellyfinDeviceId() : (await clientDevice()).id;
+          const deviceId = server.protocol === 'jellyfin' || server.protocol === 'emby' ? mediaDeviceId() : (await clientDevice()).id;
           const auth = await loginExternal(server.protocol, {
             baseUrl: server.url, username: username.trim(), password, apiKey, deviceId,
             fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,

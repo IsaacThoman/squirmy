@@ -189,6 +189,25 @@ describe('availability', () => {
     expect(result.startIndex).toBe(1);
   });
 
+  it('fills a bounded command from the selected song and uses spare room for previous tracks', () => {
+    const songs = [track('a'), track('b'), track('c', 'none'), track('d'), track('e')];
+    const middle = playableSeeds(songs, 1, isPlayable, undefined, undefined, 2);
+    expect(middle.seeds.map(seed => seed.trackId)).toEqual(['b', 'd']);
+    expect(middle.startIndex).toBe(0);
+    const last = playableSeeds(songs, 4, isPlayable, undefined, undefined, 2);
+    expect(last.seeds.map(seed => seed.trackId)).toEqual(['d', 'e']);
+    expect(last.startIndex).toBe(1);
+  });
+
+  it('stops checking tracks when the command is full', () => {
+    const checked: string[] = [];
+    playableSeeds([track('a'), track('b'), track('c'), track('d')], 0, song => {
+      checked.push(song.id);
+      return true;
+    }, undefined, undefined, 2);
+    expect(checked).toEqual(['a', 'b']);
+  });
+
   it('starts at the next playable track when the chosen one is gray', () => {
     expect(playableSeeds([track('a'), track('b', 'none'), track('c')], 1).startIndex).toBe(1);
     expect(playableSeeds([track('a', 'none'), track('b', 'none')]).seeds).toEqual([]);
@@ -321,15 +340,6 @@ describe('queued rows', () => {
     expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'autoplay' })).toEqual(menu);
   });
 
-  it('gates host-only menu actions for Listen Together members according to queue policy', () => {
-    const everyone = { control: false, enqueue: true, move: false };
-    const hostOnly = { control: false, enqueue: false, move: false };
-    // In Next in queue, members cannot play, move to front, or move to end.
-    expect(queuedEntryActions(menu, { index: 1, total: 3, list: 'manual' }, everyone).map(a => a.id)).toEqual(['like']);
-    // In context/autoplay, members with everyone policy can still Add to queue (`last`), not Play now or Play next (promote).
-    expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'context' }, everyone).map(a => a.id)).toEqual(['last', 'like']);
-    expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'context' }, hostOnly).map(a => a.id)).toEqual(['like']);
-  });
 });
 
 describe('hasNextPlayable', () => {
@@ -375,9 +385,6 @@ describe('currentRowRestart', () => {
     away: null,
     session: { current: entry('t1', 'ready'), playing: true, context: album, activeDeviceId: 'phone' },
   };
-  const jam = (role: 'member' | 'host') => ({
-    id: 'j1', hostUserId: 'u1', members: [], queuePolicy: 'everyone' as const, startedAt: 1, role,
-  });
 
   it('restarts the current track when playing in the same context, or when no context is given', () => {
     expect(currentRowRestart(playing, 'phone', 't1', album)).toBe('restart');
@@ -391,13 +398,11 @@ describe('currentRowRestart', () => {
     expect(currentRowRestart({ away: { id: 'web', device: web }, session: { ...playing.session, activeDeviceId: 'web' } }, 'phone', 't1', album)).toBe('restart-and-play');
   });
 
-  it('falls through for another track, a failed entry, another context, or someone else’s jam', () => {
+  it('falls through for another track, a failed entry, or another context', () => {
     expect(currentRowRestart(playing, 'phone', 't2', album)).toBeNull();
     expect(currentRowRestart({ ...playing, session: { ...playing.session, current: null } }, 'phone', 't1', album)).toBeNull();
     expect(currentRowRestart({ ...playing, session: { ...playing.session, current: entry('t1', 'failed') } }, 'phone', 't1', album)).toBeNull();
     expect(currentRowRestart(playing, 'phone', 't1', { type: 'liked', id: null, title: null })).toBeNull();
-    expect(currentRowRestart({ ...playing, session: { ...playing.session, jam: jam('member') } }, 'phone', 't1', album)).toBeNull();
-    expect(currentRowRestart({ ...playing, session: { ...playing.session, jam: jam('host') } }, 'phone', 't1', album)).toBe('restart');
   });
 });
 

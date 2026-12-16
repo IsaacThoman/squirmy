@@ -57,6 +57,14 @@ export class TrackStore {
     return this.cache.get(keyOf(trackId, albumId))
   }
 
+  /** A cached copy of this recording under any album, without fetching a missing one. */
+  recording(id: string): TrackSummary | undefined {
+    // The entity index follows merged ids and also names the albums and artists in a summary.
+    const key = this.byEntity.get(id)?.values().next().value
+    const track = key === undefined ? undefined : this.cache.get(key)
+    return track?.id === id ? track : undefined
+  }
+
   /**
    * Fetches the summary again, keeping the cached one until the answer arrives. For a track
    * whose details changed on the server: an on-demand track gains its album and cover once
@@ -94,11 +102,12 @@ export class TrackStore {
   }
 
   /** Adds summaries the caller already has (album pages, search results), keyed by their album. */
-  prime(tracks: readonly TrackSummary[]): void {
+  prime(tracks: readonly TrackSummary[], options?: { onlyMissing?: boolean }): void {
     let changed = false
     for (const track of tracks) {
       const key = keyOf(track.id, track.album?.id ?? null)
-      if (this.cache.get(key) === track) continue
+      // Download and streaming indexes may finish loading after a newer queue or server answer.
+      if (options?.onlyMissing ? this.cache.has(key) : this.cache.get(key) === track) continue
       this.setCached(key, track.id, track)
       changed = true
     }

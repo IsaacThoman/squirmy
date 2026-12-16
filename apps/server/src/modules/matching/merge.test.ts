@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
 import {
-  acquisitionMisses, acquisitionOffers, acquisitionProviders, albumArtists, albums, artists, assets, collectionPlays, externalIds, libraryPins, likes, lyrics, mediaFiles, playlistItems, playlists, plays, ratings,
+  acquisitionMisses, acquisitionOffers, acquisitionProviders, albumArtists, albums, artists, artistSongMixes, assets, collectionPlays, externalIds, libraryPins, likes, lyrics, mediaFiles, playlistItems, playlists, plays, ratings,
   recordingArtists, recordings, releases, releaseTracks, shares, similarMixes, wants,
 } from '../../database/schema.js'
 import { encrypt, hashToken } from '../../lib/crypto.js'
@@ -274,12 +274,25 @@ describe('merges', () => {
     ])
     expect(await db.select().from(similarMixes).where(eq(similarMixes.id, albumMixId))).toMatchObject([{ seedId: intoAlb.albumId }])
 
-    // 3. Artist merge: similar_mixes
+    // 3. Artist merge: a Similar songs seed and two live lists, one already saved under the old artist.
     const fromArtist = await createArtist({ name: 'Old Act' })
     const intoArtist = await createArtist({ name: 'New Act' })
     const artistMixId = newId()
     await db.insert(similarMixes).values({ id: artistMixId, userId: first.id, seedType: 'artist', seedId: fromArtist.id, artistIds: [], tracks: [] })
+    const oldLiked = newId()
+    const newLiked = newId()
+    const oldTop = newId()
+    await db.insert(artistSongMixes).values([
+      { id: oldLiked, userId: first.id, artistId: fromArtist.id, kind: 'liked' },
+      { id: newLiked, userId: first.id, artistId: intoArtist.id, kind: 'liked' },
+      { id: oldTop, userId: first.id, artistId: fromArtist.id, kind: 'top' },
+    ])
+    await db.insert(likes).values({ userId: first.id, entityType: 'mix', entityId: oldLiked })
     await mergeArtist(fromArtist.id, intoArtist.id)
+    expect(await db.select().from(likes).where(eq(likes.entityId, newLiked))).toMatchObject([{ userId: first.id }])
+    const live = await db.select().from(artistSongMixes).where(eq(artistSongMixes.userId, first.id))
+    expect(live.map(row => row.id).sort()).toEqual([oldTop, newLiked].sort())
+    expect(live.every(row => row.artistId === intoArtist.id)).toBe(true)
     expect(await db.select().from(similarMixes).where(eq(similarMixes.id, artistMixId))).toMatchObject([{ seedId: intoArtist.id }])
   })
 })

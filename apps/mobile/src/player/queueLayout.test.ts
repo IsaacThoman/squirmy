@@ -21,6 +21,7 @@ describe('queuePageItems', () => {
       'heading:history', 'history:h1', 'heading:manual', 'manual:m1', 'manual:m2', 'heading:upNext', 'upNext:q1', 'autoplay', 'autoplay:a1',
     ]);
     expect(queuePageItems(input).home).toBe(2);
+    expect(queuePageItems(input).items[0]).toMatchObject({ title: 'History', action: 'clearHistory' });
   });
 
   it('shows what was played in this cycle under Previous, out of the history', () => {
@@ -59,15 +60,14 @@ describe('queuePageItems', () => {
     expect(items[2]).toMatchObject({ kind: 'row', index: 1, total: 2 });
   });
 
-  it('omits Clear history and Clear queue actions when control is false', () => {
+  it('offers Clear history and Clear queue on their own headings', () => {
     const { items } = queuePageItems({
       queue: queue({ history: [entry('h1')], manual: [entry('m1')] }),
       autoplay: false,
       context: null,
-      control: false,
     });
-    expect(items.find(item => item.key === 'heading:history')).not.toHaveProperty('action');
-    expect(items.find(item => item.key === 'heading:manual')).not.toHaveProperty('action');
+    expect(items.find(item => item.key === 'heading:history')).toHaveProperty('action', 'clearHistory');
+    expect(items.find(item => item.key === 'heading:manual')).toHaveProperty('action', 'clearQueue');
   });
 });
 

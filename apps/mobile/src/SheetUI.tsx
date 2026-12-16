@@ -1,8 +1,9 @@
 import { useIsFocused } from 'expo-router';
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
+import { SwitchItem } from './account/SettingsList';
 import { volumePercent } from './material/playbackAccessibility';
 import { useTalkBackFocus } from './material/useTalkBackFocus';
 import { BrandMark } from './BrandMark';
@@ -42,6 +43,7 @@ export type SheetInfoProps = { icon: string; title: string; subtitle: string; ad
  * tried was refused, said in the error color where it happened (the app has no toasts).
  */
 export type SheetNoteProps = { mark?: boolean; error?: boolean; children: string };
+export type SheetPictureProps = { children: ReactElement };
 /** `collection`: an album shown in the track's place, for a sheet about all its songs. */
 export type TrackSummaryProps = {
   track: Track | undefined; subtitle?: string; collection?: { title: string; artwork: Artwork | null | undefined };
@@ -68,9 +70,10 @@ export type SheetFactsProps = { title: string; rows: readonly { label: string; v
 export type SheetScrollProps = { height: number; children: ReactNode };
 /**
  * `title`: a heading over the rows, as `SheetFacts` has, for rows that are a section of the
- * sheet. `footer` (iOS): one sentence under them, as a list section's footer.
+ * sheet. `footer`: an explanation under them, as a list section's footer.
  */
 export type SheetRowsProps = { title?: string; footer?: string; children: ReactNode };
+export type SheetSwitchProps = { label: string; value: boolean; disabled?: boolean; onChange: (value: boolean) => void };
 export type SheetPickerRowProps<T extends string | number> = {
   label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void;
 };
@@ -146,11 +149,16 @@ function SheetFormHeader({ title, onBack }: SheetFrameProps) {
   </View>;
 }
 
-export function SheetRows({ title, children }: SheetRowsProps) {
+export function SheetRows({ title, footer, children }: SheetRowsProps) {
   return <View>
     {title ? <SectionTitle title={title} /> : null}
-    <View style={styles.rows}>{children}</View>
+    <View style={[styles.rows, footer ? styles.aboveFooter : null]}>{children}</View>
+    {footer && <SheetNote>{footer}</SheetNote>}
   </View>;
+}
+
+export function SheetSwitch({ label, ...props }: SheetSwitchProps) {
+  return <SwitchItem headline={label} {...props} segment={{ first: true, last: true }} />;
 }
 
 function SectionTitle({ title }: { title: string }) {
@@ -196,6 +204,10 @@ export function SheetNote({ mark, error, children }: SheetNoteProps) {
     <BrandMark size={40} />
     {text}
   </View>;
+}
+
+export function SheetPicture({ children }: SheetPictureProps) {
+  return <View style={styles.markedNote}>{children}</View>;
 }
 
 /** A row that picks one of a few values: the current one under its name, the choices in a radio dialog. */
@@ -303,6 +315,7 @@ const styles = StyleSheet.create({
   body: { gap: 16, paddingTop: 8, paddingBottom: 8 },
   flex: { flex: 1, gap: 2 },
   rows: { gap: 2, borderRadius: shape.large, overflow: 'hidden' },
+  aboveFooter: { marginBottom: 8 },
   sectionTitle: { paddingHorizontal: 8, paddingBottom: 8 },
   row: { minHeight: list.height.one, flexDirection: 'row', gap: list.gap, alignItems: 'center', paddingHorizontal: list.padding, paddingVertical: list.verticalPadding, borderRadius: shape.extraSmall },
   note: { paddingHorizontal: 8 },

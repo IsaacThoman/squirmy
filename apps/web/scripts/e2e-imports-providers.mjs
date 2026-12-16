@@ -388,7 +388,7 @@ async function missingAlbum(q) {
 /** Plays an album from its ⋯ menu's Play, as a list played whole. */
 async function playAlbum(album) {
   await page.goto(`${base}/album/${album.id}`)
-  await button('More options', page.getByRole('main')).click()
+  await button('Play & more', page.getByRole('main')).click()
   await page.getByRole('menuitem', { name: 'Play', exact: true }).click()
 }
 const jobsFor = async trackId => (await get('/admin/acquisition/jobs?limit=50')).items.filter(job => job.trackId === trackId)
@@ -587,7 +587,7 @@ await step('priced offers', async () => {
 await step('fix match from the album page', async () => {
   const album = (await get('/search?catalog=false&q=OK%20Computer&limit=5&scope=server')).library.albums.find(item => item.title === 'OK Computer')
   await page.goto(`${base}/album/${album.id}`)
-  await page.getByRole('button', { name: 'More options', exact: true }).click()
+  await page.getByRole('button', { name: 'Play & more', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Fix match…' }).click()
   const dialog = page.getByRole('dialog')
   await heading('Fix match', dialog).waitFor()

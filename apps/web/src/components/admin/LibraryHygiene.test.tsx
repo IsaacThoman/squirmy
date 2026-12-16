@@ -25,7 +25,7 @@ describe('library hygiene screens', () => {
         reason: 'This file is in a read-only folder.', tags: { title: 'keep untouched' } },
     ] })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit tags…' }))
     const editor = await screen.findByRole('dialog', { name: 'Edit tags' })
     expect(await within(editor).findByText('This file is in a read-only folder.')).toBeInTheDocument()
@@ -44,7 +44,7 @@ describe('library hygiene screens', () => {
   it('keeps the tag editor out of the album menu for members', async () => {
     const { services } = fakeServices({ user: users[1] })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     expect(screen.queryByRole('menuitem', { name: 'Edit tags…' })).toBeNull()
   })
 

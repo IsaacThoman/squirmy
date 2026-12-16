@@ -17,18 +17,19 @@ import { formatDuration, formatRelative } from '@/lib/format'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
-import { PlayerControlsContext, useCurrentElsewhere, useJamRights, useTrackPlayback } from '@/player/player-context'
+import { PlayerControlsContext, useCurrentElsewhere, useTrackPlayback } from '@/player/player-context'
 import { ArtistLinks } from './ArtistLinks'
 import { Cover } from './Cover'
 import { Equalizer } from './Equalizer'
 import { SaveHeart } from './LibrarySave'
 import { PrefetchLink } from './PrefetchLink'
-import { onControl, SelectionContext, useSelected } from './selection'
+import { onControl, SelectionContext, useSelected, useSelectionSize } from './selection'
 import { songsLabel, trackMenuEntries } from './track-menu'
 import { usePickedTracks, useTrackSelection, type TrackBatch } from './track-selection'
 import { useTrackRowMenu, type AnchoredMenuState } from './TrackRowMenu'
 import { useVirtualRows } from './use-virtual-rows'
 import { useEndReached } from './use-end-reached'
+import { observeWholeLinks } from './whole-links'
 
 /**
  * `like` is the heart, which saves the track to the library or takes it out. `add-to:<playlist id>`
@@ -86,7 +87,8 @@ type SharedProps = {
  * narrows it gives up the album first, then the date added, then the duration; the title and
  * artist truncate; the heart and the menu never go. From 36rem a compact row's album gets a
  * column; a playlist's date added does from 42rem and its album from 56rem (from 42rem when it has
- * no dates). The duration shows from 20rem.
+ * no dates). Durations appear from 20rem (28rem on a playlist). On the smallest
+ * playlists the cover makes way for the song and artist.
  */
 const columns: Record<TrackListVariant, string> = {
   album: 'grid-cols-[2rem_minmax(0,1fr)_auto]',
@@ -95,7 +97,12 @@ const columns: Record<TrackListVariant, string> = {
 }
 
 /** A playlist's rows have a date added column only when they know the date. */
-const columnsOf = (variant: TrackListVariant, dated: boolean) => (variant === 'playlist' && !dated ? undatedColumns : columns[variant])
+const columnsOf = (variant: TrackListVariant, dated: boolean) => cn(
+  variant === 'playlist' && !dated ? undatedColumns : columns[variant],
+  // Give numbered tracks 16 more pixels for the title on phones. The number
+  // keeps its column and neither of the trailing 44 px touch targets shrinks.
+  variant !== 'compact' && '@max-sm:gap-x-1.5 @max-sm:-mr-1',
+)
 const undatedColumns = 'grid-cols-[2rem_minmax(0,1fr)_auto] @2xl:grid-cols-[2rem_minmax(0,6fr)_minmax(0,4fr)_auto]'
 
 /** The column a variant's rows give the album from the width that has room for it. */
@@ -107,7 +114,12 @@ const albumColumnOf = (variant: TrackListVariant, dated: boolean) => (variant ==
  * The last column: like, duration, menu. The header's has the same width, so the columns between
  * line up with the rows'.
  */
-const actionsColumn = 'flex shrink-0 items-center justify-end gap-1 @xs:min-w-28 pointer-coarse:gap-0 pointer-coarse:@xs:min-w-32'
+const actionsColumn = (variant: TrackListVariant) => cn(
+  'flex shrink-0 items-center justify-end gap-1 pointer-coarse:gap-0',
+  // On phone playlists the cover and number both take space before the title.
+  variant === 'playlist' ? '@md:min-w-28 pointer-coarse:@md:min-w-32' : '@xs:min-w-28 pointer-coarse:@xs:min-w-32',
+)
+const durationVisible = (variant: TrackListVariant) => variant === 'playlist' ? '@md:block' : '@xs:block'
 
 /**
  * Room in the last column for "Continue from here", kept on every row and on the header of a list
@@ -135,9 +147,12 @@ const revealed = 'md:pointer-fine:opacity-0 md:pointer-fine:group-hover/row:opac
 const ruleBase = 'after:pointer-events-none after:absolute after:bottom-0 after:left-(--rule-start) after:right-2 after:h-px after:bg-border/70 last:after:hidden hover:after:opacity-0 data-[state=open]:after:opacity-0 [&[aria-current]]:after:opacity-0 data-selected:after:opacity-0 [&:has(+li:hover)]:after:opacity-0 [&:has(+li[aria-current])]:after:opacity-0 [&:has(+li[data-selected])]:after:opacity-0 [&:has(+li[data-state=open])]:after:opacity-0'
 const rule: Record<TrackListVariant, string> = {
   // The padding, the number and the gap.
-  album: cn(ruleBase, '[--rule-start:3.25rem]'),
+  album: cn(ruleBase, '[--rule-start:3.25rem] @max-sm:[--rule-start:2.875rem]'),
   // The padding, the number, the cover (smaller in the compact density) and the gaps.
-  playlist: cn(ruleBase, '[--rule-start:6rem] compact:[--rule-start:5.75rem]'),
+  playlist: cn(ruleBase,
+    '[--rule-start:2.875rem] @xs:[--rule-start:5.625rem] @xs:compact:[--rule-start:5.375rem]',
+    '@sm:[--rule-start:6rem] @sm:compact:[--rule-start:5.75rem]',
+  ),
   // The padding, the cover and the gap.
   compact: cn(ruleBase, '[--rule-start:3.25rem] compact:[--rule-start:3rem]'),
 }
@@ -145,86 +160,11 @@ const rule: Record<TrackListVariant, string> = {
 /** The heart and the menu button: a finger's 44 px on touch screens, with no gap between them. */
 const rowAction = 'pointer-coarse:size-11'
 
-type LinkBox = { element: HTMLElement; hasCut: boolean }
-
-let sharedLinkObserver: ResizeObserver | null = null
-let sharedLinkObserverCtor: typeof ResizeObserver | null = null
-const observedLinkBoxes = new WeakMap<Element, LinkBox>()
-
-function getLinkObserver(): ResizeObserver | null {
-  if (typeof ResizeObserver === 'undefined') return null
-  if (sharedLinkObserver && sharedLinkObserverCtor === ResizeObserver) return sharedLinkObserver
-  sharedLinkObserverCtor = ResizeObserver
-  sharedLinkObserver = new ResizeObserver(entries => {
-    // Batch all DOM reads across every resized line before writing any attributes.
-    const updates: { link: HTMLAnchorElement; cut: boolean }[] = []
-    for (const { target } of entries) {
-      const box = observedLinkBoxes.get(target)
-      if (!box) continue
-      const element = box.element
-      // Fast path: when a laid-out line does not overflow, every link in it is whole.
-      if (element.clientWidth > 0 && element.scrollWidth <= element.clientWidth + 0.5) {
-        if (box.hasCut) {
-          box.hasCut = false
-          for (const link of element.querySelectorAll('a')) updates.push({ link, cut: false })
-        }
-        continue
-      }
-      const edge = element.getBoundingClientRect().right + 0.5
-      let anyCut = false
-      let cut = false
-      for (const link of element.querySelectorAll('a')) {
-        if (!cut && link.getBoundingClientRect().right > edge) cut = true
-        if (cut) anyCut = true
-        updates.push({ link, cut })
-      }
-      box.hasCut = anyCut
-    }
-    for (const { link, cut } of updates) {
-      if (cut) {
-        if (link.getAttribute('tabindex') !== '-1') link.setAttribute('tabindex', '-1')
-      } else if (link.hasAttribute('tabindex')) {
-        link.removeAttribute('tabindex')
-      }
-    }
-  })
-  return sharedLinkObserver
-}
-
-/**
- * Keeps links cut short by an ellipsis out of the Tab order without forcing a second React
- * render per row. One shared ResizeObserver watches all mounted lines and skips measurement
- * whenever a line does not overflow.
- */
 function useWholeLinks(track: TrackSummary, showArtists: boolean, showAlbum: boolean) {
   const creditLine = useRef<HTMLDivElement>(null)
   const albumLine = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const credit = creditLine.current
-    const album = albumLine.current
-    if (!credit && !album) return
-    const observer = getLinkObserver()
-    if (!observer) return
-    if (credit) {
-      observedLinkBoxes.set(credit, { element: credit, hasCut: false })
-      observer.observe(credit)
-    }
-    if (album) {
-      observedLinkBoxes.set(album, { element: album, hasCut: false })
-      observer.observe(album)
-    }
-    return () => {
-      for (const line of [credit, album]) {
-        if (!line) continue
-        observer.unobserve(line)
-        // React can reuse a cut link after its text changes. Its new observer starts uncut.
-        if (observedLinkBoxes.get(line)?.hasCut) {
-          for (const link of line.querySelectorAll('a[tabindex="-1"]')) link.removeAttribute('tabindex')
-        }
-        observedLinkBoxes.delete(line)
-      }
-    }
-  }, [track.artistCredit, track.artists, track.album?.title, showArtists, showAlbum])
+  useLayoutEffect(() => observeWholeLinks([creditLine.current, albumLine.current]),
+    [track.artistCredit, track.artists, track.album?.title, showArtists, showAlbum])
   return { creditLine, albumLine }
 }
 
@@ -277,19 +217,19 @@ type TrackRowMenuHostProps = {
   extraMenu?: MenuEntry[]
   reorder?: Reorder
   onAlbumPage: boolean
-  rights: ReturnType<typeof useJamRights>
   continueHere?: () => void
 }
 
 /** Mounted only while a track row's menu is open, so closed rows subscribe to nothing menu-only. */
-function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, canBlock, extraMenu, reorder, onAlbumPage, rights, continueHere }: TrackRowMenuHostProps) {
+function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, canBlock, extraMenu, reorder, onAlbumPage, continueHere }: TrackRowMenuHostProps) {
   const navigate = useNavigate()
   const viewer = useViewer()
   const offline = useOffline()
   const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], !forceUnavailable && track.availability === 'server' && isPlayable(track, viewer))
-  const entries = selected && picked?.several()
+  const selectionSize = useSelectionSize(picked?.selection)
+  const entries = selected && picked && selectionSize > 1
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, canBlock, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
+    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, canBlock, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
   return <AnchoredMenu {...menuProps} entries={entries} />
 }
 
@@ -306,7 +246,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   }, [present, index, onMenuRow])
   const viewer = useViewer()
   const controls = useContext(PlayerControlsContext)
-  const rights = useJamRights()
   const rowSelection = useContext(SelectionContext)
   const picked = usePickedTracks()
   const selected = useSelected(selectionKey)
@@ -366,6 +305,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       className={cn(
         'peer absolute inset-0 flex items-center justify-center opacity-0 outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100 group-data-[state=open]/row:opacity-100',
         overArt ? 'rounded-cover-sm text-white' : 'rounded-md text-foreground',
+        !overArt && current && !playing && 'pointer-coarse:opacity-100',
       )}
     >
       {playing && !elsewhere ? <Pause className="size-3.5" fill="currentColor" /> : <Play className="size-3.5" fill="currentColor" />}
@@ -378,11 +318,11 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
    * What the play button replaces while the row is hovered or the button has focus. Faded out it
    * still paints over the button (its opacity makes it a layer of its own), so it lets clicks through.
    */
-  const resting = cn('pointer-events-none transition-opacity', !unavailable && 'group-hover/row:opacity-0 group-data-[state=open]/row:opacity-0 peer-focus-visible:opacity-0')
+  const resting = cn('pointer-events-none transition-opacity', variant !== 'compact' && current && !playing && 'pointer-coarse:opacity-0', !unavailable && 'group-hover/row:opacity-0 group-data-[state=open]/row:opacity-0 peer-focus-visible:opacity-0')
 
   const title = (
     <div className="flex min-w-0 items-center gap-1.5">
-      <span title={track.title} className={cn('truncate text-sm', unavailable && 'text-faded-foreground')}>{movementName ?? track.title}</span>
+      <span title={track.title} className={cn('truncate text-sm', unavailable && 'text-muted-foreground')}>{movementName ?? track.title}</span>
       <DownloadedBadge track={track} />
       {track.explicit && <ExplicitBadge />}
       {unavailable && <span className="sr-only">({unavailableText})</span>}
@@ -396,10 +336,14 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   const { creditLine, albumLine } = useWholeLinks(track, showArtists, Boolean(albumColumn))
   // A link the ellipsis cuts leaves the Tab order (`useWholeLinks`); the tooltip has the whole credit.
   const artists = (
-    <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>
-      <div ref={creditLine} title={track.artistCredit} className="min-w-0 truncate">
-        <ArtistLinks credit={track} plain={unavailable} />
-      </div>
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      {unavailable && <span aria-hidden className="max-w-full shrink-0 truncate">{unavailableText}</span>}
+      {showArtists && (
+        <div ref={creditLine} title={track.artistCredit} className="min-w-0 truncate">
+          {unavailable && <span aria-hidden>· </span>}
+          <ArtistLinks credit={track} plain={unavailable} />
+        </div>
+      )}
       {addedByName && <span title={`Added by ${addedByName}`} className="flex min-w-0 items-center gap-1">
         <MemberAvatar name={addedByName} className="size-3.5 text-[8px]" />
         <span className="truncate"><span className="sr-only">Added by </span>{addedByName}</span>
@@ -455,8 +399,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         contained && '@container',
         rule[variant],
         'data-[drop=after]:shadow-[inset_0_-2px_0_var(--primary)] data-[drop=before]:shadow-[inset_0_2px_0_var(--primary)]',
-        // Gray, but at 3:1 or more in every theme (`color-themes.test.ts`), so the song can still be read.
-        unavailable ? 'text-faded-foreground' : 'hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 pointer-coarse:active:bg-accent/60',
+        // Unavailable songs still have readable credits and active links.
+        unavailable ? 'text-muted-foreground' : 'hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 pointer-coarse:active:bg-accent/60',
         // The playing song also has a quiet fill: in themes whose action color is close to the
         // text (Pulpo's near-white or near-black) its title's color alone does not stand out.
         current && 'bg-accent/40',
@@ -466,15 +410,15 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     >
       <div className={cn('grid h-11 content-center items-center gap-x-3 compact:h-9', columnsOf(variant, addedAt !== undefined))}>
         {variant === 'compact' ? null : (
-          <div className={cn('relative flex h-8 items-center justify-center text-sm tabular', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>
+          <div className="relative flex h-8 items-center justify-center text-sm tabular text-muted-foreground">
             {playButton(false)}
             <span className={resting}>{marker(false) ?? number ?? index + 1}</span>
           </div>
         )}
 
-        {album ? <div className="min-w-0">{title}{showArtists && artists}</div> : (
+        {album ? <div className="min-w-0">{title}{(showArtists || unavailable) && artists}</div> : (
           <div className="flex min-w-0 items-center gap-3">
-            <div className="relative size-8 shrink-0 compact:size-7">
+            <div className={cn('relative size-8 shrink-0 compact:size-7', variant === 'playlist' && '@max-xs:hidden')}>
               <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={unavailable} className="size-8 rounded-cover-sm compact:size-7" />
               {variant === 'compact' && (
                 <div className={cn('absolute inset-0 flex items-center justify-center rounded-cover-sm transition-colors', current ? 'bg-black/50' : !unavailable && 'group-hover/row:bg-black/50 group-data-[state=open]/row:bg-black/50 has-[:focus-visible]:bg-black/50')}>
@@ -491,20 +435,20 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         )}
 
         {albumColumn && (
-          <div ref={albumLine} className={cn('min-w-0 truncate text-sm', unavailable ? 'text-faded-foreground' : 'text-muted-foreground', albumColumn)}>
+          <div ref={albumLine} className={cn('min-w-0 truncate text-sm text-muted-foreground', albumColumn)}>
             {track.album && <PrefetchLink kind="album" id={track.album.id} to={`/album/${track.album.id}`} title={track.album.title} className={cn('hover:underline', !unavailable && 'hover:text-foreground')}>{track.album.title}</PrefetchLink>}
           </div>
         )}
         {variant === 'playlist' && addedAt !== undefined && <div className="hidden truncate text-sm text-muted-foreground @2xl:block">{formatRelative(addedAt)}</div>}
 
-        <div className={cn(actionsColumn, onContinue && rights.transport && continueRoom[variant])}>
-          {continueHere && rights.transport && (
-            <IconButton label="Continue from here" size="sm" className={rowAction} onClick={continueHere}>
+        <div className={cn(actionsColumn(variant), onContinue && continueRoom[variant])}>
+          {continueHere && (
+            <IconButton label="Continue from here" size="sm" className={cn(rowAction, '@max-md:hidden')} onClick={continueHere}>
               <ArrowDownFromLine />
             </IconButton>
           )}
           {onAction && <SaveHeart id={track.id} liked={liked} onToggle={() => act('like')} title={track.title} tooltip={false} size="sm" className={cn(rowAction, !liked && revealed)} />}
-          <span className={cn('hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular @xs:block', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>
+          <span className={cn('hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular text-muted-foreground', durationVisible(variant))}>{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>
           {trigger(track.title, cn(rowAction, revealed))}
           {menuProps && (
             <TrackRowMenuHost
@@ -526,7 +470,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
               extraMenu={extraMenu}
               reorder={reorder}
               onAlbumPage={variant === 'album'}
-              rights={rights}
               continueHere={continueHere}
             />
           )}
@@ -538,7 +481,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 
 /** The names of the columns, laid out as a row is so that they sit over them. */
 function ListHeader({ variant, dated, continuable, className }: { variant: TrackListVariant; dated: boolean; continuable: boolean; className?: string }) {
-  const rights = useJamRights()
   return (
     <div aria-hidden className={cn('mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground', className)}>
       <div className={cn('grid h-8 items-center gap-x-3', columnsOf(variant, dated))}>
@@ -547,7 +489,7 @@ function ListHeader({ variant, dated, continuable, className }: { variant: Track
         {albumColumnOf(variant, dated) && <span className={albumColumnOf(variant, dated)}>Album</span>}
         {variant === 'playlist' && dated && <span className="hidden @2xl:block">Added</span>}
         {/* The clock sits over the durations, which end where the menu button starts. */}
-        <span className={cn(actionsColumn, continuable && rights.transport && continueRoom[variant], 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
+        <span className={cn(actionsColumn(variant), continuable && continueRoom[variant], 'pr-9 pointer-coarse:pr-11')}><Clock3 className={cn('hidden size-3.5', durationVisible(variant))} /></span>
       </div>
     </div>
   )
@@ -686,6 +628,9 @@ export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant
   const rowHeight = TRACK_ROW_HEIGHT[useDensity()]
   const virtualizer = useVirtualRows({
     list, scroller, count: tracks.length, rowHeight, focused, pinned: dragged ?? menuRow, getItemKey,
+    // A playlist can replace its whole visible range with every key. Keep a
+    // smaller buffer there and preserve the fetch lead on paged lists.
+    overscan: variant === 'playlist' && !onEndReached ? 4 : undefined,
   })
   const items = virtualizer.getVirtualItems()
   const range = virtualizer.range

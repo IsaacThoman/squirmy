@@ -22,13 +22,10 @@ import {
   queueSwipeOutcome, queueSwipeThreshold, type QueueDragPart, type QueuePageItem,
 } from './queueLayout';
 import {
-  isUpcoming, queueAcross, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
-  type QueueEdits, type QueuePart, type QueueTarget,
+  autoplayHint, isUpcoming, queueAcross, queueHistoryPrompt, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
+  type QueuePart, type QueueTarget,
 } from './queueList';
 import { pendingQueueRow, queueRow, type QueueList } from './session';
-import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
-import { playbackStatus } from './usePlaybackStatus';
-import { useQueueEdits } from './useQueueEdits';
 import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
 export type QueueProps = {
@@ -108,8 +105,6 @@ type QueueHandlers = {
   /** Add to queue: the song joins the end of Next in queue, staying where it is; one of Next in queue moves to its end. */
   enqueue: (entryId: string, part: QueuePart, track: TrackSummary | undefined) => void;
   swiping: () => void;
-  /** What the listener may change of the queue (`queueEdits`). */
-  edits: QueueEdits;
   /** Rows of what plays next can be dragged: every one has a handle (`upcomingMoves`). */
   drags: boolean;
   /** Whether a part's rows can step up or down into the part shown next to it. */
@@ -138,13 +133,12 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const modes = usePlaybackModes();
   const currentTrackId = useCurrentTrackId();
   const actions = usePlaybackActions();
-  const edits = useQueueEdits();
   const store = useTrackStore();
   const { fontScale } = useWindowDimensions();
   const heights = useMemo(() => queueItemHeights(fontScale), [fontScale]);
   const { items, home } = useMemo(
-    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId, control: edits.control }),
-    [currentTrackId, edits.control, modes.autoplay, modes.context, queue],
+    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId }),
+    [currentTrackId, modes.autoplay, modes.context, queue],
   );
   const offsets = useMemo(() => queueItemOffsets(items, heights), [heights, items]);
   const homeOffset = offsets[home]!;
@@ -201,7 +195,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const { height: screenHeight } = useWindowDimensions();
   const pageRef = useRef<ComponentRef<typeof View>>(null);
   const [pageTop, setPageTop] = useState(0);
-  const togglesHeight = edits.control ? heights.toggles : 0;
+  const togglesHeight = heights.toggles;
   const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + togglesHeight + heights.heading / 2) / screenHeight) : colors.surface;
   // In dark, the toggles that are off are tonal containers on the backdrop where they sit (light keeps the scheme's pale ones).
   const { dark } = useM3Scheme();
@@ -326,17 +320,12 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     return true;
   }, [actions, store]);
 
-  const drags = upcomingMoves(queue, modes.autoplay, edits);
+  const drags = upcomingMoves(queue, modes.autoplay);
   // Which parts show, as a key: a row's Move up and Move down change only when it does.
   const shownKey = [queue.manual.length > 0, queue.queue.length > 0, modes.autoplay && queue.autoplayQueue.length > 0].join();
 
   const handlers = useMemo<QueueHandlers>(() => ({
     play: (part, entryId, track) => {
-      if (!edits.control) {
-        haptics.reject();
-        playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-        return;
-      }
       if (part === 'history') actions.playNow(track);
       else actions.playQueueEntry(entryId);
     },
@@ -348,7 +337,6 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     },
     drop: (entryId, part, from, toPart, to) => {
       latest.current.autoScroll.setActive(false);
-      if (!edits.move) return reset();
       const entries = queuePartEntries(latest.current.queue, part);
       if (entries[from]?.id !== entryId) return reset();
       if (toPart !== part && isUpcoming(toPart)) {
@@ -363,7 +351,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     },
     move,
     step: (entryId, part, direction) => {
-      if (!edits.move || !isUpcoming(part)) return;
+      if (!isUpcoming(part)) return;
       const { queue: current, modes: playing } = latest.current;
       const target = queueStep(current, playing.autoplay, part, entryId, direction);
       if (!target) return;
@@ -371,28 +359,25 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       else moveAcross(entryId, part, target);
     },
     remove: (entryId, title, part) => {
-      const found = queuePartEntries(latest.current.queue, part).find(entry => entry.id === entryId);
-      if (!found || !edits.remove(found, part)) return;
+      if (!queuePartEntries(latest.current.queue, part).some(entry => entry.id === entryId)) return;
       actions.removeWithUndo(entryId, title || undefined, part === 'history' || part === 'previous' ? 'history' : 'queue');
       settleLater();
     },
     enqueue: (entryId, part, track) => {
       if (part === 'manual') {
-        if (!edits.move) return;
         const end = latest.current.queue.manual.length - 1;
         if (end < 0 || !latest.current.queue.manual.some(entry => entry.id === entryId)) return;
         haptics.confirm();
         return move(entryId, part, end);
       }
-      if (!edits.enqueue || !track) return;
+      if (!track) return;
       if (actions.enqueue([track], 'last')) haptics.confirm();
     },
     swiping: settleLater,
-    edits,
     drags,
     across: part => queueAcross(latest.current.queue, latest.current.modes.autoplay, part),
     // `shownKey`: the rows' Move up and Move down (`across`) follow the parts shown.
-  }), [actions, drags, edits, move, moveAcross, reset, settleLater, shownKey]);
+  }), [actions, drags, move, moveAcross, reset, settleLater, shownKey]);
 
   const scrollHome = useCallback((animated: boolean) => {
     listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });
@@ -428,10 +413,9 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   }, [m]);
 
   const onHeadingAction = useCallback((action: 'clearHistory' | 'clearQueue') => {
-    if (!edits.control) return;
     if (action === 'clearHistory') setConfirmClear(true);
     else actions.clearQueue();
-  }, [actions, edits.control]);
+  }, [actions]);
 
   const renderItem = useCallback(({ item }: { item: QueuePageItem }) => {
     switch (item.kind) {
@@ -451,7 +435,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
   return <View style={styles.page} ref={pageRef}>
-    {edits.control && <QueueToggles height={heights.toggles} offColor={toggleOff} />}
+    <QueueToggles height={heights.toggles} offColor={toggleOff} />
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -505,7 +489,8 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     </Animated.View>}
     <Dialog
       visible={confirmClear}
-      title="Clear listening history?"
+      title={`${queueHistoryPrompt.label}?`}
+      text={queueHistoryPrompt.detail}
       confirm={{ label: 'Clear history', onPress: () => { setConfirmClear(false); actions.clearHistory(); } }}
       dismiss={{ label: 'Cancel', onPress: () => setConfirmClear(false) }}
       onDismiss={() => setConfirmClear(false)}
@@ -603,7 +588,7 @@ function HeadingContent({ title, detail, action, onAction }: {
       {detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
     </View>
     {action
-      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
+      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : queueHistoryPrompt.label}
         onPress={() => onAction(action)} />
       : null}
   </View>;
@@ -616,7 +601,7 @@ const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: bool
     <View style={styles.headingTitle}>
       <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
-        {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
+        {autoplayHint(on)}.
       </Text>
     </View>
   </View>;
@@ -630,7 +615,7 @@ const EmptyUpNext = memo(function EmptyUpNext({ autoplay, height }: { autoplay: 
     </View>
     <Text variant="titleMediumEmphasized" numberOfLines={1} style={styles.emptyText}>Nothing up next</Text>
     <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={3} style={styles.emptyText}>
-      {autoplay ? 'Songs you add to the queue appear here.' : 'Songs you add to the queue appear here. Turn on Autoplay to keep the music going.'}
+      Songs you add to the queue appear here.{!autoplay ? ' Turn on Autoplay to keep the music going.' : ''}
     </Text>
   </View>;
 });
@@ -665,7 +650,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const handlers = useContext(HandlersContext)!;
   const m = useContext(MotionContext)!;
   const { drag, swipe, gap, scroll, listRef, width } = m;
-  const { lift, drop, remove, enqueue, swiping: removing, edits, drags } = handlers;
+  const { lift, drop, remove, enqueue, swiping: removing, drags } = handlers;
   const song = useRowSong(item.entry);
   const [swiping, setSwiping] = useState(false);
   const { entry, part, index, total } = item;
@@ -675,9 +660,8 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   // can go down into Next from, and back.
   const reorderable = movable && drags;
   const across = handlers.across(part);
-  const swipes = queueRowSwipes(entry, part, movable ? { index, total, list: lists[part as keyof typeof lists] } : undefined, {
-    queueable: Boolean(song.track) && !song.unavailable, edits,
-  });
+  const position = movable ? { index, total, list: lists[part as keyof typeof lists] } : undefined;
+  const swipes = queueRowSwipes(part, position, Boolean(song.track) && !song.unavailable);
   const startSwipe = swipes.leading[0] ? queueSwipes[swipes.leading[0]] : null;
   const endSwipe = swipes.trailing[0] ? queueSwipes[swipes.trailing[0]] : null;
   const canStart = startSwipe !== null;

@@ -1,5 +1,5 @@
 import {
-  ArtistReleasesQuery, DetailQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
+  ArtistReleasesQuery, ArtistSongsQuery, DetailQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
   VersionPickRequest, VersionPickType,
   type Lyrics, type Ok, type TrackSummariesResponse, type TrackSummary, type TrackVersions,
 } from '@squirmy/contracts'
@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { requireUser } from '../../lib/auth.js'
 import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
+import { openArtistMix } from '../radio/index.js'
 import { genreRecommendations } from './genre-picks.js'
 import { home } from './home.js'
 import { listLibraryItems } from './library-items.js'
@@ -112,6 +113,12 @@ export async function catalogRoutes(app: FastifyInstance) {
     const { wait } = DetailQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: artistPage, url: withoutWait(request.url), keep: finished },
       () => artistDetail(userId, id, { waitMs: wait }))
+  })
+  app.get('/artists/:id/songs', async (request) => {
+    const userId = requireUser(request).id
+    const { id } = IdParams.parse(request.params)
+    const { kind } = ArtistSongsQuery.parse(request.query)
+    return openArtistMix(userId, id, kind)
   })
   app.get('/artists/:id/releases', async (request, reply) => {
     const userId = requireUser(request).id

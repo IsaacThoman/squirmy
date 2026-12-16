@@ -11,14 +11,28 @@ type Pan = {
   onDeactivate: (event: { canceled: boolean }) => void;
 };
 const mocks = vi.hoisted(() => ({
+  offline: false,
+  playable: true,
+  downloaded: false,
+  labels: [] as string[],
+  fontScale: 1,
+  lines: new Map<string, number>(),
   pan: vi.fn((gesture: Pan) => gesture),
   spring: vi.fn((to: number, _config: unknown, _finished?: (done: boolean) => void) => to),
+  confirm: vi.fn(),
   jobs: [] as (() => void)[],
   view: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock('react-native', () => ({
   Dimensions: { get: () => ({ width: 400 }) },
-  Pressable: mocks.view, View: mocks.view, Text: mocks.view,
+  useWindowDimensions: () => ({ width: 400, fontScale: mocks.fontScale }),
+  Pressable: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => {
+    if (accessibilityLabel) mocks.labels.push(accessibilityLabel);
+    return children;
+  }, View: mocks.view, Text: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines: number }) => {
+    if (typeof children === 'string') mocks.lines.set(children, numberOfLines);
+    return children;
+  },
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
 }));
 vi.mock('react-native-gesture-handler', () => ({ GestureDetector: mocks.view, usePanGesture: mocks.pan }));
@@ -30,11 +44,11 @@ vi.mock('react-native-reanimated', () => ({
 }));
 vi.mock('react-native-worklets', () => ({ scheduleOnRN: (job: () => void) => { mocks.jobs.push(job); } }));
 vi.mock('../data/library', () => ({ useLiked: () => false, useLikeFailure: () => undefined }));
-vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
-vi.mock('../downloads/DownloadsProvider', () => ({ useCanPlay: () => true, useTrackDownload: () => undefined, useViewer: () => null }));
-vi.mock('../downloads/DownloadMarkIcon', () => ({}));
+vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: mocks.offline }) }));
+vi.mock('../downloads/DownloadsProvider', () => ({ useCanPlay: () => mocks.playable, useTrackDownload: () => mocks.downloaded ? { state: 'done' } : undefined, useViewer: () => null }));
+vi.mock('../downloads/DownloadMarkIcon', () => ({ DownloadMarkIcon: () => null }));
 vi.mock('../material', () => ({
-  haptics: { segmentTick: () => undefined, confirm: () => undefined },
+  haptics: { segmentTick: () => undefined, confirm: mocks.confirm },
   motion: { spatial: { default: {} } },
   shape: {}, type: {}, useM3Colors: () => ({}), withAlpha: () => undefined, listPressDelay: 0,
 }));
@@ -43,6 +57,42 @@ vi.mock('../playback', () => ({ useCurrentElsewhere: () => false, useCurrentTrac
 vi.mock('../theme', () => ({ useColors: () => ({}), unavailableOpacity: 0.5 }));
 vi.mock('../ui', () => ({ Cover: () => null, Icon: () => null }));
 vi.mock('./trackActions', async () => ({ continueAction: (await import('./trackActionList')).continueAction }));
+
+it.each([
+  { playable: true, downloaded: true, status: 'Downloaded' },
+  { playable: true, downloaded: false, status: 'Cached' },
+  { playable: false, downloaded: false, status: 'Not downloaded' },
+])('shows and announces $status in offline song rows', async ({ playable, downloaded, status }) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const song = track('1', null, { title: 'Open Window', artistCredit: 'Lune Park', availability: 'server' });
+  const handlers = { play: vi.fn(), unavailable: vi.fn(), menu: vi.fn(), remove: vi.fn(), continueFrom: vi.fn() };
+  mocks.labels.length = 0;
+  Object.assign(mocks, { offline: true, playable, downloaded, fontScale: 1.75 });
+  try {
+    await act(async () => root.render(<SongRow item={{ key: song.id, track: song, index: 0, showArtist: true, kind: 'Song' }} handlers={handlers} run={vi.fn()} noSwipes />));
+    expect(container.textContent).toContain(`${status} · Lune Park`);
+    expect(mocks.lines.get(song.title)).toBe(2);
+    expect(mocks.lines.get(`${status} · Lune Park`)).toBe(2);
+    expect(mocks.labels).toContainEqual(expect.stringContaining(`Open Window by Lune Park, ${status}`));
+    mocks.fontScale = 3.2;
+    mocks.labels.length = 0;
+    const item = { key: song.id, track: song, index: 0, showArtist: true };
+    await act(async () => root.render(<SongRow item={item} handlers={handlers} run={vi.fn()} noSwipes />));
+    expect(mocks.lines.get(song.title)).toBe(3);
+    expect(mocks.lines.get(`${status} · Lune Park`)).toBe(3);
+    expect(mocks.labels.filter(label => label === 'More options for Open Window')).toHaveLength(1);
+    await act(async () => root.render(<SongRow item={item} handlers={handlers} run={vi.fn()} trailing={<span>Reorder</span>} />));
+    expect(mocks.lines.get(song.title)).toBe(1);
+    expect(container.textContent).toContain('Reorder');
+  } finally {
+    act(() => root.unmount());
+    Object.assign(mocks, { offline: false, playable: true, downloaded: false, fontScale: 1 });
+    mocks.lines.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('mounts swipe feedback before the first gesture and keeps it mounted when a spring finishes during the next touch', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -69,6 +119,8 @@ it('mounts swipe feedback before the first gesture and keeps it mounted when a s
     expect(container.textContent).toContain('Play next');
     pan.onDeactivate({ canceled: false });
     act(() => { for (const job of mocks.jobs.splice(0)) job(); });
+    // Only the action runner knows whether the queue accepted a swipe.
+    expect(mocks.confirm).not.toHaveBeenCalled();
     expect(run.mock.calls.map(([, action]) => action.id)).toEqual(['last', 'next']);
   } finally {
     act(() => root.unmount());

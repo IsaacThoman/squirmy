@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AlbumSummary, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
+import { AlbumSummary, ArtistSongsQuery, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
 import { CustomMixConfig, MixSchedule } from './mixes.js'
 
@@ -142,6 +142,8 @@ export const MixSummary = z.object({
   generatedAt: IsoDateTime,
   /** What a Similar songs mix was made from; null for Home's mixes. */
   seed: MixSeed.nullable(),
+  /** A live artist list. Its songs and ranking are resolved on each read. */
+  artistSongs: ArtistSongsQuery.extend({ artistId: Id }).optional(),
   /** The heart: the viewer saved this mix to their library (`PUT /me/likes/mix/:id`). Always true for custom mixes. */
   liked: z.boolean().default(false),
   /** True for a user-created custom mix with its own recipe and schedule. */

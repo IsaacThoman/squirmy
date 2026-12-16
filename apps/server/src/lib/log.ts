@@ -17,6 +17,8 @@ function decodedKey(raw: string): string {
 
 /** The URL with the values of credential parameters replaced, for logs. */
 export function redactUrl(url: string): string {
+  // The invitation lives in the page path. The API only receives it in a POST body.
+  url = url.replace(/^\/jam\/[^/?#]+/i, '/jam/[redacted]')
   // The router ends the path at the first `?` or `#` and parses the rest as the query.
   const mark = url.search(/[?#]/)
   if (mark < 0) return url
@@ -49,7 +51,7 @@ export function loggerOptions(level: string, stream?: { write(line: string): voi
       }),
     },
     redact: {
-      paths: ['req.headers.authorization', 'req.headers.cookie', 'headers.authorization', 'headers.cookie', 'res.headers["set-cookie"]'],
+      paths: ['req.headers.authorization', 'req.headers.cookie', 'headers.authorization', 'headers.cookie', 'req.headers["x-jam-token"]', 'headers["x-jam-token"]', 'res.headers["set-cookie"]'],
       censor: '[redacted]',
     },
   }

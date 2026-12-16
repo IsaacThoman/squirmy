@@ -36,6 +36,27 @@ describe('personal home', () => {
     ])
   })
 
+  it('reveals every recent item in server order and returns to the expanded grid on Back', async () => {
+    const blue = summary(album('blue-hour'))
+    const items = Array.from({ length: 10 }, (_, index) => ({
+      kind: 'album' as const, album: { ...blue, id: String(index), title: `Album ${index}` },
+    }))
+    items.push({ kind: 'album', album: blue })
+    renderHome({ sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items }] })
+    const recent = within(await screen.findByRole('region', { name: 'Jump back in' }))
+    const more = screen.getByRole('button', { name: 'All recents', expanded: false })
+    expect(recent.getAllByRole('link')).toHaveLength(8)
+    await userEvent.click(more)
+    expect(recent.getAllByRole('link').map(link => link.textContent)).toEqual(items.map(item => item.album.title))
+    await act(async () => { fireEvent.click(recent.getByRole('link', { name: blue.title })) })
+    await screen.findByRole('heading', { name: blue.title })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Back to Home' })) })
+    const restored = within(await screen.findByRole('region', { name: 'Jump back in' }))
+    expect(restored.getByRole('link', { name: blue.title })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Show fewer', expanded: true }))
+    expect(restored.getAllByRole('link')).toHaveLength(8)
+  })
+
   it('leads with Jump back in under no visible title, still named for screen readers', async () => {
     renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Jump back in' })
@@ -118,7 +139,7 @@ describe('Home song rows', () => {
 
     await userEvent.click(within(list).getByRole('button', { name: `Play ${songs[6]!.title}` }))
     await waitFor(() => expect(fake.socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({ tracks: seeds, startIndex: 6, context }))
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('menuitem', { name: 'Shuffle' }))
     await waitFor(() => expect(fake.socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({ context, shuffle: true, startedFrom: 'collection' }))
@@ -178,7 +199,7 @@ describe('mix page', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(mix.tracks.length)
     // Read-only: no reordering or removing songs.
     expect(screen.queryByRole('button', { name: /^Move/ })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
     expect(within(heading.closest('header')!).queryByRole('button', { name: 'Shuffle' })).toBeNull()
     await userEvent.click(screen.getByRole('menuitem', { name: 'Shuffle' }))
@@ -232,7 +253,7 @@ describe('mix page', () => {
     expect(socket.session.current).toBeNull()
     expect(socket.commands).not.toContainEqual(expect.objectContaining({ type: 'playTracks' }))
 
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('menuitem', { name: 'Play' }))
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({

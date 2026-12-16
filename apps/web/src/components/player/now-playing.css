@@ -67,6 +67,129 @@
   opacity: 1;
 }
 
+/* Distinguish the current song from the queue row immediately above it. */
+@media (orientation: portrait) and (width < 64rem) {
+  .now-playing-controls[data-pane='queue']::before {
+    content: '';
+    position: absolute;
+    inset: 0 1rem auto;
+    height: 1px;
+    background: color-mix(in oklab, var(--foreground) 16%, transparent);
+  }
+}
+
+/* On the artwork page, let a second artist keep their name. In the compact queue
+   and short landscape layout that line belongs to the next song or the transport. */
+@media (height >= 35rem) and (orientation: portrait) {
+  .now-playing-controls[data-pane='art'] .now-playing-track [data-inline-links] {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.25;
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Keep full-size transport targets on short phones and make room for the next songs. */
+@media (height <= 40rem) and (orientation: portrait) {
+  .now-playing-toolbar {
+    height: 3rem;
+  }
+
+  .now-playing-queue .queue-toolbar {
+    height: 2.75rem;
+  }
+
+  .now-playing-queue [data-radix-scroll-area-viewport] {
+    mask-image: linear-gradient(black calc(100% - 0.625rem), transparent);
+  }
+
+  .now-playing-stage[data-pane='queue'] {
+    padding-block: 0;
+    padding-inline: 0.75rem;
+  }
+
+  .now-playing-controls[data-pane='queue'] {
+    padding-inline: 1rem;
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .now-playing-controls[data-pane='queue'] .now-playing-track {
+    margin-bottom: 0.25rem;
+  }
+
+  .now-playing-controls[data-pane='queue'] .now-playing-track h2 {
+    font-size: 1.125rem;
+    line-height: 1.375rem;
+  }
+
+  .now-playing-controls[data-pane='queue'] .now-playing-transport {
+    gap: 0.25rem;
+  }
+}
+
+/* In a narrow queue, keep Remove in the song menu and give the title room. */
+@container (width < 19rem) {
+  .now-playing-queue .queue-row-cover {
+    display: none;
+  }
+}
+
+@container (width < 22rem) {
+  .now-playing-queue .queue-remove {
+    display: none;
+  }
+}
+
+@media (height <= 32rem) and (orientation: landscape) {
+  .now-playing-stage {
+    padding-inline: 0.75rem;
+  }
+
+  .now-playing-track {
+    margin-bottom: 0.25rem;
+  }
+
+  .now-playing-track h2 {
+    font-size: 1.125rem;
+    line-height: 1.375rem;
+  }
+
+  .now-playing-transport {
+    gap: 0.25rem;
+  }
+}
+
+/* Keep the full gap between the format pill and Play, even with a two-line title. */
+@media (height <= 22rem) and (orientation: landscape) {
+  .now-playing-toolbar {
+    height: 3rem;
+  }
+
+  .now-playing-track h2,
+  .now-playing-track [data-inline-links] {
+    line-height: 1.25rem;
+  }
+}
+
+@media (20rem <= height <= 32rem) and (orientation: landscape) {
+  .now-playing-track h2 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (width < 22.5rem), (height <= 32rem) and (orientation: landscape) {
+  .now-playing-small-cover[data-show='true'] {
+    display: none;
+  }
+}
+
 @media (width < 64rem) {
   .now-playing-stage:not([data-pane='art']) .now-playing-art {
     visibility: hidden;

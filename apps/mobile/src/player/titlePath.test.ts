@@ -1,9 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { titleAroundCover, type CoverBox, type Point } from './titlePath';
+import { artworkTextLayout, miniTextLayout, titleAroundCover, type CoverBox, type Point } from './titlePath';
 
 /** The title's corner is clear of the cover when it is right of it or below it (the text runs right and down). */
 const clear = (cover: CoverBox, point: Point) =>
   point.x >= cover.x + cover.size - 1e-6 || point.y >= cover.y + cover.size - 1e-6;
+
+describe('miniTextLayout', () => {
+  it('keeps the standard card and reserves the progress strip at enlarged sizes', () => {
+    expect(miniTextLayout(1)).toEqual({ lineHeight: 20, bottom: 0 });
+    for (const scale of [1.1, 1.2, 1.3, 1.5, 1.75, 2]) {
+      const { lineHeight, bottom } = miniTextLayout(scale);
+      expect(bottom).toBe(6);
+      expect(2 * lineHeight * scale + 1).toBeLessThanOrEqual(56 - bottom);
+      expect(lineHeight * scale).toBeGreaterThanOrEqual(18 * Math.min(scale, 1.3));
+    }
+  });
+});
+
+describe('artworkTextLayout', () => {
+  it('leaves normal and small-screen typography and the cover unchanged at standard size', () => {
+    expect(artworkTextLayout(1, 430, false)).toEqual({ lines: 1, height: 64 });
+    expect(artworkTextLayout(1, 240, true)).toEqual({ lines: 1, height: 56 });
+  });
+
+  it('reserves two lines of both title and artist at larger type, up to their separate caps', () => {
+    expect(artworkTextLayout(1.2, 430, false)).toEqual({ lines: 2, height: 150 });
+    expect(artworkTextLayout(1.75, 430, false)).toEqual({ lines: 2, height: 176 });
+    expect(artworkTextLayout(2, 430, false)).toEqual(artworkTextLayout(1.75, 430, false));
+  });
+
+  it('keeps a short player on one line per field until the cover and second lines fit', () => {
+    expect(artworkTextLayout(1.75, 271, true).lines).toBe(1);
+    expect(artworkTextLayout(1.75, 272, true)).toEqual({ lines: 2, height: 176 });
+  });
+});
 
 describe('titleAroundCover', () => {
   // A cover flying from a 42 pt mini-player cover to a 360 pt one, the title beside it and then under it.

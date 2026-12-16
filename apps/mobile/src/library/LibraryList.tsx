@@ -2,10 +2,11 @@ import { useCallback, useImperativeHandle, useMemo, useRef, type ReactElement, t
 import { StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedRef, useAnimatedScrollHandler, type SharedValue } from 'react-native-reanimated';
 import type { Href } from 'expo-router';
+import { tileDownloadId } from '../downloads/model';
 import { gutter, shape } from '../material';
 import { CollectionGridRow, CollectionRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
-import { libraryRows, reuseRows, type LibraryRow } from './libraryRows';
+import { libraryRows, reuseRows, type LibraryGroup, type LibraryRow } from './libraryRows';
 import type { SongListProps } from './SongList';
 import { useSongListItems } from './songListRows';
 import { CollectionCover, songRowLead, type Collection } from './shared';
@@ -41,12 +42,11 @@ export type LibraryListProps = {
   onOpen: (href: Href) => void;
   /** Android: where the list is scrolled, for the top app bar over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
-  /** iOS: `items` in sections, each under its title when it has one (Pinned, Made for You), in place of one run of them. */
+  /** Collections in sections (Your Mixes, Made for You), in place of one run of `items`. */
   groups?: readonly LibraryGroup[];
 };
 
-/** iOS: a section of the Library's collections, under its title when it has one. */
-export type LibraryGroup = { id: string; title?: string; items: readonly Collection[] };
+export type { LibraryGroup } from './libraryRows';
 
 /** Rows drawn per batch, and screens' worth kept around the visible part. */
 const libraryBatch = 12;
@@ -58,7 +58,7 @@ const libraryRowKey = (row: LibraryRow) => row.key;
  * in a React Native list whose position the top app bar follows on the UI thread (`scrollY`).
  * On iOS the native list (`LibraryList.ios.tsx`) draws it.
  */
-export function LibraryList({ handle, mode, items, songs: songProps, showSongHeading, columns, tileSize: size, header, footer, onEndReached, contentTop, bottomInset, scrollY }: LibraryListProps) {
+export function LibraryList({ handle, mode, items, groups, songs: songProps, showSongHeading, columns, tileSize: size, header, footer, onEndReached, contentTop, bottomInset, scrollY }: LibraryListProps) {
   const collectionActions = useCollectionActions();
   const songs = useSongListItems(songProps);
   const list = useAnimatedRef<Animated.FlatList<LibraryRow>>();
@@ -68,10 +68,10 @@ export function LibraryList({ handle, mode, items, songs: songProps, showSongHea
   useImperativeHandle(handle, () => ({ scrollToTop: animated => list.current?.scrollToOffset({ offset: 0, animated }) }), [list]);
   const shownRows = useRef<readonly LibraryRow[]>([]);
   const rows = useMemo(() => {
-    const next = reuseRows(shownRows.current, libraryRows({ mode, items, songs: songs.data, columns, showSongHeading }));
+    const next = reuseRows(shownRows.current, libraryRows({ mode, items, groups, songs: songs.data, columns, showSongHeading }));
     shownRows.current = next;
     return next;
-  }, [columns, items, mode, showSongHeading, songs.data]);
+  }, [columns, groups, items, mode, showSongHeading, songs.data]);
   const renderSong = songs.renderItem;
   const renderRow = useCallback(({ item: row }: { item: LibraryRow }) => {
     switch (row.kind) {
@@ -80,12 +80,13 @@ export function LibraryList({ handle, mode, items, songs: songProps, showSongHea
       case 'heading': return <SectionHeader title={row.title} style={styles.songsHeading} />;
       // Tiles keyed by column, as their rows are by place (`libraryRows`): a tile shows the next item rather than being drawn again.
       case 'tiles': return <CollectionGridRow items={row.items.map((item, column) => ({
-        id: String(column), title: item.title, subtitle: item.subtitle, size,
+        id: String(column), title: item.title, subtitle: item.subtitle, size, downloadId: tileDownloadId(item.kind, item.key),
         cover: <CollectionCover item={item} size={size} radius={item.round ? size / 2 : shape.medium} />, href: item.href, preview: item.preview, dim: item.dim, pinned: item.pinned, actions: collectionActions(item),
       }))} />;
       // Placed as a song row is: the row pads its own cover in, as a song row does.
       case 'row': return <View style={styles.songs}>
         <CollectionRow title={row.item.title} subtitle={row.item.subtitle} size={56} dim={row.item.dim} pinned={row.item.pinned}
+          downloadId={tileDownloadId(row.item.kind, row.item.key)}
           cover={<CollectionCover item={row.item} size={56} radius={row.item.round ? 28 : shape.small} />} href={row.item.href} preview={row.item.preview} actions={collectionActions(row.item)} />
       </View>;
     }

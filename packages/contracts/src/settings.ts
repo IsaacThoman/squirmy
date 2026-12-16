@@ -103,8 +103,50 @@ const StoredAudioFormats = z.preprocess(
   z.array(AudioFormatRule),
 )
 
+/** Ten bands from 31 Hz to 16 kHz. A null preamp follows the largest boost. */
+export const EqualizerProfileInput = z.object({
+  name: z.string().trim().min(1).max(60).regex(/^[^\p{Cc}\p{Cs}]+$/u),
+  bandsDb: z.array(z.number().min(-12).max(12)).length(10),
+  preampDb: z.number().min(-12).max(6).nullable(),
+})
+export type EqualizerProfileInput = z.infer<typeof EqualizerProfileInput>
+
+export const EqualizerProfile = EqualizerProfileInput.extend({ id: Id })
+export type EqualizerProfile = z.infer<typeof EqualizerProfile>
+
+export type EqualizerProfileChange =
+  | { kind: 'create'; input: EqualizerProfileInput }
+  | { kind: 'update'; id: string; input: EqualizerProfileInput }
+  | { kind: 'delete'; id: string }
+
+/** Squirmy stores these on the server. Other servers use the same rules in local storage. */
+export function changeEqualizerProfiles(
+  profiles: readonly EqualizerProfile[],
+  change: EqualizerProfileChange,
+  newId: () => string,
+): { equalizerProfiles: EqualizerProfile[] } | { status: number; code: string; message: string } {
+  if (change.kind !== 'create' && !profiles.some(profile => profile.id === change.id)) {
+    return { status: 404, code: 'equalizer_profile_not_found', message: 'This profile no longer exists.' }
+  }
+  if (change.kind === 'delete') return { equalizerProfiles: profiles.filter(profile => profile.id !== change.id) }
+  const name = change.input.name.toLowerCase()
+  if (profiles.some(profile => (change.kind === 'create' || profile.id !== change.id) && profile.name.toLowerCase() === name)) {
+    return { status: 409, code: 'equalizer_profile_name_taken', message: 'You already have a profile with this name.' }
+  }
+  if (change.kind === 'update') {
+    return { equalizerProfiles: profiles.map(profile => profile.id === change.id ? { ...change.input, id: change.id } : profile) }
+  }
+  // Keep the settings document bounded. Each copy accompanies ordinary settings reads.
+  if (profiles.length >= 100) {
+    return { status: 409, code: 'too_many_equalizer_profiles', message: 'You can save up to 100 profiles. Delete one to make room.' }
+  }
+  return { equalizerProfiles: [...profiles, { ...change.input, id: newId() }] }
+}
+
 /** Per-user preferences, stored on the user row. */
 export const UserSettings = z.object({
+  /** Changed one profile at a time through /me/equalizer-profiles. */
+  equalizerProfiles: z.array(EqualizerProfile).optional(),
   normalization: NormalizationMode.default('auto'),
   normalizationTarget: NormalizationTarget.default(-18),
   dolbyAtmos: DolbyAtmosMode.default('auto'),

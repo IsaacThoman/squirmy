@@ -2,6 +2,8 @@ import {
   addRecentSearch, parseRecentSearches, recentSearchesStorageKey, removeRecentSearch, type RecentSearch,
 } from '@squirmy/client-core'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useExternalSession } from '@/auth/external-context'
+import { restoreRecents, savedRecents } from '@/auth/external-storage'
 
 /**
  * Results opened or played from Search, kept in this browser per user
@@ -45,10 +47,16 @@ function subscribe(listener: () => void) {
 
 export function useRecentSearches(userId: string) {
   const key = recentSearchesStorageKey(userId)
+  const external = useExternalSession()?.storage
   const json = useSyncExternalStore(subscribe, () => read(key), () => null)
-  const list = useMemo(() => parseRecentSearches(json), [json])
-  const add = useCallback((entry: RecentSearch) => write(key, JSON.stringify(addRecentSearch(parseRecentSearches(read(key)), entry))), [key])
-  const remove = useCallback((entryKey: string) => write(key, JSON.stringify(removeRecentSearch(parseRecentSearches(read(key)), entryKey))), [key])
+  const parse = useCallback((raw: string | null) => external ? restoreRecents(external, raw) : parseRecentSearches(raw), [external])
+  const list = useMemo(() => parse(json), [json, parse])
+  const edit = useCallback((change: (list: RecentSearch[]) => RecentSearch[]) => {
+    const next = change(parse(read(key)))
+    write(key, external ? savedRecents(external, next) : JSON.stringify(next))
+  }, [key, external, parse])
+  const add = useCallback((entry: RecentSearch) => edit(current => addRecentSearch(current, entry)), [edit])
+  const remove = useCallback((entryKey: string) => edit(current => removeRecentSearch(current, entryKey)), [edit])
   const clear = useCallback(() => write(key, null), [key])
   return { list, add, remove, clear }
 }

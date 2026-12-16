@@ -8,7 +8,7 @@ const fake = vi.hoisted(() => ({
   car: { connected: false, active: false, generation: 1, maxItems: 100, maxSections: 10 },
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
   usePlaybackState: vi.fn(() => ({
-    actions: {}, connection: 'online', current: null, hostControls: false,
+    actions: {}, connection: 'online', current: null,
     queue: { manual: [], queue: [], autoplayQueue: [], history: [], playedInCycle: [] },
     session: { activeDeviceId: null, shuffle: false, repeat: 'off', autoplay: false },
     track: undefined, thisDeviceId: 'd1',
@@ -121,7 +121,6 @@ describe('CarPlayController', () => {
     fake.usePlaybackState.mockReturnValue({
       actions: {}, connection: 'online',
       current: { id: 'e1', trackId: 't1', albumId: 'a1' } as unknown as null,
-      hostControls: false,
       queue: { manual: [], queue: [], autoplayQueue: [], history: [], playedInCycle: [] },
       session: { activeDeviceId: 'd1', shuffle: true, repeat: 'all', autoplay: false } as unknown as {
         activeDeviceId: null; shuffle: boolean; repeat: string; autoplay: boolean;

@@ -1,16 +1,16 @@
 # Keyboard shortcuts
 
-The web app's shortcuts, from `apps/web/src/player/shortcuts.ts`, the app shell (`apps/web/src/components/layout/AppShell.tsx`) and its components. Press **?** outside a field, menu or dialog to open the shortcut list, and **Settings → About** lists the main ones.
+Press **?** outside a field, menu or dialog to see the web app's shortcuts. **Settings → About** lists the main ones.
 
 ## Anywhere
 
-These work on every page once you are signed in, also while you type in a field. The key is Cmd (⌘) on a Mac and Ctrl elsewhere.
+These work on every page once you are signed in. Use Cmd (⌘) on a Mac and Ctrl elsewhere.
 
 | Key | Action |
 |---|---|
 | Ctrl+K or ⌘K | Open [search and commands](./web.md#search-and-commands), or close it |
 | Ctrl+F or ⌘F | Open search and commands. Pressed again while it is open, it is the browser's own Find |
-| Ctrl+B or ⌘B | Fold the sidebar to its rail of icons, or open it again. On a phone it opens and closes the drawer |
+| Ctrl+B or ⌘B | Fold or open the sidebar, or toggle the drawer on a phone |
 | Ctrl+, or ⌘, | Open **Settings** |
 
 ## Player
@@ -62,25 +62,42 @@ In full screen, while the controls are hidden, the first key only brings them ba
 
 ## Search and commands
 
+Open the [search box](./web.md#search-and-commands) with Ctrl+K or ⌘K. When you type a music search, Enter defaults to the best current result. If no result is ready, it opens **See all results** with what you typed. To run a command, select it or start with `>`.
+
 | Key | Action |
 |---|---|
-| ↑ / ↓ | Move through the results and commands, or through the places to go and the commands when nothing is typed |
-| Enter | Open the highlighted artist, album or place, play the highlighted song, or run the highlighted command |
-| > first | List commands alone, as `>shuffle` |
-| Escape | Close it |
+| ↑ / ↓ | Move through results, places and commands. Faded results from an earlier search are skipped |
+| Enter | Open the highlighted result or place, play a song on its own, or run the highlighted command |
+| `>` first | Search commands only, as in `>shuffle` |
+| Escape | Close the search box |
+
+## Search and Downloads pages
+
+| Key | Action |
+|---|---|
+| Enter after typing in the field | On **Search**, open or play the best current match. On **Downloads**, play the first playable match |
+| ↓ in the field | Focus the first result, skipping disabled downloads |
+| ↑ / ↓ on a result | Move between results. ↑ from the first returns to the field |
+| Home / End on a result | Go to the first or last result loaded |
+| Enter on a result | Open or play it |
+| Escape in the field | Clear the search |
+
+When you're offline and **Search** has no cached matches, Enter after typing opens **Search downloads** if available, keeping your words. In **Settings → Downloads**, Escape clears the search first. Press it again to close Settings.
+
+When you use an input method to compose text, it handles the arrows, Enter and Escape in search fields.
 
 ## Song lists
 
-In an album, a playlist, Liked Songs, an artist's top songs, your songs and the queue's lists of songs coming up. On the search page and in the queue a click plays a song, so there songs are picked with ⌘/Ctrl-click and Shift-click alone.
+You can select songs in albums, playlists, mixes, Liked Songs, an artist's top songs, your songs and the upcoming queue. In Search and the queue a click plays a song, so use Ctrl-click (⌘-click) or Shift-click to select.
 
 | Key | Action |
 |---|---|
 | Click | Pick a song (with a mouse; a tap plays it) |
 | Ctrl-click or ⌘-click | Add a song to what is picked, or take it out |
 | Shift-click | Pick every song from the last one clicked to this one |
-| ↑ / ↓ | Move to the song above or below (in the queue: move the song itself) |
+| ↑ / ↓ | Move focus between songs. In the queue, move the song itself, even into the next list at either end |
 | Shift+↑ / Shift+↓ | Pick the songs from the first one picked to the one above or below |
-| Ctrl+A or ⌘A | Pick every song in the list, from inside it or from the page around it |
+| Ctrl+A or ⌘A | Pick every song in the focused list, or the last list used when focus is on the page |
 | Escape | Let go of the songs picked |
 | Double-click | Play a song |
 | Context menu key, or Shift+F10 | Open the focused song's menu (the picked songs' menu, when it is one of them) |
@@ -97,10 +114,8 @@ In an album, a playlist, Liked Songs, an artist's top songs, your songs and the 
 
 | Where | Key | Action |
 |---|---|---|
-| A search field | Escape | Clear it |
+| Library, On this server or Find in playlist | Escape in the field | Clear the search |
 | Settings → Playback, **This browser's name** | Enter | Save the name |
 | Admin folder picker, path field | Enter | Open the typed path |
 | Admin server settings, a text field | Enter | Save the value |
 | The pop-out player's window | Space | Play or pause |
-
-There are no other single-key shortcuts.

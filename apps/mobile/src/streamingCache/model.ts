@@ -24,6 +24,8 @@ export type CacheRow = {
   descriptor: Omit<PlaybackDescriptor, 'url' | 'expiresAt'>;
   /** Enough to show the track with no connection. */
   track: TrackSummary | null;
+  /** A song block received when there was no track summary to patch. */
+  blocked?: boolean;
   addedAt: number;
   /** Null for a file fetched ahead that has not been played yet. */
   playedAt: number | null;

@@ -1,0 +1,400 @@
+import Combine
+import Foundation
+#if SWIFT_PACKAGE
+import SquirmyKit
+#endif
+
+/// Keep only a few invitations. A removed guest retains their revoked credential so
+/// rescanning the same code can't silently turn them into a different participant.
+struct JamMemory {
+  private let defaults: UserDefaults
+  private let key = "Squirmy.ListenTogether.joins"
+  private let latest = "Squirmy.ListenTogether.resume"
+
+  init(_ defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+  private var records: [[String: String]] { defaults.array(forKey: key) as? [[String: String]] ?? [] }
+  var lastURL: URL? { defaults.string(forKey: latest).flatMap(URL.init(string:)) }
+
+  func token(for invite: JamInvitation) -> String? {
+    records.first { $0["url"] == invite.url.absoluteString }?["token"]
+  }
+
+  func remember(_ invite: JamInvitation, token: String) {
+    let keyURL = invite.url.absoluteString
+    var saved = records.filter { $0["url"] != keyURL }
+    saved.insert(["url": keyURL, "token": token], at: 0)
+    defaults.set(Array(saved.prefix(8)), forKey: key)
+    defaults.set(keyURL, forKey: latest)
+  }
+
+  func finish(_ invite: JamInvitation, removed: Bool) {
+    if lastURL == invite.url { defaults.removeObject(forKey: latest) }
+    if !removed {
+      defaults.set(records.filter { $0["url"] != invite.url.absoluteString }, forKey: key)
+    }
+  }
+}
+
+/// An entry's album determines its cover. Repeated songs share a summary.
+struct JamTrackKey: Hashable, Sendable, Encodable {
+  let id: String
+  let albumId: String?
+
+  init(_ entry: QueueEntry) {
+    id = entry.trackId
+    albumId = entry.albumId
+  }
+}
+
+/// Visible rows refresh their own metadata on a host Library change, without
+/// refetching the entire queue or forgetting the artwork while they wait.
+struct JamSummaryRequest: Hashable {
+  let track: JamTrackKey?
+  let revision: Int
+}
+
+extension TrackSummary {
+  /// The server masks on-demand and restricted tracks the host cannot play.
+  var playableInJam: Bool { availability != .none && !blocked }
+}
+
+@MainActor
+final class JamClient: ObservableObject {
+  let invitation: JamInvitation
+  private let memory: JamMemory
+  private(set) var api: JamAPI
+  private(set) var participant: String?
+  private var commandTail: Task<Void, Never>?
+  private var clockOffset = 0.0
+  private var hydration: Task<Void, Never>?
+  private var pending = Set<JamTrackKey>()
+  private var stale = Set<JamTrackKey>()
+  private var heartWrites = Set<String>()
+
+  @Published private(set) var live: JamSnapshot?
+  @Published private(set) var disconnected = false
+  @Published private(set) var ended: JamFailure?
+  @Published private(set) var undoID: String?
+  @Published private(set) var confirmation: String?
+  @Published private var hearts: [String: Bool] = [:]
+  @Published private(set) var libraryRevision = 0
+  @Published var playlistPicker: JamPlaylistPicker?
+  @Published private var tracks = [JamTrackKey: TrackSummary]()
+  @Published var notice: String?
+  private var dismiss: Task<Void, Never>?
+
+  init(_ invitation: JamInvitation, memory: JamMemory = JamMemory(), session: URLSession? = nil) {
+    self.invitation = invitation
+    self.memory = memory
+    api = JamAPI(invitation, session: session)
+  }
+
+  var name: String? { live?.members.first { $0.userId == participant }?.name }
+  var connected: Bool { live != nil && !disconnected && ended == nil }
+  var canEditLibrary: Bool { connected && live?.allowLibraryEdits == true }
+  var hostLibrary: String { "\(live?.hostName ?? "Host")’s Library" }
+
+  func position(at date: Date) -> Double {
+    guard let live else { return 0 }
+    return positionAt(live.state, date.timeIntervalSince1970 * 1000 + clockOffset)
+  }
+
+  /// The SwiftUI scene owns this task. Waking starts with an immediate snapshot,
+  /// then waits on the known version. A failed connection never replays edits.
+  func follow() async {
+    if !pending.isEmpty { scheduleHydration() }
+    var wait = false
+    var retry = 1
+    while !Task.isCancelled && ended == nil {
+      do {
+        let update: JamSnapshot
+        if api.token == nil {
+          let joined = try await api.join(resume: memory.token(for: invitation))
+          guard ended == nil, !Task.isCancelled else { return }
+          api.token = joined.guestToken
+          participant = joined.participantId
+          memory.remember(invitation, token: joined.guestToken)
+          update = joined.snapshot
+        } else {
+          update = try await api.snapshot(after: wait ? live?.version : nil, queueVersion: live?.queueVersion,
+                                          libraryVersion: live?.libraryVersion)
+        }
+        guard !Task.isCancelled && ended == nil else { return }
+        try accept(update, received: Date())
+        if disconnected && !pending.isEmpty { scheduleHydration() }
+        disconnected = false
+        retry = 1
+        wait = true
+      } catch {
+        if Task.isCancelled || ended != nil { return }
+        if let failure = error as? JamFailure, failure.terminal {
+          finish(failure)
+          return
+        }
+        disconnected = true
+        wait = false
+        try? await Task.sleep(for: .seconds(retry))
+        retry = min(retry * 2, 10)
+      }
+    }
+  }
+
+  func accept(_ update: JamSnapshot, received: Date) throws {
+    guard update.version >= (live?.version ?? -1),
+          (update.libraryVersion ?? -1) >= (live?.libraryVersion ?? -1) else { return }
+    var complete = update
+    if complete.queue == nil {
+      guard let live, live.queueVersion == update.queueVersion else { throw URLError(.cannotParseResponse) }
+      complete.queue = live.queue
+    }
+    clockOffset = update.serverTime - received.timeIntervalSince1970 * 1000
+    if let entry = update.state.current, live?.state.current?.state == .preparing && entry.state == .ready {
+      request(entry, refresh: true)
+    }
+    if tracks.count > 2_500, update.queueVersion != live?.queueVersion, let queue = update.queue {
+      var keep = Set(UpcomingList.allCases.flatMap { $0.entries(in: queue).map(JamTrackKey.init) })
+      if let current = update.state.current { keep.insert(JamTrackKey(current)) }
+      tracks = tracks.filter { keep.contains($0.key) }
+    }
+    if let live, update.libraryVersion != live.libraryVersion || update.allowLibraryEdits != live.allowLibraryEdits {
+      refreshLibrary()
+    }
+    live = complete
+    if complete.allowLibraryEdits != true { playlistPicker = nil }
+  }
+
+  func summaryRequest(_ entry: QueueEntry?) -> JamSummaryRequest {
+    JamSummaryRequest(track: entry.map(JamTrackKey.init), revision: libraryRevision)
+  }
+
+  func summary(_ entry: QueueEntry?) -> TrackSummary? {
+    entry.flatMap { tracks[JamTrackKey($0)] }
+  }
+
+  /// Rows request only what is visible, including after a jump deep into a long queue.
+  func request(_ entry: QueueEntry, refresh: Bool = false) {
+    let key = JamTrackKey(entry)
+    guard (refresh || tracks[key] == nil || stale.contains(key)) && api.token != nil else { return }
+    pending.insert(key)
+    scheduleHydration()
+  }
+
+  private func scheduleHydration() {
+    guard hydration == nil else { return }
+    hydration = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(20))
+      await self?.hydrate()
+    }
+  }
+
+  private func hydrate() async {
+    defer { hydration = nil }
+    while !pending.isEmpty && !Task.isCancelled {
+      let batch = Array(pending.prefix(500))
+      pending.subtract(batch)
+      do {
+        let revision = libraryRevision
+        let answer = try await api.summaries(batch)
+        guard !Task.isCancelled, ended == nil else { return }
+        guard revision == libraryRevision else {
+          pending.formUnion(batch)
+          continue
+        }
+        var updates = [JamTrackKey: TrackSummary]()
+        // The API keeps request order but omits missing tracks, and follows merged ids.
+        var index = 0
+        for (requested, summary) in zip(answer.requestedIds, answer.tracks) {
+          while index < batch.count && batch[index].id != requested { index += 1 }
+          if index == batch.count { break }
+          updates[batch[index]] = summary
+          index += 1
+        }
+        for item in batch where updates[item] == nil {
+          updates[item] = TrackSummary(id: item.id, title: "Song Unavailable", artistCredit: "", availability: .none)
+        }
+        stale.subtract(batch)
+        tracks.merge(updates) { _, latest in latest }
+      } catch {
+        if Task.isCancelled || ended != nil { return }
+        if let failure = error as? JamFailure, failure.terminal {
+          finish(failure)
+          return
+        }
+        pending.formUnion(batch)
+        Task { [weak self] in
+          try? await Task.sleep(for: .seconds(3))
+          if let self, self.connected { self.scheduleHydration() }
+        }
+        return
+      }
+    }
+  }
+
+  private func refreshLibrary() {
+    stale = Set(tracks.keys)
+    hearts = hearts.filter { heartWrites.contains($0.key) }
+    libraryRevision += 1
+  }
+
+  func liked(_ item: JamSave) -> Bool { hearts[item.key] ?? item.liked }
+
+  /// Show a save on every copy together. Serialize repeated taps on the same
+  /// heart. A refused edit restores the host's value and leaves playback alone.
+  func toggle(_ item: JamSave) {
+    guard canEditLibrary else { return }
+    let previous = liked(item)
+    hearts[item.key] = !previous
+    guard heartWrites.insert(item.key).inserted else { return }
+    Task { [weak self] in
+      guard let self else { return }
+      var saved = previous
+      defer {
+        self.heartWrites.remove(item.key)
+        if !self.canEditLibrary { self.hearts[item.key] = nil }
+      }
+      // A second tap may arrive before the first reaches the host.
+      while let desired = self.hearts[item.key], desired != saved {
+        let success: Void? = await self.editLibrary { try await $0.like(item, liked: desired) }
+        if success == nil {
+          if self.ended == nil { self.hearts[item.key] = saved }
+          return
+        }
+        saved = desired
+      }
+    }
+  }
+
+  /// Never replay a guest edit after reconnecting. The host can switch to
+  /// view only, remove a guest or end the session while the editor is open.
+  func editLibrary<Result: Sendable>(_ edit: (JamAPI) async throws -> Result) async -> Result? {
+    guard canEditLibrary, !Task.isCancelled else { return nil }
+    let revision = libraryRevision
+    do {
+      let result = try await edit(api)
+      guard ended == nil, !Task.isCancelled else { return nil }
+      if libraryRevision == revision { refreshLibrary() }
+      return result
+    } catch {
+      if let failure = error as? JamFailure, failure.code == "library_read_only" {
+        live?.allowLibraryEdits = false
+        playlistPicker = nil
+      }
+      if !Task.isCancelled { report(error) }
+      return nil
+    }
+  }
+
+  func send(_ command: SessionCommand) {
+    guard command.isValid && !command.playHere else { return }
+    switch command {
+    case .transfer, .trackEnded, .clearHistory, .setVolume: return
+    case .seek: submit(command, ifEntryId: live?.state.current?.id)
+    case .moveInQueue: submit(command, undoable: true, feedback: "Moved in Queue")
+    case .removeFromQueue: submit(command, undoable: true, feedback: "Removed from Queue")
+    case .clearQueue: submit(command, undoable: true, feedback: "Queue Cleared")
+    case .enqueue(_, let placement): submit(command, undoable: true, feedback: placement == .next ? "Playing Next" : "Added to Queue")
+    case .playTracks, .continueFrom: submit(command, resetsUndo: true)
+    case .undo: submit(command, resetsUndo: true, feedback: "Undone")
+    default: submit(command)
+    }
+  }
+
+  func volume(_ value: Double, ifOutputId: String? = nil) {
+    submit(GuestVolume(value: min(1, max(0, value))), ifOutputId: ifOutputId ?? live?.outputId)
+  }
+
+  func seek(_ value: Double, ifEntryId: String) {
+    if live?.state.current?.id == ifEntryId { send(.seek(positionMs: value)) }
+  }
+
+  func move(_ entry: QueueEntry, to list: UpcomingList, index: Int) {
+    submit(QueueMove(entryId: entry.id, toIndex: max(0, index), toList: list), undoable: true, feedback: "Moved in Queue")
+  }
+
+  func queue(_ entry: QueueEntry, in list: UpcomingList, placement: EnqueuePlacement) {
+    if list == .manual {
+      move(entry, to: .manual, index: placement == .next ? 0 : max(0, (live?.queue?.manual.count ?? 1) - 1))
+    } else if let track = summary(entry), track.playableInJam {
+      send(.enqueue(tracks: [.init(track: track)], placement: placement))
+    }
+  }
+
+  /// HTTP requests may otherwise overtake one another (two skips, a move and its undo).
+  private func submit(_ command: some Encodable & Sendable, undoable: Bool = false, resetsUndo: Bool = false,
+                      feedback: String? = nil, ifOutputId: String? = nil, ifEntryId: String? = nil) {
+    guard connected else { return }
+    let envelope = JamCommand(commandId: UUID().uuidString, command: command, ifOutputId: ifOutputId, ifEntryId: ifEntryId)
+    let previous = commandTail
+    commandTail = Task { [weak self] in
+      await previous?.value
+      guard let self, self.connected && !Task.isCancelled, envelope.stillApplies(to: self.live) else { return }
+      do {
+        try await self.api.command(envelope)
+        guard !Task.isCancelled && self.ended == nil else { return }
+        self.notice = nil
+        if let feedback { self.confirm(feedback) }
+        if undoable { self.undoID = envelope.commandId }
+        if resetsUndo { self.undoID = nil }
+      } catch {
+        if resetsUndo { self.undoID = nil }
+        self.report(error)
+      }
+    }
+  }
+
+  private func confirm(_ message: String) {
+    confirmation = message
+    dismiss?.cancel()
+    dismiss = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(5))
+      if !Task.isCancelled { self?.confirmation = nil }
+    }
+  }
+
+  func rename(_ name: String) async {
+    guard connected else { return }
+    do {
+      try await api.name(name)
+      notice = nil
+    } catch { report(error) }
+  }
+
+  func leave() async {
+    guard ended == nil else { return }
+    let connection = api
+    finish(JamFailure(code: "left", message: "You left Listen Together."))
+    if connection.token != nil {
+      try? await connection.leave()
+    }
+  }
+
+  private func report(_ error: Error) {
+    guard ended == nil else { return }
+    if let failure = error as? JamFailure {
+      if failure.terminal { finish(failure) } else { notice = failure.errorDescription }
+    } else {
+      notice = "Couldn’t reach the host. Try again."
+    }
+  }
+
+  private func finish(_ failure: JamFailure) {
+    memory.finish(invitation, removed: failure.code == "jam_removed")
+    ended = failure
+    commandTail?.cancel()
+    hydration?.cancel()
+    pending.removeAll()
+    stale.removeAll()
+    tracks.removeAll()
+    hearts.removeAll()
+    heartWrites.removeAll()
+    playlistPicker = nil
+    api.token = nil
+    live = nil
+    participant = nil
+    notice = nil
+    dismiss?.cancel()
+    confirmation = nil
+    undoID = nil
+  }
+}

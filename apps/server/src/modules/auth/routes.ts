@@ -19,6 +19,7 @@ import { getServerSettings } from '../../lib/settings.js'
 import { getVersion } from '../../lib/version.js'
 import { disconnectSockets, invalidate } from '../../realtime/index.js'
 import { getAcquisitionPolicy } from '../acquisition/policy.js'
+import { remotes } from '../sessions/service.js'
 import {
   authenticationOptions, deletePasskey, listPasskeys, registerPasskey, registrationOptions, relyingParty, renamePasskey, verifyPasskeySignIn,
 } from './passkeys.js'
@@ -314,6 +315,7 @@ export async function authRoutes(app: FastifyInstance) {
     // The same deletion as an admin's: the last admin is checked again under its lock.
     if (!await deleteAccount(user.id)) throw unauthorized()
     await disconnectSockets(user.id)
+    await remotes.endForUser(user.id, true)
     await invalidate('admins', [queryKeys.adminUsers()])
     reply.clearCookie(SESSION_COOKIE, { path: '/' })
     return { ok: true }

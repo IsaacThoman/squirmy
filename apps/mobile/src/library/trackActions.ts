@@ -1,5 +1,5 @@
 import { planChanges } from '@squirmy/client-core';
-import type { ShareExpiry, TrackSummary } from '@squirmy/contracts';
+import { queryKeys, type ShareExpiry, type TrackSummary } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
@@ -13,7 +13,6 @@ import { useCanPlay, useDownloadManager, useTrackDownload, useViewer } from '../
 import { songsId, type TrackDownload } from '../downloads/model';
 import { useCurrentTrackState, usePlaybackActions } from '../playback';
 import { usePlayerTransition } from '../player/transition';
-import { useQueueEdits } from '../player/useQueueEdits';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import { useCapabilities } from './capabilities';
 import { pageHref } from './links';
@@ -34,23 +33,30 @@ export function useSetRating() {
   const capabilities = useCapabilities();
   const queryClient = useQueryClient();
   const tracks = useTrackStore();
+  const { emitExternalInvalidation } = useRealtime();
   const sequence = useRef(new Map<string, number>());
   return useCallback((track: TrackSummary, stars: number) => {
     if (!api || !capabilities.ratings) return;
     const token = (sequence.current.get(track.id) ?? 0) + 1;
     sequence.current.set(track.id, token);
-    const patch = (rating: number | null) => {
-      const plan = planChanges([{ kind: 'patch', entity: 'track', id: track.id, fields: { rating } }]);
+    const linked = api.external?.ratingFavorites;
+    const patch = (rating: number | null, liked: boolean) => {
+      const plan = planChanges([{ kind: 'patch', entity: 'track', id: track.id, fields: linked ? { rating, liked } : { rating } }]);
       tracks.patch(plan.patches);
       applyChanges(queryClient, plan, { own: true });
     };
-    patch(stars || null);
-    api.userdata.rate('track', track.id, stars).catch(() => {
+    patch(stars || null, stars >= 4);
+    api.userdata.rate('track', track.id, stars).then(() => {
+      if (!linked || sequence.current.get(track.id) !== token) return;
+      const keys = [queryKeys.likes(), queryKeys.home(), queryKeys.library()];
+      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      emitExternalInvalidation([queryKeys.likes()], { trackId: track.id, liked: stars >= 4 });
+    }, () => {
       if (sequence.current.get(track.id) !== token) return;
-      patch(track.rating ?? null);
+      patch(track.rating ?? null, track.liked);
       playbackStatus.report({ message: `Couldn’t rate “${track.title}”` });
     });
-  }, [api, capabilities.ratings, queryClient, tracks]);
+  }, [api, capabilities.ratings, emitExternalInvalidation, queryClient, tracks]);
 }
 
 /** Whether the track was downloaded on its own, as opposed to with an album or playlist. */
@@ -159,7 +165,6 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   const likeFailure = useLikeFailure('track', track?.id);
   const wantFailure = useWantFailure(track?.id);
   const playlists = usePlaylistActions();
-  const edits = useQueueEdits();
   const { perform } = useTrackActionRunner();
   if (!track) return [];
   const playlist = options.playlist && {
@@ -172,11 +177,6 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
     canDownload: capabilities.canDownload, blocks: capabilities.blocks, similarSongs: capabilities.similarTrack, playlists: capabilities.playlists,
   },
     { playlist, album: options.album, artist: options.artist, continueHere: options.continueHere })
-    .filter(action => {
-      if ((action.id === 'play' || action.id === 'resume') && !edits.control) return false;
-      if ((action.id === 'next' || action.id === 'last') && !edits.enqueue) return false;
-      return true;
-    })
     .map(function bind(action): TrackAction {
       return {
         ...action,

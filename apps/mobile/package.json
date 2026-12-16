@@ -28,6 +28,7 @@
     "engine.io-client": "~6.6.1",
     "expo": "~58.0.26",
     "expo-blur": "~58.0.6",
+    "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
     "expo-dev-client": "~58.0.21",
     "expo-device": "~58.0.5",

@@ -1,12 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from 'react'
 import type { BrowserEngine } from './types'
 
-export type EngineSlot = { engine: BrowserEngine; replace: (engine: BrowserEngine | null) => void }
+export type EngineSlot = { engine: BrowserEngine; outputDevice?: string; replace: (engine: BrowserEngine | null) => void }
 
 export const EngineContext = createContext<EngineSlot | null>(null)
 
 export function useEngine(): BrowserEngine | null {
   return useContext(EngineContext)?.engine ?? null
+}
+
+/** The output that accepted playback. The browser may have fallen back to its default. */
+export function useOutputDevice(): string {
+  return useContext(EngineContext)?.outputDevice ?? ''
 }
 
 /** Makes `engine` the page's engine while the calling component is mounted (the dev page's instrumented one). */

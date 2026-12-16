@@ -1,9 +1,10 @@
 import 'expo-sqlite/localStorage/install';
 
 import Storage from 'expo-sqlite/kv-store';
+import { saveRecentSearches } from './recentSearches';
 
 /** Things kept for one account (a server and user) in app storage, and the device's own settings. */
-type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLimit' | 'playbackEngine' | 'equalizer' | 'crossfade' | 'smartTransitions'
+type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLimit' | 'playbackEngine' | 'equalizer' | 'equalizerOutputs' | 'crossfade' | 'smartTransitions'
   | 'plays' | 'queueHeaders'
   | 'libraryView' | 'libraryCategory'
   | 'tabBarMinimizes'
@@ -13,7 +14,7 @@ type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLim
   | 'tvIdleReturn'
   | 'audioFormatsCache'
   | 'audioFormatsDownloads';
-const accountNames: readonly ItemName[] = ['likes', 'session', 'sessionQueue', 'plays', 'audioFormatsCache', 'audioFormatsDownloads'];
+const accountNames: readonly ItemName[] = ['equalizerOutputs', 'likes', 'session', 'sessionQueue', 'plays', 'audioFormatsCache', 'audioFormatsDownloads'];
 
 /** JSON kept for one account, or for the device as `account`. Reads that fail return null; writes that fail are dropped. */
 export function accountItem<T>(name: ItemName, account: string) {
@@ -45,8 +46,9 @@ export function accountItem<T>(name: ItemName, account: string) {
   };
 }
 
-/** Removes everything `accountItem` kept for `account`, on sign-out. */
+/** Forget account data on explicit removal or deletion. Signing out keeps it for the next sign-in. */
 export function removeAccountItems(account: string): void {
+  saveRecentSearches(account, null);
   for (const name of accountNames) {
     try {
       globalThis.localStorage?.removeItem(`squirmy.${name}.v1:${account}`);

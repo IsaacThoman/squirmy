@@ -8,6 +8,21 @@ const item = (key: string) => ({ key, title: key }) as unknown as Collection;
 const songs = songRows({ tracks: [{ id: 't1', title: 'Song' } as unknown as TrackSummary] });
 
 describe('libraryRows', () => {
+  it.each(['grid', 'list'] as const)('keeps saved and daily sections separate in %s mode', mode => {
+    const groups = [
+      { id: 'saved', title: 'Your mixes', items: [item('mine')] },
+      { id: 'empty', title: 'Unused', items: [] },
+      { id: 'made', title: 'Made for you', items: [item('today'), item('evening')] },
+    ];
+    const rows = libraryRows({ mode, items: [item('mine')], groups, songs: [], columns: 3 });
+    expect(rows.map(row => row.key)).toEqual(mode === 'grid'
+      ? ['heading:saved', 'tiles:saved:0', 'heading:made', 'tiles:made:0']
+      : ['heading:saved', 'mine', 'heading:made', 'today', 'evening']);
+    expect(rows.flatMap(row => row.kind === 'heading' ? [row.title] : [])).toEqual(['Your mixes', 'Made for you']);
+    const after = reuseRows(rows, libraryRows({ mode, items: [], groups: groups.slice(2), songs: [], columns: 3 }));
+    expect(after[1]).toBe(rows[3]);
+  });
+
   it('lists the songs found after the collections, under a Songs heading', () => {
     const rows = libraryRows({ mode: 'grid', items: [item('a'), item('b'), item('c')], songs, columns: 2 });
     expect(rows.map(row => row.kind)).toEqual(['tiles', 'tiles', 'heading', 'song']);

@@ -1,5 +1,5 @@
 import { createInitialSession, splitSession } from '@squirmy/client-core';
-import type { QueueEntry, SessionCommand, SessionState, TrackSummary } from '@squirmy/contracts';
+import type { JamAck, JamRequest, QueueEntry, SessionCommand, SessionState, TrackSummary } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { beforeEach, vi } from 'vitest';
@@ -21,9 +21,10 @@ export const entry = (track: TrackSummary, state: QueueEntry['state'] = 'ready')
 function initial() {
   const { state, queue } = splitSession(createInitialSession());
   const session: SessionState = { ...state, current: entry(song) };
-  return { session, queue, canSetSleepTimer: true, canSetRate: true,
+  return { session, queue, canSetSleepTimer: true, canSetRate: true, canJam: true, detached: false,
     isActiveDevice: true, connection: 'online', devices: [], outage: null, signal: null };
 }
+export const jamRequest = vi.fn<(request: JamRequest) => Promise<JamAck>>();
 let snapshot = initial();
 const sessionListeners = new Set<() => void>();
 export function changeSession(patch: Partial<SessionState>) {
@@ -50,6 +51,7 @@ vi.mock('@squirmy/client-core', async original => ({
   ...await original<typeof import('@squirmy/client-core')>(),
   // Feed the provider session snapshots without starting a socket or an audio device.
   SessionClient: class {
+    jam = jamRequest;
     getSnapshot = () => snapshot;
     subscribe = (change: () => void) => subscribe(sessionListeners, change);
     dispatch(command: SessionCommand) {
@@ -91,6 +93,7 @@ vi.mock('../src/player/engine', () => ({
   supportedCodecs: () => new Set(['flac', 'aac', 'mp3']),
 }));
 vi.mock('../src/player/engine/launchCheck', () => ({ runLaunchCheck: () => {} }));
+vi.mock('../src/data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: () => {} }) }));
 vi.mock('../src/player/engine/output', () => ({ followOutputSettings: unsubscribe }));
 vi.mock('../src/player/savedSession', () => ({ loadSession: () => null, sessionSaver: unsubscribe }));
 vi.mock('../src/carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: unsubscribe }));
@@ -99,6 +102,7 @@ vi.mock('../modules/now-playing', () => ({ default: null, SystemVolume: null }))
 vi.mock('../src/dialog', () => ({}));
 
 beforeEach(() => {
+  jamRequest.mockReset();
   snapshot = initial();
   offline = false;
 });

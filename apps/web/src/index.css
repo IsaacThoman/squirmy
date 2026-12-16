@@ -117,11 +117,6 @@
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
-  /*
-   * Text for music that does not play: muted text a quarter of the way to the page, still 3:1 on
-   * the page, cards and the sidebar in every theme (color-themes.test.ts), so it reads as gray
-   * without going faint.
-   */
   /* Secondary words over an artwork tint (collection headers): see headerTints in lib/color-themes.ts. */
   --color-tint-muted-foreground: color-mix(in oklab, var(--foreground) 80%, var(--background));
   /*
@@ -130,8 +125,6 @@
    * fill would take the color of what is behind it, and fell under 4.5:1 on tinted strips.
    */
   --color-primary-hover: color-mix(in srgb, var(--primary) 88%, var(--foreground));
-  /* Over a cover's backdrop the artwork palette sets its own gray (`artworkVariables`, lib/backdrop.ts). */
-  --color-faded-foreground: var(--faded-foreground, color-mix(in oklab, var(--muted-foreground) 75%, var(--background)));
   /*
    * The format pill (`FormatPill`): the text at client-core's `formatPillAlpha` (12% fill, 85%
    * label). Over a cover's backdrop the artwork palette sets both (`artworkVariables`).

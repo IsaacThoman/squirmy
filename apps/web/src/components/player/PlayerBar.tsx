@@ -1,5 +1,5 @@
 import { ChevronUp, Ellipsis, Heart, ListMusic, ListStart, MessageSquareQuote, MonitorSpeaker, Music2, PictureInPicture2 } from 'lucide-react'
-import { useLayoutEffect, useState, type DragEvent, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Cover } from '@/components/music/Cover'
@@ -10,7 +10,7 @@ import { errorMessage } from '@/api/errors'
 import { draggedMusic } from '@/lib/drag'
 import { cn } from '@/lib/utils'
 import { useDroppedMusic } from '@/player/use-dropped-music'
-import { hostControls, playingElsewhere, useJamRights, usePosition, type Player } from '@/player/player-context'
+import { playingElsewhere, usePosition, type Player } from '@/player/player-context'
 import { STILL_LOADING_LABEL, useLoadingSpinner, useStillLoading } from '@/player/use-still-loading'
 import { DevicesPopover } from './Devices'
 import { JamButton } from './ListenTogether'
@@ -19,7 +19,7 @@ import { SleepTimerChip } from './SleepTimer'
 import { PlaybackSpeedChip } from './PlaybackSpeed'
 import { SongContextMenu } from './SongMenu'
 import { progressPosition } from './progress'
-import { PlayPauseButton, SeekBar, touchTarget, TransportButtons, VolumeControl } from './Transport'
+import { PlayPauseButton, RepeatButton, SeekBar, ShuffleButton, touchTarget, TransportButtons, VolumeControl } from './Transport'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
 
 /** The bar is the sidebar's color, so what is hovered in it takes the sidebar's hover color. */
@@ -32,6 +32,8 @@ const NOW_PLAYING_FITS = 704
 const POP_OUT_FITS = 1120
 /** Below this the bar stacks the transport under the song, so the title and credit keep their room. */
 const ONE_ROW_FITS = 576
+// The transport and both side groups change from 32 px buttons to 44 px touch targets.
+const TOUCH_ALLOWANCE = 128
 
 export type PlayerChromeProps = {
   player: Player
@@ -52,22 +54,31 @@ export type PlayerChromeProps = {
  * Before it is measured (or where nothing measures, as in tests) the bar counts as wide.
  */
 function useBarSize(element: HTMLElement | null) {
-  const [size, setSize] = useState({ width: Infinity, short: false })
+  const [size, setSize] = useState({ width: Infinity, short: false, inlineChips: true })
   useLayoutEffect(() => {
     if (!element || typeof ResizeObserver === 'undefined') return
     const short = window.matchMedia('(orientation: landscape) and (max-height: 32rem)')
+    const touch = window.matchMedia('(pointer: coarse)')
+    const chips = element.querySelector<HTMLElement>('[data-active-controls]')!
     // The bar resizes on every frame of the sidebar's fold; it renders again only when that changes what fits.
     const measure = () => {
-      const next = { width: element.clientWidth || Infinity, short: short.matches }
-      setSize(size => (sameFit(size.width, next.width) && size.short === next.short ? size : next))
+      const room = (element.clientWidth || Infinity) - (touch.matches ? TOUCH_ALLOWANCE : 0)
+      // Base placement on the full width so hiding a chip cannot make it reappear in a loop.
+      const inlineChips = room >= NOW_PLAYING_FITS
+      const width = inlineChips && chips.offsetWidth ? room - chips.offsetWidth - 4 : room
+      setSize(size => sameFit(size.width, width) && size.short === short.matches && size.inlineChips === inlineChips
+        ? size : { width, short: short.matches, inlineChips })
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
+    observer.observe(chips)
     short.addEventListener('change', measure)
+    touch.addEventListener('change', measure)
     return () => {
       observer.disconnect()
       short.removeEventListener('change', measure)
+      touch.removeEventListener('change', measure)
     }
   }, [element])
   return size
@@ -87,16 +98,14 @@ function sameFit(a: number, b: number) {
  */
 /**
  * Songs or a card dropped on the player play next: the bar says so while they are over it, and
- * the status line once they are in. In someone's jam it takes them only where the jam lets
- * everyone add songs, and the status line says they were added for everyone.
+ * the status line once they are in.
  */
 function usePlayNextDrop(player: PlayerChromeProps['player']) {
   const songsOf = useDroppedMusic()
-  const rights = useJamRights()
   const [over, setOver] = useState(false)
   const handlers = {
     onDragOver: (event: DragEvent) => {
-      if (!rights.add || !draggedMusic(event)) return
+      if (!draggedMusic(event)) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
       setOver(true)
@@ -107,7 +116,7 @@ function usePlayNextDrop(player: PlayerChromeProps['player']) {
     onDrop: (event: DragEvent) => {
       const music = draggedMusic(event)
       setOver(false)
-      if (!music || !rights.add) return
+      if (!music) return
       event.preventDefault()
       songsOf(music).then(
         tracks => player.controls.enqueue(tracks, 'next'),
@@ -124,7 +133,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
   const elsewhere = playingElsewhere(state)
   const late = useStillLoading(item?.entry, state.waiting)
   const [section, setSection] = useState<HTMLElement | null>(null)
-  const { width, short } = useBarSize(section)
+  const { width, short, inlineChips } = useBarSize(section)
   const stacked = width < ONE_ROW_FITS && !short
   const volumeFits = width >= VOLUME_FITS
   const nowPlayingFits = width >= NOW_PLAYING_FITS
@@ -133,6 +142,12 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
   // keeps some room: they are behind More, and Now Playing has them.
   const lyricsFit = stacked || width >= ONE_ROW_FITS
   const heartFits = lyricsFit
+  const transportDisabled = !item
+  const chips = <>
+    <PlaybackSpeedChip player={player} />
+    <SleepTimerChip player={player} />
+    <JamButton player={player} />
+  </>
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
   const drop = usePlayNextDrop(player)
   const popOutButton = onTogglePopOut && (
@@ -157,9 +172,13 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
         data-layout={stacked ? 'stacked' : 'row'}
         className={cn(
           'grid items-center border-t px-4',
-          stacked
-            ? 'grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 pb-2 pt-3'
-            : 'h-[4.5rem] pointer-coarse:h-[5.75rem] grid-cols-[minmax(0,1.3fr)_minmax(10rem,1fr)_auto] gap-3 @[36rem]:grid-cols-[minmax(0,1fr)_minmax(12rem,1.2fr)_auto] @[36rem]:gap-4 @[44rem]:grid-cols-[minmax(14rem,1fr)_minmax(0,36rem)_minmax(14rem,1fr)] @[62rem]:grid-cols-[minmax(17rem,1fr)_minmax(0,36rem)_minmax(17rem,1fr)]',
+          stacked ? 'grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 pb-2 pt-3' : [
+            'h-[4.5rem] gap-4 pointer-coarse:h-[5.75rem]',
+            !lyricsFit ? 'grid-cols-[minmax(0,1.3fr)_minmax(10rem,1fr)_auto] gap-3'
+              : !nowPlayingFits ? 'grid-cols-[minmax(0,1fr)_12rem_auto] pointer-coarse:grid-cols-[minmax(0,1fr)_15.25rem_auto]'
+              : volumeFits ? 'grid-cols-[minmax(17rem,1fr)_minmax(0,36rem)_minmax(max-content,1fr)]'
+              : 'grid-cols-[minmax(14rem,1fr)_minmax(0,36rem)_minmax(max-content,1fr)]',
+          ],
         )}
       >
         {song(<div className="flex min-w-0 items-center gap-3">
@@ -201,14 +220,12 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
         </div>)}
 
         <div className={cn('flex min-w-0 flex-col items-center gap-0.5', stacked && 'col-span-2 row-start-2')}>
-          <TransportButtons player={player} disabled={!item || hostControls(state)} modeClassName={stacked ? undefined : 'hidden @[36rem]:inline-flex'} />
-          <SeekBar durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(state)} />
+          <TransportButtons player={player} disabled={transportDisabled} hideModes={!lyricsFit} />
+          <SeekBar durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item} />
         </div>
 
         <div className={cn('flex min-w-0 items-center justify-end gap-1', stacked && 'col-start-2 row-start-1')}>
-          <PlaybackSpeedChip player={player} />
-          <SleepTimerChip player={player} />
-          <JamButton player={player} />
+          <div data-active-controls="" className="flex shrink-0 items-center gap-1 empty:hidden">{inlineChips && chips}</div>
           {lyricsFit && <IconButton label={lyricsOpen ? 'Hide lyrics' : 'Lyrics'} size="sm" pressed={lyricsOpen} disabled={!item} onClick={onToggleLyrics} className={touchTarget}><MessageSquareQuote /></IconButton>}
           <IconButton label={queueOpen ? 'Hide queue' : 'Queue'} size="sm" pressed={queueOpen} onClick={onToggleQueue} aria-expanded={queueOpen} data-queue-toggle="" className={touchTarget}><ListMusic /></IconButton>
           {!state.singleDevice && (
@@ -222,7 +239,16 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
           {nowPlayingFits && <IconButton label="Now Playing" size="sm" disabled={!item} onClick={onOpenNowPlaying} className={touchTarget}><ChevronUp /></IconButton>}
           {(!volumeFits || (onTogglePopOut && !popOutFits)) && (
             <MoreControls>
-              {!volumeFits && <VolumeControl volume={state.volume} deviceId={state.activeDeviceId ?? state.thisDeviceId} onChange={controls.setVolume} fill className="gap-2.5 px-1 py-1" />}
+              {!inlineChips && <div className="flex flex-wrap items-center gap-1 p-1 empty:hidden">{chips}</div>}
+              {!volumeFits && (
+                <div className="flex items-center gap-1">
+                  <VolumeControl volume={state.volume} deviceId={state.activeDeviceId ?? state.thisDeviceId} onChange={controls.setVolume} fill className="min-w-0 flex-1 gap-2.5 px-1 py-1" />
+                  {!lyricsFit && <>
+                    <ShuffleButton player={player} disabled={transportDisabled} />
+                    <RepeatButton repeat={state.repeat} onClick={controls.cycleRepeat} disabled={transportDisabled} />
+                  </>}
+                </div>
+              )}
               {!nowPlayingFits && (
                 <button type="button" disabled={!item} onClick={onOpenNowPlaying} className={moreRowClass}>
                   <ChevronUp aria-hidden className="size-4 text-muted-foreground" />Now Playing
@@ -264,7 +290,7 @@ function MoreControls({ children }: { children: ReactNode }) {
         side="top"
         align="end"
         aria-label="More player controls"
-        className="w-64 p-1"
+        className="max-h-[var(--radix-popover-content-available-height)] w-64 overflow-y-auto overscroll-contain p-1"
         // Focus goes to the popover, not to its first button, as in Devices: that would raise the mute button's tooltip.
         onOpenAutoFocus={event => {
           event.preventDefault()
@@ -281,22 +307,26 @@ function MoreControls({ children }: { children: ReactNode }) {
  * The phone's player, a row along the bottom of the shell. Tapping it opens Now Playing. With
  * nothing to play it still shows, so where the first song will play can be chosen.
  */
-export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps, 'player' | 'onOpenNowPlaying'>) {
+export function MiniPlayer({ player, liked, onToggleLike, onOpenNowPlaying }: Pick<PlayerChromeProps, 'player' | 'liked' | 'onToggleLike' | 'onOpenNowPlaying'>) {
   const { state, controls } = player
+  const credit = useId()
   const item = state.current
   const elsewhere = playingElsewhere(state)
   const loading = useLoadingSpinner(item?.entry, state.waiting)
   const late = useStillLoading(item?.entry, state.waiting)
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
   const devices = !state.singleDevice && (
-    <DevicesPopover
-      player={player}
-      trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
-    />
+    <>
+      <JamButton player={player} compact />
+      <DevicesPopover
+        player={player}
+        trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', item && !elsewhere && !state.detached && '@max-[22.5rem]:hidden', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
+      />
+    </>
   )
   if (!item) {
     return (
-      <section aria-label="Player" className={cn(barClass, 'pb-[env(safe-area-inset-bottom)]')}>
+      <section aria-label="Player" className={barClass}>
         <div className="flex h-14 items-center gap-3 border-t pl-3 pr-2">
           <div aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-cover-sm bg-muted text-muted-foreground/70 ring-1 ring-inset ring-foreground/5">
             <Music2 className="size-4" />
@@ -311,20 +341,23 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
     )
   }
   return (
-    <section aria-label="Player" className={cn(barClass, 'relative pb-[env(safe-area-inset-bottom)]')} onWheel={onWheel}>
-      <div className="flex h-16 items-center gap-1 border-t pl-3 pr-2">
-        <button type="button" aria-label={`Open Now Playing, ${item.track.title}`} onClick={onOpenNowPlaying} className="flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+    <section aria-label="Player" className={cn(barClass, 'relative')} onWheel={onWheel}>
+      <div className="flex h-15 items-center gap-0.5 border-t pl-3 pr-2 @max-[22.5rem]:px-2">
+        <button type="button" aria-label={`Open Now Playing, ${item.track.title}`} aria-describedby={credit} onClick={onOpenNowPlaying} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
           <Cover artwork={item.track.album?.artwork ?? null} size={96} crossfade className="size-10 rounded-cover-sm" />
           <span className="min-w-0">
-            <span className="block truncate text-sm font-medium">{item.track.title}</span>
-            <span className="block truncate text-xs text-muted-foreground">
+            <span className="block truncate text-sm font-medium @max-[22.5rem]:text-[13px]">{item.track.title}</span>
+            <span id={credit} className="block truncate text-xs text-muted-foreground">
               {late ? STILL_LOADING_LABEL : item.track.artistCredit}
             </span>
           </span>
         </button>
+        {/* On the narrowest phones keep one secondary control, preferring Devices for a
+            remote session. Both controls are always available inside Now Playing. */}
+        <SaveHeart id={item.track.id} liked={liked} onToggle={onToggleLike} title={item.track.title} size="lg" tooltip={false} className={cn('size-11', (elsewhere || state.detached) && '@max-[22.5rem]:hidden')} />
         {devices}
         {/* A 40px disc whose touch target is 44px (the icon button's own). */}
-        <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} disabled={hostControls(state)} className="mx-1 size-10 [&_svg]:size-5" />
+        <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} className="mx-1 size-10 [&_svg]:size-5" />
       </div>
       {/* Outside the button, which names only the song. */}
       <PlayerStatusLine status={state.status} className="-mt-2 pb-1.5 pl-16 pr-3" />

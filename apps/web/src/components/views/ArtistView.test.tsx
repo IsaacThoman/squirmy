@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { album, artistDetail, summary } from '@/fixtures/catalog'
+import { album, artistDetail, mixes, summary } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -30,6 +30,45 @@ async function renderPage(
 }
 
 describe('artist sections', () => {
+  it('switches personal lists without falling back to top songs when there are no likes', async () => {
+    const tracks = album('blue-hour').discs[0].tracks.slice(0, 2).reverse()
+    const { fake } = await renderPage(artist => artist, {
+      setup: ({ api }) => api.catalog.artistSongs.mockImplementation(async (_, kind) => ({ ...mixes[0], tracks: kind === 'liked' ? [] : tracks })),
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Top songs' }))
+    expect(fake.api.catalog.artistSongs).not.toHaveBeenCalled()
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Liked songs' }))
+    expect(await screen.findByText('You haven’t liked any songs by this artist yet.')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Top songs' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Most listened' }))
+    const list = await screen.findByRole('list', { name: 'Most listened' })
+    await userEvent.click(within(list).getByRole('button', { name: `Play ${tracks[0].title}` }))
+    await waitFor(() => expect(fake.socket.session.current?.trackId).toBe(tracks[0].id))
+  })
+
+  it.each([['top', 'Top songs'], ['most-listened', 'Most listened'], ['liked', 'Liked songs']])('opens, hearts and removes the live %s mix', async (kind, title) => {
+    const tracks = album('blue-hour').discs.flatMap(disc => disc.tracks).reverse()
+    const mix = { ...mixes[0], name: `Mira Vale · ${title}`, liked: false, tracks }
+    const { fake } = await renderPage(artist => ({ ...artist, topTracks: tracks }), {
+      setup: ({ api }) => api.catalog.artistSongs.mockResolvedValue(mix),
+    })
+    if (kind !== 'top') {
+      await userEvent.click(await screen.findByRole('button', { name: 'Top songs' }))
+      await userEvent.click(await screen.findByRole('menuitemradio', { name: title }))
+    }
+    const section = await screen.findByRole('region', { name: title })
+    const seeAll = await within(section).findByRole('link', { name: 'See all' })
+    expect(within(section).queryByText(tracks[5].title)).toBeNull()
+    await userEvent.click(seeAll)
+    await screen.findByRole('heading', { level: 1, name: mix.name })
+    expect(fake.api.catalog.artistSongs).toHaveBeenCalledWith(id, kind)
+    await userEvent.click(screen.getByRole('button', { name: 'Save to library' }))
+    await waitFor(() => expect(fake.api.userdata.like).toHaveBeenCalledWith('mix', mix.id))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove from library' }))
+    await waitFor(() => expect(fake.api.userdata.unlike).toHaveBeenCalledWith('mix', mix.id))
+  })
+
   it('lists works a composer contributed to and plays from that section', async () => {
     const track = album('blue-hour').discs[0].tracks[0]
     const { fake } = await renderPage(artist => ({ ...artist, topTracks: [], composedOrProduced: [track] }))

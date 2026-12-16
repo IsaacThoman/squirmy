@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catalog'
-import { users } from '@/fixtures/server'
+import { currentUser, users } from '@/fixtures/server'
 import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -22,7 +22,7 @@ const machinery = /on demand|library yet|get this album|preparing|not on the ser
 const heartSays = async () => (await screen.findByRole('tooltip')).textContent
 /** Opens the album's ⋯ menu, which plays and shuffles the album as a whole, and finds an entry in it. */
 const albumMenuItem = async (name: string) => {
-  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
   return screen.findByRole('menuitem', { name })
 }
 
@@ -43,7 +43,7 @@ const atmos: AcquirableFormat = {
   ...aac, tier: 'dolby_atmos', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null },
 }
 const openFormats = async () => {
-  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Audio format' }))
   const menus = await screen.findAllByRole('menu')
   return within(menus.at(-1)!)
@@ -61,10 +61,10 @@ describe('album page', () => {
     expect(await screen.findByRole('heading', { name: 'Blue Hour' })).toBeInTheDocument()
   })
 
-  it('opens a song mix as a Jam guest and applies the host’s rules when asked to play it', async () => {
+  it('opens a song mix during a session and starts playback when asked', async () => {
     const { services, api, socket } = fakeServices()
     socket.serverSet(session => ({
-      ...session, jam: { id: 'abcdefghijklmnopqrstuv', hostUserId: robin.id, queuePolicy: 'host', startedAt: 0, role: 'member', members: [] },
+      ...session, jam: { id: '01900000-0000-7000-8000-0000000000a3', hostUserId: currentUser.id, startedAt: 0, members: [{ userId: currentUser.id, name: 'Alex Kim', joinedAt: 0 }] },
     }))
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const track = blueHour.discs[0]!.tracks[0]!
@@ -75,8 +75,7 @@ describe('album page', () => {
     expect(socket.session.current).toBeNull()
 
     await userEvent.click(await albumMenuItem('Play'))
-    expect(await screen.findByText(/Only the host can choose what plays/)).toBeInTheDocument()
-    expect(socket.commands).not.toContainEqual(expect.objectContaining({ type: 'playTracks' }))
+    await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({ type: 'playTracks' })))
   })
 
   it('disables similar mixes for songs and albums the listener cannot play', async () => {
@@ -175,7 +174,7 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
       expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
       expect(screen.queryByRole('menuitem', { name: 'Audio format' })).toBeNull()
       expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
     })
@@ -188,7 +187,7 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
       expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
       expect(screen.queryByRole('menuitem', { name: 'Audio format' })).toBeNull()
     })
 
@@ -276,7 +275,7 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('list', { name: 'Low Tide tracks' })
       expect(screen.queryByRole('button', { name: /Add to library|Like Low Tide/ })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
       const entries = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
       expect(entries.filter(entry => /library|like/i.test(entry ?? ''))).toEqual(['Save to library'])
       await userEvent.click(screen.getByRole('menuitem', { name: 'Save to library' }))
@@ -285,7 +284,7 @@ describe('album page', () => {
       expect(await screen.findByRole('menuitem', { name: 'Saved to library' })).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
       expect(screen.getByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
       expect(await screen.findByRole('menuitem', { name: 'Remove from library' })).toBeInTheDocument()
     })
 
@@ -440,7 +439,7 @@ describe('album page', () => {
       api.catalog.album.mockResolvedValue({ ...lowTide, discs: [], trackCount: 0, ownedTrackCount: 0, durationMs: 0, detailPending: true })
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('status', { name: 'Loading songs' })
-      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
       expect(await screen.findByRole('menuitem', { name: 'Add to playlist' })).toHaveAttribute('aria-disabled', 'true')
     })
 
@@ -730,14 +729,14 @@ describe('album page', () => {
 
   it('opens Fix match from the menu for admins', async () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Fix match…' }))
     expect(await screen.findByRole('heading', { name: 'Fix match' })).toBeInTheDocument()
   })
 
   it('has no Fix match for members', async () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, fakeServices({ user: users[1] }).services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Fix match…' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Keep in server cache' })).toBeNull()
@@ -746,7 +745,7 @@ describe('album page', () => {
   it('offers Keep in server cache when cache pinning is enabled', async () => {
     const { services, api } = fakeServices({ status: { cachePinsEnabled: true } })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Keep in server cache' }))
     expect(api.userdata.pinCache).toHaveBeenCalledWith('album', blueHour.id)
   })

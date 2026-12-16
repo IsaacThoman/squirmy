@@ -3,7 +3,7 @@ import type { SearchResponse, SearchResultKind, SearchResults } from '@squirmy/c
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { artists, playlistSummaries, searchFixtures, searchPage, track } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
@@ -43,6 +43,31 @@ function withSlowCatalog() {
 afterEach(() => localStorage.clear())
 
 describe('search page', () => {
+  it.each([true, false])('keeps discovery visible until a touch user taps the field (coarse pointer: %s)', async touch => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media, matches: touch && media === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+    }))
+    try {
+      renderWithApp(<AppRoutes />, '/search')
+      const search = await screen.findByRole('searchbox', { name: 'Search' })
+      if (touch) expect(search).not.toHaveFocus()
+      else expect(search).toHaveFocus()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not move focus, open a result or clear the field during input composition', async () => {
+    renderWithApp(<><AppRoutes /><Where /></>, '/search?q=mira')
+    await results()
+    field().focus()
+    for (const key of ['ArrowDown', 'Enter', 'Escape']) fireEvent.keyDown(field(), { key, isComposing: true })
+    fireEvent.keyDown(field(), { key: 'Enter', keyCode: 229, isComposing: false })
+    expect(field()).toHaveFocus()
+    expect(field()).toHaveValue('mira')
+    expect(screen.getByTestId('where')).toHaveTextContent('/search?q=mira')
+  })
+
   it('lists every kind in one ranked list, each row saying what it is, with no sections', async () => {
     renderWithApp(<AppRoutes />, '/search?q=mira%20vale')
     await results()
@@ -119,6 +144,44 @@ describe('search page', () => {
     await waitFor(() => expect(api.search.find).toHaveBeenLastCalledWith(
       expect.objectContaining({ quality: 'hi-res', decade: 1990, liked: true }), expect.anything(),
     ))
+  })
+
+  it('shows the current scope and a count of active filters on a narrow screen', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media, matches: media === '(width < 768px)', addEventListener() {}, removeEventListener() {},
+    }))
+    try {
+      renderWithApp(<><AppRoutes /><Where /></>, '/search?q=blue&type=credits&quality=lossless&decade=1990')
+      const scope = await screen.findByRole('combobox', { name: 'Show' })
+      expect(scope).toHaveTextContent('Credits')
+      const toggle = screen.getByRole('button', { name: 'Filters (2)' })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByRole('combobox', { name: 'Audio quality' })).toBeNull()
+      await userEvent.click(toggle)
+      expect(screen.getByRole('combobox', { name: 'Audio quality' })).toHaveTextContent('Lossless')
+      expect(screen.getByRole('combobox', { name: 'Release decade' })).toHaveTextContent('1990s')
+      await userEvent.click(screen.getByRole('button', { name: 'Liked only' }))
+      expect(toggle).toHaveAccessibleName('Filters (3)')
+      await userEvent.click(toggle)
+      await userEvent.click(scope)
+      await userEvent.click(await screen.findByRole('option', { name: 'Lyrics' }))
+      expect(scope).toHaveTextContent('Lyrics')
+      expect(screen.getByTestId('where')).toHaveTextContent('/search?q=blue&type=lyrics&quality=lossless&decade=1990&liked=true')
+      await userEvent.click(toggle)
+      await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+      expect(toggle).toHaveAccessibleName('Filters')
+      expect(screen.getByTestId('where')).toHaveTextContent(/^\/search\?q=blue&type=lyrics$/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('clears both the scope and the facets without losing the query when nothing matches', async () => {
+    renderWithApp(<><AppRoutes /><Where /></>, '/search?q=blue+hour&type=lyrics&liked=true')
+    await userEvent.click(await screen.findByRole('link', { name: 'Search all music' }))
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/search\?q=blue\+hour$/)
+    expect(await results()).toBeInTheDocument()
+    expect(field()).toHaveValue('blue hour')
   })
 
   it('opens an artist or an album from its row', async () => {
@@ -466,6 +529,7 @@ describe('search page', () => {
     const { unmount } = renderWithApp(<AppRoutes />, '/search', services)
     const recent = await screen.findByRole('list', { name: 'Recently viewed' })
     expect(within(recent).getByText(blockedArtist.name)).toHaveClass('text-muted-foreground')
+    expect(within(recent).getByText('Artist blocked ·')).toBeVisible()
     unmount()
 
     renderWithApp(<AppRoutes />, '/search?q=mira', services)
@@ -479,5 +543,6 @@ describe('search page', () => {
     })))
     await waitFor(() => expect(screen.getByRole('button', { name: `${song.title}, Not available` })).toBeInTheDocument())
     expect(within(screen.getByRole('list', { name: /^Results for/ })).getByText(song.title)).not.toHaveClass('text-primary')
+    expect(within(screen.getByRole('list', { name: /^Results for/ })).getByText('Not available ·')).toBeVisible()
   })
 })

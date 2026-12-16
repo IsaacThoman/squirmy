@@ -117,7 +117,7 @@ function deliveredTier(file: MediaFile, profile: StreamProfile): AudioTier {
  */
 export async function selectFile(
   recordingId: string,
-  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string; versionUserId?: string } & Delivery,
+  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string } & Delivery,
 ): Promise<FileSelection | null> {
   const files = await db.select().from(mediaFiles)
     .where(and(eq(mediaFiles.recordingId, recordingId), isNull(mediaFiles.missingSince)))
@@ -125,7 +125,7 @@ export async function selectFile(
   if (files.length === 0) return null
   const codecs = parseCodecs(options.codecs)
   const [preferences, settings] = await Promise.all([
-    filePreferences(options.versionUserId ?? options.userId, recordingId, files.map((file) => file.id)),
+    filePreferences(options.userId, recordingId, files.map((file) => file.id)),
     options.userId ? getUserSettings(options.userId).catch(() => undefined) : undefined,
   ])
   const formats = settings?.audioFormats ?? DEFAULT_AUDIO_FORMATS

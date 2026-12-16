@@ -4,6 +4,7 @@ import { runDueCustomMixes } from './custom-mixes.js'
 import { radioRoutes } from './routes.js'
 import { pruneSimilarMixes } from './similar-mixes.js'
 
+export { openArtistMix, savedArtistMixIds } from './artist-mixes.js'
 export { becauseYouListened } from './because.js'
 export {
   createCustomMix,

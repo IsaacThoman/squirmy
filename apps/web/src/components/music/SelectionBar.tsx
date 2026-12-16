@@ -46,7 +46,7 @@ export function SelectionBar({ summary, primary, actions, playlists, menu, onCle
     if (!(result instanceof Promise)) return action.done ? settle({ key: action.key, state: 'done' }, MENU_DONE_MS) : settle(null, 0)
     setFeedback({ key: action.key, state: 'pending' })
     result.then(
-      () => settle(action.done ? { key: action.key, state: 'done' } : null, MENU_DONE_MS),
+      value => settle(value !== false && action.done ? { key: action.key, state: 'done' } : null, MENU_DONE_MS),
       (error: unknown) => settle({ key: action.key, state: 'failed', message: errorMessage(error) }, 5000),
     )
   }

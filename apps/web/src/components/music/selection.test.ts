@@ -76,4 +76,16 @@ describe('Selection', () => {
     picked.setKeys([...keys])
     expect(listener).toHaveBeenCalledTimes(1)
   })
+
+  it('notifies the bar when the same picked row moves, but not when other rows move', () => {
+    const picked = selection()
+    picked.click(1)
+    const listener = vi.fn()
+    picked.subscribe(listener)
+    picked.setKeys(['c', 'b', 'a'])
+    expect(listener).not.toHaveBeenCalled()
+    picked.setKeys(['b', 'a'])
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(picked.indexes()).toEqual([0])
+  })
 })

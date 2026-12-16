@@ -1,7 +1,6 @@
-import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
+import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
 import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, QueueMoveList, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
-import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { CurrentUserContext } from '@/auth/session'
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import type { PlayerStatus } from './status'
 import { useLoadingSpinner } from './use-still-loading'
 
@@ -68,17 +67,13 @@ export type PlayerState = {
   canSetSleepTimer?: boolean
   /** The server's clock, which a sleep timer's end is told in. Left out by fixtures: this browser's. */
   serverNow?: () => number
-  /** The jam this session hosts or follows, while it does (see "Listen together" in the session contract). */
+  /** The listening session this account is hosting (see "Listen together" in the session contract). */
   jam?: JamInfo
   /** The session has connected, so the player offers listening together. */
   canJam?: boolean
-  /** Someone asked this user to join their jam, until it is answered or dismissed. */
-  jamInvite?: JamInvite | null
   /** Local single-device session (OpenSubsonic / Jellyfin): no multi-device Connect or Listen Together. */
   singleDevice?: boolean
 }
-
-export type JamInvite = { jamId: string; hostName: string }
 
 export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
 
@@ -87,6 +82,9 @@ export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
  * its songs by name, so a first song that cannot be had is passed over. Shuffle always is.
  */
 export type PlayOptions = { shuffle?: boolean; collection?: boolean; prepare?: boolean }
+
+/** A refusal resolves to false so menus skip their success message. */
+type QueueEditResult = void | Promise<void | false>
 
 /** The commands the UI sends. They mirror `SessionCommand` in the contracts. */
 export type PlayerControls = {
@@ -102,6 +100,8 @@ export type PlayerControls = {
   /** Sets the session's sleep timer, or turns it off with null. */
   setRate?: (rate: number) => void
   setSleepTimer: (timer: SleepTimerRequest | null) => void
+  /** Aborted when a later playback choice supersedes a collection still loading. */
+  beginPlay?: () => AbortSignal
   /** Replaces the context with the playable `tracks`, starting at `startIndex` (or shuffled). Songs queued by hand stay. */
   playTracks: (tracks: TrackSummary[], startIndex?: number, context?: PlaybackContext, options?: PlayOptions) => void
   /**
@@ -110,9 +110,9 @@ export type PlayerControls = {
    */
   continueFrom: (tracks: TrackSummary[], index: number, context: PlaybackContext) => void
   /** Adds to Next in queue: at its front, at its end, or at `toIndex` of the entries it shows (a drop into the queue). */
-  enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => void
+  enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => QueueEditResult
   /** Moves an entry of Next from or Autoplay (`track` is its song) into Next in queue: at its front, or at its end. */
-  queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => void
+  queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => QueueEditResult
   /** Plays an entry of the queue, the autoplay queue or the history. */
   playEntry: (entryId: string) => void
   /** Rechecks unresolved rows when the queue becomes visible. */
@@ -123,9 +123,9 @@ export type PlayerControls = {
   /**
    * Within the entry's own list, or into another of Next in queue (`manual`), Next from (`queue`)
    * and Autoplay (`autoplayQueue`) with `toList`, with Undo on the status line. `toIndex` counts
-   * the entries shown in the list it lands in.
+   * the entries shown in the list it lands in. Returns false if that list is full.
    */
-  moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) => void
+  moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) => void | false
   /** Empties Next in queue. */
   clearQueue: () => void
   /** Clears the history at once; the queue asks first. */
@@ -137,10 +137,8 @@ export type PlayerControls = {
   detach: () => Promise<SessionMoveResult>
   /** Puts this tab back in the shared session; `bringQueue` makes the shared session what this tab was playing. */
   attach: (options?: { bringQueue?: boolean }) => Promise<SessionMoveResult>
-  /** Starts, joins, leaves, ends or changes a jam. Resolves once the server has answered. */
+  /** Starts, manages or ends a listening session. Resolves once the server has answered. */
   jam: (request: JamRequest) => Promise<JamResult>
-  /** Forgets the invite shown, answered or not. */
-  dismissJamInvite: () => void
   /** Renames this browser in every device list; null goes back to the name from the user agent. */
   renameDevice: (name: string | null) => void
   /**
@@ -177,47 +175,20 @@ export function labelDevice(state: Pick<PlayerState, 'thisDeviceId' | 'devices'>
   return deviceLabel(device, listedDevices(state.devices, state.thisDeviceId), state.thisDeviceId, 'This browser')
 }
 
-/** Whether only the jam's host controls playback here: this user follows someone else's jam. */
-export function hostControls(state: Pick<PlayerState, 'jam'>): boolean {
-  return state.jam?.role === 'member'
-}
-
-/**
- * What this listener may do to what plays, under the jam's rules (`memberCommandRoute` and the
- * server's): everything, unless they follow someone's jam. There the host controls playback; a
- * member adds songs while the jam's queue policy lets everyone, and takes out only what they
- * added. Volume and the device that plays are each listener's own, so they are not here.
- */
-export type JamRights = {
-  /** Play, pause, seek, skip, shuffle, repeat, Autoplay, a radio, a queued song picked to play, clearing the queue or history. */
-  transport: boolean
-  /** Adding songs to Up next. */
-  add: boolean
-  /** Moving songs in Up next. */
-  reorder: boolean
-  /** Taking this entry out of the queue. */
-  remove: (entry: Pick<QueueEntry, 'addedBy'>) => boolean
-}
-
-const allRights: JamRights = { transport: true, add: true, reorder: true, remove: () => true }
-
-export function jamRights(jam: JamInfo | undefined, userId: string | null): JamRights {
-  if (jam?.role !== 'member') return allRights
-  const add = jam.queuePolicy === 'everyone'
-  return { transport: false, add, reorder: false, remove: entry => add && userId !== null && entry.addedBy === userId }
-}
-
-/** `jamRights` of this user's session. Reads the jam alone, so it renders again only when the jam changes. */
-export function useJamRights(): JamRights {
-  const jam = useContext(JamContext)
-  // Null in a fixture that renders the player without signing in, where there is no jam either.
-  const userId = useContext(CurrentUserContext)?.id ?? null
-  return useMemo(() => jamRights(jam, userId), [jam, userId])
-}
-
 /** Whether this tab controls playback on another device, including while it reconnects. */
 export function playingElsewhere({ activeDeviceId, thisDeviceId }: Pick<PlayerState, 'activeDeviceId' | 'thisDeviceId'>): boolean {
   return activeDeviceId !== null && activeDeviceId !== thisDeviceId
+}
+
+/** The visible output and the Devices button describe the same session, even during a reconnect. */
+export function nowPlayingOutput(state: PlayerState) {
+  if (state.detached) return { device: null, destination: 'Only on this device', remote: false }
+  if (!playingElsewhere(state)) return { device: null, destination: null, remote: false }
+  const away = state.away?.id === state.activeDeviceId ? state.away : null
+  const device = away?.device ?? state.devices.find(item => item.id === state.activeDeviceId)
+  const label = device ? labelDevice(state, device) : null
+  const destination = away ? reconnectingText(label) : playingOnText(label ?? { name: 'another device', relation: 'other' }, state.playing)
+  return { device, destination, remote: true }
 }
 
 export function usePlayer() {

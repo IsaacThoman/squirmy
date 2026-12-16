@@ -36,6 +36,8 @@ export type SongRowState = {
   reason?: string;
   /** The download's mark (`trackMark`). */
   mark?: DownloadMark | null;
+  /** How long a playable song is kept on this device, shown while disconnected. */
+  local?: 'Downloaded' | 'Cached';
   /** `playing` or `paused` while it is the current song. */
   current: 'playing' | 'paused' | null;
   loading: LoadingPhase;
@@ -43,6 +45,16 @@ export type SongRowState = {
   elsewhere: boolean;
   cover?: ListCover;
 };
+
+/** VoiceOver's equivalent of the song's download mark, including the progress ring. */
+function spokenDownload(mark: DownloadMark | null | undefined): string | undefined {
+  switch (mark?.symbol) {
+    case 'arrow.down.circle.fill': return 'Downloaded';
+    case 'arrow.down.circle.dotted': return mark.progress === undefined ? 'Waiting to download' : `Downloading ${Math.round(mark.progress * 100)}%`;
+    case 'exclamationmark.circle.fill': return 'Download failed';
+    case 'exclamationmark.circle': return 'Not available to download';
+  }
+}
 
 /**
  * A row of a song list as the native list draws it (`SongRowCell`): what the SwiftUI row drew,
@@ -53,16 +65,18 @@ export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes =
   const { track, number } = row;
   const { playable, current, loading } = state;
   const spoken = number !== undefined ? spokenDuration(track.durationMs) : null;
-  const credit = row.kind ? `${row.kind} · ${track.artistCredit}` : track.artistCredit;
+  const kind = state.local ?? row.kind;
+  const credit = kind ? `${kind} · ${track.artistCredit}` : track.artistCredit;
   const secondLine = [row.showArtist && credit, row.addedByName && `Added by ${row.addedByName}`].filter(Boolean).join(' · ');
   const detail = loading === 'slow' && current ? STILL_LOADING_LABEL : secondLine || undefined;
   const heart = heartButton(state.liked, track.title, state.likeFailure);
-  const unavailable = row.forceUnavailable ?? state.reason;
+  // Even a downloaded song can be blocked. Say why it can't play in that case.
+  const status = playable ? spokenDownload(state.mark) ?? state.local : row.forceUnavailable ?? state.reason;
   // The song, as VoiceOver names it beside the reorder handle while the list is edited; the row's label says what a tap does first.
   const editLabel = `${track.title} by ${track.artistCredit}`;
   const label = `${playable ? `${pressVerb(state.elsewhere ? null : current)} ` : ''}${editLabel}${
     row.addedByName ? `, added by ${row.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${
-    playable ? '' : `, ${unavailable ?? ''}${row.opens ? '. Opens its album' : ''}`}`;
+    status ? `, ${status}` : ''}${!playable && row.opens ? '. Opens its album' : ''}`;
   const song: ListSong = {
     title: track.title,
     ...track.explicit ? { explicit: true } : {},

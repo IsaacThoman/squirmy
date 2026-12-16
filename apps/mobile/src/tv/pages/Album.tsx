@@ -106,8 +106,7 @@ export function AlbumPage({ id }: { id: string }) {
   }, {
     play,
     enqueue: placement => {
-      actions.enqueue(tracks, placement);
-      reportQueued(data.title, placement);
+      if (actions.enqueue(tracks, placement)) reportQueued(data.title, placement);
     },
     openSimilar: albumMixAvailable(data, viewer) ? () => openPage('songs', similarSongsId('album', data.id)) : undefined,
     addToPlaylist: addRow,

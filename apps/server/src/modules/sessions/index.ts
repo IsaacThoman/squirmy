@@ -1,4 +1,5 @@
 import type { ServerModule } from '../types.js'
+import { jamWeb } from './jam-web.js'
 import { sessionRoutes } from './routes.js'
 import { stopSessions } from './service.js'
 import { registerSessionSockets } from './socket.js'
@@ -14,6 +15,7 @@ export { onPlayStart } from './plays.js'
 export const sessionsModule: ServerModule = {
   name: 'sessions',
   routes: sessionRoutes,
+  rootRoutes: jamWeb,
   realtime: registerSessionSockets,
   stop: stopSessions,
 }

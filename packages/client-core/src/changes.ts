@@ -110,8 +110,8 @@ function walk<T>(data: T, patches: EntityPatches, layout: { changes: number }): 
         const hit = idxMap.get(id)
         if (hit === undefined) continue
         if (typeof hit === 'number') {
-          if (single === -1) single = hit
-          else if (matched) matched.add(hit)
+          if (matched) matched.add(hit)
+          else if (single === -1) single = hit
           else if (single !== hit) matched = new Set([single, hit])
         } else {
           if (!matched) matched = single === -1 ? new Set<number>() : new Set([single])

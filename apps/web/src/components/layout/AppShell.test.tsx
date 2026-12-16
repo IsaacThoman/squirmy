@@ -606,6 +606,21 @@ describe('AppShell', () => {
   })
 
   describe('command palette', () => {
+    it('keeps a command-only query out of music search', async () => {
+      const { api } = await renderShell()
+      await press('k')
+      const field = await searchField()
+      vi.useFakeTimers()
+      try {
+        fireEvent.change(field, { target: { value: '  >shuf' } })
+        await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+        expect(screen.getByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
+        expect(api.search.find).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('runs a command found by a few of its letters', async () => {
       const { socket } = await renderShell()
       await press('k')
@@ -615,6 +630,23 @@ describe('AppShell', () => {
       await userEvent.keyboard('{Enter}')
       await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({ type: 'setShuffle', value: true })))
       expect(screen.queryByRole('dialog', { name: 'Search' })).not.toBeInTheDocument()
+    })
+
+    it('opens the host QR code by searching for it in the command palette', async () => {
+      const { socket } = await renderShell()
+      const host = users[0]!
+      act(() => socket.serverSet(session => ({
+        ...session,
+        jam: {
+          id: '01900000-0000-7000-8000-0000000000a3', hostUserId: host.id, startedAt: 1,
+          members: [{ userId: host.id, name: host.username, joinedAt: 1 }],
+        },
+      })))
+      await press('k')
+      await userEvent.type(await searchField(), '>qr code')
+      const commands = screen.getByRole('listbox', { name: 'Commands' })
+      await userEvent.click(within(commands).getByRole('option', { name: 'Listening together' }))
+      expect(await screen.findByRole('img', { name: 'Scan to control playback' })).toBeInTheDocument()
     })
 
     it('lists matching commands after the music found, and opens the shortcuts from there', async () => {
@@ -829,10 +861,24 @@ describe('AppShell', () => {
       await renderShell()
       expect(drawerOpen()).toBe(false)
       expect(screen.queryByRole('complementary', { name: 'Sidebar' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('link', { name: 'Library' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Squirmy home' })).not.toBeInTheDocument()
       expect(opener()).toHaveAttribute('aria-expanded', 'false')
       expect(screen.getByRole('main')).toBeInTheDocument()
       expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).not.toBeInTheDocument()
+    })
+
+    it('changes destinations from the phone bar without opening the drawer', async () => {
+      stubViewport(true)
+      await renderShell()
+      const tabs = within(screen.getByRole('navigation', { name: 'Browse' }))
+      expect(tabs.getAllByRole('link').map(link => link.textContent)).toEqual(['Home', 'Library', 'Search'])
+      expect(tabs.getByRole('link', { current: 'page' })).toHaveTextContent('Home')
+      for (const [label, path] of [['Library', '/library'], ['Search', '/search'], ['Home', '/']]) {
+        await userEvent.click(tabs.getByRole('link', { name: label }))
+        await waitFor(() => expect(where()).toBe(path))
+        expect(tabs.getByRole('link', { current: 'page' })).toHaveTextContent(label)
+        expect(drawerOpen()).toBe(false)
+      }
     })
 
     it('opens the drawer from “Open sidebar”, over a page that is out of reach meanwhile', async () => {
@@ -843,6 +889,7 @@ describe('AppShell', () => {
       const drawer = within(screen.getByRole('complementary', { name: 'Sidebar' }))
       expect(drawer.getByRole('link', { name: 'Library' })).toBeInTheDocument()
       expect(drawer.getByRole('list', { name: 'Playlists' })).toBeInTheDocument()
+      expect(screen.getByRole('navigation', { name: 'Browse' }).closest('[inert]')).not.toBeNull()
       expect(screen.getByRole('main').closest('[inert]')).not.toBeNull()
       await waitFor(() => expect(sidebar()).toContainElement(document.activeElement as HTMLElement))
     })

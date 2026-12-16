@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AlbumDetail, TrackSummary } from '@squirmy/contracts';
-import { albumActions, albumMixAvailable, queuedMessage, repeatedAddPrompt, type AlbumMenuState } from './albumActions';
+import { albumActions, albumMixAvailable, repeatedAddPrompt, type AlbumMenuState } from './albumActions';
 
 const state = (parts: Partial<AlbumMenuState> = {}): AlbumMenuState => ({ plays: true, offline: false, artists: [{ name: 'Low Hum' }], ...parts });
 const runners = () => ({
@@ -83,13 +83,6 @@ describe('albumMixAvailable', () => {
     expect(albumMixAvailable(album('on_demand'), { ...member, canAcquire: true })).toBe(true);
     expect(albumMixAvailable(album('server'), { ...member, blockedArtistIds: ['lead'] })).toBe(false);
     expect(albumMixAvailable(album('server'), { ...member, blockedArtistIds: ['guest'] })).toBe(false);
-  });
-});
-
-describe('queuedMessage', () => {
-  it('says where the songs went', () => {
-    expect(queuedMessage('next')).toBe('Playing next');
-    expect(queuedMessage('last')).toBe('Added to queue');
   });
 });
 

@@ -23,8 +23,6 @@ type ModesProps = {
   heart: HeartButton;
   onHeart: () => void;
   actions: PlaybackActions;
-  /** True, having said so, when only the host of a listening session may change playback. */
-  hostOnly: () => boolean;
   awake: () => boolean;
 };
 
@@ -33,7 +31,7 @@ type ModesProps = {
  * Autoplay (on a lighter platter while on, as the Lyrics and Queue buttons are while chosen), then the song’s heart and its menu, which ends with the
  * sleep timer. While a timer is set, a moon and the time left come first.
  */
-export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, hostOnly, awake }: ModesProps) {
+export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, awake }: ModesProps) {
   const songMenu = useTrackMenu(track);
   const sleep = useSleepTimer();
   const speed = usePlaybackSpeed();
@@ -55,7 +53,6 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
     },
   };
   const guard = (run: () => void) => () => { if (awake()) run(); };
-  const mode = (run: () => void) => guard(() => { if (!hostOnly()) run(); });
   return <View style={styles.modes}>
     {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
       <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
@@ -63,12 +60,12 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
     </View>}
     {!songOnly && <>
       <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} selected={shuffle}
-        onPress={mode(actions.toggleShuffle)} />
+        onPress={guard(actions.toggleShuffle)} />
       <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} selected={repeat !== 'off'}
         accessibilityLabel={repeat === 'off' ? 'Repeat, off' : repeat === 'all' ? 'Repeat, all' : 'Repeat, one song'}
-        onPress={mode(actions.cycleRepeat)} />
+        onPress={guard(actions.cycleRepeat)} />
       <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} selected={autoplay}
-        onPress={mode(actions.toggleAutoplay)} />
+        onPress={guard(actions.toggleAutoplay)} />
     </>}
     <SystemButton icon={heart.icon} accessibilityLabel={heart.label} disabled={!track}
       tint={heart.failed ? colors.danger : undefined} onPress={guard(onHeart)} />

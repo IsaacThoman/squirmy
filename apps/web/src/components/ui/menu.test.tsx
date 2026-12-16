@@ -112,9 +112,19 @@ describe('a dropdown menu’s button', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     fireEvent(button(), pointer('pointercancel', 'touch', 20, 140))
     expect(screen.queryByRole('menu')).toBeNull()
-    // A later keyboard click (which a press of Enter on a button also sends) is not that tap.
-    fireEvent.click(button())
+    // A stray pointer click after cancellation is not a tap.
+    fireEvent(button(), pointer('click', 'touch', 20, 140))
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('opens for a click-only activation from assistive technology', async () => {
+    menu(entries)
+    const trigger = button()
+    fireEvent.click(trigger, { detail: 0 })
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
   })
 
   it('does not open for a finger that moved further than a tap before lifting', () => {
@@ -138,9 +148,13 @@ describe('a dropdown menu’s button', () => {
   })
 
   it('opens as a mouse button goes down, as before', async () => {
-    menu(entries)
-    fireEvent(button(), pointer('pointerdown', 'mouse'))
+    const onOpenChange = vi.fn()
+    renderWithApp(<DropdownMenu entries={entries} trigger={<Button>Song</Button>} onOpenChange={onOpenChange} />)
+    const trigger = button()
+    fireEvent(trigger, pointer('pointerdown', 'mouse'))
     expect(await screen.findByRole('menu')).toBeInTheDocument()
+    fireEvent.click(trigger, { detail: 1 })
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(true)
   })
 
   it('opens from the keyboard with focus on its first item', async () => {

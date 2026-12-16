@@ -18,7 +18,7 @@ export function FormatPill({ format, onOpen, className }: { format: AudioFormat 
       aria-haspopup="dialog"
       aria-label={`${format.accessibilityLabel}, track info`}
       onClick={onOpen}
-      className={cn(pill, 'outline-none transition-colors hover:bg-foreground/20 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', className)}
+      className={cn(pill, 'touch-target relative outline-none transition-colors hover:bg-foreground/20 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', className)}
     >
       {format.label}
     </button>

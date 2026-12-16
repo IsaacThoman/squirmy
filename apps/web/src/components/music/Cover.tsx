@@ -1,7 +1,7 @@
 import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { Music2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { doubleSize, externalArtSource, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
+import { doubleSize, externalArtSource, forgetLoadedArt, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
 import { cn } from '@/lib/utils'
 import { useCrossfade } from './use-crossfade'
 
@@ -57,7 +57,7 @@ export function Cover({ artwork, size = 300, alt = '', round, artUrl, className,
       {crossfade
         ? <CrossfadeImages artwork={artwork} size={size} url={url} alt={alt} />
         : artwork && src
-          ? <CoverImage key={artwork.id} artworkId={artwork.id} src={src} srcSet={srcSet(url, artwork, size)} alt={alt} />
+          ? <CoverImage key={`${artwork.id}:${src}`} artworkId={artwork.id} src={src} srcSet={srcSet(url, artwork, size)} alt={alt} />
           : <Fallback />}
       {/* A hairline that keeps pale artwork apart from the page; it follows whatever corners the cover has. */}
       <div aria-hidden data-edge className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-foreground/10" />
@@ -94,12 +94,12 @@ function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId:
   const external = externalArtSource(src)
   const cors = external && !displayOnly
   // Non-crossfading covers whose rendition already loaded paint immediately, skipping a commit-time state flip.
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>(() => (!slow && !onShown && isArtUrlLoaded(artworkId, src) ? 'loaded' : 'loading'))
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>(() => (!slow && !onShown && isArtUrlLoaded(artworkId, src, srcSet) ? 'loaded' : 'loading'))
   const shown = useCallback((image: HTMLImageElement) => {
-    rememberLoadedArt(artworkId, image.currentSrc || src)
+    rememberLoadedArt(artworkId, image.currentSrc || src, srcSet)
     setStatus('loaded')
     onShown?.()
-  }, [artworkId, src, onShown])
+  }, [artworkId, src, srcSet, onShown])
   const onRef = useCallback((image: HTMLImageElement | null) => {
     if (status === 'loading' && image?.complete && image.naturalWidth) shown(image)
   }, [status, shown])
@@ -116,8 +116,12 @@ function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId:
       loading="lazy"
       decoding="async"
       draggable={false}
-      onLoad={event => { if (status === 'loading') shown(event.currentTarget) }}
-      onError={() => {
+      onLoad={event => {
+        if (status === 'loading') shown(event.currentTarget)
+        else rememberLoadedArt(artworkId, event.currentTarget.currentSrc || src, srcSet)
+      }}
+      onError={event => {
+        forgetLoadedArt(artworkId, event.currentTarget.currentSrc || src, srcSet)
         // Some servers enable CORS on the API but serve covers separately.
         // Those images can still be displayed, even though we can't sample them.
         if (cors) setDisplayOnly(true)

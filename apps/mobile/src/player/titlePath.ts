@@ -1,3 +1,33 @@
+import { displayFontScale, secondaryFontScale } from '../fontScale';
+import { floatingMiniPlayer, type as typography } from '../material/tokens';
+
+/** Keep both mini-player lines above the progress bar without reducing the font size. */
+export function miniTextLayout(fontScale: number) {
+  const bottom = fontScale > 1 ? floatingMiniPlayer.progress + floatingMiniPlayer.progressInset.bottom : 0;
+  // SwipeTitles leaves 1 dp between the lines. Both type roles normally use the same leading.
+  const available = floatingMiniPlayer.height - bottom - 1;
+  // Android scales lineHeight in sp even past maxFontSizeMultiplier. Keep the
+  // two baselines inside the bubble while leaving the glyph sizes alone.
+  const lineHeight = Math.min(typography.titleSmall.lineHeight, Math.floor(available / 2) / fontScale);
+  return { lineHeight, bottom };
+}
+
+/**
+ * The Android player's full artwork page. Reserve the same height from one
+ * track to the next, so a swipe doesn't resize the cover. At larger type let
+ * the cover give up space for a second line of both title and artist. On a
+ * short screen the transport and at least a 96 dp cover still have to fit.
+ */
+export function artworkTextLayout(fontScale: number, room: number, smallScreen: boolean) {
+  const titleScale = Math.min(fontScale, displayFontScale);
+  const creditScale = Math.min(fontScale, secondaryFontScale);
+  const title = Math.ceil(typography.headlineMediumEmphasized.lineHeight * titleScale);
+  const artist = Math.ceil(typography.bodyLarge.lineHeight * creditScale);
+  const twoLines = (title + artist) * 2 + 4;
+  if (fontScale > 1 && room >= twoLines + 96) return { height: twoLines, lines: 2 };
+  return { height: Math.ceil((smallScreen ? 56 : 64) * titleScale), lines: 1 };
+}
+
 /** A point on the panel, in points from its top left corner. */
 export type Point = { x: number; y: number };
 /** The flying cover: its top left corner and its size. */

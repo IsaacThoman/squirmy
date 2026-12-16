@@ -122,6 +122,7 @@ export const apiRoutes = {
   'catalog.collectionTracks': 'GET /collection/tracks',
   'catalog.home': 'GET /home',
   'catalog.artist': 'GET /artists/:id',
+  'catalog.artistSongs': 'GET /artists/:id/songs',
   'catalog.artistReleases': 'GET /artists/:id/releases',
   'catalog.album': 'GET /albums/:id',
   'catalog.track': 'GET /tracks/:id',
@@ -137,6 +138,9 @@ export const apiRoutes = {
   'userdata.settings': 'GET /me/settings',
   'userdata.activity': 'GET /me/activity',
   'userdata.updateSettings': 'PATCH /me/settings',
+  'userdata.createEqualizerProfile': 'POST /me/equalizer-profiles',
+  'userdata.updateEqualizerProfile': 'PUT /me/equalizer-profiles/:id',
+  'userdata.deleteEqualizerProfile': 'DELETE /me/equalizer-profiles/:id',
   'userdata.rate': 'PUT /me/ratings/:type/:id',
   'userdata.like': 'PUT /me/likes/:type/:id',
   'userdata.unlike': 'DELETE /me/likes/:type/:id',
@@ -179,8 +183,7 @@ export const apiRoutes = {
 
   'sessions.session': 'GET /me/session',
   'sessions.devices': 'GET /me/devices',
-  'sessions.jam': 'GET /jams/:id',
-  'sessions.jamPeople': 'GET /jams/people',
+  'sessions.jamLink': 'GET /me/jam/link',
 
   'search.find': 'GET /search',
   'search.library': 'GET /search',

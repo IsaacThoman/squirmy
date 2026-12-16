@@ -10,6 +10,8 @@ import { useViewer } from './on-demand-context'
 import { usePlayerControls } from './player-context'
 
 type TrackActionOptions = {
+  /** A menu or selection may play a different copy than the one used for library edits. */
+  playbackCopy?: (track: TrackSummary) => TrackSummary | undefined
   /** Plays from a row; defaults to playing `tracks` from that row on. */
   onPlay?: (index: number) => void
   /** "Continue from here" on the row playing; defaults to continuing from `tracks` at that row. */
@@ -30,11 +32,13 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
   const controls = usePlayerControls()
   const library = useLibrary()
   const navigate = useNavigate()
+  const { playbackCopy } = options
+  const forPlayback = (songs: TrackSummary[]) => playbackCopy ? songs.flatMap(track => playbackCopy(track) ?? []) : songs
 
   // The menu entries say what worked, and wait for what the server answers (a save, a playlist) to say why it did not.
   const onAction = useEventCallback((action: TrackAction, track: TrackSummary, index: number): void | Promise<unknown> => {
     if (action === 'play-next' || action === 'enqueue') {
-      controls.enqueue([track], action === 'play-next' ? 'next' : 'last')
+      return controls.enqueue(forPlayback([track]), action === 'play-next' ? 'next' : 'last')
     } else if (action === 'like') {
       return library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)
     } else if (action === 'cache-pin') {
@@ -72,8 +76,8 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
   const act = useEventCallback((action: BatchAction, indexes: number[]): void | Promise<unknown> => {
     const picked = indexes.flatMap(index => (tracks[index] ? [tracks[index]] : []))
     if (!picked.length) return
-    if (action === 'play') return controls.playTracks(picked, 0, context, { collection: picked.length > 1 })
-    if (action === 'play-next' || action === 'enqueue') return controls.enqueue(picked, action === 'play-next' ? 'next' : 'last')
+    if (action === 'play') return controls.playTracks(forPlayback(picked), 0, context, { collection: picked.length > 1 })
+    if (action === 'play-next' || action === 'enqueue') return controls.enqueue(forPlayback(picked), action === 'play-next' ? 'next' : 'last')
     if (action === 'save' || action === 'unsave') {
       const saved = action === 'save'
       return Promise.all(picked.filter(track => track.liked !== saved).map(track => library.setSaved({ type: 'track', id: track.id, title: track.title }, saved)))

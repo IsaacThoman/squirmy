@@ -22,6 +22,8 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 |---|---|---|
 | `DATABASE_URL` | none, required | PostgreSQL connection string. Compose sets `postgres://squirmy:<POSTGRES_PASSWORD>@postgres:5432/squirmy`. PostgreSQL 15 or newer with the `pg_trgm` extension available; the migrations create the extension. |
 | `PORT` | `4747` | Port the HTTP server listens on inside the container. Change the host side with `SQUIRMY_PORT` in `.env` instead. |
+| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | unset | Signed parent application identifier, including its App ID prefix. Enables the association file for a [Listen Together App Clip](./playback.md#ios-app-clip). |
+| `SQUIRMY_IOS_APP_STORE_ID` | unset | Numeric App Store ID of the full app. Set alongside the parent identifier to show an App Clip banner on guest links. |
 | `SQUIRMY_LAN_DISCOVERY` | off | Set to `true` to advertise the direct HTTP port over Bonjour for [Apple TV discovery](./authentication.md#lan-discovery). Passed through by Compose. |
 | `HOST` | `0.0.0.0` | Address to listen on. |
 | `PUBLIC_URL` | unset (compose: `${PUBLIC_URL:-}`) | The public origin, for example `https://music.example.com`, without a trailing path. Must be a valid URL when set; empty means unset. An `https://` origin also marks the session cookie `Secure` for requests to its host name, and turns on [passkeys](./authentication.md#passkeys) for that host name. |
@@ -33,7 +35,7 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 | `SQUIRMY_LIBRARY_PATHS` | unset (compose: `/music`) | Comma-separated absolute paths. On every start, each one that is not already a library folder is added as a **read-only** folder, watched, and scanned. A path that does not exist or overlaps another folder is skipped with a warning in the log. Removing a path from this variable does not remove the folder from the library. |
 | `SQUIRMY_MANAGED_LIBRARY_PATHS` | unset | The same, but each folder is added as a **managed** folder, which Squirmy may organize and file uploads into ([Organizing files](./organizing.md)). The folder must be writable by the server. A path in both variables is added as managed. Either variable only adds folders: a folder that is already in the library keeps the mode it has; change it in **Admin → Library**. |
 | `SQUIRMY_INBOX_PATH` | unset | A folder watched for music to import, used while the `inboxPath` server setting is unset. See [Adding music](./adding-music.md#the-inbox-folder). |
-| `SQUIRMY_MUSIC_ORIGINS` | unset | Comma-separated origins for [other music servers](../other-music-servers.md#web-app), for example `https://music.example.com,https://jelly.example.com:8920`. The web app’s content security policy allows requests, covers and media from those origins. Use exact origins without paths or wildcards. This does not change inbound CORS or the mobile apps. |
+| `SQUIRMY_MUSIC_ORIGINS` | unset | Comma-separated origins for [other music servers](../other-music-servers.md#web-app), for example `https://music.example.com,https://jelly.example.com:8920`. The web app’s content security policy allows requests, covers and media from those origins. Use exact origins without paths or wildcards. For Plex account linking, include `https://plex.tv` as well as the chosen Plex Media Server origin. This does not change inbound CORS or the mobile apps. |
 | `SQUIRMY_WEB_DIST` | unset (image: `/app/apps/web/dist`) | The built web app to serve. Without a web build the API, Subsonic and realtime endpoints still run. The Vite dev server proxies to them during development. |
 | `SQUIRMY_READ_CACHE_MB` | `64` | Memory the API process may use to keep recent answers for Home, the library lists and album, artist and playlist pages, per user. Changes drop the affected answers at once; anything else is recomputed after five minutes at most. `0` turns the cache off. |
 | `SQUIRMY_ADMIN_PASSWORD_LOGIN` | unset | Recovery for a server with [password sign-in turned off](./authentication.md#turning-password-sign-in-off): `true` lets admins (only) sign in with their password again. Remove it once single sign-on works. |
@@ -53,6 +55,8 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 | `MUSIC_DIR` | `./music` | The host folder mounted at `/music`. |
 | `POSTGRES_PASSWORD` | `squirmy` | The database password. It takes effect only when the database volume is first created. |
 | `SQUIRMY_PORT` | `4747` | The host port. |
+| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | unset | Passed through to the app. Empty counts as unset. |
+| `SQUIRMY_IOS_APP_STORE_ID` | unset | Passed through to the app. Empty counts as unset. |
 | `SQUIRMY_LAN_DISCOVERY` | unset | Passed through to the app. |
 | `TRUST_PROXY` | `false` | Passed through to the app. |
 | `PUBLIC_URL` | unset | Passed through to the app. Empty counts as unset. |

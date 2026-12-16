@@ -92,9 +92,9 @@ export type CacheSettings = {
 
 export type CacheSummary = { usedBytes: number; count: number };
 
-type Job = { trackId?: string; quality: StreamQuality; cancelled: boolean; cancel: (() => void) | null; art: string | null };
+type Job = { trackId?: string; blocked?: boolean; quality: StreamQuality; cancelled: boolean; cancel: (() => void) | null; art: string | null };
 /** A stream the engine fills that the cache will keep: what the file is, for its row. */
-type Stream = { trackId: string; albumId: string | null; quality: StreamQuality; descriptor: PlaybackDescriptor };
+type Stream = { trackId: string; albumId: string | null; quality: StreamQuality; descriptor: PlaybackDescriptor; blocked?: boolean };
 
 /** Skipping through a queue changes what is near several times a second; fetches begin once it has settled. */
 const settleMs = 1000;
@@ -102,6 +102,7 @@ const farFuture = '2100-01-01T00:00:00.000Z';
 const artSuffix = '.webp';
 const qualities: readonly StreamQuality[] = ['original', 'high', 'data_saver'];
 const keyOf = (row: Pick<CacheRow, 'trackId' | 'quality'>) => `${row.trackId}:${row.quality}`;
+const rowBlocked = (row: CacheRow) => row.track?.blocked ?? row.blocked ?? false;
 /** Streams waiting for the engine's word are forgotten past this many, oldest first: most are of songs skipped or never loaded. */
 const maxStreams = 64;
 
@@ -179,6 +180,8 @@ export class StreamingCache {
     streams?: EngineStreams;
     /** The track is a download, which plays first and needs no cached copy. */
     downloaded: (trackId: string) => boolean;
+    /** A synced recording knows the current song block even if this file predates it. */
+    libraryBlocked?: (id: string) => boolean | undefined;
     /** The codecs this device currently decodes natively, so codec-transcoded copies refresh after upgrades. */
     codecs?: () => ReadonlySet<string>;
     now?: () => number;
@@ -296,7 +299,7 @@ export class StreamingCache {
   /** Bumped on every change. */
   getVersion = (): number => this.version;
 
-  /** Bumped only when a file arrived or went, i.e. when what can play with no connection changed. */
+  /** Bumped when a file arrives, goes away or changes whether it can play. */
   getFilesVersion = (): number => this.filesVersion;
 
   /** The track has a file in the cache, in any quality. */
@@ -311,6 +314,34 @@ export class StreamingCache {
     return value;
   };
 
+  /** The recording as the device last knew it, if the cache has a summary. */
+  savedTrack(id: string): TrackSummary | undefined {
+    return this.copies(id).find(row => row.track)?.track ?? undefined;
+  }
+
+  /** Whether the song itself is blocked, even if the cache kept only its audio. */
+  isBlocked(id: string): boolean {
+    return this.ports.libraryBlocked?.(id) ?? this.copies(id).some(rowBlocked);
+  }
+
+  /** Persist a block on every copy without telling the player it gained or lost a file. */
+  setBlocked(id: string, blocked: boolean): void {
+    if (this.disposed || this.afterLoad(() => this.setBlocked(id, blocked))) return;
+    // A fetch can already have the old summary while it waits for the cover.
+    const fetch = this.jobs.get(id);
+    if (fetch) fetch.blocked = blocked;
+    for (const stream of this.streams.values()) if (stream.trackId === id) stream.blocked = blocked;
+    for (const job of this.keeping) if (job.trackId === id) job.blocked = blocked;
+    const rows = this.copies(id).filter(row => rowBlocked(row) !== blocked).map(row => row.track
+      ? { ...row, track: { ...row.track, blocked } }
+      : { ...row, blocked: blocked || undefined });
+    if (!rows.length) return;
+    for (const row of rows) this.rows.set(keyOf(row), row);
+    this.ports.index.put(rows);
+    this.filesVersion += 1;
+    this.changed();
+  }
+
   /** Every cached track the app knew when it was fetched, for hydrating queue rows with no connection. */
   tracks(): TrackSummary[] {
     return [...this.rows.values()].flatMap(row => row.track ?? []);
@@ -321,6 +352,7 @@ export class StreamingCache {
    * `any`, a lesser or stale copy counts too.
    */
   playback(trackId: string, quality: StreamQuality, any = false): PlaybackDescriptor | null {
+    if (this.isBlocked(trackId)) return null;
     const row = pick(this.copies(trackId), quality, any, this.ports.codecs?.());
     if (!row) return null;
     if (!this.ports.files.exists(row.file)) {
@@ -337,6 +369,7 @@ export class StreamingCache {
    * the local file descriptor so the audio is not streamed again.
    */
   confirm(trackId: string, quality: StreamQuality, descriptor: PlaybackDescriptor): PlaybackDescriptor | null {
+    if (this.isBlocked(trackId)) return null;
     const row = this.copies(trackId)
       .filter(copy => qualityRank(copy.quality) >= qualityRank(quality))
       .find(copy => copy.fileId === descriptor.fileId && copy.descriptor.profile === descriptor.profile);
@@ -565,7 +598,9 @@ export class StreamingCache {
       job.cancel = transfer.cancel;
       return transfer.done;
     }
-    const key = this.expect({ trackId: target.trackId, albumId: target.albumId, quality: target.quality, descriptor });
+    // A prefetch may join a stream after either one has received a block.
+    const key = this.expect({ trackId: target.trackId, albumId: target.albumId, quality: target.quality, descriptor, blocked: job.blocked });
+    job.blocked ??= this.streams.get(key)?.blocked;
     return new Promise((resolve, reject) => {
       const arrived = (report: StreamReport) => {
         if (report.uri === null) return reject(new Error(redactMediaUrls(report.message)));
@@ -603,7 +638,9 @@ export class StreamingCache {
     const playedAt = playing ? this.now : Math.max(0, ...replaced.map(old => old.playedAt ?? 0)) || null;
     const row: CacheRow = {
       trackId, albumId: target.albumId, quality: target.quality, file: name, fileId: descriptor.fileId, bytes: written,
-      art: job.art, descriptor: kept, track, addedAt: this.now, playedAt, checkedAt: this.now,
+      art: job.art, descriptor: kept, addedAt: this.now, playedAt, checkedAt: this.now,
+      track: track && job.blocked !== undefined ? { ...track, blocked: job.blocked } : track,
+      ...(!track && (job.blocked ?? replaced.some(rowBlocked)) ? { blocked: true } : {}),
     };
     this.rows.set(keyOf(row), row);
     this.ports.index.put([row]);
@@ -617,6 +654,8 @@ export class StreamingCache {
   /** Remembers that the stream is wanted, so its file is kept when the engine hands it over. */
   private expect(stream: Stream): string {
     const key = streamKeyOf(stream.descriptor, this.ports.account);
+    const pending = this.streams.get(key);
+    if (pending?.trackId === stream.trackId) stream.blocked ??= pending.blocked;
     this.streams.delete(key);
     this.streams.set(key, stream);
     if (this.streams.size > maxStreams) this.streams.delete(this.streams.keys().next().value!);
@@ -652,7 +691,7 @@ export class StreamingCache {
     } catch {
       return files.discardOutside(uri);
     }
-    const job: Job = { trackId, quality, cancelled: false, cancel: null, art: null };
+    const job: Job = { trackId, quality, blocked: stream.blocked, cancelled: false, cancel: null, art: null };
     this.keeping.add(job);
     let kept = false;
     try {

@@ -8,10 +8,8 @@ import Animated, {
   withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
-import { Chip, haptics, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
-import { useActiveLyricLine, useHostControls, useIsPlaying, usePlaybackActions } from '../playback';
-import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
-import { playbackStatus } from './usePlaybackStatus';
+import { Chip, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
+import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import {
   blurReachFor, chromeDeadline, initialChrome, lineSpacing, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, shouldAnimateLyricMove,
@@ -125,17 +123,14 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
   const playing = useIsPlaying();
-  const hostControls = useHostControls();
-  const hostControlsRef = useRef(hostControls);
-  hostControlsRef.current = hostControls;
   const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
-  // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
-  // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
+  // Keep the page scrolled to the sung line behind the artwork. Only follow individual words
+  // while drawn (including fade-out). useWordsStarted reads the current word on reveal.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
@@ -355,16 +350,11 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const revealing = useRef(false);
   const seek = useCallback((startMs: number) => {
     if (revealing.current) return;
-    if (hostControlsRef.current) {
-      haptics.reject();
-      playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-      return;
-    }
     actionsRef.current.seek(startMs);
   }, []);
   // So a line shows it is pressed only when the press will seek: the tap that brings the
   // transport back is the page's, not the line's.
-  const canSeek = useCallback(() => !controlsHiddenRef.current && !hostControlsRef.current, []);
+  const canSeek = useCallback(() => !controlsHiddenRef.current, []);
   const watched = Math.max(0, sung);
   const watchedRef = useRef(watched);
   watchedRef.current = watched;
@@ -436,7 +426,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words}
               translation={shownLyricAlternates(line, shownAlternates).join('\n')}
-              startMs={line.startMs} endMs={lines[index + 1]?.startMs ?? null} active={active} live={active && shown}
+              startMs={line.startMs} endMs={lines[index + 1]?.startMs ?? null} active={active} live={active && drawn}
               table={table} looks={looks} onSeek={seek} canSeek={canSeek} onLayout={lineLaidOut} watched={index === watched} />;
           })}
           {credits && <Animated.View style={creditsStyle}><LyricCredits credits={credits} opacity={1} /></Animated.View>}
@@ -559,7 +549,11 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     pressEnd();
     onSeek(startMs);
   };
+  const wasActive = useRef(active);
   useEffect(() => {
+    // A fresh row cannot be pressed. Avoid synchronously reading the UI thread for every line on mount.
+    if (wasActive.current === active) return;
+    wasActive.current = active;
     armed.current = false;
     if (pressed.get() > 0) pressed.set(withTiming(0, pressOut));
   }, [active, pressed]);

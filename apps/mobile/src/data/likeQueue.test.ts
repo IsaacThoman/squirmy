@@ -26,6 +26,24 @@ describe('LikeQueue', () => {
     expect(storage.saved).toEqual([]);
   });
 
+  it('persists corrected rollback membership while a later tap is still in flight', async () => {
+    let saved = '[]';
+    const storage = { load: () => JSON.parse(saved) as QueuedLike[], save: vi.fn((likes: readonly QueuedLike[]) => { saved = JSON.stringify(likes); }) };
+    let finish!: () => void;
+    const queue = new LikeQueue(storage, () => new Promise<void>(resolve => { finish = resolve; }));
+    queue.add({ type: 'track', id: 'a', liked: true, inLibrary: true });
+    const sending = queue.flush();
+    const membership = new Map([['track:a', false]]);
+    queue.confirmMembership(membership);
+    queue.confirmMembership(membership);
+    expect(storage.save).toHaveBeenCalledTimes(2);
+    const restarted = new LikeQueue(storage, async () => undefined);
+    expect(restarted.pending).toEqual([{ type: 'track', id: 'a', liked: true, inLibrary: false }]);
+    finish();
+    await sending;
+    expect(queue.pending).toEqual([]);
+  });
+
   it('sends only the last change to the same item', async () => {
     const send = vi.fn(async (_like: QueuedLike) => undefined);
     const queue = new LikeQueue(memory(), send);

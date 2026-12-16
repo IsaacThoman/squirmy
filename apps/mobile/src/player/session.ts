@@ -1,4 +1,4 @@
-import { blockedLabel, followsJam, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, startsPreparing, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { blockedLabel, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, startsPreparing, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   DeviceInfo, PlaybackContext, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
@@ -145,13 +145,13 @@ export function isPlayable(track: Pick<TrackSummary, 'availability'>): boolean {
   return track.availability !== 'none';
 }
 
-/** The seed a track is queued with. On-demand tracks (or ones needing a picked format) start out preparing. */
-export function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSeed {
+/** The catalog decides readiness unless playing a local copy or waiting for a picked format. */
+export function seedOf(track: TrackSummary, blocked = false, state?: QueueSeed['state']): QueueSeed {
   return {
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: prepare || startsPreparing(track) ? 'preparing' : 'ready',
+    state: state ?? (startsPreparing(track) ? 'preparing' : 'ready'),
     ...(blocked ? { blocked: true } : {}),
   };
 }
@@ -163,30 +163,37 @@ export function seedOf(track: TrackSummary, blocked = false, prepare = false): Q
  * blocked tracks (or ones by a blocked artist) that are otherwise playable stay in the list marked
  * `blocked: true` so they appear grayed out in the queue and are skipped, while `startIndex`
  * still lands on an unblocked track (or returns empty if none are unblocked).
+ * Bound a command after filtering. Keep the requested song, then as much as fits
+ * after it. If there is room, keep the preceding songs for Previous as well.
  */
 export function playableSeeds(
   tracks: readonly TrackSummary[],
   start = 0,
   playable: (track: TrackSummary) => boolean = isPlayable,
   keepBlocked?: (track: TrackSummary) => boolean,
-  prepare = false,
+  state?: QueueSeed['state'],
+  limit = Infinity,
 ): { seeds: QueueSeed[]; startIndex: number } {
   const seeds: QueueSeed[] = [];
   let startIndex = -1;
-  let hasUnblocked = false;
-  tracks.forEach((track, index) => {
+  let first = -1;
+  for (let index = 0; index < tracks.length; index++) {
+    const track = tracks[index]!;
     const can = playable(track);
     const blocked = !can && Boolean(keepBlocked?.(track));
-    if (!can && !blocked) return;
+    if (!can && !blocked) continue;
     if (can) {
-      hasUnblocked = true;
+      if (first < 0) first = seeds.length;
       if (startIndex < 0 && index >= start) startIndex = seeds.length;
     }
-    seeds.push(seedOf(track, blocked, prepare));
-  });
-  if (!hasUnblocked) return { seeds: [], startIndex: 0 };
-  if (startIndex < 0) startIndex = Math.max(0, seeds.findIndex(seed => !seed.blocked));
-  return { seeds, startIndex };
+    seeds.push(seedOf(track, blocked, state));
+    if (startIndex >= 0 && seeds.length - startIndex >= limit) break;
+  }
+  if (first < 0) return { seeds: [], startIndex: 0 };
+  if (startIndex < 0) startIndex = first;
+  if (seeds.length <= limit) return { seeds, startIndex };
+  const offset = Math.min(startIndex, seeds.length - limit);
+  return { seeds: seeds.slice(offset, offset + limit), startIndex: startIndex - offset };
 }
 
 const repeatCycle: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };
@@ -328,22 +335,14 @@ export function runQueuedEntry(
 /**
  * A queued row's menu: an entry of Next in queue offers Move to end in place of Add to queue,
  * and leaves out a move that would keep it where it is (Play next on the first row, Move to end
- * on the last). The other lists' rows keep the usual titles: they join Next in queue. When
- * `edits` restricts jam members, host-only actions are omitted.
+ * on the last). The other lists' rows keep the usual titles: they join Next in queue.
  */
 export function queuedEntryActions<T extends { id: string; title: string }>(
   actions: readonly T[],
   { index, total, list }: QueuePosition,
-  edits?: { control: boolean; enqueue: boolean; move: boolean },
 ): T[] {
-  const filtered = edits ? actions.filter(action => {
-    if (action.id === 'play' || action.id === 'resume') return edits.control;
-    if (action.id === 'next') return edits.move;
-    if (action.id === 'last') return joinsQueue(list) ? edits.enqueue : edits.move;
-    return true;
-  }) : actions;
-  if (joinsQueue(list)) return [...filtered];
-  return filtered.flatMap(action => {
+  if (joinsQueue(list)) return [...actions];
+  return actions.flatMap(action => {
     if (action.id === 'next') return index > 0 ? [action] : [];
     if (action.id === 'last') return index + 1 < total ? [{ ...action, title: 'Move to end' }] : [];
     return [action];
@@ -378,11 +377,11 @@ export function queuePlacement(id: string): QueuePlacement | null {
  * already the session's current song: `'restart'` seeks to 0 while playing, `'restart-and-play'`
  * seeks to 0 and starts playback (when paused, or when another device playing went away), and
  * `null` falls through to playing the list from that row (a different track, a failed entry,
- * another list than the session plays from, or someone else's jam).
+ * or another list than the session plays from).
  */
 export function currentRowRestart(
   snapshot: Pick<SessionClientSnapshot, 'away'> & {
-    session: Pick<SessionState, 'current' | 'playing' | 'context' | 'jam' | 'activeDeviceId'>;
+    session: Pick<SessionState, 'current' | 'playing' | 'context' | 'activeDeviceId'>;
   },
   deviceId: string | undefined,
   trackId: string,
@@ -392,7 +391,6 @@ export function currentRowRestart(
   const { current } = session;
   if (current?.trackId !== trackId || current.state === 'failed') return null;
   if (isOtherContext(context, session.context)) return null;
-  if (followsJam(session)) return null;
   if (!session.playing || (away !== null && session.activeDeviceId !== deviceId)) return 'restart-and-play';
   return 'restart';
 }

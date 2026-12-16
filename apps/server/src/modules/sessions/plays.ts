@@ -10,7 +10,7 @@ import { invalidate, publishChanges } from '../../realtime/index.js'
 import { recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
-import { homeMixId, isCustomMixTasteExcluded } from '../radio/index.js'
+import { homeMixId, isCustomMixTasteExcluded, savedArtistMixIds } from '../radio/index.js'
 
 /**
  * Play accounting. A play opens when an entry is current and running on the active
@@ -128,8 +128,7 @@ export function isCompleted(msPlayed: number, durationMs: number): boolean {
  * album its fetched file was filed under, and identification may merge the recording
  * while it plays. The entry's ids would leave plays on empty stubs and merged-away rows.
  *
- * A song the user may not hear (explicit, with explicit content off) is not written: their
- * device sat it out, as a member of a jam does when the host plays one.
+ * A song the user may no longer hear is not written to their history.
  */
 export async function savePlay(userId: string, play: OpenPlay, { closed = true } = {}): Promise<void> {
   const skipped = isSkipped(play.msPlayed)
@@ -175,12 +174,15 @@ export async function insertPlay({ id = newId(), ...values }: Omit<typeof plays.
     await emitWebhook('scrobble', {
       playId: id, trackId: values.recordingId, albumId: values.albumId, startedAt: values.startedAt, msPlayed: values.msPlayed,
     }, values.userId, id)
+    const ids = await savedArtistMixIds(values.userId, values.recordingId, 'play')
+    if (ids.length) await invalidate({ user: values.userId }, [queryKeys.likes(), queryKeys.library()])
     if (!values.excludeFromTaste) {
       const mostPlayedId = homeMixId(values.userId, 'most-played')
       const [saved] = await db.execute<{ found: boolean }>(sql`
         select exists (select 1 from likes where user_id = ${values.userId} and entity_type = 'mix' and entity_id = ${mostPlayedId}) as found`)
-      if (saved?.found) await publishChanges({ user: values.userId }, [{ kind: 'updated', entity: 'mix', ids: [mostPlayedId] }])
+      if (saved?.found) ids.push(mostPlayedId)
     }
+    if (ids.length) await publishChanges({ user: values.userId }, [{ kind: 'updated', entity: 'mix', ids }])
   }
   if (!values.skipped) await invalidate({ user: values.userId }, [queryKeys.history(), queryKeys.home()])
 }

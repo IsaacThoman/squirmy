@@ -160,6 +160,13 @@ describe('NativeEngine', () => {
     expect(native.preloaded).toMatchObject({ timing: null });
   });
 
+  it('ignores native errors without a playback entry while the queue is empty', () => {
+    const { native, events } = setup();
+    native.send('error', { message: 'Unrelated bridge error' });
+    native.deliver();
+    expect(events).toEqual([]);
+  });
+
   it('hands the equalizer to the native engine', () => {
     const { native, engine } = setup();
     expect(engine.equalizer).toBe(true);

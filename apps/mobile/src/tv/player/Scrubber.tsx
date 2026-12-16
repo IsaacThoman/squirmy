@@ -20,8 +20,6 @@ type Props = {
   disabled?: boolean;
   /** Ticks only while Now Playing is on screen. */
   live: boolean;
-  /** True, having said so, when only the host of a listening session may seek or pause. */
-  hostOnly: () => boolean;
   hasTVPreferredFocus?: boolean;
 };
 
@@ -31,7 +29,7 @@ type Props = {
  * seconds a press (thirty while held), and playback follows once the presses stop; select plays
  * and pauses, as in the system's players.
  */
-export const Scrubber = memo(function Scrubber({ awake, disabled, live, hostOnly, hasTVPreferredFocus }: Props) {
+export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPreferredFocus }: Props) {
   const position = usePositionEvery(250, live);
   const duration = useCurrentDurationMs();
   const actions = usePlaybackActions();
@@ -74,7 +72,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hostOnly
     const { focused: on, seekable: can, shown: from, duration: length } = latest.current;
     if (!on || !can || !awake()) return;
     const step = seekStep(event.eventType);
-    if (step === null || hostOnly()) return;
+    if (step === null) return;
     // A tap reports once, when it ends; a hold reports when it begins and again when it ends.
     const held = event.eventType.startsWith('long');
     const action = String(event.eventKeyAction);
@@ -83,10 +81,10 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hostOnly
     setPreview(to);
     clearTimeout(settle.current);
     settle.current = setTimeout(() => commit(to), seekSettleMs);
-  }, [awake, commit, hostOnly]));
+  }, [awake, commit]));
 
   const select = () => {
-    if (!awake() || hostOnly()) return;
+    if (!awake()) return;
     if (preview !== null) return commit(preview);
     actions.playPause();
   };
@@ -101,7 +99,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hostOnly
       accessibilityValue={{ text: `${elapsed} of ${formatDuration(duration)}` }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={({ nativeEvent }) => {
-        if (!seekable || hostOnly()) return;
+        if (!seekable) return;
         commit(steppedPosition(shown, nativeEvent.actionName === 'increment' ? 10_000 : -10_000, duration));
       }}
       hasTVPreferredFocus={hasTVPreferredFocus}

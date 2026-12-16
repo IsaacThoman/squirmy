@@ -7,7 +7,7 @@ import { apiArtUrl, ArtUrlContext, serverArtUrl, useArtUrl } from '@/lib/artwork
 import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
-import { hostControls, usePlayer, usePosition } from '@/player/player-context'
+import { usePlayer, usePosition } from '@/player/player-context'
 import { useLoadingSpinner } from '@/player/use-still-loading'
 import { PlayerStatusLine } from './PlayerStatus'
 import { progressPosition } from './progress'
@@ -32,8 +32,7 @@ function PopOutContent({ target }: { target: Window }) {
   const item = state.current
   const track = item?.track
   const loading = useLoadingSpinner(item?.entry, state.waiting)
-  // The host plays, pauses and skips in a jam this user follows, as in the main window.
-  const transport = Boolean(item) && !hostControls(state)
+  const transport = Boolean(item)
 
   // Space plays and pauses there too; the window has no other controls that want it.
   useEffect(() => {

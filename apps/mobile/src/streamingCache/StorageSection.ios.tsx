@@ -19,7 +19,7 @@ export function StorageSection() {
     <Section title="Storage" footer={<Text modifiers={[muted]}>{cacheNote}</Text>}>
       <SheetPickerRow label="Streaming Cache" value={storage.limitBytes} options={limitOptions} onChange={storage.setLimit} />
       <LabeledContent label="Used"><Text modifiers={[muted]}>{storage.used}</Text></LabeledContent>
-      <Button label="Clear" role="destructive" onPress={storage.clear}
+      <Button label="Clear Streaming Cache" role="destructive" onPress={storage.clear}
         modifiers={[disabled(storage.empty), accessibilityLabel('Clear streaming cache')]} />
     </Section>
     {/* What each account on this phone keeps here: the one in use, and those kept for switching back. */}

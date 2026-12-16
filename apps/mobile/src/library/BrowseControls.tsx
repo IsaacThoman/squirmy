@@ -7,6 +7,9 @@ import { useImperativeHandle, useRef, useState, type ComponentRef, type ReactEle
 import { Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useMenuSheet } from '../MenuSheet';
+import { DownloadMarkIcon } from '../downloads/DownloadMarkIcon';
+import { useCollectionDownload } from '../downloads/DownloadsProvider';
+import { collectionMark, downloadStatus, type DownloadMark } from '../downloads/model';
 import { Icon } from '../ui';
 import { isAccessibilitySize } from '../fontScale';
 import {
@@ -51,6 +54,8 @@ export type TitleMenuProps<T extends string> = {
   icon?: (option: T) => string | undefined;
   /** iOS: beside the iPad's tabs (`tabTitleRow`): one line, at the size the row takes. */
   inline?: boolean;
+  /** Match a section heading when choosing a list inside a page. */
+  section?: boolean;
 };
 /** An entry of a row's menu. `icon` is an SF Symbol name. `destructive`: it deletes something, and is drawn in red. */
 /** `quick`: one of the few actions a menu is mostly opened for (play, shuffle, queue), drawn as a button row atop Android's sheets. */
@@ -80,6 +85,8 @@ export type RowChoiceGroup = {
 export type CollectionButtonProps = {
   title: string; subtitle: string; cover: ReactElement; size: number; href: Href; dim?: boolean;
   onSelect?: () => void; actions?: readonly RowAction[]; pinned?: boolean;
+  /** Downloaded collections only. A track in the streaming cache isn't a download. */
+  downloadId?: string | null;
   /** The collection's summary, which the page it opens draws its header from at once (`Collection.preview`). */
   preview?: PagePreview;
 };
@@ -175,7 +182,7 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
 }
 
 /** A page's large title that is also a menu of what the page shows: an anchored menu, its sections under their headings. */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, section = false }: TitleMenuProps<T>) {
   const colors = useM3Colors();
   const menu = useDropdown();
   const entries = sections.flatMap(section => section.options.map((option, index): MenuEntry => ({
@@ -184,8 +191,8 @@ export function TitleMenu<T extends string>({ title, hint, sections, value, onCh
   return <View ref={menu.anchor} collapsable={false} style={styles.titleSlot}>
     <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint} onPress={menu.show}
       android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }} style={styles.titleMenu}>
-      <Text variant="displaySmallEmphasized" numberOfLines={2} style={styles.shrink}>{title}</Text>
-      <Icon name="chevron.down" size={28} color={colors.onSurfaceVariant} />
+      <Text variant={section ? 'titleLargeEmphasized' : 'displaySmallEmphasized'} numberOfLines={2} style={styles.shrink}>{title}</Text>
+      <Icon name="chevron.down" size={section ? 20 : 28} color={colors.onSurfaceVariant} />
     </Pressable>
     <DropdownMenu anchor={menu.anchor} visible={menu.open} onDismiss={menu.hide} entries={entries} />
   </View>;
@@ -219,12 +226,25 @@ function useActionMenu(title: string, actions: readonly RowAction[] | undefined)
   };
 }
 
-/** A pinned collection's subtitle starts with a pin. */
-function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?: boolean; dim?: boolean; lines: number }) {
+/** Android's download_done icon promises the entire collection. Flag missing songs separately. */
+function useDownloadBadge(id: string | null | undefined) {
+  const download = useCollectionDownload(id);
+  const mark: DownloadMark | null = download?.state === 'incomplete'
+    ? { symbol: 'exclamationmark.circle', tone: 'quiet' } : collectionMark(download);
+  const label = !download ? undefined : download.state === 'done' && !download.gone ? 'Downloaded' : downloadStatus(download).text;
+  return { mark, label };
+}
+
+/** Pins and download status share a line with the subtitle, as on song rows. */
+function Subtitle({ subtitle, pinned, mark, dim, lines }: { subtitle: string; pinned?: boolean; mark: DownloadMark | null; dim?: boolean; lines: number }) {
   const colors = useM3Colors();
   const tone = dim ? withAlpha(colors.onSurfaceVariant, 0.7) : colors.onSurfaceVariant;
-  const text = <Text variant="bodyMedium" color={tone} numberOfLines={lines} style={pinned && styles.shrink}>{subtitle}</Text>;
-  return pinned ? <View style={styles.pinnedLine}><Icon name="pin.fill" size={14} color={colors.primary} />{text}</View> : text;
+  const text = <Text variant="bodyMedium" color={tone} numberOfLines={lines} style={styles.shrink}>{subtitle}</Text>;
+  return pinned || mark ? <View style={styles.pinnedLine}>
+    {pinned && <Icon name="pin.fill" size={14} color={colors.primary} />}
+    {mark && <DownloadMarkIcon mark={mark} size={14} />}
+    {text}
+  </View> : text;
 }
 
 /**
@@ -234,11 +254,12 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
  */
 const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
 
-function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouchStart, actions, busy, disabled }: TileActionProps) {
+function TileButton({ title, subtitle, cover, size, dim, pinned, downloadId, onPress, onTouchStart, actions, busy, disabled }: TileActionProps) {
   const colors = useM3Colors();
   const menu = useActionMenu(title, actions);
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
-  return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
+  const { mark, label } = useDownloadBadge(downloadId);
+  return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned, download: label })} onPress={onPress} onLongPress={menu.open}
     onTouchStart={onTouchStart} disabled={disabled} unstable_pressDelay={listPressDelay} accessibilityState={{ busy, disabled }}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.tile, { width: size }]}>
@@ -246,7 +267,7 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouc
       <ZoomSource radius={coverRadius(cover, size, shape.medium)} style={[styles.tileCover, dim && styles.dim]}>{cover}</ZoomSource>
       <View style={styles.tileText}>
         <Text variant="titleSmall" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={lines.title}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
+        <Subtitle subtitle={subtitle} pinned={pinned} mark={mark} dim={dim} lines={lines.subtitle} />
       </View>
       {menu.sheet}
     </View>}
@@ -269,17 +290,19 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
  * emphasized) over the subtitle 16 dp after it, and the menu's button in the
  * same 44 dp column at the end (empty when there is no menu). No separators, as between song rows.
  */
-function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouchStart, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
+function RowButton({ title, subtitle, cover, size, dim, pinned, downloadId, onPress, onTouchStart, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useM3Colors();
   const { open: menu, sheet } = useActionMenu(title, actions);
-  return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })}
+  const { mark, label } = useDownloadBadge(downloadId);
+  const lines = isAccessibilitySize(useWindowDimensions().fontScale) ? 2 : 1;
+  return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned, download: label })}
     onPress={() => { onSelect?.(); onPress?.(); }} onTouchStart={onTouchStart} onLongPress={menu} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={styles.collectionRow}>
     <ZoomSource radius={coverRadius(cover, size, radii.tile)} style={dim && styles.dim}>{cover}</ZoomSource>
     <View style={styles.rowText}>
-      <Text variant="bodyLargeEmphasized" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={1}>{title}</Text>
-      <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
+      <Text variant="bodyLargeEmphasized" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={lines}>{title}</Text>
+      <Subtitle subtitle={subtitle} pinned={pinned} mark={mark} dim={dim} lines={lines} />
     </View>
     {menu
       ? <Pressable onPress={menu} accessibilityRole="button" accessibilityLabel={`More options for ${title}`}

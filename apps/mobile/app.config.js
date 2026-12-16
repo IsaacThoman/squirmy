@@ -105,6 +105,8 @@ module.exports = ({ config }) => {
   // Squirmy for Apple Watch (apps/watch), embedded in the phone app. SQUIRMY_IOS_WATCH=0 leaves it
   // out; its App Group, if it has one, goes with the widgets'.
   plugins.push(['./modules/watch/app.plugin.js', { enabled: process.env.SQUIRMY_IOS_WATCH !== '0', widgets }]);
+  // Only a build associated with an operator's HTTPS domains can open its Listen Together links.
+  plugins.push(['./modules/app-clip/app.plugin.js', { domains: process.env.SQUIRMY_IOS_APP_CLIP_DOMAINS }]);
 
   // A Release build with bench mode (src/dev/bench), installed beside the real app.
   if (variant === 'bench') {

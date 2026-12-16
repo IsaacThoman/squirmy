@@ -5,8 +5,7 @@ import { AccessibilityInfo, Animated, StyleSheet, Text, TVFocusGuideView, View }
 import { useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
 import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
-import { HOST_CONTROLS_MESSAGE } from '../../player/playbackStatus';
-import { playbackStatus, usePlaybackStatus } from '../../player/usePlaybackStatus';
+import { usePlaybackStatus } from '../../player/usePlaybackStatus';
 import { Icon } from '../../ui';
 import { Button, SystemButton } from '../Button';
 import { TabRoot } from '../Sidebar';
@@ -37,7 +36,7 @@ export function NowPlayingScreen() {
 
 function Playing() {
   const focused = useIsFocused();
-  const { session, queue, track, actions, output, remote, detached, signal, hostControls } = usePlaybackState();
+  const { session, queue, track, actions, output, remote, detached, signal } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
   const [panel, setPanel] = useNowPlayingView();
   const failed = session.current?.state === 'failed';
@@ -63,21 +62,14 @@ function Playing() {
   useMenuKey(focused && chrome === 'shown', hide);
   const onPanel = useCallback((pressed: Exclude<Panel, 'none'>) => setPanel(togglePanel(panel, pressed)), [panel, setPanel]);
 
-  // In someone else's listening session the host plays, pauses and skips; the controls say so.
-  const hostOnly = useCallback(() => {
-    if (hostControls) playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-    return hostControls;
-  }, [hostControls]);
-
   const onSelect = useCallback(({ entry, offset }: Slot, picked: TrackSummary | undefined) => {
-    if (hostOnly()) return;
     switch (coverPick(offset)) {
       case 'playPause': return actions.playPause();
       case 'previous': return actions.previousTrack();
       case 'queueEntry': return actions.playQueueEntry(entry.id);
       case 'again': if (picked) actions.playNow(picked);
     }
-  }, [actions, hostOnly]);
+  }, [actions]);
 
   const elsewhere = remote && !output.isThisDevice;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
@@ -106,10 +98,10 @@ function Playing() {
     <View style={styles.controls}>
       <Animated.View style={{ opacity: controls }}>
         <Modes track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay} songOnly={panel === 'lyrics'}
-          heart={heart} onHeart={toggleHeart} actions={actions} hostOnly={hostOnly} awake={awake} />
+          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} />
       </Animated.View>
       <Animated.View style={[styles.scrubber, { opacity: scrubber }]}>
-        <Scrubber awake={awake} disabled={failed} live={focused} hostOnly={hostOnly} hasTVPreferredFocus />
+        <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />
       </Animated.View>
       {/* Centred under the progress bar, in the bottom row's empty middle, where the elapsed time riding the playhead cannot reach it. */}
       <Animated.View pointerEvents="none" style={[styles.badge, { opacity: scrubber }]}>

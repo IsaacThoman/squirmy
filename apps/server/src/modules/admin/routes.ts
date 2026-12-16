@@ -27,6 +27,7 @@ import { explicitRoots } from '../userdata/settings.js'
 import { queueNewlyPossibleMatching } from '../matching/retry.js'
 import { queueSonicSweep } from '../sonic/index.js'
 import { checkImportSettings } from '../imports/settings.js'
+import { remotes } from '../sessions/service.js'
 import { registerHostRoutes } from './host.js'
 
 const IdParams = z.object({ id: Id })
@@ -160,6 +161,7 @@ export async function adminRoutes(app: FastifyInstance) {
     })
     // Sockets carry the role and session they connected with; make them reconnect.
     if (body.role !== undefined || body.disabled || body.password !== undefined) await disconnectSockets(id)
+    if (body.disabled || body.password !== undefined) await remotes.endForUser(id)
     await invalidate('admins', [queryKeys.adminUsers()])
     const catalogChanged = body.explicitRestricted !== undefined || body.canAcquire !== undefined || body.role !== undefined
     await invalidate({ user: id }, catalogChanged ? [...explicitRoots, queryKeys.wants()] : [queryKeys.me()])
@@ -190,6 +192,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const { id } = IdParams.parse(request.params)
     if (!await deleteAccount(id)) throw notFound('No such user')
     await disconnectSockets(id)
+    await remotes.endForUser(id, true)
     await invalidate('admins', [queryKeys.adminUsers()])
     return { ok: true }
   })

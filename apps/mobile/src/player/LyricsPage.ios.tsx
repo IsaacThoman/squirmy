@@ -10,9 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { useTrackLyrics } from './useTrackLyrics';
-import { useActiveLyricLine, useHostControls, useIsPlaying, usePlaybackActions } from '../playback';
-import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
-import { playbackStatus } from './usePlaybackStatus';
+import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
 import { AlbumNavButton } from '../library/AlbumButtons';
@@ -82,9 +80,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
   const playing = useIsPlaying();
-  const hostControls = useHostControls();
-  const hostControlsRef = useRef(hostControls);
-  hostControlsRef.current = hostControls;
   const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
   const { lines: given, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
@@ -113,8 +108,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     onAlternates(alternates.map(({ field }) => field));
     return () => onAlternates([]);
   }, [alternates, onAlternates]);
-  // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
-  // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
+  // Keep the page scrolled to the sung line behind the artwork. Only follow individual words
+  // while drawn (including fade-out). useWordsStarted reads the current word on reveal.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
@@ -271,11 +266,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // line again. The line is a SwiftUI button, whose taps the page's touch handlers never see.
   const seek = useCallback((startMs: number) => {
     selectionFeedback();
-    if (hostControlsRef.current) {
-      playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-      dispatch({ type: 'tap' });
-      return;
-    }
     actionsRef.current.seek(startMs);
     dispatch({ type: 'tap' });
   }, [dispatch]);
@@ -356,7 +346,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach, legible: { contrast } });
             const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
-              startMs={line.startMs} active={active} live={active && shown}
+              startMs={line.startMs} active={active} live={active && drawn}
               opacity={look.opacity} blur={look.blur}
               onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
           })}

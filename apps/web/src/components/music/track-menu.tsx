@@ -2,7 +2,6 @@ import { creditGroups, trackBlockLabel } from '@squirmy/client-core'
 import type { TrackSummary } from '@squirmy/contracts'
 import { ArrowDown, ArrowDownFromLine, ArrowUp, AudioWaveform, Ban, Check, Disc3, FileDown, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
-import type { JamRights } from '@/player/player-context'
 import { cachePinEntry, librarySaveEntry, wantEntry } from './library-save-entry'
 import type { PlaylistChoice, TrackAction } from './TrackList'
 import type { BatchAction } from './track-selection'
@@ -36,12 +35,6 @@ export type TrackMenuOptions = {
    * leave it where it is is left out.
    */
   queued?: { index: number; count: number }
-  /**
-   * What the listener may do, in someone's jam (`useJamRights`): Play next and Add to queue
-   * wait for its queue policy, and a queued song's moves are the host's.
-   * Everything, when left out.
-   */
-  rights?: Pick<JamRights, 'transport' | 'add' | 'reorder'>
   /** Whether this server supports blocking songs and artists. Defaults to true. */
   canBlock?: boolean
   /** Artists blocked by the viewer, to offer Block / Unblock artist (and to tell a blocked song). */
@@ -64,13 +57,11 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
  * screen its whole title and credit, then play next, queue, playlists, similar songs, saving it (the heart), the Wantlist, its album and artists.
  */
-export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, canDownloadFile = false, canBlock = true, offline = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
-  const unqueueable = unavailable || rights?.add === false
-  const unmovable = queued && rights?.reorder === false
-  const playNext: MenuEntry[] = unmovable || (queued && queued.index === 0) ? [] : [{ label: 'Play next', icon: <ListStart />, onSelect: () => act('play-next'), done: 'Playing next', disabled: unqueueable }]
-  const toEnd: MenuEntry[] = unmovable ? [] : !queued
-    ? [{ label: 'Add to queue', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Added to queue', disabled: unqueueable }]
-    : queued.index < queued.count - 1 ? [{ label: 'Move to end', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Moved to end', disabled: unqueueable }] : []
+export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, canDownloadFile = false, canBlock = true, offline = false, extraMenu, reorder, onAlbumPage = false, queued, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
+  const playNext: MenuEntry[] = queued?.index === 0 ? [] : [{ label: 'Play next', icon: <ListStart />, onSelect: () => act('play-next'), done: 'Playing next', disabled: unavailable }]
+  const toEnd: MenuEntry[] = !queued
+    ? [{ label: 'Add to queue', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Added to queue', disabled: unavailable }]
+    : queued.index < queued.count - 1 ? [{ label: 'Move to end', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Moved to end', disabled: unavailable }] : []
   const credits = trackCreditEntries(track, navigate)
   const blockedSet = new Set(blockedArtistIds ?? [])
   // A blocked song is gray by choice, not for want of a file: the Wantlist has nothing to fetch.
@@ -94,7 +85,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cac
   return [
     // On a touch screen the menu opens with the song's whole title and credit, which its row cuts short.
     { kind: 'header', label: track.title, detail: track.artistCredit },
-    ...(continueHere ? [{ label: 'Continue from here', icon: <ArrowDownFromLine />, onSelect: continueHere, disabled: rights?.transport === false }] : []),
+    ...(continueHere ? [{ label: 'Continue from here', icon: <ArrowDownFromLine />, onSelect: continueHere }] : []),
     // The queue may be out of sight: the entry says it worked.
     ...playNext,
     ...toEnd,

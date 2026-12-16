@@ -1,152 +1,134 @@
-import { queryKeys, type JamInfo, type JamQueuePolicy, type JamRequest } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
-import * as Haptics from 'expo-haptics';
+import * as Clipboard from 'expo-clipboard';
+import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Platform, Share } from 'react-native';
-import { useServerUrl, useSignedInApi } from './account/AccountProvider';
+import { useEffect, useState } from 'react';
+import { Platform, Share, View } from 'react-native';
+import { useSignedInApi } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
-import { announce } from './inlineFeedback';
-import { jamFailure, usePlaybackState } from './playback';
-import { jamIdFrom } from './player/jam';
-import { SheetAction, SheetField, SheetFrame, SheetNote, SheetPickerRow, SheetRow, SheetRows } from './SheetUI';
-import { deviceNoun } from './thisDevice';
 import { showAlert } from './dialog';
 import { titleCase } from './dialogButtons';
+import { announce } from './inlineFeedback';
+import { useJam, usePlaybackState } from './playback';
+import { guestCount, jamDescription, jamFailure, jamLibraryLabel, jamLibraryNote, useJamRun } from './player/jam';
+import { SheetAction, SheetFrame, SheetInfo, SheetLoading, SheetNote, SheetPicture, SheetRow, SheetRows, SheetSwitch } from './SheetUI';
+import { deviceNoun } from './thisDevice';
 
 const ios = Platform.OS === 'ios';
-/** iOS labels are Apple's title case; Android's Material ones keep the sentence case they are written in. */
 const label = (text: string) => ios ? titleCase(text) : text;
 
-const policies: readonly { value: JamQueuePolicy; label: string }[] = [
-  { value: 'everyone', label: 'Everyone' },
-  { value: 'host', label: 'Only me' },
-];
-
-/**
- * Listen together: start a listening session and share it, join one from a link, or, in one,
- * see who listens and leave (or, as its host, invite people, choose who adds songs and end it).
- */
 export function ListenTogetherSheet() {
   const router = useRouter();
   // Opened from the device picker on Android, it took that sheet's place; back returns to it.
   const { from } = useLocalSearchParams<{ from?: string }>();
   const back = Platform.OS === 'android' && from === 'devices' ? () => router.replace('/devices') : undefined;
-  const { jam, canJam, detached } = usePlaybackState();
-  const { busy, failure, run } = useJamRun();
+  const jam = useJam();
   const close = () => closeSheet(router);
   return (
     <SheetFrame title={label(jam ? 'Listening together' : 'Listen together')} onClose={close} onBack={back}>
-      {!canJam
-        ? <SheetNote>This server can’t listen together yet.</SheetNote>
-        : jam
-          ? <RunningJam jam={jam} busy={busy} run={run} onDone={close} />
-          : <StartJam detached={detached} busy={busy} run={run} />}
-      {failure && <SheetNote error>{failure}</SheetNote>}
+      <JamContent onDone={close} canStart />
     </SheetFrame>
   );
 }
 
-/**
- * Asks the server to start, join, change or leave a listening session: which request waits on
- * it (`busy`, its key), and why the last one was refused (`failure`). `then` runs once it is done.
- */
-export function useJamRun() {
-  const { actions } = usePlaybackState();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const run: Run = async (key, request, then) => {
-    if (busy) return;
-    void Haptics.selectionAsync();
-    setBusy(key);
-    setFailure(null);
-    const result = await actions.jam(request);
-    setBusy(null);
-    if (!result.ok) {
-      const message = jamFailure(result.error);
-      setFailure(message);
-      announce(message);
-      return;
-    }
-    then?.();
-  };
-  return { busy, failure, run };
-}
-
-export type Run = (key: string, request: JamRequest, then?: () => void) => Promise<void>;
-
-function StartJam({ detached, busy, run }: { detached: boolean; busy: string | null; run: Run }) {
-  const [link, setLink] = useState('');
-  const join = () => {
-    const jamId = jamIdFrom(link);
-    if (!jamId) return showAlert('That isn’t an invite link', 'Paste the link someone shared with you.');
-    void run('join', { action: 'join', jamId });
-  };
+// Keep the request alive when the session update arrives before the reply to End.
+export function JamContent({ onDone, canStart }: { onDone: () => void; canStart?: boolean }) {
+  const { jam, canJam, detached, connection } = usePlaybackState();
+  const { busy, failure, failedRequest, run } = useJamRun();
   if (detached) return <SheetNote>{`This ${deviceNoun()} plays separately. Rejoin your other devices to listen together.`}</SheetNote>;
-  return <>
-    <SheetNote>{ios ? 'People on this server hear what you play, in step, on their own devices.'
-      : 'Invite people on this server to hear what you play, each on their own device, in step. You choose what plays.'}</SheetNote>
-    <SheetAction title={busy === 'start' ? 'Starting…' : label('Start listening together')} disabled={busy !== null} onPress={() => void run('start', { action: 'start' })} />
-    <SheetField label={ios ? 'Invite Link' : 'Paste an invite link to join'} value={link} onChange={setLink} onSubmit={join} url />
-    {link.trim() !== '' && <SheetRows>
-      <SheetRow title="Join" icon="person.2.fill" busy={busy === 'join'} onPress={join} />
-    </SheetRows>}
-  </>;
-}
+  if (!canJam) return <SheetNote>{connection === 'online'
+    ? jamFailure('unsupported')
+    : 'Connect to your server to listen together.'}</SheetNote>;
+  if (!jam) return canStart ? <>
+    <SheetNote>{jamDescription}</SheetNote>
+    <SheetAction title={busy?.action === 'start' ? 'Starting…' : label('Start listening together')} disabled={busy !== null}
+      onPress={() => void run({ action: 'start' })} />
+    {failure && <SheetNote error>{failure}</SheetNote>}
+  </> : <SheetNote>This listening session has ended.</SheetNote>;
 
-export function RunningJam({ jam, busy, run, onDone }: { jam: JamInfo; busy: string | null; run: Run; onDone: () => void }) {
-  const hosting = jam.role === 'host';
-  const serverUrl = useServerUrl();
-  const host = jam.members.find(member => member.userId === jam.hostUserId);
-  const link = `${serverUrl.replace(/\/+$/, '')}/jam/${encodeURIComponent(jam.id)}`;
-  const remove = (userId: string, name: string) => showAlert(`Remove ${name}?`, 'They stop hearing what you play.', [
+  const remove = (userId: string, name: string) => showAlert(`Remove ${name}?`, 'They’ll disconnect and the link and QR code will change. Other guests stay connected.', [
     { text: 'Cancel', style: 'cancel' },
-    { text: 'Remove', style: 'destructive', onPress: () => void run(`remove:${userId}`, { action: 'remove', userId }) },
+    { text: 'Remove', style: 'destructive', onPress: () => void run({ action: 'remove', userId }) },
   ], { sheet: true });
+  const rotate = () => showAlert('Create a new link?', 'The old link and QR code will stop working. Current guests stay connected.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: label('Create new link'), onPress: () => void run({ action: 'rotate' }) },
+  ], { sheet: true });
+  const end = () => showAlert('End this session?', 'Guests will disconnect and the link will stop working. Your playback and queue stay as they are.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: label('End session'), style: 'destructive', onPress: () => void run({ action: 'end' }, onDone) },
+  ], { sheet: true });
+
   return <>
-    <SheetNote>{hosting ? 'Everyone hears what you play.' : `You’re listening with ${host?.name ?? 'the host'}. They choose what plays.`}</SheetNote>
-    <SheetRows>
-      {jam.members.map(member => (
-        <SheetRow key={member.userId} title={member.name} icon={member.userId === jam.hostUserId ? 'crown.fill' : 'person.crop.circle.fill'}
-          subtitle={member.userId === jam.hostUserId ? 'Host' : hosting && !ios ? 'Tap to remove' : undefined}
-          hint={hosting && member.userId !== jam.hostUserId ? 'Removes them' : undefined}
-          busy={busy === `remove:${member.userId}`}
-          onPress={() => { if (hosting && member.userId !== jam.hostUserId) remove(member.userId, member.name); }} />
-      ))}
-    </SheetRows>
-    {hosting && <>
-      <SheetRows>
-        <SheetRow title={label('Share invite link')} icon="square.and.arrow.up" hint="Anyone with an account on this server can join"
-          onPress={() => void Share.share({ message: link, url: link }).catch(() => undefined)} />
+    {jam.allowLibraryEdits !== undefined && <>
+      <SheetRows footer={jamLibraryNote(jam.allowLibraryEdits)}>
+        <SheetSwitch label={jamLibraryLabel} value={jam.allowLibraryEdits} disabled={busy !== null}
+          onChange={allowed => void run({ action: 'setLibraryEdits', allowed })} />
       </SheetRows>
-      <InvitePeople jam={jam} busy={busy} run={run} />
-      <SheetPickerRow label={label('Who can add songs')} value={jam.queuePolicy} options={policies}
-        onChange={queuePolicy => void run('settings', { action: 'settings', queuePolicy })} />
+      {failure && failedRequest?.action === 'setLibraryEdits' && failedRequest.allowed !== jam.allowLibraryEdits && <SheetNote error>{failure}</SheetNote>}
     </>}
-    {!hosting && <SheetNote>{jam.queuePolicy === 'everyone' ? 'Anything you play is added to the queue for everyone.' : 'Only the host adds songs.'}</SheetNote>}
-    <SheetRows>
-      {hosting
-        ? <SheetRow title={label('End for everyone')} icon="stop.circle" destructive busy={busy === 'end'} onPress={() => void run('end', { action: 'end' }, onDone)} />
-        : <SheetRow title="Leave" icon="rectangle.portrait.and.arrow.right" destructive busy={busy === 'leave'} onPress={() => void run('leave', { action: 'leave' }, onDone)} />}
+    <JamLink key={jam.id} id={jam.id} />
+    <SheetRows title={guestCount(jam)}>
+      {jam.members.map(member => member.userId === jam.hostUserId
+        ? <SheetInfo key={member.userId} icon="crown.fill" title={member.name} subtitle="Host" />
+        : <SheetRow key={member.userId} title={member.name} icon="person.crop.circle.badge.minus" hint="Remove guest"
+          busy={busy?.action === 'remove' && busy.userId === member.userId} onPress={() => remove(member.userId, member.name)} />)}
     </SheetRows>
+    <SheetRows>
+      <SheetRow title={label('New link')} icon="arrow.triangle.2.circlepath" busy={busy?.action === 'rotate'} onPress={rotate} />
+      <SheetRow title={label('End session')} icon="stop.circle" destructive busy={busy?.action === 'end'} onPress={end} />
+    </SheetRows>
+    {failure && failedRequest?.action !== 'setLibraryEdits' && <SheetNote error>{failure}</SheetNote>}
   </>;
 }
 
-/** The server's other people: each invited one gets the invite wherever they are signed in. */
-function InvitePeople({ jam, busy, run }: { jam: JamInfo; busy: string | null; run: Run }) {
+const codeSize = 208;
+
+/** The host's link stays in memory only while shown. A new id resets the QR code and copy feedback together. */
+function JamLink({ id }: { id: string }) {
   const api = useSignedInApi();
-  const people = useQuery({ queryKey: queryKeys.jamPeople(), queryFn: () => api!.sessions.jamPeople(), enabled: Boolean(api) });
-  const [invited, setInvited] = useState<ReadonlySet<string>>(new Set());
-  const listed = new Set(jam.members.map(member => member.userId));
-  const others = (people.data?.items ?? []).filter(person => !listed.has(person.userId));
-  if (!others.length) return null;
-  return (
-    <SheetRows>
-      {others.map(person => (
-        <SheetRow key={person.userId} title={`Invite ${person.name}`} icon={invited.has(person.userId) ? 'checkmark.circle' : 'person.crop.circle.badge.plus'}
-          subtitle={invited.has(person.userId) ? 'Invited' : undefined} busy={busy === `invite:${person.userId}`}
-          onPress={() => void run(`invite:${person.userId}`, { action: 'invite', userIds: [person.userId] }, () => setInvited(new Set([...invited, person.userId])))} />
-      ))}
+  const link = useQuery({ queryKey: queryKeys.jamLink(id), queryFn: () => api!.sessions.jamLink(), enabled: Boolean(api), retry: false, gcTime: 0 });
+  const [copied, setCopied] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const [codeFailed, setCodeFailed] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = setTimeout(() => setCopied(false), 2500);
+    return () => clearTimeout(timeout);
+  }, [copied]);
+
+  if (!link.data) return link.isError ? <>
+    <SheetNote error>Couldn’t load the link.</SheetNote>
+    <SheetAction title={label('Try again')} onPress={() => void link.refetch()} />
+  </> : <SheetLoading label="Loading QR code" />;
+
+  const { url, qrCodeDataUrl } = link.data;
+  const copy = async () => {
+    setFailure(undefined);
+    const ok = await Clipboard.setStringAsync(url).catch(() => false);
+    setCopied(ok);
+    if (ok) announce('Link copied');
+    else setFailure('Couldn’t copy the link. Try sharing it instead.');
+  };
+  const share = async () => {
+    setFailure(undefined);
+    try {
+      await Share.share(ios ? { url } : { message: url });
+    } catch {
+      setFailure('Couldn’t share the link. Try copying it instead.');
+    }
+  };
+  const code = <View style={{ width: codeSize, height: codeSize, backgroundColor: 'white', borderRadius: 12, padding: 8 }}>
+    <Image source={{ uri: qrCodeDataUrl }} cachePolicy="none" style={{ flex: 1 }} accessible accessibilityLabel="Scan to control playback"
+      onError={() => setCodeFailed(true)} />
+  </View>;
+  return <>
+    {codeFailed ? <SheetNote error>Couldn’t display the QR code. Share the link instead.</SheetNote> : <SheetPicture>{code}</SheetPicture>}
+    <SheetRows footer={jamDescription}>
+      <SheetRow title={copied ? 'Copied' : label('Copy link')} icon={copied ? 'checkmark' : 'doc.on.doc'} onPress={() => void copy()} />
+      <SheetRow title={label('Share link')} icon="square.and.arrow.up" onPress={() => void share()} />
     </SheetRows>
-  );
+    {failure && <SheetNote error>{failure}</SheetNote>}
+  </>;
 }
