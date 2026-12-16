@@ -14,7 +14,7 @@ describe('a host’s shared queue', () => {
   it('names guest additions, keeps the host’s own unmarked and lets the host manage both', async () => {
     const { socket, services } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
     act(() => socket.serverSet(session => ({

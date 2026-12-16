@@ -1,5 +1,6 @@
 import type { SearchFilter } from '@squirmy/client-core'
 import type { SearchFacets } from '@squirmy/contracts'
+import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { pillClass } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
@@ -40,6 +41,9 @@ export function FacetControls({ value, onChange, guest }: { guest?: boolean; val
       {!guest && <button type="button" className={cn(pillClass, 'rounded-full border px-3.5 data-[state=active]:border-transparent')}
         aria-pressed={Boolean(value.liked)} data-state={value.liked ? 'active' : undefined}
         onClick={() => onChange({ ...value, liked: !value.liked })}>Liked only</button>}
+      {Boolean(value.quality || value.decade || (!guest && value.liked)) && (
+        <Button variant="ghost" size="sm" onClick={() => onChange({})}>Clear filters</Button>
+      )}
     </div>
   )
 }
