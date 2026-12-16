@@ -25,6 +25,11 @@ const budgets = {
 /** Registers the `session:*` socket events. Each socket speaks for one device, named in its hello. */
 export function registerSessionSockets(realtime: Realtime): void {
   setRealtimeServer(realtime.io)
+  realtime.onInvalidate((targets, keys) => {
+    if (!keys.some(([key]) => key === 'library' || key === 'likes' || key === 'playlists')) return
+    if (targets.includes('all')) remotes.libraryChanged()
+    else for (const target of targets) if (typeof target === 'object') remotes.libraryChanged(target.user)
+  })
   realtime.onConnection((socket) => {
     const { userId } = socket.data
     let deviceId: string | null = null

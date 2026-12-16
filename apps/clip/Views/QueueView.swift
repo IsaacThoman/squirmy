@@ -136,7 +136,7 @@ struct JamQueueRow: View {
       if let track { JamHeart(item: .track(track)).foregroundStyle(.white.opacity(0.75)) }
     }
     .padding(.vertical, 4)
-    .task(id: JamTrackKey(entry)) { client.request(entry) }
+    .task(id: client.summaryRequest(entry)) { client.request(entry) }
     .accessibilityAction(named: "Move Up") { step(down: false) }
     .accessibilityAction(named: "Move Down") { step(down: true) }
   }
@@ -167,6 +167,7 @@ struct JamQueueRow: View {
       }
       removeButton
     }
+    if let track { Section { JamSaveActions(item: .track(track), tracks: [track]) } }
     if let album = track?.album {
       Button { browse(.album(album.id)) } label: { Label("Go to Album", systemImage: "square.stack") }
     }

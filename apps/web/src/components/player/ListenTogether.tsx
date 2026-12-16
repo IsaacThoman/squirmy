@@ -1,8 +1,9 @@
+import { jamDescription, jamLibraryLabel, jamLibraryNote } from '@squirmy/client-core'
 import { queryKeys, type JamInfo, type JamMember, type JamRequest } from '@squirmy/contracts'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Crown, RefreshCw, Share, UserMinus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { ActionError } from '@/api/errors'
+import { ActionError, errorMessage } from '@/api/errors'
 import { useApi } from '@/api/services'
 import { Button } from '@/components/ui/button'
 import { CopyField } from '@/components/ui/copy-field'
@@ -10,6 +11,8 @@ import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from 
 import { Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { FormError } from '@/components/ui/input'
+import { Row } from '@/components/ui/section'
+import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { usePlayer, type Player } from '@/player/player-context'
 import { JamDialogContext, jamError, useOpenJam } from './listen-together'
@@ -67,17 +70,31 @@ function RunningJam({ player, jam, onDone }: { player: Player; jam: JamInfo; onD
     if (!result.ok) throw new ActionError(jamError(result))
     if (request.action === 'end') onDone()
   }
+  const library = useMutation({
+    mutationFn: (allowed: boolean) => confirm({ action: 'setLibraryEdits', allowed }),
+    // A permission change belongs to this session. Never replay it on reconnect.
+    networkMode: 'always',
+  })
   const guests = jam.members.length - 1
   return (
     <DialogContent
       title="Listening together"
-      description="Anyone with the link can search, add songs and control playback without signing in. Guests’ devices stay silent."
+      description={jamDescription}
       onOpenAutoFocus={event => {
         // Keep the QR code in view instead of selecting the link on open.
         event.preventDefault()
         if (event.target instanceof HTMLElement) event.target.focus()
       }}
     >
+      {jam.allowLibraryEdits !== undefined && (
+        <>
+          <Row htmlFor="jam-library-edits" label={jamLibraryLabel} description={jamLibraryNote(jam.allowLibraryEdits)}
+            className="shrink-0 flex-row items-center gap-4 [&>div:last-child]:self-center">
+            <Switch id="jam-library-edits" checked={jam.allowLibraryEdits} disabled={library.isPending} onCheckedChange={allowed => library.mutate(allowed)} />
+          </Row>
+          {library.error && library.variables !== jam.allowLibraryEdits && <FormError message={errorMessage(library.error)} />}
+        </>
+      )}
       <JamLink key={jam.id} id={jam.id} onRotate={() => setConfirmation({
         title: 'Create a new link?', description: 'The old link and QR code will stop working. Current guests stay connected.',
         confirmLabel: 'Create new link', request: { action: 'rotate' },

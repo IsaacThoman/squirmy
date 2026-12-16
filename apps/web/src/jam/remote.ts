@@ -1,12 +1,14 @@
 import { ApiError, createInitialSession, newlyReady, positionAt, randomSeed, reduceParsedSession, TrackStore } from '@squirmy/client-core'
-import { COMMAND_TRACK_LIMIT, type JamCommand, type JamCommandRequest, type JamJoined, type JamSnapshot, type QueueMoveList, type SleepTimerRequest, type TrackSummary } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT, type JamCommand, type JamCommandRequest, type JamJoined, type JamSnapshot, type QueueEntry, type QueueMoveList, type SleepTimerRequest, type TrackSummary } from '@squirmy/contracts'
 import { QueryClient } from '@tanstack/react-query'
-import { errorMessage } from '@/api/errors'
+import { ActionError, errorMessage } from '@/api/errors'
+import { patchEntity } from '@/api/patch'
 import { isPlayable } from '@/lib/catalog'
+import { LibraryFailures, type LibraryTarget } from '@/player/library-context'
 import { PositionClock } from '@/player/player-context'
 import { seedOf } from '@/player/queue-items'
 import { STATUS_ERROR_MS, STATUS_UNDO_MS, StatusLine } from '@/player/status'
-import { exitReason, guestApi, type Exit } from './api'
+import { exitReason, guestApi, type Exit, type LibraryEditor } from './api'
 
 // Availability is already limited to what the host may play, including 'on_demand'.
 export const guestViewer = { role: 'member', canAcquire: true } as const
@@ -51,6 +53,7 @@ export class JamRemote {
   readonly participantId: string
   readonly tracks: TrackStore
   readonly queries = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })
+  readonly libraryFailures = new LibraryFailures()
   readonly status = new StatusLine()
   readonly clock: PositionClock
   private readonly onExit: (reason: Exit) => void
@@ -63,6 +66,8 @@ export class JamRemote {
   private outgoing = new AbortController()
   private tail = Promise.resolve()
   private pending: Pending[] = []
+  private saving = new Map<string, { liked: boolean; result: Promise<void> }>()
+  private refreshed?: Set<string>
   private serial = 0
   private last: Snapshot
   private offset: number
@@ -154,6 +159,15 @@ export class JamRemote {
     if (!document.hidden && this.active && !this.leaving) void this.read(true)
   }
 
+  /** Refresh only the visible rows and Now Playing. A single save should not
+   * fetch thousands of summaries for songs below the fold in a long queue. */
+  refreshHeart({ trackId, albumId }: QueueEntry) {
+    const key = trackId + ':' + (albumId ?? '')
+    if (!this.refreshed || this.refreshed.has(key)) return
+    this.refreshed.add(key)
+    this.tracks.refresh(trackId, albumId)
+  }
+
   private async read(immediate: boolean): Promise<void> {
     clearTimeout(this.retry)
     this.poll?.abort()
@@ -166,6 +180,13 @@ export class JamRemote {
         const before = this.last
         this.last = checkpoint(next, before)
         this.offset = next.serverTime - Date.now()
+        if (next.libraryVersion !== before.libraryVersion || next.allowLibraryEdits !== before.allowLibraryEdits) {
+          // A heart can change on the host or any other remote, independently of
+          // playback. Keep the current pages on screen while they refresh.
+          this.refreshed = new Set()
+          void this.queries.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'guest' || queryKey[1] !== 'lyrics' })
+        }
+        if (next.state.current) this.refreshHeart(next.state.current)
         if (next.queue || before.state.current?.state !== next.state.current?.state) {
           const entries = (value: Snapshot) => {
             const session = sessionOf(value)
@@ -183,6 +204,82 @@ export class JamRemote {
       if (reason) this.onExit(reason)
       else this.offline()
     }
+  }
+
+  /** Recheck live permissions for menus and dialogs opened before a host's change.
+   * Never persist or retry an edit after disconnecting. */
+  editLibrary = async <T>(change: (editor: LibraryEditor) => Promise<T>) => {
+    const { signal } = this.outgoing
+    if (!this.active || this.leaving || signal.aborted) throw new ActionError('Reconnecting. Try again in a moment.')
+    if (!this.last.allowLibraryEdits) throw new ActionError('The host’s library is view only.')
+    const version = this.last.libraryVersion
+    try {
+      const result = await change(this.api.library.edit(signal))
+      // The poll can arrive before the HTTP acknowledgement. Do not fetch twice.
+      if (!signal.aborted && this.last.libraryVersion === version) {
+        void this.queries.invalidateQueries({ queryKey: ['guest-library'] })
+      }
+      return result
+    } catch (error) {
+      if (!signal.aborted && error instanceof ApiError) {
+        // A playlist can be gone while the remote is still connected.
+        const exit = error.status === 404 ? null : exitReason(error)
+        if (exit) this.onExit(exit)
+        else if (error.code === 'library_read_only' && this.last.libraryVersion === version) {
+          this.last = { ...this.last, allowLibraryEdits: false }
+          this.publish()
+          this.wake()
+        }
+      }
+      throw error
+    }
+  }
+
+  setSaved = (target: LibraryTarget, liked: boolean) => {
+    const { id, type, title } = target
+    const patch = (value: boolean) => {
+      const fields = { liked: value }
+      this.tracks.patch(new Map([[id, fields]]))
+      for (const query of this.queries.getQueryCache().getAll()) {
+        const data = query.state.data
+        const next = patchEntity(data, id, fields)
+        if (next !== data) this.queries.setQueryData(query.queryKey, next, { updatedAt: query.state.dataUpdatedAt })
+      }
+    }
+    this.libraryFailures.clear(`save:${id}`)
+    patch(liked)
+    // A second tap can undo a save while its first request is still in flight.
+    // Send the latest intent in order and let a newer snapshot win over a late reply.
+    const pending = this.saving.get(id)
+    if (pending) {
+      pending.liked = liked
+      return pending.result
+    }
+    const { signal } = this.outgoing
+    const change = { liked, result: Promise.resolve() }
+    const save = async () => {
+      for (;;) {
+        const value = change.liked
+        const version = this.last.libraryVersion
+        try {
+          await this.editLibrary(editor => editor.like(type, id, value))
+          if (signal.aborted || change.liked === value) {
+            if (this.active && this.last.libraryVersion === version) patch(value)
+            return
+          }
+        } catch (error) {
+          if (this.active) {
+            if (this.last.libraryVersion === version) patch(!value)
+            const message = errorMessage(error)
+            this.libraryFailures.fail(`save:${id}`, message, `${title}. ${message}`)
+          }
+          throw error
+        }
+      }
+    }
+    change.result = save().finally(() => this.saving.delete(id))
+    this.saving.set(id, change)
+    return change.result
   }
 
   async rename(name: string) {

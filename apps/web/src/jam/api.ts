@@ -1,5 +1,10 @@
 import { ApiError, createApiClient } from '@squirmy/client-core'
-import { API_PREFIX, ApiErrorBody, JamCommandResponse, JamJoined, JamSnapshot, Ok, type JamCommandRequest, type JamJoinRequest } from '@squirmy/contracts'
+import {
+  API_PREFIX, AlbumPage, ApiErrorBody, ArtistPage, Id, JamCommandResponse, JamJoined, JamLibraryItemPage, JamMixDetail, JamMixPage,
+  JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, Ok, TrackPage,
+  type AddPlaylistItemsRequest, type JamCommandRequest, type JamJoinRequest, type LibraryItemsSort, type LibraryPinKind,
+  type LibrarySort, type LikeEntityType, type MovePlaylistItemRequest,
+} from '@squirmy/contracts'
 import type { z } from 'zod'
 import type { Services } from '@/api/services'
 
@@ -32,9 +37,9 @@ async function guestFetch(path: string, guestToken: string | undefined, init: Re
   }
 }
 
-async function request<T>(path: string, schema: z.ZodType<T>, guestToken?: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, schema: z.ZodType<T>, guestToken?: string, body?: unknown, signal?: AbortSignal, method = body ? 'POST' : 'GET'): Promise<T> {
   const response = await guestFetch(path, guestToken, {
-    method: body ? 'POST' : 'GET',
+    method,
     headers: { 'X-Squirmy-Request': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal,
   })
@@ -46,6 +51,44 @@ async function request<T>(path: string, schema: z.ZodType<T>, guestToken?: strin
   }
   return schema.parse(data)
 }
+
+type PageOptions = { cursor?: string; signal: AbortSignal }
+
+/** These paths all stay under /jam. Even the host's own browser must never fall
+ * through to /me/likes or the signed-in user's playlist routes. */
+function libraryApi(token: string) {
+  const page = <T>(name: string, schema: z.ZodType<T>, { cursor, signal }: PageOptions, sort?: LibraryItemsSort) => {
+    const query = new URLSearchParams({ limit: name === 'tracks' || name === 'liked' ? '200' : '100' })
+    if (cursor) query.set('cursor', cursor)
+    if (sort) query.set('sort', sort)
+    return request('/library/' + name + '?' + query.toString(), schema, token, undefined, signal)
+  }
+  const playlist = (id: string) => '/library/playlists/' + Id.parse(id)
+  return {
+    items: (options: PageOptions, sort: LibraryItemsSort) => page('items', JamLibraryItemPage, options, sort),
+    albums: (options: PageOptions, sort: LibrarySort) => page('albums', AlbumPage, options, sort),
+    artists: (options: PageOptions) => page('artists', ArtistPage, options),
+    tracks: (options: PageOptions, sort: LibrarySort) => page('tracks', TrackPage, options, sort),
+    liked: (options: PageOptions) => page('liked', TrackPage, options),
+    playlists: (options: PageOptions) => page('playlists', JamPlaylistPage, options),
+    mixes: (options: PageOptions) => page('mixes', JamMixPage, options),
+    playlist: (id: string, signal: AbortSignal) => request(playlist(id), JamPlaylistDetail, token, undefined, signal),
+    mix: (id: string, signal: AbortSignal) => request('/library/mixes/' + Id.parse(id), JamMixDetail, token, undefined, signal),
+    edit: (signal: AbortSignal) => ({
+      like: (type: LikeEntityType, id: string, liked: boolean) =>
+        request('/library/likes/' + type + '/' + Id.parse(id), Ok, token, undefined, signal, liked ? 'PUT' : 'DELETE'),
+      pin: (kind: LibraryPinKind, id: string, pinned: boolean) =>
+        request('/library/pins/' + kind + '/' + Id.parse(id), Ok, token, undefined, signal, pinned ? 'PUT' : 'DELETE'),
+      create: (name: string) => request('/library/playlists', JamPlaylist, token, { name }, signal),
+      add: (id: string, tracks: AddPlaylistItemsRequest['tracks']) => request(playlist(id) + '/items', Ok, token, { tracks }, signal),
+      move: (id: string, move: MovePlaylistItemRequest) => request(playlist(id) + '/items/move', Ok, token, move, signal),
+      remove: (id: string, itemId: string) =>
+        request(playlist(id) + '/items/' + Id.parse(itemId), Ok, token, undefined, signal, 'DELETE'),
+    }),
+  }
+}
+
+export type LibraryEditor = ReturnType<ReturnType<typeof libraryApi>['edit']>
 
 export type Exit = 'ended' | 'removed' | 'expired' | 'left'
 
@@ -95,10 +138,14 @@ export function guestApi(token: string, guestToken: string) {
   }
   return {
     services,
+    library: libraryApi(guestToken),
     cancelCatalog: () => { for (const request of catalog) request.abort() },
     session: (signal: AbortSignal, since: JamSnapshot, immediate: boolean) => {
-      const query = `?${immediate ? '' : 'version=' + since.version + '&'}queueVersion=${since.queueVersion}`
-      return request('/session' + query, JamSnapshot, guestToken, undefined, signal)
+      const query = new URLSearchParams()
+      if (!immediate) query.set('version', String(since.version))
+      query.set('queueVersion', String(since.queueVersion))
+      if (since.libraryVersion !== undefined) query.set('libraryVersion', String(since.libraryVersion))
+      return request('/session?' + query.toString(), JamSnapshot, guestToken, undefined, signal)
     },
     command: (body: JamCommandRequest, signal: AbortSignal) => request('/command', JamCommandResponse, guestToken, body, signal),
     rename: (name: string, signal: AbortSignal) => request('/name', Ok, guestToken, { name }, signal),

@@ -11,8 +11,8 @@ import { showAlert } from './dialog';
 import { titleCase } from './dialogButtons';
 import { announce } from './inlineFeedback';
 import { useJam, usePlaybackState } from './playback';
-import { guestCount, jamDescription, jamFailure, useJamRun } from './player/jam';
-import { SheetAction, SheetFrame, SheetInfo, SheetLoading, SheetNote, SheetPicture, SheetRow, SheetRows } from './SheetUI';
+import { guestCount, jamDescription, jamFailure, jamLibraryLabel, jamLibraryNote, useJamRun } from './player/jam';
+import { SheetAction, SheetFrame, SheetInfo, SheetLoading, SheetNote, SheetPicture, SheetRow, SheetRows, SheetSwitch } from './SheetUI';
 import { deviceNoun } from './thisDevice';
 
 const ios = Platform.OS === 'ios';
@@ -35,7 +35,7 @@ export function ListenTogetherSheet() {
 // Keep the request alive when the session update arrives before the reply to End.
 export function JamContent({ onDone, canStart }: { onDone: () => void; canStart?: boolean }) {
   const { jam, canJam, detached, connection } = usePlaybackState();
-  const { busy, failure, run } = useJamRun();
+  const { busy, failure, failedRequest, run } = useJamRun();
   if (detached) return <SheetNote>{`This ${deviceNoun()} plays separately. Rejoin your other devices to listen together.`}</SheetNote>;
   if (!canJam) return <SheetNote>{connection === 'online'
     ? jamFailure('unsupported')
@@ -61,6 +61,13 @@ export function JamContent({ onDone, canStart }: { onDone: () => void; canStart?
   ], { sheet: true });
 
   return <>
+    {jam.allowLibraryEdits !== undefined && <>
+      <SheetRows footer={jamLibraryNote(jam.allowLibraryEdits)}>
+        <SheetSwitch label={jamLibraryLabel} value={jam.allowLibraryEdits} disabled={busy !== null}
+          onChange={allowed => void run({ action: 'setLibraryEdits', allowed })} />
+      </SheetRows>
+      {failure && failedRequest?.action === 'setLibraryEdits' && failedRequest.allowed !== jam.allowLibraryEdits && <SheetNote error>{failure}</SheetNote>}
+    </>}
     <JamLink key={jam.id} id={jam.id} />
     <SheetRows title={guestCount(jam)}>
       {jam.members.map(member => member.userId === jam.hostUserId
@@ -72,7 +79,7 @@ export function JamContent({ onDone, canStart }: { onDone: () => void; canStart?
       <SheetRow title={label('New link')} icon="arrow.triangle.2.circlepath" busy={busy?.action === 'rotate'} onPress={rotate} />
       <SheetRow title={label('End session')} icon="stop.circle" destructive busy={busy?.action === 'end'} onPress={end} />
     </SheetRows>
-    {failure && <SheetNote error>{failure}</SheetNote>}
+    {failure && failedRequest?.action !== 'setLibraryEdits' && <SheetNote error>{failure}</SheetNote>}
   </>;
 }
 

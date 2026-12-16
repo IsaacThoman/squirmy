@@ -1,21 +1,23 @@
 import { queryKeys, type AlbumSummary, type TrackSummary } from '@squirmy/contracts'
-import { ChevronLeft, Ellipsis, Play, Shuffle } from 'lucide-react'
-import { memo, type ReactNode } from 'react'
+import { ChevronLeft } from 'lucide-react'
+import { memo, useState, type ReactNode } from 'react'
 import { useArtistReleases } from '@/api/queries'
 import { useApi } from '@/api/services'
+import { ScrollContainerContext } from '@/components/layout/scroll-context'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Monogram } from '@/components/music/Cards'
 import { Cover } from '@/components/music/Cover'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/feedback'
-import { IconButton } from '@/components/ui/icon-button'
-import { DropdownMenu } from '@/components/ui/menu'
 import { LoadError, QueryState } from '@/components/ui/query-state'
-import { albumTypeLabel, artistSectionTitle, isPlayable } from '@/lib/catalog'
+import { albumTypeLabel, artistSectionTitle } from '@/lib/catalog'
 import { formatTotalDuration } from '@/lib/format'
-import { queueActions, type Destination, type MusicActions } from './actions'
+import type { Destination, MusicActions } from './actions'
+import { CollectionControls, LibraryDetail } from './Collections'
+import { GuestHeart } from './GuestHeart'
+import { Library } from './Library'
 import { MusicSearch } from './MusicSearch'
-import { guestViewer, type GuestContext } from './remote'
+import type { GuestContext } from './remote'
 import { Result } from './Result'
 import { useDetail } from './use-detail'
 
@@ -55,18 +57,6 @@ function Albums({ albums, actions }: { albums: AlbumSummary[]; actions: MusicAct
 
 type SongsProps = { tracks: TrackSummary[]; actions: MusicActions; context: GuestContext }
 
-function CollectionControls({ tracks, actions, context }: SongsProps) {
-  if (!tracks.length) return null
-  const disabled = !tracks.some(track => isPlayable(track, guestViewer))
-  return (
-    <div className="my-4 flex items-center gap-2 px-2">
-      <Button className="flex-1" variant="primary" disabled={disabled} onClick={() => actions.controls.play(tracks, context, undefined, false)}><Play fill="currentColor" />Play</Button>
-      <Button className="flex-1" disabled={disabled} onClick={() => actions.controls.play(tracks, context, undefined, true)}><Shuffle />Shuffle</Button>
-      <DropdownMenu trigger={<IconButton label={'More options for ' + context.title} className="size-11"><Ellipsis /></IconButton>} entries={queueActions(actions, tracks)} />
-    </div>
-  )
-}
-
 function Songs({ tracks, actions, context, list = tracks }: SongsProps & { list?: TrackSummary[] }) {
   return tracks.map((track, index) => <Result key={track.id + ':' + index} item={{ type: 'track', track }} list={list} actions={actions} context={context} />)
 }
@@ -85,11 +75,12 @@ function Album({ id, actions }: PageProps) {
           <>
             <div className="flex items-center gap-4 px-2">
               <Cover artwork={album.artwork} size={300} className="w-[31%] max-w-36 rounded-cover-lg shadow-lg" />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h2 dir="auto" className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">{album.title}</h2>
                 <p className="text-sm font-medium text-muted-foreground [overflow-wrap:anywhere]"><ArtistLinks credit={album} openArtist={id => actions.open({ kind: 'artist', id })} /></p>
                 <p className="mt-1 text-xs text-muted-foreground">{[albumTypeLabel(album.type), album.year, album.durationMs ? formatTotalDuration(album.durationMs) : null].filter(Boolean).join(' · ')}</p>
               </div>
+              <GuestHeart library={actions.library} type="album" item={album} />
             </div>
             <CollectionControls actions={actions} tracks={tracks} context={context} />
             {album.discs.map(disc => (
@@ -122,10 +113,11 @@ function Artist({ id, actions }: PageProps) {
               {artist.image
                 ? <Cover artwork={artist.image} round size={300} className="size-24 shadow-lg" />
                 : <Monogram name={artist.name} className="size-24 shrink-0" />}
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h2 dir="auto" className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]">{artist.name}</h2>
                 <p className="truncate text-sm text-muted-foreground">{artist.disambiguation || artist.genres.slice(0, 3).join(' · ') || 'Artist'}</p>
               </div>
+              <GuestHeart library={actions.library} type="artist" item={artist} />
             </div>
             {artist.topTracks.length > 0 && (
               <Section title="Top songs">
@@ -170,23 +162,32 @@ function Releases({ page, actions }: { page: Extract<Destination, { kind: 'relea
   )
 }
 
-type CatalogProps = { actions: MusicActions; page: Destination | null; shown: boolean; back: () => void }
+type CatalogProps = { actions: MusicActions; page: Destination | null; tab: 'now' | 'queue' | 'library' | 'search'; back: () => void }
 
 // Playback clock, volume and queue updates can be frequent. Catalog rows subscribe
 // directly to their own playback state, so a long search needn't redraw on each tap.
-export const Catalog = memo(function Catalog({ actions, page, shown, back }: CatalogProps) {
+export const Catalog = memo(function Catalog({ actions, page, tab, back }: CatalogProps) {
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  const search = tab === 'search' && !page
+  const library = tab === 'library' && !page
   return (
     <div className="flex h-full flex-col">
-      <div hidden={Boolean(page)} className="min-h-0 flex-1"><MusicSearch actions={actions} shown={shown && !page} /></div>
+      <div hidden={!search} className="min-h-0 flex-1"><MusicSearch actions={actions} shown={search} /></div>
+      {actions.library && (
+        <div hidden={!library} className="min-h-0 flex-1">
+          <Library actions={actions} library={actions.library} shown={library} />
+        </div>
+      )}
       {page && (
         <>
           <Button variant="ghost" size="sm" className="mb-2 ml-2 self-start" onClick={back}><ChevronLeft />Back</Button>
-          <section key={page.kind + page.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-6">
-            {page.kind === 'artist'
-              ? <Artist id={page.id} actions={actions} />
-              : page.kind === 'album'
-                ? <Album id={page.id} actions={actions} />
-                : <Releases page={page} actions={actions} />}
+          <section ref={setScroller} key={page.kind === 'liked' ? page.kind : page.kind + page.id} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-6">
+            <ScrollContainerContext value={scroller}>
+              {page.kind === 'artist' ? <Artist id={page.id} actions={actions} />
+                : page.kind === 'album' ? <Album id={page.id} actions={actions} />
+                  : page.kind === 'releases' ? <Releases page={page} actions={actions} />
+                    : actions.library && <LibraryDetail page={page} actions={actions} library={actions.library} back={back} />}
+            </ScrollContainerContext>
           </section>
         </>
       )}

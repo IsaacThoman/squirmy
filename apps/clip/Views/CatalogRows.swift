@@ -39,25 +39,56 @@ struct CatalogInk: DynamicProperty {
 }
 
 struct JamHeart: View {
-  let item: JamResult
+  let item: JamSave
   var size: CGFloat = 17
+  @EnvironmentObject private var client: JamClient
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    let liked = client.liked(item)
+    let icon = Group {
+      if liked {
+        Image(systemName: "heart.fill")
+          .foregroundStyle(scheme == .dark ? Color(RGB(203, 193, 255)) : Color.jamAccent)
+      } else {
+        Image(systemName: "heart")
+      }
+    }
+    .font(.system(size: size))
+    .frame(width: 44, height: 44)
+    .contentShape(Rectangle())
+    if client.canEditLibrary {
+      Button {
+        UISelectionFeedbackGenerator().selectionChanged()
+        client.toggle(item)
+      } label: { icon }
+      .buttonStyle(.plain)
+      .accessibilityLabel(liked ? "Remove from \(client.hostLibrary)" : "Save to \(client.hostLibrary)")
+      .accessibilityAddTraits(liked ? .isSelected : [])
+    } else if client.live?.allowLibraryEdits != nil {
+      icon.accessibilityLabel(liked ? "Saved in \(client.hostLibrary)" : "Not saved in \(client.hostLibrary)")
+    }
+  }
+}
+
+struct JamSaveActions: View {
+  let item: JamSave
+  var tracks: [TrackSummary] = []
   @EnvironmentObject private var client: JamClient
 
   var body: some View {
-    let liked = client.likes.contains(item)
-    Button {
-      UISelectionFeedbackGenerator().selectionChanged()
-      client.likes.toggle(item)
-    } label: {
-      Image(systemName: liked ? "heart.fill" : "heart")
-        .font(.system(size: size))
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
+    if client.canEditLibrary {
+      let liked = client.liked(item)
+      Button { client.toggle(item) } label: {
+        Label(liked ? "Remove from Library" : "Save to Library", systemImage: liked ? "heart.slash" : "heart")
+        Text(client.hostLibrary)
+      }
+      if !tracks.isEmpty, tracks.count <= 1_000 {
+        Button { client.playlistPicker = JamPlaylistPicker(tracks: tracks) } label: {
+          Label("Add to Playlist", systemImage: "text.badge.plus")
+        }
+      }
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel(liked ? "Remove from Library" : "Save to Library")
-    .accessibilityHint("Only in this guest session")
-    .accessibilityAddTraits(liked ? .isSelected : [])
   }
 }
 
@@ -177,6 +208,7 @@ struct SongRow: View {
   var albumCredit: String?
   var mixed = false
   var onSelect: () -> Void = {}
+  var remove: (() -> Void)?
   @EnvironmentObject private var client: JamClient
   @Environment(\.isEnabled) private var enabled
   @Environment(\.openJamPage) private var open
@@ -191,13 +223,13 @@ struct SongRow: View {
   }
   private var canOpenAlbum: Bool { number == nil && song.album != nil }
   private var canContinue: Bool {
-    current && other && song.playableInJam && selection.tracks.count > 1 && selection.context.type != .liked
+    current && other && song.playableInJam && selection.tracks.count > 1 && selection.context.type != .other
   }
 
   var body: some View {
     let available = song.playableInJam
     CatalogRow(name: song.title, numbered: number != nil, trailing: selection.context.type == .search ? 22 : 8,
-               hasMenu: available || canOpenAlbum || !artists.isEmpty,
+               hasMenu: client.canEditLibrary || available || canOpenAlbum || !artists.isEmpty,
                disabled: !available && !canOpenAlbum, song: song,
                continuation: canContinue ? { play(continuing: true) } : nil, select: select) {
       leading.accessibilityHidden(true)
@@ -232,17 +264,24 @@ struct SongRow: View {
           enqueue
         }
       }
+      Section { JamSaveActions(item: .track(song), tracks: [song]) }
       Section {
         if canOpenAlbum {
           Button { openAlbum() } label: { Label("Go to Album", systemImage: "square.stack") }
         }
         ArtistLinks(artists: artists)
       }
+      if let remove, client.canEditLibrary {
+        Button(role: .destructive, action: remove) { Label("Remove from Playlist", systemImage: "minus.circle") }
+      }
     }
     .swipeActions(edge: .leading, allowsFullSwipe: true) {
       if enabled && available { enqueue.tint(.jamSwipeQueue) }
     }
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      if enabled, let remove, client.canEditLibrary {
+        Button(role: .destructive, action: remove) { Label("Remove from Playlist", systemImage: "minus.circle") }
+      }
       if enabled && available && !current { next.tint(.jamSwipeNext) }
     }
   }
@@ -319,7 +358,7 @@ enum CatalogCollection {
   case album(AlbumSummary)
   case artist(ArtistSummary)
 
-  var item: JamResult {
+  var item: JamSave {
     switch self {
     case .artist(let artist): .artist(artist)
     case .album(let album): .album(album)
@@ -372,6 +411,20 @@ struct CollectionActions: View {
   let collection: CatalogCollection
   var selection: JamSelection?
   var onSelect: () -> Void = {}
+
+  var body: some View {
+    JamPlayActions(selection: selection, onSelect: onSelect) { try await collection.selection(api: $0) }
+    Section { JamSaveActions(item: collection.item, tracks: collection.isArtist ? [] : selection?.tracks ?? []) }
+    if case .album(let album) = collection {
+      Section { ArtistLinks(artists: album.artists) }
+    }
+  }
+}
+
+struct JamPlayActions: View {
+  var selection: JamSelection?
+  var onSelect: () -> Void = {}
+  var resolve: ((JamAPI) async throws -> JamSelection)?
   @EnvironmentObject private var client: JamClient
 
   var body: some View {
@@ -386,9 +439,6 @@ struct CollectionActions: View {
       Button { send { $0.play(shuffle: true) } } label: { Label("Shuffle", systemImage: "shuffle") }
     }
     .disabled(selection?.seeds.isEmpty == true)
-    if case .album(let album) = collection {
-      Section { ArtistLinks(artists: album.artists) }
-    }
   }
 
   private func send(_ command: @escaping (JamSelection) -> SessionCommand?) {
@@ -397,7 +447,8 @@ struct CollectionActions: View {
       do {
         let songs: JamSelection
         if let selection { songs = selection }
-        else { songs = try await collection.selection(api: client.api) }
+        else if let resolve { songs = try await resolve(client.api) }
+        else { return }
         guard !songs.seeds.isEmpty, let action = command(songs) else {
           client.notice = "No playable songs."
           return

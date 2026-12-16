@@ -3,6 +3,7 @@ import { useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
+import { SwitchItem } from './account/SettingsList';
 import { volumePercent } from './material/playbackAccessibility';
 import { useTalkBackFocus } from './material/useTalkBackFocus';
 import { BrandMark } from './BrandMark';
@@ -72,6 +73,7 @@ export type SheetScrollProps = { height: number; children: ReactNode };
  * sheet. `footer`: an explanation under them, as a list section's footer.
  */
 export type SheetRowsProps = { title?: string; footer?: string; children: ReactNode };
+export type SheetSwitchProps = { label: string; value: boolean; disabled?: boolean; onChange: (value: boolean) => void };
 export type SheetPickerRowProps<T extends string | number> = {
   label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void;
 };
@@ -153,6 +155,10 @@ export function SheetRows({ title, footer, children }: SheetRowsProps) {
     <View style={[styles.rows, footer ? styles.aboveFooter : null]}>{children}</View>
     {footer && <SheetNote>{footer}</SheetNote>}
   </View>;
+}
+
+export function SheetSwitch({ label, ...props }: SheetSwitchProps) {
+  return <SwitchItem headline={label} {...props} segment={{ first: true, last: true }} />;
 }
 
 function SectionTitle({ title }: { title: string }) {

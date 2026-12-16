@@ -53,6 +53,8 @@ struct JamGuest: Decodable, Equatable, Sendable {
 struct JamSnapshot: Decodable, Sendable {
   let version: Int
   let queueVersion: Int
+  var libraryVersion: Int?
+  var allowLibraryEdits: Bool?
   let serverTime: Double
   let hostName: String
   let members: [JamGuest]
@@ -163,6 +165,7 @@ struct JamFailure: Error, Decodable, Sendable, LocalizedError {
     case "device_unavailable": "Ask the host to select a playback device."
     case "output_changed": "Playback changed before that adjustment reached the host. Try again."
     case "nothing_to_undo": "That edit can no longer be undone."
+    case "library_read_only": "The host switched the Library to view only."
     default: message
     }
   }
@@ -204,8 +207,11 @@ struct JamAPI: Sendable {
     try await post("join", JamJoin(token: invitation.token, guestToken: resume))
   }
 
-  func snapshot(after version: Int?, queueVersion: Int?) async throws -> JamSnapshot {
-    try await request("/session", query: ["version": version.map(String.init), "queueVersion": queueVersion.map(String.init)])
+  func snapshot(after version: Int?, queueVersion: Int?, libraryVersion: Int?) async throws -> JamSnapshot {
+    try await request("/session", query: [
+      "version": version.map(String.init), "queueVersion": queueVersion.map(String.init),
+      "libraryVersion": libraryVersion.map(String.init),
+    ])
   }
 
   func command<T: Encodable & Sendable>(_ envelope: JamCommand<T>) async throws {
@@ -255,16 +261,103 @@ struct JamAPI: Sendable {
     }
   }
 
+  func library(_ category: JamLibraryCategory, sort: JamLibrarySort, cursor: String?) async throws -> Page<LibraryItem> {
+    let query = ["limit": "100", "cursor": cursor, "sort": category.sorts.contains(sort) ? sort.rawValue : nil]
+    let path = "/library/\(category.rawValue)"
+    switch category {
+    case .items:
+      return try await request(path, query: query)
+    case .albums:
+      let page: Page<AlbumSummary> = try await request(path, query: query)
+      return Page(items: page.items.map { .album($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .artists:
+      let page: Page<ArtistSummary> = try await request(path, query: query)
+      return Page(items: page.items.map { .artist($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .playlists:
+      let page = try await playlists(cursor: cursor)
+      let liked: [LibraryItem] = cursor == nil ? [.liked(playedAt: nil, pinned: false)] : []
+      return Page(items: liked + page.items.map { .playlist($0.summary, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .mixes:
+      let page: Page<MixSummary> = try await request(path, query: query)
+      return Page(items: page.items.map { .mix($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .tracks:
+      throw URLError(.badURL) // Songs are a list of tracks, not collection tiles.
+    }
+  }
+
+  func songs(liked: Bool, sort: JamLibrarySort = .recent, cursor: String?) async throws -> Page<TrackSummary> {
+    try await request(liked ? "/library/liked" : "/library/tracks", query: [
+      "limit": "100", "cursor": cursor, "sort": liked ? nil : sort.rawValue,
+    ])
+  }
+
+  /// The toolbar's Play and Shuffle apply to the list, even if the guest has
+  /// only scrolled through its first page.
+  func likedSelection() async throws -> JamSelection {
+    let pages = try await JamLibraryPages<TrackSummary>().loaded(revision: 0, pageCount: (commandTrackLimit + 199) / 200) { cursor in
+      try await self.request("/library/liked", query: ["limit": "200", "cursor": cursor])
+    }
+    return JamSelection(tracks: pages.rows, context: .liked)
+  }
+
+  func refreshedLikes(_ items: [JamResult]) async throws -> [JamResult] {
+    var updated = [JamResult]()
+    for start in stride(from: 0, to: items.count, by: 500) {
+      let slice = items[start..<min(start + 500, items.count)]
+      let liked: JamSearchLikes = try await post("library/likes", JamSearchLikes(slice))
+      updated += slice.map(liked.updated)
+    }
+    return updated
+  }
+
+  func playlists(cursor: String?) async throws -> Page<JamPlaylist> {
+    try await request("/library/playlists", query: ["limit": "100", "cursor": cursor])
+  }
+
+  func playlist(_ id: String) async throws -> JamPlaylist {
+    try await request("/library/playlists/\(identifier(id))")
+  }
+
+  func mix(_ id: String) async throws -> MixDetail {
+    try await request("/library/mixes/\(identifier(id))")
+  }
+
+  func like(_ item: JamSave, liked: Bool) async throws {
+    let _: Ok = try await request("/library/likes/\(item.type.rawValue)/\(identifier(item.id))", method: liked ? "PUT" : "DELETE")
+  }
+
+  func pin(_ item: LibraryItem, pinned: Bool) async throws {
+    let target = item.pinTarget
+    let _: Ok = try await request("/library/pins/\(target.kind.rawValue)/\(identifier(target.id))", method: pinned ? "PUT" : "DELETE")
+  }
+
+  func createPlaylist(name: String) async throws -> JamPlaylist {
+    try await post("library/playlists", ["name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+  }
+
+  func add(_ tracks: [TrackSummary], to playlist: String) async throws {
+    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items", ["tracks": tracks.map(JamPlaylistTrack.init)])
+  }
+
+  func remove(_ item: String, from playlist: String) async throws {
+    let _: Ok = try await request("/library/playlists/\(identifier(playlist))/items/\(identifier(item))", method: "DELETE")
+  }
+
+  func move(_ edit: JamPlaylistMove, in playlist: String) async throws {
+    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items/move", edit)
+  }
+
   private func identifier(_ id: String) throws -> String {
     guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
     return id
   }
 
   private func post<T: Decodable & Sendable>(_ path: String, _ payload: some Encodable & Sendable) async throws -> T {
-    try await request("/\(path)", body: JSONEncoder().encode(payload))
+    try await request("/\(path)", method: "POST", body: JSONEncoder().encode(payload))
   }
 
-  private func request<T: Decodable & Sendable>(_ path: String, query: [String: String?] = [:], body: Data? = nil) async throws -> T {
+  private func request<T: Decodable & Sendable>(_ path: String, query: [String: String?] = [:],
+                                               method: String = "GET", body: Data? = nil) async throws -> T {
     var parts = URLComponents(url: invitation.origin, resolvingAgainstBaseURL: false)
     parts?.path = "/api/v1/jam" + path
     let items = query.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
@@ -275,8 +368,8 @@ struct JamAPI: Sendable {
     }
     guard let url = parts?.url else { throw URLError(.badURL) }
     var request = URLRequest(url: url)
+    request.httpMethod = method
     if let body {
-      request.httpMethod = "POST"
       request.httpBody = body
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }

@@ -259,6 +259,8 @@ Every open tab can play in your one playback session, one at a time. When playba
 
 Open **Devices → Listen together** and show the QR code or choose **Copy link**. You can also find **Listen together** in the command palette. Anyone with the link can control the music, so share it with people you trust.
 
+Guests see your **Library**, including private playlists. **Allow guests to edit library** starts on for each new session. Guests can save or remove music, pin items, create private playlists and edit songs in playlists you own. Changes stay in your Library after the session ends. Turn the switch off before sharing or at any time for view-only access. Everyone can still control playback and edit the queue.
+
 Scan the code or open the link to join. You can start using the remote immediately. Choose **Set name** to put a name beside your additions to the queue, or keep your guest number. **Now Playing** controls the host's device. **Queue** lets you play, move and remove upcoming songs. In **Search**, find a song, album or artist and play it now, play it next or add it to the queue. Only the host's chosen device plays sound. If you're already signed in to Squirmy, your own queue stays separate.
 
 Open the initials on the player bar to show the code again or see who's joined. **New link** replaces the link and QR code while keeping current guests connected. Removing a guest also replaces the link. **End session** disconnects everyone and keeps your music and queue in place. Guests can select their name and **Leave session** at any time. See [Listening together](../server/playback.md#listening-together) for details.

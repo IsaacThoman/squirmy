@@ -41,7 +41,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Sleep timer held by the session: set anywhere, enforced by the server, faded out on the device that plays
 - [x] Queue changes as small diffs against a queue version, with the whole queue as a checkpoint
 - [x] Next in queue: songs queued by hand in a list of their own ahead of the context ("Next from: …"), kept when something new plays, and Continue from here for the song playing seen in another list (web, iOS and Apple TV)
-- [x] [Listen together](./server/playback.md#listening-together) with a QR code or link, silent guest remotes, optional names, shared queue and playback controls, catalog search and on-demand playback under the host's permissions. Web works on every server, with an optional iOS App Clip for associated domains.
+- [x] [Listen together](./server/playback.md#listening-together) with a QR code or link, silent guest remotes, optional names, the host’s Library with guest editing on by default, shared queue and playback controls, catalog search and on-demand playback under the host's permissions. Web works on every server, with an optional iOS App Clip for associated domains.
 - [x] Squirmy speaker: a headless Connect device for a Raspberry Pi or Linux box, paired like a TV, gapless and bit-perfect through ALSA or PulseAudio/PipeWire, with a Docker image and a systemd unit
 
 ## 4. Identify and reorganize

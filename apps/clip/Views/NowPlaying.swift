@@ -278,6 +278,7 @@ struct JamNowPlaying: View {
   private func more(_ song: TrackSummary?) -> some View {
     Menu {
       if let song {
+        Section { JamSaveActions(item: .track(song), tracks: [song]) }
         links(song)
         if song.playableInJam {
           Button { client.send(.enqueue(tracks: [.init(track: song)], placement: .last)) } label: {

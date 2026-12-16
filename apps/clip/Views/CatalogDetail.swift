@@ -8,6 +8,7 @@ private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
   @ViewBuilder let content: (Item, CGSize, JamSelection) -> Content
   @EnvironmentObject private var client: JamClient
   @State private var value: Item?
+  @State private var loadedRevision: Int?
   @State private var failed = false
   @State private var retry = 0
 
@@ -56,14 +57,16 @@ private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
         } else { ProgressView() }
       }
     }
-    .task(id: retry) {
-      if let value, value[keyPath: pending] != true { return }
+    .task(id: [retry, client.libraryRevision]) {
+      let revision = client.libraryRevision
+      if let value, loadedRevision == revision, value[keyPath: pending] != true { return }
       failed = false
       do {
         repeat {
-          let result = try await load(client.api, value != nil)
+          let result = try await load(client.api, value?[keyPath: pending] == true)
           try Task.checkCancellation()
           value = result
+          loadedRevision = revision
         } while value?[keyPath: pending] == true
       } catch { if !Task.isCancelled { failed = true } }
     }
@@ -140,6 +143,12 @@ struct JamAlbum: View {
   }
 }
 
+func jamCollectionCoverSide(_ width: CGFloat, centered: Bool) -> CGFloat {
+  if centered { return min(238, floor(width * 0.60)) }
+  if width >= 700 { return min(360, max(240, (width * 0.25).rounded())) }
+  return min(220, max(0, floor((width - 44) * 0.46)))
+}
+
 private struct AlbumHeader: View {
   let album: AlbumDetail
   let width: CGFloat
@@ -151,11 +160,7 @@ private struct AlbumHeader: View {
   private var centered: Bool { size.isAccessibilitySize }
   private var wide: Bool { width >= 700 && !centered }
   private var gap: CGFloat { wide ? 28 : 16 }
-  private var side: CGFloat {
-    if centered { return min(238, floor(width * 0.60)) }
-    if wide { return min(360, max(240, (width * 0.25).rounded())) }
-    return min(220, max(0, floor((width - 44) * 0.46)))
-  }
+  private var side: CGFloat { jamCollectionCoverSide(width, centered: centered) }
   private var explicit: Bool { album.tracks.contains { $0.explicit == true } }
   private var facts: String {
     [album.type == .album ? nil : albumTypeLabel(album.type), album.genres.first, album.year.map(String.init)]
@@ -237,22 +242,22 @@ private struct AlbumHeader: View {
   }
 }
 
+func jamSongTotal(_ count: Int, _ durationMs: Int) -> String {
+  let songs = plural(count, "song")
+  guard durationMs > 0 else { return songs }
+  let minutes = max(1, Int((Double(durationMs) / 60_000).rounded()))
+  let time = [minutes >= 60 ? plural(minutes / 60, "hour") : nil, minutes % 60 > 0 ? plural(minutes % 60, "minute") : nil]
+  return songs + ", " + time.compactMap { $0 }.joined(separator: " ")
+}
+
 private struct AlbumFooter: View {
   let album: AlbumDetail
   private var ink = CatalogInk()
 
-  private var count: String {
-    let songs = plural(album.trackCount, "song")
-    guard album.durationMs > 0 else { return songs }
-    let minutes = max(1, Int((Double(album.durationMs) / 60_000).rounded()))
-    let time = [minutes >= 60 ? plural(minutes / 60, "hour") : nil, minutes % 60 > 0 ? plural(minutes % 60, "minute") : nil]
-    return songs + ", " + time.compactMap { $0 }.joined(separator: " ")
-  }
-
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       if let date = album.releaseDate.flatMap(formatReleaseDate) { Text(date) }
-      if album.trackCount > 0 { Text(count) }
+      if album.trackCount > 0 { Text(jamSongTotal(album.trackCount, album.durationMs)) }
       if let label = album.label, !label.isEmpty {
         let year = album.year ?? album.releaseDate.flatMap { Int($0.prefix(4)) }
         Text(["℗", year.map(String.init), label].compactMap { $0 }.joined(separator: " "))
@@ -508,52 +513,26 @@ struct JamReleases: View {
   let id: String
   let section: ArtistSectionKey
   let title: String
-  @EnvironmentObject private var client: JamClient
   @Environment(\.dynamicTypeSize) private var size
-  @State private var albums: [AlbumSummary] = []
-  @State private var cursor: String?
-  @State private var load = 0
-  @State private var completed: Int?
-  @State private var loading = true
-  @State private var failed = false
 
   var body: some View {
-    GeometryReader { bounds in
-      let width = max(1, bounds.size.width - 44)
-      let columns = size.isAccessibilitySize ? 1 : max(2, Int(((width + 12) / 192).rounded()))
-      let side = max(1, floor((width + 12) / CGFloat(columns)) - 12)
-      ScrollView {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .top), count: columns), spacing: 19) {
-          ForEach(albums) { album in
-            CollectionTile(collection: .album(album), side: side, showArtist: section == .appearsOn)
+    JamPaged(load: { try await $0.releases(id, section: section, cursor: $1) }) { albums, footer in
+      GeometryReader { bounds in
+        let width = max(1, bounds.size.width - 44)
+        let columns = size.isAccessibilitySize ? 1 : max(2, Int(((width + 12) / 192).rounded()))
+        let side = max(1, floor((width + 12) / CGFloat(columns)) - 12)
+        ScrollView {
+          LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .top), count: columns), spacing: 19) {
+            ForEach(albums) { album in
+              CollectionTile(collection: .album(album), side: side, showArtist: section == .appearsOn)
+            }
           }
+          .padding(.vertical, 16)
+          footer
         }
-        .padding(.vertical, 16)
-        if loading {
-          ProgressView().frame(maxWidth: .infinity)
-        } else if failed || cursor != nil {
-          Button(failed ? "Try Again" : "Show More") { load += 1 }.padding()
-        }
+        .frame(maxWidth: .infinity)
       }
-      .frame(maxWidth: .infinity)
     }
     .navigationTitle(title)
-    .task(id: load) {
-      guard completed != load else { return }
-      failed = false
-      loading = true
-      do {
-        let response = try await client.api.releases(id, section: section, cursor: cursor)
-        try Task.checkCancellation()
-        let seen = Set(albums.map(\.id))
-        albums += response.items.filter { !seen.contains($0.id) }
-        cursor = response.nextCursor
-        completed = load
-      } catch {
-        guard !Task.isCancelled else { return }
-        failed = true
-      }
-      loading = false
-    }
   }
 }

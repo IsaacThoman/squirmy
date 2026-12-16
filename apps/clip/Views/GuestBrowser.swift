@@ -189,7 +189,7 @@ struct JamHome: View {
                 .disabled(!entry.isPlayable || track?.playableInJam == false)
                 if let track { JamHeart(item: .track(track)).foregroundStyle(Color.jamMuted) }
               }
-              .task(id: JamTrackKey(entry)) { client.request(entry) }
+              .task(id: client.summaryRequest(entry)) { client.request(entry) }
               if entry.id != next.last?.id { Divider().padding(.leading, 54) }
             }
           } else {
@@ -207,7 +207,7 @@ struct JamHome: View {
   }
 }
 
-private func jamColumns(_ width: CGFloat, _ type: DynamicTypeSize) -> Int {
+func jamColumns(_ width: CGFloat, _ type: DynamicTypeSize) -> Int {
   if type.isAccessibilitySize { return 1 }
   if width < 360 || type >= .xxLarge { return 2 }
   return max(3, Int(width / 162))
@@ -227,6 +227,13 @@ struct JamSessionSheet: View {
         if let live = client.live {
           Section {
             Label(live.deviceName ?? "No playback device", systemImage: live.outputSymbol)
+            if let editing = live.allowLibraryEdits {
+              LabeledContent {
+                Text(editing ? "Can Edit" : "View Only")
+              } label: {
+                Label(client.hostLibrary, systemImage: "music.note.list")
+              }
+            }
             Button {
               let name = client.name ?? ""
               text = name.hasPrefix("Guest ") && Int(name.dropFirst(6)) != nil ? "" : name
@@ -285,144 +292,5 @@ struct JamSessionSheet: View {
       }
       Button("Cancel", role: .cancel) {}
     }
-  }
-}
-
-struct JamLibrary: View {
-  let search: () -> Void
-  @EnvironmentObject private var client: JamClient
-  @Environment(\.openJamPage) private var open
-  @Environment(\.dynamicTypeSize) private var type
-  @State private var category = Category.all
-  @State private var alphabetical = false
-
-  private enum Category: String, CaseIterable { case all = "Library", albums = "Albums", artists = "Artists" }
-
-  private var collections: [CatalogCollection] {
-    let saved = client.likes.items.compactMap { item -> CatalogCollection? in
-      switch item {
-      case .album(let album) where category != .artists: return .album(album)
-      case .artist(let artist) where category != .albums: return .artist(artist)
-      default: return nil
-      }
-    }
-    return alphabetical ? saved.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : saved
-  }
-
-  var body: some View {
-    let saved = collections
-    GeometryReader { area in
-      let count = jamColumns(area.size.width, type)
-      let side = max(1, floor((area.size.width - 44 - 12 * CGFloat(count - 1)) / CGFloat(count)))
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          HStack {
-            Menu {
-              Picker("Library", selection: $category) {
-                ForEach(Category.allCases, id: \.self) { group in Text(group.rawValue).tag(group) }
-              }
-              Button { open(.liked) } label: { Label("Liked Songs", systemImage: "heart") }
-            } label: {
-              HStack(spacing: 7) {
-                Text(category.rawValue).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.62)
-                Image(systemName: "chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(Color.jamMuted)
-              }
-            }
-            .menuIndicator(.hidden)
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 4)
-            HStack(spacing: 0) {
-              Menu {
-                Picker("Sort By", selection: $alphabetical) {
-                  Text("Recently Added").tag(false)
-                  Text("Title").tag(true)
-                }
-              } label: {
-                Image(systemName: alphabetical ? "textformat.abc" : "arrow.down").frame(width: 44, height: 44)
-              }
-              .accessibilityLabel("Sort Library")
-              Button(action: search) { Image(systemName: "magnifyingglass").frame(width: 44, height: 44) }
-                .accessibilityLabel("Search music")
-            }
-            .padding(.horizontal, 6).jamGlass()
-          }
-          .padding(.top, 14).padding(.bottom, 25)
-          LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .topLeading), count: count),
-                    alignment: .leading, spacing: 18) {
-            ForEach(saved, id: \.page) { item in
-              Button { open(item.page) } label: {
-                let byline: String? = if case .album(let album) = item { album.artistCredit } else { nil }
-                tile(item.title, byline, side: side) {
-                  JamCover(artwork: item.artwork, size: 300, radius: 9, artist: item.isArtist)
-                }
-              }
-              .contextMenu {
-                CollectionActions(collection: item)
-                Button(role: .destructive) { client.likes.toggle(item.item) } label: {
-                  Label("Remove from Library", systemImage: "heart.slash")
-                }
-              }
-            }
-            if category == .all {
-              Button { open(.liked) } label: {
-                tile("Liked Songs", "Playlist", side: side) {
-                  RoundedRectangle(cornerRadius: 9).fill(Color(RGB(121, 100, 183)))
-                    .overlay { Image(systemName: "heart.fill").font(.title2).foregroundStyle(.white) }
-                }
-              }
-            }
-          }
-          Text("Tap a heart to save music here for this guest session. Only you can see your picks.")
-            .font(.footnote).foregroundStyle(Color.jamMuted)
-            .padding(.vertical, 28)
-        }
-        .padding(.horizontal, 22)
-      }
-    }
-    .buttonStyle(.plain)
-    .foregroundStyle(Color.jamText)
-  }
-
-  private func tile<Cover: View>(_ title: String, _ subtitle: String?, side: CGFloat, @ViewBuilder cover: () -> Cover) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      cover().frame(width: side, height: side).padding(.bottom, 4)
-      Text(title).font(.subheadline.weight(.semibold))
-      if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(Color.jamMuted) }
-    }
-    .lineLimit(type.isAccessibilitySize ? 2 : 1)
-    .frame(width: side, alignment: .leading).contentShape(Rectangle())
-  }
-}
-
-struct JamLikedSongs: View {
-  @EnvironmentObject private var client: JamClient
-
-  var body: some View {
-    let selection = JamSelection(tracks: client.likes.songs, context: .liked)
-    List {
-      if !selection.tracks.isEmpty {
-        HStack {
-          Button { if let command = selection.play() { client.send(command) } } label: {
-            Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
-          }
-          Button { if let command = selection.play(shuffle: true) { client.send(command) } } label: {
-            Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
-          }
-        }
-        .buttonStyle(.bordered).disabled(selection.seeds.isEmpty)
-        .padding(.horizontal, 22).padding(.vertical, 12).catalogRow()
-        ForEach(Array(selection.tracks.enumerated()), id: \.element.id) { index, _ in
-          SongRow(selection: selection, index: index)
-        }
-      }
-    }
-    .catalogList()
-    .overlay {
-      if selection.tracks.isEmpty {
-        RemoteEmpty(title: "No liked songs yet", symbol: "heart", message: "Tap the heart on any song to add it to Liked Songs.")
-      }
-    }
-    .navigationTitle("Liked Songs")
-    .toolbar(.visible, for: .navigationBar)
   }
 }

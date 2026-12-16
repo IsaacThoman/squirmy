@@ -1,4 +1,4 @@
-import { JamNameRequest, type JamMember } from '@squirmy/contracts'
+import { JamNameRequest } from '@squirmy/contracts'
 import { LogOut, Speaker } from 'lucide-react'
 import { useState } from 'react'
 import { errorMessage, useFormSubmit } from '@/api/errors'
@@ -11,7 +11,8 @@ import type { JamRemote } from './remote'
 
 type HeaderProps = { remote: JamRemote; snapshot: ReturnType<JamRemote['getSnapshot']> }
 
-function ParticipantSettings({ remote, members, name, close }: { remote: JamRemote; members: JamMember[]; name: string; close: () => void }) {
+function ParticipantSettings({ remote, snapshot, name, close }: HeaderProps & { name: string; close: () => void }) {
+  const { members, hostName, allowLibraryEdits } = snapshot
   const [draft, setDraft] = useState(name)
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState<string>()
@@ -31,6 +32,13 @@ function ParticipantSettings({ remote, members, name, close }: { remote: JamRemo
 
   return (
     <DialogContent title="Listen together" description="Everyone here can control the music. Audio plays only on the host’s device.">
+      {allowLibraryEdits !== undefined && (
+        <p className="text-sm text-muted-foreground">
+          {allowLibraryEdits
+            ? <>Hearts and playlist changes save directly to <bdi>{hostName}</bdi>’s library.</>
+            : <><bdi>{hostName}</bdi>’s library is view only. You can still change the queue.</>}
+        </p>
+      )}
       <ul className="max-h-52 shrink-0 space-y-3 overflow-y-auto py-1">
         {members.map((member, index) => (
           <li key={member.userId} className="flex items-center gap-3 text-sm">
@@ -81,7 +89,7 @@ export function GuestHeader({ remote, snapshot }: HeaderProps) {
             <span className="truncate">{name || 'Set name'}</span>
           </Button>
         </DialogTrigger>
-        {open && <ParticipantSettings remote={remote} members={members} name={name} close={() => setOpen(false)} />}
+        {open && <ParticipantSettings remote={remote} snapshot={snapshot} name={name} close={() => setOpen(false)} />}
       </Dialog>
     </header>
   )

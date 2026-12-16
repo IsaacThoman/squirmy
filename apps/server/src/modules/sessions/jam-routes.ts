@@ -7,14 +7,15 @@ import { renderSVG } from 'uqr'
 import { z } from 'zod'
 import { getConfig } from '../../config.js'
 import { requireUser } from '../../lib/auth.js'
-import { AppError, badRequest, conflict } from '../../lib/errors.js'
+import { badRequest, conflict } from '../../lib/errors.js'
 import { addressKey } from '../../lib/proxy.js'
 import { discoverLanIpv4, isLoopbackIp } from '../admin/host.js'
 import { limiter } from '../auth/routes.js'
 import { albumDetail, artistDetail, artistReleases, trackDetail, trackLyrics } from '../catalog/pages.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { searchMusic } from '../search/routes.js'
-import { guestPresentation } from './jam-catalog.js'
+import { browse, remote } from './jam-access.js'
+import { jamLibrary } from './jam-library.js'
 import { guestCommand, remotes } from './service.js'
 
 const IdParams = z.object({ id: Id })
@@ -33,12 +34,6 @@ function linkFor(request: FastifyRequest, token: string): JamLink {
   const url = new URL(`/jam/${token}`, base.origin).href
   const svg = renderSVG(url, { ecc: 'M', border: 4, pixelSize: 8, whiteColor: '#fff' })
   return { url, qrCodeDataUrl: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` }
-}
-
-function remote(request: FastifyRequest, bucket: 'reads' | 'commands' | 'polls') {
-  const guest = remotes.guestFor(request.headers['x-jam-token'])
-  if (!guest[bucket].take()) throw new AppError(429, 'rate_limited', 'Please wait a moment and try again.')
-  return guest
 }
 
 const errors: Record<string, string> = {
@@ -90,51 +85,41 @@ export async function jamRoutes(app: FastifyInstance) {
       return { ok: true }
     })
     await guestCatalog(guestApi)
+    await guestApi.register(jamLibrary, { prefix: '/library' })
   }, { prefix: '/jam' })
 }
 
 async function guestCatalog(app: FastifyInstance) {
-  // Metadata and search may wait on a provider. Recheck access when the result is
-  // ready without ever holding up a playback command or a host ending the session.
-  async function browse<T>(request: FastifyRequest, read: (viewerId: string, show: Awaited<ReturnType<typeof guestPresentation>>) => Promise<T>) {
-    const guest = remote(request, 'reads')
-    const show = await guestPresentation(guest.record.userId)
-    guest.check()
-    const result = await read(guest.id, show)
-    guest.check()
-    return result
-  }
-
-  app.get('/search', async (request): Promise<SearchResponse> => browse(request, async (viewer, show) => {
+  app.get('/search', async (request): Promise<SearchResponse> => browse(request, async (_hostId, show, guest) => {
     const query = JamSearchQuery.parse(request.query)
-    const found = await searchMusic(viewer, { ...query, scope: 'server' }, request.log, show.allowsExplicit)
+    const found = await searchMusic(guest.id, { ...query, scope: 'server' }, request.log, show.allowsExplicit)
     const [library, catalog] = await Promise.all([show.results(found.library), found.catalog && show.results(found.catalog)])
     return { library, catalog, catalogStatus: found.catalogStatus }
   }))
 
-  app.get('/albums/:id', async request => browse(request, async (viewer, show) => {
-    const page = await albumDetail(viewer, IdParams.parse(request.params).id, {
-      waitMs: DetailQuery.parse(request.query).wait, playbackUserId: show.playbackUserId,
+  app.get('/albums/:id', async request => browse(request, async (hostId, show) => {
+    const page = await albumDetail(hostId, IdParams.parse(request.params).id, {
+      waitMs: DetailQuery.parse(request.query).wait,
     })
     return show.albumPage(page)
   }))
-  app.get('/artists/:id', async request => browse(request, async (viewer, show) => {
-    const page = await artistDetail(viewer, IdParams.parse(request.params).id, { waitMs: DetailQuery.parse(request.query).wait })
+  app.get('/artists/:id', async request => browse(request, async (hostId, show) => {
+    const page = await artistDetail(hostId, IdParams.parse(request.params).id, { waitMs: DetailQuery.parse(request.query).wait })
     return show.artistPage(page)
   }))
-  app.get('/artists/:id/releases', async request => browse(request, async (_viewer, show) => {
+  app.get('/artists/:id/releases', async request => browse(request, async (_hostId, show) => {
     const page = await artistReleases(IdParams.parse(request.params).id, ArtistReleasesQuery.parse(request.query))
-    return { ...page, items: page.items.map(show.album) }
+    return { ...page, items: page.items.map((await show.cards(page.items)).album) }
   }))
-  app.get('/tracks/:id', async request => browse(request, async (viewer, show) => {
-    const track = await trackDetail(viewer, IdParams.parse(request.params).id, TrackQuery.parse(request.query).albumId)
+  app.get('/tracks/:id', async request => browse(request, async (hostId, show) => {
+    const track = await trackDetail(hostId, IdParams.parse(request.params).id, TrackQuery.parse(request.query).albumId)
     return (await show.tracks([track]))(track)
   }))
   app.get('/tracks/:id/lyrics', async request => browse(request, async () =>
     trackLyrics(IdParams.parse(request.params).id, { waitMs: DetailQuery.parse(request.query).wait })))
-  app.post('/tracks/summaries', async (request): Promise<TrackSummariesResponse> => browse(request, async (viewer, show) => {
+  app.post('/tracks/summaries', async (request): Promise<TrackSummariesResponse> => browse(request, async (hostId, show) => {
     const { tracks } = TrackSummariesRequest.parse(request.body)
-    const summaries = await alignedTrackSummaries(viewer, tracks)
+    const summaries = await alignedTrackSummaries(hostId, tracks)
     const found = summaries.flatMap((summary, i) => summary ? [{ summary, requested: tracks[i]!.id }] : [])
     const items = found.map(one => one.summary)
     return { tracks: items.map(await show.tracks(items)), requestedIds: found.map(one => one.requested) }

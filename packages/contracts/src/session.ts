@@ -165,6 +165,8 @@ export const JamInfo = z.object({
   /** Host first, then guests in the order they joined. */
   members: z.array(JamMember),
   startedAt: z.number(),
+  /** Enabled in a new room. Servers without guest Library support omit this. */
+  allowLibraryEdits: z.boolean().optional(),
 })
 export type JamInfo = z.infer<typeof JamInfo>
 
@@ -491,7 +493,7 @@ export type SessionCommand = z.infer<typeof SessionCommand>
 
 /** A guest can change what plays, never choose an output or send an engine report. */
 const guestContext = z.object({
-  type: z.enum(['album', 'artist', 'search']),
+  type: z.enum(['album', 'artist', 'search', 'playlist', 'liked', 'mix']),
   id: Id.nullable(),
   title: z.string().max(512).nullable(),
 })
@@ -799,6 +801,7 @@ export const JamRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('start') }),
   z.object({ action: z.literal('end') }),
   z.object({ action: z.literal('rotate') }),
+  z.object({ action: z.literal('setLibraryEdits'), allowed: z.boolean() }),
   z.object({ action: z.literal('remove'), userId: Id }),
 ])
 export type JamRequest = z.infer<typeof JamRequest>

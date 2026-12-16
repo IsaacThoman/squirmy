@@ -2822,6 +2822,31 @@ describe('SessionClient hosting a shared remote', () => {
     expect(client.getSnapshot().session.jam).toBeUndefined()
   })
 
+  it('uses the live host session for library permissions and keeps them out of playback commands and offline saves', async () => {
+    const server = new FakeServer()
+    const jam = { id: track(3), hostUserId: track(4), members: [{ userId: track(4), name: 'Host', joinedAt: 1 }], startedAt: 1 }
+    server.session = { ...server.session, jam }
+    const { client, transport, settle } = setup({ server })
+    await settle()
+    const request = vi.spyOn(transport, 'request')
+    const viewOnly = { action: 'setLibraryEdits', allowed: false } as const
+    expect(await client.jam(viewOnly)).toEqual({ ok: false, error: 'unsupported' })
+    expect(request).not.toHaveBeenCalled()
+
+    server.replaceSession({ ...server.session, jam: { ...jam, allowLibraryEdits: true } })
+    await settle()
+    const updated = { ...jam, allowLibraryEdits: false }
+    request.mockImplementationOnce((_event, _payload, _timeout, reply) => reply(null, { ok: true, jam: updated }))
+    expect(await client.jam(viewOnly)).toEqual({ ok: true, jam: updated })
+    expect(request).toHaveBeenCalledWith('session:jam', viewOnly, expect.any(Number), expect.any(Function))
+    expect(client.getSnapshot().session.jam?.allowLibraryEdits).toBe(true)
+    server.replaceSession({ ...server.session, jam: updated })
+    await settle()
+    expect(client.getSnapshot().session.jam?.allowLibraryEdits).toBe(false)
+    expect(client.save().state.jam).toBeUndefined()
+    expect(server.commands).toEqual([])
+  })
+
   it('keeps playback controls local to the output and leaves ephemeral guests out of offline saves', async () => {
     const server = new FakeServer()
     server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 }, PHONE)

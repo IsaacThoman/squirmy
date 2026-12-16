@@ -127,7 +127,11 @@ Set it from Now Playing: the moon button on the web, the **⋯** menu on iOS ([w
 3. Everyone can play, pause, skip, seek, set the volume and playback speed, and change shuffle, repeat, Autoplay or the sleep timer. Guests can play music immediately, queue it next or last, and move or remove anyone's upcoming songs. The queue shows who added a song.
 4. Open the session again to manage it. **New link** retires the current code and link. Removing a guest also replaces the link so they cannot simply reopen it. Other guests stay connected. **End session** closes all remotes and keeps the host's queue and playback in place.
 
-**Share the link with people you trust.** A guest sees the host's display name (or username), output name, people in the session, current song and upcoming queue. The remote can search the server's collection and wider catalog, browse artists and albums and read lyrics. The host's private library, playlists, listening history, other devices and account settings stay private. Opening the remote from a browser already signed in to Squirmy leaves that account's queue alone.
+**Share the link with people you trust.** Everyone who joins can browse your Library, including Liked Songs, saved mixes and private playlists. They can also see your display name (or username), the output name, who's in the session and the shared queue. They can search the collection and wider catalog, browse artists and albums and read lyrics. Your listening history, ratings, other devices and account settings stay private.
+
+**Allow guests to edit library** starts on for each new session. Guests can save and remove music, pin and unpin items, create private playlists and add, remove or reorder songs in playlists you own. These changes stay in your Library after the session ends. A guest who is already signed in to Squirmy keeps their own Library and queue separate.
+
+For view-only access, turn off **Allow guests to edit library** before sharing the code or at any time during the session. The change applies to everyone right away. Guests can still browse your Library, play music and edit the queue. Replacing the link keeps your choice.
 
 The host's playback settings and permissions apply, including explicit content, blocked music, versions and [on-demand acquisition](./acquisition.md). A guest selecting a song can cause a fetch for the host. Only the host's playback contributes listening history and scrobbles. The link never gives a guest an audio stream.
 

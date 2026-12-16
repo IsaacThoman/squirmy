@@ -41,25 +41,34 @@ enum JamResult: Identifiable, Sendable, Hashable {
   }
 }
 
-/// These hearts belong to this open remote. They never reach a user's library,
-/// survive a new guest client, or influence the host's recommendations.
-struct JamLikes {
-  private(set) var items: [JamResult] = []
+/// Search may include provider results that have no entry in any Library
+/// page. Refresh only these IDs after an edit, without repeating the search.
+struct JamSearchLikes: Codable, Sendable {
+  private(set) var tracks = Set<String>()
+  private(set) var albums = Set<String>()
+  private(set) var artists = Set<String>()
 
-  func contains(_ item: JamResult) -> Bool { items.contains { $0.id == item.id } }
-
-  mutating func toggle(_ item: JamResult) {
-    if let index = items.firstIndex(where: { $0.id == item.id }) {
-      items.remove(at: index)
-    } else {
-      items.insert(item, at: 0)
+  init(_ items: ArraySlice<JamResult>) {
+    for item in items {
+      switch item {
+      case .track(let track, _): tracks.insert(track.id)
+      case .album(let album): albums.insert(album.id)
+      case .artist(let artist): artists.insert(artist.id)
+      }
     }
   }
 
-  var songs: [TrackSummary] {
-    items.compactMap {
-      if case .track(let song, _) = $0 { return song }
-      return nil
+  func updated(_ item: JamResult) -> JamResult {
+    switch item {
+    case .track(var track, let note):
+      track.liked = tracks.contains(track.id)
+      return .track(track, note)
+    case .album(var album):
+      album.liked = albums.contains(album.id)
+      return .album(album)
+    case .artist(var artist):
+      artist.liked = artists.contains(artist.id)
+      return .artist(artist)
     }
   }
 }
@@ -153,22 +162,24 @@ struct JamSelection {
   }
 
   func play(_ index: Int? = nil, shuffle: Bool = false, continuing: Bool = false) -> SessionCommand? {
-    let seeds = seeds
-    guard !seeds.isEmpty else { return nil }
+    let playable = tracks.filter(\.playableInJam)
+    guard !playable.isEmpty else { return nil }
     var start: Int?
+    var offset = 0
     if let index {
       guard tracks.indices.contains(index), tracks[index].playableInJam else { return nil }
       let selected = tracks.prefix(index).filter(\.playableInJam).count
-      guard seeds.indices.contains(selected) else { return nil }
-      start = selected
+      // A playlist can hold twice the size of a playback command. Keep the
+      // tapped row and as many following songs as will fit, even near its end.
+      offset = min(selected, max(0, playable.count - commandTrackLimit))
+      start = selected - offset
     }
-    // A local list has no server identity. Do not label the host's queue
-    // as their own Liked Songs or send the guest's browsing context.
-    if continuing, let start, context.type != .liked {
+    let seeds = playable.dropFirst(offset).prefix(commandTrackLimit).map(QueueSeed.init(track:))
+    if continuing, let start, context.type != .other {
       return .continueFrom(tracks: seeds, index: start, seed: randomSeed(), context: context)
     }
     return .playTracks(tracks: seeds, startIndex: start, shuffle: shuffle, seed: randomSeed(),
-                       context: context.type == .liked ? nil : context,
+                       context: context.type == .other ? nil : context,
                        startedFrom: start == nil ? .collection : .song)
   }
 }

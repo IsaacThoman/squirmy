@@ -16,6 +16,8 @@ With TalkBack, activate the mini-player to hear the Now Playing heading and song
 
 Open **Playback device → Listen together**. Show the QR code or choose **Copy link** or **Share link**. Anyone with the link can control playback and edit the queue. Reopen **Listening together** to remove someone, replace the link or end the session.
 
+Guests see your **Library**, including private playlists. **Allow guests to edit library** starts on for each new session. Guests can save or remove music, pin items, create private playlists and edit songs in playlists you own. Changes stay in your Library after the session ends. Turn the switch off before sharing or at any time for view-only access. Everyone can still control playback and edit the queue.
+
 To join, scan the code or open the link in a browser. The remote works without installing Squirmy or signing in. A name is optional. Search for music, control playback or edit the queue. Audio stays on the host's selected device. See [Listening together](../server/playback.md#listening-together).
 
 ## Audio format

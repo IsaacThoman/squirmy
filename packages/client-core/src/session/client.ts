@@ -610,7 +610,10 @@ export class SessionClient {
    */
   jam(request: JamRequest): Promise<JamResult> {
     if (this.connection !== 'online') return Promise.resolve({ ok: false, error: 'offline' })
-    if (!this.supportsGuestRemotes) return Promise.resolve({ ok: false, error: 'unsupported' })
+    // Older servers can host a remote without sharing the library.
+    if (!this.supportsGuestRemotes || (request.action === 'setLibraryEdits' && this.snapshot.session.jam?.allowLibraryEdits === undefined)) {
+      return Promise.resolve({ ok: false, error: 'unsupported' })
+    }
     return new Promise(resolve => {
       this.transport.request('session:jam', request, REQUEST_TIMEOUT_MS, (_error, reply) => resolve(reply ?? { ok: false, error: 'timeout' }))
     })

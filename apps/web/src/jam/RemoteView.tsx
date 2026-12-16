@@ -1,6 +1,6 @@
 import { ApiError, LYRICS_FOLLOW_MS } from '@squirmy/client-core'
 import { queryKeys, type TrackSummary } from '@squirmy/contracts'
-import { AudioLines, Ellipsis, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
+import { AudioLines, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
 import { useEffect, useMemo, useReducer, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useApi } from '@/api/services'
@@ -25,6 +25,7 @@ import { playerLyrics } from '@/lib/lyrics'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
+import { LibraryFailuresContext } from '@/player/library-context'
 import { NowPlayingContext, useNowPlayingStore, usePosition, type QueueItem } from '@/player/player-context'
 import { useHydratedQueue } from '@/player/queue-items'
 import { useShortcuts } from '@/player/shortcuts'
@@ -32,6 +33,8 @@ import { useLoadingSpinner } from '@/player/use-still-loading'
 import { queueMenu, songMenu, type Destination, type MusicActions } from './actions'
 import { Catalog } from './Catalog'
 import { GuestHeader } from './GuestHeader'
+import { GuestHeart, QueueHeart } from './GuestHeart'
+import { PlaylistPicker } from './PlaylistPicker'
 import type { JamRemote } from './remote'
 import { useDetail } from './use-detail'
 
@@ -76,7 +79,7 @@ function MiniProgress({ duration }: { duration: number }) {
   return <div aria-hidden className="h-0.5 bg-foreground/15"><div className="h-full bg-foreground/70" style={{ width: percent + '%' }} /></div>
 }
 
-function MiniPlayer({ player: { state, controls }, expand }: { player: Player; expand: () => void }) {
+function MiniPlayer({ player: { state, controls }, expand, actions }: { player: Player; expand: () => void; actions: MusicActions }) {
   const { current } = state
   const loading = useLoadingSpinner(current?.entry, state.waiting)
   if (!current) return null
@@ -90,6 +93,7 @@ function MiniPlayer({ player: { state, controls }, expand }: { player: Player; e
             <span className="block truncate text-xs text-muted-foreground">{current.track.artistCredit}</span>
           </span>
         </button>
+        <GuestHeart library={actions.library} type="track" item={current.track} />
         <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} className="mx-1" />
         <IconButton label="Next" size="lg" shape="round" className="text-foreground" onClick={controls.next}><SkipForward fill="currentColor" /></IconButton>
       </div>
@@ -145,6 +149,7 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
             <h2 dir="auto" className="truncate text-2xl font-semibold tracking-tight short-landscape:text-xl">{track?.title ?? 'Loading song…'}</h2>
             {track && <p className="truncate text-lg text-muted-foreground short-landscape:text-sm"><ArtistLinks credit={track} openArtist={id => actions.open({ kind: 'artist', id })} /></p>}
           </div>
+          {track && <GuestHeart library={actions.library} type="track" item={track} className="size-11 [&_svg]:size-5" />}
           <DropdownMenu entries={menu} side="top" trigger={<IconButton label="More options" className="size-11"><Ellipsis /></IconButton>} />
         </div>
         <SeekBar key={session.current.id} stacked={!compact} durationMs={session.current.durationMs} onSeek={controls.seek} disabled={!session.current.durationMs} />
@@ -162,18 +167,19 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
 const tabs = [
   { key: 'now', icon: AudioLines, label: 'Now Playing' },
   { key: 'queue', icon: ListMusic, label: 'Queue' },
+  { key: 'library', icon: Library, label: 'Library' },
   { key: 'search', icon: Search, label: 'Search' },
 ] as const
 type Tab = typeof tabs[number]['key']
 
-function Navigation({ tab, wide, select }: { tab: Tab; wide: boolean; select: (tab: Tab) => void }) {
+function Navigation({ tab, wide, select, library }: { tab: Tab; wide: boolean; select: (tab: Tab) => void; library: boolean }) {
   return (
     <nav aria-label="Remote" className={cn('flex shrink-0 items-center gap-1 py-1', wide ? 'rounded-full bg-secondary px-1' : 'px-3')}>
-      {tabs.map(({ key, icon: Icon, label }) => wide && key === 'now' ? null : (
+      {tabs.map(({ key, icon: Icon, label }) => (wide && key === 'now') || (!library && key === 'library') ? null : (
         <button
           type="button" key={key} onClick={() => select(key)} aria-current={tab === key ? 'page' : undefined}
           className={cn(
-            'flex min-h-11 flex-1 items-center justify-center rounded-full font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+            'flex min-h-11 flex-1 items-center justify-center whitespace-nowrap rounded-full font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
             wide
               ? 'min-h-9 gap-2 text-sm pointer-coarse:min-h-11 aria-[current=page]:bg-foreground aria-[current=page]:text-background'
               : 'flex-col gap-1 py-1 text-[11px] aria-[current=page]:font-semibold aria-[current=page]:text-foreground short-landscape:flex-row short-landscape:gap-2',
@@ -213,59 +219,80 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   const navigate = useNavigate()
   const place: Tab | Destination = location.state?.jam ?? 'now'
   const page = typeof place === 'string' ? null : place
-  const tab: Tab = typeof place === 'object' ? 'search' : wide && place === 'now' ? 'queue' : place
+  const { allowLibraryEdits, hostName } = snapshot
+  const supported = allowLibraryEdits !== undefined
+  const tab: Tab = typeof place === 'object'
+    ? (location.state?.from === 'library' && supported ? 'library' : 'search')
+    : wide && place === 'now' ? 'queue' : place
   // The URL remains the invite. Browser Back (including a phone's edge swipe) unwinds
   // album and artist pages without handing the guest to an account-only route.
   const select = useEventCallback((next: Tab | Destination) => {
-    void navigate(location.pathname, { state: { jam: next }, replace: typeof next === 'string' && !page })
+    void navigate(location.pathname, { state: { jam: next, from: tab }, replace: typeof next === 'string' && !page })
   })
   const back = useEventCallback(() => void navigate(-1))
-  const actions: MusicActions = useMemo(() => ({ open: select, controls }), [select, controls])
-  const { members, session, connected } = snapshot
+  const [adding, addToPlaylist] = useState<TrackSummary[] | null>(null)
+  const actions: MusicActions = useMemo(() => ({
+    open: select, controls,
+    library: supported ? {
+      host: hostName, read: remote.api.library,
+      edit: allowLibraryEdits ? { change: remote.editLibrary, save: remote.setSaved, addToPlaylist } : undefined,
+    } : undefined,
+  }), [select, controls, hostName, supported, allowLibraryEdits, remote])
+  if (adding && !allowLibraryEdits) addToPlaylist(null)
+  const { members, session, connected, libraryVersion } = snapshot
   const queue = useMemo(() => {
     const names = new Map(members.map(member => [member.userId, member.name]))
     return {
       controls,
+      heart: (item: QueueItem) => <QueueHeart remote={remote} version={libraryVersion} library={actions.library} item={item} />,
+      addToPlaylist: actions.library?.edit?.addToPlaylist,
       addedBy: ({ entry }: QueueItem) => entry.addedBy ? names.get(entry.addedBy) ?? null : null,
       menu: (item: QueueItem, queued?: { index: number; count: number }, joins?: boolean) => queueMenu(actions, item, session.manual.length, queued, joins),
     }
-  }, [members, controls, actions, session.manual.length])
+  }, [members, controls, actions, session.manual.length, remote, libraryVersion])
   const track = state.current?.track ?? null
   const art = track?.album?.artwork ?? null
   const palette = useMemo(() => artworkVariables(resolved, backdropFlat(art, resolved)) as CSSProperties, [art, resolved])
   const nowPlaying = useNowPlayingStore(state)
+  const failure = useSyncExternalStore(remote.libraryFailures.subscribe, remote.libraryFailures.latest)
   useShortcuts(controls, remote.clock, session.current, snapshot.volume)
   useDocumentTitle(track, state.playing)
   useEffect(() => remote.start(), [remote])
   return (
     <NowPlayingContext value={nowPlaying}>
-      <main className="relative isolate h-dvh overflow-hidden bg-background text-foreground" style={palette}>
-        <div aria-hidden className="absolute inset-0 -z-10"><AmbientArtwork artwork={art} appearance={resolved} playing={state.playing && connected} /></div>
-        <div className="mx-auto flex h-full max-w-6xl flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
-          <GuestHeader remote={remote} snapshot={snapshot} />
-          <div inert={!connected} className={cn('min-h-0 flex-1', wide && 'grid grid-cols-2 gap-6 px-4 pb-4 pt-2')}>
-            <section aria-label="Now playing" hidden={!wide && tab !== 'now'} className="h-full min-h-0 min-w-0">
-              <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
-            </section>
-            <div hidden={!wide && tab === 'now'} className={cn('h-full min-h-0 min-w-0', wide && 'px-2 pb-2 pr-4')}>
-              <div className="flex h-full flex-col gap-2">
-                {wide && <Navigation tab={tab} select={select} wide />}
-                {tab === 'queue' && <div className="min-h-0 flex-1 px-2">
-                  <GuestQueueContext value={queue}>
-                    <QueueContent player={player} modes={!wide} className="h-full" />
-                  </GuestQueueContext>
-                </div>}
-                <div hidden={tab !== 'search'} className="min-h-0 flex-1">
-                  <Catalog actions={actions} page={page} shown={tab === 'search'} back={back} />
+      <LibraryFailuresContext value={remote.libraryFailures}>
+        <main className="relative isolate h-dvh overflow-hidden bg-background text-foreground" style={palette}>
+          <div aria-hidden className="absolute inset-0 -z-10"><AmbientArtwork artwork={art} appearance={resolved} playing={state.playing && connected} /></div>
+          <div className="mx-auto flex h-full max-w-6xl flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
+            <GuestHeader remote={remote} snapshot={snapshot} />
+            <div inert={!connected} className={cn('min-h-0 flex-1', wide && 'grid grid-cols-2 gap-6 px-4 pb-4 pt-2')}>
+              <section aria-label="Now playing" hidden={!wide && tab !== 'now'} className="h-full min-h-0 min-w-0">
+                <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
+              </section>
+              <div hidden={!wide && tab === 'now'} className={cn('h-full min-h-0 min-w-0', wide && 'px-2 pb-2 pr-4')}>
+                <div className="flex h-full flex-col gap-2">
+                  {wide && <Navigation tab={tab} select={select} wide library={supported} />}
+                  {tab === 'queue' && <div className="min-h-0 flex-1 px-2">
+                    <GuestQueueContext value={queue}>
+                      <QueueContent player={player} modes={!wide} className="h-full" />
+                    </GuestQueueContext>
+                  </div>}
+                  <div hidden={tab !== 'search' && tab !== 'library'} className="min-h-0 flex-1">
+                    <Catalog actions={actions} page={page} tab={tab} back={back} />
+                  </div>
                 </div>
               </div>
             </div>
+            <Status remote={remote} snapshot={snapshot} />
+            <span className="sr-only" role="status">{failure}</span>
+            {!wide && tab !== 'now' && <MiniPlayer player={player} expand={() => select('now')} actions={actions} />}
+            {!wide && <Navigation tab={tab} select={select} wide={false} library={supported} />}
           </div>
-          <Status remote={remote} snapshot={snapshot} />
-          {!wide && tab !== 'now' && <MiniPlayer player={player} expand={() => select('now')} />}
-          {!wide && <Navigation tab={tab} select={select} wide={false} />}
-        </div>
-      </main>
+          {adding && actions.library?.edit && (
+            <PlaylistPicker library={actions.library} edit={actions.library.edit} tracks={adding} close={() => addToPlaylist(null)} />
+          )}
+        </main>
+      </LibraryFailuresContext>
     </NowPlayingContext>
   )
 }

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { announce } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 
-export const jamDescription = 'Anyone with the link can search, add songs and control playback without signing in. Guests’ devices stay silent.';
+export { jamDescription, jamLibraryLabel, jamLibraryNote } from '@squirmy/client-core';
 
 export function guestCount(jam: JamInfo): string {
   return jam.members.length === 1 ? 'Waiting for guests' : plural(jam.members.length - 1, 'guest');
@@ -27,7 +27,7 @@ export function jamFailure(error: string): string {
 export function useJamRun() {
   const actions = usePlaybackActions();
   const [busy, setBusy] = useState<JamRequest | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ request: JamRequest; message: string } | null>(null);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -35,7 +35,7 @@ export function useJamRun() {
   }, []);
   const run = async (request: JamRequest, then?: () => void) => {
     if (busy) return;
-    void Haptics.selectionAsync();
+    if (request.action !== 'setLibraryEdits') void Haptics.selectionAsync();
     setBusy(request);
     setFailure(null);
     const result = await actions.jam(request);
@@ -43,11 +43,11 @@ export function useJamRun() {
     setBusy(null);
     if (!result.ok) {
       const message = jamFailure(result.error);
-      setFailure(message);
+      setFailure({ request, message });
       announce(message);
       return;
     }
     then?.();
   };
-  return { busy, failure, run };
+  return { busy, failure: failure?.message, failedRequest: failure?.request, run };
 }

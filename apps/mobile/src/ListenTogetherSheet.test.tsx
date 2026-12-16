@@ -4,10 +4,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertButtonSpec } from './dialogButtons';
+import type { SheetSwitchProps } from './SheetUI';
 
 const host = { userId: '01900000-0000-7000-8000-0000000000a1', name: 'Alex', joinedAt: 1 };
 const guest = { userId: '01900000-0000-7000-8000-0000000000a2', name: 'Robin', joinedAt: 2 };
-const jam: JamInfo = { id: '01900000-0000-7000-8000-0000000000a3', hostUserId: host.userId, startedAt: 1, members: [host, guest] };
+const jam: JamInfo = { id: '01900000-0000-7000-8000-0000000000a3', hostUserId: host.userId, startedAt: 1, members: [host, guest], allowLibraryEdits: true };
 const link = { url: 'https://music.example/jam/token', qrCodeDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' };
 const mocks = vi.hoisted(() => ({
   os: 'ios' as 'ios' | 'android',
@@ -47,6 +48,8 @@ vi.mock('./SheetUI', () => {
   return {
     SheetFrame: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     SheetRows: ({ title, footer, children }: { title?: string; footer?: string; children: ReactNode }) => <div>{title}{children}{footer}</div>,
+    SheetSwitch: ({ label, value, onChange, disabled }: SheetSwitchProps) =>
+      <input type="checkbox" role="switch" aria-label={label} checked={value} disabled={disabled} onChange={event => onChange(event.target.checked)} />,
     SheetInfo: ({ title }: { title: string }) => <div>{title}</div>,
     SheetRow: button,
     SheetAction: button,
@@ -106,6 +109,52 @@ describe('the Listen Together host sheet', () => {
     expect(mocks.share).toHaveBeenCalledWith(os === 'ios' ? { url: link.url } : { message: link.url });
     unmount();
     await waitFor(() => expect(client.getQueryData(queryKeys.jamLink(jam.id))).toBeUndefined());
+  });
+
+  it.each(['ios', 'android'] as const)('changes library permissions on %s without interrupting the session or changing its code', async os => {
+    mocks.os = os;
+    mocks.playback.jam = { ...jam, members: [host] };
+    const { update } = await sheet();
+    await screen.findByRole('img');
+    const toggle = screen.getByRole<HTMLInputElement>('switch', { name: 'Allow guests to edit library' });
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText(/including private playlists.*stay after the session ends/)).toBeTruthy();
+    const pending = Promise.withResolvers<{ ok: true; jam: JamInfo }>();
+    mocks.jam.mockReturnValueOnce(pending.promise);
+    fireEvent.click(toggle);
+    expect(mocks.jam).toHaveBeenCalledExactlyOnceWith({ action: 'setLibraryEdits', allowed: false });
+    expect(toggle.disabled).toBe(true);
+    const viewOnly = { ...jam, allowLibraryEdits: false };
+    update(viewOnly);
+    expect(toggle.checked).toBe(false);
+    expect(screen.getByText(/still browse your library, including private playlists, edit the queue and control playback/)).toBeTruthy();
+    await act(async () => pending.resolve({ ok: true, jam: viewOnly }));
+    expect(toggle.disabled).toBe(false);
+
+    await act(async () => { fireEvent.click(toggle); });
+    expect(mocks.jam).toHaveBeenLastCalledWith({ action: 'setLibraryEdits', allowed: true });
+    update(jam);
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText('Robin')).toBeTruthy();
+    expect(mocks.jamLink).toHaveBeenCalledOnce();
+  });
+
+  it('retains the last confirmed permission on a refusal and omits the control on older servers', async () => {
+    const { update } = await sheet();
+    await screen.findByRole('img');
+    mocks.jam.mockResolvedValueOnce({ ok: false, error: 'timeout' });
+    const toggle = screen.getByRole<HTMLInputElement>('switch');
+    fireEvent.click(toggle);
+    expect(await screen.findByText(/The server didn’t answer/)).toBeTruthy();
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    expect(mocks.announce).toHaveBeenCalledWith('The server didn’t answer. Try again.');
+    update({ ...jam, allowLibraryEdits: false });
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByText(/The server didn’t answer/)).toBeNull();
+    update({ ...jam, allowLibraryEdits: undefined });
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.getByRole('img')).toBeTruthy();
   });
 
   it('refreshes the QR code only when the link changes, including when removing a guest', async () => {

@@ -461,7 +461,7 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
         * Every song row has its heart, here as anywhere, and it never gives way to a narrow panel:
         * the title is what truncates. Unsaved, it waits for the row's hover where a pointer hovers.
         */}
-      {!guest && library && <SaveHeart
+      {guest ? guest.heart(item) : library && <SaveHeart
         id={track.id}
         liked={track.liked}
         onToggle={() => library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)}
@@ -979,7 +979,10 @@ function useQueueSelectionEntries(count: number) {
     ]
     const removal: BarAction = { key: 'remove', label: 'Remove from queue', icon: <Trash2 />, danger: true, onSelect: remove }
     if (guest || !library) {
-      const actions = [...moves, removal]
+      const add = guest?.addToPlaylist
+      const actions = [...moves]
+      if (add && tracks.length <= 1000) actions.push({ key: 'playlist', label: 'Add to playlist…', icon: <ListPlus />, onSelect: () => add(tracks) })
+      actions.push(removal)
       return { actions, menu: actions, playlists: undefined }
     }
     const save = () => Promise.all(tracks.filter(track => track.liked === allSaved).map(track => library.setSaved({ type: 'track', id: track.id, title: track.title }, !allSaved)))

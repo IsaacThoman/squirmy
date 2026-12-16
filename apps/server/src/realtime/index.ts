@@ -273,6 +273,7 @@ export type Heartbeat = { intervalMs: number; timeoutMs: number }
 export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat = { intervalMs: HEARTBEAT_INTERVAL_MS, timeoutMs: HEARTBEAT_TIMEOUT_MS }): Promise<Realtime> {
   const config = getConfig()
   const handlers: ((socket: RealtimeSocket) => void | Promise<void>)[] = []
+  const invalidations: Parameters<Realtime['onInvalidate']>[0][] = []
   const io: RealtimeServer = new Server(app.server, {
     path: '/socket.io',
     serveClient: false,
@@ -346,7 +347,12 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
 
   const listener = await getSql().listen(channel, (payload) => {
     try {
-      deliver(io, JSON.parse(payload) as Message)
+      const message = JSON.parse(payload) as Message
+      deliver(io, message)
+      if (message.kind === 'invalidate' && message.keys.length) {
+        const targets = Array.isArray(message.target) ? message.target : [message.target]
+        for (const handler of invalidations) handler(targets, message.keys)
+      }
     } catch (error) {
       app.log.error({ err: error }, 'Could not deliver a realtime message')
     }
@@ -358,5 +364,9 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
     await io.close()
   })
 
-  return { io, onConnection: (handler) => void handlers.push(handler) }
+  return {
+    io,
+    onConnection: (handler) => void handlers.push(handler),
+    onInvalidate: (handler) => void invalidations.push(handler),
+  }
 }

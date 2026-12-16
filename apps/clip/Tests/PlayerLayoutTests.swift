@@ -131,27 +131,20 @@ struct GuestQueueTests {
     }
   }
 
-  @Test("guest likes stay private, newest first, with the same recording across releases counted once")
-  func guestLikes() throws {
-    var library = JamLikes()
+  @Test("the host's Liked Songs keeps its context and the same recording shares a heart across releases")
+  func sharedLikes() throws {
     let first = TrackSummary(id: "first", title: "Sunrise", artistCredit: "Artist", durationMs: 5000, availability: .server)
     let second = TrackSummary(id: "second", title: "Sunset", artistCredit: "Artist", durationMs: 9000, availability: .server)
-    library.toggle(.track(first))
-    library.toggle(.album(.init(id: "first", title: "Sunrise", artistCredit: "Artist")))
-    library.toggle(.track(second))
-    #expect(library.songs.map(\.id) == ["second", "first"])
-    let selection = JamSelection(tracks: library.songs, context: .liked)
+    let selection = JamSelection(tracks: [second, first], context: .liked)
     let play = try #require(selection.play(1))
     guard case .playTracks(let tracks, let index, _, _, let context, _, let here) = play else {
       Issue.record("Expected playTracks")
       return
     }
-    #expect(tracks.count == 2 && index == 1 && context == nil && !here)
+    #expect(tracks.count == 2 && index == 1 && context == .liked && !here)
     var otherEdition = first
     otherEdition.album = AlbumRef(id: "alternate", title: "Live")
-    library.toggle(.track(otherEdition))
-    #expect(!library.contains(.track(first)))
-    #expect(library.songs.map(\.id) == ["second"])
-    #expect(JamLikes().items.isEmpty)
+    #expect(JamSave.track(first).key == JamSave.track(otherEdition).key)
+    #expect(JamSave.track(first).key != JamSave.album(.init(id: "first", title: "Sunrise", artistCredit: "Artist")).key)
   }
 }

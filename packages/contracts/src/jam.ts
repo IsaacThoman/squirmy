@@ -1,7 +1,9 @@
 import { z } from 'zod'
-import { Id } from './common.js'
+import { AlbumSummary, ArtistSummary } from './catalog.js'
+import { Id, page } from './common.js'
 import { SearchQuery } from './search.js'
 import { DeviceInfo, JamCommand, JamMember, SessionQueue, SessionState } from './session.js'
+import { CreatePlaylistRequest, MixDetail, MixSummary, PlaylistItem, PlaylistSummary } from './userdata.js'
 
 /**
  * A link opens /jam/:token. Only the join request sends that token. All subsequent
@@ -23,6 +25,7 @@ export type JamJoinRequest = z.infer<typeof JamJoinRequest>
 export const JamSessionQuery = z.object({
   version: z.coerce.number().int().nonnegative().optional(),
   queueVersion: z.coerce.number().int().nonnegative().optional(),
+  libraryVersion: z.coerce.number().int().nonnegative().optional(),
 })
 export type JamSessionQuery = z.infer<typeof JamSessionQuery>
 
@@ -31,6 +34,10 @@ export const JamSnapshot = z.object({
   queueVersion: z.number().int(),
   serverTime: z.number(),
   hostName: z.string(),
+  /** Remotes may browse the host's Library even when editing is off. */
+  allowLibraryEdits: z.boolean().optional(),
+  /** Changes to the Library do not advance the playback or queue versions. */
+  libraryVersion: z.number().int().nonnegative().optional(),
   /** Includes the host under a temporary participant id. */
   members: z.array(JamMember),
   deviceName: z.string().nullable(),
@@ -61,8 +68,47 @@ export type JamCommandRequest = z.infer<typeof JamCommandRequest>
 export const JamCommandResponse = z.object({ ok: z.literal(true), version: z.number().int() })
 export type JamCommandResponse = z.infer<typeof JamCommandResponse>
 
-/** Search the collection and the wider catalog without exposing personal playlists or likes. */
+/** Search the collection and the wider catalog. Playlists belong in the guest Library. */
 export const JamSearchQuery = SearchQuery.omit({ scope: true, liked: true }).extend({
   type: z.enum(['artist', 'album', 'track', 'lyrics', 'credits']).optional(),
 })
 export type JamSearchQuery = z.infer<typeof JamSearchQuery>
+
+/** A guest sees the music without account ids, collaborators, play times or mix settings. */
+const collection = { id: true, name: true, artworks: true, trackCount: true, durationMs: true } as const
+export const JamPlaylist = PlaylistSummary.pick(collection).extend({ editable: z.boolean() })
+export type JamPlaylist = z.infer<typeof JamPlaylist>
+export const JamPlaylistPage = page(JamPlaylist)
+export type JamPlaylistPage = z.infer<typeof JamPlaylistPage>
+export const JamPlaylistDetail = JamPlaylist.extend({
+  items: z.array(PlaylistItem.pick({ itemId: true, track: true })),
+})
+export type JamPlaylistDetail = z.infer<typeof JamPlaylistDetail>
+export const JamCreatePlaylistRequest = CreatePlaylistRequest.pick({ name: true }).strict()
+export type JamCreatePlaylistRequest = z.infer<typeof JamCreatePlaylistRequest>
+
+export const JamMix = MixSummary.pick({ ...collection, custom: true, liked: true })
+export type JamMix = z.infer<typeof JamMix>
+export const JamMixPage = page(JamMix)
+export type JamMixPage = z.infer<typeof JamMixPage>
+export const JamMixDetail = JamMix.extend({ tracks: MixDetail.shape.tracks })
+export type JamMixDetail = z.infer<typeof JamMixDetail>
+
+export const JamLibraryItem = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('album'), album: AlbumSummary, pinned: z.boolean() }),
+  z.object({ kind: z.literal('artist'), artist: ArtistSummary, pinned: z.boolean() }),
+  z.object({ kind: z.literal('playlist'), playlist: JamPlaylist, pinned: z.boolean() }),
+  z.object({ kind: z.literal('mix'), mix: JamMix, pinned: z.boolean() }),
+  z.object({ kind: z.literal('liked'), pinned: z.boolean() }),
+])
+export type JamLibraryItem = z.infer<typeof JamLibraryItem>
+export const JamLibraryItemPage = page(JamLibraryItem)
+export type JamLibraryItemPage = z.infer<typeof JamLibraryItemPage>
+
+/** POST /jam/library/likes returns the subset of these visible ids that are saved. */
+export const JamLikes = z.object({
+  tracks: z.array(Id).max(500),
+  albums: z.array(Id).max(500),
+  artists: z.array(Id).max(500),
+})
+export type JamLikes = z.infer<typeof JamLikes>

@@ -16,7 +16,7 @@ const song = track('amber')
 const HOST = '01900000-0000-7000-8000-0000000000a1'
 const GUEST = '01900000-0000-7000-8000-0000000000a2'
 const jam: JamInfo = {
-  id: '01900000-0000-7000-8000-0000000000a3', hostUserId: HOST, startedAt: 0,
+  id: '01900000-0000-7000-8000-0000000000a3', hostUserId: HOST, startedAt: 0, allowLibraryEdits: true,
   members: [{ userId: HOST, name: 'Alex Kim', joinedAt: 0 }, { userId: GUEST, name: 'Robin', joinedAt: 1 }],
 }
 const link = { url: 'https://music.example.org/jam/token', qrCodeDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' }
@@ -95,6 +95,55 @@ describe('listen together', () => {
     await click('Done')
     await waitFor(() => expect(queryClient.getQueryData(queryKeys.jamLink(jam.id))).toBeUndefined())
     expect(controls.jam).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the host make the library view-only before sharing and restore editing without changing the guest link', async () => {
+    const waiting = { ...jam, members: [jam.members[0]!] }
+    const { controls, api, setSession } = renderPicker({ jam: waiting })
+    await click(/Listening together/)
+    await field()
+    const toggle = screen.getByRole('switch', { name: 'Allow guests to edit library' })
+    expect(toggle).toBeChecked()
+    expect(screen.getByText(/including private playlists.*stay after the session ends/)).toBeVisible()
+    const viewOnly = { ...waiting, allowLibraryEdits: false }
+    let reply!: () => void
+    controls.jam.mockReturnValueOnce(new Promise(resolve => { reply = () => resolve({ ok: true, jam: viewOnly }) }))
+    await userEvent.click(toggle)
+    expect(controls.jam).toHaveBeenCalledExactlyOnceWith({ action: 'setLibraryEdits', allowed: false })
+    expect(toggle).toBeDisabled()
+    setSession(viewOnly)
+    await act(async () => reply())
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText(/still browse your library, including private playlists, edit the queue and control playback/)).toBeVisible()
+
+    setSession({ ...jam, allowLibraryEdits: false })
+    await userEvent.click(toggle)
+    expect(controls.jam).toHaveBeenLastCalledWith({ action: 'setLibraryEdits', allowed: true })
+    setSession(jam)
+    expect(toggle).toBeChecked()
+    expect(screen.getByText('Robin')).toBeVisible()
+    expect(api.sessions.jamLink).toHaveBeenCalledTimes(1)
+    expect(await field()).toHaveValue(link.url)
+  })
+
+  it('keeps the confirmed permission when a change fails and hides the switch for older servers', async () => {
+    const { controls, setSession } = renderPicker({ jam })
+    await click(/Listening together/)
+    await field()
+    const toggle = screen.getByRole('switch')
+    controls.jam.mockResolvedValueOnce({ ok: false, error: 'timeout' })
+    await userEvent.click(toggle)
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server didn’t answer')
+    expect(toggle).toBeChecked()
+    expect(toggle).toBeEnabled()
+    setSession({ ...jam, allowLibraryEdits: false })
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByRole('alert')).toBeNull()
+    setSession({ ...jam, allowLibraryEdits: undefined })
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(await field()).toHaveValue(link.url)
   })
 
   it('copies from a selected field on HTTP and offers manual copy if the browser refuses', async () => {

@@ -22,7 +22,7 @@ struct RemoteView: View {
       } else if let live = client.live {
         JamShell(live: live, close: close)
           .environmentObject(client)
-          .task(id: live.state.current.map(JamTrackKey.init)) {
+          .task(id: client.summaryRequest(live.state.current)) {
             if let current = live.state.current { client.request(current) }
           }
           .safeAreaInset(edge: .top, spacing: 0) {
@@ -150,9 +150,18 @@ private struct JamShell: View {
     .preferredColorScheme(expanded ? .dark : nil)
     .sheet(isPresented: $sessionOpen) {
       JamSessionSheet(close: close)
-        .presentationDetents([.fraction(0.68), .large])
+        .presentationDetents([.fraction(0.74), .large])
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
         .tint(.primary)
+    }
+    .sheet(item: $client.playlistPicker) { picker in
+      JamPlaylistSheet(tracks: picker.tracks) { playlist in
+        selected = .library
+        paths[.library] = [.playlist(playlist.id)]
+        present(false)
+      }
+      .presentationDetents([.medium, .large])
+      .presentationBackground(Color(uiColor: .systemGroupedBackground))
     }
     .onChange(of: live.state.current?.id) { id in
       if id == nil && page == .lyrics { page = .cover }
@@ -194,7 +203,7 @@ private struct JamShell: View {
       Group {
         switch tab {
         case .home: JamHome(live: live, session: session, expand: { page = $0; present(true) }, browse: browse)
-        case .library: JamLibrary(search: { browse(nil) })
+        case .library: JamLibrary()
         case .search: JamSearch()
         }
       }
@@ -203,7 +212,9 @@ private struct JamShell: View {
         switch page {
         case .album(let id): JamAlbum(id: id)
         case .artist(let id): JamArtist(id: id)
-        case .liked: JamLikedSongs()
+        case .liked: JamLibrarySongs(liked: true)
+        case .playlist(let id): JamPlaylistPage(id: id)
+        case .mix(let id): JamMixPage(id: id)
         case .releases(let id, let key, let title): JamReleases(id: id, section: key, title: title)
         }
       }

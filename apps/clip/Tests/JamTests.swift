@@ -168,6 +168,24 @@ struct CatalogTests {
     #expect(!results.hasMore)
   }
 
+  @Test("a guest can start a song beyond the first command-sized page of a host playlist")
+  func longPlaylist() throws {
+    let count = commandTrackLimit + 40
+    var songs = (0..<count).map { TrackSummary(id: String($0), title: "Song", artistCredit: "Artist") }
+    songs[7].availability = .none
+    let context = PlaybackContext(type: .playlist, id: "list", title: "Every Song")
+    let list = JamSelection(tracks: songs, context: context)
+    let command = try #require(list.play(count - 2))
+    guard case .playTracks(let tracks, let index, _, _, let source, _, _) = command else {
+      Issue.record("Expected playTracks")
+      return
+    }
+    #expect(source == context && tracks.count == commandTrackLimit)
+    let selected = try #require(index)
+    #expect(tracks[selected].trackId == String(count - 2))
+    #expect(tracks.last?.trackId == String(count - 1))
+  }
+
   @Test("mixed results preserve ranked ties and weight unavailable songs like iOS")
   func rankedTies() throws {
     let json = #"""
@@ -198,6 +216,7 @@ struct CatalogTests {
     let received = Date(timeIntervalSince1970: 1_234)
     let client = JamClient(invite())
     try client.accept(snapshot(4, 1, queue: SessionQueue(manual: [row])), received: received)
+    #expect(!client.canEditLibrary)
     try client.accept(snapshot(5, 1), received: received)
     try client.accept(snapshot(3, 0, queue: SessionQueue()), received: received)
     #expect(client.live?.queue?.manual == [row])
@@ -205,5 +224,23 @@ struct CatalogTests {
     #expect(client.position(at: received.addingTimeInterval(2)) == 4_000)
     #expect(client.position(at: received.addingTimeInterval(20)) == 10_000)
     #expect(throws: URLError.self) { try client.accept(snapshot(6, 2), received: received) }
+  }
+
+  @Test("an edited host Library refreshes the visible pages without reusing a stale cursor or duplicating songs")
+  func refresh() async throws {
+    func song(_ id: String) -> TrackSummary { TrackSummary(id: id, title: id, artistCredit: "June") }
+    var pages = JamLibraryPages<TrackSummary>()
+    pages = try await pages.loaded(revision: 1, pageCount: 1) { _ in Page(items: [song("one")], nextCursor: "a") }
+    pages = try await pages.loaded(revision: 1, pageCount: 2) { cursor in
+      #expect(cursor == "a")
+      return Page(items: [song("one"), song("two")])
+    }
+    #expect(pages.rows.map(\.id) == ["one", "two"] && pages.cursor == nil)
+    pages = try await pages.loaded(revision: 2, pageCount: 2) { cursor in
+      if cursor == nil { return Page(items: [song("new")], nextCursor: "b") }
+      #expect(cursor == "b")
+      return Page(items: [song("one")])
+    }
+    #expect(pages.rows.map(\.id) == ["new", "one"])
   }
 }

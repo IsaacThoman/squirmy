@@ -2,7 +2,9 @@ import type { AddressInfo } from 'node:net'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
-  AlbumDetail, AlbumPage, ArtistDetail, JamCommandResponse, JamJoined, JamLink, JamSnapshot, SearchResponse, TrackSummariesResponse, TrackSummary,
+  AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, JamCommandResponse, JamJoined, JamLibraryItemPage, JamLikes, JamLink,
+  JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, LIKED_SONGS_ID, Ok,
+  SearchResponse, TrackPage, TrackSummariesResponse, TrackSummary,
   type CommandAck, type PlaybackDescriptor, type QueueEntry, type SessionCommand,
 } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
@@ -12,7 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { blockedTracks, likes, playbackSessions, users } from '../../database/schema.js'
+import { blockedTracks, likes, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { startRealtime } from '../../realtime/index.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
@@ -20,6 +22,7 @@ import { useHttpFixtures } from '../../test/http.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createUser } from '../../test/factories.js'
 import { createSession } from '../auth/service.js'
+import { createPlaylist, getPlaylist, setPlaylistCollaborator } from '../userdata/playlists.js'
 import { sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, remotes } from './service.js'
 import { serial } from './store.js'
@@ -140,6 +143,8 @@ describe('listen together', () => {
   const get = (guestToken: string, path = '/session') => app.inject({ url: `/api/v1/jam${path}`, headers: headers(guestToken) })
   const post = (guestToken: string, path: string, payload: object = {}) =>
     app.inject({ method: 'POST', url: `/api/v1/jam${path}`, headers: headers(guestToken), payload })
+  const edit = (key: string, method: 'PUT' | 'DELETE', path: string) =>
+    app.inject({ method, url: `/api/v1/jam/library${path}`, headers: { ...account(guest), ...headers(key) } })
   const join = (token: string, options: { name?: string; guestToken?: string } = {}) =>
     app.inject({ method: 'POST', url: '/api/v1/jam/join', payload: { token, ...options } })
   const read = async (key: string) => body(await get(key), JamSnapshot)
@@ -304,34 +309,36 @@ describe('listen together', () => {
     expect((await read(guestToken)).state.current?.trackId).toBe(album.tracks[2]!.recordingId)
   })
 
-  it('uses the shared catalog without private account metadata and supports wider catalog results', async () => {
+  it('shows the host’s hearts throughout the catalog without exposing ratings, blocks or account data', async () => {
     const { token } = await start()
     const key = body(await join(token), JamJoined).guestToken
     const id = album.tracks[0]!.recordingId
     await db.insert(likes).values([
       { userId: host.userId, entityType: 'recording', entityId: id },
       { userId: host.userId, entityType: 'album', entityId: album.albumId },
+      { userId: host.userId, entityType: 'artist', entityId: album.artist.id },
     ])
+    await db.insert(ratings).values({ userId: host.userId, entityType: 'recording', entityId: id, rating: 4 })
     const local = body(await get(key, '/search?q=One&catalog=false'), SearchResponse)
-    expect(local.library.tracks.find(track => track.id === id)).toMatchObject({ liked: false, inLibrary: false, rating: null })
+    expect(local.library.tracks.find(track => track.id === id)).toMatchObject({ liked: true, inLibrary: true, rating: null })
     expect(local.library.playlists).toBeUndefined()
     const shelves = body(await get(key, `/artists/${album.artist.id}/releases?section=album`), AlbumPage)
-    expect(shelves.items).toContainEqual(expect.objectContaining({ id: album.albumId, liked: false }))
+    expect(shelves.items).toContainEqual(expect.objectContaining({ id: album.albumId, liked: true }))
     const artist = body(await get(key, `/artists/${album.artist.id}?wait=0`), ArtistDetail)
-    expect(artist).toMatchObject({ name: album.artist.name, liked: false })
+    expect(artist).toMatchObject({ name: album.artist.name, liked: true, inLibrary: true })
     const detail = body(await get(key, `/albums/${album.albumId}?wait=0`), AlbumDetail)
-    expect(detail).toMatchObject({ liked: false, wanted: false, library: null, ownedVersions: [] })
-    expect(detail.discs[0]!.tracks[0]).toMatchObject({ liked: false, inLibrary: false, rating: null })
-    expect(body(await get(key, `/tracks/${id}`), TrackSummary)).toMatchObject({ liked: false, inLibrary: false, rating: null })
+    expect(detail).toMatchObject({ liked: true, wanted: false, library: 'saved', ownedVersions: [] })
+    expect(detail.discs[0]!.tracks[0]).toMatchObject({ liked: true, inLibrary: true, rating: null })
+    expect(body(await get(key, `/tracks/${id}`), TrackSummary)).toMatchObject({ liked: true, inLibrary: true, rating: null })
     const batch = body(await post(key, '/tracks/summaries', { tracks: [{ id: newId() }, { id }] }), TrackSummariesResponse)
     expect(batch.requestedIds).toEqual([id])
-    expect(batch.tracks[0]).toMatchObject({ id, liked: false, inLibrary: false })
+    expect(batch.tracks[0]).toMatchObject({ id, liked: true, inLibrary: true, rating: null })
     const remote = await completedSearch(() => get(key, '/search?q=Radiohead+OK+Computer&limit=5'))
     expect(remote.catalog?.albums.length).toBeGreaterThan(0)
     expect(remote.catalog?.tracks.length).toBeGreaterThan(0)
   })
 
-  it('shows the same playable clean edition as the host without exposing their library', async () => {
+  it('shows the same playable clean edition as the host with the correct heart', async () => {
     const { token } = await start()
     const key = body(await join(token), JamJoined).guestToken
     const original = await createAlbum({ artist: album.artist, owned: true, tracks: [
@@ -343,7 +350,7 @@ describe('listen together', () => {
     await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, host.userId))
     const detail = body(await get(key, `/albums/${original.albumId}?wait=0`), AlbumDetail)
     expect(detail.discs[0]!.tracks).toMatchObject([
-      { id, explicit: false, availability: 'server', liked: false, inLibrary: false },
+      { id, explicit: false, availability: 'server', liked: true, inLibrary: true },
       { explicit: true, availability: 'none' },
     ])
     const tracks = original.tracks.map(track => ({ trackId: track.recordingId, albumId: original.albumId, durationMs: 1 }))
@@ -351,6 +358,183 @@ describe('listen together', () => {
     const { state, queue } = await read(key)
     expect(state.current?.trackId).toBe(id)
     expect(queue?.queue).toHaveLength(0)
+  })
+
+  it('saves to the host by default and refreshes other guests without a playback or queue update', async () => {
+    const { token, speaker } = await start()
+    const first = body(await join(token), JamJoined)
+    const { guestToken: other, snapshot } = body(await join(token), JamJoined)
+    const key = first.guestToken
+    expect(snapshot).toMatchObject({ allowLibraryEdits: true, libraryVersion: 0 })
+    expect(speaker.client.getSnapshot().session.jam?.allowLibraryEdits).toBe(true)
+    const id = album.tracks[0]!.recordingId
+    const poll = (since: JamSnapshot) => get(other,
+      `/session?version=${since.version}&queueVersion=${since.queueVersion}&libraryVersion=${since.libraryVersion}`)
+    const pending = poll(snapshot)
+    await eventually(() => expect(remotes.guestFor(other).waiting).toBe(1))
+    body(await edit(key, 'PUT', `/likes/track/${id}`), Ok)
+    const refreshed = body(await pending, JamSnapshot)
+    expect(refreshed.version).toBe(snapshot.version)
+    expect(refreshed.libraryVersion).toBeGreaterThan(snapshot.libraryVersion!)
+    expect(refreshed.queue).toBeUndefined()
+    expect(body(await poll(snapshot), JamSnapshot).libraryVersion).toBe(refreshed.libraryVersion)
+    const liked = (owner: Listener) => app.inject({ url: '/api/v1/me/likes/track', headers: account(owner) })
+    expect(body(await liked(host), TrackPage).items).toMatchObject([{ id, liked: true }])
+    expect(body(await liked(guest), TrackPage).items).toEqual([])
+    expect(body(await get(other, '/library/liked'), TrackPage).items).toMatchObject([{ id, liked: true }])
+    // A host editing from another device also wakes a stationary guest.
+    const waiting = poll(refreshed)
+    await eventually(() => expect(remotes.guestFor(other).waiting).toBe(1))
+    const hostEdit = await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/track/${id}`, headers: account(host) })
+    expect(hostEdit.statusCode).toBe(200)
+    expect(body(await waiting, JamSnapshot).libraryVersion).toBeGreaterThan(refreshed.libraryVersion!)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toEqual([])
+    body(await edit(key, 'PUT', `/likes/album/${album.albumId}`), Ok)
+    body(await edit(key, 'PUT', `/likes/artist/${album.artist.id}`), Ok)
+    expect(body(await get(other, '/library/albums'), AlbumPage).items).toMatchObject([{ id: album.albumId, liked: true }])
+    expect(body(await get(other, '/library/artists'), ArtistPage).items).toMatchObject([{ id: album.artist.id, liked: true }])
+    expect(body(await get(other, '/library/tracks'), TrackPage).items).toHaveLength(3)
+    body(await edit(key, 'PUT', `/pins/liked/${LIKED_SONGS_ID}`), Ok)
+    const page = await get(other, '/library/items?limit=1')
+    expect(page.body).not.toContain('playedAt')
+    expect(page.body).not.toContain(host.userId)
+    expect(page.headers['cache-control']).toContain('no-store')
+    const { items, nextCursor } = body(page, JamLibraryItemPage)
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual({ kind: 'liked', pinned: true })
+    expect(nextCursor).toBeTruthy()
+    const more = body(await get(key, `/library/items?limit=1&cursor=${nextCursor}`), JamLibraryItemPage)
+    expect([items[1]!.kind, more.items[0]!.kind].sort()).toEqual(['album', 'artist'])
+    expect(more.nextCursor).toBeNull()
+    expect(errorCode(await get(other, '/library/items?cursor=wrong'), 400)).toBe('invalid_cursor')
+    body(await edit(other, 'DELETE', `/pins/liked/${LIKED_SONGS_ID}`), Ok)
+    body(await edit(other, 'DELETE', `/likes/album/${album.albumId}`), Ok)
+    expect(body(await get(key, '/library/albums'), AlbumPage).items).toEqual([])
+    await speaker.client.jam({ action: 'end' })
+    expect(body(await app.inject({ url: '/api/v1/library/artists', headers: account(host) }), ArtistPage).items[0]?.id).toBe(album.artist.id)
+  })
+
+  it('keeps the host’s Library and all playback controls available when the host disables edits', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const id = album.tracks[0]!.recordingId
+    const list = body(await post(key, '/library/playlists', { name: 'Evening' }), JamPlaylist)
+    body(await edit(key, 'PUT', `/likes/track/${id}`), Ok)
+    const change = (allowed: boolean) => speaker.client.jam({ action: 'setLibraryEdits', allowed })
+    const before = await read(key)
+    expect(await change(false)).toMatchObject({ ok: true, jam: { allowLibraryEdits: false } })
+    expect(await invite()).toBe(token)
+    const after = await read(key)
+    expect(after.allowLibraryEdits).toBe(false)
+    expect(after.libraryVersion).toBeGreaterThan(before.libraryVersion!)
+    expect(after.queueVersion).toBe(before.queueVersion)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toMatchObject([{ id, liked: true }])
+    const visible = { tracks: [id, album.tracks[1]!.recordingId], artists: [album.artist.id], albums: [] }
+    expect(body(await post(key, '/library/likes', visible), JamLikes)).toEqual({ tracks: [id], artists: [], albums: [] })
+    expect((await post(key, '/library/likes', { ...visible, tracks: Array.from({ length: 501 }, () => id) })).statusCode).toBe(400)
+    expect(body(await get(key, '/library/playlists'), JamPlaylistPage).items).toContainEqual({ ...list, editable: false })
+    const path = `/playlists/${list.id}/items`
+    for (const attempt of [
+      edit(key, 'DELETE', `/likes/track/${id}`), edit(key, 'PUT', `/likes/artist/${album.artist.id}`),
+      edit(key, 'PUT', `/pins/liked/${LIKED_SONGS_ID}`), edit(key, 'DELETE', `/pins/liked/${LIKED_SONGS_ID}`),
+      post(key, '/library/playlists', { name: 'Denied' }), post(key, '/library' + path, { tracks: [{ trackId: id }] }),
+      edit(key, 'DELETE', path + '/' + newId()), post(key, '/library' + path + '/move', { itemId: newId(), toIndex: 0 }),
+    ]) expect(errorCode(await attempt, 403)).toBe('library_read_only')
+    expect((await post(key, '/command', { commandId: newId(), command: { type: 'setLibraryEdits', allowed: true } })).statusCode).toBe(400)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toHaveLength(1)
+    expect(body(await get(key, '/search?q=One&catalog=false'), SearchResponse).library.tracks.some(track => track.id === id)).toBe(true)
+    await send(key, { ...playAlbum(), context: { type: 'liked', title: 'Liked Songs', id: null } })
+    await send(key, { type: 'enqueue', placement: 'next', tracks: playAlbum().tracks.slice(0, 1) })
+    await send(key, { type: 'pause' })
+    const state = await read(key)
+    expect(state.state.playing).toBe(false)
+    expect(state.queue?.manual).toHaveLength(1)
+    expect(await speaker.client.jam({ action: 'rotate' })).toMatchObject({ ok: true, jam: { allowLibraryEdits: false } })
+    const second = body(await join(await invite()), JamJoined)
+    expect(second.snapshot.allowLibraryEdits).toBe(false)
+    expect((await change(true)).ok).toBe(true)
+    body(await edit(second.guestToken, 'DELETE', `/likes/track/${id}`), Ok)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toEqual([])
+    await change(false)
+    await speaker.client.jam({ action: 'end' })
+    expect(errorCode(await edit(key, 'PUT', `/likes/track/${id}`), 410)).toBe('jam_ended')
+    expect(await speaker.client.jam({ action: 'start' })).toMatchObject({ ok: true, jam: { allowLibraryEdits: true } })
+  })
+
+  it('uses the host’s playlist membership, redacts account details and limits track edits to host-owned lists', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const tracks = playAlbum().tracks.slice(0, 2)
+    const privateList = await createPlaylist(guest.userId, { name: 'Secret' })
+    const shared = await createPlaylist(guest.userId, { name: 'Friends', description: 'Private note' })
+    await setPlaylistCollaborator(guest.userId, shared.id, host.userId, 'edit')
+    const visible = await get(key, '/library/playlists')
+    expect(body(visible, JamPlaylistPage).items).toMatchObject([{ name: 'Friends', editable: false }])
+    for (const value of ['ownerId', 'ownerName', 'folderId', 'collaboratorRole', 'Private note', 'Secret', guest.name, guest.userId]) {
+      expect(visible.body).not.toContain(value)
+    }
+    expect((await get(key, `/library/playlists/${privateList.id}`)).statusCode).toBe(404)
+    expect((await post(key, `/library/playlists/${shared.id}/items`, { tracks })).statusCode).toBe(404)
+    expect((await post(key, '/library/playlists', { name: 'Publish', isPublic: true })).statusCode).toBe(400)
+    const created = body(await post(key, '/library/playlists', { name: 'Morning' }), JamPlaylist)
+    expect(created.editable).toBe(true)
+    const path = `/playlists/${created.id}`
+    body(await post(key, '/library' + path + '/items', { tracks }), Ok)
+    const detail = await get(key, '/library' + path)
+    expect(detail.body).not.toContain('addedByName')
+    expect(detail.body).not.toContain(host.userId)
+    const { items } = body(detail, JamPlaylistDetail)
+    expect(items).toHaveLength(2)
+    body(await post(key, '/library' + path + '/items/move', { itemId: items[1]!.itemId, toIndex: 0 }), Ok)
+    const saved = await getPlaylist(host.userId, created.id)
+    expect(saved.isPublic).toBe(false)
+    expect(saved.items.map(item => item.track.id)).toEqual(tracks.map(track => track.trackId).reverse())
+    body(await edit(key, 'DELETE', path + '/items/' + items[0]!.itemId), Ok)
+    expect((await getPlaylist(host.userId, created.id)).items).toHaveLength(1)
+    expect((await edit(key, 'DELETE', path)).statusCode).toBe(404)
+    expect((await get(key, '/library/history')).statusCode).toBe(404)
+    expect((await app.inject({ url: '/api/v1/jam/library/items', headers: account(host) })).statusCode).toBe(401)
+  })
+
+  it('shows saved mixes with music but without recipes and excludes unsaved mixes', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const id = newId()
+    const track = { id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 200_000 }
+    await db.insert(mixes).values({ id, userId: host.userId, position: 1, label: 'Night Drive', artistIds: [album.artist.id], tracks: [track] })
+    const path = `/library/mixes/${id}`
+    expect((await get(key, path)).statusCode).toBe(404)
+    body(await edit(key, 'PUT', `/likes/mix/${id}`), Ok)
+    expect(body(await get(key, '/library/mixes'), JamMixPage).items).toMatchObject([{ id, liked: true }])
+    const response = await get(key, path)
+    expect(body(response, JamMixDetail).tracks).toMatchObject([{ id: track.id }])
+    for (const value of ['config', 'schedule', 'lastRunError', 'generatedAt', host.userId]) expect(response.body).not.toContain(value)
+    body(await edit(key, 'DELETE', `/likes/mix/${id}`), Ok)
+    expect((await get(key, path)).statusCode).toBe(404)
+  })
+
+  it('rechecks queued Library edits after a host revokes access or removes a guest', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key, participantId } = body(await join(token), JamJoined)
+    const path = `/likes/track/${album.tracks[0]!.recordingId}`
+    const received = vi.spyOn(remotes.guestFor(key).commands, 'take')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    void serial(host.userId, () => gate)
+    const disable = remotes.manage(host.userId, speaker.id, { action: 'setLibraryEdits', allowed: false })
+    const write = edit(key, 'PUT', path)
+    try {
+      await eventually(() => expect(received).toHaveBeenCalled())
+    } finally {
+      release()
+    }
+    expect((await disable).ok).toBe(true)
+    expect(errorCode(await write, 403)).toBe('library_read_only')
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toEqual([])
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: true })
+    await speaker.client.jam({ action: 'remove', userId: participantId })
+    expect(errorCode(await edit(key, 'PUT', path), 403)).toBe('jam_removed')
+    expect(errorCode(await get(key, '/library/items'), 403)).toBe('jam_removed')
   })
 
   it('does not issue account sessions, expose private history, or allow playback credentials or device commands', async () => {

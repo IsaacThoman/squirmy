@@ -131,7 +131,9 @@ Guests scan the code or open the link. The remote opens in Squirmy or its App Cl
 
 As a guest on iPhone, swipe down on **Now Playing** to browse **Home**, **Library** and **Search**. Tap the mini-player to expand it again. Swipe across the cover to skip, drag a queue handle to move a song, or tap a synced lyric to jump to that line. Tap the playback device to see who's listening, **Edit Name** or **Leave Session**.
 
-Hearts in the iOS remote save songs, albums and artists in your guest **Library** while you have the remote open. Only you see those picks. They disappear when you leave or the remote closes. Your own Squirmy library and the host's library stay separate.
+**Library** shows the host's music, including private playlists. Hearts, pins and playlist edits change the host's Library and stay there after you leave. The label under **Library** shows whether you can edit.
+
+Each new session starts with **Allow Guests to Edit Library** on. To share a view-only Library, turn it off in **Listening Together** before sharing the code or while guests are connected. Guests keep full playback and queue controls.
 
 Open **Listening Together** again to remove someone, replace the link or **End Session**. Ending the session disconnects the remotes and keeps your playback and queue intact. See [Listening together](../server/playback.md#listening-together).
 

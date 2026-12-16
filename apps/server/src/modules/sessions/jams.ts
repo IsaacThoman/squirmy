@@ -36,6 +36,7 @@ type Room = {
   link: string
   guests: Map<string, Guest>
   nextNumber: number
+  libraryVersion: number
   waiters: Set<() => void>
   expiresAt: number
   timer: unknown
@@ -75,6 +76,7 @@ function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapsh
   const device = activeDeviceId ? connectedDevice(userId, activeDeviceId) : null
   return {
     version, queueVersion, serverTime, members, hostName: members[0]!.name,
+    allowLibraryEdits: session.jam!.allowLibraryEdits === true, libraryVersion: room.libraryVersion,
     deviceName: device?.canPlay ? device.name : null,
     deviceKind: device?.canPlay ? device.kind : null,
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
@@ -136,6 +138,19 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     wake(room)
   }
 
+  /** Library changes can arrive from any device, even with playback paused. */
+  function libraryChanged(userId?: string) {
+    const refresh = (room: Room) => {
+      room.libraryVersion++
+      wake(room)
+    }
+    if (userId === undefined) byHost.forEach(refresh)
+    else {
+      const room = byHost.get(userId)
+      if (room) refresh(room)
+    }
+  }
+
   /** Reattach only the output the host last chose, and leave it paused after grace. */
   function presence(record: SessionRecord, deviceId: string) {
     const room = byHost.get(record.userId)
@@ -180,19 +195,23 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
           const now = clock.now()
           const created: Room = {
             record, key: randomToken(18), publicHostId: newId(), link: randomToken(24), lastOutput: null,
-            guests: new Map(), nextNumber: 1, waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
+            guests: new Map(), nextNumber: 1, libraryVersion: 0, waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
           }
           byHost.set(userId, created)
           byKey.set(created.key, created)
           byLink.set(hashToken(created.link), created)
           arm(created)
           const host = { userId, name: user.name || user.username, joinedAt: now }
-          update(record, { id: newId(), hostUserId: userId, members: [host], startedAt: now }, device.canPlay ? device.id : undefined)
+          update(record, { id: newId(), hostUserId: userId, members: [host], startedAt: now, allowLibraryEdits: true }, device.canPlay ? device.id : undefined)
         }
       } else if (!room) return { ok: false, error: 'not_in_jam' }
       else if (request.action === 'end') end(room)
       else if (request.action === 'rotate') rotate(room, record.session.jam!.members)
       else if (request.action === 'remove') remove(room, request.userId, true)
+      else if (request.action === 'setLibraryEdits' && record.session.jam!.allowLibraryEdits !== request.allowed) {
+        room.libraryVersion++
+        update(record, { ...record.session.jam!, allowLibraryEdits: request.allowed })
+      }
       return { ok: true, jam: record.session.jam ?? null }
     })
   }
@@ -268,7 +287,8 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
   async function poll(guest: Guest, query: JamSessionQuery, signal: AbortSignal): Promise<JamSnapshot> {
     const { room, record } = guest
     guest.check()
-    if (query.version === record.version && !signal.aborted) {
+    const libraryCurrent = query.libraryVersion === undefined || query.libraryVersion === room.libraryVersion
+    if (query.version === record.version && libraryCurrent && !signal.aborted) {
       // Allow the same guest in a few tabs and an overlapping reconnect.
       if (guest.waiting >= 4) throw limited()
       await new Promise<void>(resolve => {
@@ -303,5 +323,5 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     for (const room of byKey.values()) close(room)
   }
 
-  return { manage, changed, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
+  return { manage, changed, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
 }

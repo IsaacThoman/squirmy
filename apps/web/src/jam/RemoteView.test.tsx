@@ -1,13 +1,13 @@
 import { createInitialSession } from '@squirmy/client-core'
-import { JamCommandRequest, queryKeys, type AlbumDetail, type JamJoined, type JamSnapshot, type QueueEntry, type SearchResponse, type SearchResults } from '@squirmy/contracts'
+import { JamCommandRequest, LIKED_SONGS_ID, queryKeys, type AlbumDetail, type JamJoined, type JamSnapshot, type QueueEntry, type SearchResponse, type SearchResults } from '@squirmy/contracts'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { album, allTracks, artistDetail, lyricsFor, summary, track } from '@/fixtures/catalog'
+import { album, allTracks, artistDetail, customMix, lyricsFor, playlists, summary, track } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 
@@ -46,7 +46,7 @@ const results = (part: Partial<SearchResults>): SearchResults => ({
   ...part,
 })
 const search = (): SearchResponse => ({
-  library: results({ tracks: [song], albums: [summary(record)], artists: [artist] }),
+  library: results({ tracks: [song], albums: [{ ...summary(record), liked: true }], artists: [{ ...artist, liked: true }] }),
   catalog: results({ tracks: [demo, unavailable] }), catalogStatus: 'ready',
 })
 
@@ -56,6 +56,8 @@ function invite(snapshot = session()) {
   const joined: JamJoined = { guestToken, participantId, snapshot }
   const find = vi.fn((_url: URL) => search())
   const albumPage = vi.fn((_url: URL): AlbumDetail => record)
+  const summaryFor = vi.fn((id: string) => allTracks.find(track => track.id === id))
+  const library = vi.fn((_path: string, _url: URL, _init: RequestInit): Response | Promise<Response> => Response.json({ ok: true }))
   const reply = vi.fn(async () => Response.json({ ok: true, version: snapshot.version + commands.length }))
   const fetch = vi.fn(async (path: string, init: RequestInit) => {
     const url = new URL(path, 'https://example.test')
@@ -64,8 +66,9 @@ function invite(snapshot = session()) {
     if (route === 'session') return new Promise<Response>(answer => reads.push({ signal: init.signal!, answer }))
     if (route === 'tracks/summaries') {
       const wanted: { id: string }[] = JSON.parse(String(init.body)).tracks
-      return Response.json({ tracks: wanted.map(({ id }) => allTracks.find(track => track.id === id)), requestedIds: wanted.map(track => track.id) })
+      return Response.json({ tracks: wanted.map(({ id }) => summaryFor(id)), requestedIds: wanted.map(track => track.id) })
     }
+    if (route.startsWith('library/')) return library(route.slice('library/'.length), url, init)
     if (route === 'command') {
       commands.push(JamCommandRequest.parse(JSON.parse(String(init.body))))
       return reply()
@@ -79,7 +82,7 @@ function invite(snapshot = session()) {
   })
   vi.stubGlobal('fetch', fetch)
   return {
-    fetch, commands, reads, find, albumPage, reply,
+    fetch, commands, reads, find, albumPage, reply, library, summaryFor,
     route: (path: string) => fetch.mock.calls.filter(([url]) => url.split('?')[0] === '/api/v1/jam/' + path),
     async update(reply: Response) { await act(async () => { reads.at(-1)!.answer(reply) }) },
   }
@@ -493,4 +496,284 @@ describe('a guest link', () => {
     await click('Skip')
     await waitFor(() => expect(guest.commands[0]!.command).toEqual({ type: 'next' }))
   })
+})
+
+describe('the host’s library on a guest link', () => {
+  const room = (allowed = true, libraryVersion = 0) => ({ ...session(), allowLibraryEdits: allowed, libraryVersion })
+  const playlist = { ...playlists[0], editable: true }
+  const shared = { ...playlists[1], editable: false }
+  const cards = [
+    { kind: 'liked', pinned: true },
+    { kind: 'playlist', playlist, pinned: false },
+    { kind: 'mix', mix: customMix, pinned: false },
+    { kind: 'album', album: summary(record), pinned: false },
+    { kind: 'artist', artist, pinned: false },
+  ]
+  const page = (items: unknown[], nextCursor: string | null = null) => Response.json({ items, nextCursor })
+  const menu = (label: string) => userEvent.click(screen.getByRole('menuitem', { name: label }))
+
+  function hosted(allowed = true) {
+    const guest = invite(room(allowed))
+    guest.library.mockImplementation((path, url, init) => {
+      if (init.method !== 'GET') return Response.json({ ok: true })
+      switch (path) {
+        case 'items': return page(cards)
+        case 'albums': return page([summary(record)])
+        case 'artists': return page([artist])
+        case 'tracks': return page([song, demo])
+        case 'liked': return url.searchParams.has('cursor') ? page([track('amber')]) : page([song], 'more+/songs')
+        case 'playlists': return page([playlist, shared])
+        case 'mixes': return page([customMix])
+        case 'playlists/' + playlist.id: return Response.json(playlist)
+        case 'playlists/' + shared.id: return Response.json(shared)
+        case 'mixes/' + customMix.id: return Response.json(customMix)
+        default: throw new Error('Unexpected library path ' + path)
+      }
+    })
+    return guest
+  }
+
+  beforeEach(() => {
+    // The same layout stand-in used by LibraryView's virtual lists.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(460)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(700)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(200)
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('shows the host’s real collections, plays paginated Liked Songs and returns to Library after browsing', async () => {
+    const guest = hosted()
+    await open()
+    expect(guest.route('session')[0][0]).toContain('queueVersion=3&libraryVersion=0')
+    expect(guest.library).not.toHaveBeenCalled()
+    await click('Library')
+    expect(await screen.findByRole('heading', { name: /Kai.*Library/ })).toBeVisible()
+    expect(await screen.findByRole('button', { name: 'After Dark' })).toBeVisible()
+    expect(screen.getByText('Can edit')).toBeVisible()
+    expect(guest.route('library/items')[0][0]).toContain('sort=played')
+    await click('Liked Songs')
+    await screen.findByRole('button', { name: 'Play Amber' })
+    expect(guest.route('library/liked').at(-1)![0]).toContain('cursor=more%2B%2Fsongs')
+    await click('Play Amber')
+    expect(guest.commands[0]?.command).toMatchObject({
+      type: 'playTracks', context: { type: 'liked', title: 'Liked Songs', id: null }, startIndex: 1,
+      tracks: [{ trackId: song.id }, { trackId: track('amber').id }],
+    })
+    await click('Back')
+    expect(button('Library')).toHaveAttribute('aria-current', 'page')
+    await click('Albums')
+    await userEvent.click(await screen.findByRole('button', { name: record.title }))
+    expect(await screen.findByRole('heading', { name: record.title })).toBeVisible()
+    await click('Back')
+    expect(button('Albums')).toHaveAttribute('aria-pressed', 'true')
+    await click('Artists')
+    await userEvent.click(await screen.findByRole('button', { name: artist.name }))
+    expect(await screen.findByRole('heading', { name: artist.name })).toBeVisible()
+    await click('Back')
+    await click('Songs')
+    await userEvent.click(await screen.findByRole('button', { name: 'Play ' + demo.title }))
+    expect(guest.commands.at(-1)?.command).toMatchObject({ type: 'playTracks', startIndex: 1, tracks: [{}, { trackId: demo.id }] })
+    await click('Mixes')
+    await userEvent.click(await screen.findByRole('button', { name: customMix.name }))
+    expect(await screen.findByRole('heading', { name: customMix.name })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Remove Morning Focus/ })).toBeNull()
+    await click('Shuffle')
+    expect(guest.commands.at(-1)?.command).toMatchObject({ type: 'playTracks', shuffle: true, context: { type: 'mix', id: customMix.id } })
+  }, 15_000)
+
+  it.each([
+    ['playlist', playlist.id, playlist.name],
+    ['mix', customMix.id, customMix.name],
+  ])('returns to the Library when an open %s disappears on another device', async (kind, id, name) => {
+    const guest = hosted()
+    await open()
+    await click('Library')
+    await userEvent.click(await screen.findByRole('button', { name }))
+    expect(await screen.findByRole('heading', { name })).toBeVisible()
+    const read = guest.library.getMockImplementation()!
+    guest.library.mockImplementation((path, url, init) => {
+      if (path === (kind === 'mix' ? 'mixes/' : 'playlists/') + id) {
+        return Response.json({ error: { code: kind + '_not_found', message: 'No longer in Library.' } }, { status: 404 })
+      }
+      return path === 'items' ? page(cards.filter(card => card.kind !== kind)) : read(path, url, init)
+    })
+    await guest.update(Response.json({ ...room(true, 1), queue: undefined }))
+    expect(await screen.findByRole('heading', { name: /Kai.*Library/ })).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull())
+    expect(screen.queryByRole('heading', { name })).toBeNull()
+    expect(guest.route('join')).toHaveLength(1)
+  })
+
+  it('lets guests view, play and queue music in read-only mode and follows live hearts without a playback change', async () => {
+    const guest = hosted(false)
+    await open()
+    expect(screen.getByRole('img', { name: /Night Swimming saved in Kai/ })).toBeVisible()
+    await click('Library')
+    expect(await screen.findByRole('button', { name: record.title })).toBeVisible()
+    expect(screen.getByText('View only')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'New playlist' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /More options for Liked/ })).toBeNull()
+    await click('After Dark')
+    await userEvent.click(await screen.findByRole('button', { name: 'Play Amber' }))
+    expect(guest.commands.at(-1)?.command).toMatchObject({ type: 'playTracks', context: { type: 'playlist', id: playlist.id } })
+    await click('Add Amber to queue')
+    expect(guest.commands.at(-1)?.command).toMatchObject({ type: 'enqueue', placement: 'last' })
+    await click('More options for Amber')
+    expect(screen.queryByRole('menuitem', { name: /library|playlist/i })).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await click('Now Playing')
+    guest.summaryFor.mockImplementation(id => id === song.id ? { ...song, liked: false } : allTracks.find(item => item.id === id))
+    await guest.update(Response.json({ ...room(true, 1), queue: undefined }))
+    expect(await screen.findByRole('button', { name: 'Save Night Swimming to library' })).toBeVisible()
+    expect(guest.route('session').at(-1)![0]).toContain('libraryVersion=1')
+    await click('Queue')
+    expect(button('Save Soft Signal to library')).toBeEnabled()
+    await click('More options for Soft Signal')
+    expect(screen.getByRole('menuitem', { name: 'Add to playlist…' })).toBeEnabled()
+    await guest.update(Response.json({ ...room(false, 2), queue: undefined }))
+    expect(screen.queryByRole('menuitem', { name: /library|playlist/i })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Remove from queue' })).toBeEnabled()
+    expect(guest.library.mock.calls.every(([, , init]) => init.method === 'GET')).toBe(true)
+  }, 15_000)
+
+  it('uses the isolated guest credential for hearts and pins, even inside a signed-in browser', async () => {
+    const guest = hosted()
+    const account = fakeServices()
+    const { queryClient } = renderWithApp(<AppRoutes />, '/jam/' + link, account.services)
+    queryClient.setQueryData(queryKeys.album(record.id), { ...record, title: 'Private edition' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Night Swimming from library' }))
+    expect(button('Save Night Swimming to library')).toBeEnabled()
+    await click('Queue')
+    await click('Save Soft Signal to library')
+    expect(button('Remove Soft Signal from library')).toBeEnabled()
+    await click('Search')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'blue' } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Blue Hour from library' }))
+    await click('Remove Mira Vale from library')
+    await click('Library')
+    await userEvent.click(await screen.findByRole('button', { name: 'More options for Liked Songs' }))
+    await menu('Unpin')
+    const writes = guest.library.mock.calls.filter(([, , init]) => init.method !== 'GET')
+    expect(writes.map(([path, , init]) => [init.method, path])).toEqual([
+      ['DELETE', 'likes/track/' + song.id], ['PUT', 'likes/track/' + track('soft-signal').id],
+      ['DELETE', 'likes/album/' + record.id], ['DELETE', 'likes/artist/' + artist.id],
+      ['DELETE', 'pins/liked/' + LIKED_SONGS_ID],
+    ])
+    for (const [url, init] of guest.fetch.mock.calls) {
+      expect(url).toMatch(/^\/api\/v1\/jam\//)
+      expect(init).toMatchObject({ credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' })
+      const headers = new Headers(init.headers)
+      expect(headers.has('Authorization')).toBe(false)
+      if (!url.endsWith('/join')) expect(headers.get('X-Jam-Token')).toBe(guestToken)
+    }
+    expect(queryClient.getQueryData(queryKeys.album(record.id))).toMatchObject({ title: 'Private edition', liked: true })
+    expect(account.api.userdata.like).not.toHaveBeenCalled()
+    expect(account.api.userdata.unlike).not.toHaveBeenCalled()
+    expect(account.api.userdata.playlists).not.toHaveBeenCalled()
+  }, 15_000)
+
+  it('rolls a heart back on live revocation, stays connected and dismisses open editing dialogs', async () => {
+    const guest = hosted()
+    guest.library.mockResolvedValueOnce(Response.json({ error: { code: 'library_read_only', message: 'The library is view only.' } }, { status: 403 }))
+    await open()
+    await click('Remove Night Swimming from library')
+    expect(await screen.findByRole('img', { name: /Night Swimming saved in Kai/ })).toBeVisible()
+    expect(screen.getByText(/Night Swimming. The library is view only/)).toBeInTheDocument()
+    await click('Library')
+    expect(screen.queryByRole('button', { name: 'New playlist' })).toBeNull()
+    await guest.update(Response.json({ ...room(true, 1), queue: undefined }))
+    await click('New playlist')
+    expect(await screen.findByRole('dialog')).toBeVisible()
+    await guest.update(Response.json({ ...room(false, 2), version: 8, queue: undefined }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await guest.update(Response.json({ ...room(true, 3), version: 9, queue: undefined }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await click('Now Playing')
+    await click('Play')
+    expect(guest.commands.at(-1)?.command).toEqual({ type: 'play' })
+  })
+
+  it('updates desktop player and collection hearts together, serializes a quick reversal, and honors newer host edits', async () => {
+    const match = window.matchMedia.bind(window)
+    vi.stubGlobal('matchMedia', (query: string) => ({ ...match(query), matches: query.includes('min-width: 56rem') }))
+    const guest = hosted()
+    await open()
+    await click('Library')
+    await userEvent.click(await screen.findByRole('button', { name: 'Liked Songs' }))
+    await screen.findByRole('button', { name: 'Play Amber' })
+    const saved = { name: 'Remove Night Swimming from library' }
+    const unsaved = { name: 'Save Night Swimming to library' }
+    let acknowledge!: (response: Response) => void
+    guest.library.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve }))
+    await userEvent.click(screen.getAllByRole('button', saved)[0])
+    expect(screen.getAllByRole('button', unsaved)).toHaveLength(2)
+    await userEvent.click(screen.getAllByRole('button', unsaved)[1])
+    expect(screen.getAllByRole('button', saved)).toHaveLength(2)
+    const methods = () => guest.route('library/likes/track/' + song.id).map(([, init]) => init.method)
+    expect(methods()).toEqual(['DELETE'])
+    await act(async () => acknowledge(Response.json({ ok: true })))
+    await waitFor(() => expect(methods()).toEqual(['DELETE', 'PUT']))
+    const read = guest.library.getMockImplementation()!
+    guest.library.mockImplementation((path, url, init) => path === 'liked' ? page([track('amber')]) : read(path, url, init))
+    guest.summaryFor.mockImplementation(id => id === song.id ? { ...song, liked: false } : allTracks.find(item => item.id === id))
+    await guest.update(Response.json({ ...room(true, 1), queue: undefined }))
+    expect(await screen.findByRole('button', unsaved)).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Play Night Swimming' })).toBeNull())
+    expect(button('Play Amber')).toBeEnabled()
+  })
+
+  it('retries adding songs without creating another private playlist if the second step fails', async () => {
+    const guest = hosted()
+    await open()
+    await click('More options')
+    await menu('Add to playlist…')
+    const dialog = within(await screen.findByRole('dialog'))
+    await dialog.findByRole('button', { name: /After Dark/ })
+    await userEvent.click(dialog.getByRole('button', { name: 'New playlist' }))
+    await userEvent.type(screen.getByLabelText('Name'), 'Afternoon')
+    guest.library.mockResolvedValueOnce(Response.json({ ...playlist, name: 'Afternoon' }))
+      .mockResolvedValueOnce(Response.json({ error: { code: 'failed', message: 'Try again.' } }, { status: 500 }))
+    await click('Create and add')
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry adding songs' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(guest.route('library/playlists').filter(([, init]) => init.method === 'POST')).toHaveLength(1)
+    expect(guest.route('library/playlists/' + playlist.id + '/items')).toHaveLength(2)
+  })
+
+  it('adds to editable playlists only, creates private playlists, and edits existing songs by playlist item id', async () => {
+    const guest = hosted()
+    await open()
+    await click('More options')
+    await menu('Add to playlist…')
+    const dialog = within(await screen.findByRole('dialog'))
+    const choice = await dialog.findByRole('button', { name: /After Dark/ })
+    expect(dialog.queryByRole('button', { name: /First Light/ })).toBeNull()
+    await userEvent.click(choice)
+    expect(guest.route('library/playlists/' + playlist.id + '/items')[0][1].body).toBe(JSON.stringify({ tracks: [{ trackId: song.id, albumId: record.id }] }))
+    await click('Library')
+    await click('Playlists')
+    await userEvent.click(await screen.findByRole('button', { name: 'After Dark' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'More options for Night Swimming' }))
+    await menu('Move down')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(JSON.parse(String(guest.route('library/playlists/' + playlist.id + '/items/move')[0][1].body))).toEqual({
+      itemId: playlist.items[0].itemId, toIndex: 1, anchor: { itemId: playlist.items[1].itemId, side: 'after' },
+    })
+    await click('More options for Night Swimming')
+    await menu('Remove from playlist')
+    expect(guest.route('library/playlists/' + playlist.id + '/items/' + playlist.items[0].itemId)[0][1].method).toBe('DELETE')
+    await click('Back')
+    await click('First Light')
+    await userEvent.click(await screen.findByRole('button', { name: 'More options for Strange Seasons' }))
+    expect(screen.queryByRole('menuitem', { name: 'Remove from playlist' })).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await click('Back')
+    await click('New playlist')
+    await userEvent.type(screen.getByLabelText('Name'), '  New from phone  ')
+    guest.library.mockResolvedValueOnce(Response.json({ ...playlist, name: 'New from phone' }))
+    await click('Create')
+    const create = guest.route('library/playlists').find(([, init]) => init.method === 'POST')
+    expect(JSON.parse(String(create![1].body))).toEqual({ name: 'New from phone' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }, 15_000)
 })

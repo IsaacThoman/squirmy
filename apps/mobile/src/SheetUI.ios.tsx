@@ -1,5 +1,5 @@
 import {
-  Button, HStack, Menu, ProgressView, RNHostView, Section, Slider, Spacer, Text, TextField, VStack, useNativeState,
+  Button, HStack, Menu, ProgressView, RNHostView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, buttonStyle, disabled as disabledModifier, font, foregroundStyle, frame, lineLimit,
@@ -13,7 +13,7 @@ import { BrandMark } from './BrandMark';
 import { NativeCover, Symbol, TrackCover, hitShape, plainButton } from './native/Controls';
 import type {
   SheetActionProps, SheetFactsProps, SheetFieldProps, SheetFrameProps, SheetLoadingProps, SheetNoteProps, SheetPickerRowProps, SheetScrollProps, SheetInfoProps, SheetRowProps, SheetRowsProps,
-  SheetPictureProps, SheetSliderProps, TrackSummaryProps,
+  SheetPictureProps, SheetSliderProps, SheetSwitchProps, TrackSummaryProps,
 } from './SheetUI';
 import { titleCase } from './dialogButtons';
 import { isAccessibilitySize } from './fontScale';
@@ -43,6 +43,12 @@ export function SheetRows({ title, footer, children }: SheetRowsProps) {
   const colors = useColors();
   return <Section title={title && titleCase(title)}
     footer={footer ? <Text modifiers={[foregroundStyle(colors.muted)]}>{footer}</Text> : undefined}>{children}</Section>;
+}
+
+export function SheetSwitch({ label, value, onChange, disabled }: SheetSwitchProps) {
+  const colors = useColors();
+  return <Toggle label={titleCase(label)} isOn={value} onIsOnChange={onChange}
+    modifiers={[tint(colors.accent), disabledModifier(Boolean(disabled))]} />;
 }
 
 /** Rows that scroll inside a sheet: the form scrolls already, so they are a section of it. */

@@ -2,6 +2,8 @@ import SwiftUI
 
 enum JamPage: Hashable {
   case liked
+  case playlist(String)
+  case mix(String)
   case album(String)
   case artist(String)
   case releases(String, ArtistSectionKey, String)
@@ -129,6 +131,7 @@ struct JamSearch: View {
           SearchRows(items: recents, query: "", mixed: true, onSelect: remember)
         }
         .catalogList()
+        .modifier(RefreshSearchHearts(items: $recents))
         .scrollDismissesKeyboard(.immediately)
       }
     } else if query.utf16.count > 200 {
@@ -223,6 +226,35 @@ private struct SearchRows: View {
   }
 }
 
+/// Keep the ordering, current scroll position, snippets and the participant's
+/// own Recent list while the host or another guest changes hearts.
+private struct RefreshSearchHearts: ViewModifier {
+  @Binding var items: [JamResult]
+  var originalRevision: Int?
+  @EnvironmentObject private var client: JamClient
+
+  private struct Request: Equatable {
+    let revision: Int
+    let ids: [String]
+  }
+
+  func body(content: Content) -> some View {
+    let request = Request(revision: client.libraryRevision, ids: items.map(\.id))
+    content.task(id: request) {
+      guard client.live?.libraryVersion != nil, originalRevision != request.revision, !items.isEmpty else { return }
+      do {
+        try await Task.sleep(for: .milliseconds(120))
+        let updated = try await client.api.refreshedLikes(items)
+        try Task.checkCancellation()
+        guard request.revision == client.libraryRevision, request.ids == items.map(\.id) else { return }
+        items = updated
+      } catch {
+        if !Task.isCancelled { client.notice = "Couldn’t refresh Library hearts. Try again." }
+      }
+    }
+  }
+}
+
 private struct JamFilterEditor: View {
   @State var draft: JamFilter
   let save: (JamFilter) -> Void
@@ -281,6 +313,7 @@ private struct ResultsList: View {
   @State private var catalogFailed = false
   @State private var completed: Request?
   @State private var showProgress = false
+  @State private var firstRevision: Int?
 
   private struct Request: Equatable {
     let page: Int
@@ -310,6 +343,7 @@ private struct ResultsList: View {
       }
     }
     .catalogList()
+    .modifier(RefreshSearchHearts(items: $items, originalRevision: firstRevision))
     .scrollDismissesKeyboard(.immediately)
     .overlay {
       if items.isEmpty {
@@ -347,7 +381,10 @@ private struct ResultsList: View {
     let seen = Set(prior.map(\.id))
     let offset = request.page * JamResults.pageSize
     do {
-      if offset == 0 { try await Task.sleep(for: .milliseconds(190)) }
+      if offset == 0 {
+        try await Task.sleep(for: .milliseconds(190))
+        firstRevision = client.libraryRevision
+      }
       var pending = true
       var attempts = 0
       while pending {
