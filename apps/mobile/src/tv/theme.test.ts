@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { colors } from './theme';
+import { colors, tv } from './theme';
 
 vi.mock('react-native', () => ({ StyleSheet: { create: <T>(styles: T) => styles } }));
 
@@ -23,6 +23,18 @@ function contrast(a: string, b: string) {
 }
 
 describe('the TV palette', () => {
+  it('keeps the page black and separates saved hearts from the accent', () => {
+    expect(colors.background).toBe('#000000');
+    expect(colors.liked).toBe('#CBC1FF');
+    expect(colors.accent).toBe('#8B74F2');
+    expect(contrast(colors.liked, colors.surfaceElevated)).toBeGreaterThan(7);
+    expect(contrast(colors.accent, colors.background)).toBeGreaterThan(4.5);
+  });
+
+  it('fits six covers with five gaps inside the safe area', () => {
+    expect(2 * tv.gutter + 6 * tv.tile + 5 * tv.tileGap).toBe(1920);
+  });
+
   it('is neutral: the page, placeholders and focused ink carry no tint', () => {
     for (const color of [colors.background, colors.placeholder, colors.onFocused]) {
       const [r, g, b] = channels(color);

@@ -75,10 +75,49 @@ export function isChoice(value: unknown): value is Choice {
 }
 
 /** A setting of this Apple TV's own, kept on it rather than in the account. */
-export type DeviceChoice = 'equalizer' | 'crossfade' | 'idleReturn';
+export type DeviceChoice = 'equalizer' | 'crossfade' | 'idleReturn' | 'idleStage';
 
 export function isDeviceChoice(value: unknown): value is DeviceChoice {
-  return value === 'equalizer' || value === 'crossfade' || value === 'idleReturn';
+  return value === 'equalizer' || value === 'crossfade' || value === 'idleReturn' || value === 'idleStage';
+}
+
+/** Presentation mode for Now Playing while idle on an Apple TV display. */
+export type IdleStage = 'gallery' | 'artist';
+
+export const idleStageOptions: readonly Option<IdleStage>[] = [
+  { value: 'gallery', label: 'Gallery Artwork' },
+  { value: 'artist', label: 'Artist Backdrop' },
+];
+
+export const idleStageDefault: IdleStage = 'gallery';
+
+export const idleStageLabel = 'Idle Stage';
+
+export const idleStageNote = 'Choose how Now Playing rests when the controls fade out. Gallery Artwork frames the album cover on a dark OLED-friendly stage; Artist Backdrop fills the screen with the artist’s photo. Subtle pixel shift protects your display during long listening sessions.';
+
+/** Restores a saved idle stage preference, defaulting to Gallery Artwork for unknown values. */
+export function readIdleStage(stored: unknown): IdleStage {
+  return stored === 'gallery' || stored === 'artist' ? stored : idleStageDefault;
+}
+
+/** Title Case labels for Apple TV Appearance settings. */
+export const tvAppearanceLabels = {
+  backgroundBlur: 'Background Blur',
+  vibrantBackdrop: 'Vibrant Backdrop',
+  idleStage: idleStageLabel,
+} as const;
+
+export type PrivacySetting = 'shareActivity' | 'shareNowPlaying';
+
+/** Distinct Title Case row titles so users can tell the two privacy toggles apart at a glance. */
+export const tvPrivacyLabels: Readonly<Record<PrivacySetting, string>> = {
+  shareActivity: 'Share Listening History',
+  shareNowPlaying: 'Share Now Playing',
+};
+
+/** Returns the distinct TV Settings row title for a privacy toggle. */
+export function privacyRowLabel(setting: PrivacySetting): string {
+  return tvPrivacyLabels[setting];
 }
 
 /** The label of the chosen option, or nothing for a value this app doesn't know. */
@@ -105,5 +144,3 @@ export function scrobbleValue(service: ScrobbleService, enabled: boolean): strin
 export function canToggleScrobbling(service: ScrobbleService): boolean {
   return service.connected && !service.needsAttention;
 }
-
-

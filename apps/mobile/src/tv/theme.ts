@@ -1,15 +1,18 @@
 import { StyleSheet } from 'react-native';
 
-/**
- * The Apple TV app's design tokens, in points on the 1920 × 1080 canvas tvOS lays apps out on.
- * The TV is always dark, so there is one palette. Measurements follow the system's music app:
- * an 80 pt gutter, shelves of 260 pt covers 40 pt apart, gray section titles, and focus that
- * lifts the focused thing toward the viewer rather than outlining it.
- */
+/** Dimensions in points on the 1920 × 1080 tvOS canvas. */
+export const radii = { row: 10, tile: 14, card: 18, cover: 20, panel: 36, pill: 999 } as const;
+
+export const springs = {
+  focusLift: { stiffness: 240, damping: 22, mass: 1 },
+  focusPress: { stiffness: 340, damping: 24, mass: 0.8 },
+  chrome: { stiffness: 180, damping: 26, mass: 1, overshootClamping: true },
+} as const;
+
 export const tv = {
   /** Left and right page margin; content starts here and shelves scroll from here. */
   gutter: 80,
-  /** Where a tab's first page begins, under the sidebar's pill (at 60–112). */
+  /** Where a tab's first page begins, below the floating controls. */
   top: 140,
   /** Where a page pushed over a tab's first page begins; it has no pill. */
   pushedTop: 80,
@@ -20,16 +23,18 @@ export const tv = {
   /** A shelf's cover. */
   tile: 260,
   /** Corner radius of a cover; the focus effect keeps it. */
-  radius: 12,
+  radius: radii.tile,
   /** How much a focused control (a button, a row) grows. Covers use the system's own lift. */
   focusScale: 1.06,
 } as const;
 
 export const colors = {
-  /** The page behind everything: the system's neutral near-black, with no tint of its own. */
-  background: '#0E0E10',
+  background: '#000000',
+  surfaceElevated: '#161619',
   /** A resting control or row: frosted white over the page. */
-  platter: 'rgba(255,255,255,0.10)',
+  platter: 'rgba(255, 255, 255, 0.11)',
+  platterBorder: 'rgba(255, 255, 255, 0.14)',
+  focusRing: 'rgba(255, 255, 255, 0.28)',
   platterStrong: 'rgba(255,255,255,0.18)',
   /** A focused control is white with dark ink, as across tvOS. */
   focused: '#FFFFFF',
@@ -41,10 +46,10 @@ export const colors = {
   secondary: 'rgba(235,235,245,0.62)',
   tertiary: 'rgba(235,235,245,0.38)',
   /** Section titles: quieter than a page title, as the system's shelves are. */
-  sectionTitle: 'rgba(235,235,245,0.62)',
+  sectionTitle: 'rgba(255,255,255,0.82)',
   hairline: 'rgba(255,255,255,0.12)',
-  /** Squirmy's violet, for what is playing and for small accents. */
-  accent: '#CBC1FF',
+  accent: '#8B74F2',
+  liked: '#CBC1FF',
   accentStrong: '#9C8CF2',
   danger: '#FF8F87',
   placeholder: '#242426',
@@ -61,7 +66,11 @@ export const type = StyleSheet.create({
   title2: { fontSize: 48, fontWeight: '700', color: colors.text },
   title3: { fontSize: 38, fontWeight: '600', color: colors.text },
   headline: { fontSize: 38, fontWeight: '600', color: colors.text },
-  section: { fontSize: 38, fontWeight: '700', color: colors.sectionTitle },
+  collectionTitle: { fontSize: 60, lineHeight: 68, fontWeight: '700', color: colors.text },
+  playingTitle: { fontSize: 42, fontWeight: '700', color: colors.text, letterSpacing: -0.4 },
+  tileTitle: { fontSize: 28, lineHeight: 34, fontWeight: '600', color: colors.text },
+  tileSubtitle: { fontSize: 26, lineHeight: 32, fontWeight: '400', color: colors.secondary },
+  section: { fontSize: 36, lineHeight: 44, fontWeight: '700', color: colors.sectionTitle },
   body: { fontSize: 29, fontWeight: '400', color: colors.text },
   bodyStrong: { fontSize: 29, fontWeight: '600', color: colors.text },
   callout: { fontSize: 31, fontWeight: '500', color: colors.text },

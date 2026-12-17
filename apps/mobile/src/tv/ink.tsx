@@ -11,6 +11,7 @@ export type Ink = {
   sectionTitle: string;
   /** The song playing. */
   accent: string;
+  liked: string;
 };
 
 /** On the TV's neutral page. */
@@ -19,7 +20,8 @@ export const plainInk: Ink = {
   secondary: colors.secondary,
   tertiary: colors.tertiary,
   sectionTitle: colors.sectionTitle,
-  accent: colors.accent,
+  accent: colors.text,
+  liked: colors.liked,
 };
 
 /**
@@ -31,8 +33,9 @@ export const artworkInk: Ink = {
   text: artworkText.dark.text,
   secondary: artworkText.dark.muted,
   tertiary: artworkText.dark.quiet,
-  sectionTitle: artworkText.dark.muted,
+  sectionTitle: colors.sectionTitle,
   accent: artworkText.dark.nowPlaying,
+  liked: colors.liked,
 };
 
 const OnArtwork = createContext(false);

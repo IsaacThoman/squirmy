@@ -1,18 +1,43 @@
 import type { Artwork } from '@squirmy/contracts';
-import { useRef, type ComponentRef, type ReactNode } from 'react';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { createContext, useContext, useRef, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View, type ScrollViewProps } from 'react-native';
+import { pageBackdrop } from '../backdrop';
 import { loadFailureMessage } from '../data/errors';
+import { usePlaybackState } from '../playback';
+import { useBackgroundBlurSetting, useTvAccessibility } from './appearance';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { Button } from './Button';
 import { ArtworkSurface } from './ink';
 import { OfflineMark } from './OfflineMark';
 import { useTabScroll } from './screens/useTabScroll';
-import { SidebarPanel, SidebarPill } from './Sidebar';
+import { SidebarPill, TabRoot } from './Sidebar';
 import { colors, tv, type } from './theme';
 
-/** The backdrop every page sits on but a collection's: the system's flat neutral dark. */
-export function Backdrop() {
-  return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flat]} />;
+// The sign-in and root error screens share Backdrop, even outside PlaybackProvider.
+const PlayingArtwork = createContext<Artwork | null>(null);
+
+export function BrowseArtworkProvider({ children }: { children: ReactNode }) {
+  const { track } = usePlaybackState();
+  return <PlayingArtwork.Provider value={track?.album?.artwork ?? null}>{children}</PlayingArtwork.Provider>;
+}
+
+export function Backdrop({ artwork }: { artwork?: Artwork | null }) {
+  const playing = useContext(PlayingArtwork);
+  const [blur] = useBackgroundBlurSetting();
+  const { reduceTransparency, reduceMotion, increaseContrast } = useTvAccessibility();
+  const source = artwork ?? playing;
+  if (!blur || reduceTransparency) return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flat]} />;
+  if (!source) return <LinearGradient pointerEvents="none" colors={['#12121B', '#06060A', colors.background]} style={StyleSheet.absoluteFill} />;
+  const { color, uri } = pageBackdrop(source, 'dark', increaseContrast);
+  return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flat]}>
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: color, opacity: artwork ? 0.62 : 0.42 }]}>
+      {uri && <Image source={{ uri }} contentFit="cover" transition={reduceMotion ? 0 : 450} style={StyleSheet.absoluteFill} accessible={false} />}
+    </View>
+    <View style={styles.vignette} />
+    <LinearGradient colors={['rgba(0,0,0,0.04)', 'rgba(0,0,0,0.22)', colors.background]} style={StyleSheet.absoluteFill} />
+  </View>;
 }
 
 type PageProps = {
@@ -23,6 +48,9 @@ type PageProps = {
    * backdrop's own colour; undefined, the plain page.
    */
   backdrop?: Artwork | null;
+  /** Browse lighting follows this cover while a tile has focus. */
+  artwork?: Artwork | null;
+  hideMiniPlayer?: boolean;
   /** Where the content starts: under the sidebar's pill on a tab's first page, higher on pages pushed over it. */
   top?: number;
   contentStyle?: ScrollViewProps['contentContainerStyle'];
@@ -32,12 +60,12 @@ type PageProps = {
  * A page that scrolls as focus moves down it, over its backdrop. While it is on screen it tells
  * the sidebar whether it has left its top, so Menu scrolls it back before opening the sidebar.
  */
-export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
+export function Page({ children, backdrop, artwork, hideMiniPlayer, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const reportScroll = useTabScroll(list);
   const onArtwork = backdrop !== undefined;
-  return <View style={styles.page}>
-    {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop />}
+  const page = <View style={styles.page}>
+    {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop artwork={artwork} />}
     <ScrollView {...props} ref={list} style={styles.scroll} contentContainerStyle={[styles.content, { paddingTop: top }, contentStyle]}
       showsVerticalScrollIndicator={false} scrollEventThrottle={100}
       onScroll={event => {
@@ -49,8 +77,8 @@ export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll,
       {onArtwork ? <ArtworkSurface>{children}</ArtworkSurface> : children}
     </ScrollView>
     {onArtwork ? <ArtworkSurface><OfflineMark /></ArtworkSurface> : <OfflineMark />}
-    {top === tv.top && <SidebarPanel />}
   </View>;
+  return top === tv.top ? <TabRoot pill={false} hideMiniPlayer={hideMiniPlayer}>{page}</TabRoot> : page;
 }
 
 /**
@@ -103,6 +131,10 @@ export function EmptyMessage({ icon, title, description }: { icon?: ReactNode; t
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   flat: { backgroundColor: colors.background },
+  vignette: {
+    ...StyleSheet.absoluteFill,
+    experimental_backgroundImage: 'radial-gradient(ellipse at 65% 22%, transparent 25%, rgba(0,0,0,0.52))',
+  },
   scroll: { flex: 1, overflow: 'visible' },
   content: { paddingBottom: 120 },
   state: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 36, backgroundColor: colors.background },

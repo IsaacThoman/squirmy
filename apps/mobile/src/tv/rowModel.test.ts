@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nowIndicatorMode, songRowSecondLine } from './rowModel';
+import { nowIndicatorMode, songRowA11yLabel, songRowSecondLine } from './rowModel';
 
 describe('nowIndicatorMode', () => {
   it('spins while the song waits for its audio, playing or not', () => {
@@ -24,7 +24,27 @@ describe('songRowSecondLine', () => {
     expect(songRowSecondLine({ addedBy: 'Sam', loading: 'none' })).toBe('Added by Sam');
   });
 
-  it('has none for a row by the album’s own artist', () => {
+  it('has none for a row by the album’s own artist or blank inputs', () => {
     expect(songRowSecondLine({ loading: 'none' })).toBeUndefined();
+    expect(songRowSecondLine({ credit: '   ', addedBy: '  ', loading: 'none' })).toBeUndefined();
+  });
+});
+
+describe('songRowA11yLabel', () => {
+  it('joins non-empty song metadata cleanly without repeated whitespace', () => {
+    expect(songRowA11yLabel({
+      title: 'Kids',
+      credit: 'MGMT',
+      addedBy: 'Sam',
+      explicit: true,
+      unavailable: null,
+    })).toBe('Kids, MGMT, Added by Sam, Explicit');
+    expect(songRowA11yLabel({
+      title: '  Blue  Hour ',
+      credit: '',
+      addedBy: '   ',
+      explicit: false,
+      unavailable: 'Unavailable offline',
+    })).toBe('Blue Hour, Unavailable offline');
   });
 });

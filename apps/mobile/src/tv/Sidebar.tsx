@@ -1,14 +1,14 @@
-import { BlurView } from 'expo-blur';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useIsFocused, useRouter, useSegments, type Href } from 'expo-router';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, TVEventControl, TVFocusGuideView, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
-import { BrandMark } from '../BrandMark';
+import { useListeningNow } from '../account/accountSheetModel';
 import { Icon } from '../ui';
 import { Focusable, focusClock, focusMemory } from './Focusable';
-import { sidebarMenuPress } from './sidebarModel';
-import { colors } from './theme';
+import { GlassPanel, GlassPill } from './GlassSurface';
+import { MiniPlayerPill } from './MiniPlayerPill';
+import { sidebarMenuPress, sidebarPillLabel } from './sidebarModel';
+import { colors, tv } from './theme';
 
 /** The tabs, in the sidebar's order, with their symbols. Route names are the folders in `tv-app/(tabs)`. */
 export const sidebarTabs = [
@@ -21,6 +21,7 @@ export const sidebarTabs = [
 
 type Chrome = {
   /** A tab's first page scrolled away from its top: Menu scrolls it back before it opens the sidebar. */
+  scrolled: boolean;
   setScrolled: (scrolled: boolean) => void;
   /** The page on screen, which Menu scrolls back to its top. */
   setScrollToTop: (scroll: (() => void) | null) => void;
@@ -34,6 +35,7 @@ type Chrome = {
 };
 
 const ChromeContext = createContext<Chrome | null>(null);
+const HasMiniPlayer = createContext(false);
 
 /**
  * Focus back on what had it on the page before the sidebar opened, once the sidebar's tabs are
@@ -119,13 +121,14 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   }, [atRoot, isOpen, menuOwned, scrolled]);
 
   const chrome = useMemo<Chrome>(() => ({
+    scrolled,
     setScrolled,
     setScrollToTop: scroll => { scrollToTop.current = scroll; },
     setMenuOwner,
     isOpen,
     setOpen,
     settling,
-  }), [isOpen, settling]);
+  }), [isOpen, scrolled, settling]);
   return <ChromeContext.Provider value={chrome}>{children}</ChromeContext.Provider>;
 }
 
@@ -134,10 +137,23 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
  * screen that places it itself, such as a page that scrolls it away, or has none, like Now
  * Playing), and the sidebar's panel over it while open.
  */
-export function TabRoot({ children, pill = true }: { children: ReactNode; pill?: boolean }) {
+export function TabRoot({ children, pill = true, hideMiniPlayer = false }: {
+  children: ReactNode; pill?: boolean; hideMiniPlayer?: boolean;
+}) {
+  const chrome = useSidebarChrome();
+  const { tab, atRoot } = useCurrentSidebarTab();
+  const focused = useIsFocused();
+  const [miniFocused, setMiniFocused] = useState(false);
+  const [mini, setMini] = useState<ComponentRef<typeof Pressable> | null>(null);
+  useEffect(() => { if (!mini) setMiniFocused(false); }, [mini]);
+  const showMini = focused && atRoot && !hideMiniPlayer && !chrome?.isOpen && !chrome?.scrolled && tab.route !== 'now-playing';
   return <View style={styles.root}>
-    {children}
-    {pill && <SidebarPill />}
+    <HasMiniPlayer.Provider value={showMini && !!mini}>
+      {children}
+      {pill && <SidebarPill />}
+    </HasMiniPlayer.Provider>
+    {showMini && <MiniPlayerPill ref={setMini} onFocusChange={setMiniFocused} focusable={!chrome?.settling} />}
+    {showMini && mini && !miniFocused && !chrome?.settling && <TVFocusGuideView destinations={[mini]} style={[styles.upGuide, styles.rightGuide]} />}
     <SidebarPanel />
   </View>;
 }
@@ -150,6 +166,7 @@ export function TabRoot({ children, pill = true }: { children: ReactNode; pill?:
 export function SidebarPill() {
   const chrome = useSidebarChrome();
   const onScreen = useIsFocused();
+  const hasMini = useContext(HasMiniPlayer);
   const { tab } = useCurrentSidebarTab();
   const [pill, setPill] = useState<ComponentRef<typeof Pressable> | null>(null);
   const [shownAt] = useState(() => Date.now());
@@ -162,18 +179,17 @@ export function SidebarPill() {
     if (onScreen && focusClock.previous > shownAt) chrome.setOpen(true);
   };
   return <>
-    {/* Under the pill, across the screen: moving up from the first row lands here and goes on to the pill. */}
-    {pill && !chrome.settling && <TVFocusGuideView destinations={[pill]} style={styles.upGuide} />}
+    {/* Split Up between the two header controls only while both can take focus. */}
+    {pill && !chrome.settling && <TVFocusGuideView destinations={[pill]} style={[styles.upGuide, hasMini && styles.leftGuide]} />}
     <View style={styles.pillLayer}>
-    <Focusable ref={setPill} accessibilityLabel={`${tab.label}, open the sidebar`} scale={1.06} focusable={!chrome.settling} remember={false}
-      onFocus={opened} onPress={() => chrome.setOpen(true)}
-      liftStyle={({ focused }) => [styles.pill, focused && styles.itemFocused]}>
-      {({ focused }) => <>
-        <Icon name="chevron.left" size={20} color={focused ? colors.onFocused : colors.secondary} />
-        <Icon name={tab.icon} size={26} color={focused ? colors.onFocused : colors.text} />
-        <Text style={[styles.label, focused && styles.labelFocused]}>{tab.label}</Text>
-      </>}
-    </Focusable>
+      <Focusable ref={setPill} accessibilityLabel={sidebarPillLabel(tab.label)} scale={1.06} focusable={!chrome.settling} remember={false}
+        accessibilityRole="button" onFocus={opened} onPress={() => chrome.setOpen(true)}>
+        {({ focused }) => <GlassPill isInteractive focused={focused} style={styles.pill}>
+          <Icon name="chevron.left" size={20} color={focused ? colors.onFocused : colors.secondary} />
+          <Icon name={tab.icon} size={26} color={focused ? colors.onFocused : colors.text} />
+          <Text style={[styles.label, focused && styles.labelFocused]}>{tab.label}</Text>
+        </GlassPill>}
+      </Focusable>
     </View>
   </>;
 }
@@ -185,12 +201,14 @@ export function SidebarPill() {
 export function SidebarPanel() {
   const chrome = useSidebarChrome();
   const focusedScreen = useIsFocused();
-  const { state: account } = useAccount();
   const { tab } = useCurrentSidebarTab();
   const router = useRouter();
   const inside = useRef(0);
   const leaving = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (leaving.current) clearTimeout(leaving.current); }, []);
+  useEffect(() => () => {
+    if (leaving.current) clearTimeout(leaving.current);
+    inside.current = 0;
+  }, [chrome?.isOpen, focusedScreen]);
   if (!chrome?.isOpen || !focusedScreen) return null;
 
   // The panel closes once focus has left all of its items, such as moving right into the screen.
@@ -207,16 +225,11 @@ export function SidebarPanel() {
     chrome.setOpen(false);
     if (name !== tab.route) router.navigate(`/(tabs)/${name}` as Href);
   };
-  const user = account.status === 'signedIn' ? account.user : null;
   return <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
     <View pointerEvents="none" style={styles.dim} />
-    <Glass style={styles.panel}>
+    <GlassPanel style={styles.panel}>
       <TVFocusGuideView autoFocus trapFocusUp trapFocusDown trapFocusLeft style={styles.items}>
-        <View style={styles.header}>
-          <View style={styles.avatar}><BrandMark size={50} /></View>
-          <Text numberOfLines={1} style={styles.name}>{user?.displayName || user?.username || 'Squirmy'}</Text>
-          <Clock />
-        </View>
+        <ProfileHeader onFocus={entered} onBlur={left} onPress={() => choose('settings')} />
         {sidebarTabs.map(item => {
           const current = item.route === tab.route;
           return <Focusable key={item.route} accessibilityLabel={item.label} accessibilityState={{ selected: current }}
@@ -229,46 +242,64 @@ export function SidebarPanel() {
           </Focusable>;
         })}
       </TVFocusGuideView>
-    </Glass>
+    </GlassPanel>
   </View>;
 }
 
-/**
- * The system's Liquid Glass where tvOS has it (26 and later): its own material, rim and corner,
- * nothing drawn over or clipped from it. A dark blur with a hairline rim before.
- */
-function Glass({ style, children }: { style: object; children: ReactNode }) {
-  if (isLiquidGlassAvailable()) return <GlassView glassEffectStyle="regular" style={style}>{children}</GlassView>;
-  return <BlurView intensity={80} tint="dark" style={[style, styles.blurFallback]}>{children}</BlurView>;
+/** Mount the activity query only while the drawer is open. */
+function ProfileHeader({ onFocus, onBlur, onPress }: { onFocus: () => void; onBlur: () => void; onPress: () => void }) {
+  const { state } = useAccount();
+  const count = useListeningNow().length;
+  if (state.status !== 'signedIn') return null;
+  const name = state.user.displayName ?? state.user.username;
+  const initial = Array.from(name.trim())[0]?.toLocaleUpperCase();
+  const listening = count ? `${count} listening now` : null;
+  return <Focusable accessibilityRole="button" accessibilityLabel={[name, state.server.name, listening, 'Settings'].filter(Boolean).join(', ')}
+    scale={1.03} remember={false} onFocus={onFocus} onBlur={onBlur} onPress={onPress}
+    liftStyle={({ focused }) => [styles.header, focused && styles.itemFocused]}>
+    {({ focused }) => <>
+      <View style={styles.avatar}><Text style={[styles.initial, focused && styles.labelFocused]}>{initial}</Text></View>
+      <View style={styles.profile}>
+        <Text numberOfLines={1} style={[styles.name, focused && styles.labelFocused]}>{name}</Text>
+        <Text numberOfLines={1} style={[styles.detail, focused && styles.detailFocused]}>{state.server.name}</Text>
+        {listening && <Text numberOfLines={1} style={[styles.listening, focused && styles.detailFocused]}>{listening}</Text>}
+      </View>
+      <Clock focused={focused} />
+    </>}
+  </Focusable>;
 }
 
-function Clock() {
+function Clock({ focused }: { focused: boolean }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15_000);
     return () => clearInterval(timer);
   }, []);
-  return <Text style={styles.clock}>{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</Text>;
+  return <Text style={[styles.clock, focused && styles.detailFocused]}>{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</Text>;
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  upGuide: { position: 'absolute', top: 114, left: 0, width: 1920, height: 20 },
-  pillLayer: { position: 'absolute', top: 60, left: 37, zIndex: 1 },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 52, paddingHorizontal: 22, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.10)' },
+  upGuide: { position: 'absolute', top: tv.top - 12, left: 0, right: 0, height: 10 },
+  leftGuide: { right: '50%' },
+  rightGuide: { left: '50%' },
+  pillLayer: { position: 'absolute', top: 60, left: tv.gutter, zIndex: 1 },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 64, paddingHorizontal: 22, borderRadius: 32 },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.5)' },
-  // The system's sidebar: 355 wide, 37 from the corner, a 40 pt corner.
-  panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40 },
-  blurFallback: { overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(36,36,38,0.55)' },
-  items: { paddingHorizontal: 13, paddingTop: 23, paddingBottom: 26, gap: 2 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 76, paddingHorizontal: 12, marginBottom: 14 },
-  avatar: { width: 50, height: 50, borderRadius: 25, overflow: 'hidden' },
-  name: { flex: 1, fontSize: 25, fontWeight: '500', color: colors.text },
-  clock: { fontSize: 22, color: colors.secondary },
+  panel: { position: 'absolute', top: 44, left: 60, width: 420 },
+  items: { paddingHorizontal: 13, paddingTop: 14, paddingBottom: 22, gap: 2 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 106, borderRadius: 24, paddingHorizontal: 14, marginBottom: 12 },
+  avatar: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent + '42' },
+  initial: { fontSize: 28, fontWeight: '600', color: colors.liked },
+  profile: { flex: 1, gap: 1 },
+  name: { fontSize: 25, fontWeight: '600', color: colors.text },
+  detail: { fontSize: 20, color: colors.secondary },
+  listening: { fontSize: 18, fontWeight: '500', color: colors.liked },
+  detailFocused: { color: colors.onFocusedSecondary },
+  clock: { fontSize: 20, color: colors.secondary, fontVariant: ['tabular-nums'] },
   item: { flexDirection: 'row', alignItems: 'center', height: 74, borderRadius: 37, paddingHorizontal: 24, gap: 13 },
   itemCurrent: { backgroundColor: 'rgba(255,255,255,0.15)' },
   itemFocused: { backgroundColor: colors.focused },
-  // The system's rows: a 26 pt symbol at 74, the label at 113, 25 pt medium.
   itemIcon: { width: 26, alignItems: 'center' },
   itemLabel: { fontSize: 25, fontWeight: '500', color: colors.text },
   label: { fontSize: 27, fontWeight: '600', color: colors.text },

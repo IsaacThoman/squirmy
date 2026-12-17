@@ -2,6 +2,8 @@ import { Stack, Tabs, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { pageHref, useCurrentTab, type Page, type Tab } from '../library/links';
+import { CollectionPlayProvider } from './CollectionLockup';
+import { BrowseArtworkProvider } from './Page';
 import { HomeScreen } from './screens/Home';
 import { LibraryScreen } from './screens/Library';
 import { SearchScreen } from './screens/Search';
@@ -20,16 +22,20 @@ import { colors } from './theme';
  * draws the sidebar's pill and panel itself, so there is no tab bar here.
  */
 export function TvTabs() {
-  return <SidebarProvider>
-    <View style={styles.fill}>
-      {/* No fade between tabs: after one, UIKit skipped the sidebar's Liquid Glass on every tab until the app restarted. */}
-      <Tabs backBehavior="history" tabBar={noTabBar}
-        screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.background }, animation: 'none' }}>
-        {sidebarTabs.map(item => <Tabs.Screen key={item.route} name={item.route} options={{ title: item.label }} />)}
-      </Tabs>
-      <IdleReturn />
-    </View>
-  </SidebarProvider>;
+  return <BrowseArtworkProvider>
+    <CollectionPlayProvider>
+      <SidebarProvider>
+        <View style={styles.fill}>
+          {/* No fade between tabs: after one, UIKit skipped the sidebar's Liquid Glass on every tab until the app restarted. */}
+          <Tabs backBehavior="history" tabBar={noTabBar}
+            screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.background }, animation: 'none' }}>
+            {sidebarTabs.map(item => <Tabs.Screen key={item.route} name={item.route} options={{ title: item.label }} />)}
+          </Tabs>
+          <IdleReturn />
+        </View>
+      </SidebarProvider>
+    </CollectionPlayProvider>
+  </BrowseArtworkProvider>;
 }
 
 /** A tab's pages. Menu goes back a page, with the system's own transition. */

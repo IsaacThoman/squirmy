@@ -1,11 +1,14 @@
 import type { Artwork as ArtworkInfo } from '@squirmy/contracts';
-import { memo, useEffect, useRef, type ReactNode } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
+import { memo, type ReactNode } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, withSpring } from 'react-native-reanimated';
+import { useTvAccessibility } from './appearance';
 import { Artwork } from './Artwork';
 import { ExplicitMark } from './ExplicitMark';
 import { Focusable } from './Focusable';
 import { createInkStyles, useInk } from './ink';
-import { liftShadow, tv, type } from './theme';
+import { MarqueeText } from './MarqueeText';
+import { colors, liftShadow, springs, tv, type } from './theme';
 
 export type LockupProps = {
   artwork: ArtworkInfo | null | undefined;
@@ -14,6 +17,7 @@ export type LockupProps = {
   /** Artists are round, and their names centred under them. */
   circle?: boolean;
   size?: number;
+  aspectHeight?: number;
   /** For a cover without artwork: its icon and the color behind it. */
   icon?: string;
   color?: string;
@@ -30,6 +34,7 @@ export type LockupProps = {
   onLongPress?: () => void;
   hasTVPreferredFocus?: boolean;
   onFocus?: () => void;
+  onFocusChange?: (focused: boolean) => void;
 };
 
 /**
@@ -37,14 +42,13 @@ export type LockupProps = {
  * system's focus effect and moves the words down out of its way, as the system's lockups do.
  */
 export const Lockup = memo(function Lockup({
-  artwork, title, subtitle, circle, size = tv.tile, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus,
+  artwork, title, subtitle, circle, size = tv.tile, aspectHeight, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus, onFocusChange,
 }: LockupProps) {
   const styles = useStyles();
   const ink = useInk();
-  const shift = useRef(new Animated.Value(0)).current;
-  const focusShift = Math.round(size * 0.075);
-  const move = (focused: boolean) => Animated.spring(shift, { toValue: focused ? focusShift : 0, speed: 18, bounciness: 2, useNativeDriver: true }).start();
-  useEffect(() => () => shift.stopAnimation(), [shift]);
+  const height = circle ? size : aspectHeight ?? size;
+  const titleStyle = [styles.title, dim && styles.dimText, circle && styles.centredText];
+  const { reduceMotion } = useTvAccessibility();
   return <Focusable
     accessibilityLabel={[title, subtitle, explicit && 'Explicit'].filter(Boolean).join(', ')}
     onPress={onPress}
@@ -53,50 +57,62 @@ export const Lockup = memo(function Lockup({
     scale={1}
     shadow={false}
     onFocusChange={focused => {
-      move(focused);
+      onFocusChange?.(focused);
       if (focused) onFocus?.();
     }}
     style={{ width: size }}
   >
     {({ focused }) => <>
-      {cover ? <DrawnCover focused={focused} size={size} dim={dim}>{cover}</DrawnCover>
-        : <Artwork artwork={artwork} size={size} circle={circle} icon={icon} color={color} dim={dim} />}
-      <Animated.View style={[styles.words, circle && styles.centred, { transform: [{ translateY: shift }] }]}>
+      <CoverFrame focused={focused} drawn={Boolean(cover)} size={size} height={height} circle={circle} dim={dim}>
+        {cover ?? <Artwork artwork={artwork} size={size} height={height} circle={circle} icon={icon} color={color} focusEffect={!reduceMotion} />}
+      </CoverFrame>
+      <Caption focused={focused} height={height}>
         <View style={[styles.titleLine, circle && styles.centredRow]}>
-          <Text numberOfLines={1} style={[styles.title, !focused && styles.resting, dim && styles.dimText, circle && styles.centredText]}>{title}</Text>
+          {focused ? <MarqueeText active style={titleStyle}>{title}</MarqueeText>
+            : <Text numberOfLines={1} style={[titleStyle, !dim && styles.resting]}>{title}</Text>}
           {explicit && <ExplicitMark size={24} color={ink.secondary} />}
         </View>
         {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, circle && styles.centredText]}>{subtitle}</Text> : null}
-      </Animated.View>
+      </Caption>
     </>}
   </Focusable>;
 });
 
-/** How far a drawn cover grows with focus, about as far as the system's focused image lifts. */
-const drawnLift = 1.1;
+function Caption({ focused, height, children }: { focused: boolean; height: number; children: ReactNode }) {
+  const { reduceMotion } = useTvAccessibility();
+  const styles = useStyles();
+  const shift = useAnimatedStyle(() => ({
+    transform: [{ translateY: reduceMotion ? 0 : withSpring(focused ? Math.round(height * 0.075) : 0, springs.focusLift) }],
+  }));
+  return <Animated.View style={[styles.words, shift]}>{children}</Animated.View>;
+}
 
-/** A drawn cover, lifted on a shadow while focused, as `Artwork`'s native image is by the system. */
-function DrawnCover({ focused, size, dim, children }: { focused: boolean; size: number; dim?: boolean; children: ReactNode }) {
-  const scale = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    Animated.spring(scale, { toValue: focused ? drawnLift : 1, speed: 18, bounciness: 3, useNativeDriver: true }).start();
-  }, [focused, scale]);
-  useEffect(() => () => scale.stopAnimation(), [scale]);
-  return <Animated.View style={[{ width: size, height: size, borderRadius: tv.radius, transform: [{ scale }] }, focused && liftShadow, dim && drawnStyles.dim]}>
-    {children}
+/** Native artwork lifts itself. A made cover lifts as one piece, including its name. */
+function CoverFrame({ focused, drawn, size, height, circle, dim, children }: {
+  focused: boolean; drawn: boolean; size: number; height: number; circle?: boolean; dim?: boolean; children: ReactNode;
+}) {
+  const { reduceMotion, increaseContrast } = useTvAccessibility();
+  const styles = useStyles();
+  const lift = useAnimatedStyle(() => ({
+    transform: [{ scale: !drawn || reduceMotion ? 1 : withSpring(focused ? 1.1 : 1, springs.focusLift) }],
+  }));
+  const borderRadius = circle ? size / 2 : tv.radius;
+  return <Animated.View style={[{ width: size, height, borderRadius }, lift, focused && liftShadow]}>
+    <View style={dim && styles.dim}>{children}</View>
+    {focused && <View pointerEvents="none" style={[styles.rim, { borderRadius }, (increaseContrast || reduceMotion) && styles.strongRim]} />}
   </Animated.View>;
 }
 
-const drawnStyles = StyleSheet.create({ dim: { opacity: 0.4 } });
-
 const useStyles = createInkStyles(ink => StyleSheet.create({
   words: { marginTop: 14, gap: 1 },
-  centred: { alignItems: 'center' },
+  dim: { opacity: 0.4 },
+  rim: { ...StyleSheet.absoluteFill, borderWidth: 1, borderColor: colors.focusRing },
+  strongRim: { borderWidth: 3, borderColor: colors.focused },
   centredRow: { justifyContent: 'center' },
   centredText: { textAlign: 'center' },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { ...type.body, fontSize: 26, flexShrink: 1 },
+  title: { ...type.tileTitle, flexShrink: 1 },
   resting: { color: 'rgba(255,255,255,0.86)' },
   dimText: { color: ink.tertiary },
-  subtitle: { ...type.body, fontSize: 26, color: ink.secondary },
+  subtitle: { ...type.tileSubtitle, color: ink.secondary },
 }));

@@ -1,7 +1,9 @@
 import type { ScrobbleService, UserSettings } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue,
+  canToggleScrobbling, choiceSpec, idleStageDefault, idleStageLabel, idleStageNote, idleStageOptions,
+  isChoice, isDeviceChoice, onOff, optionLabel, privacyRowLabel, readIdleStage, scrobbleValue,
+  tvAppearanceLabels,
 } from './settingsModel';
 
 const normalization = [{ value: 'auto', label: 'Automatic' }, { value: 'off', label: 'Off' }] as const;
@@ -63,13 +65,44 @@ describe('isChoice', () => {
     expect(isChoice(undefined)).toBe(false);
     // The device's own are not the account's.
     expect(isChoice('equalizer')).toBe(false);
+    expect(isChoice('idleStage')).toBe(false);
   });
 
   it('knows the settings that belong to the device', () => {
     expect(isDeviceChoice('equalizer')).toBe(true);
     expect(isDeviceChoice('crossfade')).toBe(true);
     expect(isDeviceChoice('idleReturn')).toBe(true);
+    expect(isDeviceChoice('idleStage')).toBe(true);
     expect(isDeviceChoice('quality')).toBe(false);
+  });
+});
+
+describe('idleStage, appearance and privacy labels', () => {
+  it('offers Gallery Artwork and Artist Backdrop with an OLED idle stage note', () => {
+    expect(idleStageLabel).toBe('Idle Stage');
+    expect(idleStageDefault).toBe('gallery');
+    expect(idleStageOptions).toEqual([
+      { value: 'gallery', label: 'Gallery Artwork' },
+      { value: 'artist', label: 'Artist Backdrop' },
+    ]);
+    expect(optionLabel(idleStageOptions, 'gallery')).toBe('Gallery Artwork');
+    expect(optionLabel(idleStageOptions, 'artist')).toBe('Artist Backdrop');
+    expect(idleStageNote).toContain('OLED');
+    expect(readIdleStage('artist')).toBe('artist');
+    expect(readIdleStage('gallery')).toBe('gallery');
+    expect(readIdleStage('unknown')).toBe('gallery');
+    expect(readIdleStage(undefined)).toBe('gallery');
+  });
+
+  it('exposes crisp Title Case labels for TV Appearance and distinct privacy rows', () => {
+    expect(tvAppearanceLabels).toEqual({
+      backgroundBlur: 'Background Blur',
+      vibrantBackdrop: 'Vibrant Backdrop',
+      idleStage: 'Idle Stage',
+    });
+    expect(privacyRowLabel('shareActivity')).toBe('Share Listening History');
+    expect(privacyRowLabel('shareNowPlaying')).toBe('Share Now Playing');
+    expect(privacyRowLabel('shareActivity')).not.toBe(privacyRowLabel('shareNowPlaying'));
   });
 });
 
@@ -98,5 +131,4 @@ describe('row values', () => {
     expect(canToggleScrobbling(service({ needsAttention: true }))).toBe(false);
     expect(canToggleScrobbling(service({ connected: false }))).toBe(false);
   });
-
 });

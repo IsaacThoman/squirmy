@@ -1,3 +1,5 @@
+import { cleanA11yLabel } from './format';
+
 /**
  * What the remote's Menu button does on a tab's first page, kept apart from the views so it can
  * be tested. With the sidebar open it collapses the sidebar and focus goes back to the page, as
@@ -17,4 +19,10 @@ export function sidebarMenuPress({ open, owned, scrolled }: {
   if (open) return 'close';
   if (owned) return 'owner';
   return scrolled ? 'scrollToTop' : 'open';
+}
+
+/** Clean spoken label for the collapsed sidebar pill. */
+export function sidebarPillLabel(tabLabel?: string | null): string {
+  const cleanTab = cleanA11yLabel([tabLabel]);
+  return cleanTab ? `${cleanTab}, open the sidebar` : 'Open the sidebar';
 }

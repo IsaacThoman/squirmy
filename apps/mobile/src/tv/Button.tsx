@@ -2,11 +2,16 @@ import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-na
 import { nativeTVButton } from '../../modules/tv-menu';
 import { Icon } from '../ui';
 import { Focusable } from './Focusable';
+import { cleanA11yLabel } from './format';
 import type { MenuAction } from './Menu';
 import { colors, type } from './theme';
 
 /** The native view, resolved once; null in a build without it. */
 const NativeButton = nativeTVButton();
+
+function spoken(label?: string) {
+  return label ? cleanA11yLabel([label]) : undefined;
+}
 
 type Props = {
   label?: string;
@@ -14,6 +19,7 @@ type Props = {
   icon?: string;
   /** What VoiceOver says, for a button without a label. */
   accessibilityLabel?: string;
+  activeDot?: boolean;
   onPress: () => void;
   onLongPress?: () => void;
   disabled?: boolean;
@@ -30,11 +36,11 @@ type Props = {
  * The TV's button: a frosted platter that turns white with dark ink when focused and grows a
  * little, as the system's buttons do.
  */
-export function Button({ label, icon, accessibilityLabel, onPress, onLongPress, disabled, hasTVPreferredFocus, prominent, active, style, onFocus }: Props) {
+export function Button({ label, icon, accessibilityLabel, activeDot, onPress, onLongPress, disabled, hasTVPreferredFocus, prominent, active, style, onFocus }: Props) {
   const round = !label;
   return <Focusable
     accessibilityRole="button"
-    accessibilityLabel={accessibilityLabel ?? label}
+    accessibilityLabel={spoken(accessibilityLabel ?? label)}
     accessibilityState={{ disabled }}
     onPress={disabled ? undefined : onPress}
     onLongPress={onLongPress}
@@ -50,11 +56,14 @@ export function Button({ label, icon, accessibilityLabel, onPress, onLongPress, 
     ]}
   >
     {({ focused }) => {
-      const ink = focused ? colors.onFocused : active ? colors.accent : colors.text;
-      return <View style={styles.content}>
-        {icon && <Icon name={icon} size={round ? 34 : 30} color={ink} />}
-        {label && <Text numberOfLines={1} style={[styles.label, { color: ink }]}>{label}</Text>}
-      </View>;
+      const ink = focused ? colors.onFocused : active ? colors.liked : colors.text;
+      return <>
+        <View style={styles.content}>
+          {icon && <Icon name={icon} size={round ? 34 : 30} color={ink} />}
+          {label && <Text numberOfLines={1} style={[styles.label, { color: ink }]}>{label}</Text>}
+        </View>
+        {activeDot && <View pointerEvents="none" style={[styles.dot, focused && styles.dotFocused]} />}
+      </>;
     }}
   </Focusable>;
 }
@@ -66,6 +75,8 @@ const styles = StyleSheet.create({
   content: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   label: { ...type.callout, fontWeight: '600' },
   disabled: { opacity: 0.4 },
+  dot: { position: 'absolute', alignSelf: 'center', bottom: 6, width: 6, height: 6, borderRadius: 3, backgroundColor: colors.text },
+  dotFocused: { backgroundColor: colors.onFocused },
   nativePill: { height: 72, minWidth: 216 },
   nativeRound: { width: 66, height: 66 },
 });
@@ -82,6 +93,7 @@ type SystemProps = {
   label?: string;
   icon?: string;
   accessibilityLabel?: string;
+  activeDot?: boolean;
   prominent?: boolean;
   /** A toggle that is on, such as Shuffle: a lighter platter with dark ink while resting. */
   selected?: boolean;
@@ -98,17 +110,18 @@ type SystemProps = {
  * The system's own button, with tvOS's focus motion; a round icon button without a label.
  * Builds without the native view fall back to `Button`.
  */
-export function SystemButton({ label, icon, accessibilityLabel, prominent, selected, tint, disabled, onPress, menu, width }: SystemProps) {
+export function SystemButton({ label, icon, accessibilityLabel, activeDot, prominent, selected, tint, disabled, onPress, menu, width }: SystemProps) {
   const round = !label;
   if (!NativeButton) {
-    return <Button label={label} icon={icon} accessibilityLabel={accessibilityLabel} prominent={prominent || selected} disabled={disabled}
+    return <Button label={label} icon={icon} accessibilityLabel={accessibilityLabel} activeDot={activeDot} prominent={prominent || selected} disabled={disabled}
       onPress={onPress ?? (() => undefined)} />;
   }
   return <NativeButton
-    accessibilityLabel={accessibilityLabel ?? label}
+    accessibilityLabel={spoken(accessibilityLabel ?? label)}
     title={label}
     systemImage={icon}
     prominent={prominent}
+    activeDot={activeDot}
     selected={selected}
     accessibilityState={selected === undefined ? undefined : { selected }}
     tint={tint}

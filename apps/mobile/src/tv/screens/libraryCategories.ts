@@ -1,6 +1,7 @@
 import { plural } from '@squirmy/client-core';
 import type { LibrarySort } from '@squirmy/contracts';
 import { sortNames, sortOptions, type SortName } from '../../library/sorting';
+import { genreTitle } from '../format';
 
 /**
  * The Library's categories, listed down its left side as the system's music app lists its own:
@@ -20,9 +21,9 @@ export const categories: readonly Category[] = [
   { id: 'songs', title: 'Songs', icon: 'music.note' },
 ];
 
-export const serverCategory: Category = { id: 'server', title: 'On this server', icon: 'music.note.house' };
+export const serverCategory: Category = { id: 'server', title: 'On This Server', icon: 'music.note.house' };
 
-export const genreCategory = (name: string): Category => ({ id: `genre:${name}`, title: name, icon: 'guitars' });
+export const genreCategory = (name: string): Category => ({ id: `genre:${name}`, title: genreTitle(name), icon: 'guitars' });
 
 export const genreOf = (id: CategoryId): string | null => (id.startsWith('genre:') ? id.slice('genre:'.length) : null);
 
@@ -38,6 +39,15 @@ export function categorySorts(id: CategoryId): SortName[] {
     case 'server': return sortNames.filter(name => name !== 'Recently played');
     case 'songs': return sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
     default: return [];
+  }
+}
+
+/** Display title for a sort choice in TV menus, in Title Case. */
+export function sortLabel(name: SortName): string {
+  switch (name) {
+    case 'Recently played': return 'Recently Played';
+    case 'Recently added': return 'Recently Added';
+    default: return name;
   }
 }
 
@@ -57,6 +67,16 @@ export function listSort(name: SortName): LibrarySort {
 
 /** "12 albums", or "60+ albums" for a list with more pages still to load, whose count would undercount. */
 export function countLabel(count: number, complete: boolean, one: string, many?: string): string {
-  if (!complete) return `${count.toLocaleString()}+ ${many ?? `${one}s`}`;
+  if (!complete) return `${count.toLocaleString('en-US')}+ ${many ?? `${one}s`}`;
   return plural(count, one, many);
+}
+
+/**
+ * Subtitle for the Playlists category: suppresses `"0 playlists"` when built-in collections
+ * (Liked Songs, Recently Played) are shown, while showing `"1 playlist"` / `"N playlists"` once
+ * user playlists exist.
+ */
+export function playlistsSubtitle(count: number, hasBuiltins: boolean, complete = true): string | null {
+  if (count === 0 && hasBuiltins) return null;
+  return countLabel(count, complete, 'playlist');
 }

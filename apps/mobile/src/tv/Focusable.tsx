@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
 import {
-  Animated, Easing, Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle,
+  Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle,
 } from 'react-native';
-import { liftShadow, tv } from './theme';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { useTvAccessibility } from './appearance';
+import { liftShadow, springs, tv } from './theme';
 
 export type FocusState = { focused: boolean; pressed: boolean };
 
@@ -47,25 +49,24 @@ export function Focusable(
   // from whatever opens later, such as the sidebar or a menu.
   const [placed, setPlaced] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const growth = useRef(new Animated.Value(1)).current;
-  const target = pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
-
+  const { reduceMotion } = useTvAccessibility();
+  const growth = useSharedValue(1);
+  const liftAnimation = useAnimatedStyle(() => ({ transform: [{ scale: growth.value }] }));
   useEffect(() => {
-    if (pressed) {
-      Animated.timing(growth, { toValue: target, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
-    } else {
-      Animated.spring(growth, { toValue: target, speed: 18, bounciness: 4, useNativeDriver: true }).start();
-    }
-  }, [growth, pressed, target]);
+    const target = pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
+    growth.set(reduceMotion ? 1 : withSpring(target, pressed ? springs.focusPress : springs.focusLift));
+  }, [focused, growth, pressed, reduceMotion, scale]);
+
+  const attach = useCallback((value: ComponentRef<typeof Pressable> | null) => {
+    node.current = value as FocusTarget | null;
+    if (typeof ref === 'function') ref(value);
+    else if (ref) ref.current = value;
+  }, [ref]);
 
   const state = { focused, pressed };
   const lift = typeof liftStyle === 'function' ? liftStyle(state) : liftStyle;
   return <Pressable
-    ref={value => {
-      node.current = value as FocusTarget | null;
-      if (typeof ref === 'function') ref(value);
-      else if (ref) ref.current = value;
-    }}
+    ref={attach}
     {...props}
     // A long press is the context menu's (see `Menu`); without a handler of its own, its release would also press.
     onLongPress={props.onLongPress ?? noop}
@@ -82,6 +83,7 @@ export function Focusable(
     }}
     onBlur={event => {
       setFocused(false);
+      setPressed(false);
       onFocusChange?.(false);
       onBlur?.(event);
     }}
@@ -96,7 +98,7 @@ export function Focusable(
     // The system's parallax would scale the whole box; the lift here scales only `liftStyle`.
     tvParallaxProperties={{ enabled: false }}
   >
-    <Animated.View style={[lift, { transform: [{ scale: growth }] }, shadow && focused && styles.shadow]}>
+    <Animated.View style={[lift, liftAnimation, shadow && focused && styles.shadow]}>
       {typeof children === 'function' ? children(state) : children}
     </Animated.View>
   </Pressable>;

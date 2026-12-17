@@ -1,4 +1,5 @@
-import { queryKeys, type PlaylistSummary, type TrackSummary } from '@squirmy/contracts';
+import type { SleepTimerChoice } from '@squirmy/client-core';
+import { queryKeys, type PlaylistSummary, type SleepTimerRequest, type TrackSummary } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { createContext, createElement, useCallback, useContext, useMemo, useRef, type ReactNode } from 'react';
@@ -15,16 +16,24 @@ import { pageHref, type Page } from '../library/links';
 import { tabIn } from '../library/tabs';
 import { trackActionKey, useTrackActions, type TrackActionOptions } from '../library/trackActions';
 import { playbackStatus } from '../player/usePlaybackStatus';
+import { cleanA11yLabel } from './format';
 import type { MenuAction } from './Menu';
-import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import {
+  choicesMenu, chosenCredit, chosenOption, chosenPlaylist, chosenSleepTimer, libraryActionLabel, nowPlayingMenu,
+  playlistSubmenu, rowMenu, sleepTimerSubmenu, tvMenuTitle, tvTrackActions, tvTrackMenuEntries,
+  type SleepTimerMenuState,
+} from './menuModel';
 
-export { choicesMenu, chosenOption, chosenPlaylist, playlistSubmenu, rowMenu };
+export {
+  choicesMenu, chosenOption, chosenPlaylist, chosenSleepTimer, libraryActionLabel, nowPlayingMenu,
+  playlistSubmenu, rowMenu, sleepTimerSubmenu, tvMenuTitle, tvTrackMenuEntries,
+};
 
 const noPlaylists: PlaylistSummary[] = [];
 const OwnPlaylistsContext = createContext<PlaylistSummary[]>(noPlaylists);
 
 /**
- * The viewer's own playlists, for every menu's Add to playlist, read once for the app rather
+ * The viewer's own playlists, for every menu's Add to Playlist, read once for the app rather
  * than by each row that has a menu.
  */
 export function OwnPlaylistsProvider({ children }: { children: ReactNode }) {
@@ -54,48 +63,161 @@ export function useOpenPage() {
 export function useAddToPlaylist() {
   const playlists = usePlaylistActions();
   return (playlist: PlaylistSummary, tracks: readonly TrackSummary[], what: string) => {
+    const target = cleanA11yLabel([what]);
     playlists.add(playlist, tracks).then(
-      result => playbackStatus.report({ message: result.skipped ? `“${playlist.name}” already has ${what}` : `Added ${what} to “${playlist.name}”` }),
-      () => playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` }),
+      result => playbackStatus.report({
+        message: result.skipped
+          ? cleanA11yLabel([`“${playlist.name}” already has`, target])
+          : cleanA11yLabel(['Added', target, 'to', `“${playlist.name}”`]),
+      }),
+      () => playbackStatus.report({
+        message: cleanA11yLabel(['Couldn’t add', target, 'to', `“${playlist.name}”`]),
+      }),
     );
   };
 }
 
-/** A menu of the phone's rows as they are, such as a list's ⋯ (Play next, Add to queue). */
+/** A menu of the phone's rows as they are, such as a list's ⋯ (Play Next, Add to Queue). */
 export function rowsMenu(rows: readonly RowAction[]): { actions: MenuAction[]; onAction: (id: string) => void } {
   return { actions: rowMenu(rows, []), onAction: id => rows[Number(id)]?.onPress() };
 }
 
+/** Optional TV-specific action callbacks accepted by `useTrackMenu` alongside shared `TrackActionOptions`. */
+export type TvTrackMenuOptions = TrackActionOptions & {
+  /** Custom handler for Track Info (defaults to opening the `/track-info` route). */
+  trackInfo?: () => void;
+  /** Handler for Listen Together; when provided, adds Listen Together to the menu. */
+  listenTogether?: () => void;
+  /** Whether a Listen Together session is currently active. */
+  listeningTogether?: boolean;
+  /** Custom handler for Start Radio / Similar Songs. */
+  startRadio?: () => void;
+};
+
 /**
- * A song's context menu, the phone's song menu in the system's glass menu: play, queue, the
- * heart, the stars (for a user who shows ratings), radio, similar songs, its album and artist, a playlist,
- * its credits, and removing it from the playlist it is in.
+ * A song's context menu, the phone's song menu in the system's glass menu: queue, the
+ * heart, the stars (for a user who shows ratings), radio, similar songs, its album and artist,
+ * a playlist, its credits, and removing or blocking it (without redundant Play / Play Now).
  */
-export function useTrackMenu(track: TrackSummary | undefined, options: TrackActionOptions = {}): { actions: MenuAction[]; onAction: (id: string) => void } {
-  // The page the song is shown on is not offered again (Go to album on its own album page).
+export function useTrackMenu(track: TrackSummary | undefined, options: TvTrackMenuOptions = {}): { actions: MenuAction[]; onAction: (id: string) => void } {
+  // The page the song is shown on is not offered again (Go to Album on its own album page).
   const base = tvTrackActions(useTrackActions(track, options));
   const playlists = useOwnPlaylists();
   const open = useOpenPage();
   const add = useAddToPlaylist();
   const router = useRouter();
-  // Keyed with the page too: a song by two artists has a Go to artist for each.
-  const actions: MenuAction[] = base.map(action => action.id === 'playlist' ? playlistSubmenu(playlists)
-    : action.id === 'credits' && track ? creditsSubmenu(track) : trackMenuEntry(action));
+  const entries = tvTrackMenuEntries(base, playlists, track);
+  const actions: MenuAction[] = options.listenTogether
+    ? insertBeforeDestructive(entries, {
+      id: 'listenTogether',
+      title: options.listeningTogether ? 'Listening Together' : 'Listen Together',
+      image: 'person.2.fill',
+    })
+    : entries;
+
   const onAction = (id: string) => {
     if (!track) return;
+    if (id === 'listenTogether') return options.listenTogether?.();
+    if (id === 'startRadio') return options.startRadio?.();
     const playlist = chosenPlaylist(id, playlists);
     if (playlist) return add(playlist, [track], `“${track.title}”`);
     const credited = chosenCredit(id, track);
     if (credited) return open('artist', credited);
     // Rating's stars are a submenu: what was chosen may be one of them.
     const action = base.flatMap(item => [item, ...item.children ?? []]).find(item => trackActionKey(item) === id);
-    if (!action) return;
+    if (!action) {
+      if (id === 'info') options.trackInfo?.();
+      return;
+    }
+    if (action.id === 'similarSongs' && options.startRadio) return options.startRadio();
+    if (action.id === 'info') {
+      if (options.trackInfo) return options.trackInfo();
+      if (action.href) return router.push(action.href);
+      return;
+    }
     action.run?.();
     if (action.page) open(action.page.page, action.page.id);
-    // Track info is a panel of the TV's own, at the same route as the phone's sheet.
-    else if (action.id === 'info' && action.href) router.push(action.href);
   };
   return { actions, onAction };
+}
+
+/** Options for Now Playing's compact 3-group `⋯` menu (`useNowPlayingMenu`). */
+export type NowPlayingMenuOptions = TrackActionOptions & {
+  /** Sleep timer state and handler when the device can set a timer. */
+  sleep?: (SleepTimerMenuState & {
+    choices: readonly SleepTimerChoice[];
+    onSelect: (request: SleepTimerRequest | null) => void;
+  }) | null;
+  /** Handler for Listen Together; when provided, adds Listen Together to Group 2. */
+  listenTogether?: (() => void) | null;
+  /** Whether a Listen Together session is currently active. */
+  listeningTogether?: boolean;
+  /** Custom handler for Track Info (defaults to opening the `/track-info` route). */
+  trackInfo?: (() => void) | null;
+  /** Custom handler for Start Radio (defaults to opening the song's Similar Songs page). */
+  startRadio?: (() => void) | null;
+};
+
+/**
+ * Now Playing's `⋯` menu, organized into three tight inline groups (Library/Playlist,
+ * Navigation/Info/Session, Destructive) with Title Case labels, no redundant Play entry,
+ * and callbacks for Listen Together and Track Info.
+ */
+export function useNowPlayingMenu(
+  track: TrackSummary | undefined,
+  options: NowPlayingMenuOptions = {},
+): { actions: MenuAction[]; onAction: (id: string) => void } {
+  const base = tvTrackActions(useTrackActions(track, options));
+  const playlists = useOwnPlaylists();
+  const open = useOpenPage();
+  const add = useAddToPlaylist();
+  const router = useRouter();
+
+  const actions = nowPlayingMenu({
+    actions: base,
+    playlists,
+    sleep: options.sleep ?? null,
+    listenTogether: Boolean(options.listenTogether),
+    listeningTogether: options.listeningTogether,
+    startRadio: Boolean(options.startRadio),
+    trackInfo: Boolean(options.trackInfo),
+  });
+
+  const onAction = (id: string) => {
+    if (!track) return;
+    if (id === 'listenTogether') return options.listenTogether?.();
+    if (id === 'startRadio') return options.startRadio?.();
+    if (options.sleep) {
+      const timer = chosenSleepTimer(id, options.sleep.choices);
+      if (timer !== undefined) return options.sleep.onSelect(timer);
+    }
+    const playlist = chosenPlaylist(id, playlists);
+    if (playlist) return add(playlist, [track], `“${track.title}”`);
+    const action = base.flatMap(item => [item, ...item.children ?? []]).find(item => trackActionKey(item) === id);
+    if (!action) {
+      if (id === 'info') {
+        if (options.trackInfo) options.trackInfo();
+        else router.push('/track-info');
+      }
+      return;
+    }
+    if (action.id === 'similarSongs' && options.startRadio) return options.startRadio();
+    if (action.id === 'info') {
+      if (options.trackInfo) return options.trackInfo();
+      if (action.href) return router.push(action.href);
+      return;
+    }
+    action.run?.();
+    if (action.page) open(action.page.page, action.page.id);
+  };
+
+  return { actions, onAction };
+}
+
+function insertBeforeDestructive(entries: readonly MenuAction[], extra: MenuAction): MenuAction[] {
+  const at = entries.findIndex(entry => entry.destructive || entry.id === 'section:block');
+  if (at < 0) return [...entries, extra];
+  return [...entries.slice(0, at), extra, ...entries.slice(at)];
 }
 
 /**
@@ -124,7 +246,7 @@ export function useCollectionMenu() {
       open: href => live.current.router.push(href),
       pin: (collection, pinned) => live.current.pin(collection, pinned),
     });
-    // The playlists submenu stands in for the album's Add to playlist row.
+    // The playlists submenu stands in for the album's Add to Playlist row.
     const addRow = rows.find(row => row.icon === 'text.badge.plus');
     return {
       actions: rowMenu(rows, playlists, addRow?.onPress),
@@ -144,5 +266,5 @@ function addAlbum(item: Collection, playlist: PlaylistSummary, { api, queryClien
   if (!api) return;
   void queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) })
     .then(album => add(playlist, album.discs.flatMap(disc => disc.tracks), `“${item.title}”`),
-      () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
+      () => playbackStatus.report({ message: cleanA11yLabel([`Couldn’t add “${item.title}” to “${playlist.name}”`]) }));
 }
