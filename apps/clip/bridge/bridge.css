@@ -1,0 +1,121 @@
+:root {
+  --bg: #f6f5fa;
+  --card: #ffffff;
+  --border: rgba(20, 16, 36, 0.1);
+  --text: #16141f;
+  --muted: #5d5870;
+  --accent: #5b439e;
+  --accent-hover: #4c3787;
+  --accent-ink: #ffffff;
+  --pill-bg: rgba(91, 67, 158, 0.09);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f0e14;
+    --card: #191722;
+    --border: rgba(255, 255, 255, 0.1);
+    --text: #f3f1fb;
+    --muted: #a6a0bc;
+    --accent: #8b74f2;
+    --accent-hover: #9d89f6;
+    --accent-ink: #0f0d18;
+    --pill-bg: rgba(139, 116, 242, 0.16);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.card {
+  width: 100%;
+  max-width: 400px;
+  padding: 32px 28px;
+  border-radius: 22px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  text-align: center;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+}
+
+.mark {
+  display: inline-flex;
+  color: var(--accent);
+  margin-bottom: 14px;
+}
+
+h1 {
+  margin: 0 0 10px;
+  font-size: 1.45rem;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.message {
+  margin: 0;
+  font-size: 0.96rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.host {
+  margin: 16px auto 0;
+  display: inline-block;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  color: var(--text);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.88rem;
+  word-break: break-all;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-top: 22px;
+  padding: 13px 18px;
+  border-radius: 13px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.98rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.button:hover {
+  background: var(--accent-hover);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.note {
+  margin: 16px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+[hidden] {
+  display: none !important;
+}

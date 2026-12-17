@@ -5,7 +5,7 @@ import {
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { renderSVG } from 'uqr'
 import { z } from 'zod'
-import { getConfig } from '../../config.js'
+import { getConfig, isPublicHostname } from '../../config.js'
 import { requireUser } from '../../lib/auth.js'
 import { badRequest, conflict } from '../../lib/errors.js'
 import { addressKey } from '../../lib/proxy.js'
@@ -31,7 +31,18 @@ function linkFor(request: FastifyRequest, token: string): JamLink {
     && ['0.0.0.0', '::'].includes(config.HOST)) {
     base.hostname = discoverLanIpv4()[0] ?? base.hostname
   }
-  const url = new URL(`/jam/${token}`, base.origin).href
+  const bridge = config.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL
+  const canBridge = Boolean(
+    bridge && !config.SQUIRMY_IOS_APP_CLIP_PARENT_ID
+    && base.protocol === 'https:' && isPublicHostname(base.hostname)
+    && base.origin !== bridge,
+  )
+  const authority = base.port && base.port !== '443'
+    ? `${base.hostname.toLowerCase()}:${base.port}`
+    : base.hostname.toLowerCase()
+  const url = canBridge
+    ? new URL(`/s/${authority}/${token}`, bridge).href
+    : new URL(`/jam/${token}`, base.origin).href
   const svg = renderSVG(url, { ecc: 'M', border: 4, pixelSize: 8, whiteColor: '#fff' })
   return { url, qrCodeDataUrl: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` }
 }

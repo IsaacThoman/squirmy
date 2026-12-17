@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <title>Listen Together — Squirmy</title>
+  <link rel="stylesheet" href="/bridge.css">
+  <script type="module" src="/bridge.js"></script>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+        <rect width="48" height="48" rx="12" fill="currentColor" opacity="0.14"/>
+        <path d="M19 31.5a3.5 3.5 0 1 1-2-3.16V17.4c0-.76.53-1.42 1.28-1.57l12.4-2.48A1.6 1.6 0 0 1 32.6 14.9v13.1a3.5 3.5 0 1 1-2-3.16V18.4l-11.6 2.32v10.78Z" fill="currentColor"/>
+      </svg>
+    </div>
+    <h1 id="title">Listen Together</h1>
+    <p id="message" class="message">Scan a host’s Listen Together code or open their link to control the music.</p>
+    <p id="host" class="host" hidden></p>
+    <a id="open" class="button" rel="noopener noreferrer" hidden>Open Web Remote</a>
+    <p id="note" class="note" hidden>Squirmy servers are self-hosted. Continue only if you recognize this address.</p>
+    <noscript>
+      <p class="note">JavaScript is required to read the destination server from this link.</p>
+    </noscript>
+  </main>
+</body>
+</html>
