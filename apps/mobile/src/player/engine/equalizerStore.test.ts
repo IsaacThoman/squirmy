@@ -1,5 +1,7 @@
+import { automaticParametricPreamp } from '@squirmy/client-core';
+import type { ParametricEqualizerProfile } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { chooseEqualizer, defaultEqualizer, editableCurve, equalizerCurve } from './equalizer';
+import { chooseEqualizer, defaultEqualizer, editableCurve, equalizerCurve, parametricPreview } from './equalizer';
 import {
   activeDevice, connectEqualizer, equalizerState, forgetOutput, previewEqualizer, saveOutput, setEqualizerProfiles,
   setOutputPort, setStoredEqualizer, storedEqualizer,
@@ -16,6 +18,18 @@ vi.mock('../../data/accountStorage', () => ({
 
 const drive = { id: '01955032-ff35-7000-8000-5433a59dcd44', name: 'Drive', bandsDb: [5, 4, 3, 2, 1, 0, 1, 2, 3, 4], preampDb: null };
 const quiet = { id: '01955032-ff35-7000-8000-5433a59dcd45', name: 'Quiet', bandsDb: [2, 1, 0, 0, 0, 1, 0, 0, 0, 0], preampDb: -4 };
+const hd650: ParametricEqualizerProfile = {
+  id: '01955032-ff35-7000-8000-5433a59dcd46',
+  name: 'HD 650',
+  mode: 'parametric',
+  filters: [
+    { type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 },
+    { type: 'peaking', frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+    { type: 'highshelf', frequencyHz: 10000, gainDb: 1.5, q: 0.71, enabled: false },
+  ],
+  preampDb: null,
+  source: 'oratory1990',
+};
 const car = { uid: 'car', icon: 'car.fill', name: 'Stereo', color: '#BE406C' };
 const buds = { uid: 'buds', icon: 'airpods', name: 'Stereo', color: '#138370' };
 
@@ -70,5 +84,46 @@ describe('equalizer assignments', () => {
     expect(storedEqualizer()).toEqual(chosen);
     expect(editableCurve(chosen, equalizerState().profiles)).toEqual({ bandsDb: drive.bandsDb, preampDb: null });
     expect(chooseEqualizer(chosen, 'custom')).toEqual(old);
+  });
+
+  it('plays parametric profiles and parametric previews, caches them offline and switches back cleanly', () => {
+    connectEqualizer('parametric-user');
+    setEqualizerProfiles('parametric-user', [drive, hd650]);
+    const setEqualizer = vi.fn();
+    const stop = followOutputSettings({ equalizer: true, setEqualizer } as never);
+
+    saveOutput({ ...buds, setting: chooseEqualizer(defaultEqualizer, hd650.id) });
+    setOutputPort(buds);
+    expect(setEqualizer).toHaveBeenLastCalledWith({
+      bandsDb: [],
+      preampDb: automaticParametricPreamp(hd650.filters),
+      filters: [
+        { type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 },
+        { type: 'peaking', frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+      ],
+    });
+
+    // Auditioning an AutoEq preview overrides the port until cleared or port changes.
+    previewEqualizer(parametricPreview([{ type: 'peaking', frequencyHz: 3000, gainDb: -4, q: 2 }], -1));
+    expect(setEqualizer).toHaveBeenLastCalledWith({
+      bandsDb: [],
+      preampDb: -1,
+      filters: [{ type: 'peaking', frequencyHz: 3000, gainDb: -4, q: 2 }],
+    });
+    previewEqualizer(null);
+    expect(setEqualizer).toHaveBeenLastCalledWith({
+      bandsDb: [],
+      preampDb: automaticParametricPreamp(hd650.filters),
+      filters: [
+        { type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 },
+        { type: 'peaking', frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+      ],
+    });
+
+    // Cached parametric profiles reload cleanly after reconnecting.
+    connectEqualizer('other-user');
+    connectEqualizer('parametric-user');
+    expect(equalizerState().profiles).toEqual([drive, hd650]);
+    stop();
   });
 });

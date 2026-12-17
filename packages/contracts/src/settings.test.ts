@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyDolbyAtmosMode, changeEqualizerProfiles, DEFAULT_AUDIO_FORMATS, dolbyAtmosFromFormats, EqualizerProfileInput,
-  isDefaultStereoFormats, normalizeAudioFormats, parseUserSettings,
-  ServerSettings, UpdateServerSettings, UpdateUserSettings, UserSettings,
+  applyDolbyAtmosMode, changeEqualizerProfiles, DEFAULT_AUDIO_FORMATS, dolbyAtmosFromFormats, EqualizerProfile,
+  EqualizerProfileInput, isDefaultStereoFormats, isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS,
+  normalizeAudioFormats, parseUserSettings, ServerSettings, UpdateServerSettings, UpdateUserSettings, UserSettings,
 } from './settings.js'
 
 describe('settings patches', () => {
@@ -45,6 +45,52 @@ describe('settings patches', () => {
     for (const bandsDb of [profile.bandsDb.slice(1), [...profile.bandsDb, 0]]) {
       expect(EqualizerProfileInput.safeParse({ ...profile, bandsDb }).success).toBe(false)
     }
+  })
+
+  it('accepts parametric EQ profiles with peaking and shelf filters and keeps graphic profiles compatible', () => {
+    const parametric = {
+      name: '  Sennheiser HD 650  ',
+      mode: 'parametric' as const,
+      preampDb: -6.4,
+      source: 'AutoEq · oratory1990 · over-ear',
+      filters: [
+        { type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.7 },
+        { type: 'peaking' as const, frequencyHz: 200, gainDb: -2.4, q: 1.4 },
+        { type: 'highshelf' as const, frequencyHz: 10_000, gainDb: 1.8, q: 0.7, enabled: false },
+      ],
+    }
+    const parsed = EqualizerProfileInput.parse(parametric)
+    expect(parsed).toEqual({ ...parametric, name: 'Sennheiser HD 650' })
+    expect(isParametricEqualizerProfile(parsed)).toBe(true)
+
+    const graphic = EqualizerProfileInput.parse({ name: 'Car', bandsDb: Array(10).fill(0), preampDb: null })
+    expect(isParametricEqualizerProfile(graphic)).toBe(false)
+
+    const stored = EqualizerProfile.parse({ ...parsed, id: '01955555-5555-7555-8555-555555555555' })
+    expect(isParametricEqualizerProfile(stored)).toBe(true)
+
+    for (const preampDb of [-24, 0, 12, null]) {
+      expect(EqualizerProfileInput.safeParse({ ...parametric, preampDb }).success).toBe(true)
+    }
+    for (const preampDb of [-24.5, 12.5, NaN]) {
+      expect(EqualizerProfileInput.safeParse({ ...parametric, preampDb }).success).toBe(false)
+    }
+    expect(EqualizerProfileInput.safeParse({
+      ...parametric,
+      filters: Array.from({ length: MAX_PARAMETRIC_FILTERS + 1 }, () => parametric.filters[0]),
+    }).success).toBe(false)
+    expect(EqualizerProfileInput.safeParse({
+      ...parametric,
+      filters: [{ type: 'peaking', frequencyHz: 5, gainDb: 2, q: 1 }],
+    }).success).toBe(false)
+    expect(EqualizerProfileInput.safeParse({
+      ...parametric,
+      filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 25, q: 1 }],
+    }).success).toBe(false)
+    expect(EqualizerProfileInput.safeParse({
+      ...parametric,
+      filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 2, q: 0.05 }],
+    }).success).toBe(false)
   })
 
   it('bounds the profile list without preventing edits or deletion at capacity', () => {

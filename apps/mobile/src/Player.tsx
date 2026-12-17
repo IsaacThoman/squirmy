@@ -34,6 +34,7 @@ import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { usePlaybackStatus } from './player/usePlaybackStatus';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
+import { useShowTransportModes } from './player/transportModes';
 import { useVolumeSlider } from './player/volume';
 import { FormatPill } from './FormatPill';
 import { PredictiveBack } from '../modules/now-playing';
@@ -535,7 +536,7 @@ function NowPlaying() {
                     {...layerAccess(!controlsHidden)}
                     onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                     onTouchStart={() => lyricsPage.current?.touchControls()}>
-                    <Transport entryId={currentId} compact={smallScreen} page={page} onToggle={togglePage}
+                    <Transport entryId={currentId} compact={smallScreen} narrow={contentWidth < 380} page={page} onToggle={togglePage}
                       onDevices={() => pushSheet(router, '/devices')} />
                   </Animated.View>
                 </GestureDetector>
@@ -1149,10 +1150,11 @@ const StreamFormat = memo(function StreamFormat() {
   return <FormatPill format={format} onPress={() => pushSheet(router, '/track-info')} />;
 });
 
-function Transport({ entryId, compact, page, onToggle, onDevices }: {
+function Transport({ entryId, compact, narrow, page, onToggle, onDevices }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
   compact: boolean;
+  narrow: boolean;
   page: PlayerPage;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
@@ -1165,6 +1167,7 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
   const { output, volume, remote, detached } = usePlaybackOutput();
   const actions = usePlaybackActions();
   const loading = useLoading();
+  const showModes = useShowTransportModes();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   const deviceName = detached ? DETACHED_LABEL : output.name;
   const highlighted = remote || detached;
@@ -1172,6 +1175,7 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
   const detailed = page !== 'player';
   // The queue wants more of it: the transport folds into one row (`compactTransport`).
   const folded = page === 'queue';
+  const skipSize: SkipSize = !showModes ? 'full' : narrow ? 'narrow' : 'modes';
   const lyricsButton = <IconButton icon="quote.bubble" accessibilityLabel={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} width="wide"
     color={page === 'lyrics' ? undefined : colors.onSurface}
     selected={page === 'lyrics'} variant={page === 'lyrics' ? 'tonal' : 'standard'} onPress={() => onToggle('lyrics')} />;
@@ -1197,10 +1201,12 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
           </View>
           {queueButton}
         </Animated.View> : <Animated.View key="full" entering={transportIn} exiting={transportOut}>
-          <View style={[styles.transportButtons, (compact || detailed) && styles.transportButtonsCompact]}>
-            {previous('full')}
+          <View style={[styles.transportButtons, (compact || detailed) && styles.transportButtonsCompact, showModes && styles.transportButtonsWithModes]}>
+            {showModes && <TransportShuffleButton />}
+            {previous(skipSize)}
             {play('large')}
-            {next('full')}
+            {next(skipSize)}
+            {showModes && <TransportRepeatButton />}
           </View>
           {/* This phone's volume, or another device's: the session's either way. A device that went away has none to set. */}
           {!output.reconnecting && !detailed && <View style={styles.volumeRow}>
@@ -1226,6 +1232,45 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
       </LayoutAnimationConfig>
     </View>
   );
+}
+
+/** Shuffle in the transport row; reads modes alone so toggling never re-renders the transport. */
+function TransportShuffleButton() {
+  const colors = useM3Colors();
+  const { shuffle } = usePlaybackModes();
+  const actions = usePlaybackActions();
+  return <IconButton
+    icon="shuffle"
+    accessibilityLabel="Shuffle"
+    accessibilityRole="togglebutton"
+    selected={shuffle}
+    variant={shuffle ? 'tonal' : 'standard'}
+    color={shuffle ? undefined : colors.onSurfaceVariant}
+    onPress={() => {
+      (shuffle ? haptics.toggleOff : haptics.toggleOn)();
+      actions.toggleShuffle();
+    }}
+  />;
+}
+
+/** Repeat in the transport row (off, all, one). */
+function TransportRepeatButton() {
+  const colors = useM3Colors();
+  const { repeat } = usePlaybackModes();
+  const actions = usePlaybackActions();
+  const active = repeat !== 'off';
+  const label = repeat === 'one' ? 'Repeat, one song' : repeat === 'all' ? 'Repeat, all' : 'Repeat, off';
+  return <IconButton
+    icon={repeat === 'one' ? 'repeat.1' : 'repeat'}
+    accessibilityLabel={label}
+    selected={active}
+    variant={active ? 'tonal' : 'standard'}
+    color={active ? undefined : colors.onSurfaceVariant}
+    onPress={() => {
+      (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)();
+      actions.cycleRepeat();
+    }}
+  />;
 }
 
 /** The transport's two layouts swap by Material's fade through: out quickly, then in. */
@@ -1265,6 +1310,8 @@ function atTone(color: string, tone: number): string {
  */
 const skipSizes = {
   full: { width: iconButtonSizes.m.widths.wide, height: iconButtonSizes.m.height, icon: 32, pressed: iconButtonSizes.m.pressed },
+  modes: { width: iconButtonSizes.m.widths.default, height: iconButtonSizes.m.height, icon: 28, pressed: iconButtonSizes.m.pressed },
+  narrow: { width: iconButtonSizes.m.widths.narrow, height: iconButtonSizes.m.height, icon: 26, pressed: iconButtonSizes.m.pressed },
   compact: { width: iconButtonSizes.s.widths.wide + 4, height: iconButtonSizes.s.height + 4, icon: 24, pressed: iconButtonSizes.s.pressed },
 } as const;
 type SkipSize = keyof typeof skipSizes;
@@ -1308,6 +1355,8 @@ const styles = StyleSheet.create({
   inlineTime: { minWidth: 40 },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginTop: 12, marginBottom: 16 },
   transportButtonsCompact: { marginTop: 4, marginBottom: 8 },
+  // Matches `actions` below so Shuffle and Repeat align with the lyrics and queue buttons.
+  transportButtonsWithModes: { justifyContent: 'space-between', gap: 0, marginHorizontal: -8 },
   volumeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4 },
   volumeSlider: { flex: 1 },
   actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, marginHorizontal: -8 },

@@ -14,9 +14,11 @@ import {
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
+import { setShowTransportModes, transportModesLabel, transportModesSupporting, useShowTransportModes } from '../player/transportModes';
 import { audioFormatRules, audioFormatSummary } from '../audioFormats';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { useAccount } from './AccountProvider';
+import { AndroidAutoEqSheet } from './AndroidAutoEqSheet';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import { ActionItem, ChoiceItem, Note, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
@@ -61,12 +63,14 @@ export function SettingsScreen() {
   const lastFm = screen.lastFm;
   const boosts = useNormalizationBoosts();
   const equalizerAvailable = useEqualizerAvailable();
+  const [showAutoEq, setShowAutoEq] = useState(false);
   const [equalizer, setEqualizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   // Beside a crossfade that is on, which they shape.
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
+  const showTransportModes = useShowTransportModes();
 
   return <SettingsPage title="Settings" onBack={() => closeSheet(router)}>
     {settings ? <>
@@ -82,10 +86,15 @@ export function SettingsScreen() {
         {/* The selected profile stays on this device. Its curve follows the account. */}
         {equalizerAvailable && <ChoiceItem headline="Equalizer" value={equalizer.profileId ?? equalizer.preset} options={equalizerChoices(settings.equalizerProfiles)} note={equalizerNote}
           onChange={value => setEqualizer(chooseEqualizer(equalizer, value))} />}
+        {equalizerAvailable && <ActionItem headline="AutoEq headphone presets" icon="headphones" supporting="Find headphones or paste Equalizer APO text"
+          onPress={() => setShowAutoEq(true)} />}
         {crossfadeAvailable && <ChoiceItem headline="Crossfade" value={crossfade} options={crossfadeOptions} note={crossfadeNote} onChange={setCrossfade} stops />}
         {smartAvailable && <SwitchItem headline={smartTransitionsLabel} supporting={copy.smartTransitions}
           value={smartTransitions} onChange={setSmartTransitions} />}
+        <SwitchItem headline={transportModesLabel} supporting={transportModesSupporting}
+          value={showTransportModes} onChange={setShowTransportModes} />
       </SettingsSection>
+      {equalizerAvailable && showAutoEq && <AndroidAutoEqSheet onClose={() => setShowAutoEq(false)} />}
       {equalizerAvailable && equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
       <SettingsSection title="Streaming quality">
         <ChoiceItem headline="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} note={qualityNote}

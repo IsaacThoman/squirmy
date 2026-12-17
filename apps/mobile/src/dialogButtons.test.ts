@@ -29,6 +29,7 @@ describe('sentenceCase', () => {
     expect(sentenceCase('Bass Boost')).toBe('Bass boost');
     expect(sentenceCase('Late Night')).toBe('Late night');
     expect(sentenceCase('Data Saver')).toBe('Data saver');
+    expect(sentenceCase('Shuffle and Repeat')).toBe('Shuffle and repeat');
     expect(sentenceCase('Share Listening Activity')).toBe('Share listening activity');
   });
 

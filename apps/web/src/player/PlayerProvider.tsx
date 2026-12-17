@@ -21,9 +21,9 @@ import { useEventCallback } from '@/lib/use-event-callback'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
 import { useRealtime } from '@/realtime/realtime-context'
-import { getAudioSettings, outputEqualizer, readOutputKey, subscribeAudioSettings } from './audio-settings'
+import { getAudioSettings, getEqualizerPreview, outputEqualizer, readOutputKey, subscribeAudioSettings } from './audio-settings'
 import { useEngine, useOutputDevice } from './engine/engine-context'
-import { eqGains } from './engine/equalizer'
+import { equalizerCurve } from './engine/equalizer'
 import { AUDIO_BLOCKED_MESSAGE } from './engine/errors'
 import type { BrowserEngine } from './engine/types'
 import { MediaSessionAdapter, mediaArtwork, type MediaSessionTrack } from './engine/media-session'
@@ -159,8 +159,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const profiles = settings?.equalizerProfiles
   useEffect(() => {
     const apply = () => {
+      const preview = getEqualizerPreview()
+      if (preview !== null) {
+        engine.setEqualizer(preview)
+        return
+      }
       const { equalizer } = outputEqualizer(getAudioSettings(), outputKey, profiles)
-      engine.setEqualizer(eqGains(equalizer), equalizer.preset === 'custom' ? equalizer.preampDb : null)
+      engine.setEqualizer(equalizerCurve(equalizer))
     }
     apply()
     return subscribeAudioSettings(apply)

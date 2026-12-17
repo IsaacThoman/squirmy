@@ -26,6 +26,8 @@ services:
       # Optional, for a signed iOS build with this domain in its App Clip entitlements.
       SQUIRMY_IOS_APP_CLIP_PARENT_ID: ${SQUIRMY_IOS_APP_CLIP_PARENT_ID:-}
       SQUIRMY_IOS_APP_STORE_ID: ${SQUIRMY_IOS_APP_STORE_ID:-}
+      # Optional HTTPS App Clip launch host (for example https://jam.squirmy.fm).
+      SQUIRMY_IOS_APP_CLIP_BRIDGE_URL: ${SQUIRMY_IOS_APP_CLIP_BRIDGE_URL:-}
       SQUIRMY_LAN_DISCOVERY: ${SQUIRMY_LAN_DISCOVERY:-}
       # Which proxies to believe about the client's address: true for one proxy on this
       # machine or a private network. See docs/server/reverse-proxy.md.

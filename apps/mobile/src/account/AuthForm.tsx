@@ -1,5 +1,5 @@
 import { createContext, useContext, type ComponentRef, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
-import { ScrollView, StyleSheet, View, type TextInputProps } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View, type TextInputProps } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../BrandMark';
 import { sentenceCase } from '../dialogButtons';
@@ -31,7 +31,7 @@ export type FieldHandle = { focus: () => void; clear: () => void };
 /** Every page before the app opens under the mascot. `destructive` (deleting the account) shows a warning instead, on Android. */
 /** `onCancel`: iOS puts Cancel in the navigation bar, as when adding an account. Android's page has none. */
 export type AuthPageProps = { title: string; message: string; destructive?: boolean; onCancel?: () => void; children: ReactNode };
-export type AuthSectionProps = { footer?: string | null; tone?: 'error' | 'note'; children: ReactNode };
+export type AuthSectionProps = { title?: string; footer?: string | null; tone?: 'error' | 'note'; children: ReactNode };
 export type AuthFieldProps = {
   kind: FieldKind;
   placeholder: string;
@@ -42,7 +42,10 @@ export type AuthFieldProps = {
   ref?: Ref<FieldHandle>;
 };
 /** `busyTitle` replaces the title while `busy`, next to a spinner. `destructive` is red, for deleting an account. */
-export type AuthSubmitProps = { title: string; busyTitle?: string; busy?: boolean; disabled?: boolean; destructive?: boolean; onPress: () => void };
+export type AuthSubmitProps = {
+  title: string; variant?: 'primary' | 'secondary'; icon?: string; busyTitle?: string;
+  busy?: boolean; disabled?: boolean; destructive?: boolean; onPress: () => void;
+};
 export type AuthLinkProps = { title: string; icon?: string; destructive?: boolean; onPress: () => void };
 /** A paragraph in a section, such as the admin's message to people waiting for approval. */
 export type AuthNoteProps = { text: string };
@@ -53,7 +56,7 @@ const inputProps: Record<FieldKind, TextInputProps> = {
   username: { autoComplete: 'username', returnKeyType: 'next' },
   password: { autoComplete: 'current-password', returnKeyType: 'go' },
   newPassword: { autoComplete: 'new-password', returnKeyType: 'go' },
-  code: { autoComplete: 'one-time-code', returnKeyType: 'next' },
+  code: { autoComplete: 'one-time-code', returnKeyType: 'go' },
 };
 
 /** A section's error state, which its fields draw in `error` as its footer explains. */
@@ -85,11 +88,12 @@ export function AuthPage({ title, message, destructive, children }: AuthPageProp
 }
 
 /** Fields (or links) with the line under them, as a text field's supporting text: a hint, or what is wrong. */
-export function AuthSection({ footer, tone, children }: AuthSectionProps) {
+export function AuthSection({ title, footer, tone, children }: AuthSectionProps) {
   const colors = useM3Colors();
   const error = tone === 'error' && Boolean(footer);
   return <SectionTone.Provider value={error}>
     <View style={styles.section}>
+      {title && <Text variant="titleSmall" color={colors.primary} accessibilityRole="header">{title}</Text>}
       {children}
       {footer ? <Text variant="bodySmall" color={error ? colors.error : colors.onSurfaceVariant} style={styles.footer}
         accessibilityLiveRegion={error ? 'polite' : 'none'}>{footer}</Text> : null}
@@ -103,22 +107,47 @@ export function AuthField({ kind, placeholder, value, onChange, onSubmit, autoFo
   const field = useRef<TextFieldHandle>(null);
   const secret = kind === 'password' || kind === 'newPassword';
   const [shown, setShown] = useState(false);
-  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), clear: () => field.current?.clear() }), []);
+  const credential = placeholder === 'Password' ? 'password' : placeholder;
+  useImperativeHandle(ref, () => ({
+    focus: () => field.current?.focus(),
+    clear: () => { field.current?.clear(); setShown(false); },
+  }), []);
   return <TextField ref={field} label={placeholder} value={value} onChangeText={onChange} onSubmitEditing={onSubmit}
     autoFocus={autoFocus} autoCapitalize="none" autoCorrect={false} error={error}
     secureTextEntry={secret && !shown}
-    submitBehavior={kind === 'username' || kind === 'code' ? 'submit' : 'blurAndSubmit'}
+    submitBehavior={kind === 'username' ? 'submit' : 'blurAndSubmit'}
     trailing={secret ? {
-      icon: shown ? 'eye.slash' : 'eye', accessibilityLabel: shown ? 'Hide password' : 'Show password',
+      icon: shown ? 'eye.slash' : 'eye', accessibilityLabel: `${shown ? 'Hide' : 'Show'} ${credential}`,
       selected: shown, onPress: () => setShown(now => !now),
     } : undefined}
     {...inputProps[kind]} />;
 }
 
-/** The page's one main action: a medium filled button across the page, its spinner showing while it works. */
-export function AuthSubmit({ title, busyTitle, busy, disabled, destructive, onPress }: AuthSubmitProps) {
+const GroupedActions = createContext(false);
+
+export function AuthActions({ children }: { children: ReactNode }) {
+  return <View style={styles.section}><GroupedActions.Provider value>{children}</GroupedActions.Provider></View>;
+}
+
+export function AuthSubmit({ title, variant, icon, busyTitle, busy, disabled, destructive, onPress }: AuthSubmitProps) {
+  const grouped = useContext(GroupedActions);
   return <Button label={sentenceCase(busy ? busyTitle ?? title : title)} size="m" fill busy={busy} disabled={disabled} destructive={destructive}
-    onPress={onPress} style={styles.submit} />;
+    variant={variant === 'secondary' ? 'tonal' : 'filled'} icon={icon} onPress={onPress} style={grouped ? undefined : styles.submit} />;
+}
+
+export function AuthWaiting() {
+  const colors = useM3Colors();
+  return <View style={styles.waiting}>
+    <ActivityIndicator size="small" color={colors.onSurfaceVariant} importantForAccessibility="no" />
+    <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Waiting for approval…</Text>
+  </View>;
+}
+
+export function AuthCode({ code }: { code: string }) {
+  return <View style={styles.section}>
+    <Text variant="headlineLargeEmphasized" selectable accessibilityLabel={code.split('').join(' ')} style={styles.code}>{code}</Text>
+    <AuthWaiting />
+  </View>;
 }
 
 /** A way off the page's main path: a text button, centred. */
@@ -156,6 +185,8 @@ const styles = StyleSheet.create({
   mark: { marginBottom: 8 },
   center: { textAlign: 'center' },
   section: { gap: 12 },
+  waiting: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 },
+  code: { textAlign: 'center', fontFamily: 'monospace', fontWeight: 'bold', letterSpacing: 4 },
   footer: { paddingHorizontal: 16, marginTop: -8 },
   submit: { marginTop: 4 },
   link: { alignSelf: 'center' },

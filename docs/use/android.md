@@ -18,7 +18,7 @@ While online, hold a cover in Home or Library for **Play**, **Shuffle**, **Play 
 
 ## Now Playing and the queue
 
-Tap the mini-player for the queue, lyrics and playback controls. With larger text, the full player makes room for up to two lines each of song title and artist when the screen is tall enough. Tap the device name to open **Playback device** and move playback or adjust the playing device’s volume. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
+Tap the mini-player for the queue, lyrics and playback controls. With larger text, the full player makes room for up to two lines each of song title and artist when the screen is tall enough. Turn on **Settings → Playback → Shuffle and repeat** (off by default, kept on this phone) to show shuffle and repeat controls beside previous and next on Now Playing. Tap the device name to open **Playback device** and move playback or adjust the playing device’s volume. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
 
 You can also pause, seek or skip from Android’s media notification or lock screen. After a phone restart, Android can offer the last song in its media controls. Tap **Play** on the card to resume from the saved position.
 
@@ -42,7 +42,7 @@ To join, scan the code or open the link in a browser. The remote works without i
 
 On an album with several copies or formats on offer, choose **Audio format** in ⋮ to pick the one it plays, or **Automatic** for your order.
 
-Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a profile you saved on the web or [on iPhone](./ios.md#equalizer). The profile follows your Squirmy account. Your selection stays on this phone.
+Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a graphic or parametric profile synced with your account. Tap **AutoEq headphone presets** to search over 8,850 headphone and IEM measurements offline, paste an Equalizer APO text preset, audition it with **Live preview** and **Bypass EQ**, and save it as a profile. Profiles follow your Squirmy account (or stay on this phone for external servers); your active selection stays on this phone.
 
 ## Listening offline
 

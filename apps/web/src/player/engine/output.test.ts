@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
-import { DEFAULT_EQUALIZER, EQ_BANDS, EQ_PRESETS, eqGains, parseEqualizer, preampDb } from './equalizer'
+import { automaticParametricPreamp, biquadCoefficients } from '@squirmy/client-core'
+import type { ParametricFilter } from '@squirmy/contracts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  DEFAULT_EQUALIZER, EQ_BANDS, EQ_PRESETS, eqGains, equalizerCurve, FLAT, isFlatParametric, parseEqualizer, preampDb, resolvePreampDb,
+  type EqualizerCurve,
+} from './equalizer'
 import { EngineOutput, OutputChain } from './output'
 
 type Event = [kind: string, value: number, at: number]
@@ -37,6 +42,16 @@ class FakeFilter extends FakeNode {
   readonly gain = new FakeParam(0)
 }
 
+class FakeIIRFilter extends FakeNode {
+  readonly feedforward: number[]
+  readonly feedback: number[]
+  constructor(name: string, feedforward: number[], feedback: number[]) {
+    super(name)
+    this.feedforward = feedforward
+    this.feedback = feedback
+  }
+}
+
 class FakeAnalyser extends FakeNode {
   fftSize = 2048
   smoothingTimeConstant = 0.8
@@ -44,10 +59,12 @@ class FakeAnalyser extends FakeNode {
 
 class FakeContext {
   currentTime = 5
+  sampleRate = 48_000
   analyser: FakeAnalyser | null = null
   readonly destination = new FakeNode('destination')
   readonly gains: FakeGain[] = []
   readonly filters: FakeFilter[] = []
+  readonly iirFilters: FakeIIRFilter[] = []
   setSinkId = vi.fn(async (_id: string) => {})
   createGain() {
     const node = new FakeGain(`gain ${this.gains.length}`)
@@ -57,6 +74,11 @@ class FakeContext {
   createBiquadFilter() {
     const node = new FakeFilter(`filter ${this.filters.length}`)
     this.filters.push(node)
+    return node
+  }
+  createIIRFilter(feedforward: number[], feedback: number[]) {
+    const node = new FakeIIRFilter(`iir ${this.iirFilters.length}`, feedforward, feedback)
+    this.iirFilters.push(node)
     return node
   }
   createAnalyser() {
@@ -176,6 +198,218 @@ describe('OutputChain', () => {
     delete without.setSinkId
     await expect(chainOn(without as FakeContext).setSink('speakers')).rejects.toThrow(/cannot choose/)
   })
+
+  describe('parametric mode', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('builds peaking, standard-Q shelf, and custom-Q IIR shelf filters and skips bypassed/Nyquist filters', () => {
+      vi.useFakeTimers()
+      const context = new FakeContext()
+      const chain = chainOn(context, null)
+      const [input, bus, dry, wet] = context.gains
+      const customLowShelf: ParametricFilter = { type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.5 }
+      const filters: ParametricFilter[] = [
+        customLowShelf,
+        { type: 'peaking', frequencyHz: 1400, gainDb: -2.8, q: 1.83 },
+        { type: 'highshelf', frequencyHz: 8000, gainDb: 3.0, q: 0.71 },
+        { type: 'peaking', frequencyHz: 500, gainDb: 4, q: 1.0, enabled: false },
+        { type: 'peaking', frequencyHz: 2000, gainDb: 0, q: 1.0 },
+        { type: 'peaking', frequencyHz: 23_800, gainDb: 6, q: 2.0 },
+      ]
+
+      chain.setEqualizer({ mode: 'parametric', filters, preampDb: null })
+
+      // Graphic wet stays 0; dry fades to 0; parametric wet fades to 1.
+      expect(wet!.gain.value).toBe(0)
+      expect(dry!.gain.events).toEqual([['set', 1, 5], ['ramp', 0, 5.01]])
+      const paramPreamp = context.gains[5]!
+      const paramWet = context.gains[6]!
+      expect(paramWet.gain.events).toEqual([['set', 0, 5], ['ramp', 1, 5.01]])
+      expect(paramPreamp.gain.value).toBeCloseTo(10 ** (automaticParametricPreamp(filters, 48_000) / 20), 6)
+
+      // Custom-Q lowshelf uses IIRFilterNode with exact RBJ coefficients.
+      expect(context.iirFilters).toHaveLength(1)
+      const [b0, b1, b2, a1, a2] = biquadCoefficients(customLowShelf, 48_000)!
+      expect(context.iirFilters[0]!.feedforward).toEqual([b0, b1, b2])
+      expect(context.iirFilters[0]!.feedback).toEqual([1, a1, a2])
+
+      // Peaking and near-SQRT1_2 highshelf use BiquadFilterNode (after the 10 graphic bands).
+      const extraBiquads = context.filters.slice(EQ_BANDS.length)
+      expect(extraBiquads).toHaveLength(2)
+      expect(extraBiquads[0]!.type).toBe('peaking')
+      expect(extraBiquads[0]!.frequency.value).toBe(1400)
+      expect(extraBiquads[0]!.Q.value).toBe(1.83)
+      expect(extraBiquads[0]!.gain.value).toBe(-2.8)
+      expect(extraBiquads[1]!.type).toBe('highshelf')
+      expect(extraBiquads[1]!.frequency.value).toBe(8000)
+      expect(extraBiquads[1]!.gain.value).toBe(3.0)
+
+      // Graph topology: input -> paramPreamp -> iir -> peak -> highshelf -> paramWet -> bus.
+      expect(input!.outputs.has(paramPreamp)).toBe(true)
+      expect([...paramPreamp.outputs]).toEqual([context.iirFilters[0]])
+      expect([...context.iirFilters[0]!.outputs]).toEqual([extraBiquads[0]])
+      expect([...extraBiquads[0]!.outputs]).toEqual([extraBiquads[1]])
+      expect([...extraBiquads[1]!.outputs]).toEqual([paramWet])
+      expect([...paramWet.outputs]).toEqual([bus])
+      chain.dispose()
+    })
+
+    it('falls back to BiquadFilterNode for custom-Q shelves when createIIRFilter is unavailable', () => {
+      const context = new FakeContext() as Partial<FakeContext>
+      context.createIIRFilter = undefined
+      const full = context as FakeContext
+      const chain = chainOn(full, null)
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'highshelf', frequencyHz: 6000, gainDb: -3, q: 1.5 }],
+        preampDb: -1,
+      })
+      const extraBiquads = full.filters.slice(EQ_BANDS.length)
+      expect(extraBiquads).toHaveLength(1)
+      expect(extraBiquads[0]!.type).toBe('highshelf')
+      expect(extraBiquads[0]!.frequency.value).toBe(6000)
+      expect(extraBiquads[0]!.gain.value).toBe(-3)
+      expect(full.gains[5]!.gain.value).toBeCloseTo(10 ** (-1 / 20), 6)
+      chain.dispose()
+    })
+
+    it('bypasses to dry when parametric filters are all flat or disabled and preamp is 0', () => {
+      vi.useFakeTimers()
+      const context = new FakeContext()
+      const chain = chainOn(context, null)
+      const [input, , dry] = context.gains
+
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [
+          { type: 'peaking', frequencyHz: 1000, gainDb: 0, q: 1.41 },
+          { type: 'lowshelf', frequencyHz: 100, gainDb: 4, q: 0.71, enabled: false },
+        ],
+        preampDb: null,
+      })
+      expect(dry!.gain.value).toBe(1)
+      expect(context.gains).toHaveLength(5)
+
+      // Activate parametric, then return to disabled/zero filters -> fades back to dry and retires nodes.
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 3, q: 1.41 }],
+        preampDb: -3,
+      })
+      const paramPreamp = context.gains[5]!
+      const paramWet = context.gains[6]!
+      expect(dry!.gain.value).toBe(0)
+      expect(paramWet.gain.value).toBe(1)
+
+      context.currentTime = 6
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 3, q: 1.41, enabled: false }],
+        preampDb: 0,
+      })
+      expect(dry!.gain.events.at(-1)).toEqual(['ramp', 1, 6.01])
+      expect(paramWet.gain.events.at(-1)).toEqual(['ramp', 0, 6.01])
+      // Still connected during the 10 ms fade-out, then disconnected once the timer fires.
+      expect(input!.outputs.has(paramPreamp)).toBe(true)
+      vi.advanceTimersByTime(50)
+      expect(input!.outputs.has(paramPreamp)).toBe(false)
+      expect(paramPreamp.outputs.size).toBe(0)
+      expect(paramWet.outputs.size).toBe(0)
+      chain.dispose()
+    })
+
+    it('switches smoothly between graphic and parametric modes and disconnects retired branches', () => {
+      vi.useFakeTimers()
+      const context = new FakeContext()
+      const chain = chainOn(context, null)
+      const [input, , dry, graphicWet] = context.gains
+
+      // Dry -> Graphic
+      chain.setEqualizer({ mode: 'graphic', bandsDb: eqGains({ preset: 'bassBoost', custom: FLAT }), preampDb: null })
+      expect(dry!.gain.value).toBe(0)
+      expect(graphicWet!.gain.value).toBe(1)
+
+      // Graphic -> Parametric 1
+      context.currentTime = 6
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 4, q: 2 }],
+        preampDb: -4,
+      })
+      const param1Preamp = context.gains[5]!
+      const param1Wet = context.gains[6]!
+      const param1Filter = context.filters[EQ_BANDS.length]!
+      expect(graphicWet!.gain.events.at(-1)).toEqual(['ramp', 0, 6.01])
+      expect(param1Wet.gain.events).toEqual([['set', 0, 6], ['ramp', 1, 6.01]])
+      expect(dry!.gain.value).toBe(0)
+
+      // Parametric 1 -> Parametric 2
+      context.currentTime = 7
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'peaking', frequencyHz: 2500, gainDb: -3, q: 1.5 }],
+        preampDb: 0,
+      })
+      const param2Preamp = context.gains[7]!
+      const param2Wet = context.gains[8]!
+      expect(param1Wet.gain.events.at(-1)).toEqual(['ramp', 0, 7.01])
+      expect(param2Wet.gain.events).toEqual([['set', 0, 7], ['ramp', 1, 7.01]])
+      vi.advanceTimersByTime(50)
+      expect(input!.outputs.has(param1Preamp)).toBe(false)
+      expect(param1Filter.outputs.size).toBe(0)
+      expect(param1Wet.outputs.size).toBe(0)
+      expect(input!.outputs.has(param2Preamp)).toBe(true)
+
+      // Parametric 2 -> Graphic
+      context.currentTime = 8
+      chain.setEqualizer({ mode: 'graphic', bandsDb: eqGains({ preset: 'vocal', custom: FLAT }), preampDb: null })
+      expect(param2Wet.gain.events.at(-1)).toEqual(['ramp', 0, 8.01])
+      expect(graphicWet!.gain.events.at(-1)).toEqual(['ramp', 1, 8.01])
+      vi.advanceTimersByTime(50)
+      expect(input!.outputs.has(param2Preamp)).toBe(false)
+      expect(param2Wet.outputs.size).toBe(0)
+      chain.dispose()
+    })
+
+    it('disconnects active and retiring parametric nodes immediately on dispose() without leaked timers', () => {
+      vi.useFakeTimers()
+      const context = new FakeContext()
+      const chain = chainOn(context, null)
+      const [input] = context.gains
+
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 3, q: 1.41 }],
+        preampDb: -3,
+      })
+      const param1Preamp = context.gains[5]!
+      const param1Wet = context.gains[6]!
+      const param1Filter = context.filters[EQ_BANDS.length]!
+
+      // Trigger a crossfade so param1 is retiring while param2 is active.
+      context.currentTime = 6
+      chain.setEqualizer({
+        mode: 'parametric',
+        filters: [{ type: 'lowshelf', frequencyHz: 100, gainDb: 5, q: 0.4 }],
+        preampDb: -5,
+      })
+      const param2Preamp = context.gains[7]!
+      const param2Wet = context.gains[8]!
+      const param2Iir = context.iirFilters[0]!
+
+      expect(vi.getTimerCount()).toBe(1)
+      chain.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+      for (const node of [input!, param1Preamp, param1Filter, param1Wet, param2Preamp, param2Iir, param2Wet]) {
+        expect(node.outputs.size).toBe(0)
+      }
+      // Subsequent calls after dispose are ignored and schedule no timers.
+      chain.setEqualizer({ mode: 'parametric', filters: [{ type: 'peaking', frequencyHz: 500, gainDb: 2, q: 1 }], preampDb: -2 })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
 })
 
 describe('EngineOutput', () => {
@@ -228,6 +462,49 @@ describe('equalizer', () => {
     expect(parseEqualizer({ preset: 'loudness', custom: [] }).preset).toBe('lateNight')
     expect(parseEqualizer({ preset: 'loud', custom: [20, -20, 0, 0, 0, 0, 0, 0, 0, 1] })).toEqual({ preset: 'off', custom: [12, -12, 0, 0, 0, 0, 0, 0, 0, 1] })
     expect(parseEqualizer({ preset: 'custom', custom: [0, 0, 0, 0, Number.NaN, 0, 0, 0, 0, 0] })).toEqual({ preset: 'custom', custom: Array(10).fill(0) })
+    expect(parseEqualizer({
+      preset: 'custom',
+      mode: 'parametric',
+      custom: FLAT,
+      filters: [
+        { type: 'peaking', frequencyHz: 1000, gainDb: 3, q: 1.41 },
+        { type: 'peaking', frequencyHz: 999_999, gainDb: 3, q: 1.41 },
+      ],
+      preampDb: -16.5,
+      source: 'oratory1990',
+    })).toEqual({
+      preset: 'custom',
+      mode: 'parametric',
+      custom: FLAT,
+      filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: 3, q: 1.41 }],
+      preampDb: -16.5,
+      source: 'oratory1990',
+    })
+  })
+
+  it('resolves graphic and parametric curves and preamps', () => {
+    const filters: ParametricFilter[] = [{ type: 'peaking', frequencyHz: 1000, gainDb: 4, q: 1.41 }]
+    expect(isFlatParametric([])).toBe(true)
+    expect(isFlatParametric([{ ...filters[0]!, enabled: false }])).toBe(true)
+    expect(isFlatParametric(filters)).toBe(false)
+
+    expect(equalizerCurve(DEFAULT_EQUALIZER)).toBeNull()
+    expect(equalizerCurve({ preset: 'bassBoost', custom: FLAT })).toEqual({
+      mode: 'graphic',
+      bandsDb: EQ_PRESETS[1]!.gains,
+      preampDb: null,
+    })
+    const paramCurve: EqualizerCurve = { mode: 'parametric', filters, preampDb: null }
+    expect(equalizerCurve({ preset: 'custom', mode: 'parametric', custom: FLAT, filters, preampDb: null })).toEqual(paramCurve)
+    expect(equalizerCurve({ preset: 'custom', mode: 'parametric', custom: FLAT, filters: [], preampDb: 0 })).toBeNull()
+    expect(equalizerCurve({ preset: 'custom', mode: 'parametric', custom: FLAT, filters: [], preampDb: -3 })).toEqual({
+      mode: 'parametric',
+      filters: [],
+      preampDb: -3,
+    })
+    expect(resolvePreampDb(paramCurve)).toBe(automaticParametricPreamp(filters))
+    expect(resolvePreampDb({ ...paramCurve, preampDb: -6.5 })).toBe(-6.5)
+    expect(resolvePreampDb({ mode: 'graphic', bandsDb: EQ_PRESETS[1]!.gains, preampDb: null })).toBe(-6)
   })
 })
 

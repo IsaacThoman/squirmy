@@ -162,6 +162,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] M4. Normalization with boost and a true-peak limiter, with a target setting
 - [x] M5. Equalizer, with presets on the phone and the TV and a custom curve on the phone
 - [x] [Synced EQ profiles](./use/ios.md#equalizer), editable on iOS and the web, selectable on Android and Apple TV, with saved output assignments on iOS and the web
+- [x] Parametric EQ (up to 20 peaking, low-shelf and high-shelf biquad filters) across iOS, tvOS, Android and web, with Equalizer APO `.txt` import/export and a searchable offline AutoEq headphone preset catalog with live A/B auditioning and output-name suggestions
 - [x] M6. Crossfade, never within an album played in order
 - [x] Android native Media3 engine, streaming cache, EQ, crossfade and system playback controls ([audio engine](./audio-engine.md#android-engine))
 - [ ] Android Auto validation, full library browsing and playback resumption

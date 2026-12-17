@@ -1,4 +1,5 @@
 import { ApiError, startPlexLink, type PlexServerChoice } from '@squirmy/client-core';
+import { DEFAULT_PENDING_MESSAGE } from '@squirmy/contracts';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
@@ -7,7 +8,9 @@ import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount, type LibraryChoice } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
-import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, ServerPicker, type ServerChoice, type FieldHandle } from './AuthForm';
+import {
+  AuthActions, AuthCode, AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, AuthWaiting, ServerPicker, type ServerChoice, type FieldHandle,
+} from './AuthForm';
 import { useApprovalSocket } from './approval';
 import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
@@ -18,11 +21,7 @@ import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
 import { SystemBack } from '../systemBack';
 
-/**
- * iOS puts the cursor in the first field to fill. Android leaves the keyboard down until a field
- * is tapped: signing out lands on this page, and a keyboard that rose by itself covered it.
- */
-const focusesFirstField = Platform.OS === 'ios';
+const ios = Platform.OS === 'ios' && !Platform.isTV;
 /** The pages' titles: Apple's title case on iOS, Material's sentence case on Android. */
 const titles = Platform.OS === 'ios'
   ? {
@@ -34,8 +33,8 @@ const titles = Platform.OS === 'ios'
     code: 'Enter your code', backToSignIn: 'Back to sign in', waiting: 'Waiting for approval',
   };
 
-const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
-const savedNote = `Accounts on this ${deviceNoun()}. One that’s still signed in opens at once.`;
+const addressHint = 'For example, music.example.com.';
+const savedNote = `Accounts still signed in on this ${deviceNoun()} open right away.`;
 
 function librarySuffix(external?: import('@squirmy/client-core').ExternalAccount) {
   if (!external?.libraries || external.libraries.length < 2) return '';
@@ -74,16 +73,24 @@ export function ConnectScreen() {
   };
 
   if (link) return <PlexLink onBack={() => setLink(false)} />;
+  const plex = kind === 'plex';
+  const setupUrl = problem?.problem === 'needsSetup' ? problem.url : undefined;
+  const picker = <ServerPicker value={kind} onChange={next => { cancel(); setKind(next); }} />;
   return <AuthPage title={titles.connect} onCancel={cancelAdd ?? undefined}
     message={kind === 'subsonic' ? 'Enter the address of your OpenSubsonic or Subsonic server, including Navidrome.'
       : kind === 'plex' ? 'Link your Plex account to find your servers, or enter your Plex Media Server address to use a token.'
       : kind !== 'squirmy' ? `Enter the address of the ${protocolNames[kind]} server that hosts your music.`
         : 'Squirmy plays the music on your own server. Enter its address to get started.'}>
-    <ServerPicker value={kind} onChange={next => { cancel(); setKind(next); }} />
-    {kind === 'plex' && <AuthSection><AuthLink title="Link with Plex" icon="link" onPress={() => setLink(true)} /></AuthSection>}
-    <AuthSection footer={problem?.message ?? (kind === 'squirmy' ? addressHint
-      : `For example music.example.com or http://192.168.1.20:${kind === 'plex' ? '32400' : kind === 'subsonic' ? '4533' : '8096'}.`)} tone={problem ? 'error' : 'note'}>
-      <AuthField kind="url" placeholder="Server address" value={address} autoFocus={!previous} onSubmit={submit}
+    {plex && <>
+      <AuthSection>{picker}</AuthSection>
+      <AuthSubmit title="Link with Plex" icon="link" onPress={() => setLink(true)} />
+    </>}
+    <AuthSection title={plex ? (ios ? 'Manual Connection' : 'Manual connection') : undefined}
+      footer={setupUrl ? 'Create the first account in your browser, then return here to continue.' : problem?.message ?? addressHint}
+      tone={problem && !setupUrl ? 'error' : 'note'}>
+      {!plex && picker}
+      <AuthField key="url" kind="url" placeholder="Server address" value={address}
+        autoFocus={!previous && accounts.length === 0 && !plex} onSubmit={submit}
         onChange={value => {
           setAddress(value);
           // Editing the address stops a search for the old one.
@@ -91,13 +98,14 @@ export function ConnectScreen() {
           else if (lookup.error) lookup.reset();
         }} />
     </AuthSection>
-    {problem?.url && <AuthSection footer={`Squirmy ${problem.version}. Setup runs in the web app at ${problem.url}.`}>
-      <AuthLink title="Open in Browser" icon="safari" onPress={() => void Linking.openURL(problem.url!)} />
-    </AuthSection>}
-    <AuthSubmit title="Continue" busyTitle="Connecting…" busy={lookup.isPending} disabled={!address.trim()} onPress={submit} />
+    <AuthActions>
+      {setupUrl && <AuthSubmit title="Open in Browser" icon="safari" onPress={() => void Linking.openURL(setupUrl)} />}
+      <AuthSubmit title="Continue" variant={plex || setupUrl ? 'secondary' : 'primary'} busyTitle="Connecting…"
+        busy={lookup.isPending} disabled={!address.trim()} onPress={submit} />
+    </AuthActions>
     {lookup.isPending && <AuthSection><AuthLink title="Cancel" onPress={cancel} /></AuthSection>}
     {/* Back to an account already on this phone, as it was: adding one can be called off here. */}
-    {accounts.length > 0 && !lookup.isPending && <AuthSection footer={savedNote}>
+    {accounts.length > 0 && !lookup.isPending && <AuthSection title={ios ? 'Saved Accounts' : 'Saved accounts'} footer={savedNote}>
       {accounts.map(account => <AuthLink key={account.key} icon="person.crop.circle"
         title={`${accountTitle(account)} on ${account.server.name}${librarySuffix(account.server.external)}`} onPress={() => void switchTo(account.key)} />)}
     </AuthSection>}
@@ -166,11 +174,11 @@ function PlexLink({ onBack }: { onBack: () => void }) {
       {libraries.libraries.map(lib => <AuthLink key={lib.id} title={lib.name} onPress={() => void libraries.select(lib.id)} />)}
     </AuthSection> : servers.length ? <AuthSection>
       {servers.map(server => <AuthLink key={server.url} title={server.name + ' · ' + server.url} onPress={() => void choose(server)} />)}
-    </AuthSection> : code && !error ? <AuthSection>
-      <AuthNote text={code} />
-      <AuthLink title="Open Plex" icon="safari" onPress={() => void Linking.openURL('https://plex.tv/link/?pin=' + encodeURIComponent(code))} />
-    </AuthSection> : null}
-    <AuthSection><AuthLink title={busy ? 'Cancel Connection' : libraries ? 'Change Server' : 'Back'} icon="chevron.backward" onPress={back} /></AuthSection>
+    </AuthSection> : code && !error ? <>
+      <AuthSection><AuthCode code={code} /></AuthSection>
+      <AuthSubmit title="Open Plex" icon="safari" onPress={() => void Linking.openURL('https://plex.tv/link/?pin=' + encodeURIComponent(code))} />
+    </> : null}
+    {(!ios || libraries) && <AuthSection><AuthLink title={busy ? 'Cancel Connection' : libraries ? 'Change Server' : 'Back'} icon="chevron.backward" onPress={back} /></AuthSection>}
   </AuthPage>;
 }
 
@@ -203,8 +211,8 @@ function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (cho
   return <AuthPage title="Quick Connect" message={error || (code
     ? 'Open Quick Connect in Jellyfin on a device where you’re signed in. Enter this code to approve sign-in.'
     : 'Requesting a code from Jellyfin…')} onCancel={onBack}>
-    {Boolean(code && !error) && <AuthSection><AuthNote text={code} /></AuthSection>}
-    <AuthSection><AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={onBack} /></AuthSection>
+    {Boolean(code && !error) && <AuthSection><AuthCode code={code} /></AuthSection>}
+    {!ios && <AuthSection><AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={onBack} /></AuthSection>}
   </AuthPage>;
 }
 
@@ -235,7 +243,6 @@ export function SignInScreen() {
   const [username, setUsername] = useState(remembered);
   const [password, setPassword] = useState('');
   const [wrongPassword, setWrongPassword] = useState(0);
-  const usernameField = useRef<FieldHandle>(null);
   const passwordField = useRef<FieldHandle>(null);
   const codeField = useRef<FieldHandle>(null);
   const clearPassword = () => {
@@ -246,8 +253,7 @@ export function SignInScreen() {
     setCode('');
     codeField.current?.clear();
   };
-  // The error's footer rebuilds the fields on iOS, which takes their focus; it goes back
-  // to the password field once that has happened.
+  // Return to the password after a failed submission dismissed the keyboard.
   useEffect(() => {
     if (!wrongPassword) return;
     const timer = setTimeout(() => passwordField.current?.focus(), 50);
@@ -298,8 +304,6 @@ export function SignInScreen() {
   const registering = mode === 'signUp' && canSignUp;
   const plex = server.protocol === 'plex';
   const ready = plex || (apiKey ? Boolean(password.trim()) : Boolean(username.trim() && (password || server.protocol === 'jellyfin' || server.protocol === 'emby')));
-  // Shown until the next attempt: on iOS, changing a section's footer rebuilds its fields,
-  // which would cut off typing in the password field.
   const ssoName = server.ssoName ?? 'single sign-on';
   const error = sso.error
     ? sso.error instanceof SsoError ? ssoErrorMessage(sso.error.code, ssoName) : signInErrorMessage(sso.error, server.name)
@@ -310,6 +314,11 @@ export function SignInScreen() {
         : apiKey && attempt.error instanceof ApiError && attempt.error.code === 'invalid_credentials'
           ? 'That API key wasn’t accepted. Check the key and try again.'
           : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
+  const resetError = () => {
+    if (attempt.error) attempt.reset();
+    if (sso.error && !sso.isPending) sso.reset();
+    if (passkey.error && !passkey.isPending) passkey.reset();
+  };
   const passwordsOff = server.passwordLogin === false && !registering;
   const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your credentials are sent unencrypted.' : null;
   const submit = () => {
@@ -335,8 +344,9 @@ export function SignInScreen() {
     };
     return <AuthPage onCancel={onCancel} title={titles.code} message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
       <AuthServer server={server} onChange={changeServer} />
-      <AuthSection footer={error ?? 'Lost your phone? Enter one of your recovery codes instead.'} tone={error ? 'error' : 'note'}>
-        <AuthField ref={codeField} kind="code" placeholder="Authentication code" value={code} onChange={setCode} onSubmit={submitCode} autoFocus />
+      <AuthSection footer={error ?? 'You can also enter a recovery code.'} tone={error ? 'error' : 'note'}>
+        <AuthField key="code" ref={codeField} kind="code" placeholder="Authentication code" value={code}
+          onChange={value => { setCode(value); resetError(); }} onSubmit={submitCode} autoFocus />
       </AuthSection>
       <AuthSubmit title="Verify" busyTitle="Verifying…" busy={attempt.isPending} disabled={!code.trim()} onPress={submitCode} />
       <AuthSection>
@@ -350,42 +360,53 @@ export function SignInScreen() {
     </AuthPage>;
   }
 
-  const ssoButton = server.ssoName && !registering
-    ? <AuthSubmit title={`Sign In with ${server.ssoName}`} busyTitle="Signing In…" busy={sso.isPending} disabled={attempt.isPending || passkey.isPending}
-      onPress={() => { attempt.reset(); passkey.reset(); sso.mutate(); }} />
-    : null;
-
-  const passkeyButton = server.passkeysAvailable && supportsPasskeys() && !registering
-    ? <AuthSubmit title="Sign In with Passkey" busyTitle="Signing In…" busy={passkey.isPending} disabled={attempt.isPending || sso.isPending}
+  const passkeyButton = !registering && server.passkeysAvailable && supportsPasskeys()
+    ? <AuthSubmit title="Sign In with Passkey" icon="person.badge.key" variant={passwordsOff ? 'primary' : 'secondary'}
+      busyTitle="Signing In…" busy={passkey.isPending} disabled={attempt.isPending || sso.isPending}
       onPress={() => { attempt.reset(); sso.reset(); passkey.mutate(); }} />
     : null;
+  const ssoButton = server.ssoName && !registering
+    ? <AuthSubmit title={`Sign In with ${server.ssoName}`} icon="globe" variant={passwordsOff && !passkeyButton ? 'primary' : 'secondary'}
+      busyTitle="Signing In…" busy={sso.isPending} disabled={attempt.isPending || passkey.isPending}
+      onPress={() => { attempt.reset(); passkey.reset(); sso.mutate(); }} />
+    : null;
+  const unsavedNote = unsaved && <AuthSection><AuthNote text={unsavedSignIn} /></AuthSection>;
 
   if (passwordsOff) {
     return <AuthPage onCancel={onCancel} title={titles.signIn} message={error ?? notice ?? (ssoButton || passkeyButton ? `Sign in to listen to ${server.name}.` : `Sign in to ${server.name} in your browser.`)}>
       <AuthServer server={server} onChange={changeServer} />
-      {passkeyButton}
-      {ssoButton}
+      {unsavedNote}
+      {(passkeyButton || ssoButton) && <AuthActions>{passkeyButton}{ssoButton}</AuthActions>}
     </AuthPage>;
   }
 
+  // Leave alternatives visible above the keyboard until the person chooses to type.
+  const autoFocus = ios && !passkeyButton && !ssoButton && !canSignUp && server.protocol !== 'jellyfin' && server.protocol !== 'subsonic';
   return <AuthPage onCancel={onCancel} title={registering ? titles.register : titles.signIn}
-    // A keychain that refused here won't keep this sign-in either, so the page says so before it is typed.
-    message={notice ?? (unsaved ? unsavedSignIn : registering
+    message={registering
       ? server.newAccounts === 'approval'
         ? `Create an account on ${server.name}. An admin approves new accounts before they can listen.`
         : `Create an account on ${server.name}.`
       : plex ? 'Enter a Plex server token. Leave it blank only if this server allows local access without signing in.'
-      : `Sign in to listen to ${server.name}.`)}>
+      : notice ?? `Sign in to listen to ${server.name}.`}>
     <AuthServer server={server} onChange={changeServer} />
+    {plex && notice && <AuthSection><AuthNote text={notice} /></AuthSection>}
+    {unsavedNote}
     <AuthSection footer={error ?? warning ?? (registering ? 'Usernames are letters, numbers, dots, dashes and underscores. Passwords are at least 8 characters.' : null)}
       tone={error ? 'error' : 'note'}>
-      {!apiKey && !plex && <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
-        autoFocus={focusesFirstField && (!remembered || registering)} onSubmit={() => passwordField.current?.focus()} />}
-      <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder={plex ? 'Plex token' : apiKey ? 'API key' : 'Password'} value={password}
-        onChange={setPassword} onSubmit={submit} autoFocus={focusesFirstField && !registering && (plex || apiKey || Boolean(remembered))} />
+      {!apiKey && !plex && <AuthField key="username" kind="username" placeholder="Username" value={username}
+        onChange={value => { setUsername(value); resetError(); }} autoFocus={autoFocus && !remembered} onSubmit={() => passwordField.current?.focus()} />}
+      <AuthField key={registering ? 'newPassword' : plex ? 'plexToken' : apiKey ? 'apiKey' : 'password'}
+        ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder={plex ? 'Plex token' : apiKey ? 'API key' : 'Password'}
+        value={password} onChange={value => { setPassword(value); resetError(); }} onSubmit={submit}
+        autoFocus={autoFocus && (plex || Boolean(remembered))} />
     </AuthSection>
-    <AuthSubmit title={registering ? 'Create Account' : 'Sign In'} busyTitle={registering ? 'Creating Account…' : 'Signing In…'}
-      busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />
+    <AuthActions>
+      <AuthSubmit title={registering ? 'Create Account' : 'Sign In'} busyTitle={registering ? 'Creating Account…' : 'Signing In…'}
+        busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />
+      {passkeyButton}
+      {ssoButton}
+    </AuthActions>
     {server.protocol === 'jellyfin' && <AuthSection>
       <AuthLink title="Use Quick Connect" icon="key" onPress={() => {
         if (!attempt.isPending) { clearPassword(); attempt.reset(); setQuick(true); }
@@ -399,9 +420,7 @@ export function SignInScreen() {
         setApiKey(!apiKey);
       }} />
     </AuthSection>}
-    {passkeyButton}
-    {ssoButton}
-    {(canSignUp || registering) && <AuthSection>
+    {canSignUp && <AuthSection>
       <AuthLink title={registering ? titles.haveAccount : titles.registerLink}
         icon={registering ? 'person.crop.circle' : 'person.crop.circle.badge.plus'} onPress={() => {
           if (attempt.isPending || sso.isPending || passkey.isPending) return;
@@ -434,6 +453,7 @@ export function PendingScreen() {
     </>;
   }
   const { server, user } = state;
+  const message = typeof server.pendingMessage === 'string' ? server.pendingMessage.trim() : '';
   const confirmSignOut = () => {
     void Haptics.selectionAsync();
     showAlert(...signOutText(server.name, 'You can sign back in at any time to see whether you’re approved.'), [
@@ -443,10 +463,13 @@ export function PendingScreen() {
   };
   return <AuthPage title={titles.waiting} message={`An admin of ${server.name} needs to approve your account. This screen opens the app as soon as they do.`}>
     <AuthSection footer={`Signed in as ${user.username}.`}>
-      <AuthNote text={server.pendingMessage} />
+      {message && message !== DEFAULT_PENDING_MESSAGE && <AuthNote text={message} />}
+      <AuthWaiting />
     </AuthSection>
     <AuthSection>
       <AuthLink title="Sign Out" icon="rectangle.portrait.and.arrow.right" onPress={confirmSignOut} />
+    </AuthSection>
+    <AuthSection>
       <AuthLink title="Delete Account" icon="trash" destructive onPress={() => setDeleting(true)} />
     </AuthSection>
   </AuthPage>;

@@ -184,6 +184,36 @@ describe('listen together', () => {
     }
   })
 
+  it('wraps public HTTPS guest links through SQUIRMY_IOS_APP_CLIP_BRIDGE_URL and leaves local or direct-associated hosts direct', async () => {
+    const { token } = await start()
+    vi.stubEnv('SQUIRMY_IOS_APP_CLIP_BRIDGE_URL', 'https://jam.squirmy.fm')
+    try {
+      vi.stubEnv('PUBLIC_URL', 'https://Music.Example.com/')
+      resetConfig()
+      expect(body(await link(), JamLink).url).toBe(`https://jam.squirmy.fm/s/music.example.com/${token}`)
+
+      vi.stubEnv('PUBLIC_URL', 'https://music.example.com:8443')
+      resetConfig()
+      expect(body(await link(), JamLink).url).toBe(`https://jam.squirmy.fm/s/music.example.com:8443/${token}`)
+
+      // Plain HTTP, IP, and local hostnames keep direct links for the web remote.
+      for (const local of ['http://192.168.1.50:4747', 'https://nas.local', 'https://192.168.1.50']) {
+        vi.stubEnv('PUBLIC_URL', local)
+        resetConfig()
+        expect(body(await link(), JamLink).url, local).toBe(`${local}/jam/${token}`)
+      }
+
+      // Direct domain association takes precedence over the bridge.
+      vi.stubEnv('PUBLIC_URL', 'https://music.example.com')
+      vi.stubEnv('SQUIRMY_IOS_APP_CLIP_PARENT_ID', 'ABCDE12345.com.example.squirmy')
+      resetConfig()
+      expect(body(await link(), JamLink).url).toBe(`https://music.example.com/jam/${token}`)
+    } finally {
+      vi.unstubAllEnvs()
+      resetConfig()
+    }
+  })
+
   it('makes one reusable link for the host and gives each visitor an optional name and a separate identity', async () => {
     expect((await link()).statusCode).toBe(404)
     const { token, speaker, id } = await start()

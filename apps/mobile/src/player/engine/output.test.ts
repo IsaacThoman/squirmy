@@ -68,4 +68,28 @@ describe('followOutputSettings', () => {
     followOutputSettings({ equalizer: false, setEqualizer } as never)();
     expect(setEqualizer).not.toHaveBeenCalled();
   });
+
+  it('pushes parametric preview changes and deduplicates identical parametric curves', async () => {
+    const { followOutputSettings } = await import('./output');
+    const { previewEqualizer } = await import('./equalizerStore');
+    const { parametricPreview } = await import('./equalizer');
+    const setEqualizer = vi.fn();
+    const stop = followOutputSettings({ equalizer: true, setEqualizer } as never);
+    expect(setEqualizer).toHaveBeenCalledTimes(1);
+    const preview = parametricPreview([{ type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 }], -5.5);
+    previewEqualizer(preview);
+    expect(setEqualizer).toHaveBeenCalledTimes(2);
+    expect(setEqualizer).toHaveBeenLastCalledWith({
+      bandsDb: [],
+      preampDb: -5.5,
+      filters: [{ type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 }],
+    });
+    // Same effective curve does not re-send.
+    previewEqualizer(parametricPreview([{ type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 }], -5.5));
+    expect(setEqualizer).toHaveBeenCalledTimes(2);
+    previewEqualizer(null);
+    expect(setEqualizer).toHaveBeenCalledTimes(3);
+    expect(setEqualizer).toHaveBeenLastCalledWith(null);
+    stop();
+  });
 });

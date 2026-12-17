@@ -171,8 +171,21 @@ describe('NativeEngine', () => {
     const { native, engine } = setup();
     expect(engine.equalizer).toBe(true);
     engine.setEqualizer({ bandsDb: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -6 });
+    const parametric = {
+      bandsDb: [],
+      preampDb: -5.8,
+      filters: [
+        { type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.71 },
+        { type: 'peaking' as const, frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+      ],
+    };
+    engine.setEqualizer(parametric);
     engine.setEqualizer(null);
-    expect(native.calls).toEqual([['setEqualizer', { bandsDb: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -6 }], ['setEqualizer', null]]);
+    expect(native.calls).toEqual([
+      ['setEqualizer', { bandsDb: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -6 }],
+      ['setEqualizer', parametric],
+      ['setEqualizer', null],
+    ]);
   });
 
   it('loads originals through the file reader and transcodes through the stream decoder', () => {

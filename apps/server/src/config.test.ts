@@ -5,6 +5,7 @@ describe('config', () => {
   const saved = {
     DATABASE_URL: process.env.DATABASE_URL,
     PUBLIC_URL: process.env.PUBLIC_URL,
+    SQUIRMY_IOS_APP_CLIP_BRIDGE_URL: process.env.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL,
     SQUIRMY_MUSIC_ORIGINS: process.env.SQUIRMY_MUSIC_ORIGINS,
     SQUIRMY_SUPERVISED: process.env.SQUIRMY_SUPERVISED,
   }
@@ -73,5 +74,32 @@ describe('config', () => {
     process.env.SQUIRMY_SUPERVISED = 'yes'
     resetConfig()
     expect(() => getConfig()).toThrow()
+  })
+
+  it('validates SQUIRMY_IOS_APP_CLIP_BRIDGE_URL as a public HTTPS origin', () => {
+    process.env.DATABASE_URL = 'postgres://localhost/squirmy'
+    process.env.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL = ''
+    resetConfig()
+    expect(getConfig().SQUIRMY_IOS_APP_CLIP_BRIDGE_URL).toBeUndefined()
+
+    process.env.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL = 'https://JAM.SQUIRMY.FM:443/'
+    resetConfig()
+    expect(getConfig().SQUIRMY_IOS_APP_CLIP_BRIDGE_URL).toBe('https://jam.squirmy.fm')
+
+    for (const invalid of [
+      'http://jam.squirmy.fm',
+      'https://jam.squirmy.fm:8443',
+      'https://jam.squirmy.fm/s',
+      'https://jam.squirmy.fm?x=1',
+      'https://user@jam.squirmy.fm',
+      'https://localhost',
+      'https://127.0.0.1',
+      'https://music.local',
+      'jam.squirmy.fm',
+    ]) {
+      process.env.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL = invalid
+      resetConfig()
+      expect(() => getConfig(), invalid).toThrow('SQUIRMY_IOS_APP_CLIP_BRIDGE_URL')
+    }
   })
 })

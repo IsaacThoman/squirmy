@@ -23,6 +23,7 @@ import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransition
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
+import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
 import { StorageSection } from '../streamingCache/StorageSection';
@@ -74,6 +75,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
   const queueHeaders = useQueueHeaderMode();
+  const showTransportModes = useShowTransportModes();
   const tabBarMinimizes = useTabBarMinimizes();
   const mediaSuggestions = useMediaSuggestions();
   const backdropStyle = useBackdropStyle();
@@ -83,7 +85,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   return <SheetPage title="Settings" onClose={onClose}>
     {settings ? <>
       {/* Each footer sits under the one setting it explains, so a setting with one is last in its section or alone. */}
-      <Section title="Playback">
+      <Section title="Playback" footer={<Footer>{transportModesNote}</Footer>}>
         {/* The account's order of formats, first one named, each fetched on demand or not: on its own page. */}
         {!isExternal && <SheetLink page="settings/audio-format" title="Audio Format" value={audioFormatSummary(audioFormatRules(settings))} />}
         <SheetLink page="settings/normalization" title="Volume Normalization"
@@ -95,6 +97,9 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
           value={crossfadeOptions.find(option => option.value === crossfade)?.label} />}
         {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
         <SheetPickerRow label="Queue Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
+        <Toggle isOn={showTransportModes} onIsOnChange={setShowTransportModes} modifiers={toggle}>
+          <Text>{transportModesLabel}</Text>
+        </Toggle>
       </Section>
       <Section title="Streaming Quality" footer={<Footer>Original plays each file as it is; High and Data Saver use less data.</Footer>}>
         <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import type { ExternalAccount } from '@squirmy/client-core';
-import { cleanup, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { connectEqualizer, playingEqualizer, storedEqualizer } from '../player/engine/equalizerStore';
 import { AudioFormatScreen } from './AudioFormatScreen';
 import { SettingsScreen } from './SettingsScreen';
 
@@ -11,6 +13,7 @@ type Props = { children?: ReactNode; [key: string]: unknown };
 const harness = vi.hoisted(() => ({
   external: undefined as ExternalAccount | undefined,
   equalizerAvailable: true,
+  createProfile: vi.fn(),
   crossfadeAvailable: true,
   settingsScreen: {
     isAdmin: false,
@@ -37,7 +40,10 @@ const harness = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: vi.fn() }) }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock('react-native', () => ({
+  ScrollView: ({ children }: Props) => <div>{children}</div>,
   Platform: { OS: 'android', isTV: false },
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children }: Props) => <div>{children}</div>,
@@ -76,15 +82,26 @@ vi.mock('../player/engine/output', () => ({
   useEqualizerSetting: () => [{ preset: 'flat', custom: { bandsDb: [], preampDb: null } }, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
+vi.mock('../player/transportModes', () => ({
+  setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat',
+  transportModesSupporting: 'Show shuffle and repeat controls on Now Playing', useShowTransportModes: () => false,
+}));
 vi.mock('../material', () => ({
-  Button: ({ label }: { label: string }) => <button type="button">{label}</button>,
+  Button: ({ label, onPress, disabled }: Props) => <button type="button" disabled={Boolean(disabled)} onClick={onPress as () => void}>{label as string}</button>,
+  BottomSheet: ({ children }: Props) => <div role="dialog">{children}</div>,
+  LoadingIndicator: () => <span role="progressbar" />,
+  SegmentedButtons: ({ options, onChange }: { options: { key: string; label: string }[]; onChange: (key: string) => void }) =>
+    options.map(option => <button key={option.key} onClick={() => onChange(option.key)}>{option.label}</button>),
+  sheetEnd: () => 16,
   ButtonGroup: ({ children }: Props) => <div>{children}</div>,
   IconButton: ({ accessibilityLabel }: { accessibilityLabel?: string }) => <button type="button" aria-label={accessibilityLabel} />,
-  ListItem: ({ headline, supporting }: { headline: string; supporting?: string }) => <div><span>{headline}</span>{supporting && <span>{supporting}</span>}</div>,
+  ListItem: ({ headline, supporting, onPress }: { headline: string; supporting?: string; onPress?: () => void }) =>
+    <button onClick={onPress}><span>{headline}</span>{supporting && <span>{supporting}</span>}</button>,
   M3Host: ({ children }: Props) => <div>{children}</div>,
   SectionHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
   Text: ({ children }: Props) => <span>{children}</span>,
-  TextField: () => <input />,
+  TextField: ({ label, value, onChangeText }: Props) => <textarea aria-label={label as string} value={value as string}
+    onChange={event => (onChangeText as (text: string) => void)(event.target.value)} />,
   fonts: { text: 'sans' },
   gutter: 16,
   haptics: { segmentTick: vi.fn() },
@@ -94,6 +111,7 @@ vi.mock('../material', () => ({
 vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <section aria-label="Storage">StorageSection</section> }));
 vi.mock('./PasskeysSection', () => ({ PasskeysSection: () => <section aria-label="Passkeys">PasskeysSection</section> }));
 vi.mock('./AccountProvider', () => ({
+  useSignedInApi: () => ({ external: harness.external, userdata: { createEqualizerProfile: harness.createProfile } }),
   useAccount: () => ({
     state: {
       status: 'signedIn',
@@ -103,7 +121,7 @@ vi.mock('./AccountProvider', () => ({
   }),
 }));
 vi.mock('./SettingsList', () => ({
-  ActionItem: ({ headline }: { headline: string }) => <button type="button">{headline}</button>,
+  ActionItem: ({ headline, onPress }: { headline: string; onPress: () => void }) => <button type="button" onClick={onPress}>{headline}</button>,
   ChoiceItem: ({ headline }: { headline: string }) => <div>{headline}</div>,
   Note: ({ children }: { children: string }) => <p>{children}</p>,
   SectionLoading: ({ label }: { label: string }) => <span role="progressbar" aria-label={label} />,
@@ -166,13 +184,49 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SettingsScreen & AudioFormatScreen external account gating (Android)', () => {
+  it('hides the preset browser when playback has no equalizer', () => {
+    harness.equalizerAvailable = false;
+    render(<SettingsScreen />);
+    expect(screen.queryByText('AutoEq headphone presets')).toBeNull();
+  });
+
+  it('previews a search result, clears it on switching modes and applies a pasted profile on an external account', async () => {
+    harness.external = jellyfinAccount;
+    connectEqualizer('android');
+    const client = new QueryClient();
+    const page = render(<QueryClientProvider client={client}><SettingsScreen /></QueryClientProvider>);
+    fireEvent.click(screen.getByText('AutoEq headphone presets'));
+    fireEvent.change(screen.getByLabelText('Search 8,850+ headphones…'), { target: { value: 'hd650' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Sennheiser HD 650 oratory1990/ }));
+    expect(playingEqualizer().parametric?.filters).toHaveLength(10);
+    expect(screen.getByText('This profile stays on this device.')).toBeTruthy();
+    fireEvent.click(screen.getByText('Paste text'));
+    expect(playingEqualizer().parametric).toBeUndefined();
+    fireEvent.change(screen.getByLabelText('Equalizer APO text'), { target: { value: 'Filter 1: ON PK Fc 500 Hz Gain 3 dB Q 1' } });
+    fireEvent.change(screen.getByLabelText('Profile name'), { target: { value: 'Local' } });
+    const filters = [{ type: 'peaking', frequencyHz: 500, gainDb: 3, q: 1 }];
+    expect(playingEqualizer().parametric?.filters).toEqual(filters);
+    const input = { mode: 'parametric', name: 'Local', preampDb: null, filters };
+    const id = '01955032-ff35-7000-8000-5433a59dcd46';
+    harness.createProfile.mockResolvedValueOnce({ equalizerProfiles: [{ ...input, id }] });
+    fireEvent.click(screen.getByText('Save profile'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(harness.createProfile).toHaveBeenCalledWith(input);
+    expect(storedEqualizer().profileId).toBe(id);
+    expect(playingEqualizer().parametric?.filters).toEqual(filters);
+    page.unmount();
+    connectEqualizer(null);
+  });
+
   it('shows all Squirmy settings for a native server', () => {
     render(<SettingsScreen />);
     expect(screen.getByText('Audio format')).toBeTruthy();
     expect(screen.getByText('Volume normalization')).toBeTruthy();
     expect(screen.getByText('Target loudness')).toBeTruthy();
     expect(screen.getByText('Equalizer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'AutoEq headphone presets' })).toBeTruthy();
     expect(screen.getByText('Crossfade')).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByText('Wi-Fi')).toBeTruthy();
     expect(screen.getByText('Mobile data')).toBeTruthy();
     expect(screen.getByText('Adaptive quality')).toBeTruthy();
@@ -196,7 +250,9 @@ describe('SettingsScreen & AudioFormatScreen external account gating (Android)',
     expect(screen.getByText('Volume normalization')).toBeTruthy();
     expect(screen.getByText('Target loudness')).toBeTruthy();
     expect(screen.getByText('Equalizer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'AutoEq headphone presets' })).toBeTruthy();
     expect(screen.getByText('Crossfade')).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByText('Wi-Fi')).toBeTruthy();
     expect(screen.getByText('Mobile data')).toBeTruthy();
     expect(screen.getByText('Adaptive quality')).toBeTruthy();

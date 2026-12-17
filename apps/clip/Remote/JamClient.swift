@@ -10,11 +10,24 @@ struct JamMemory {
   private let defaults: UserDefaults
   private let key = "Squirmy.ListenTogether.joins"
   private let latest = "Squirmy.ListenTogether.resume"
+  private let trustedKey = "Squirmy.ListenTogether.trusted"
 
   init(_ defaults: UserDefaults = .standard) { self.defaults = defaults }
 
   private var records: [[String: String]] { defaults.array(forKey: key) as? [[String: String]] ?? [] }
+  private var trusted: [String] { defaults.stringArray(forKey: trustedKey) ?? [] }
   var lastURL: URL? { defaults.string(forKey: latest).flatMap(URL.init(string:)) }
+
+  func isTrusted(_ origin: URL) -> Bool {
+    trusted.contains(origin.absoluteString)
+  }
+
+  func trust(_ origin: URL) {
+    let value = origin.absoluteString
+    var saved = trusted.filter { $0 != value }
+    saved.insert(value, at: 0)
+    defaults.set(Array(saved.prefix(32)), forKey: trustedKey)
+  }
 
   func token(for invite: JamInvitation) -> String? {
     records.first { $0["url"] == invite.url.absoluteString }?["token"]
@@ -25,11 +38,11 @@ struct JamMemory {
     var saved = records.filter { $0["url"] != keyURL }
     saved.insert(["url": keyURL, "token": token], at: 0)
     defaults.set(Array(saved.prefix(8)), forKey: key)
-    defaults.set(keyURL, forKey: latest)
+    defaults.set(invite.invocationURL.absoluteString, forKey: latest)
   }
 
   func finish(_ invite: JamInvitation, removed: Bool) {
-    if lastURL == invite.url { defaults.removeObject(forKey: latest) }
+    if lastURL == invite.invocationURL || lastURL == invite.url { defaults.removeObject(forKey: latest) }
     if !removed {
       defaults.set(records.filter { $0["url"] != invite.url.absoluteString }, forKey: key)
     }
