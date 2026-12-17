@@ -13,7 +13,10 @@ import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { ArtworkSurface, createThemedStyles, radii } from '../theme';
 import { AlbumNavButton } from './AlbumButtons';
-import { contact, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, viewerLayout, type Contact, type Rect } from './artworkZoom';
+import {
+  contact, dismissesArtwork, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, startsDismissal, viewerLayout,
+  type Contact, type Rect,
+} from './artworkZoom';
 import { mosaicCovers } from './mosaic';
 import { CollectionCover, gutter, type Collection } from './shared';
 
@@ -47,8 +50,7 @@ export function viewableArtwork(item: Pick<Collection, 'artwork' | 'artworks'>):
 /**
  * A collection's artwork across the screen, over its colours. It grows out of the page's cover
  * and shrinks back into it. A pinch or a double tap zooms in, and a drag then moves around the
- * zoomed picture within its edges; unzoomed, it stays put, and a tap beside it or the close
- * button closes it.
+ * zoomed picture within its edges. At full view, swipe down or tap beside it to close.
  */
 export function ArtworkViewer({ item, title, subtitle, origin, originRadius, originSize, onShown, onClose }: ArtworkViewerProps) {
   const styles = useStyles();
@@ -69,12 +71,15 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
   const transform = useSharedValue(fit);
   const previous = useSharedValue<Contact | null>(null);
   const dragging = useSharedValue(false);
+  const pull = useSharedValue(0);
+  const dismissStart = useSharedValue<{ y: number; time: number } | null>(null);
   const [shown, setShown] = useState(false);
 
   const close = () => {
     'worklet';
     if (closing.value) return;
     closing.value = true;
+    pull.set(withTiming(0, closeMotion));
     transform.set(withTiming(fit, closeMotion));
     progress.set(withTiming(0, closeMotion, finished => {
       if (finished) scheduleOnRN(onClose);
@@ -97,7 +102,13 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
     onTouchesDown: event => {
       'worklet';
       previous.value = contact(event.allTouches);
-      if (event.allTouches.length >= 2 && !dragging.value && !closing.value) beginDrag(event.handlerTag);
+      if (event.allTouches.length < 2 || closing.value) return;
+      // Once another finger joins, even the last finger left on screen belongs to the pinch.
+      if (dismissStart.value) {
+        dismissStart.value = null;
+        pull.value = withTiming(0, zoomMotion);
+      }
+      if (!dragging.value) beginDrag(event.handlerTag);
     },
     onTouchesMove: event => {
       'worklet';
@@ -106,9 +117,13 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
       if (closing.value || !from || !to) return;
       if (!dragging.value) {
         if (Math.hypot(to.x - from.x, to.y - from.y) < 6) return;
+        if (startsDismissal(transform.value.scale, from, to)) {
+          dismissStart.value = { y: from.y - pull.value, time: performance.now() };
+        }
         beginDrag(event.handlerTag);
       }
-      transform.value = moveArtwork(transform.value, from, to, layout, screen);
+      if (dismissStart.value) pull.value = Math.max(0, to.y - dismissStart.value.y);
+      else transform.value = moveArtwork(transform.value, from, to, layout, screen);
       previous.value = to;
     },
     onTouchesUp: event => {
@@ -116,12 +131,16 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
       const remaining = remainingTouches(event.allTouches, event.changedTouches);
       previous.value = contact(remaining);
       if (remaining.length) return;
+      const start = dismissStart.value;
+      if (start && dismissesArtwork(pull.value, performance.now() - start.time)) close();
       if (dragging.value) GestureStateManager.deactivate(event.handlerTag);
       else GestureStateManager.fail(event.handlerTag);
     },
     onFinalize: () => {
       'worklet';
       previous.value = null;
+      if (dismissStart.value && !closing.value) pull.value = withTiming(0, zoomMotion);
+      dismissStart.value = null;
       if (dragging.value && !closing.value && transform.value.scale <= 1.01) transform.value = fit;
       dragging.value = false;
     },
@@ -154,7 +173,9 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
 
   const gesture = useCompetingGestures(drag, useExclusiveGestures(doubleTap, tap));
 
-  const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.value }));
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: progress.value * interpolate(pull.value, [0, 320], [1, 0.35], 'clamp'),
+  }));
   const artStyle = useAnimatedStyle(() => {
     const p = progress.value;
     const { x, y, scale } = transform.value;
@@ -163,13 +184,15 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
       borderRadius: interpolate(p, [0, 1], [startRadius, radii.heroCover]) / scale,
       transform: [
         { translateX: interpolate(p, [0, 1], [start.x, 0]) + x },
-        { translateY: interpolate(p, [0, 1], [start.y, 0]) + y },
+        { translateY: interpolate(p, [0, 1], [start.y, 0]) + y + pull.value },
         { scale: interpolate(p, [0, 1], [start.scale, 1]) * scale },
       ],
     };
   });
   // The title and the close button come in at the end of the opening, and step aside while the artwork is zoomed.
-  const chromeStyle = useAnimatedStyle(() => ({ opacity: interpolate(progress.value, [0.55, 1], [0, 1], 'clamp') }));
+  const chromeStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0.55, 1], [0, 1], 'clamp') * interpolate(pull.value, [0, 36], [1, 0], 'clamp'),
+  }));
   const asideStyle = useAnimatedStyle(() => ({
     opacity: closing.value ? withTiming(0, { duration: 160 }) : interpolate(transform.value.scale, [1, 1.1], [1, 0], 'clamp'),
   }));

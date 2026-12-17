@@ -103,3 +103,15 @@ export function moveArtwork(
     y: boundedOffset(y, cy, size, size * scale, screen.height),
   };
 }
+
+/** Only a fresh one-finger drag of the fitted cover can start a dismissal. */
+export function startsDismissal(scale: number, from: Contact, to: Contact): boolean {
+  'worklet';
+  return scale === 1 && from.span === 0 && to.span === 0 && to.y - from.y > Math.abs(to.x - from.x);
+}
+
+/** Match Now Playing's 88-point pull or quick downward flick, ignoring small movements. */
+export function dismissesArtwork(distance: number, elapsedMs: number): boolean {
+  'worklet';
+  return distance >= 88 || (distance >= 28 && distance * 1000 > 760 * elapsedMs);
+}

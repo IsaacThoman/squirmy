@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampZoom, contact, fit, maxZoom, moveArtwork, originTransform, remainingTouches, viewerLayout } from './artworkZoom';
+import { clampZoom, contact, dismissesArtwork, fit, maxZoom, moveArtwork, originTransform, remainingTouches, startsDismissal, viewerLayout } from './artworkZoom';
 
 describe('viewerLayout', () => {
   it('fills a phone between its sides, above the caption', () => {
@@ -91,5 +91,26 @@ describe('clampZoom', () => {
     expect(clampZoom(1)).toBe(1);
     expect(clampZoom(2.5)).toBe(2.5);
     expect(clampZoom(maxZoom + 2)).toBe(maxZoom);
+  });
+});
+
+describe('swiping down to close artwork', () => {
+  const start = { x: 120, y: 240, span: 0 };
+  const down = { x: 122, y: 251, span: 0 };
+
+  it('only starts on a downward drag at fit', () => {
+    expect(startsDismissal(1, start, down)).toBe(true);
+    expect(startsDismissal(1, down, start)).toBe(false);
+    expect(startsDismissal(1, start, { ...down, x: 160 })).toBe(false);
+    expect(startsDismissal(2, start, down)).toBe(false);
+    expect(startsDismissal(1, { ...start, span: 70 }, { ...down, span: 100 })).toBe(false);
+  });
+
+  it('accepts a long pull or quick flick and returns a short or reversed pull', () => {
+    expect(dismissesArtwork(100, 500)).toBe(true);
+    expect(dismissesArtwork(50, 55)).toBe(true);
+    expect(dismissesArtwork(50, 200)).toBe(false);
+    expect(dismissesArtwork(12, 5)).toBe(false);
+    expect(dismissesArtwork(0, 300)).toBe(false);
   });
 });
