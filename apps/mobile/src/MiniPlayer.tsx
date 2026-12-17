@@ -5,7 +5,7 @@ import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-nati
 import { measure, useAnimatedRef, useReducedMotion, useSharedValue } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { MiniPlayerContent, type MiniPlayerContentProps } from './player/MiniPlayerContent';
-import { useSkipSwipe } from './player/SwipeTitles';
+import { useSkipSwipe } from './player/SwipeStrip';
 import { grab, miniCoverSize, present, settle, travel, usePlayerTransition } from './player/transition';
 
 export { MiniPlayerContent };
@@ -49,7 +49,7 @@ export function MiniPlayer({ compact = false, native = false, card }: Pick<MiniP
   const tap = () => {
     if (!moved.current) open();
   };
-  const swipe = useSkipSwipe(motion, markMoved);
+  const swipe = useSkipSwipe(motion, { kind: 'mini', onActivate: markMoved });
 
   const pullUp = usePanGesture({
     activeOffsetY: -8,
