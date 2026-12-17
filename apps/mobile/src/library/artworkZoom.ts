@@ -40,28 +40,61 @@ export function originTransform(origin: Rect, layout: ViewerLayout): { x: number
   };
 }
 
-/**
- * The offset that keeps the point under the fingers (`focal`, from the square's center) still
- * while the zoom goes from `startZoom` to `zoom`, starting from `startOffset`.
- */
-export function zoomOffset(focal: number, startOffset: number, startZoom: number, zoom: number): number {
-  'worklet';
-  return focal - (focal - startOffset) * (zoom / startZoom);
-}
-
-/** How far the zoomed artwork may move along one axis before its edge leaves the screen's (`extent` wide). */
-export function panLimit(size: number, zoom: number, extent: number): number {
-  'worklet';
-  return Math.max(0, (size * zoom - extent) / 2);
-}
-
-export function clamp(value: number, limit: number): number {
-  'worklet';
-  return Math.min(limit, Math.max(-limit, value));
-}
-
 /** Keeps zoom strictly within `[1, maxZoom]` with no rubber-band overshoot. */
 export function clampZoom(scale: number): number {
   'worklet';
   return Math.min(maxZoom, Math.max(1, scale));
+}
+
+type ArtworkTransform = { scale: number; x: number; y: number };
+export const fit: ArtworkTransform = { scale: 1, x: 0, y: 0 };
+
+type Point = { x: number; y: number };
+type Touch = Point & { id: number };
+export type Contact = Point & { span: number };
+
+/** Gesture Handler includes the fingers that just lifted in allTouches on both platforms. */
+export function remainingTouches(allTouches: readonly Touch[], lifted: readonly Touch[]): Touch[] {
+  'worklet';
+  return allTouches.filter(touch => !lifted.some(up => up.id === touch.id));
+}
+
+/** Measure in the stationary viewer, never in the picture being transformed. */
+export function contact(touches: readonly Point[]): Contact | null {
+  'worklet';
+  const [a, b] = touches;
+  if (!a || touches.length > 2) return null;
+  if (!b) return { x: a.x, y: a.y, span: 0 };
+  // A minimum separation keeps nearly coincident fingers from multiplying tiny movements.
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.max(16, Math.hypot(b.x - a.x, b.y - a.y)) };
+}
+
+/**
+ * Carry the detail under the previous midpoint to the new one, even when that exposes
+ * the backdrop. Clamping either axis to the screen would move a corner out of the pinch.
+ */
+export function moveArtwork(current: ArtworkTransform, from: Contact, to: Contact, layout: ViewerLayout): ArtworkTransform {
+  'worklet';
+  if (current.scale === 1 && !from.span) return current;
+  const scale = from.span && to.span ? clampZoom(current.scale * to.span / from.span) : current.scale;
+  const ratio = scale / current.scale;
+  const cx = layout.left + layout.size / 2;
+  const cy = layout.top + layout.size / 2;
+  return {
+    scale,
+    x: to.x - cx - (from.x - cx - current.x) * ratio,
+    y: to.y - cy - (from.y - cy - current.y) * ratio,
+  };
+}
+
+/** Only a fresh one-finger drag of the fitted cover can start a dismissal. */
+export function startsDismissal(scale: number, from: Contact, to: Contact): boolean {
+  'worklet';
+  return scale === 1 && from.span === 0 && to.span === 0 && to.y - from.y > Math.abs(to.x - from.x);
+}
+
+/** Match Now Playing's 88-point pull or quick downward flick, ignoring small movements. */
+export function dismissesArtwork(distance: number, elapsedMs: number): boolean {
+  'worklet';
+  return distance >= 88 || (distance >= 28 && distance * 1000 > 760 * elapsedMs);
 }

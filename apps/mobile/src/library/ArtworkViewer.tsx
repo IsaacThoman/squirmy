@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Modal, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import {
-  GestureDetector, GestureHandlerRootView, useExclusiveGestures, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture,
+  GestureDetector, GestureHandlerRootView, GestureStateManager, useCompetingGestures, useExclusiveGestures, useManualGesture, useTapGesture,
 } from 'react-native-gesture-handler';
 import Animated, { cancelAnimation, Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,7 +13,10 @@ import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { ArtworkSurface, createThemedStyles, radii } from '../theme';
 import { AlbumNavButton } from './AlbumButtons';
-import { clamp, clampZoom, doubleTapZoom, originTransform, panLimit, viewerLayout, zoomOffset, type Rect } from './artworkZoom';
+import {
+  contact, dismissesArtwork, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, startsDismissal, viewerLayout,
+  type Contact, type Rect,
+} from './artworkZoom';
 import { mosaicCovers } from './mosaic';
 import { CollectionCover, gutter, type Collection } from './shared';
 
@@ -47,8 +50,7 @@ export function viewableArtwork(item: Pick<Collection, 'artwork' | 'artworks'>):
 /**
  * A collection's artwork across the screen, over its colours. It grows out of the page's cover
  * and shrinks back into it. A pinch or a double tap zooms in, and a drag then moves around the
- * zoomed picture within its edges; unzoomed, it stays put, and a tap beside it or the close
- * button closes it.
+ * zoomed picture freely. At full view, swipe down or tap beside it to close.
  */
 export function ArtworkViewer({ item, title, subtitle, origin, originRadius, originSize, onShown, onClose }: ArtworkViewerProps) {
   const styles = useStyles();
@@ -66,146 +68,142 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
 
   const progress = useSharedValue(0);
   const closing = useSharedValue(false);
-  const zoom = useSharedValue(1);
-  const offsetX = useSharedValue(0);
-  const offsetY = useSharedValue(0);
-  const pinching = useSharedValue(false);
-  const panning = useSharedValue(false);
-  const pinchStartZoom = useSharedValue(1);
-  const pinchStartX = useSharedValue(0);
-  const pinchStartY = useSharedValue(0);
-  const focalX = useSharedValue(0);
-  const focalY = useSharedValue(0);
+  const transform = useSharedValue(fit);
+  const previous = useSharedValue<Contact | null>(null);
+  const dragging = useSharedValue(false);
+  const pull = useSharedValue(0);
+  const dismissStart = useSharedValue<{ y: number; time: number } | null>(null);
   const [shown, setShown] = useState(false);
 
   const close = () => {
     'worklet';
     if (closing.value) return;
     closing.value = true;
-    pinching.value = false;
-    panning.value = false;
-    zoom.set(withTiming(1, closeMotion));
-    offsetX.set(withTiming(0, closeMotion));
-    offsetY.set(withTiming(0, closeMotion));
+    pull.set(withTiming(0, closeMotion));
+    transform.set(withTiming(fit, closeMotion));
     progress.set(withTiming(0, closeMotion, finished => {
       if (finished) scheduleOnRN(onClose);
     }));
   };
 
-  // The square's center on the screen, which the gestures' points are measured from.
   const centerX = layout.left + size / 2;
   const centerY = layout.top + size / 2;
 
-  const pinch = usePinchGesture({
-    onActivate: event => {
-      'worklet';
-      if (closing.value) return;
-      pinching.value = true;
-      panning.value = false;
-      cancelAnimation(zoom);
-      cancelAnimation(offsetX);
-      cancelAnimation(offsetY);
-      pinchStartZoom.value = zoom.value;
-      pinchStartX.value = offsetX.value;
-      pinchStartY.value = offsetY.value;
-      focalX.value = event.focalX - centerX;
-      focalY.value = event.focalY - centerY;
-    },
-    onUpdate: event => {
-      'worklet';
-      if (closing.value || !pinching.value) return;
-      const next = clampZoom(pinchStartZoom.value * event.scale);
-      zoom.value = next;
-      // Keep the point under the fingers stationary while staying strictly inside the edges.
-      const rawX = zoomOffset(focalX.value, pinchStartX.value, pinchStartZoom.value, next) + event.focalX - centerX - focalX.value;
-      const rawY = zoomOffset(focalY.value, pinchStartY.value, pinchStartZoom.value, next) + event.focalY - centerY - focalY.value;
-      offsetX.value = clamp(rawX, panLimit(size, next, screen.width));
-      offsetY.value = clamp(rawY, panLimit(size, next, screen.height));
-    },
-    onDeactivate: () => {
-      'worklet';
-      if (!pinching.value) return;
-      pinching.value = false;
-      if (closing.value) return;
-      // Snap a sub-1% residual zoom cleanly to 1 so the artwork rests centered.
-      if (zoom.value <= 1.01) {
-        zoom.value = 1;
-        offsetX.value = 0;
-        offsetY.value = 0;
-      }
-    },
-  });
+  const beginDrag = (tag: number) => {
+    'worklet';
+    dragging.value = true;
+    cancelAnimation(transform);
+    GestureStateManager.activate(tag);
+  };
 
-  const pan = usePanGesture({
-    maxPointers: 1,
-    onActivate: () => {
+  // A pinch and the drag before or after it are one gesture. Adding or lifting a finger
+  // changes the reference point without moving the picture or handing it to a tap recognizer.
+  const drag = useManualGesture({
+    onTouchesDown: event => {
       'worklet';
-      if (closing.value || pinching.value || zoom.value <= 1.01) return;
-      cancelAnimation(offsetX);
-      cancelAnimation(offsetY);
-      panning.value = true;
+      previous.value = contact(event.allTouches);
+      if (event.allTouches.length < 2 || closing.value) return;
+      // Once another finger joins, even the last finger left on screen belongs to the pinch.
+      if (dismissStart.value) {
+        dismissStart.value = null;
+        pull.value = withTiming(0, zoomMotion);
+      }
+      if (!dragging.value) beginDrag(event.handlerTag);
     },
-    onUpdate: event => {
+    onTouchesMove: event => {
       'worklet';
-      if (closing.value || pinching.value || !panning.value) return;
-      offsetX.value = clamp(offsetX.value + event.changeX, panLimit(size, zoom.value, screen.width));
-      offsetY.value = clamp(offsetY.value + event.changeY, panLimit(size, zoom.value, screen.height));
+      const from = previous.value;
+      const to = contact(event.allTouches);
+      if (closing.value || !from || !to) return;
+      if (!dragging.value) {
+        if (Math.hypot(to.x - from.x, to.y - from.y) < 6) return;
+        if (startsDismissal(transform.value.scale, from, to)) {
+          dismissStart.value = { y: from.y - pull.value, time: performance.now() };
+        }
+        beginDrag(event.handlerTag);
+      }
+      if (dismissStart.value) pull.value = Math.max(0, to.y - dismissStart.value.y);
+      else transform.value = moveArtwork(transform.value, from, to, layout);
+      previous.value = to;
     },
-    onDeactivate: () => {
+    onTouchesUp: event => {
       'worklet';
-      panning.value = false;
+      const remaining = remainingTouches(event.allTouches, event.changedTouches);
+      previous.value = contact(remaining);
+      if (remaining.length) return;
+      const start = dismissStart.value;
+      if (start && dismissesArtwork(pull.value, performance.now() - start.time)) close();
+      if (dragging.value) GestureStateManager.deactivate(event.handlerTag);
+      else GestureStateManager.fail(event.handlerTag);
+    },
+    onFinalize: () => {
+      'worklet';
+      previous.value = null;
+      if (dismissStart.value && !closing.value) pull.value = withTiming(0, zoomMotion);
+      dismissStart.value = null;
+      // A pinch can reach 1× away from the center. Wait for release before returning to fit.
+      if (dragging.value && !closing.value && transform.value.scale <= 1.01) {
+        transform.value = withTiming(fit, zoomMotion);
+      }
+      dragging.value = false;
     },
   });
 
   const doubleTap = useTapGesture({
     numberOfTaps: 2,
+    maxDistance: 10,
     onActivate: event => {
       'worklet';
-      if (closing.value || pinching.value) return;
-      if (zoom.value > 1.01) {
-        zoom.set(withTiming(1, zoomMotion));
-        offsetX.set(withTiming(0, zoomMotion));
-        offsetY.set(withTiming(0, zoomMotion));
-        return;
-      }
-      // Zoom in on the point tapped, clamped within the edges.
-      zoom.set(withTiming(doubleTapZoom, zoomMotion));
-      offsetX.set(withTiming(clamp(-(event.x - centerX) * (doubleTapZoom - 1), panLimit(size, doubleTapZoom, screen.width)), zoomMotion));
-      offsetY.set(withTiming(clamp(-(event.y - centerY) * (doubleTapZoom - 1), panLimit(size, doubleTapZoom, screen.height)), zoomMotion));
+      if (closing.value) return;
+      // A double tap is a pinch at a fixed midpoint, from 1× to the target scale.
+      const point = { x: event.x, y: event.y, span: 1 };
+      const target = transform.value.scale > 1.01 ? fit
+        : moveArtwork(fit, point, { ...point, span: doubleTapZoom }, layout);
+      transform.set(withTiming(target, zoomMotion));
     },
   });
 
   // A tap beside the unzoomed artwork closes it; on it, nothing happens.
   const tap = useTapGesture({
+    maxDistance: 10,
     onActivate: event => {
       'worklet';
-      if (closing.value || pinching.value || zoom.value > 1.01) return;
+      if (closing.value || transform.value.scale > 1.01) return;
       const inside = Math.abs(event.x - centerX) <= size / 2 && Math.abs(event.y - centerY) <= size / 2;
       if (!inside) close();
     },
   });
 
-  const gesture = useSimultaneousGestures(pinch, pan, useExclusiveGestures(doubleTap, tap));
+  const gesture = useCompetingGestures(drag, useExclusiveGestures(doubleTap, tap));
 
-  const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.value }));
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: progress.value * interpolate(pull.value, [0, 320], [1, 0.35], 'clamp'),
+  }));
   const artStyle = useAnimatedStyle(() => {
     const p = progress.value;
-    const scale = interpolate(p, [0, 1], [start.scale, 1]) * zoom.value;
+    const { x, y, scale } = transform.value;
     return {
       opacity: reduceMotion ? p : 1,
-      borderRadius: interpolate(p, [0, 1], [startRadius, radii.heroCover]) / Math.max(1, zoom.value),
+      borderRadius: interpolate(p, [0, 1], [startRadius, radii.heroCover]) / scale,
       transform: [
-        { translateX: interpolate(p, [0, 1], [start.x, 0]) + offsetX.value },
-        { translateY: interpolate(p, [0, 1], [start.y, 0]) + offsetY.value },
-        { scale },
+        { translateX: interpolate(p, [0, 1], [start.x, 0]) + x },
+        { translateY: interpolate(p, [0, 1], [start.y, 0]) + y + pull.value },
+        { scale: interpolate(p, [0, 1], [start.scale, 1]) * scale },
       ],
     };
   });
   // The title and the close button come in at the end of the opening, and step aside while the artwork is zoomed.
-  const chromeStyle = useAnimatedStyle(() => ({ opacity: interpolate(progress.value, [0.55, 1], [0, 1], 'clamp') }));
+  const chromeStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.value, [0.55, 1], [0, 1], 'clamp') * interpolate(pull.value, [0, 36], [1, 0], 'clamp'),
+  }));
   const asideStyle = useAnimatedStyle(() => {
-    const aside = zoom.value > 1.01 || closing.value;
-    return { opacity: withTiming(aside ? 0 : 1, { duration: 160 }) };
+    if (closing.value) return { opacity: withTiming(0, { duration: 160 }) };
+    // At 1× the picture may still be on its way back to the caption.
+    const { scale, x, y } = transform.value;
+    return { opacity: Math.min(
+      interpolate(scale, [1, 1.1], [1, 0], 'clamp'),
+      interpolate(Math.hypot(x, y), [0, 36], [1, 0], 'clamp'),
+    ) };
   });
 
   const label = `Artwork for ${title}`;
