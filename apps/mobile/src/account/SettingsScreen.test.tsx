@@ -76,6 +76,10 @@ vi.mock('../player/engine/output', () => ({
   useEqualizerSetting: () => [{ preset: 'flat', custom: { bandsDb: [], preampDb: null } }, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
+vi.mock('../player/transportModes', () => ({
+  setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat',
+  transportModesSupporting: 'Show shuffle and repeat controls on Now Playing', useShowTransportModes: () => false,
+}));
 vi.mock('../material', () => ({
   Button: ({ label }: { label: string }) => <button type="button">{label}</button>,
   ButtonGroup: ({ children }: Props) => <div>{children}</div>,
@@ -173,6 +177,7 @@ describe('SettingsScreen & AudioFormatScreen external account gating (Android)',
     expect(screen.getByText('Target loudness')).toBeTruthy();
     expect(screen.getByText('Equalizer')).toBeTruthy();
     expect(screen.getByText('Crossfade')).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByText('Wi-Fi')).toBeTruthy();
     expect(screen.getByText('Mobile data')).toBeTruthy();
     expect(screen.getByText('Adaptive quality')).toBeTruthy();
@@ -197,6 +202,7 @@ describe('SettingsScreen & AudioFormatScreen external account gating (Android)',
     expect(screen.getByText('Target loudness')).toBeTruthy();
     expect(screen.getByText('Equalizer')).toBeTruthy();
     expect(screen.getByText('Crossfade')).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByText('Wi-Fi')).toBeTruthy();
     expect(screen.getByText('Mobile data')).toBeTruthy();
     expect(screen.getByText('Adaptive quality')).toBeTruthy();

@@ -18,7 +18,7 @@ While online, hold a cover in Home or Library for **Play**, **Shuffle**, **Play 
 
 ## Now Playing and the queue
 
-Tap the mini-player for the queue, lyrics and playback controls. With larger text, the full player makes room for up to two lines each of song title and artist when the screen is tall enough. Tap the device name to open **Playback device** and move playback or adjust the playing device’s volume. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
+Tap the mini-player for the queue, lyrics and playback controls. With larger text, the full player makes room for up to two lines each of song title and artist when the screen is tall enough. Turn on **Settings → Playback → Shuffle and repeat** (off by default, kept on this phone) to show shuffle and repeat controls beside previous and next on Now Playing. Tap the device name to open **Playback device** and move playback or adjust the playing device’s volume. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
 
 You can also pause, seek or skip from Android’s media notification or lock screen. After a phone restart, Android can offer the last song in its media controls. Tap **Play** on the card to resume from the saved position.
 
