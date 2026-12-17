@@ -1,81 +1,54 @@
-import type { QueueEntry } from '@squirmy/contracts';
+import type { QueueEntry, SignalPath } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import {
-  browsedOffset, canFocusCover, canIdle, carouselSlots, carouselWindow, containerTitle, coverPick, elapsedLeft, queuePlace, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
-} from './model';
+import { canIdle, deviceSummary, elapsedLeft, formatLine, progressOf, seekStep, statusLine, steppedPosition, togglePanel, upcomingSections } from './model';
 
-const entry = (id: string): QueueEntry => ({ id, trackId: `t-${id}`, albumId: null, durationMs: 1000, state: 'ready' });
-const ids = (slots: ReturnType<typeof carouselSlots>) => slots.map(slot => `${slot.offset}:${slot.entry.id}`);
+const entry = (id: string): QueueEntry => ({ id, trackId: 'same-track', albumId: null, durationMs: 1000, state: 'ready' });
 
-describe('carouselSlots', () => {
-  const queue = { history: [entry('h1'), entry('h2'), entry('h3')], manual: [entry('m1')], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
+describe('Up Next', () => {
+  const queue = { manual: [entry('m')], queue: [entry('q')], autoplayQueue: [entry('a')] };
 
-  it('lines up everything played, the one playing and what plays next, the songs queued by hand first', () => {
-    expect(ids(carouselSlots({ current: entry('c'), autoplay: false }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:m1', '2:q1']);
+  it('keeps duplicate songs distinct and names the source in playback order', () => {
+    const sections = upcomingSections(queue, { autoplay: true, context: { type: 'playlist', id: 'p', title: 'Road Trip' } });
+    expect(sections.map(section => [section.title, section.data[0]?.id])).toEqual([
+      ['Next in Queue', 'm'], ['Next from Road Trip', 'q'], ['Autoplay', 'a'],
+    ]);
   });
 
-  it('follows the queue with the autoplay suggestions while autoplay is on', () => {
-    expect(ids(carouselSlots({ current: entry('c'), autoplay: true }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:m1', '2:q1', '3:a1', '4:a2']);
-  });
-
-  it('shows nothing while nothing plays', () => {
-    expect(carouselSlots({ current: null, autoplay: true }, queue)).toEqual([]);
+  it('omits empty sections and disabled suggestions', () => {
+    expect(upcomingSections({ ...queue, manual: [] }, { autoplay: false, context: null }))
+      .toEqual([{ key: 'context', title: 'Next in Playback Order', data: queue.queue }]);
+    expect(upcomingSections({ ...queue, manual: [], queue: [] }, { autoplay: false, context: null })).toEqual([]);
   });
 });
 
-describe('browsing the carousel', () => {
-  const history = Array.from({ length: 6 }, (_, index) => entry(`h${index}`));
-  const queued = Array.from({ length: 8 }, (_, index) => entry(`q${index}`));
-  const slots = carouselSlots({ current: entry('c'), autoplay: false }, { history, manual: [], queue: queued, autoplayQueue: [] });
+describe('Now Playing format', () => {
+  const signal: SignalPath = {
+    entryId: 'e1', trackId: 't1', deviceId: 'tv',
+    source: { codec: 'flac', lossless: true, bitrate: 2300000, sampleRate: 96000, bitDepth: 24, channels: 2, bytes: null, versionId: null },
+    delivery: { profile: 'original', transcoded: false, codec: 'flac', lossless: true, bitrate: 2300000, sampleRate: 96000, bitDepth: 24, reason: null, local: false },
+    normalization: { mode: 'off', applied: null, gainDb: null },
+  };
 
-  it('draws the covers around the one in the middle, and always the song playing', () => {
-    expect(ids(carouselWindow(slots, 0))).toEqual(['-3:h3', '-2:h4', '-1:h5', '0:c', '1:q0', '2:q1', '3:q2']);
-    expect(ids(carouselWindow(slots, 5))).toEqual(['0:c', '2:q1', '3:q2', '4:q3', '5:q4', '6:q5', '7:q6', '8:q7']);
-    expect(ids(carouselWindow(slots, -6, 1))).toEqual(['-6:h0', '-5:h1', '0:c']);
+  it('shows delivered resolution and a compact label for the Info button', () => {
+    expect(formatLine(signal)).toBe('FLAC · 24-bit / 96 kHz');
+    expect(formatLine(signal, true)).toBe('FLAC 24/96');
+    expect(formatLine(null)).toBe('');
   });
 
-  it('centres the song browsed, and the song playing when there is none or it has gone', () => {
-    expect(browsedOffset(slots, 'q3')).toBe(4);
-    expect(browsedOffset(slots, 'h1')).toBe(-5);
-    expect(browsedOffset(slots, null)).toBe(0);
-    expect(browsedOffset(slots, 'removed')).toBe(0);
-  });
-
-  it('lets focus reach only the cover in the middle and its neighbours', () => {
-    expect([-2, -1, 0, 1, 2].map(offset => canFocusCover(offset, 0))).toEqual([false, true, true, true, false]);
-    expect([2, 3, 4, 5].map(offset => canFocusCover(offset, 4))).toEqual([false, true, true, true]);
-  });
-
-  it('lets focus reach only the song playing without the queue, and no cover beside the lyrics', () => {
-    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'none'))).toEqual([false, true, false]);
-    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'lyrics'))).toEqual([false, false, false]);
-  });
-
-  it('places a cover ahead among the songs queued by hand, the rest of the context, then the suggestions', () => {
-    expect(queuePlace(0, 1, 3, 2)).toBeUndefined();
-    expect(queuePlace(-2, 1, 3, 2)).toBeUndefined();
-    expect(queuePlace(1, 1, 3, 2)).toEqual({ index: 0, total: 1, list: 'manual' });
-    expect(queuePlace(2, 1, 3, 2)).toEqual({ index: 0, total: 3, list: 'context' });
-    expect(queuePlace(4, 1, 3, 2)).toEqual({ index: 2, total: 3, list: 'context' });
-    expect(queuePlace(5, 1, 3, 2)).toEqual({ index: 0, total: 2, list: 'autoplay' });
-  });
-
-  it('plays the cover selected', () => {
-    expect([0, -1, -4, 1, 6].map(coverPick)).toEqual(['playPause', 'previous', 'again', 'queueEntry', 'queueEntry']);
+  it('does not advertise the source resolution on a transcode', () => {
+    expect(formatLine({ ...signal, delivery: { ...signal.delivery, codec: 'aac', lossless: false, bitrate: 256000, transcoded: true } }))
+      .toBe('AAC 256kbps');
+    expect(formatLine({ ...signal, delivery: { ...signal.delivery, codec: 'eac3', channels: 6, lossless: false } })).toBe('Dolby Atmos');
   });
 });
 
-describe('slideFrom', () => {
-  const before = carouselSlots({ current: entry('c'), autoplay: false }, { history: [entry('h')], manual: [], queue: [entry('n')], autoplayQueue: [] });
-
-  it('slides from the right when playback moves on, and from the left when it goes back', () => {
-    expect(slideFrom(before, 'n')).toBe(1);
-    expect(slideFrom(before, 'h')).toBe(-1);
-  });
-
-  it('does not slide to a song that was not in view', () => {
-    expect(slideFrom(before, 'elsewhere')).toBe(0);
-    expect(slideFrom(before, undefined)).toBe(0);
+describe('deviceSummary', () => {
+  it('keeps a loaded song visible after the active device disconnects, even before metadata arrives', () => {
+    expect(deviceSummary('Night Drive', true, null)).toEqual({ summary: 'Night Drive · Paused', hint: 'Choose a device to resume' });
+    expect(deviceSummary('Night Drive', false, null).summary).toBe('Night Drive · Paused');
+    expect(deviceSummary(undefined, true, null).summary).toBe('Paused on this queue');
+    expect(deviceSummary(undefined, false, null).summary).toBe('Nothing playing');
+    expect(deviceSummary('Night Drive', true, 'Playing on TV').summary).toBe('Playing on TV');
   });
 });
 
@@ -115,14 +88,6 @@ describe('the remote and the playhead', () => {
   });
 });
 
-describe('containerTitle', () => {
-  it('names what the music was started from, or the song’s album', () => {
-    expect(containerTitle({ type: 'playlist', id: 'p', title: 'Road trip' }, 'Album')).toBe('Road trip');
-    expect(containerTitle({ type: 'other', id: null, title: null }, 'Album')).toBe('Album');
-    expect(containerTitle(null, undefined)).toBe('');
-  });
-});
-
 describe('statusLine', () => {
   const calm = { notice: null, slow: false, remote: false, where: 'Playing on Isaac’s iPhone', detached: false };
 
@@ -141,9 +106,9 @@ describe('statusLine', () => {
 
 describe('panels and idling', () => {
   it('opens a panel, switches to the other, and closes the one open', () => {
-    expect(togglePanel('none', 'lyrics')).toBe('lyrics');
+    expect(togglePanel('artwork', 'lyrics')).toBe('lyrics');
     expect(togglePanel('lyrics', 'queue')).toBe('queue');
-    expect(togglePanel('queue', 'queue')).toBe('none');
+    expect(togglePanel('queue', 'queue')).toBe('artwork');
   });
 
   it('lets the controls fade only while music plays', () => {

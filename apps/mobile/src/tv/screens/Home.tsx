@@ -1,17 +1,18 @@
-import { canFetch, homeSectionTitled } from '@squirmy/client-core';
-import type { HomeSection, TrackSummary } from '@squirmy/contracts';
+import { canFetch, JUMP_BACK_IN } from '@squirmy/client-core';
+import type { HomeSection } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useAccount, useWantlistEnabled } from '../../account/AccountProvider';
 import { useHome } from '../../data/queries';
 import { useScanProgress } from '../../data/realtime';
 import { useViewer } from '../../downloads/DownloadsProvider';
 import { homeEmpty } from '../../library/homeEmpty';
+import { homeRailHeading, recentlyAddedSection, serverPageTitle } from '../../library/homeHeading';
+import { homeRailItems } from '../../library/homeRails';
 import { homeSeeAll } from '../../library/homeSeeAll';
-import { pageHref } from '../../library/links';
-import { albumCollection, artistCollection, homeItemCollection, playlistCollection, useCollectionDim, type Collection } from '../../library/shared';
-import { usePlaybackActions } from '../../playback';
+import { pageHref, type Page as BrowsePage } from '../../library/links';
+import { useCollectionDim, type Collection } from '../../library/shared';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
@@ -20,27 +21,15 @@ import { EmptyMessage, Page, QueryPageState } from '../Page';
 import { SeeAllTile } from '../pages/SeeAllTile';
 import { useNavigate } from '../routes';
 import { Shelf } from '../Shelf';
-import { SongTile } from '../SongTile';
 import { TabRoot } from '../Sidebar';
-import { colors, tv } from '../theme';
+import { colors } from '../theme';
+import { HomeHero } from './HomeHero';
+import { JumpBackInGrid } from './JumpBackInGrid';
+import { SongShelfGrid } from './SongShelfGrid';
 import { useFirstFocus } from './useFirstFocus';
 
-/** The first shelf is larger, as the system's music app leads with its top picks. */
-const heroSize = 400;
+const link = (page: BrowsePage, id: string) => pageHref('home', page, id);
 
-function sectionSize(section: HomeSection) {
-  switch (section.kind) {
-    case 'albums': return section.albums.length;
-    case 'artists': return section.artists.length;
-    case 'tracks': return section.tracks.length;
-    case 'playlists': return section.playlists.length;
-    case 'items': return section.items.length;
-    // A kind from a newer server than this app shows nothing.
-    default: return 0;
-  }
-}
-
-/** Home: what you played, your playlists, what is new on the server, as shelves of covers. */
 export function HomeScreen() {
   const home = useHome();
   const wantlist = useWantlistEnabled();
@@ -49,11 +38,23 @@ export function HomeScreen() {
   const scan = useScanProgress();
   const menu = useCollectionMenu();
   const dim = useCollectionDim();
-  const link = useCallback((page: Parameters<typeof pageHref>[1], id: string) => pageHref('home', page, id), []);
-  const sections = useMemo(() => (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist')), [home.data, wantlist]);
   const first = useFirstFocus();
   const router = useRouter();
   const { open } = useNavigate();
+  const [focusedKey, setFocusedKey] = useState<string>();
+  const [focusedShelfId, setFocusedShelfId] = useState<string>();
+  const onFocusItem = useCallback((item: Collection) => setFocusedKey(item.key), []);
+
+  // Resolve focus against the latest response so a refresh can replace artwork or remove a card.
+  const sections = useMemo(() => (home.data?.sections ?? [])
+    .filter(section => wantlist || section.id !== 'wantlist')
+    .map(section => {
+      // On This Server is a Library category on TV, with no standalone destination.
+      const target = homeSeeAll(section);
+      const onSeeAll = target && target !== 'server' ? () => open(target.page, target.id) : undefined;
+      return { section, items: homeRailItems(section, link).map(dim), onSeeAll };
+    })
+    .filter(({ section, items }) => section.kind === 'tracks' ? section.tracks.length : items.length), [home.data, wantlist, dim, open]);
 
   // A tab's first screen, so Menu opens the sidebar over its loading and its error too.
   if (!home.data) {
@@ -63,55 +64,56 @@ export function HomeScreen() {
     const empty = homeEmpty({ canFindMusic: canFetch(viewer), isAdmin: state.status === 'signedIn' && state.user.role === 'admin', scan });
     return <Page>
       <EmptyMessage icon={<Icon name={empty.icon} size={96} color={colors.secondary} />} title={empty.title} description={empty.description} />
-      {/* Someone the server fetches music for is sent to Search, as on the phone. */}
       {empty.findMusic && <View style={styles.findMusic}>
-        <Button label="Find music" icon="magnifyingglass" hasTVPreferredFocus onPress={() => router.navigate('/(tabs)/(search)')} />
+        <Button label="Find Music" icon="magnifyingglass" hasTVPreferredFocus onPress={() => router.navigate('/(tabs)/(search)')} />
       </View>}
     </Page>;
   }
-  const heroIndex = sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items');
-  return <Page onFocusCapture={first.onFocusCapture}>
-    {sections.map((section, index) => {
-      const hero = index === heroIndex;
-      const collections: Collection[] | null = section.kind === 'albums' ? section.albums.map(album => dim(albumCollection(album, link)))
-        : section.kind === 'artists' ? section.artists.map(artist => artistCollection(artist, link))
-          : section.kind === 'playlists' ? section.playlists.map(playlist => playlistCollection(playlist, link))
-            : section.kind === 'items' ? section.items.flatMap(item => {
-              const collection = homeItemCollection(item, link);
-              return collection ? [dim(collection)] : [];
-            }) : null;
-      // See all ends the shelf where the phone has one and the TV has its page (not On this server, which is a Library category here).
-      const target = homeSeeAll(section);
-      const seeAll = target && target !== 'server' ? () => open(target.page, target.id) : undefined;
-      if (collections) {
-        const size = hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile;
-        return <Shelf<Collection | null> key={section.id} title={homeSectionTitled(section) ? section.title : undefined} items={seeAll ? [...collections, null] : collections}
-          keyOf={item => item === null ? 'see-all' : item.key} lift={hero ? 60 : 40}
-          render={(item, at) => {
-            const preferred = first.preferred && hero && at === 0;
-            if (item === null) return <SeeAllTile size={size} onPress={seeAll!} />;
-            return <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferred} />;
-          }} />;
-      }
-      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} mix={section.mix} onSeeAll={seeAll} />;
-      return null;
-    })}
-    {home.isFetching && !home.isLoading ? null : <View style={styles.end} />}
+
+  const jump = sections.find(({ section, items }) => section.id === JUMP_BACK_IN && items.length)
+    ?? sections.find(({ section, items }) => section.id === 'recently-played' && items.length);
+  const lead = jump ?? sections[0]!;
+  const recent = jump?.items.slice(0, 8);
+  const hero = recent?.find(item => item.key === focusedKey)
+    ?? (lead.section.kind === 'tracks' ? lead.section.tracks[0]! : lead.items[0]!);
+  const heroArtwork = 'kind' in hero ? hero.artwork ?? hero.artworks?.[0] ?? null : hero.album?.artwork ?? null;
+
+  return <Page artwork={heroArtwork} onFocusCapture={first.onFocusCapture}>
+    <HomeHero item={hero} jumpBackIn={!!jump} />
+    {recent && <JumpBackInGrid items={recent} menu={menu} preferred={first.preferred} onFocusItem={onFocusItem} onSeeAll={jump?.onSeeAll} />}
+    {sections.map(rail => rail === jump ? null :
+      <HomeShelf key={rail.section.id} {...rail} menu={menu}
+        active={focusedShelfId === rail.section.id} preferred={first.preferred && rail === lead}
+        onFocusShelf={setFocusedShelfId} />)}
   </Page>;
 }
 
-/** Songs as covers: choosing one plays the shelf from it. A long one ends with See all, its page with Play and Shuffle. */
-function SongShelf({ title, id, tracks, mix, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; mix?: Extract<HomeSection, { kind: 'tracks' }>['mix']; onSeeAll?: () => void }) {
-  const actions = usePlaybackActions();
-  const context = mix ? { type: 'mix' as const, id: mix.id, title: mix.name } : { type: 'other' as const, id, title };
-  return <Shelf<TrackSummary | null> title={title} items={onSeeAll ? [...tracks, null] : tracks} keyOf={track => track?.id ?? 'see-all'}
-    render={(track, index) => track
-      ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context })} />
-      : <SeeAllTile size={tv.tile} onPress={onSeeAll!} />} />;
-}
-
-const styles = StyleSheet.create({
-  end: { height: 1 },
-  findMusic: { alignItems: 'center', marginTop: -100 },
+/** Moving around Jump Back In changes the hero without rebuilding the shelves below it. */
+const HomeShelf = memo(function HomeShelf({ section, items, menu, active, preferred, onFocusShelf, onSeeAll }: {
+  section: HomeSection;
+  items: Collection[];
+  menu: ReturnType<typeof useCollectionMenu>;
+  active: boolean;
+  preferred: boolean;
+  onFocusShelf: (id: string | undefined) => void;
+  onSeeAll?: () => void;
+}) {
+  const title = section.id === recentlyAddedSection ? serverPageTitle : homeRailHeading(section).title;
+  const posters = section.id === 'mixes' || section.id === 'made-for-you' || items.every(item => item.kind === 'mix');
+  const size = posters ? 300 : items.every(item => item.kind === 'artist') ? 236 : 268;
+  const height = posters ? 380 : size;
+  // Capture focus on the whole shelf, including its See All tile.
+  return <View onFocusCapture={() => onFocusShelf(section.id)} onBlurCapture={() => onFocusShelf(undefined)}>
+    {section.kind === 'tracks'
+      ? <SongShelfGrid section={section} title={title} active={active} preferred={preferred} onSeeAll={onSeeAll} />
+      : <Shelf<Collection | null> title={title} active={active} items={onSeeAll ? [...items, null] : items}
+        keyOf={item => item?.key ?? 'see-all'} lift={posters ? 52 : 40}
+        render={(item, index) => item
+          ? <CollectionLockup item={item} menu={menu} size={size} height={height} hasTVPreferredFocus={preferred && index === 0} />
+          : <SeeAllTile size={size} height={height} label="See All" onPress={onSeeAll!} />} />}
+  </View>;
 });
 
+const styles = StyleSheet.create({
+  findMusic: { alignItems: 'center', marginTop: -100 },
+});

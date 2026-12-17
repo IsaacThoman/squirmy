@@ -1,7 +1,7 @@
 import { albumFormat, albumNeedsPreparing, albumNote, releaseSubtitle } from '@squirmy/client-core';
 import type { AlbumDetail, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
 import { useWantlistEnabled } from '../../account/AccountProvider';
 import { awaitsTrackList } from '../../data/albums';
 import { useLibraryActions, useLiked, useLikeFailure, useWanted, useWantFailure } from '../../data/library';
@@ -10,12 +10,10 @@ import { useAvailability } from '../../downloads/DownloadsProvider';
 import { useBriefFailures } from '../../inlineFeedback';
 import { albumActions, albumMixAvailable } from '../../library/albumActions';
 import { wantFailure as wantFailureMessage } from '../../library/failures';
-import { heartButton } from '../../library/heart';
 import { pageHref } from '../../library/links';
 import { useStartGuard } from '../../library/pending';
 import { albumCollection, albumTypeLabels, useCollectionDim } from '../../library/shared';
 import { similarSongsId } from '../../library/similarSongs';
-import { songCount } from '../../library/songCount';
 import { albumFooter, discHeading } from '../../library/pageText';
 import { reportQueued } from '../../library/queued';
 import { useOverdue } from '../../library/useOverdue';
@@ -25,31 +23,27 @@ import { versionFailure, versionsButton } from '../../library/versions';
 import { usePlaybackActions } from '../../playback';
 import { atmosCapable } from '../../audioFormats';
 import { supportedCodecs } from '../../player/engine';
+import { Icon } from '../../ui';
+import { Focusable } from '../Focusable';
+import { genreTitle } from '../format';
+import { FormatPill } from '../FormatPill';
 import { Artwork } from '../Artwork';
 import { Button, SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
 import { artworkInk } from '../ink';
 import { chosenOption, chosenPlaylist, choicesMenu, rowMenu, useAddToPlaylist, useCollectionMenu, useOpenPage, useOwnPlaylists } from '../menus';
-import { Page, QueryPageState } from '../Page';
+import { QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
-import { Shelf } from '../Shelf';
+import { DetailShelf } from './CollectionGrid';
 import { SongRow } from '../SongRow';
 import { SongTile } from '../SongTile';
-import { TextCard } from '../TextCard';
 import { colors, tv, type } from '../theme';
 import { SeeAllTile } from './SeeAllTile';
-import { SongCountText } from './TrackListPage';
+import { artSize, SaveButton, trackFacts, TrackStagePage } from './TrackListPage';
 
-const coverSize = 800;
 /** Songs of the album's Similar songs mix shown in its shelf before See all, as on the phone. */
 const similarLimit = 16;
 
-/**
- * An album, as the system's music app lays one out: the cover on the left, and beside it the
- * title, artist, a line of facts, Play, Shuffle, the heart, Versions, the
- * wantlist and More, then the songs. Under them the release date, the count and the label, then
- * the description, the album's other versions, more by its artist, and songs like it.
- */
 export function AlbumPage({ id }: { id: string }) {
   const { query: album, checkAgain } = useAlbum(id);
   const { canPlay, offline, viewer } = useAvailability();
@@ -97,8 +91,6 @@ export function AlbumPage({ id }: { id: string }) {
   };
   // The wantlist is for music this viewer can't play, as on the phone.
   const wants = !offline && wantlist && !awaiting && !playable;
-  const toggleWanted = () => setWanted('album', data.id, !wanted, data.title);
-  const heart = heartButton(liked, data.title, likeFailure);
   const addRow = () => undefined;
   const rows = albumActions({
     plays: playable, offline, songsKnown: !album.isPlaceholderData && tracks.length > 0, artists: data.artists,
@@ -114,14 +106,6 @@ export function AlbumPage({ id }: { id: string }) {
     goToArtist: index => openPage('artist', data.artists[index]!.id),
   // Play, Shuffle and the heart have buttons of their own.
   }).slice(playable ? 2 : 0);
-  const more = {
-    actions: rowMenu(rows, playlists, addRow),
-    onAction: (choice: string) => {
-      const playlist = chosenPlaylist(choice, playlists);
-      if (playlist) return addToPlaylist(playlist, tracks, `“${data.title}”`);
-      rows[Number(choice)]?.onPress();
-    },
-  };
   // Which format plays by default, as on the phone; only from the server's answer, and online.
   const versionFailed = versionFailures.failures.has('version');
   const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, pick => {
@@ -134,48 +118,76 @@ export function AlbumPage({ id }: { id: string }) {
     onRetryFormats: () => { void formats.refetch(); },
     ...formatOrder,
   });
+  const menuActions = rowMenu(rows, playlists, addRow);
+  if (versions && versions.choices) menuActions.push({
+    id: 'versions', title: 'Audio Versions', image: versions.icon, disabled: versions.busy, children: choicesMenu(versions.choices),
+  });
+  const more = {
+    actions: menuActions,
+    onAction: (choice: string) => {
+      const playlist = chosenPlaylist(choice, playlists);
+      if (playlist) return addToPlaylist(playlist, tracks, `“${data.title}”`);
+      const option = versions && versions.choices && chosenOption(choice, versions.choices);
+      if (option) return option.onPress();
+      rows[Number(choice)]?.onPress();
+    },
+  };
   // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
   const format = album.isPlaceholderData ? null : albumFormat(data, formatOrder);
-  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, format?.label, albumNote(data, viewer)].filter(Boolean).join(' · ');
+  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.year, data.genres[0] && genreTitle(data.genres[0]),
+    trackFacts(tracks, data.durationMs)].filter(Boolean).join(' · ');
+  const availability = albumNote(data, viewer);
+  const artist = data.artists[0];
+  const notes = data.description?.trim();
   const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
   const similarTracks = similar.data ? similarShown(similar.data, data.id) : [];
 
-  return <Page backdrop={data.artwork ?? null} top={tv.pushedTop}>
-    <View style={styles.top}>
-      <Artwork artwork={data.artwork} size={coverSize} radius={20} focusEffect={false} style={styles.cover} />
-      <View style={styles.side}>
-        <Text style={styles.title} numberOfLines={2}>{data.title}</Text>
-        <Text style={styles.artist} numberOfLines={1}>{data.artistCredit}</Text>
-        {facts ? <Text style={styles.facts} numberOfLines={1}>{facts}</Text> : null}
-        <View style={styles.buttons}>
-          <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
-          <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
-          {/* Over the cover's colours the heart keeps the system's white, not the accent; a refused change shows in the error colour. */}
-          {!album.isPlaceholderData && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined}
-            accessibilityLabel={heart.label} onPress={() => setLiked('album', data.id, !liked, data.title)} />}
-          {versions && versions.choices && <SystemButton icon={versions.icon} tint={versions.failed ? colors.danger : undefined} accessibilityLabel={versions.label}
-            disabled={versions.busy} menu={{ actions: choicesMenu(versions.choices), onAction: choice => chosenOption(choice, versions.choices!)?.onPress() }} />}
-          {wants && <SystemButton icon={wantFailure !== undefined ? 'exclamationmark.circle' : wanted ? 'star.fill' : 'star'}
-            tint={wantFailure !== undefined ? colors.danger : undefined}
-            accessibilityLabel={wanted ? 'Remove from wantlist' : 'Add to wantlist'} onPress={toggleWanted} />}
-          <View style={styles.spacer} />
-          {more.actions.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.title}`} menu={more} />}
-        </View>
-        {failure && <Text style={styles.failure}>{failure}</Text>}
-        <Tracks album={data} tracks={tracks} awaiting={awaiting && !overdue} overdue={overdue} offline={offline} checking={checking}
-          onCheck={checkNow} onPlay={start => play(false, start)} />
-        <AlbumFooter album={data} tracks={tracks} />
+  return <TrackStagePage backdrop={data.artwork ?? null}
+    art={<Artwork artwork={data.artwork} size={artSize} radius={20} focusEffect={false} style={styles.cover} />}
+    below={<>
+      {otherVersions.length > 0 && <DetailShelf title="Other Versions" items={otherVersions.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
+        keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
+      {data.moreBy && <DetailShelf title={`More by ${data.moreBy.artist.name}`}
+        items={data.moreBy.albums.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
+        keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
+      {similar.data && similarTracks.length > 0 && <SimilarSongs mix={similar.data} tracks={similarTracks}
+        onSeeAll={() => openPage('songs', similarSongsId('album', data.id))} />}
+    </>}>
+    <View style={styles.side}>
+      <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>{data.title}</Text>
+      {artist ? <Focusable accessibilityRole="button" accessibilityLabel={`Go to ${artist.name}`} style={styles.artistLink}
+        scale={1.03} onPress={() => openPage('artist', artist.id)}
+        liftStyle={({ focused }) => [styles.credit, focused && styles.focused]}>
+        {({ focused }) => <>
+          <Text style={[styles.artist, focused && styles.focusedText]} numberOfLines={1}>{data.artistCredit || artist.name}</Text>
+          <Icon name="chevron.right" size={24} color={focused ? colors.onFocused : artworkInk.secondary} />
+        </>}
+      </Focusable> : <Text style={styles.artist} numberOfLines={1}>{data.artistCredit}</Text>}
+      {(facts || format) ? <View style={styles.meta}>
+        {facts ? <Text style={styles.facts} numberOfLines={2}>{facts}</Text> : null}
+        <FormatPill format={format} />
+      </View> : null}
+      {availability && <Text style={styles.note}>{availability}</Text>}
+      {notes ? <View style={styles.notes}>
+        <Text style={styles.preview} numberOfLines={2}>{notes}</Text>
+        <Focusable accessibilityRole="button" accessibilityLabel={`More about ${data.title}`} onPress={() => Alert.alert(data.title, notes)}
+          liftStyle={({ focused }) => [styles.more, focused && styles.focused]}>
+          {({ focused }) => <Text style={[type.bodyStrong, focused && styles.focusedText]}>More</Text>}
+        </Focusable>
+      </View> : null}
+      <View style={styles.buttons}>
+        <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
+        <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
+        {!album.isPlaceholderData && <SaveButton liked={liked} name={data.title} failure={likeFailure}
+          onPress={() => setLiked('album', data.id, !liked, data.title)} />}
+        {more.actions.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.title}`} menu={more} />}
       </View>
+      {failure && <Text style={styles.failure}>{failure}</Text>}
+      <Tracks album={data} tracks={tracks} awaiting={awaiting && !overdue} overdue={overdue} offline={offline} checking={checking}
+        onCheck={checkNow} onPlay={start => play(false, start)} />
+      <AlbumFooter album={data} />
     </View>
-    {data.description ? <TextCard label={`About ${data.title}`} text={data.description} lines={6} /> : null}
-    {otherVersions.length > 0 && <Shelf title="Other versions" items={otherVersions.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
-      keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
-    {data.moreBy && <Shelf title={`More by ${data.moreBy.artist.name}`}
-      items={data.moreBy.albums.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
-      keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
-    {similar.data && similarTracks.length > 0 && <SimilarSongs mix={similar.data} tracks={similarTracks}
-      onSeeAll={() => openPage('songs', similarSongsId('album', data.id))} />}
-  </Page>;
+  </TrackStagePage>;
 }
 
 /** The mix opens on the album's own best-known song, which the page has just listed, so the shelf starts after it. */
@@ -187,7 +199,7 @@ function similarShown(mix: MixDetail, albumId: string) {
 function SimilarSongs({ mix, tracks, onSeeAll }: { mix: MixDetail; tracks: readonly TrackSummary[]; onSeeAll: () => void }) {
   const actions = usePlaybackActions();
   const context = { type: 'mix' as const, id: mix.id, title: mix.name };
-  return <Shelf<TrackSummary | null> title="Similar songs" items={[...tracks, null]} keyOf={track => track?.id ?? 'see-all'}
+  return <DetailShelf<TrackSummary | null> title="Similar Songs" items={[...tracks, null]} keyOf={track => track?.id ?? 'see-all'}
     render={track => track
       ? <SongTile track={track} onPlay={() => actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context })} />
       : <SeeAllTile size={tv.tile} onPress={onSeeAll} />} />;
@@ -223,29 +235,32 @@ function Tracks({ album, tracks, awaiting, overdue, offline, checking, onCheck, 
   </View>;
 }
 
-function AlbumFooter({ album, tracks }: { album: AlbumDetail; tracks: readonly TrackSummary[] }) {
+function AlbumFooter({ album }: { album: AlbumDetail }) {
   // The phone's rule: the label's year falls back to the release date's.
   const { date, label } = albumFooter(album);
-  if (!date && !tracks.length && !label) return null;
+  if (!date && !label) return null;
   return <View style={styles.footer}>
     {date && <Text style={styles.footerLine}>{date}</Text>}
-    {tracks.length > 0 && <SongCountText text={songCount(tracks, album.durationMs)} style={styles.footerLine} />}
     {label && <Text style={styles.footerLine}>{label}</Text>}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  top: { flexDirection: 'row', paddingHorizontal: tv.gutter, gap: 80, marginBottom: tv.shelfGap },
   cover: { shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: { width: 0, height: 20 } },
-  side: { flex: 1, paddingTop: 10 },
-  // The page is always over the cover's colours, so its words are in the artwork ink.
-  title: { ...type.largeTitle, fontSize: 64, color: artworkInk.text },
-  artist: { ...type.title2, fontWeight: '500', color: artworkInk.secondary, marginTop: 4 },
-  facts: { ...type.callout, color: artworkInk.secondary, marginTop: 14 },
-  buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 36 },
-  spacer: { flex: 1 },
+  side: { paddingTop: 10, paddingHorizontal: 30 },
+  title: { ...type.collectionTitle, color: artworkInk.text },
+  artistLink: { alignSelf: 'flex-start', maxWidth: '100%', marginLeft: -16, marginTop: 4 },
+  credit: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 6, borderRadius: 32 },
+  artist: { ...type.title3, fontWeight: '500', flexShrink: 1, color: artworkInk.secondary },
+  focused: { backgroundColor: colors.focused },
+  focusedText: { color: colors.onFocused },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 10 },
+  facts: { ...type.body, flexShrink: 1, color: artworkInk.secondary },
+  notes: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 22 },
+  more: { paddingHorizontal: 26, paddingVertical: 12, borderRadius: 32, backgroundColor: colors.platter },
+  preview: { ...type.body, flex: 1, lineHeight: 36, color: artworkInk.secondary },
+  buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 36, marginBottom: 28 },
   failure: { ...type.callout, color: colors.danger, marginTop: -16, marginBottom: 24 },
-  status: { ...type.callout, color: artworkInk.secondary, marginTop: -16, marginBottom: 24 },
   tracks: { marginHorizontal: -30 },
   disc: { ...type.headline, color: artworkInk.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
   note: { ...type.body, color: artworkInk.secondary, marginTop: 20 },

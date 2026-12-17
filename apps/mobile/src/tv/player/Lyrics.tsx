@@ -13,7 +13,9 @@ import {
 } from '../../player/lyrics';
 import { lyricsEmptyState } from '../../player/lyricsEmptyState';
 import { Icon } from '../../ui';
-import { Button } from '../Button';
+import { useRouter } from 'expo-router';
+import { Button, SystemButton } from '../Button';
+import { useNowPlayingView } from './viewSetting';
 import { ink } from './ink';
 
 // The TV fork types this wrapper with the ScrollView class rather than its props.
@@ -267,6 +269,8 @@ function PlainLyrics({ lines, credit }: { lines: readonly LyricLine[]; credit: s
  * without lyrics, and a request waiting for the connection has failed for now, too.
  */
 function NoLyrics({ lyrics, hasLyrics }: { lyrics: ReturnType<typeof useLyrics>; hasLyrics: boolean | null | undefined }) {
+  const router = useRouter();
+  const [, setView] = useNowPlayingView();
   const empty = lyricsEmptyState(lyrics, hasLyrics);
   if (!empty) {
     return <View style={styles.empty} accessible accessibilityLabel="Loading lyrics">
@@ -277,6 +281,8 @@ function NoLyrics({ lyrics, hasLyrics }: { lyrics: ReturnType<typeof useLyrics>;
     <Icon name={empty.icon} size={64} color={ink.muted} />
     <Text style={styles.emptyTitle}>{empty.title}</Text>
     {empty.detail ? <Text style={styles.emptyDetail}>{empty.detail}</Text> : null}
+    <SystemButton label="Show Artwork" icon="opticaldisc" prominent onPress={() => setView('artwork')} />
+    <SystemButton label="Track Info & Credits" icon="info.circle" onPress={() => router.push('/track-info')} />
     {empty.retry && <Button label="Try again" icon="arrow.clockwise" onPress={() => void lyrics.refetch()} />}
   </View>;
 }

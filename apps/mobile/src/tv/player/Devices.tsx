@@ -1,18 +1,19 @@
 import type { SessionMoveResult } from '@squirmy/client-core';
 import type { DeviceInfo } from '@squirmy/contracts';
-import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import NowPlaying from '../../../modules/now-playing';
 import { useTrack } from '../../data/library';
 import { usePlaybackState } from '../../playback';
 import { useAudioRoute } from '../../player/useAudioRoute';
-import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring, moveFailure, separateRows } from '../../player/detach';
+import { DETACHED_SYMBOL, hasQueueToBring, moveFailure, separateRows } from '../../player/detach';
 import { whereItPlays } from '../../player/session';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { Focusable } from '../Focusable';
+import { GlassPanel } from '../GlassSurface';
+import { deviceSummary } from './model';
 import { colors, type } from '../theme';
 import { useMenuKey } from './useMenuKey';
 
@@ -27,17 +28,13 @@ const panelWidth = 760;
  * system's music app offers in Now Playing.
  */
 export function DevicesScreen() {
-  const { track, devices, output, volume, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, connection } = usePlaybackState();
+  const { track, devices, output, volume, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, connection, jam } = usePlaybackState();
   const route = useAudioRoute();
   const [moving, setMoving] = useState<'detach' | 'attach' | 'bring' | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const router = useRouter();
   // Menu closes the panel, back to Now Playing.
   useMenuKey(useIsFocused(), () => router.back());
-  const appear = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
-  }, [appear]);
   // The panel turns to the other way of playing: what failed in the last one no longer applies.
   useEffect(() => setFailure(null), [detached]);
   const online = connection === 'online';
@@ -54,40 +51,29 @@ export function DevicesScreen() {
       setFailure(moveFailure(kind === 'detach' ? 'detach' : 'attach', 'internal_error'));
     });
   };
-  const header = detached ? detachedHeader(track, session.playing)
-    : { title: 'Playback device', subtitle: session.activeDeviceId ? whereItPlays(output, session.playing ? 'Playing' : 'Paused') : 'Nothing playing' };
+  const where = session.activeDeviceId ? whereItPlays(output, session.playing ? 'Playing' : 'Paused') : null;
+  const { summary, hint } = deviceSummary(track?.title, Boolean(session.current), where);
   const remoteVolume = !detached && session.activeDeviceId && !output.reconnecting && !output.isThisDevice && online;
   const preferred = devices.find(device => device.active) ?? devices[0];
 
   return <View style={styles.screen}>
-    <Animated.View style={[styles.dim, { opacity: appear }]} />
-    <Animated.View style={[styles.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
-      <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
-      <View style={styles.wash} />
+    <View style={styles.dim} />
+    <GlassPanel style={styles.panel}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text accessibilityRole="header" style={styles.title}>{header.title}</Text>
-        <Text numberOfLines={2} style={styles.subtitle}>{header.subtitle}</Text>
-        <View style={styles.rows}>
-          {detached ? <>
-            <Row title="Rejoin your other devices" subtitle="This Apple TV’s queue is cleared." icon="arrow.uturn.backward"
-              busy={moving === 'attach'} disabled={!online} preferred onPress={() => move(() => actions.attach(), 'attach')} />
-            {hasQueueToBring(session, queue) && <Row title="Bring this queue with me" icon="arrow.triangle.merge"
-              subtitle="Your other devices switch to what’s playing here" busy={moving === 'bring'} disabled={!online}
-              onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
-          </> : <>
-            {devices.map(device => <Row key={device.id || 'this'} title={device.name} subtitle={device.subtitle} icon={device.icon}
-              active={device.active} preferred={device === preferred}
-              disabled={!device.id || !device.canPlay || Boolean(device.reconnecting) || (!online && !device.active)}
-              onPress={() => { if (!device.active) actions.transfer(device.id); }} />)}
-            {canDetach && <Row title="Play separately on this Apple TV" subtitle="Your other devices keep their own queue."
-              icon={DETACHED_SYMBOL} busy={moving === 'detach'} disabled={!online} onPress={() => move(() => actions.detach(), 'detach')} />}
-          </>}
-        </View>
+        <Text accessibilityRole="header" style={styles.title}>Playback Device</Text>
+        <Text numberOfLines={2} style={styles.subtitle}>{summary}</Text>
+        {hint && <Text style={styles.rowSubtitle}>{hint}</Text>}
+        {!detached && <View style={styles.rows}>
+          {devices.map(device => <Row key={device.id || 'this'} title={device.isThisDevice ? 'This Apple TV' : device.name}
+            subtitle={device.isThisDevice && !device.active ? device.name : device.subtitle} icon={device.icon} active={device.active} preferred={device === preferred}
+            disabled={!device.id || !device.canPlay || Boolean(device.reconnecting) || (!online && !device.active)}
+            onPress={() => { if (!device.active) actions.transfer(device.id); }} />)}
+        </View>}
         {/* Squirmy's list chooses which device plays; AirPlay chooses where this Apple TV's sound goes. */}
         {output.isThisDevice && !output.reconnecting && NowPlaying && <View style={styles.airplay}>
           <View style={styles.airplayRows}>
             <Row title="AirPlay and Bluetooth" icon={route?.icon ?? 'airplay.audio'}
-              subtitle={route ? `Playing through ${route.name}` : 'Choose speakers or headphones for this Apple TV’s sound'}
+              subtitle={route ? `Output through ${route.name}` : 'Choose speakers or headphones for this Apple TV’s sound'}
               onPress={() => void NowPlaying?.showRoutePicker()} />
           </View>
         </View>}
@@ -104,12 +90,30 @@ export function DevicesScreen() {
         </View>}
         {failure && <Text accessibilityRole="alert" style={styles.failure}>{failure}</Text>}
         {!online && <Text style={styles.note}>Connect to your server to switch playback devices.</Text>}
-        {separate.length > 0 && <>
-          <Text accessibilityRole="header" style={styles.section}>Playing separately</Text>
+        {(detached || canDetach || separate.length > 0) && <>
+          <Text accessibilityRole="header" style={styles.section}>Playing Separately</Text>
+          {detached && <Text style={styles.rowSubtitle}>This Apple TV has its own queue. Rejoin to control playback across your devices.</Text>}
+          <View style={styles.options}>
+            {detached ? <>
+              <Row title="Rejoin Your Other Devices" subtitle="Discard this Apple TV’s queue and return to the shared queue." icon="arrow.uturn.backward"
+                busy={moving === 'attach'} disabled={!online} preferred onPress={() => move(() => actions.attach(), 'attach')} />
+              {hasQueueToBring(session, queue) && <Row title="Bring This Queue with Me" icon="arrow.triangle.merge"
+                subtitle="Replace the shared queue with what’s playing here." busy={moving === 'bring'} disabled={!online}
+                onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
+            </> : canDetach && <Row title="Play Separately on This Apple TV" subtitle="Start a separate queue here. Your other devices keep their current queue."
+              icon={DETACHED_SYMBOL} busy={moving === 'detach'} disabled={!online} onPress={() => move(() => actions.detach(), 'detach')} />}
+          </View>
           {separate.map(device => <SeparateDevice key={device.id} device={device} />)}
         </>}
+        <View style={styles.airplay}>
+          <View style={styles.airplayRows}>
+            <Row title="Listen Together" icon="person.2.fill"
+              subtitle={jam ? 'Manage guests and show your QR code' : 'Invite guests to control playback and add songs'}
+              onPress={() => router.replace('/listen-together')} />
+          </View>
+        </View>
       </ScrollView>
-    </Animated.View>
+    </GlassPanel>
   </View>;
 }
 
@@ -163,9 +167,8 @@ function SeparateDevice({ device }: { device: DeviceInfo }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
-  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
+  panel: { position: 'absolute', top: 48, bottom: 48, right: 48, width: panelWidth },
+  options: { marginTop: 10, marginHorizontal: -20, gap: 6 },
   content: { padding: 44, paddingBottom: 60 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },

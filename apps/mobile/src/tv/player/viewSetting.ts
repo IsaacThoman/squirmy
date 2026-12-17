@@ -2,18 +2,14 @@ import { useSyncExternalStore } from 'react';
 import { accountItem } from '../../data/accountStorage';
 import type { Panel } from './model';
 
-/**
- * Which of Now Playing's views was chosen last, so it opens the same way: the lyrics, the queue's
- * covers (the default, as the system's music app opens), or neither. Kept on this Apple TV: it is
- * how this screen is watched, not the account's.
- */
+/** The last view chosen on this Apple TV, shared across profiles. */
 const viewItem = accountItem<Panel>('tvNowPlayingView', 'device');
 const listeners = new Set<() => void>();
 let view: Panel | undefined;
 
-/** What was stored, or the queue for nothing or a value this build does not know. */
+/** What was stored, including the old 'none' value for artwork. */
 export function readView(value: unknown): Panel {
-  return value === 'lyrics' || value === 'none' ? value : 'queue';
+  return value === 'lyrics' || value === 'queue' ? value : 'artwork';
 }
 
 export function storedView(): Panel {

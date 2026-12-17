@@ -1,91 +1,175 @@
-import { streamFormat, type TrackInfoSection } from '@squirmy/client-core';
-import type { SignalPath } from '@squirmy/contracts';
-import { BlurView } from 'expo-blur';
+import { audioQualityLabel, audioQualityOf, codecLabel, fileSection, formatBitrate, isDolbyAtmos, signalSections } from '@squirmy/client-core';
+import type { SignalPath, TrackSonic, TrackSummary } from '@squirmy/contracts';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
-import { useTrackSonic, useTrackVersions } from '../../data/queries';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useAlbum, useTrackFile, useTrackSonic, useTrackVersions } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { announce } from '../../inlineFeedback';
+import { useCapabilities } from '../../library/capabilities';
+import { creditEntries } from '../../library/trackActionList';
 import { useVersionPick } from '../../library/useVersionPick';
 import { usePlaybackState } from '../../playback';
-import { analysisLine, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
+import { analysisRows, trackInfoNote, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
 import { Icon } from '../../ui';
+import { Artwork } from '../Artwork';
 import { Button } from '../Button';
-import { FormatPill } from '../FormatPill';
 import { Focusable } from '../Focusable';
-import { colors, type } from '../theme';
+import { GlassPanel } from '../GlassSurface';
+import { MarqueeText } from '../MarqueeText';
+import { useOpenPage } from '../menus';
+import { colors, radii, type } from '../theme';
+import { formatLine } from './model';
 import { useMenuKey } from './useMenuKey';
 
-const panelWidth = 1120;
-/** Wider with a third column, the versions to pick from. */
-const panelWithVersions = 1640;
-
-/**
- * Track info, in a glass panel at the side of the screen as the devices panel opens: the song,
- * where it plays, its file, how it reaches that device and the normalization applied, in two
- * columns so it fits without scrolling (the remote scrolls only between focusable things).
- * The song's menu in Now Playing opens it; Menu or Done closes it.
- */
 export function TrackInfoScreen() {
-  const { track, signal, output, session } = usePlaybackState();
+  const { track, signal, output, session, current } = usePlaybackState();
   const { offline } = useRealtime();
-  const current = session.current;
-  const versions = useTrackVersions(current?.trackId, current?.albumId ?? null, { enabled: !offline });
-  const versionRows = offline ? [] : trackVersionRows(versions.data, {
-    albumId: current?.albumId ?? null,
-    playing: signal?.trackId === current?.trackId ? signal?.source.versionId ?? undefined : undefined,
+  const { formatPicker, sonicAnalysis } = useCapabilities();
+  const versions = useTrackVersions(current?.trackId, current?.albumId, { enabled: formatPicker && !offline });
+  const path = signal?.entryId === current?.id ? signal : null;
+  const file = useTrackFile(current?.trackId, current?.albumId, { enabled: !path && !offline });
+  const source = path?.source ?? file.data;
+  const rows = offline || !formatPicker ? [] : trackVersionRows(versions.data, {
+    albumId: current?.albumId, playing: path?.source.versionId,
   });
   const router = useRouter();
-  const analysis = analysisLine(useTrackSonic(track?.id).data);
-  useMenuKey(useIsFocused(), () => router.back());
-  const appear = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
-  }, [appear]);
-  const where = { signal, output: session.activeDeviceId ? output : null };
-  const sections = trackInfoSections(where);
-  const note = trackInfoNote(where);
-  // The file beside where it plays, then the stream and normalization: two columns of about the same height.
-  const columns = [sections.slice(0, 2), sections.slice(2)];
+  const sonic = useTrackSonic(sonicAnalysis ? current?.trackId : undefined);
+  const close = () => router.back();
+  useMenuKey(useIsFocused(), close);
+  const note = trackInfoNote({
+    signal: path, output: session.activeDeviceId ? output : null, playing: session.playing, entryState: current?.state,
+  });
 
   return <View style={styles.screen}>
-    <Animated.View style={[styles.dim, { opacity: appear }]} />
-    <Animated.View style={[styles.panel, { width: versionRows.length ? panelWithVersions : panelWidth, opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
-      <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
-      <View style={styles.wash} />
-      <View style={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>Track info</Text>
-        <Text numberOfLines={1} style={styles.subtitle}>{track ? [track.title, track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : 'Not Playing'}</Text>
-        {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
-        {/* Across the panel, so up from Done (at the left) reaches the versions at the right. */}
-        <TVFocusGuideView autoFocus style={styles.columns}>
-          {columns.map((column, index) => <View key={index} style={styles.column}>
-            {column.map(section => <Section key={section.title} section={section} />)}
-          </View>)}
-          {current && versionRows.length > 0 && <View style={styles.column}>
-            <Versions key={current.trackId} trackId={current.trackId} rows={versionRows} />
-          </View>}
-        </TVFocusGuideView>
-        {note && <Text style={styles.note}>{note}</Text>}
-        <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={() => router.back()} /></View>
-      </View>
-    </Animated.View>
+    <GlassPanel style={styles.panel}>
+      <ScrollView key={current?.id} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
+          <Artwork artwork={track?.album?.artwork} size={96} focusEffect={false} />
+          <View style={styles.versionWords}>
+            <MarqueeText active style={styles.title}>{track?.title ?? (current ? 'Loading…' : 'Not Playing')}</MarqueeText>
+            <Text style={styles.subtitle} numberOfLines={1}>{[track?.artistCredit, track?.album?.title].filter(Boolean).join(' · ')}</Text>
+          </View>
+          <Button icon="xmark" accessibilityLabel="Close Track Info" hasTVPreferredFocus onPress={close} />
+        </View>
+        <View style={styles.section}>
+          <Text accessibilityRole="header" style={styles.sectionTitle}>Signal Path</Text>
+          {source && <SignalChain signal={path} source={source} device={output.name} icon={output.icon} />}
+          {note && <Text style={styles.subtitle}>{note}</Text>}
+        </View>
+        {sonic.data && <SonicMetrics sonic={sonic.data} />}
+        {track && <Credits key={track.id} track={track} />}
+        {current && rows.length > 0 && <Versions key={current.trackId} trackId={current.trackId} rows={rows} />}
+        {formatPicker && !offline && versions.isError && <Button label="Retry Checking Audio Versions" onPress={() => void versions.refetch()} />}
+      </ScrollView>
+    </GlassPanel>
   </View>;
 }
 
-/**
- * The versions of the song playing, when the server holds two or more, as the phone's Track info
- * lists them: Automatic, then each version with its quality, the one that plays by default for
- * this user checked. Selecting one makes it the pick on every device, from the next time the
- * song starts.
- */
+function qualityBadge(facts: SignalPath['source'] | SignalPath['delivery']) {
+  if (isDolbyAtmos(facts)) return 'Dolby Atmos';
+  const quality = audioQualityOf(facts);
+  return quality ? audioQualityLabel(quality) : null;
+}
+
+/** Keep the file's resolution separate from the stream that actually reaches the device. */
+function SignalChain({ signal, source, device, icon }: {
+  signal: SignalPath | null; source: SignalPath['source']; device: string; icon: string;
+}) {
+  const [file, playback, normalization] = signal ? signalSections(signal) : [fileSection(source)];
+  const delivery = signal?.delivery;
+  const normalizationFacts = normalization?.rows.map(row => {
+    if (row.label === 'Setting') return `Normalization ${row.value.toLowerCase()}`;
+    if (row.label === 'Peak limiter') return `Peak limiter · ${row.value}`;
+    return row.value;
+  }).join(' · ');
+  const nodes = [
+    {
+      title: 'Source', icon: 'opticaldisc', badge: qualityBadge(source),
+      detail: [codecLabel(source.codec), ...file.rows.slice(1).map(row => row.value)].join(' · '),
+    },
+    ...delivery ? [{
+      title: 'Processing', icon: 'slider.horizontal.3', badge: null,
+      detail: [playback?.rows.map(row => row.value).join(' · '), normalizationFacts].filter(Boolean).join('\n'),
+    },
+    {
+      title: 'Output', icon, badge: qualityBadge(delivery),
+      detail: [device, formatLine(signal), delivery.lossless && delivery.bitrate ? formatBitrate(delivery.bitrate) : null].filter(Boolean).join(' · '),
+    }] : [],
+  ];
+  return <View>
+    {nodes.map((node, index) => <View key={node.title}>
+      {index < nodes.length - 1 && <View style={styles.connector} />}
+      <Focusable accessibilityRole="text" accessibilityLabel={[node.title, node.badge, node.detail].filter(Boolean).join(', ')}
+        scale={1} shadow={false} liftStyle={({ focused }) => [styles.node, focused && styles.highlight]}>
+        <View style={styles.symbol}><Icon name={node.icon} color={colors.liked} size={28} /></View>
+        <View style={styles.versionWords}>
+          <View style={styles.nodeTitle}>
+            <Text style={styles.versionTitle}>{node.title}</Text>
+            {node.badge && <Text style={styles.badge}>{node.badge}</Text>}
+          </View>
+          <Text style={styles.detail}>{node.detail}</Text>
+        </View>
+      </Focusable>
+    </View>)}
+  </View>;
+}
+
+function SonicMetrics({ sonic }: { sonic: TrackSonic }) {
+  const metrics = analysisRows(sonic);
+  if (sonic.camelot) metrics.push({ label: 'Camelot', value: sonic.camelot });
+  if (sonic.energy !== null) metrics.push({ label: 'Energy', value: `${Math.round(sonic.energy * 100)}%` });
+  if (sonic.danceability !== null) metrics.push({ label: 'Danceability', value: `${Math.round(sonic.danceability * 100)}%` });
+  if (sonic.moods.length) metrics.push({ label: 'Mood', value: sonic.moods.join(', ') });
+  if (!metrics.length) return null;
+  return <View style={styles.section}>
+    <Text accessibilityRole="header" style={styles.sectionTitle}>Sonic DNA</Text>
+    <View style={styles.metrics}>
+      {metrics.map(metric => <Focusable accessibilityRole="text" key={metric.label} scale={1.025}
+        accessibilityLabel={`${metric.label}, ${metric.value}`} liftStyle={({ focused }) => [styles.metric, focused && styles.highlight]}>
+        <Text style={styles.metricLabel}>{metric.label}</Text>
+        <Text style={styles.versionTitle}>{metric.value}</Text>
+      </Focusable>)}
+    </View>
+  </View>;
+}
+
+function Credits({ track }: { track: TrackSummary }) {
+  const router = useRouter();
+  const open = useOpenPage();
+  const id = track.album?.id;
+  const album = useAlbum(id ?? '', { enabled: Boolean(id) });
+  const artists = track.artists.map(artist => ({ key: artist.id, artistId: artist.id, name: artist.name, role: 'Artist' }));
+  const albumArtists = (album.query.data?.artists ?? []).filter(artist => !track.artists.some(item => item.id === artist.id))
+    .map(artist => ({ key: artist.id, artistId: artist.id, name: artist.name, role: 'Album Artist' }));
+  const credits = [...artists, ...albumArtists, ...creditEntries(track)];
+  if (!credits.length) return null;
+  return <View style={styles.section}>
+    <Text accessibilityRole="header" style={styles.sectionTitle}>Credits</Text>
+    {credits.map(credit => <Focusable key={credit.key} accessibilityRole="button" accessibilityLabel={`${credit.name}, ${credit.role}`}
+      onPress={() => { router.back(); open('artist', credit.artistId); }} scale={1.02}
+      liftStyle={({ focused }) => [styles.version, focused && styles.versionFocused]}>
+      {({ focused }) => <>
+        <Icon name="music.mic" size={26} color={focused ? colors.onFocused : colors.liked} />
+        <View style={styles.versionWords}>
+          <Text numberOfLines={1} style={[styles.versionTitle, focused && styles.onFocused]}>{credit.name}</Text>
+          <Text style={[styles.versionSubtitle, focused && styles.onFocused]}>{credit.role}</Text>
+        </View>
+        <Icon name="chevron.right" size={20} color={focused ? colors.onFocused : colors.secondary} />
+      </>}
+    </Focusable>)}
+  </View>;
+}
+
 function Versions({ trackId, rows }: { trackId: string; rows: readonly VersionRow[] }) {
   const pickVersion = useVersionPick();
   const [picking, setPicking] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const choose = (row: VersionRow) => {
     if (picking || row.picked) return;
     setPicking(row.key);
@@ -100,7 +184,7 @@ function Versions({ trackId, rows }: { trackId: string; rows: readonly VersionRo
     });
   };
   return <View style={styles.section}>
-    <Text style={styles.sectionTitle}>Versions</Text>
+    <Text style={styles.sectionTitle}>Audio Versions</Text>
     {rows.map(row => <Focusable key={row.key} accessibilityRole="button" accessibilityState={{ selected: row.picked, busy: picking === row.key }}
       accessibilityLabel={`${row.title}, ${row.subtitle}`} scale={1.02} onPress={() => choose(row)}
       liftStyle={({ focused }) => [styles.version, focused && styles.versionFocused]}>
@@ -119,47 +203,33 @@ function Versions({ trackId, rows }: { trackId: string; rows: readonly VersionRo
   </View>;
 }
 
-function Section({ section }: { section: TrackInfoSection }) {
-  return <View accessible accessibilityLabel={[section.title, ...section.rows.map(row => `${row.label}, ${row.value}`)].join('. ')} style={styles.section}>
-    <Text style={styles.sectionTitle}>{section.title}</Text>
-    {section.rows.map(row => <View key={row.label} style={styles.row}>
-      <Text style={styles.label}>{row.label}</Text>
-      <Text numberOfLines={2} style={styles.value}>{row.value}</Text>
-    </View>)}
-  </View>;
-}
-
-/** What reaches the device, as a format pill under Now Playing's titles: "FLAC", "AAC 256kbps". */
-export function QualityBadge({ signal }: { signal: SignalPath | null }) {
-  return <FormatPill format={streamFormat(signal)} style={styles.badge} />;
-}
-
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
-  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
-  content: { flex: 1, padding: 44 },
-  title: { ...type.title2 },
-  subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
-  analysis: { ...type.caption, color: colors.secondary, marginTop: 8 },
-  columns: { flexDirection: 'row', gap: 56, marginTop: 34 },
-  column: { flex: 1, gap: 34 },
-  section: { gap: 4 },
-  sectionTitle: { ...type.headline, fontSize: 29, color: colors.secondary, marginBottom: 6 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 24, paddingVertical: 6, borderBottomWidth: 1, borderColor: colors.hairline },
-  label: { ...type.caption, color: colors.secondary },
-  value: { ...type.caption, color: colors.text, flexShrink: 1, textAlign: 'right' },
-  note: { ...type.body, color: colors.secondary, marginTop: 30 },
+  screen: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },
+  panel: { position: 'absolute', top: 48, bottom: 48, right: 48, width: 920 },
+  content: { padding: 40, gap: 28, paddingBottom: 64 },
+  header: { flexDirection: 'row', gap: 22, alignItems: 'center' },
+  title: { ...type.playingTitle, fontSize: 36 },
+  subtitle: { ...type.caption, marginTop: 4 },
+  section: { gap: 6 },
+  sectionTitle: { ...type.bodyStrong, marginBottom: 6 },
+  node: { flexDirection: 'row', gap: 20, padding: 14, borderRadius: radii.card },
+  highlight: { backgroundColor: colors.platterStrong },
+  nodeTitle: { flexDirection: 'row', gap: 14, alignItems: 'center' },
+  badge: { fontSize: 18, fontWeight: '700', color: colors.liked, paddingHorizontal: 12, paddingVertical: 4,
+    backgroundColor: 'rgba(160,135,255,0.16)', borderRadius: 14, overflow: 'hidden' },
+  detail: { fontSize: 22, lineHeight: 29, color: colors.sectionTitle },
+  connector: { position: 'absolute', top: 56, bottom: -20, width: 3, left: 40, backgroundColor: colors.accentStrong },
+  symbol: { width: 54, height: 54, alignItems: 'center', justifyContent: 'center', borderRadius: 27, borderWidth: 2,
+    borderColor: colors.accentStrong, backgroundColor: '#312451', shadowColor: colors.accent, shadowRadius: 12, shadowOpacity: 0.6 },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  metric: { gap: 3, paddingHorizontal: 22, paddingVertical: 12, borderRadius: radii.card, backgroundColor: colors.platter },
+  metricLabel: { fontSize: 19, color: colors.liked, fontWeight: '500' },
   version: { flexDirection: 'row', alignItems: 'center', gap: 18, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 16 },
   versionFocused: { backgroundColor: colors.focused },
   versionWords: { flex: 1, gap: 2 },
-  versionTitle: { ...type.caption, color: colors.text },
+  versionTitle: { ...type.caption, fontWeight: '600', color: colors.text },
   versionSubtitle: { ...type.footnote, color: colors.secondary },
   onFocused: { color: colors.onFocused },
   versionsNote: { ...type.footnote, color: colors.secondary, marginTop: 10 },
   failure: { color: colors.danger },
-  done: { position: 'absolute', left: 44, bottom: 44 },
-  badge: { marginTop: 12 },
 });

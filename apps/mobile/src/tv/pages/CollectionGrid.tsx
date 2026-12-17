@@ -1,13 +1,23 @@
-import { useCallback, useMemo, type ReactElement } from 'react';
+import { headingTitle } from '@squirmy/client-core';
+import { useCallback, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { chunk } from '../../library/rows';
 import { useCollectionDim, type Collection } from '../../library/shared';
 import { CollectionLockup } from '../CollectionLockup';
+import { Shelf } from '../Shelf';
 import { useCollectionMenu } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
 import { colors, tv, type } from '../theme';
 import { useFirstFocus } from '../screens/useFirstFocus';
+
+/** Focus anywhere in the rail, including See All, lights its heading. */
+export function DetailShelf<T>(props: ComponentProps<typeof Shelf<T>>) {
+  const [active, setActive] = useState(false);
+  return <View onFocusCapture={() => setActive(true)} onBlurCapture={() => setActive(false)}>
+    <Shelf {...props} active={active} />
+  </View>;
+}
 
 type GridProps = {
   items: readonly Collection[];
@@ -88,7 +98,7 @@ export function GridPage({ title, detail, lead, items, state, onEndReached, load
       contentStyle={styles.pageContent}
       header={<View style={styles.header}>
         {detail ? <Text style={styles.detail} numberOfLines={1}>{detail}</Text> : null}
-        <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title}</Text>
+        <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>{headingTitle(title)}</Text>
         {lead ? <View style={styles.lead}>{lead}</View> : null}
         {state}
       </View>}
@@ -104,12 +114,12 @@ const gridTile = Math.floor((1920 - tv.gutter * 2 - tv.tileGap * (gridColumns - 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   list: { overflow: 'visible' },
-  row: { flexDirection: 'row', marginBottom: 56 },
+  row: { flexDirection: 'row', marginBottom: tv.shelfGap },
   more: { marginVertical: 40 },
   end: { height: 1 },
   pageContent: { paddingHorizontal: tv.gutter, paddingTop: tv.pushedTop, paddingBottom: 120 },
-  header: { marginBottom: 44 },
+  header: { marginBottom: tv.tileGap },
   detail: { ...type.title3, color: colors.secondary },
-  title: { ...type.title1 },
-  lead: { marginHorizontal: -tv.gutter, marginTop: 44 },
+  title: { ...type.collectionTitle },
+  lead: { marginHorizontal: -tv.gutter, marginTop: tv.tileGap },
 });

@@ -5,11 +5,14 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
 import { unavailableReason } from '../../downloads/model';
+import type { Collection } from '../../library/shared';
 import type { TrackActionOptions } from '../../library/trackActions';
 import { useCurrentTrackState, useTrackLoading } from '../../playback';
 import { Artwork } from '../Artwork';
+import { useCollectionFocusPlay } from '../CollectionLockup';
 import { ExplicitMark } from '../ExplicitMark';
 import { Focusable } from '../Focusable';
+import { MarqueeText } from '../MarqueeText';
 import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
 import { NowIndicator } from '../NowIndicator';
@@ -17,6 +20,7 @@ import { songRowSecondLine } from '../rowModel';
 import { colors, type } from '../theme';
 
 type Props = {
+  item?: Collection | null;
   artwork: ArtworkInfo | null | undefined;
   /** Artists are round. */
   circle?: boolean;
@@ -54,13 +58,15 @@ export const compactCardHeight = 112;
  * the whole card and lightens it; holding the click opens its menu.
  */
 export const ResultCard = memo(function ResultCard({
-  artwork, circle, icon, color, title, subtitle, detail, explicit, dim, dimReason, current, width, compact, onPress, menu,
+  item = null, artwork, circle, icon, color, title, subtitle, detail, explicit, dim, dimReason, current, width, compact, onPress, menu,
 }: Props) {
+  const focusPlay = useCollectionFocusPlay(item);
   const height = compact ? compactCardHeight : cardHeight;
   const cover = compact ? height : 120;
   const card = <Focusable
     accessibilityLabel={[title, subtitle, detail, explicit && 'Explicit', dim ? dimReason ?? 'Not available' : null].filter(Boolean).join(', ')}
     onPress={onPress}
+    onFocusChange={focusPlay}
     scale={1.045}
     style={{ width }}
     liftStyle={styles.lift}
@@ -69,9 +75,11 @@ export const ResultCard = memo(function ResultCard({
       <Artwork artwork={artwork} size={cover} circle={circle} radius={compact ? 0 : 10} focusEffect={false} icon={icon} color={color} dim={dim} />
       <View style={styles.words}>
         <View style={styles.titleLine}>
-          {current && <NowIndicator playing={current.playing} loading={current.loading} color={focused ? colors.text : colors.accent} />}
-          <Text numberOfLines={compact || detail ? 1 : 2} style={[styles.title, dim && !focused && styles.dimText, current && !focused && styles.current]}>{title}</Text>
-          {explicit && <ExplicitMark color={focused ? colors.text : colors.secondary} />}
+          {current && <NowIndicator playing={current.playing} loading={current.loading} color={focused ? colors.onFocused : colors.liked} />}
+          <MarqueeText active={focused} style={[styles.title, dim && styles.dimText, current && styles.current, focused && styles.titleFocused]}>
+            {title}
+          </MarqueeText>
+          {explicit && <ExplicitMark color={focused ? colors.onFocusedSecondary : colors.secondary} />}
         </View>
         {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, focused && styles.subtitleFocused]}>{subtitle}</Text> : null}
         {detail ? <Text numberOfLines={1} style={[styles.detail, focused && styles.subtitleFocused]}>{detail}</Text> : null}
@@ -85,8 +93,8 @@ export const ResultCard = memo(function ResultCard({
  * A song as a card. Choosing it runs `onPress` (play it, or for a song that does not play, open
  * its album); holding the click opens the song's menu.
  */
-export const SongCard = memo(function SongCard({ track, subtitle, detail, width, compact, forceDim = false, menuOptions, onPress }: {
-  track: TrackSummary; subtitle?: string; detail?: string; width: number; compact?: boolean;
+export const SongCard = memo(function SongCard({ track, subtitle, detail, width, compact, stale = false, forceDim = false, menuOptions, onPress }: {
+  track: TrackSummary; subtitle?: string; detail?: string; width: number; compact?: boolean; stale?: boolean;
   /** Gray, as every song of a blocked artist is on their page. */
   forceDim?: boolean;
   /** The page it is on, which its menu does not offer again (an artist's songs, on their page). */
@@ -104,20 +112,21 @@ export const SongCard = memo(function SongCard({ track, subtitle, detail, width,
   const line = songRowSecondLine({ credit: subtitle ?? `Song · ${track.artistCredit}`, loading: state ? loading : 'none' });
   return <ResultCard artwork={track.album?.artwork} title={track.title} subtitle={line} detail={detail}
     explicit={track.explicit ?? false} dim={!playable} dimReason={forceDim ? ARTIST_BLOCKED_LABEL : unavailableReason(track, offline, viewer)}
-    current={state && { playing: state === 'playing', loading: loading !== 'none' }} width={width} compact={compact} onPress={onPress} menu={menu} />;
+    current={state && { playing: state === 'playing', loading: loading !== 'none' }} width={width} compact={compact} onPress={onPress} menu={stale ? undefined : menu} />;
 });
 
 const styles = StyleSheet.create({
   lift: { borderRadius: 18 },
   card: { flexDirection: 'row', alignItems: 'center', gap: 20, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.platter },
   inset: { paddingHorizontal: 20 },
-  focused: { backgroundColor: 'rgba(255,255,255,0.26)' },
+  focused: { backgroundColor: colors.focused },
   words: { flex: 1, gap: 2, paddingRight: 20 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { ...type.body, fontWeight: '500', flexShrink: 1 },
+  title: { ...type.bodyStrong, flexShrink: 1 },
+  titleFocused: { color: colors.onFocused },
   dimText: { color: colors.tertiary },
-  current: { color: colors.accent },
+  current: { color: colors.liked },
   subtitle: { ...type.body, color: colors.secondary },
-  subtitleFocused: { color: 'rgba(255,255,255,0.78)' },
+  subtitleFocused: { color: colors.onFocusedSecondary },
   detail: { ...type.caption, fontSize: 25, color: colors.secondary, marginTop: 2 },
 });

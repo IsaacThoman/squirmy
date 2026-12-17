@@ -1,306 +1,124 @@
-import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
-import { Alert, Animated, Pressable, StyleSheet, Text, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
-import { useTrack } from '../../data/library';
-import { useCanPlay } from '../../downloads/DownloadsProvider';
-import { useAddedBy, useIsPlaying, useLoading, usePlaybackActions } from '../../playback';
-import { joinsQueue, queuedEntryActions, queuedEntryCommand, type QueuePosition, type QueueList } from '../../player/session';
+import type { TrackSummary } from '@squirmy/contracts';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, StyleSheet, Text, View } from 'react-native';
+import { useArtworkImage } from '../../data/artwork';
+import { useArtist } from '../../data/queries';
+import { useIsPlaying, usePlaybackActions, usePlaybackSignal } from '../../playback';
+import { useTvAccessibility } from '../appearance';
 import { Artwork } from '../Artwork';
 import { ExplicitMark } from '../ExplicitMark';
 import { Focusable } from '../Focusable';
-import { Menu, type MenuAction } from '../Menu';
-import { useTrackMenu } from '../menus';
-import { NowIndicator } from '../NowIndicator';
-import { type } from '../theme';
-import { ink } from './ink';
-import {
-  browsedOffset, canFocusCover, carouselReturnMs, carouselWindow, queuePlace, slideFrom, type Panel, type Slot,
-} from './model';
-
-/** The system's music app: 524 pt covers 40 pt apart, the one playing centred. */
-export const coverSize = 524;
-const coverTop = 170;
-/** How far down the screen the middle of the cover playing is. */
-export const coverMiddle = coverTop + coverSize / 2;
-const stride = coverSize + 40;
-const centreLeft = (1920 - coverSize) / 2;
-/** With the lyrics shown the cover playing moves to the left, beside them. */
-export const sideLeft = 148;
-const toSide = sideLeft - centreLeft;
-/** How far the covers settle while the controls are away. */
-const settleBy = 40;
-/** Focus lifts a cover toward the viewer; its words step down out of the way. */
-const wordsShift = 16;
-/** After a press down, focus not on a cover within this long has left the carousel for the controls. */
-const leaveMs = 250;
-
-export type CoverRef = ComponentRef<typeof Pressable> & { requestTVFocus(): void };
+import { MarqueeText } from '../MarqueeText';
+import { Menu } from '../Menu';
+import { useNowPlayingMenu } from '../menus';
+import { colors, radii, type } from '../theme';
+import { formatLine, type Panel } from './model';
 
 type Props = {
-  slots: readonly Slot[];
-  /** How many of the songs ahead are in the queue, and how many autoplay suggestions follow them. */
-  /** How many songs are queued by hand, and how many more of the context come after them. */
-  manual: number;
-  context: number;
-  suggested: number;
+  track: TrackSummary | undefined;
   view: Panel;
-  /** 1 with the queue shown: the covers beside the one playing are there. */
-  spread: Animated.Value;
-  /** 1 with the lyrics shown: the cover playing moves aside. */
-  aside: Animated.Value;
-  /** 1 while the controls are away: the covers settle lower. */
+  idle: boolean;
+  visible: boolean;
+  dock: boolean;
   settled: Animated.Value;
-  /** Whether the remote's press counts, or only wakes the faded controls. */
   awake: () => boolean;
-  onSelect: (slot: Slot, track: TrackSummary | undefined) => void;
-  /** The cover of the song playing, for the focus guide that leads up to it. */
-  onCurrentCover?: (cover: CoverRef | null) => void;
+  failed: boolean;
 };
 
-/**
- * The covers of Now Playing. With the queue shown: what was played to the left, what comes next to
- * the right, each with its title and artist under it, and the strip slides along when the song
- * changes, as the system's music app's does. Without it, the cover playing stays alone in the
- * middle (or beside the lyrics), and a new song fades in.
- *
- * Focus moves along the whole history and queue: the strip scrolls to keep the focused cover in
- * the middle, and only the covers near it are drawn. Selecting one plays it (the one playing
- * plays and pauses), and holding the click opens its menu, which moves a queued song. When focus
- * leaves the covers, or rests for `carouselReturnMs`, the strip goes back to the song playing.
- */
-export const Carousel = memo(function Carousel(
-  { slots, manual, context, suggested, view, spread, aside, settled, awake, onSelect, onCurrentCover }: Props,
-) {
-  const slide = useRef(new Animated.Value(0)).current;
-  const scroll = useRef(new Animated.Value(0)).current;
-  const appear = useRef(new Animated.Value(1)).current;
-  const previous = useRef<readonly Slot[]>(slots);
-  const currentId = slots.find(slot => slot.offset === 0)?.entry.id;
-  const currentCover = useRef<CoverRef | null>(null);
-  const setCurrentCover = useCallback((cover: CoverRef | null) => {
-    currentCover.current = cover;
-    onCurrentCover?.(cover);
-  }, [onCurrentCover]);
-  const shownView = useRef(view);
-  shownView.current = view;
-
-  // The entry of the cover focus is on, which is in the middle of the screen; null for the song playing.
-  const [browsed, setBrowsed] = useState<string | null>(null);
-  const centre = browsedOffset(slots, browsed);
-  const focusedId = useRef<string | null>(null);
-  const playingId = useRef(currentId);
-  playingId.current = currentId;
-  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const returning = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const refocus = useRef(false);
-  const blurredAt = useRef(0);
-
-  // Resting on another song, the strip goes back to the one playing after a while, and focus with
-  // it once its cover can take focus again. A cover's menu takes focus while it is open, which
-  // stops the count; focus coming back starts it again.
-  const onCoverFocus = useCallback((entryId: string, focused: boolean) => {
-    clearTimeout(returning.current);
-    if (!focused) {
-      if (focusedId.current === entryId) focusedId.current = null;
-      blurredAt.current = Date.now();
-      return;
-    }
-    focusedId.current = entryId;
-    const playing = entryId === playingId.current;
-    setBrowsed(playing ? null : entryId);
-    if (playing) return;
-    returning.current = setTimeout(() => {
-      if (!focusedId.current) return;
-      refocus.current = true;
-      setBrowsed(null);
-    }, carouselReturnMs);
-  }, []);
-  // Down from the covers goes to the controls, and the strip goes back to the song playing. A
-  // press down inside a cover's menu leaves the strip where it is: the cover lost focus long before.
-  useTVEventHandler(useCallback((event: TVRemoteEvent) => {
-    if (event.eventType !== 'down') return;
-    clearTimeout(leaving.current);
-    leaving.current = setTimeout(() => {
-      if (!focusedId.current && Date.now() - blurredAt.current < leaveMs * 2) setBrowsed(null);
-    }, leaveMs);
-  }, []));
-  useEffect(() => () => {
-    clearTimeout(leaving.current);
-    clearTimeout(returning.current);
-  }, []);
+/** One current cover across all three views. Keep the idle transform outside the native artwork's focus lift. */
+export function Carousel({ track, view, idle, visible, dock, settled, awake, failed }: Props) {
+  const playing = useIsPlaying();
+  const { playPause } = usePlaybackActions();
+  const menu = useNowPlayingMenu(track);
+  const { reduceMotion } = useTvAccessibility();
+  const scale = useRef(new Animated.Value(playing ? 1 : 0.93)).current;
+  const format = formatLine(usePlaybackSignal());
+  const solo = view === 'artwork';
+  const queue = view === 'queue';
+  const size = queue ? 460 : 500;
   useEffect(() => {
-    if (browsed || !refocus.current) return;
-    refocus.current = false;
-    currentCover.current?.requestTVFocus();
-  }, [browsed]);
-  // The song browsed became the one playing, or left the queue, or the queue was put away.
-  const over = browsed !== null && (view !== 'queue' || browsed === currentId || !slots.some(slot => slot.entry.id === browsed));
-  useEffect(() => { if (over) setBrowsed(null); }, [over]);
-
-  // The strip keeps the cover browsed in the middle. The covers are laid out around it at once,
-  // since the focus engine finds a cover by where it is laid out, and only inside the strip's
-  // bounds, not where a transform draws it; the transform then carries them from where they were. When the songs move under the
-  // cover browsed (a new song plays), the covers and the strip move together and nothing shows.
-  const drawnScroll = useRef(0);
-  useEffect(() => {
-    const id = scroll.addListener(({ value }) => { drawnScroll.current = value; });
-    return () => scroll.removeListener(id);
-  }, [scroll]);
-  const placed = useRef({ browsed, centre });
-  useLayoutEffect(() => {
-    const was = placed.current;
-    placed.current = { browsed, centre };
-    if (was.browsed === browsed || was.centre === centre) return;
-    scroll.stopAnimation();
-    scroll.setValue(drawnScroll.current + (centre - was.centre) * stride);
-    Animated.spring(scroll, { toValue: 0, speed: 16, bounciness: 0, useNativeDriver: true }).start();
-  }, [browsed, centre, scroll]);
-
-  useLayoutEffect(() => {
-    const before = previous.current;
-    previous.current = slots;
-    const wasCurrent = before.find(slot => slot.offset === 0)?.entry.id;
-    // Browsing, the strip stays on the cover focused (above).
-    if (!currentId || wasCurrent === currentId || browsed) return;
-    const from = shownView.current === 'queue' ? slideFrom(before, currentId) : 0;
-    if (from) {
-      // The covers are keyed by entry, so each is drawn at its new place: start the strip where they were.
-      slide.setValue(from * stride);
-      Animated.spring(slide, { toValue: 0, speed: 10, bounciness: 0, useNativeDriver: true }).start();
-    } else {
-      appear.setValue(0);
-      Animated.timing(appear, { toValue: 1, duration: 450, useNativeDriver: true }).start();
-    }
-  }, [appear, browsed, currentId, slide, slots]);
-
-  const shift = Animated.add(Animated.add(slide, scroll), aside.interpolate({ inputRange: [0, 1], outputRange: [0, toSide] }));
-  const lower = settled.interpolate({ inputRange: [0, 1], outputRange: [0, settleBy] });
-  return <Animated.View style={[styles.strip, { opacity: appear, transform: [{ translateX: shift }, { translateY: lower }] }]}>
-    {carouselWindow(slots, centre).map(slot => <Animated.View key={slot.entry.id}
-      style={[styles.slot, { left: centreLeft + (slot.offset - centre) * stride }, slot.offset !== 0 && { opacity: spread }]}>
-      <Cover entry={slot.entry} offset={slot.offset} focusable={canFocusCover(slot.offset, centre, view)}
-        words={slot.offset === 0 || canFocusCover(slot.offset, centre)} {...queuePlace(slot.offset, manual, context, suggested)}
-        coverRef={slot.offset === 0 ? setCurrentCover : undefined} awake={awake} onSelect={onSelect} onFocusChange={onCoverFocus} />
-    </Animated.View>)}
+    const toValue = playing ? 1 : 0.93;
+    if (reduceMotion) return scale.setValue(toValue);
+    const spring = Animated.spring(scale, { toValue, speed: 8, bounciness: 3, useNativeDriver: true });
+    spring.start();
+    return () => spring.stop();
+  }, [playing, reduceMotion, scale]);
+  const grow = settled.interpolate({ inputRange: [0, 1], outputRange: [1, 620 / size] });
+  const lower = settled.interpolate({ inputRange: [0, 1], outputRange: [0, solo ? 118 : 94] });
+  return <Animated.View style={[solo ? styles.solo : styles.split, solo && dock && styles.docked, { transform: [{ translateY: lower }] }]}>
+    <Menu {...menu} title={track?.title}>
+      <Focusable accessibilityRole="button" accessibilityLabel={`${playing ? 'Pause' : 'Play'} ${track?.title ?? 'current song'}`}
+        onPress={() => { if (awake()) playPause(); }} scale={reduceMotion ? 1 : 1.03} shadow={false} focusable={visible}>
+        {() => <Animated.View style={[styles.shadow, { transform: [{ scale: solo ? Animated.multiply(scale, grow) : scale }] }]}>
+          <Artwork artwork={track?.album?.artwork} size={size} radius={radii.cover} dim={failed} focusEffect={!reduceMotion} />
+        </Animated.View>}
+      </Focusable>
+    </Menu>
+    <View style={solo ? styles.words : styles.below}>
+      <View style={[styles.line, !solo && styles.center]}>
+        <MarqueeText active style={[type.playingTitle, queue && styles.queueTitle, solo && idle && styles.idleTitle]}>
+          {track?.title ?? 'Loading…'}
+        </MarqueeText>
+        {track?.explicit && <ExplicitMark color={colors.sectionTitle} />}
+      </View>
+      <Text numberOfLines={1} style={[styles.artist, !solo && styles.centerText, solo && idle && styles.idleArtist]}>
+        {solo ? track?.artistCredit : [track?.artistCredit, !queue && track?.album?.title].filter(Boolean).join(' · ')}
+      </Text>
+      {solo && !idle && track?.album && <Text numberOfLines={1} style={styles.album}>{track.album.title}</Text>}
+      {format && idle ? <Text numberOfLines={1} style={[styles.format, !solo && styles.badge]}>{format}</Text> : null}
+    </View>
   </Animated.View>;
-});
-
-const move = { left: 'queue:left', right: 'queue:right', remove: 'queue:remove', clear: 'queue:clear', clearHistory: 'history:clear' } as const;
-
-const Cover = memo(function Cover({ entry, offset, focusable, words, index, total, list, coverRef, awake, onSelect, onFocusChange }: {
-  entry: QueueEntry;
-  offset: number;
-  focusable: boolean;
-  /** In the middle or beside it: its title and artist show. The covers further out are cut off by the screen; their words would be too. */
-  words: boolean;
-  /** A song ahead: its list, its place in it and that list's length (`queuePlace`). */
-  index?: number;
-  total?: number;
-  list?: QueueList;
-  coverRef: Ref<CoverRef> | undefined;
-  awake: () => boolean;
-  onSelect: (slot: Slot, track: TrackSummary | undefined) => void;
-  onFocusChange: (entryId: string, focused: boolean) => void;
-}) {
-  const track = useTrack(entry.trackId, entry.albumId);
-  const playable = useCanPlay(track);
-  const addedBy = useAddedBy(entry);
-  const artist = [track?.artistCredit, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
-  const menu = useQueuedMenu(entry, track, offset, index === undefined || total === undefined || !list ? undefined : { index, total, list });
-  const shift = useRef(new Animated.Value(0)).current;
-  useEffect(() => () => shift.stopAnimation(), [shift]);
-  const current = offset === 0;
-  const title = track?.title ?? '';
-  const label = [current ? 'Now playing' : offset < 0 ? 'Played' : 'Up next', title, artist].filter(Boolean).join(', ');
-  return <Menu actions={menu.actions} onAction={menu.onAction} title={title}>
-    <Focusable
-      ref={coverRef as Ref<ComponentRef<typeof Pressable>> | undefined}
-      accessibilityLabel={label}
-      focusable={focusable}
-      onPress={() => { if (awake() && (current || playable)) onSelect({ entry, offset }, track); }}
-      scale={1}
-      shadow={false}
-      onFocusChange={focused => {
-        onFocusChange(entry.id, focused);
-        Animated.spring(shift, { toValue: focused ? wordsShift : 0, speed: 18, bounciness: 2, useNativeDriver: true }).start();
-      }}
-      style={styles.cover}
-    >
-      <Artwork artwork={track?.album?.artwork} size={coverSize} radius={18} dim={entry.state === 'failed'} />
-      {words && <Animated.View style={[styles.words, { transform: [{ translateY: shift }] }]}>
-        <View style={styles.titleLine}>
-          {current && <PlayingMark color={ink.text} />}
-          <Text numberOfLines={1} style={styles.title}>{title}</Text>
-          {track?.explicit && <ExplicitMark color={ink.muted} />}
-        </View>
-        <Text numberOfLines={1} style={styles.artist}>{artist}</Text>
-      </Animated.View>}
-    </Focusable>
-  </Menu>;
-});
-
-/**
- * A cover's menu: the song's menu, and for a song ahead the queue's moves, as the phone's queue
- * has them. An action that places the song moves this entry instead of queueing it again, and
- * Move left and Move right move it one place along the queue. A song played offers to clear the
- * history (after asking, as the phone does), a queued one to clear the queue.
- */
-function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offset: number, position: QueuePosition | undefined) {
-  const menu = useTrackMenu(track);
-  const actions = usePlaybackActions();
-  if (offset < 0) {
-    return {
-      actions: [...menu.actions, { id: move.clearHistory, title: 'Clear history', image: 'clock.arrow.circlepath', destructive: true }],
-      onAction: (id: string) => {
-        if (id !== move.clearHistory) return menu.onAction(id);
-        Alert.alert('Clear listening history?', undefined, [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Clear history', style: 'destructive', onPress: actions.clearHistory },
-        ]);
-      },
-    };
-  }
-  if (!position) return menu;
-  const items: MenuAction[] = [
-    ...(track ? queuedEntryActions(menu.actions, position) : []),
-    ...(position.list === 'autoplay' ? [] : [
-      ...(position.index > 0 ? [{ id: move.left, title: 'Move left', image: 'chevron.left' }] : []),
-      ...(position.index + 1 < position.total ? [{ id: move.right, title: 'Move right', image: 'chevron.right' }] : []),
-    ]),
-    { id: move.remove, title: 'Remove from queue', image: 'trash', destructive: true },
-    ...(position.list === 'manual' ? [{ id: move.clear, title: 'Clear queue', image: 'xmark.circle', destructive: true }] : []),
-  ];
-  const onAction = (id: string) => {
-    if (id === move.left) return actions.moveInQueue(entry.id, position.index - 1);
-    if (id === move.right) return actions.moveInQueue(entry.id, position.index + 1);
-    if (id === move.remove) return actions.removeWithUndo(entry.id, track?.title);
-    if (id === move.clear) return actions.clearQueue();
-    switch (queuedEntryCommand(id)) {
-      case 'playEntry': return actions.playQueueEntry(entry.id);
-      case 'promote': return actions.promote(entry, track, joinsQueue(position.list));
-      case 'moveToEnd':
-        if (!joinsQueue(position.list)) return actions.moveInQueue(entry.id, position.total - 1);
-        // A song of the context or a suggestion joins the end of Next in queue and stays where it was.
-        return track ? actions.enqueue([track], 'last') : undefined;
-    }
-    menu.onAction(id);
-  };
-  return { actions: items, onAction };
 }
 
-/** The song playing's indicator, reading the playing and loading state itself so only it redraws when they change. */
-function PlayingMark({ color }: { color: string }) {
-  const playing = useIsPlaying();
-  const loading = useLoading();
-  return <NowIndicator playing={playing} loading={loading !== 'none'} color={color} />;
+/** Leave the gallery underneath until a real portrait has loaded, including when the server is offline. */
+export function ArtistPoster({ track, artistId }: { track: TrackSummary; artistId: string }) {
+  const artist = useArtist(artistId, { poll: false });
+  const image = useArtworkImage(artist.data?.image, 1920);
+  const [ready, setReady] = useState(false);
+  const { reduceMotion } = useTvAccessibility();
+  const opacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const fade = Animated.timing(opacity, { toValue: ready ? 1 : 0, duration: reduceMotion ? 0 : 600, useNativeDriver: true });
+    fade.start();
+    return () => fade.stop();
+  }, [opacity, ready, reduceMotion]);
+  if (!image) return null;
+  return <Animated.View pointerEvents="none" accessibilityElementsHidden={!ready} style={[StyleSheet.absoluteFill, { opacity }]}>
+    <Image source={image.source} contentFit="cover" contentPosition="top center" style={StyleSheet.absoluteFill}
+      accessible={false} onLoad={() => setReady(true)} onError={() => setReady(false)} />
+    <LinearGradient colors={['transparent', 'rgba(0,0,0,0.34)', 'rgba(0,0,0,0.94)']}
+      locations={[0, 0.62, 1]} start={{ x: 0.6, y: 0.2 }} end={{ x: 0.25, y: 1 }} style={StyleSheet.absoluteFill} />
+    <View style={styles.corner}>
+      <Artwork artwork={track.album?.artwork} size={112} focusEffect={false} />
+      <View style={styles.posterText}>
+        <MarqueeText active={ready} style={styles.posterTitle}>{track.title}</MarqueeText>
+        <Text numberOfLines={1} style={styles.posterArtist}>{track.artistCredit}</Text>
+      </View>
+    </View>
+  </Animated.View>;
 }
 
 const styles = StyleSheet.create({
-  strip: { position: 'absolute', left: 0, top: coverTop, width: 1920, height: 640 },
-  slot: { position: 'absolute', top: 0, width: coverSize },
-  cover: { width: coverSize },
-  words: { marginTop: 16, alignItems: 'center', gap: 2, paddingHorizontal: 12 },
-  titleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, maxWidth: '100%' },
-  title: { ...type.body, fontSize: 29, fontWeight: '500', color: ink.text, flexShrink: 1, textAlign: 'center' },
-  artist: { ...type.body, fontSize: 29, color: ink.muted, textAlign: 'center' },
+  solo: { position: 'absolute', left: 244, right: 180, top: 172, flexDirection: 'row', gap: 156, alignItems: 'center' },
+  docked: { right: 340 },
+  split: { position: 'absolute', left: 106, width: 560, top: 90, alignItems: 'center' },
+  shadow: { shadowColor: '#000', shadowOffset: { width: 0, height: 32 }, shadowOpacity: 0.58, shadowRadius: 42, borderRadius: radii.cover },
+  words: { flex: 1, gap: 12 },
+  below: { width: '100%', alignItems: 'center', gap: 7, marginTop: 32 },
+  line: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%', gap: 12 },
+  center: { justifyContent: 'center' },
+  queueTitle: { fontSize: 36 },
+  idleTitle: { fontSize: 46 },
+  artist: { fontSize: 28, fontWeight: '500', color: 'rgba(255,255,255,0.78)' },
+  centerText: { fontSize: 26, textAlign: 'center' },
+  idleArtist: { fontSize: 30 },
+  album: { fontSize: 26, fontWeight: '500', color: 'rgba(255,255,255,0.78)' },
+  format: { fontSize: 21, fontWeight: '500', color: 'rgba(255,255,255,0.68)', marginTop: 12 },
+  badge: { marginTop: 6, backgroundColor: colors.platter, borderRadius: 12, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 4 },
+  corner: { position: 'absolute', bottom: 96, left: 104, right: 320, flexDirection: 'row', alignItems: 'center', gap: 30 },
+  posterText: { flex: 1, gap: 6 },
+  posterTitle: { ...type.playingTitle, fontSize: 54 },
+  posterArtist: { fontSize: 32, fontWeight: '500', color: colors.sectionTitle },
 });

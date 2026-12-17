@@ -1,4 +1,6 @@
-import type { HistoryItem, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import { plural } from '@squirmy/client-core';
+import { useQuery } from '@tanstack/react-query';
+import { queryKeys, type HistoryItem, type PlaybackContext, type TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -14,7 +16,6 @@ import { collectionBackdrop } from '../../library/shared';
 import { emptyHistory, emptyLiked, emptyPlaylist } from '../../library/listEmpty';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from '../../library/playlistPage';
 import { reportQueued } from '../../library/queued';
-import { songCount } from '../../library/songCount';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
 import { PageState, QueryPageState } from '../Page';
@@ -70,7 +71,7 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
     backdrop={collectionBackdrop({ special })}
     title={title}
     facts={facts}
-    count={tracks.length ? songCount(tracks, undefined, complete) : null}
+    hasMore={!complete}
     buttons={tracks.length > 0 && <ListButtons title={title} songs playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue}
       busy={playAll.busy === 'play' || playAll.busy === 'shuffle' ? playAll.busy : null} />}
     description={playAll.failed ? playAllFailure : null}
@@ -96,7 +97,7 @@ function HistoryPage() {
   const playAll = usePlayAll({ list: history, fetchPage: historyPage, tracksOf: historyTracks, history: true });
   const tracks = useMemo(() => historyTracks(history.items), [history.items]);
   if (!history.data) return <QueryPageState query={history} what="your history" />;
-  return <PagedListPage title="Recently Played" special="recent" facts="Listening history" tracks={tracks} complete={!history.hasNextPage}
+  return <PagedListPage title="Recently Played" special="recent" facts="Listening History" tracks={tracks} complete={!history.hasNextPage}
     playAll={playAll} context={historyContext} loadMore={history.loadMore} loadingMore={history.isFetchingNextPage}
     empty={emptyHistory} />;
 }
@@ -107,7 +108,7 @@ function HistoryPage() {
  * for its owner deletes it.
  */
 function UserPlaylistPage({ id }: { id: string }) {
-  const { state } = useAccount();
+  const { state, api } = useAccount();
   const router = useRouter();
   const playlist = usePlaylist(id);
   const actions = usePlaybackActions();
@@ -122,6 +123,12 @@ function UserPlaylistPage({ id }: { id: string }) {
   const keys = useMemo(() => items?.map(item => item.itemId), [items]);
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const mine = Boolean(data) && data!.ownerId === viewer && !offline;
+  // Only the owner can read the collaborator list. Other viewers still see that it's shared.
+  const members = useQuery({
+    queryKey: [...queryKeys.playlist(id), 'collaborators'],
+    queryFn: () => api!.userdata.playlistCollaborators(id),
+    enabled: Boolean(api && mine && data?.collaborative),
+  });
   // The owner, or a collaborator with edit rights, removes songs from their menus, as on the phone.
   const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: true, offline });
   const addedBy = useMemo(() => data && addedByNames(data), [data]);
@@ -144,6 +151,8 @@ function UserPlaylistPage({ id }: { id: string }) {
   const enqueue = (placement: 'next' | 'last') => {
     if (actions.enqueue(tracks, placement)) reportQueued(data.name, placement);
   };
+  const sharing = data.collaborative && mine && members.data?.length ? plural(members.data.length, 'collaborator')
+    : data.collaborative || data.collaboratorRole ? 'Shared' : data.isPublic ? 'Public' : null;
   const more = mine ? [{ title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove }] : [];
 
   return <TrackListPage
@@ -151,8 +160,8 @@ function UserPlaylistPage({ id }: { id: string }) {
     backdrop={collectionBackdrop({ artworks: data.artworks, special: 'playlist' })}
     title={data.name}
     credit={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
-    facts={playlistInfoLabel(data)}
-    count={tracks.length ? songCount(tracks, data.durationMs) : null}
+    facts={[playlistInfoLabel(data), sharing].filter(Boolean).join(' · ')}
+    durationMs={data.durationMs}
     buttons={<ListButtons title={data.name} songs={tracks.length > 0} playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} more={more} />}
     description={failure ?? data.description}
     tracks={tracks}

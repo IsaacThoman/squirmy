@@ -1,10 +1,9 @@
-import { searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { artTone, searchContext, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
-import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type ReactElement, type RefObject } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { nativeTVSearch } from '../../../modules/tv-search';
-import { shade } from '../../data/color';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useGenreCovers, useGenres } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
@@ -19,6 +18,8 @@ import { Icon } from '../../ui';
 import { Artwork } from '../Artwork';
 import { Button } from '../Button';
 import { Focusable } from '../Focusable';
+import { genreTitle } from '../format';
+import { GlassPill } from '../GlassSurface';
 import type { MenuAction } from '../Menu';
 import { useCollectionMenu } from '../menus';
 import { OfflineMark } from '../OfflineMark';
@@ -27,7 +28,7 @@ import { SidebarPill, TabRoot } from '../Sidebar';
 import { useNavigate } from '../routes';
 import { colors, tv, type } from '../theme';
 import { ResultCard, SongCard } from './ResultCard';
-import { genreColumns, resultColumns, searchRows, type SearchRow } from './searchRows';
+import { genreColumns, resultColumns, searchHeadingTitle, searchRows, type SearchRow } from './searchRows';
 import { useTabScroll } from './useTabScroll';
 
 /** The system's search field and its one-row keyboard; null in a build without the native view. */
@@ -38,20 +39,24 @@ const NativeSearch = nativeTVSearch();
  */
 const useNativeField = true;
 /** The native field's height, keyboard included, and where the filters under it begin. */
-const fieldHeight = 300;
-const fieldTop = tv.top - 10;
+const fieldHeight = 350;
+const fieldTop = tv.top;
+const fieldGap = 20;
+const fieldBottom = fieldTop + fieldHeight + fieldGap;
+const stickyQuery = [1]; // The native keyboard occupies the list header at index zero.
+type Row = SearchRow | { kind: 'controls'; key: string; content: ReactElement };
+const filters: readonly SearchFilter[] = ['all', 'artist', 'album', 'track', 'playlist', 'lyrics', 'credits'];
 
 const contentWidth = 1920 - tv.gutter * 2;
 const cardWidth = Math.floor((contentWidth - tv.tileGap * (resultColumns - 1)) / resultColumns);
 const genreWidth = Math.floor((contentWidth - tv.tileGap * (genreColumns - 1)) / genreColumns);
-const genreHeight = 230;
 /** Results viewed lately, three rows of them. */
 const recentItems = 9;
 /** Genres to browse, two rows of them. */
-const genreCount = 8;
-const placeholder = 'Songs, albums, artists, playlists';
+const genreCount = genreColumns * 2;
+const placeholder = 'Songs, albums, artists, lyrics';
 /** Colors for genre tiles whose albums have no artwork color. */
-const genreColors = ['#7A4E9C', '#2F6E8F', '#9C4E5E', '#4E7F5A', '#8F6A2F', '#4E5A9C', '#9C6A4E', '#3F7F7F'];
+const genreColors = ['#61378B', '#20567E', '#902F52', '#185E4C', '#845020', '#393E8B', '#903D31', '#185C68'];
 
 /**
  * Search: the system's search field at the top with its one-row keyboard, and under it what
@@ -62,6 +67,7 @@ const genreColors = ['#7A4E9C', '#2F6E8F', '#9C4E5E', '#4E7F5A', '#8F6A2F', '#4E
  */
 export function SearchScreen() {
   const [query, setQuery] = useState('');
+  const [fieldKey, setFieldKey] = useState(0);
   const [filter, setFilter] = useState<SearchFilter>('all');
   const list = useSearchList(query, filter);
   const recents = useRecentSearches();
@@ -82,24 +88,33 @@ export function SearchScreen() {
   const notice = active ? searchNotice(list, offline) : null;
   const end = active ? searchEnd(list) : null;
   const stale = active && list.stale;
-  const listRef = useRef<FlatList<SearchRow>>(null);
+  const listRef = useRef<FlatList<Row>>(null);
   const { height } = useWindowDimensions();
   const onScroll = useTabScroll(listRef);
   // What a song chosen from the results was found by, read when it is chosen: passed to every
   // card, each keystroke would draw them all again.
   const searchTerm = useRef('');
   searchTerm.current = active ? term : '';
-  // Moving down from the keyboard folds the field up out of its frame (it stays focusable there,
-  // so it is not clipped); the results move up into the room it leaves, taking the pill with them.
-  const revealResults = useCallback(() => {
-    if (NativeSearch && useNativeField) listRef.current?.scrollToOffset({ offset: fieldTop + fieldHeight - 140, animated: true });
+  const revealField = useCallback(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, []);
+  const revealResults = useCallback(() => {
+    if (NativeSearch && useNativeField) listRef.current?.scrollToOffset({ offset: fieldBottom, animated: true });
+  }, []);
+  const clear = () => {
+    revealField();
+    setQuery('');
+    setFilter('all');
+    // Native keeps the insertion point and restores its text on pop. Only Clear replaces the field.
+    setFieldKey(key => key + 1);
+  };
 
-  const renderRow = useCallback(({ item: row }: { item: SearchRow }) => {
+  const renderRow = useCallback(({ item: row }: { item: Row }) => {
     switch (row.kind) {
+      case 'controls': return row.content;
       case 'heading': return <View style={styles.heading}>
-        <Text accessibilityRole="header" style={styles.headingText}>{row.title}</Text>
-        {row.clear && <Button label="Clear all" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
+        <Text accessibilityRole="header" style={styles.headingText}>{searchHeadingTitle(row.title)}</Text>
+        {row.clear && <Button label="Clear All" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
       </View>;
       case 'results': return <View style={[styles.row, stale && styles.stale]}>
         {row.items.map(item => <Result key={`${item.type}:${resultId(item)}`} item={item} term={searchTerm} stale={stale} onViewed={recents.add} />)}
@@ -110,22 +125,35 @@ export function SearchScreen() {
     }
   }, [covers, recents.add, recents.clear, stale]);
 
-  const header = <View>
+  const header = <View onFocusCapture={revealField}>
     {/* The sidebar's pill rides at the top of the list, so it scrolls away with the keyboard. */}
     <SidebarPill />
     {NativeSearch && useNativeField
-      ? <NativeSearch style={styles.field} placeholder={placeholder} onChangeText={event => setQuery(event.nativeEvent.text)} />
+      ? <NativeSearch key={fieldKey} style={styles.field} placeholder={placeholder} onChangeText={event => setQuery(event.nativeEvent.text)} />
       : <FallbackField value={query} onChange={setQuery} />}
+  </View>;
+  // Only the breadcrumb sticks. The field stays mounted above it and the chips scroll with the results.
+  const data: Row[] = [];
+  if (term) data.push({ kind: 'controls', key: 'query', content: <View style={styles.queryBar}>
+    <GlassPill style={styles.queryPill}>
+      <Text style={styles.queryText} numberOfLines={1}>{`Results for “${term}”`}</Text>
+      <Focusable accessibilityRole="button" accessibilityLabel="Clear search" onPress={clear} scale={1.05}
+        liftStyle={({ focused }) => [styles.clear, focused && styles.chipFocused]}>
+        {({ focused }) => <Text style={[styles.clearText, focused && styles.clearFocused]}>Clear</Text>}
+      </Focusable>
+    </GlassPill>
+  </View> });
+  data.push({ kind: 'controls', key: 'filters', content: <View>
     {active && !offline && <View style={styles.filters}>
-      {searchFilters.map(option => <FilterChip key={option} label={searchFilterLabels[option]} selected={filter === option} onSelect={() => setFilter(option)}
+      {filters.map(option => <FilterChip key={option} label={searchFilterLabels[option]} selected={filter === option} onSelect={() => setFilter(option)}
         onFocus={revealResults} />)}
     </View>}
     {notice && <Notice notice={notice} term={term} filter={filter} retrying={Boolean(list.retrying)} onRetry={() => void list.refetch()} />}
     {!active && !rows.length && (genres.isPending ? <ActivityIndicator style={styles.spinner} color={colors.secondary} />
-      : <Message icon="magnifyingglass" title="Search your music" description="Find songs, albums, artists and playlists by name." />)}
-  </View>;
+      : <Message icon="magnifyingglass" title="Search Your Music" description="Find songs, albums, artists and playlists by name." />)}
+  </View> }, ...rows);
   const footer = end === 'moreFailed'
-    ? <View style={styles.more}><Text style={styles.noteText}>{moreFailedText}</Text><Button label="Try again" onPress={list.retryMore!} /></View>
+    ? <View style={styles.more}><Text style={styles.noteText}>{moreFailedText}</Text><Button label="Try Again" onPress={list.retryMore!} /></View>
     : end === 'loading' ? <ActivityIndicator style={styles.spinner} color={colors.secondary} /> : <View style={styles.end} />;
 
   return <TabRoot pill={false}><View style={styles.page}>
@@ -134,7 +162,8 @@ export function SearchScreen() {
       ref={listRef}
       onScroll={onScroll}
       scrollEventThrottle={100}
-      data={rows}
+      data={data}
+      stickyHeaderIndices={term ? stickyQuery : undefined}
       renderItem={renderRow}
       keyExtractor={row => row.key}
       extraData={stale}
@@ -149,7 +178,7 @@ export function SearchScreen() {
       showsVerticalScrollIndicator={false}
       // A vertical list on the TV sits in a focus guide of no size of its own: it is given the screen's height.
       style={[styles.list, { height }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, term && NativeSearch && useNativeField ? { minHeight: height + fieldBottom } : null]}
     />
     <OfflineMark />
   </View></TabRoot>;
@@ -181,7 +210,7 @@ function TrackResult({ track, matchDetail, term, stale, onViewed }: {
   const playable = useCanPlay(track);
   const actions = usePlaybackActions();
   const { open } = useNavigate();
-  return <SongCard track={track} detail={matchDetail} width={cardWidth} onPress={() => {
+  return <SongCard track={track} stale={stale} detail={matchDetail} width={cardWidth} onPress={() => {
     if (stale) return;
     onViewed({ type: 'track', track });
     // The song playing (or paused) restarts from the beginning, as its row does.
@@ -226,8 +255,8 @@ function AlbumResult({ album, stale, onViewed }: { album: AlbumSummary; stale: b
     actions: [...base.actions.slice(0, at), save.action, ...base.actions.slice(at)],
     onAction: (id: string) => (id === save.action.id ? save.run() : base.onAction(id)),
   } : base;
-  return <ResultCard artwork={album.artwork} title={album.title} subtitle={`${albumTypeLabels[album.type]} · ${album.artistCredit}`} dim={item.dim}
-    width={cardWidth} menu={menu} onPress={() => {
+  return <ResultCard item={stale ? null : item} artwork={album.artwork} title={album.title} subtitle={`${albumTypeLabels[album.type]} · ${album.artistCredit}`} dim={item.dim}
+    width={cardWidth} menu={stale ? undefined : menu} onPress={() => {
       if (stale) return;
       onViewed({ type: 'album', album });
       open('album', album.id);
@@ -251,9 +280,10 @@ function ArtistResult({ artist, stale, onViewed }: { artist: ArtistSummary; stal
   const link = useLink();
   const menu = useArtistMenu(artist);
   const { open } = useNavigate();
-  const item = artistCollection(artist, link);
-  return <ResultCard artwork={artist.image} circle title={artist.name} subtitle={item.subtitle} width={cardWidth}
-    menu={menu} onPress={() => {
+  const dim = useCollectionDim();
+  const item = dim(artistCollection(artist, link));
+  return <ResultCard item={stale ? null : item} artwork={artist.image} circle title={artist.name} subtitle={item.subtitle} dim={item.dim} width={cardWidth}
+    menu={stale ? undefined : menu} onPress={() => {
       if (stale) return;
       onViewed({ type: 'artist', artist });
       open('artist', artist.id);
@@ -264,9 +294,10 @@ function PlaylistResult({ playlist, stale, onViewed }: { playlist: PlaylistSumma
   const link = useLink();
   const menuFor = useCollectionMenu();
   const { open } = useNavigate();
-  const item = playlistCollection(playlist, link);
-  return <ResultCard artwork={playlist.artworks[0]} icon="music.note.list" color="#4F416B" title={playlist.name} subtitle={item.subtitle}
-    width={cardWidth} menu={menuFor(item)} onPress={() => {
+  const dim = useCollectionDim();
+  const item = dim(playlistCollection(playlist, link));
+  return <ResultCard item={stale ? null : item} artwork={playlist.artworks[0]} icon="music.note.list" color="#4F416B" title={playlist.name} subtitle={item.subtitle} dim={item.dim}
+    width={cardWidth} menu={stale ? undefined : menuFor(item)} onPress={() => {
       if (stale) return;
       onViewed({ type: 'playlist', playlist });
       open('playlist', playlist.id);
@@ -276,15 +307,18 @@ function PlaylistResult({ playlist, stale, onViewed }: { playlist: PlaylistSumma
 /** A genre to browse: a large tile in its albums' color, with one of their covers in it. */
 const GenreTile = memo(function GenreTile({ name, artwork, fallback }: { name: string; artwork: AlbumSummary | undefined; fallback: string }) {
   const { open } = useNavigate();
-  const base = artwork?.artwork?.color ? shade(artwork.artwork.color, 0.8) : fallback;
-  return <Focusable accessibilityRole="button" accessibilityLabel={name} onPress={() => open('genre', name)} scale={1.05} style={{ width: genreWidth }}
-    liftStyle={styles.genreLift}>
-    <View style={[styles.genre, { backgroundColor: base }]}>
-      {artwork?.artwork && <Artwork artwork={artwork.artwork} size={genreHeight} radius={0} focusEffect={false} style={styles.genreCover} />}
-      <LinearGradient colors={[base, `${base}00`]} start={{ x: 0.35, y: 0 }} end={{ x: 0.75, y: 0 }} style={StyleSheet.absoluteFill} />
-      <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.35)']} style={StyleSheet.absoluteFill} />
-      <Text style={styles.genreName} numberOfLines={2}>{name}</Text>
-    </View>
+  const cover = artwork?.artwork;
+  const base = cover?.color || cover?.thumbhash ? artTone(cover) : fallback;
+  const title = genreTitle(name);
+  return <Focusable accessibilityRole="button" accessibilityLabel={title} onPress={() => open('genre', name)}
+    scale={1.06} style={styles.genreSlot} liftStyle={styles.genreLift}>
+    {({ focused }) => <View style={[styles.genre, { backgroundColor: base }]}>
+      <LinearGradient colors={['rgba(255,255,255,0.12)', 'rgba(0,0,0,0.22)']}
+        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+      {cover && <View style={styles.genreCover}><Artwork artwork={cover} size={120} radius={14} focusEffect={false} /></View>}
+      <Text style={styles.genreName} numberOfLines={2}>{title}</Text>
+      {focused && <View pointerEvents="none" style={styles.genreRim} />}
+    </View>}
   </Focusable>;
 });
 
@@ -322,7 +356,7 @@ function Notice({ notice, term, filter, retrying, onRetry }: {
   if (notice === 'searching') return <ActivityIndicator style={styles.spinner} color={colors.secondary} accessibilityLabel="Searching" />;
   if (notice === 'catalogNote') return <View style={styles.more}>
     <Text style={styles.noteText}>{catalogNoteText}</Text>
-    {retrying ? <ActivityIndicator color={colors.secondary} /> : <Button label="Try again" onPress={onRetry} />}
+    {retrying ? <ActivityIndicator color={colors.secondary} /> : <Button label="Try Again" onPress={onRetry} />}
   </View>;
   // The phone's words; the TV keeps nothing to search offline.
   const text = searchNoticeText(notice, { term, filter, device: 'Apple TV' });
@@ -336,7 +370,7 @@ function Message({ icon, title, description, onRetry }: { icon: string; title: s
     <Icon name={icon} size={72} color={colors.secondary} />
     <Text style={type.title3}>{title}</Text>
     <Text style={styles.messageText}>{description}</Text>
-    {onRetry && <Button label="Try again" icon="arrow.clockwise" onPress={onRetry} />}
+    {onRetry && <Button label="Try Again" icon="arrow.clockwise" onPress={onRetry} />}
   </View>;
 }
 
@@ -344,12 +378,18 @@ const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   list: { overflow: 'visible' },
   content: { paddingBottom: 120 },
-  field: { height: fieldHeight, marginHorizontal: tv.gutter, marginTop: fieldTop },
+  field: { height: fieldHeight, marginHorizontal: tv.gutter, marginTop: fieldTop, marginBottom: fieldGap, overflow: 'visible' },
   fallbackBox: { marginHorizontal: tv.gutter, marginTop: tv.top, marginBottom: 20 },
   fallback: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 32, height: 110, borderRadius: 24, backgroundColor: colors.platter },
   fallbackFocused: { backgroundColor: colors.focused },
   fallbackText: { flex: 1, ...type.title2, fontWeight: '600' },
   hiddenInput: { position: 'absolute', width: 1, height: 1, opacity: 0 },
+  queryBar: { alignItems: 'center', paddingTop: 28, paddingBottom: 16 },
+  queryPill: { flexDirection: 'row', alignItems: 'center', maxWidth: 900, paddingLeft: 28, paddingRight: 7, height: 66, gap: 24 },
+  queryText: { ...type.caption, color: colors.text, flexShrink: 1 },
+  clear: { justifyContent: 'center', paddingHorizontal: 24, height: 52, borderRadius: 26, backgroundColor: colors.platterStrong },
+  clearText: { ...type.caption, fontWeight: '600', color: colors.text },
+  clearFocused: { color: colors.onFocused },
   filters: { flexDirection: 'row', justifyContent: 'center', gap: 20, marginTop: 10, marginBottom: 20 },
   chip: { height: 66, paddingHorizontal: 34, borderRadius: 33, justifyContent: 'center', backgroundColor: 'transparent' },
   chipSelected: { backgroundColor: colors.platterStrong },
@@ -359,10 +399,18 @@ const styles = StyleSheet.create({
   headingText: { ...type.section },
   row: { flexDirection: 'row', gap: tv.tileGap, marginHorizontal: tv.gutter, marginBottom: tv.tileGap },
   stale: { opacity: 0.5 },
-  genreLift: { borderRadius: 20 },
-  genre: { width: genreWidth, height: genreHeight, borderRadius: 20, overflow: 'hidden', justifyContent: 'flex-end', padding: 28 },
-  genreCover: { position: 'absolute', right: 0, top: 0 },
-  genreName: { ...type.title3, fontSize: 36, fontWeight: '700' },
+  genreSlot: { flex: 1, maxWidth: genreWidth },
+  genreLift: { borderRadius: 22 },
+  genre: { height: 172, borderRadius: 22, overflow: 'hidden', justifyContent: 'flex-end' },
+  genreRim: { ...StyleSheet.absoluteFill, borderRadius: 22, borderWidth: 2, borderColor: colors.focusRing },
+  genreCover: {
+    position: 'absolute', right: 12, bottom: -6, transform: [{ rotate: '14deg' }], borderRadius: 14,
+    backgroundColor: colors.placeholder, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 9 }, shadowOpacity: 0.55, shadowRadius: 16,
+  },
+  genreName: {
+    ...type.tileTitle, width: '60%', marginLeft: 22, marginBottom: 20, fontWeight: '700',
+    textShadowColor: 'rgba(0,0,0,0.42)', textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 4,
+  },
   spinner: { marginVertical: 60 },
   more: { alignItems: 'center', gap: 16, marginVertical: 30 },
   noteText: { ...type.body, color: colors.secondary, textAlign: 'center' },

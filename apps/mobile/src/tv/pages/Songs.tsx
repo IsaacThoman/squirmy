@@ -1,37 +1,42 @@
-import { headingTitle, mixCoverName } from '@squirmy/client-core';
-import type { Artwork, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import { artistSongEmpty, artistSongKinds, headingTitle, mixCoverName, type ArtistSongKind } from '@squirmy/client-core';
+import type { Artwork, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement, type ReactNode } from 'react';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
-import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
+import { useArtist, useArtistSongs, useHome, useMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
-import { heartButton } from '../../library/heart';
+import { useCapabilities } from '../../library/capabilities';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyCustomMix, emptyHomeSongs, emptyMix, emptyTopSongs, type ListEmpty } from '../../library/listEmpty';
 import type { RowAction } from '../../library/BrowseControls';
-import { mixInfo, mixMeta } from '../../library/customMix';
+import { mixInfo, mixMeta, updatedLabel } from '../../library/customMix';
 import { mixActions } from '../../library/mixActions';
 import { useMixCommands } from '../../library/useMixCommands';
 import { useRealtime } from '../../data/realtime';
 import { useOpenPage } from '../menus';
 import { reportQueued } from '../../library/queued';
 import { similarSongsSeed } from '../../library/similarSongs';
-import { songCount } from '../../library/songCount';
 import type { TrackActionOptions } from '../../library/trackActions';
 import { usePlaybackActions } from '../../playback';
-import { SystemButton } from '../Button';
 import { PageState, QueryPageState } from '../Page';
-import { colors } from '../theme';
 import { CollectionArt } from './CollectionArt';
 import { splitId } from '../../library/pageIds';
-import { artSize, ListButtons, ListEmptyMessage, TrackListPage } from './TrackListPage';
+import { artSize, ListButtons, ListEmptyMessage, SaveButton, TrackListPage } from './TrackListPage';
 
 /** Every song of a section that shows only its first few (an artist's top songs, or a Home row), or a mix's. */
 export function SongsPage({ id }: { id: string }) {
+  const { external } = useCapabilities();
   const [source, ref] = splitId(id);
   if (source === 'mix') return <SavedMixSongs mixId={ref} />;
   const seed = similarSongsSeed(source, ref);
   if (seed) return <SimilarMixSongs seed={seed} />;
-  return source === 'home' ? <HomeSongs sectionId={ref} /> : <TopSongs artistId={ref} />;
+  if (source === 'home') return <HomeSongs sectionId={ref} />;
+  if (external) return <TopSongs artistId={ref} />;
+  const kind = artistSongKinds.find(value => value === source) ?? 'top';
+  return <ArtistSongs artistId={ref} kind={kind} />;
+}
+
+function ArtistSongs({ artistId, kind }: { artistId: string; kind: ArtistSongKind }) {
+  return <MixSongs mix={useArtistSongs(artistId, kind)} />;
 }
 
 function SavedMixSongs({ mixId }: { mixId: string }) {
@@ -48,34 +53,38 @@ function SimilarMixSongs({ seed }: { seed: MixSeed }) {
  * menu refreshes it now too (it is edited on the phone or the web).
  */
 function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
-  const loaded = mix.data;
-  const liked = useLiked('mix', loaded?.id, loaded?.liked);
-  const likeFailure = useLikeFailure('mix', loaded?.id);
-  const { setLiked } = useLibraryActions();
-  const { offline } = useRealtime();
-  const commands = useMixCommands();
-  const open = useOpenPage();
-  const context = useMemo((): PlaybackContext | null => (loaded ? { type: 'mix', id: loaded.id, title: loaded.name } : null), [loaded]);
-  if (!loaded || !context) {
-    return <QueryPageState query={mix} what="this mix" />;
-  }
-  const heart = heartButton(liked, loaded.name, likeFailure);
-  const busy = commands.busy === loaded.id;
-  // Editing, past runs and deleting are the phone's and the web's: their forms and confirmations.
-  const more = mixActions(loaded, { offline, titleCase: true }, {
-    refresh: () => commands.refresh(loaded),
-    snapshot: () => commands.snapshot(loaded, playlistId => open('playlist', playlistId)),
-  });
-  return <SongList title={loaded.name} credit={mixInfo(loaded)} tracks={loaded.tracks} context={context}
-    empty={loaded.custom ? emptyCustomMix : emptyMix}
-    facts={loaded.custom ? (busy ? ['Updating…'] : mixMeta(loaded)).join(' · ') : undefined}
-    more={more}
-    extraButtons={loaded.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
-      onPress={() => setLiked('mix', loaded.id, !liked, loaded.name)} />}
-    art={<CollectionArt artworks={loaded.artworks} name={mixCoverName(loaded.name, loaded.custom)} made size={artSize} />}
-    backdrop={collectionBackdrop({ artworks: loaded.artworks, special: 'mix' })} />;
+  if (!mix.data) return <QueryPageState query={mix} what="this mix" />;
+  return <MixList mix={mix.data} />;
 }
 
+function MixList({ mix }: { mix: MixDetail }) {
+  const liked = useLiked('mix', mix.id, mix.liked);
+  const likeFailure = useLikeFailure('mix', mix.id);
+  const { setLiked } = useLibraryActions();
+  const { offline } = useRealtime();
+  const capabilities = useCapabilities();
+  const commands = useMixCommands();
+  const open = useOpenPage();
+  const title = mixCoverName(mix.name, mix.custom);
+  const context = useMemo((): PlaybackContext => ({ type: 'mix', id: mix.id, title }), [mix.id, title]);
+  const busy = commands.busy === mix.id;
+  const custom = mix.custom && capabilities.customMixes;
+  const refresh = () => commands.refresh(mix);
+  const more = mixActions({ custom }, { offline, titleCase: true, snapshot: capabilities.mixSnapshot }, {
+    refresh, snapshot: () => commands.snapshot(mix, playlistId => open('playlist', playlistId)),
+  }).map(row => row.onPress === refresh ? { ...row, title: 'Refresh Mix' } : row);
+  const meta = custom ? mixMeta(mix).slice(-1) : [updatedLabel(mix.generatedAt)];
+  const artist = mix.artistSongs;
+  const empty = artist ? { title: 'No Songs Yet', description: artistSongEmpty[artist.kind] } : custom ? emptyCustomMix : emptyMix;
+  return <SongList title={title} credit={mixInfo(mix)} tracks={mix.tracks} context={context} empty={empty}
+    rowMenu={artist ? () => ({ artist: artist.artistId }) : undefined}
+    facts={busy ? 'Updating…' : ['Mix', ...meta].filter(Boolean).join(' · ')}
+    more={more}
+    extraButtons={custom || !capabilities.saveMix ? undefined : <SaveButton liked={liked} name={title} failure={likeFailure}
+      onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />}
+    art={<CollectionArt artworks={mix.artworks} name={title} made size={artSize} />}
+    backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
+}
 
 function TopSongs({ artistId }: { artistId: string }) {
   const artist = useArtist(artistId);
@@ -98,29 +107,16 @@ function TopSongs({ artistId }: { artistId: string }) {
 function HomeSongs({ sectionId }: { sectionId: string }) {
   const home = useHome();
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
-  const mix = section?.mix;
-  const liked = useLiked('mix', mix?.id, mix?.liked);
-  const likeFailure = useLikeFailure('mix', mix?.id);
-  const { setLiked } = useLibraryActions();
-  const context = useMemo((): PlaybackContext | null => {
-    if (!section) return null;
-    return mix ? { type: 'mix', id: mix.id, title: mix.name } : { type: 'other', id: section.id, title: section.title };
-  }, [mix, section]);
+  const title = headingTitle(section?.title ?? '');
+  const context = useMemo((): PlaybackContext | null => section ? { type: 'other', id: section.id, title } : null, [section, title]);
   if (!section || !context) {
     // Home no longer has the section: it says so as the phone does, with nothing to try again.
     return home.data ? <PageState title="Not available" message="Go back to browse your library." /> : <QueryPageState query={home} what="these songs" />;
   }
-  if (mix) {
-    const heart = heartButton(liked, mix.name, likeFailure);
-    return <SongList title={mix.name} credit={mix.description} tracks={section.tracks} context={context} empty={emptyHomeSongs}
-      extraButtons={mix.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
-        onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />}
-      art={<CollectionArt artworks={mix.artworks} name={mixCoverName(mix.name, mix.custom)} made size={artSize} />}
-      backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
-  }
+  if (section.mix) return <MixList mix={{ ...section.mix, tracks: section.tracks }} />;
   const artworks = section.tracks.slice(0, 8).map(track => track.album?.artwork);
-  return <SongList title={section.title} credit="From Home" tracks={section.tracks} context={context} empty={emptyHomeSongs}
-    art={<CollectionArt artworks={artworks} name={headingTitle(section.title)} made size={artSize} />}
+  return <SongList title={title} credit="From Home" tracks={section.tracks} context={context} empty={emptyHomeSongs}
+    art={<CollectionArt artworks={artworks} name={title} made size={artSize} />}
     backdrop={collectionBackdrop({ artworks: artworks.flatMap(artwork => artwork ? [artwork] : []), special: 'playlist' })} />;
 }
 
@@ -139,8 +135,7 @@ function SongList({ title, credit, facts, tracks, context, art, backdrop, empty,
     if (actions.enqueue(tracks, placement)) reportQueued(title, placement);
   };
   return <TrackListPage art={art} backdrop={backdrop} title={title} credit={credit} facts={facts}
-    count={tracks.length ? songCount(tracks) : null}
-    buttons={(tracks.length > 0 || extraButtons || more?.length) && <ListButtons title={title} songs={tracks.length > 0} playable={playable}
+    buttons={(tracks.length > 0 || extraButtons || Boolean(more?.length)) && <ListButtons title={title} songs={tracks.length > 0} playable={playable}
       play={shuffle => play(shuffle)} enqueue={enqueue} extra={extraButtons} more={more} />}
     tracks={tracks} rowMenu={rowMenu} onPlay={onPlay} empty={<ListEmptyMessage {...empty} />} />;
 }

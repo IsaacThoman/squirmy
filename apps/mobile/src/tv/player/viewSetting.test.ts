@@ -19,19 +19,21 @@ describe('Now Playing’s view', () => {
     vi.resetModules();
   });
 
-  it('is the queue until it is changed, and is kept for the device', async () => {
+  it('shows artwork until it is changed, and is kept for the device', async () => {
     const { storedView } = await import('./viewSetting');
-    expect(storedView()).toBe('queue');
+    expect(storedView()).toBe('artwork');
     expect(accounts).toEqual(['device']);
   });
 
-  it('reads what was stored, and the queue for anything it does not know', async () => {
+  it('reads what was stored, and artwork for anything it does not know', async () => {
     stored.set('tvNowPlayingView', 'none');
     const { storedView, readView } = await import('./viewSetting');
-    expect(storedView()).toBe('none');
+    expect(storedView()).toBe('artwork');
+    expect(readView('queue')).toBe('queue');
+    expect(readView('artwork')).toBe('artwork');
     expect(readView('lyrics')).toBe('lyrics');
-    expect(readView('grid')).toBe('queue');
-    expect(readView(null)).toBe('queue');
+    expect(readView('grid')).toBe('artwork');
+    expect(readView(null)).toBe('artwork');
   });
 
   it('saves a change and tells whoever shows it', async () => {

@@ -3,15 +3,15 @@ import { memo, useCallback, useEffect, useRef, useState, type ComponentRef } fro
 import { Animated, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
 import { useCurrentDurationMs, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
+import { useTvAccessibility } from '../appearance';
 import { focusMemory } from '../Focusable';
 import { colors, tv } from '../theme';
 import { ink } from './ink';
 import { elapsedLeft, progressOf, seekSettleMs, seekStep, steppedPosition } from './model';
 
 const barWidth = 1920 - tv.gutter * 2;
-const barHeight = 14;
-/** Resting, the bar is a hairline; focused, it thickens to its full height, as the system's does. */
-const restingScale = 0.3;
+const barHeight = 10;
+const restingScale = 1;
 const timeWidth = 120;
 
 type Props = {
@@ -34,6 +34,8 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
   const duration = useCurrentDurationMs();
   const actions = usePlaybackActions();
   const [focused, setFocused] = useState(false);
+  const [placed, setPlaced] = useState(false);
+  const { reduceMotion } = useTvAccessibility();
   const hit = useRef<ComponentRef<typeof Pressable> & { requestTVFocus?: () => void }>(null);
   // Where the remote has moved the playhead, before playback seeks there.
   const [preview, setPreview] = useState<number | null>(null);
@@ -54,8 +56,15 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
   }, [landing]);
   useEffect(() => () => clearTimeout(settle.current), []);
   useEffect(() => {
-    Animated.spring(thickness, { toValue: focused ? 1 : restingScale, speed: 20, bounciness: 2, useNativeDriver: true }).start();
-  }, [focused, thickness]);
+    if (!live) setPlaced(false);
+  }, [live]);
+  useEffect(() => {
+    const toValue = focused ? 1.35 : restingScale;
+    if (reduceMotion) return thickness.setValue(toValue);
+    const spring = Animated.spring(thickness, { toValue, speed: 20, bounciness: 2, useNativeDriver: true });
+    spring.start();
+    return () => spring.stop();
+  }, [focused, reduceMotion, thickness]);
 
   const shown = preview ?? landing ?? position;
   const latest = useRef({ shown, seekable, duration, focused, actions });
@@ -70,7 +79,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
 
   useTVEventHandler(useCallback((event: TVRemoteEvent) => {
     const { focused: on, seekable: can, shown: from, duration: length } = latest.current;
-    if (!on || !can || !awake()) return;
+    if (!live || !on || !can || !awake()) return;
     const step = seekStep(event.eventType);
     if (step === null) return;
     // A tap reports once, when it ends; a hold reports when it begins and again when it ends.
@@ -81,7 +90,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
     setPreview(to);
     clearTimeout(settle.current);
     settle.current = setTimeout(() => commit(to), seekSettleMs);
-  }, [awake, commit]));
+  }, [awake, commit, live]));
 
   const select = () => {
     if (!awake()) return;
@@ -99,12 +108,14 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
       accessibilityValue={{ text: `${elapsed} of ${formatDuration(duration)}` }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={({ nativeEvent }) => {
-        if (!seekable) return;
+        if (!live || !seekable || !awake()) return;
         commit(steppedPosition(shown, nativeEvent.actionName === 'increment' ? 10_000 : -10_000, duration));
       }}
-      hasTVPreferredFocus={hasTVPreferredFocus}
+      focusable={live}
+      hasTVPreferredFocus={hasTVPreferredFocus && !placed}
       onFocus={() => {
         setFocused(true);
+        setPlaced(true);
         // What the sidebar gives focus back to when Menu collapses it, as for the kit's `Focusable`.
         focusMemory.last = hit.current;
       }}
@@ -119,7 +130,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
       <Animated.View style={[styles.bar, { transform: [{ scaleY: thickness }] }]}>
         <View style={[styles.fill, focused && styles.fillFocused, { width: `${progress * 100}%` }]} />
       </Animated.View>
-      <View style={[styles.playhead, { left: progress * barWidth - 1.5 }, preview !== null && styles.playheadMoving]} />
+      <View style={[styles.playhead, { left: progress * barWidth - 9 }, preview !== null && styles.playheadMoving]} />
       <View style={styles.times}>
         <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth, timeWidth) }]}>{elapsed}</Text>
         <Text style={[styles.time, styles.remaining, focused && styles.timeFocused]}>{duration > 0 ? formatRemaining(shown, duration) : ''}</Text>
@@ -131,13 +142,15 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
 const styles = StyleSheet.create({
   guide: { width: barWidth, alignSelf: 'center' },
   hit: { width: barWidth, height: 70, paddingTop: 14 },
-  bar: { height: barHeight, borderRadius: barHeight / 2, backgroundColor: 'rgba(255,255,255,0.2)', overflow: 'hidden' },
-  fill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255,255,255,0.32)' },
-  fillFocused: { backgroundColor: 'rgba(255,255,255,0.72)' },
-  playhead: { position: 'absolute', top: 14 - 3, width: 3, height: barHeight + 6, borderRadius: 1.5, backgroundColor: ink.text },
+  bar: { height: barHeight, borderRadius: barHeight / 2, backgroundColor: 'rgba(255,255,255,0.23)' },
+  fill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 5, backgroundColor: 'rgba(255,255,255,0.87)',
+    shadowColor: '#FFFFFF', shadowOpacity: 0.45, shadowRadius: 8, shadowOffset: { width: 0, height: 0 } },
+  fillFocused: { backgroundColor: ink.text, shadowOpacity: 0.85 },
+  playhead: { position: 'absolute', top: 7, width: 18, height: 24, borderRadius: 9, backgroundColor: ink.text,
+    shadowColor: '#FFFFFF', shadowOpacity: 0.65, shadowRadius: 10, shadowOffset: { width: 0, height: 0 } },
   playheadMoving: { backgroundColor: colors.accent },
-  times: { height: 34, marginTop: 10 },
-  time: { position: 'absolute', top: 0, width: timeWidth, textAlign: 'center', fontSize: 25, fontWeight: '600', color: ink.muted, fontVariant: ['tabular-nums'] },
+  times: { height: 34, marginTop: 16 },
+  time: { position: 'absolute', top: 0, width: timeWidth, textAlign: 'center', fontSize: 22, fontWeight: '600', color: ink.muted, fontVariant: ['tabular-nums'] },
   remaining: { right: 0, textAlign: 'right' },
   timeFocused: { color: ink.text },
 });

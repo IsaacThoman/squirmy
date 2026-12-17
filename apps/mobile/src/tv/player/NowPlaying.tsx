@@ -1,124 +1,78 @@
-import type { TrackSummary } from '@squirmy/contracts';
 import { useIsFocused, useRouter, type Href } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
+import { memo, useEffect, useRef } from 'react';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
-import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
+import { nextEntry } from '../../player/skipSwipe';
 import { usePlaybackStatus } from '../../player/usePlaybackStatus';
 import { Icon } from '../../ui';
+import { useBackgroundBlurSetting, useIdleStageSetting, useLightsOut, useTvAccessibility } from '../appearance';
 import { Button, SystemButton } from '../Button';
-import { TabRoot } from '../Sidebar';
+import { TabRoot, useSidebarChrome } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { Ambience } from './Ambience';
-import { Carousel, coverMiddle, coverSize, sideLeft, type CoverRef } from './Carousel';
+import { ArtistPoster, Carousel } from './Carousel';
+import { Controls } from './Controls';
 import { ink } from './ink';
-import { Modes, Panels } from './Controls';
+import { PartyDock, usePartyQrDock } from './ListenTogetherPanel';
 import { Lyrics } from './Lyrics';
-import { canIdle, carouselSlots, containerTitle, coverPick, statusLine, togglePanel, type Chrome, type Panel, type Slot } from './model';
+import { canIdle, statusLine } from './model';
+import { QueueList } from './QueueList';
 import { Scrubber } from './Scrubber';
-import { QualityBadge } from './TrackInfo';
 import { useChrome } from './useChrome';
 import { useMenuKey } from './useMenuKey';
 import { useNowPlayingView } from './viewSetting';
 
-/**
- * Now Playing, a tab of its own as in the system's music app: over a backdrop made from the song's
- * colours, the queue as covers from left to right, the lyrics beside the cover, or the cover
- * alone, with the transport under them. Left alone while music plays, the controls fade and
- * leave the covers. When another device plays, this is its remote: the same screen, saying where.
- */
 export function NowPlayingScreen() {
   const { current } = usePlaybackState();
-  // The sidebar opens over it as over any tab; it has no pill, as the system's has none here.
-  return <TabRoot pill={false}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
+  return <TabRoot pill={false} hideMiniPlayer>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
 }
 
 function Playing() {
-  const focused = useIsFocused();
-  const { session, queue, track, actions, output, remote, detached, signal } = usePlaybackState();
-  const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
-  const [panel, setPanel] = useNowPlayingView();
+  const onScreen = useIsFocused();
+  const sidebar = useSidebarChrome();
+  const focused = onScreen && !sidebar?.isOpen;
+  const { session, queue, track, output, remote, detached, jam } = usePlaybackState();
+  const [view] = useNowPlayingView();
+  const [stage] = useIdleStageSetting();
+  const [blur] = useBackgroundBlurSetting();
+  const [lightsOut] = useLightsOut();
+  const [dock] = usePartyQrDock();
   const failed = session.current?.state === 'failed';
-  const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused && canIdle({ playing: session.playing, failed }));
-  const shift = useIdleShift(focused && chrome === 'idle' && panel !== 'lyrics');
-  const { current, autoplay } = session;
-  const { history, manual, queue: upNext, autoplayQueue } = queue;
-  const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, manual, queue: upNext, autoplayQueue }),
-    [autoplay, autoplayQueue, current, history, manual, upNext]);
-
-  const [cover, setCover] = useState<CoverRef | null>(null);
-
-  // The cover moves aside for the lyrics, which fade in beside it; the queue's covers fade in around it.
-  const aside = useRef(new Animated.Value(panel === 'lyrics' ? 1 : 0)).current;
-  const spread = useRef(new Animated.Value(panel === 'queue' ? 1 : 0)).current;
-  useEffect(() => {
-    Animated.parallel([
-      Animated.spring(aside, { toValue: panel === 'lyrics' ? 1 : 0, speed: 12, bounciness: 0, useNativeDriver: true }),
-      Animated.timing(spread, { toValue: panel === 'queue' ? 1 : 0, duration: panel === 'queue' ? 380 : 220, useNativeDriver: true }),
-    ]).start();
-  }, [aside, panel, spread]);
-  // Menu hides the controls; once they are hidden it is the system's again.
-  useMenuKey(focused && chrome === 'shown', hide);
-  const onPanel = useCallback((pressed: Exclude<Panel, 'none'>) => setPanel(togglePanel(panel, pressed)), [panel, setPanel]);
-
-  const onSelect = useCallback(({ entry, offset }: Slot, picked: TrackSummary | undefined) => {
-    switch (coverPick(offset)) {
-      case 'playPause': return actions.playPause();
-      case 'previous': return actions.previousTrack();
-      case 'queueEntry': return actions.playQueueEntry(entry.id);
-      case 'again': if (picked) actions.playNow(picked);
-    }
-  }, [actions]);
-
-  const elsewhere = remote && !output.isThisDevice;
+  const { chrome, controls, settled, awake, hide, wake } = useChrome(focused && canIdle({ playing: session.playing, failed }));
+  const visible = chrome === 'shown';
+  const idle = chrome === 'idle';
+  const shift = useIdleShift(focused && idle);
+  const artist = idle && view === 'artwork' && stage === 'artist' && blur && !lightsOut ? track?.artists[0]?.id : null;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
-  const toSide = aside.interpolate({ inputRange: [0, 1], outputRange: [0, sideLeft - (1920 - coverSize) / 2] });
+  useMenuKey(focused && visible, hide);
   return <View style={styles.screen}>
     <Ambience artwork={track?.album?.artwork} />
-    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
-      <Animated.Text numberOfLines={1} style={[styles.container, {
-        // The lyrics take the top of the screen; the line gives way to them, as in the system's lyrics.
-        opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
-        transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
-      }]}>
-        {containerTitle(session.context, track?.album?.title)}
-      </Animated.Text>
-      <Carousel slots={slots} manual={manual.length} context={upNext.length} suggested={autoplay ? autoplayQueue.length : 0} view={panel}
-        spread={spread} aside={aside} settled={settled} awake={awake} onSelect={onSelect} onCurrentCover={setCover} />
-      <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
-        <Status remote={elsewhere} where={where} detached={detached} />
+    <View style={StyleSheet.absoluteFill}>
+      <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
+        <Carousel track={track} view={view} dock={dock} idle={idle} visible={visible} settled={settled} awake={awake} failed={failed} />
+        {view === 'lyrics' && <View style={[styles.panel, dock && styles.docked]}>
+          <Lyrics track={track} live={focused} height={visible ? 810 : 1040} middle={idle ? 434 : 340} />
+        </View>}
+        {view === 'queue' && <View style={[styles.panel, styles.queue, dock && styles.docked, !visible && styles.expanded]}>
+          <QueueList awake={awake} focusable={visible} />
+        </View>}
       </Animated.View>
-    </Animated.View>
-    {/* Alone, the cover is in the middle, not above the buttons at the right: up from them leads to it. */}
-    {panel === 'none' && cover && <TVFocusGuideView destinations={[cover]} style={styles.toCover} />}
-    {panel === 'lyrics' && <PanelView>
-      <Lyrics track={track} live={focused} height={lyricsReach[chrome]} middle={coverMiddle} />
-    </PanelView>}
-    <View style={styles.controls}>
-      <Animated.View style={{ opacity: controls }}>
-        <Modes track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay} songOnly={panel === 'lyrics'}
-          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} />
-      </Animated.View>
-      <Animated.View style={[styles.scrubber, { opacity: scrubber }]}>
-        <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />
-      </Animated.View>
-      {/* Centred under the progress bar, in the bottom row's empty middle, where the elapsed time riding the playhead cannot reach it. */}
-      <Animated.View pointerEvents="none" style={[styles.badge, { opacity: scrubber }]}>
-        <QualityBadge signal={signal} />
-      </Animated.View>
-      <Animated.View style={{ opacity: controls }}>
-        <Panels panel={panel} onPanel={onPanel} outputIcon={output.icon} elsewhere={elsewhere || detached} awake={awake} />
+      {artist && track && <ArtistPoster key={artist} artistId={artist} track={track} />}
+      <Animated.View style={[styles.controls, { opacity: lightsOut ? Animated.multiply(controls, 0.78) : controls }]} pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible}>
+        <View style={[styles.status, view !== 'artwork' && styles.splitStatus]}>
+          <Status remote={remote && !output.isThisDevice} where={where} detached={detached} />
+        </View>
+        <Scrubber key={session.current?.id} awake={awake} disabled={failed} live={focused && visible} hasTVPreferredFocus={visible && focused} />
+        <Controls visible={visible} awake={awake} />
       </Animated.View>
     </View>
+    {jam && dock && focused && <PartyDock jam={jam} next={nextEntry({ ...session, ...queue })} />}
+    {/* A dedicated focus target consumes Select while the native buttons are hidden. */}
+    {!visible && focused && <Pressable style={StyleSheet.absoluteFill} hasTVPreferredFocus accessibilityLabel="Show playback controls"
+      tvParallaxProperties={{ enabled: false }} onPress={wake} />}
   </View>;
 }
-
-/**
- * How far down the screen the lyrics reach: to just above the controls while they show, above
- * the progress bar alone after Menu, and near the bottom once everything but the covers has faded.
- */
-const lyricsReach: Record<Chrome, number> = { shown: 790, menu: 880, idle: 1040 };
 
 const idleOffsets = [[3, 2], [-2, 4], [-4, -2], [2, -3]] as const;
 
@@ -126,18 +80,7 @@ const idleOffsets = [[3, 2], [-2, 4], [-4, -2], [2, -3]] as const;
 function useIdleShift(idle: boolean) {
   const x = useRef(new Animated.Value(0)).current;
   const y = useRef(new Animated.Value(0)).current;
-  const [reduceMotion, setReduceMotion] = useState(true);
-  useEffect(() => {
-    let listening = true;
-    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', enabled => {
-      listening = false;
-      setReduceMotion(enabled);
-    });
-    void AccessibilityInfo.isReduceMotionEnabled().then(enabled => {
-      if (listening) setReduceMotion(enabled);
-    }, () => undefined);
-    return () => { listening = false; subscription.remove(); };
-  }, []);
+  const { reduceMotion } = useTvAccessibility();
   useEffect(() => {
     if (!idle || reduceMotion) {
       x.setValue(0);
@@ -159,17 +102,6 @@ function useIdleShift(idle: boolean) {
     };
   }, [idle, reduceMotion, x, y]);
   return { x, y };
-}
-
-/** The lyrics, fading in to the right of the cover. */
-function PanelView({ children }: { children: ReactNode }) {
-  const appear = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.timing(appear, { toValue: 1, duration: 380, delay: 120, useNativeDriver: true }).start();
-  }, [appear]);
-  return <Animated.View style={[styles.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [60, 0] }) }] }]}>
-    {children}
-  </Animated.View>;
 }
 
 /**
@@ -208,19 +140,17 @@ function NothingPlaying() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500', color: ink.text },
-  status: { position: 'absolute', top: 808, left: (1920 - 640) / 2, width: 640, alignItems: 'center' },
+  status: { position: 'absolute', bottom: '100%', left: 240, right: 240, alignItems: 'center', marginBottom: 12 },
+  splitStatus: { left: 50, right: 1200 },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  statusText: { ...type.callout, fontSize: 27, color: ink.muted, textAlign: 'center' },
+  statusText: { fontSize: 23, color: ink.muted, flexShrink: 1, textAlign: 'center' },
   notice: { color: ink.text, fontWeight: '600' },
   statusDetail: { color: ink.muted, fontWeight: '500' },
-  // From the top of the screen: the lyrics fade out at their own edges, down to `lyricsReach`.
-  panel: { position: 'absolute', top: 0, left: sideLeft + coverSize + 168, right: 180 },
-  // Above the buttons at the right of the controls; a press up from them lands on it.
-  toCover: { position: 'absolute', left: 1250, right: tv.gutter, top: 780, height: 16 },
-  controls: { position: 'absolute', left: 0, right: 0, top: 803 },
-  scrubber: { marginTop: 17, marginBottom: 16 },
-  badge: { position: 'absolute', left: 0, right: 0, top: 70 + 17 + 70 + 16, height: 70, alignItems: 'center', justifyContent: 'center' },
+  panel: { position: 'absolute', top: 0, left: 760, right: 120 },
+  queue: { top: 72, bottom: 280, right: 96, overflow: 'hidden' },
+  docked: { right: 340 },
+  expanded: { bottom: 60 },
+  controls: { position: 'absolute', left: 0, right: 0, bottom: 66, gap: 26 },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },
   nothingTitle: { ...type.title1, color: ink.text },
   nothingDetail: { ...type.body, color: ink.muted, textAlign: 'center', marginBottom: 20 },

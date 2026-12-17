@@ -1,106 +1,39 @@
-import { contextLabel } from '@squirmy/client-core';
-import type { PlaybackContext, QueueEntry, SessionQueue, SessionState } from '@squirmy/contracts';
+import { contextLabel, formatSampleRate, streamFormat } from '@squirmy/client-core';
+import type { QueueEntry, SessionQueue, SessionState, SignalPath } from '@squirmy/contracts';
 import { STILL_LOADING_LABEL } from '../../player/loading';
-import type { QueuePosition } from '../../player/session';
+import type { QueueList } from '../../player/session';
 
-/**
- * The arithmetic behind the TV's Now Playing: which songs the carousel shows, how the remote
- * moves the playhead, and what the line under the titles says. Kept apart from the views so
- * it can be tested.
- */
+export type UpcomingSection = { key: QueueList; title: string; data: QueueEntry[] };
 
-/** A song in the carousel, `offset` places from the one playing (negative: already played). */
-export type Slot = { entry: QueueEntry; offset: number };
-
-/**
- * The songs around the one playing, as the system's music app lines them up: everything played
- * before it to the left, what plays next to the right. After the queue come the autoplay
- * suggestions while autoplay is on, since they play next. Empty when nothing plays.
- */
-export function carouselSlots(
-  session: Pick<SessionState, 'current' | 'autoplay'>,
-  queue: Pick<SessionQueue, 'manual' | 'queue' | 'history' | 'autoplayQueue'>,
-): Slot[] {
-  if (!session.current) return [];
-  const { history } = queue;
-  const before = history.map((entry, index) => ({ entry, offset: index - history.length }));
-  const upcoming = [...queue.manual, ...queue.queue];
-  const ahead = (session.autoplay ? [...upcoming, ...queue.autoplayQueue] : upcoming)
-    .map((entry, index) => ({ entry, offset: index + 1 }));
-  return [...before, { entry: session.current, offset: 0 }, ...ahead];
+/** Keep the original entries and section identity, even for repeated copies of a song. */
+export function upcomingSections(
+  queue: Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue'>,
+  modes: Pick<SessionState, 'autoplay' | 'context'>,
+): UpcomingSection[] {
+  const source = contextLabel(modes.context)?.title;
+  const sections: UpcomingSection[] = [
+    { key: 'manual', title: 'Next in Queue', data: queue.manual },
+    { key: 'context', title: source ? `Next from ${source}` : 'Next in Playback Order', data: queue.queue },
+    { key: 'autoplay', title: 'Autoplay', data: modes.autoplay ? queue.autoplayQueue : [] },
+  ];
+  return sections.filter(section => section.data.length);
 }
 
-/**
- * How many covers either side of the one in the middle are drawn: the next one, the one that
- * peeks in at the screen's edge, and one more that slides in when focus moves.
- */
-export const carouselReach = 3;
-
-/**
- * The covers drawn while the one `centre` places from the song playing is in the middle of the
- * screen. The song playing is always among them, so focus can always go back to it.
- */
-export function carouselWindow(slots: readonly Slot[], centre: number, reach = carouselReach): Slot[] {
-  return slots.filter(slot => slot.offset === 0 || Math.abs(slot.offset - centre) <= reach);
+/** A delivery report describes what reaches the listener, even for a transcoded master. */
+export function formatLine(signal: SignalPath | null, compact = false): string {
+  const format = streamFormat(signal);
+  if (!format || !signal) return '';
+  const { lossless, bitDepth, sampleRate } = signal.delivery;
+  if (!lossless || format.label === 'Dolby Atmos') return format.label;
+  if (compact) return bitDepth && sampleRate ? `${format.label} ${bitDepth}/${sampleRate / 1000}` : format.label;
+  const resolution = [bitDepth && `${bitDepth}-bit`, sampleRate && formatSampleRate(sampleRate)].filter(Boolean).join(' / ');
+  return [format.label, resolution].filter(Boolean).join(' · ');
 }
 
-/**
- * Where the cover focus is on sits from the song playing, which puts it in the middle of the
- * screen; 0 (the song playing) when nothing is browsed or the song browsed has left the queue.
- */
-export function browsedOffset(slots: readonly Slot[], browsedId: string | null): number {
-  if (!browsedId) return 0;
-  return slots.find(slot => slot.entry.id === browsedId)?.offset ?? 0;
-}
-
-/**
- * Whether the cover `offset` places from the song playing can take focus. With the queue shown,
- * the one in the middle and its neighbours can, as the system's music app allows; the ones further
- * out are cut off by the screen's edges until focus moves on. With neither panel only the song
- * playing is shown, and with the lyrics, focus stays on them and the controls.
- */
-export function canFocusCover(offset: number, centre: number, view: Panel = 'queue'): boolean {
-  if (view === 'lyrics') return false;
-  if (view === 'none') return offset === 0;
-  return Math.abs(offset - centre) <= 1;
-}
-
-/** After this long without a move among the covers, the carousel goes back to the song playing. */
-export const carouselReturnMs = 5000;
-
-/**
- * Where a cover ahead of the song playing sits in what plays next, for its menu's moves: among
- * the songs queued by hand (`manual` of them), the rest of the context (`context`), or the
- * autoplay suggestions that follow. Undefined for the song playing and the songs played.
- */
-export function queuePlace(offset: number, manual: number, context: number, suggested: number): QueuePosition | undefined {
-  if (offset <= 0) return undefined;
-  if (offset <= manual) return { index: offset - 1, total: manual, list: 'manual' };
-  if (offset <= manual + context) return { index: offset - 1 - manual, total: context, list: 'context' };
-  return { index: offset - 1 - manual - context, total: suggested, list: 'autoplay' };
-}
-
-/** What selecting a cover does: play or pause the song playing, go back, or play another song now. */
-export type CoverPick = 'playPause' | 'previous' | 'queueEntry' | 'again';
-
-/**
- * The one playing plays and pauses; the one before goes back to it, as the remote's previous
- * does; a song further back is played again; a song ahead is played from the queue, skipping
- * those before it.
- */
-export function coverPick(offset: number): CoverPick {
-  if (offset === 0) return 'playPause';
-  if (offset === -1) return 'previous';
-  return offset < 0 ? 'again' : 'queueEntry';
-}
-
-/**
- * Where the song now playing sat in the carousel before it changed, so the strip can slide
- * from there: 1 when playback moved on to the next song, -1 when it went back. 0 when the
- * song was not in view (a jump from the queue), which fades in rather than slides.
- */
-export function slideFrom(previous: readonly Slot[], currentId: string | undefined): number {
-  return previous.find(slot => slot.entry.id === currentId)?.offset ?? 0;
+export function deviceSummary(title: string | undefined, hasCurrent: boolean, where: string | null) {
+  if (title === undefined && !hasCurrent) return { summary: 'Nothing playing', hint: null };
+  if (where) return { summary: where, hint: null };
+  return { summary: title ? `${title} · Paused` : 'Paused on this queue', hint: 'Choose a device to resume' };
 }
 
 /** One press of the remote's left or right moves the playhead this far, as the system's players do. */
@@ -143,14 +76,6 @@ export function elapsedLeft(progress: number, barWidth: number, labelWidth: numb
   return Math.min(Math.max(0, centre), Math.max(0, barWidth - labelWidth - endWidth));
 }
 
-/**
- * The quiet line at the top of the screen: where the music comes from (the album, playlist or
- * artist it was started from), or the song's album when it was started from nowhere in particular.
- */
-export function containerTitle(context: PlaybackContext | null | undefined, albumTitle: string | undefined): string {
-  return contextLabel(context)?.title ?? albumTitle ?? '';
-}
-
 export type StatusTone = 'notice' | 'quiet';
 export type StatusLine = { text: string; detail?: string; tone: StatusTone } | null;
 
@@ -178,21 +103,11 @@ export function statusLine({ notice, slow, remote, where, detached }: {
 /** Without a press for this long while music plays, the controls fade away and leave the covers. */
 export const idleAfterMs = 6000;
 
-/**
- * What of Now Playing's controls is on screen: all of it, all but the scrubber (after Menu's
- * first press), or only the covers and titles (left alone while music plays).
- */
 export type Chrome = 'shown' | 'menu' | 'idle';
+export type Panel = 'artwork' | 'lyrics' | 'queue';
 
-/**
- * What Now Playing shows, chosen with the Lyrics and Queue buttons: the lyrics beside the cover,
- * the queue as covers from left to right, or neither (the song playing alone, in the middle).
- */
-export type Panel = 'none' | 'lyrics' | 'queue';
-
-/** The Lyrics and Queue buttons choose their view, and go back to neither when it is the one shown. */
-export function togglePanel(open: Panel, pressed: Exclude<Panel, 'none'>): Panel {
-  return open === pressed ? 'none' : pressed;
+export function togglePanel(open: Panel, pressed: Exclude<Panel, 'artwork'>): Panel {
+  return open === pressed ? 'artwork' : pressed;
 }
 
 /** Whether the controls may fade by themselves: only while music plays and nothing is wrong. */
