@@ -42,7 +42,7 @@ To join, scan the code or open the link in a browser. The remote works without i
 
 On an album with several copies or formats on offer, choose **Audio format** in ⋮ to pick the one it plays, or **Automatic** for your order.
 
-Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a profile you saved on the web or [on iPhone](./ios.md#equalizer). The profile follows your Squirmy account. Your selection stays on this phone.
+Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a graphic or parametric profile synced with your account. Tap **AutoEq headphone presets** to search over 8,850 headphone and IEM measurements offline, paste an Equalizer APO text preset, audition it with **Live preview** and **Bypass EQ**, and save it as a profile. Profiles follow your Squirmy account (or stay on this phone for external servers); your active selection stays on this phone.
 
 ## Listening offline
 

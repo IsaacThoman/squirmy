@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExternalAccount } from '@squirmy/client-core';
+import { parametricResponseDb, type ExternalAccount } from '@squirmy/client-core';
 import { accountPage } from './AccountPages';
-import { connectEqualizer, equalizerState, saveOutput, setEqualizerProfiles, setOutputPort, storedEqualizer } from '../player/engine/equalizerStore';
+import { connectEqualizer, equalizerState, playingEqualizer, saveOutput, setEqualizerProfiles, setOutputPort, storedEqualizer } from '../player/engine/equalizerStore';
 import { chooseEqualizer, defaultEqualizer } from '../player/engine/equalizer';
 import { AudioFormatScreen as IosAudioFormatScreen } from './AudioFormatScreen.ios';
 import { AudioFormatPage, NormalizationPage, PasskeysPage, SettingsPage, WatchPage } from './SettingsPage';
@@ -20,6 +20,10 @@ const harness = vi.hoisted(() => ({
   external: undefined as ExternalAccount | undefined,
   equalizerAvailable: false,
   createProfile: vi.fn(),
+  updateProfile: vi.fn(),
+  copy: vi.fn(),
+  push: vi.fn(),
+  pop: vi.fn(),
   crossfadeAvailable: false,
   backdropStyleAvailable: false,
   tabBarMinimizeAvailable: false,
@@ -73,17 +77,23 @@ vi.mock('@expo/ui/swift-ui', () => {
       <button type="button" onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
     ),
     HStack: Pass,
-    NavigationLink: Pass,
+    NavigationLink: ({ value, children }: Props) => <button type="button" onClick={() => harness.push(value)}>{children}</button>,
     List: Object.assign(Pass, { ForEach: () => null }),
     ProgressView: () => <span role="progressbar" />,
     Section: ({ title, children, footer }: Props) => <section aria-label={title as string | undefined}>{children}{footer as ReactNode}</section>,
     SecureField: () => <input />,
-    Slider: () => null,
+    Slider: ({ value, min, max, modifiers, onValueChange }: Props) => <input type="range" value={value as number}
+      min={min as number} max={max as number} aria-label={(modifiers as { label?: string }[]).find(m => m.label)?.label}
+      onChange={event => (onValueChange as (next: number) => void)(Number(event.target.value))} />,
     Spacer: () => null,
     Text: ({ children }: Props) => <span>{children}</span>,
-    TextField: ({ placeholder, onTextChange }: Props) => <input placeholder={placeholder as string}
-      onChange={event => (onTextChange as (name: string) => void)?.(event.target.value)} />,
-    Toggle: ({ children }: Props) => <div>{children}</div>,
+    TextField: ({ placeholder, onTextChange, text, axis }: Props) => {
+      const Field = axis === 'vertical' ? 'textarea' : 'input';
+      return <Field placeholder={placeholder as string} defaultValue={(text as { value?: string })?.value}
+        onChange={event => (onTextChange as (name: string) => void)?.(event.target.value)} />;
+    },
+    Toggle: ({ children, isOn, onIsOnChange }: Props) => <button role="switch" aria-checked={Boolean(isOn)}
+      onClick={() => (onIsOnChange as (next: boolean) => void)(!isOn)}>{children}</button>,
     VStack: Pass,
     useNativeState: (value: unknown) => ({ value }),
   };
@@ -91,13 +101,16 @@ vi.mock('@expo/ui/swift-ui', () => {
 vi.mock('@expo/ui/swift-ui/modifiers', () => {
   const mod = () => ({});
   return {
-    accessibilityAddTraits: mod, accessibilityElement: mod, accessibilityLabel: mod, accessibilityValue: mod,
+    accessibilityAddTraits: mod, accessibilityElement: mod, accessibilityLabel: (label: string) => ({ label }), accessibilityValue: mod, keyboardType: mod, lineLimit: mod,
     autocorrectionDisabled: mod, buttonStyle: mod, disabled: mod, font: mod, foregroundStyle: mod, frame: mod,
     listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
     background: mod, shapes: { circle: mod },
   };
 });
-vi.mock('../../modules/audio-engine', () => ({ nativeEqualizerPlot: () => null }));
+vi.mock('../../modules/audio-engine', () => ({
+  nativeEqualizerPlot: () => ({ points, compact }: Props) => <span data-testid={compact ? 'thumbnail' : 'plot'} data-points={JSON.stringify(points)} />,
+}));
+vi.mock('expo-clipboard', () => ({ setStringAsync: harness.copy }));
 vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: vi.fn() }) }));
 vi.mock('../../modules/passkeys', () => ({
   createPasskey: vi.fn(),
@@ -136,16 +149,20 @@ vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
 }));
 vi.mock('../SheetUI', () => ({
-  SheetPickerRow: ({ label }: { label: string }) => <div>{label}</div>,
+  SheetPickerRow: ({ label, value, options, onChange }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (next: string) => void }) =>
+    <label>{label}<select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+      {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select></label>,
   SheetAction: ({ title, onPress, disabled }: { title: string; onPress: () => void; disabled: boolean }) =>
     <button type="button" disabled={disabled} onClick={onPress}>{title}</button>,
 }));
 vi.mock('../SheetStack', () => ({
   SheetLink: ({ title }: { title: string }) => <button type="button">{title}</button>,
-  SheetPage: ({ title, children }: { title: string; children?: ReactNode }) => <div role="region" aria-label={title}>{children}</div>,
-  SheetRowLabel: ({ title }: { title: string }) => <span>{title}</span>,
+  SheetPage: ({ title, header, children }: { title: string; header?: ReactNode; children?: ReactNode }) => <div role="region" aria-label={title}>{header}{children}</div>,
+  SheetRowLabel: ({ title, subtitle, cover, value }: Props) => <span>{cover as ReactNode}<span>{title as string}</span>
+    <span>{subtitle as string}</span><span>{value as string}</span></span>,
   SheetStack: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  useSheetNavigation: () => ({ pop: vi.fn() }),
+  useSheetNavigation: () => ({ pop: harness.pop, push: harness.push }),
 }));
 vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <div>StorageSection</div> }));
 vi.mock('../surfaces/mediaSuggestions', () => ({
@@ -166,7 +183,7 @@ vi.mock('./AccountProvider', () => ({
     },
   }),
   useSignedInApi: () => ({
-    userdata: { createEqualizerProfile: harness.createProfile },
+    userdata: { createEqualizerProfile: harness.createProfile, updateEqualizerProfile: harness.updateProfile },
     auth: { security: vi.fn(), deletePasskey: vi.fn(), renamePasskey: vi.fn(), startPasskey: vi.fn(), addPasskey: vi.fn() },
   }),
 }));
@@ -234,7 +251,142 @@ afterEach(cleanup);
 describe('iOS equalizer', () => {
   const car = { uid: 'car', name: 'Car', icon: 'car.fill', color: '#556075' };
   const drive = { id: '01955032-ff35-7000-8000-5433a59dcd44', name: 'Drive', ...defaultEqualizer.custom };
+  const parametric = {
+    id: '01955032-ff35-7000-8000-5433a59dcd46', name: 'Studio', mode: 'parametric' as const, preampDb: -6,
+    filters: [{ type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.7 }],
+  };
+  const apoText = 'Preamp: -6 dB\nFilter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70';
+  beforeEach(() => { vi.clearAllMocks(); });
   afterEach(() => { connectEqualizer(null); });
+
+  it('plots the selected parametric profile in the overview, its thumbnail and the device editor', () => {
+    connectEqualizer('studio');
+    setOutputPort(car);
+    saveOutput({ ...car, setting: chooseEqualizer(defaultEqualizer, parametric.id) });
+    setEqualizerProfiles('studio', [parametric]);
+    const overview = wrap(accountPage('settings/equalizer'));
+    const points = JSON.stringify(parametricResponseDb(parametric.filters));
+    expect(screen.getByTestId('plot').dataset.points).toBe(points);
+    expect(screen.getByTestId('thumbnail').dataset.points).toBe(points);
+    expect(screen.getByText('Parametric · 1 filter')).toBeTruthy();
+    fireEvent.click(screen.getByText('Find Headphones (AutoEq)'));
+    expect(harness.push).toHaveBeenCalledWith('eq-autoeq');
+    fireEvent.click(screen.getByText('Import Parametric EQ'));
+    expect(harness.push).toHaveBeenCalledWith('eq-import');
+    overview.unmount();
+    wrap(accountPage('eq-output/car'));
+    expect(screen.getByTestId('plot').dataset.points).toBe(points);
+  });
+
+  it('suggests the connected headphones, filters search results, auditions a preset and applies the saved profile', async () => {
+    connectEqualizer('headphones');
+    setOutputPort({ uid: 'sony', name: 'WH-1000XM5', icon: 'headphones' });
+    saveOutput({ ...car, uid: 'sony', setting: defaultEqualizer });
+    const browser = wrap(accountPage('eq-autoeq'));
+    const suggested = await screen.findByRole('region', { name: 'Suggested for WH-1000XM5' });
+    expect(suggested.textContent).toContain('Sony WH-1000XM5');
+    fireEvent.change(screen.getByPlaceholderText('Search 8,850+ headphones…'), { target: { value: 'hd650' } });
+    expect(screen.queryByLabelText('Suggested for WH-1000XM5')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Form Factor'), { target: { value: 'in-ear' } });
+    expect(screen.getByText('No matching headphones.')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Form Factor'), { target: { value: 'over-ear' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sennheiser HD 650 oratory1990/ }));
+    const route = harness.push.mock.lastCall![0];
+    expect(route).toMatch(/^eq-autoeq-entry\/.*%3A.*HD%20650/);
+    browser.unmount();
+    const review = wrap(accountPage(route));
+    await screen.findByDisplayValue('Sennheiser HD 650');
+    await waitFor(() => expect(playingEqualizer().parametric?.source).toMatch(/^AutoEq · oratory1990/));
+    const audition = playingEqualizer();
+    expect(audition.parametric?.filters).toHaveLength(10);
+    expect(screen.getByTestId('plot').dataset.points).toBe(JSON.stringify(parametricResponseDb(audition.parametric!.filters)));
+    fireEvent.click(screen.getByText('A/B Bypass'));
+    expect(playingEqualizer()).toEqual(defaultEqualizer);
+    fireEvent.click(screen.getByText('A/B Bypass'));
+    expect(playingEqualizer()).toEqual(audition);
+    const created = { ...parametric, ...audition.parametric, name: 'Sennheiser HD 650' };
+    harness.createProfile.mockResolvedValueOnce({ equalizerProfiles: [created] });
+    fireEvent.click(screen.getByText('Save Profile'));
+    await waitFor(() => expect(harness.pop).toHaveBeenCalledOnce());
+    expect(harness.createProfile).toHaveBeenCalledWith({ mode: 'parametric', name: created.name, ...audition.parametric });
+    expect(storedEqualizer().profileId).toBe(created.id);
+    expect(equalizerState().fallback).toEqual(defaultEqualizer);
+    review.unmount();
+    expect(playingEqualizer().parametric).toEqual(audition.parametric);
+  });
+
+  it('validates pasted EQ, clears invalid previews and saves only the parsed profile', async () => {
+    connectEqualizer('import');
+    setEqualizerProfiles('import', [drive]);
+    const page = wrap(accountPage('eq-import'));
+    const field = screen.getByPlaceholderText('Paste Equalizer APO text');
+    const name = screen.getByPlaceholderText('Profile Name');
+    const save = screen.getByText('Save Profile') as HTMLButtonElement;
+    fireEvent.change(name, { target: { value: ' drive ' } });
+    fireEvent.change(field, { target: { value: apoText } });
+    expect(save.disabled).toBe(true);
+    expect(screen.getByText('105 Hz · Low Shelf · +5.5 dB · Q 0.70')).toBeTruthy();
+    expect(playingEqualizer().parametric?.filters).toEqual(parametric.filters);
+    fireEvent.change(name, { target: { value: parametric.name } });
+    fireEvent.change(field, { target: { value: 'GraphicEQ: 10 0' } });
+    expect(screen.getByText(/looks like a GraphicEQ/)).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    expect(screen.queryByTestId('plot')).toBeNull();
+    expect(playingEqualizer()).toEqual(defaultEqualizer);
+    fireEvent.change(field, { target: { value: apoText } });
+    fireEvent.click(screen.getByText('Live Preview'));
+    expect(playingEqualizer()).toEqual(defaultEqualizer);
+    harness.createProfile.mockResolvedValueOnce({ equalizerProfiles: [drive, parametric] });
+    fireEvent.click(save);
+    await waitFor(() => expect(storedEqualizer().profileId).toBe(parametric.id));
+    expect(harness.createProfile).toHaveBeenCalledWith({ name: parametric.name, mode: 'parametric', preampDb: -6, filters: parametric.filters });
+    page.unmount();
+  });
+
+  it('edits a synced parametric profile and preserves its source', async () => {
+    connectEqualizer('edit');
+    const profile = { ...parametric, source: 'AutoEq · Studio' };
+    setEqualizerProfiles('edit', [profile]);
+    const page = wrap(accountPage(`eq-profile/${profile.id}`));
+    expect((screen.getByText('Save Profile') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(profile.source)).toBeTruthy();
+    fireEvent.click(screen.getByText('Live Preview'));
+    fireEvent.click(screen.getByText('Automatic'));
+    fireEvent.click(screen.getByText('Filter 1'));
+    fireEvent.change(screen.getByLabelText('Filter Type'), { target: { value: 'peaking' } });
+    fireEvent.change(screen.getByPlaceholderText('Frequency (Hz)'), { target: { value: '900' } });
+    fireEvent.change(screen.getByPlaceholderText('Q'), { target: { value: '1,25' } });
+    fireEvent.change(screen.getByLabelText('Gain'), { target: { value: '3' } });
+    fireEvent.click(screen.getByText('Enabled'));
+    const filters = [{ type: 'peaking', frequencyHz: 900, q: 1.25, gainDb: 3, enabled: false }];
+    expect(playingEqualizer().parametric).toEqual({ filters, preampDb: null, source: profile.source });
+    harness.copy.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByText('Copy EQ Text'));
+    expect(harness.copy).toHaveBeenCalledWith(expect.stringContaining('Filter 1: OFF PK Fc 900 Hz Gain 3.0 dB Q 1.25'));
+    harness.updateProfile.mockResolvedValueOnce({ equalizerProfiles: [{ ...profile, filters, preampDb: null }] });
+    fireEvent.click(screen.getByText('Save Profile'));
+    await waitFor(() => expect(harness.pop).toHaveBeenCalledOnce());
+    expect(harness.updateProfile).toHaveBeenCalledWith(profile.id, { mode: 'parametric', name: profile.name, source: profile.source, filters, preampDb: null });
+    page.unmount();
+    expect(playingEqualizer()).toEqual(defaultEqualizer);
+  });
+
+  it('switches a new graphic profile to parametric, adds and deletes filters, then replaces them with pasted text', () => {
+    connectEqualizer('new');
+    wrap(accountPage('eq-profile/new'));
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'parametric' } });
+    expect(screen.queryByLabelText('Bands')).toBeNull();
+    fireEvent.click(screen.getByText('Add Filter'));
+    expect(playingEqualizer().parametric?.filters).toHaveLength(1);
+    fireEvent.click(screen.getByText('Delete Filter'));
+    expect(playingEqualizer().parametric?.filters).toHaveLength(0);
+    fireEvent.click(screen.getByText('Import EQ Text'));
+    fireEvent.change(screen.getByPlaceholderText('Paste Equalizer APO text'), { target: { value: apoText } });
+    fireEvent.click(screen.getByText('Replace Filters and Preamp'));
+    expect(playingEqualizer().parametric).toEqual({ filters: parametric.filters, preampDb: -6 });
+    act(() => setOutputPort(car));
+    expect(playingEqualizer()).toEqual(defaultEqualizer);
+  });
 
   it('assigns a tapped profile to the saved output and leaves the default alone', () => {
     connectEqualizer('driver');

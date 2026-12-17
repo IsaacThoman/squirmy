@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -111,5 +112,109 @@ class PlaybackDspTest {
       }
     }
     assertEquals(target, sqrt(after / before), 0.002)
+  }
+
+  private fun measuredDb(curve: EqualizerCurve, frequencyHz: Double, rate: Int = 48000): Double {
+    val eq = Equalizer(curve, rate, 2)
+    var before = 0.0
+    var after = 0.0
+    repeat(rate) { frame ->
+      val input = 0.1 * sin(2 * PI * frequencyHz * frame / rate)
+      val output = eq.process(input, 0)
+      if (frame >= rate / 2) {
+        before += input * input
+        after += output * output
+      }
+    }
+    return 20.0 * log10(sqrt(after / before))
+  }
+
+  @Test fun parametricPeakingLowShelfAndHighShelfMatchExpectedResponse() {
+    val peak = EqualizerCurve(
+      preampDb = 0.0,
+      filters = listOf(ParametricFilter(type = "peaking", frequencyHz = 1000.0, gainDb = 6.0, q = 2.0)),
+    )
+    assertEquals(6.0, measuredDb(peak, 1000.0), 0.05)
+    assertEquals(0.0, measuredDb(peak, 80.0), 0.1)
+
+    val lowShelf = EqualizerCurve(
+      preampDb = 0.0,
+      filters = listOf(ParametricFilter(type = "lowshelf", frequencyHz = 200.0, gainDb = 6.0, q = 0.7071)),
+    )
+    assertEquals(6.0, measuredDb(lowShelf, 30.0), 0.15)
+    assertEquals(3.0, measuredDb(lowShelf, 200.0), 0.1)
+    assertEquals(0.0, measuredDb(lowShelf, 4000.0), 0.1)
+
+    val highShelf = EqualizerCurve(
+      preampDb = 0.0,
+      filters = listOf(ParametricFilter(type = "highshelf", frequencyHz = 4000.0, gainDb = -6.0, q = 0.7071)),
+    )
+    assertEquals(0.0, measuredDb(highShelf, 200.0), 0.1)
+    assertEquals(-3.0, measuredDb(highShelf, 4000.0), 0.15)
+    assertEquals(-6.0, measuredDb(highShelf, 15000.0), 0.25)
+
+    // Preamp below -12 dB (up to -24 dB) is honored for steep parametric boosts.
+    val preampOnly = EqualizerCurve(
+      preampDb = -18.0,
+      filters = listOf(ParametricFilter(type = "peaking", frequencyHz = 1000.0, gainDb = 0.0, q = 1.0)),
+    )
+    assertEquals(-18.0, measuredDb(preampOnly, 1000.0), 0.05)
+  }
+
+  @Test fun graphicToParametricSwitchCrossfadesWithoutStepping() {
+    val rate = 48000
+    val dsp = PlaybackDsp()
+    dsp.curve = EqualizerCurve(List(10) { if (it == 5) 10.0 else 0.0 }, 0.0)
+    dsp.configure(AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+    dsp.flush(StreamMetadata.DEFAULT)
+
+    val totalFrames = rate
+    val changeFrame = rate / 2
+    val chunkFrames = 1024
+    val outLeft = DoubleArray(totalFrames)
+    var written = 0
+    var frame = 0
+    while (frame < totalFrames) {
+      if (frame >= changeFrame) {
+        dsp.curve = EqualizerCurve(
+          preampDb = 0.0,
+          filters = listOf(
+            ParametricFilter(type = "lowshelf", frequencyHz = 100.0, gainDb = 4.0, q = 0.71),
+            ParametricFilter(type = "peaking", frequencyHz = 1000.0, gainDb = -8.0, q = 1.5),
+          ),
+        )
+      }
+      val count = minOf(chunkFrames, totalFrames - frame)
+      val input = ByteBuffer.allocateDirect(count * 4).order(ByteOrder.nativeOrder())
+      repeat(count) { i ->
+        val sample = (0.15 * sin(2 * PI * 1000.0 * (frame + i) / rate) * 32768.0).toInt().toShort()
+        input.putShort(sample)
+        input.putShort(sample)
+      }
+      input.flip()
+      dsp.queueInput(input)
+      val output = dsp.output
+      while (output.remaining() >= 4 && written < totalFrames) {
+        outLeft[written++] = output.short / 32768.0
+        output.short
+      }
+      frame += count
+    }
+    dsp.queueEndOfStream()
+    val tail = dsp.output
+    while (tail.remaining() >= 4 && written < totalFrames) {
+      outLeft[written++] = tail.short / 32768.0
+      tail.short
+    }
+    assertEquals(totalFrames, written)
+
+    val louder = 0.15 * 10.0.pow(10.0 / 20.0)
+    val maxSlope = louder * (2.0 * PI * 1000.0 / rate)
+    val levelStep = louder / (rate * 0.01)
+    var maxDelta = 0.0
+    for (i in 2000 until totalFrames - 2000) {
+      maxDelta = maxOf(maxDelta, abs(outLeft[i] - outLeft[i - 1]))
+    }
+    assertTrue("max step $maxDelta exceeded smooth crossfade bound", maxDelta < (maxSlope + levelStep) * 1.2)
   }
 }

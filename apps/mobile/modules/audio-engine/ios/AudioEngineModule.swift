@@ -42,13 +42,33 @@ struct ItemRecord: Record {
   }
 }
 
+/// `NativeParametricFilter` in `index.ts`.
+struct ParametricFilterRecord: Record {
+  @Field var type: String = "peaking"
+  @Field var frequencyHz: Double = 1000
+  @Field var gainDb: Double = 0
+  @Field var q: Double = 1
+
+  func filter() -> ParametricFilter? {
+    guard let kind = ParametricFilterType(rawValue: type),
+      frequencyHz.isFinite, gainDb.isFinite, q.isFinite
+    else { return nil }
+    return ParametricFilter(type: kind, frequencyHz: frequencyHz, gainDb: gainDb, q: q)
+  }
+}
+
 /// `NativeEqualizer` in `index.ts`.
 struct EqualizerRecord: Record {
   @Field var bandsDb: [Double] = []
   @Field var preampDb: Double = 0
+  @Field var filters: [ParametricFilterRecord] = []
 
   func curve() -> EqualizerCurve {
-    EqualizerCurve(bandsDb: bandsDb.map(Float.init), preampDb: Float(preampDb))
+    EqualizerCurve(
+      bandsDb: bandsDb.map { $0.isFinite ? Float($0) : 0 },
+      preampDb: Float(preampDb.isFinite ? max(-24, min(12, preampDb)) : 0),
+      filters: filters.prefix(20).compactMap { $0.filter() }
+    )
   }
 }
 

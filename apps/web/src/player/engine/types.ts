@@ -1,6 +1,6 @@
 import type { PlayerEngine } from '@squirmy/client-core'
 import type { PlaybackQuery } from '@squirmy/contracts'
-import type { EqGains } from './equalizer'
+import type { EqGains, EqualizerCurve } from './equalizer'
 
 /** What the page needs of its audio engine on top of the client-core contract. */
 export interface BrowserEngine extends PlayerEngine {
@@ -19,8 +19,8 @@ export interface BrowserEngine extends PlayerEngine {
   unlock(): void
   /** Call from a user gesture: opens the output before the first play. */
   warm(): void
-  /** This browser's equalizer bands in dB (see `EQ_BANDS`); null preamp follows the largest boost. */
-  setEqualizer(gains: EqGains | null, preamp?: number | null): void
+  /** This browser's equalizer curve or graphic bands in dB (see `EQ_BANDS`); null preamp follows the largest boost. */
+  setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void
   /** Plays through the output device `sinkId` ('' for the system's default). Rejects on failure, or calls unavailable if the context only opens later. */
   setOutputDevice(sinkId: string, unavailable?: () => void): Promise<void>
   /** Crossfades between songs over `seconds` (0 is off), where the engine can (`CrossfadeEngine`). */

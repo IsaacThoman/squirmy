@@ -1,9 +1,12 @@
 /**
- * The 10-band graphic equalizer of the browser engines (docs/audio-engine.md, "Equalizer"):
- * peaking filters an octave apart from 31 Hz to 16 kHz, each ±12 dB, and presets with the
- * iOS engine's names. A preamp of minus the largest boost keeps the limiter from working on
- * every loud moment.
+ * The browser engines' equalizer (docs/audio-engine.md, "Equalizer"):
+ * - 10-band graphic mode: peaking filters an octave apart from 31 Hz to 16 kHz, each ±12 dB,
+ *   and presets with the iOS engine's names.
+ * - Parametric mode: arbitrary peaking, low-shelf and high-shelf biquads (e.g. AutoEq or
+ *   Equalizer APO curves) with manual or automatic preamp.
  */
+import { activeParametricFilters, automaticParametricPreamp } from '@squirmy/client-core'
+import { MAX_PARAMETRIC_FILTERS, ParametricFilter } from '@squirmy/contracts'
 
 /** Centre frequencies, in Hz. */
 export const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16_000] as const
@@ -15,6 +18,11 @@ export type EqPreset = 'off' | 'bassBoost' | 'bassReducer' | 'trebleBoost' | 'vo
 
 /** One gain per band, in dB. */
 export type EqGains = readonly number[]
+
+/** Resolved equalizer curve fed to `OutputChain.setEqualizer`. */
+export type EqualizerCurve =
+  | { mode: 'graphic'; bandsDb: EqGains; preampDb: number | null }
+  | { mode: 'parametric'; filters: readonly ParametricFilter[]; preampDb: number | null }
 
 export const EQ_PRESETS: readonly { id: Exclude<EqPreset, 'custom'>; label: string; gains: EqGains }[] = [
   // The iOS engine's presets, with the same curves (apps/mobile/src/player/engine/equalizer.ts).
@@ -32,8 +40,15 @@ const RENAMED: Record<string, EqPreset> = { flat: 'off', bass: 'bassBoost', treb
 
 export const FLAT: EqGains = EQ_PRESETS[0]!.gains
 
-/** What this browser's equalizer is set to: a preset, or the user's own bands, which are kept while a preset plays. */
-export type Equalizer = { preset: EqPreset; custom: EqGains; preampDb?: number | null }
+/** What this browser's equalizer is set to: a preset, or the user's own bands/filters, which are kept while a preset plays. */
+export type Equalizer = {
+  preset: EqPreset
+  custom: EqGains
+  preampDb?: number | null
+  mode?: 'graphic' | 'parametric'
+  filters?: ParametricFilter[]
+  source?: string | null
+}
 
 export const DEFAULT_EQUALIZER: Equalizer = { preset: 'off', custom: FLAT }
 
@@ -47,22 +62,75 @@ export function isFlat(gains: EqGains): boolean {
   return gains.every(gain => gain === 0)
 }
 
+/** True when no parametric filter modifies audio (all disabled or 0 dB). */
+export function isFlatParametric(filters: readonly ParametricFilter[]): boolean {
+  return activeParametricFilters(filters).length === 0
+}
+
 /** The preamp in dB: minus the largest boost, so a song's peaks stay about where they were. */
 export function preampDb(gains: EqGains): number {
   return 0 - Math.max(0, ...gains)
 }
 
-/** A stored value made safe: ten finite gains within range, a known preset. */
+/** Resolves a curve's effective preamp in dB, using automatic headroom when `preampDb` is null. */
+export function resolvePreampDb(curve: EqualizerCurve, sampleRate = 48_000): number {
+  if (curve.preampDb !== null && Number.isFinite(curve.preampDb)) return curve.preampDb
+  if (curve.mode === 'parametric') return automaticParametricPreamp(curve.filters, sampleRate)
+  return preampDb(curve.bandsDb)
+}
+
+/** Resolves an `Equalizer` setting into a playable curve, or null when off or flat with no preamp. */
+export function equalizerCurve(equalizer: Equalizer): EqualizerCurve | null {
+  if (equalizer.preset === 'off') return null
+  if (equalizer.preset === 'custom' && equalizer.mode === 'parametric') {
+    const filters = equalizer.filters ?? []
+    const preamp = equalizer.preampDb ?? null
+    if (isFlatParametric(filters) && !preamp) return null
+    return { mode: 'parametric', filters, preampDb: preamp }
+  }
+  const bandsDb = eqGains(equalizer)
+  const preamp = equalizer.preset === 'custom' ? (equalizer.preampDb ?? null) : null
+  if (isFlat(bandsDb) && !preamp) return null
+  return { mode: 'graphic', bandsDb, preampDb: preamp }
+}
+
+/** A stored value made safe: ten finite gains within range, a known preset, and optional parametric filters. */
 export function parseEqualizer(value: unknown): Equalizer {
   if (!value || typeof value !== 'object') return DEFAULT_EQUALIZER
-  const { preset: stored, custom, preampDb } = value as Partial<Equalizer>
+  const { preset: stored, custom, preampDb: rawPreamp, mode, filters: rawFilters, source: rawSource } = value as Partial<Equalizer>
   const preset = typeof stored === 'string' ? RENAMED[stored] ?? stored : stored
   const known = preset === 'custom' || EQ_PRESETS.some(candidate => candidate.id === preset)
   const bands = Array.isArray(custom) && custom.length === EQ_BANDS.length && custom.every(gain => typeof gain === 'number' && Number.isFinite(gain))
     ? custom.map(gain => Math.max(-EQ_MAX_DB, Math.min(EQ_MAX_DB, gain as number)))
     : FLAT
+
+  if (mode === 'parametric') {
+    const parsedFilters: ParametricFilter[] = []
+    if (Array.isArray(rawFilters)) {
+      for (const item of rawFilters) {
+        if (parsedFilters.length >= MAX_PARAMETRIC_FILTERS) break
+        const parsed = ParametricFilter.safeParse(item)
+        if (parsed.success) parsedFilters.push(parsed.data)
+      }
+    }
+    const source = rawSource === null
+      ? null
+      : typeof rawSource === 'string' && rawSource.trim().length > 0
+        ? rawSource.trim().slice(0, 80)
+        : undefined
+    return {
+      preset: known ? preset as EqPreset : 'off',
+      custom: bands,
+      mode: 'parametric',
+      filters: parsedFilters,
+      ...(typeof rawPreamp === 'number' && Number.isFinite(rawPreamp) && { preampDb: Math.max(-24, Math.min(12, rawPreamp)) }),
+      ...(source !== undefined && { source }),
+    }
+  }
+
   return {
-    preset: known ? preset as EqPreset : 'off', custom: bands,
-    ...(typeof preampDb === 'number' && Number.isFinite(preampDb) && { preampDb: Math.max(-12, Math.min(6, preampDb)) }),
+    preset: known ? preset as EqPreset : 'off',
+    custom: bands,
+    ...(typeof rawPreamp === 'number' && Number.isFinite(rawPreamp) && { preampDb: Math.max(-12, Math.min(6, rawPreamp)) }),
   }
 }

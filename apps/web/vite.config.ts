@@ -88,7 +88,7 @@ export default defineConfig({
             {
               name: 'app',
               includeDependenciesRecursively: false,
-              test: /packages[\\/]client-core[\\/]|apps[\\/]web[\\/]src[\\/](api[\\/](errors|queries|query-client|services|prefetch|persist|playlist-folders)|auth[\\/](session|actions)|components[\\/]ui[\\/]|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](Logo|Page|FolderTarget)|components[\\/]music[\\/](Cover|CollectionArt)|components[\\/]player[\\/](ListenTogether|pop-out)|lib[\\/](?!(sso|passkeys|mix-recipe|file-download)\.)|player[\\/](player-context|library-context|on-demand-context|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
+              test: /packages[\\/]client-core[\\/](?!dist[\\/]autoeq[\\/]|src[\\/]autoeq[\\/])|apps[\\/]web[\\/]src[\\/](api[\\/](errors|queries|query-client|services|prefetch|persist|playlist-folders)|auth[\\/](session|actions)|components[\\/]ui[\\/]|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](Logo|Page|FolderTarget)|components[\\/]music[\\/](Cover|CollectionArt)|components[\\/]player[\\/](ListenTogether|pop-out)|lib[\\/](?!(sso|passkeys|mix-recipe|file-download)\.)|player[\\/](player-context|library-context|on-demand-context|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
             },
           ],
         },

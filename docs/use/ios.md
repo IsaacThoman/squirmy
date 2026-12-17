@@ -143,9 +143,13 @@ Open **Settings → Equalizer**. While this iPhone is the playback device, you c
 
 ### Save a profile
 
-1. Tap **+** or **New Profile** and give it a name. **Start From** copies a preset, your custom curve or another profile.
-2. Adjust the ten bands from 31 Hz to 16 kHz by up to 12 dB in either direction. **Live Preview** lets you compare the edit with your current sound. The automatic preamp turns the volume down by the largest boost. Move **Preamp** to set it yourself, or tap **Automatic Preamp** to go back.
+1. Tap **+** or **New Profile** and give it a name. Choose **10-Band Graphic** (with **Start From** to copy a preset, your custom curve or another graphic profile) or **Parametric** for up to 20 peaking, low-shelf and high-shelf filters.
+2. Adjust the ten graphic bands from 31 Hz to 16 kHz by up to 12 dB, or add and fine-tune parametric filters (type, frequency, gain and Q, with **Import EQ Text** and **Copy EQ Text** for Equalizer APO files). **Live Preview** lets you compare the edit with your current sound. The automatic preamp keeps peaks under 0 dB. Move **Preamp** to set it yourself, or turn **Automatic** back on.
 3. Tap the checkmark to save. The new profile becomes the EQ for the connected saved device, or the default if the output hasn't been saved. Going back without saving ends the preview.
+
+### Headphone AutoEq and Equalizer APO import
+
+Under **My Profiles**, tap **Find Headphones (AutoEq)** to search over 8,850 headphone and IEM presets offline, filter by form factor (**Over-ear**, **In-ear**, **Earbud**), and see automatic matches for your currently connected headphones. Open a preset to inspect its frequency-response curve, audition it with **Live Preview** and **A/B Bypass**, and save it as a synced parametric profile. Tap **Import Parametric EQ** to paste an Equalizer APO, AutoEq or Squiglink text preset directly.
 
 Tap a profile to use it or tap its pencil to rename it, change the sound or delete it. Changes sync to your Squirmy account, including the web app. Deleting a profile turns EQ off wherever it was assigned. Profiles for Jellyfin and Subsonic accounts stay on this phone.
 

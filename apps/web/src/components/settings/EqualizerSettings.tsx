@@ -1,12 +1,14 @@
-import { queryKeys, type EqualizerProfileChange, type UserSettings } from '@squirmy/contracts'
+import { automaticParametricPreamp, profileResponsePoints } from '@squirmy/client-core'
+import { isParametricEqualizerProfile, queryKeys, type EqualizerProfileChange, type UserSettings } from '@squirmy/contracts'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Check, FileUp, Headphones, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { errorMessage } from '@/api/errors'
 import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog, Dialog, DialogContent, DialogForm } from '@/components/ui/dialog'
+import { Badge } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { Field, FormError, Input } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
@@ -14,7 +16,11 @@ import { Select, type SelectOption } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { getAudioSettings, outputEqualizer, readOutputKey, setOutputEqualizer, useAudioSettings } from '@/player/audio-settings'
-import { EQ_BANDS, EQ_MAX_DB, EQ_PRESETS, eqGains, preampDb, type EqGains, type EqPreset, type Equalizer } from '@/player/engine/equalizer'
+import { EQ_BANDS, EQ_MAX_DB, EQ_PRESETS, FLAT, eqGains, preampDb, type EqGains, type EqPreset, type Equalizer } from '@/player/engine/equalizer'
+import { AutoEqDialog } from './AutoEqDialog'
+import { formatBand, formatGain, matchesProfile, type ProfileCurve } from './equalizer-curve'
+import { ImportEqualizerDialog } from './EqualizerText'
+import { ParametricEditor } from './ParametricEditor'
 
 const presets: SelectOption<EqPreset>[] = [
   ...EQ_PRESETS.map(preset => ({ value: preset.id, label: preset.label })),
@@ -22,12 +28,9 @@ const presets: SelectOption<EqPreset>[] = [
 ]
 const presetNames = new Set(presets.map(preset => preset.label.toLowerCase()))
 
-const formatGain = (gain: number) => `${gain > 0 ? '+' : gain < 0 ? '−' : ''}${Number(Math.abs(gain).toFixed(1))}`
-const formatBand = (frequency: number) => (frequency >= 1000 ? `${frequency / 1000}k` : String(frequency))
-
-/** A profile always follows the account. Moving a slider auditions an edit on this output alone. */
-export function EqualizerSettings({ userId, outputDevice, external, choosesOutput }: {
-  userId: string; outputDevice: string; external: boolean; choosesOutput: boolean
+/** A profile always follows the account. Edits play on this output alone until saved. */
+export function EqualizerSettings({ userId, outputDevice, outputDeviceLabel, external, choosesOutput }: {
+  userId: string; outputDevice: string; outputDeviceLabel?: string; external: boolean; choosesOutput: boolean
 }) {
   const api = useApi()
   const queryClient = useQueryClient()
@@ -39,7 +42,15 @@ export function EqualizerSettings({ userId, outputDevice, external, choosesOutpu
   const { local, draft } = choice
   const gains = eqGains(equalizer)
   const manual = equalizer.preset === 'custom' ? equalizer.preampDb ?? null : null
-  const [dialog, setDialog] = useState<'new' | 'rename' | 'delete' | null>(null)
+  const curve: ProfileCurve = equalizer.preset === 'custom' && equalizer.mode === 'parametric'
+    ? { mode: 'parametric', filters: equalizer.filters ?? [], preampDb: manual, source: equalizer.source ?? null }
+    : { bandsDb: [...gains], preampDb: manual }
+  const [dialog, setDialog] = useState<'new' | 'rename' | 'delete' | 'autoeq' | 'import' | 'replace' | null>(null)
+  const [parametric, setParametric] = useState(false)
+  const sameMode = parametric === ('filters' in curve)
+  const newCurve: ProfileCurve = sameMode ? curve : parametric
+    ? { mode: 'parametric', filters: [], preampDb: null }
+    : { bandsDb: [...FLAT], preampDb: null }
   const [name, setName] = useState('')
   const nameId = useId()
   // If another tab switches profiles, close the dialog for the previous one.
@@ -88,13 +99,15 @@ export function EqualizerSettings({ userId, outputDevice, external, choosesOutpu
       ? { local: { ...previous, preset: preset.value } }
       : { local: previous, profileId: value })
   }
-  const change = (custom: EqGains, preampDb: number | null) => {
-    const next: Equalizer = { preset: 'custom', custom, preampDb }
-    if (!profile) return setOutputEqualizer(key, { local: next })
-    const unchanged = profile.preampDb === preampDb && custom.every((gain, band) => gain === profile.bandsDb[band])
-    setOutputEqualizer(key, { local, profileId: profile.id, draft: unchanged ? undefined : next })
+  const change = (edit: ProfileCurve, asCustom = false) => {
+    const next: Equalizer = 'filters' in edit
+      ? { preset: 'custom', custom: FLAT, ...edit }
+      : { preset: 'custom', custom: edit.bandsDb, preampDb: edit.preampDb }
+    if (!profile || asCustom) return setOutputEqualizer(key, { local: next })
+    setOutputEqualizer(key, { local, profileId: profile.id, draft: matchesProfile(profile, edit) ? undefined : next })
   }
-  const curve = { bandsDb: [...gains], preampDb: manual }
+  const openAutoEq = () => { mutation.reset(); setDialog('autoeq') }
+  const openImport = () => { mutation.reset(); setDialog('import') }
   const message = mutation.error ? errorMessage(mutation.error) : undefined
   const description = external ? 'Profiles stay in this browser for this account.' : 'Profiles sync across your devices.'
   return (
@@ -111,24 +124,32 @@ export function EqualizerSettings({ userId, outputDevice, external, choosesOutpu
           <Button key={item.id} size="sm" variant="outline" disabled={pending} aria-pressed={profile === item}
             className="max-w-full rounded-full aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary dark:aria-pressed:border-primary dark:aria-pressed:bg-primary/10"
             title={item.name} onClick={() => { if (profile !== item) select(item.id) }}>
-            <Curve gains={item.bandsDb} compact /><span className="truncate">{item.name}</span>
+            <Curve gains={isParametricEqualizerProfile(item) ? profileResponsePoints(item, 40) : item.bandsDb} compact />
+            <span className="truncate">{item.name}</span>
+            {isParametricEqualizerProfile(item) && <Badge tone="outline" className="px-1 py-0 text-[10px]" aria-hidden>PEQ</Badge>}
             {profile === item && <Check aria-hidden />}
           </Button>
         ))}
       </div>}
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" disabled={!settings || pending} onClick={openAutoEq}><Headphones aria-hidden />AutoEq</Button>
+        <Button variant="outline" size="sm" disabled={pending} onClick={openImport}><FileUp aria-hidden />Import EQ</Button>
         <Button variant="outline" size="sm" className="mr-auto" disabled={!settings || pending}
-          onClick={() => { mutation.reset(); setName(''); setDialog('new') }}>
+          onClick={() => { mutation.reset(); setName(''); setParametric('filters' in curve); setDialog('new') }}>
           <Plus aria-hidden />{equalizer.preset === 'off' ? 'New profile' : 'Save as new profile'}
         </Button>
-        {profile && <>
+        {profile && <div className="flex gap-3">
           <IconButton size="sm" label="Rename profile" disabled={pending} onClick={() => { mutation.reset(); setName(profile.name); setDialog('rename') }}><Pencil /></IconButton>
           <IconButton size="sm" label="Delete profile" disabled={pending} onClick={() => { mutation.reset(); setDialog('delete') }}><Trash2 /></IconButton>
-        </>}
+        </div>}
       </div>
       {equalizer.preset !== 'off' && (
-        <div role="group" aria-label="Equalizer bands" className="space-y-3 rounded-xl border bg-card/40 p-3">
-          <Bands gains={gains} manual={manual} change={change} pending={pending} />
+        <div role="group" aria-label={'filters' in curve ? 'Parametric equalizer' : 'Equalizer bands'} className="space-y-3 rounded-xl border bg-card/40 p-3">
+          {'filters' in curve
+            ? <ParametricEditor key={profile?.id} curve={curve} pending={pending} onChange={change}
+                onImport={() => { mutation.reset(); setDialog('replace') }} />
+            : <Bands gains={gains} pending={pending} change={bandsDb => change({ bandsDb, preampDb: manual })} />}
+          <Preamp curve={curve} pending={pending} change={preampDb => change({ ...curve, preampDb })} />
           {profile && draft && (
             <div className="flex flex-wrap items-center justify-end gap-2">
               <span role="status" className="mr-auto text-xs text-muted-foreground">Unsaved changes</span>
@@ -140,21 +161,46 @@ export function EqualizerSettings({ userId, outputDevice, external, choosesOutpu
         </div>
       )}
       {!dialog && <FormError message={message} />}
-      <Dialog open={dialog === 'new' || (dialog === 'rename' && Boolean(profile))} onOpenChange={open => { if (!open) close() }}>
-        <DialogContent title={dialog === 'rename' ? 'Rename profile' : 'New profile'}
-          description={dialog === 'rename' ? undefined : equalizer.preset === 'off' ? 'Start with a flat curve, then adjust the bands.' : 'Save the current bands and preamp as a separate profile.'}>
-          <DialogForm submitLabel={dialog === 'rename' ? 'Rename' : 'Save profile'} pending={pending}
-            errors={{ form: message }} disabled={!name.trim()} onSubmit={() => {
-              const change: EqualizerProfileChange = dialog === 'rename' && profile
-                ? { kind: 'update', id: profile.id, input: { name: name.trim(), bandsDb: profile.bandsDb, preampDb: profile.preampDb } }
-                : { kind: 'create', input: { ...curve, name: name.trim() } }
-              mutation.mutate(change)
-            }}>
-            <Field htmlFor={nameId} label="Profile name">
-              <Input id={nameId} value={name} onChange={event => setName(event.target.value)} maxLength={60} disabled={pending} placeholder="e.g. Evening listening" />
-            </Field>
-          </DialogForm>
-        </DialogContent>
+      <Dialog open={dialog !== null && dialog !== 'delete'} onOpenChange={open => { if (!open) close() }}>
+        {dialog === 'autoeq' ? (
+          <AutoEqDialog outputDeviceLabel={outputDeviceLabel} error={message} pending={pending} resetError={mutation.reset}
+            onSave={input => mutation.mutate({ kind: 'create', input })} />
+        ) : dialog === 'import' || dialog === 'replace' ? (
+          <ImportEqualizerDialog replace={dialog === 'replace' && Boolean(profile)} onImport={input => {
+            change({ ...input, mode: 'parametric', source: 'Equalizer APO' }, dialog === 'import')
+            close()
+          }} />
+        ) : (
+          <DialogContent title={dialog === 'rename' ? 'Rename profile' : 'New profile'}
+            description={dialog === 'rename' ? undefined : equalizer.preset === 'off' || !sameMode
+              ? 'Start with a flat curve, then adjust it for this output.' : 'Save the current curve and preamp as a separate profile.'}>
+            <DialogForm submitLabel={dialog === 'rename' ? 'Rename' : 'Save profile'} pending={pending}
+              errors={{ form: message }} disabled={!name.trim()} onSubmit={() => {
+                if (dialog === 'rename' && profile) {
+                  const { id, ...saved } = profile
+                  mutation.mutate({ kind: 'update', id, input: { ...saved, name: name.trim() } })
+                } else {
+                  mutation.mutate({ kind: 'create', input: { ...newCurve, name: name.trim() } })
+                }
+              }}>
+              <Field htmlFor={nameId} label="Profile name">
+                <Input id={nameId} value={name} onChange={event => setName(event.target.value)} maxLength={60} disabled={pending} placeholder="e.g. Evening listening" />
+              </Field>
+              {dialog === 'new' && <>
+                <div role="group" aria-label="Equalizer type" className="flex flex-wrap gap-1 rounded-xl bg-muted p-1">
+                  <Button size="sm" className="flex-1" disabled={pending} aria-pressed={!parametric}
+                    variant={parametric ? 'ghost' : 'outline'} onClick={() => setParametric(false)}>10-band graphic</Button>
+                  <Button size="sm" className="flex-1" disabled={pending} aria-pressed={parametric}
+                    variant={parametric ? 'outline' : 'ghost'} onClick={() => setParametric(true)}>Parametric</Button>
+                </div>
+                <div className="flex flex-col items-start">
+                  <Button variant="ghost" size="sm" disabled={pending} onClick={openAutoEq}><Headphones aria-hidden />Browse AutoEq headphones</Button>
+                  <Button variant="ghost" size="sm" disabled={pending} onClick={openImport}><FileUp aria-hidden />Import Equalizer APO text</Button>
+                </div>
+              </>}
+            </DialogForm>
+          </DialogContent>
+        )}
       </Dialog>
       {profile && <ConfirmDialog open={dialog === 'delete'} onOpenChange={open => { if (!open) close() }} title="Delete profile?"
         description={`“${profile.name}” will be removed ${external ? 'from this browser' : 'from all your devices'}. This can’t be undone.`}
@@ -163,33 +209,38 @@ export function EqualizerSettings({ userId, outputDevice, external, choosesOutpu
   )
 }
 
-function Bands({ gains, manual, change, pending }: {
-  gains: EqGains; manual: number | null; change: (gains: EqGains, preamp: number | null) => void; pending: boolean
-}) {
-  const level = manual ?? preampDb(gains)
+function Bands({ gains, change, pending }: { gains: EqGains; change: (gains: number[]) => void; pending: boolean }) {
+  return (
+    <div className="relative grid grid-cols-5 gap-y-3 @[30rem]:grid-cols-10">
+      <Curve gains={gains} />
+      {EQ_BANDS.map((frequency, index) => (
+        <div key={frequency} className="flex min-w-0 flex-col items-center gap-1.5">
+          <span aria-hidden className="text-xs tabular text-muted-foreground">{formatGain(gains[index]!)}</span>
+          <div className="h-24">
+            <Slider label={frequency >= 1000 ? `${frequency / 1000} kHz` : `${frequency} Hz`} orientation="vertical"
+              min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} value={gains[index]!} disabled={pending}
+              valueText={`${formatGain(gains[index]!)} dB`} onValueChange={gain => change(gains.map((value, band) => band === index ? gain : value))} />
+          </div>
+          <span aria-hidden className="text-xs tabular">{formatBand(frequency)}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Preamp({ curve, pending, change }: { curve: ProfileCurve; pending: boolean; change: (value: number | null) => void }) {
+  const manual = curve.preampDb
+  const parametric = 'filters' in curve
+  const level = manual ?? (parametric ? automaticParametricPreamp(curve.filters) : preampDb(curve.bandsDb))
   return (
     <>
-      <div className="relative grid grid-cols-5 gap-y-3 @[30rem]:grid-cols-10">
-        <Curve gains={gains} />
-        {EQ_BANDS.map((frequency, index) => (
-          <div key={frequency} className="flex min-w-0 flex-col items-center gap-1.5">
-            <span aria-hidden className="text-xs tabular text-muted-foreground">{formatGain(gains[index]!)}</span>
-            <div className="h-24">
-              <Slider label={frequency >= 1000 ? `${frequency / 1000} kHz` : `${frequency} Hz`} orientation="vertical"
-                min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} value={gains[index]!} disabled={pending}
-                valueText={`${formatGain(gains[index]!)} dB`} onValueChange={gain => change(gains.map((value, band) => band === index ? gain : value), manual)} />
-            </div>
-            <span aria-hidden className="text-xs tabular">{formatBand(frequency)}</span>
-          </div>
-        ))}
-      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
         <span>Preamp <span className="ml-1 tabular text-muted-foreground">{formatGain(level)} dB</span></span>
         <label className="flex items-center gap-2">Automatic
-          <Switch aria-label="Automatic preamp" checked={manual === null} disabled={pending} onCheckedChange={auto => change(gains, auto ? null : level)} />
+          <Switch aria-label="Automatic preamp" checked={manual === null} disabled={pending} onCheckedChange={auto => change(auto ? null : level)} />
         </label>
       </div>
-      {manual !== null && <Slider label="Preamp" min={-12} max={6} step={0.5} value={manual} valueText={`${formatGain(level)} dB`} disabled={pending} onValueChange={value => change(gains, value)} />}
+      {manual !== null && <Slider label="Preamp" min={parametric ? -24 : -12} max={parametric ? 12 : 6} step={parametric ? 0.1 : 0.5} value={manual} valueText={`${formatGain(level)} dB`} disabled={pending} onValueChange={change} />}
     </>
   )
 }
@@ -197,10 +248,13 @@ function Bands({ gains, manual, change, pending }: {
 /** The same curve on the profile button and through the centres of the ten slider thumbs. */
 function Curve({ gains, compact = false }: { gains: EqGains; compact?: boolean }) {
   const gradient = useId()
-  const y = gains.map(gain => 12 - gain)
-  const path = y.map((point, i) => i
-    ? `C${i * 10} ${y[i - 1]} ${i * 10} ${point} ${i * 10 + 5} ${point}`
-    : `M5 ${point}`).join(' ')
+  const scale = EQ_MAX_DB / Math.max(EQ_MAX_DB, ...gains.map(Math.abs))
+  const y = gains.map(gain => 12 - gain * scale)
+  const path = gains.length !== EQ_BANDS.length
+    ? y.map((point, i) => `${i ? 'L' : 'M'}${5 + 90 * i / (y.length - 1)} ${point}`).join(' ')
+    : y.map((point, i) => i
+      ? `C${i * 10} ${y[i - 1]} ${i * 10} ${point} ${i * 10 + 5} ${point}`
+      : `M5 ${point}`).join(' ')
   return (
     <svg aria-hidden viewBox="0 0 100 24" preserveAspectRatio="none"
       className={compact ? 'size-10 h-5 overflow-visible text-primary' : 'pointer-events-none absolute inset-x-0 top-7 hidden h-21 w-full overflow-visible text-primary @[30rem]:block'}>

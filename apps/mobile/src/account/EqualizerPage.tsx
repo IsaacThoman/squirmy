@@ -1,51 +1,32 @@
-import {
-  Button, HStack, NavigationLink, ProgressView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState,
-} from '@expo/ui/swift-ui';
-import {
-  accessibilityAddTraits, accessibilityLabel, accessibilityValue, autocorrectionDisabled, background, disabled, font,
-  foregroundStyle, frame, monospacedDigit, padding, shapes, submitLabel, tint,
-} from '@expo/ui/swift-ui/modifiers';
-import { EqualizerProfileInput, queryKeys, type EqualizerProfileChange, type UserSettings } from '@squirmy/contracts';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { Button, HStack, NavigationLink, Section, Text } from '@expo/ui/swift-ui';
+import { accessibilityAddTraits, accessibilityLabel, background, disabled, frame, shapes } from '@expo/ui/swift-ui/modifiers';
+import { parametricResponseDb } from '@squirmy/client-core';
+import { isParametricEqualizerProfile, type EqualizerProfile } from '@squirmy/contracts';
+import { useState } from 'react';
 import { Alert, useWindowDimensions } from 'react-native';
-import { nativeEqualizerPlot } from '../../modules/audio-engine';
 import { isAccessibilitySize } from '../fontScale';
 import { hitShape, plainButton, Symbol } from '../native/Controls';
 import {
-  automaticPreamp, chooseEqualizer, clampGain, customEqualizerNote, editableCurve, equalizerBands,
-  equalizerChoices, equalizerLabel, equalizerRangeDb, formatGain, maxPreampDb, type EqualizerSetting,
+  automaticPreamp, chooseEqualizer, clampGain, customEqualizerNote, editableCurve, editableParametricCurve, equalizerBands,
+  equalizerChoices, equalizerLabel, equalizerRangeDb, maxPreampDb, type EqualizerSetting, type ParametricSetting,
 } from '../player/engine/equalizer';
 import {
-  activeDevice, equalizerState, forgetOutput, previewEqualizer, saveOutput, setDefaultEqualizer, setEqualizerProfiles, setStoredEqualizer,
-  storedEqualizer, useEqualizerState, type OutputPort,
+  activeDevice, forgetOutput, saveOutput, setDefaultEqualizer, setStoredEqualizer, storedEqualizer, useEqualizerState, type OutputPort,
 } from '../player/engine/equalizerStore';
 import { SheetPage, SheetRowLabel, useSheetNavigation } from '../SheetStack';
 import { SheetAction, SheetPickerRow } from '../SheetUI';
 import { useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
 import { useSignedInApi } from './AccountProvider';
-import { saveFailure } from './settings';
+import { AutoEqEntryPage, AutoEqPage, ImportEqualizerPage } from './AutoEqPage';
+import { Curve, Footer, GainSlider, NameField, Plot, PreviewToggles, ProfileNameSection } from './EqualizerControls';
+import { useProfileEditor } from './equalizerProfiles';
+import { ParametricEqualizerSection } from './ParametricEqualizerSection';
 
-const Plot = nativeEqualizerPlot();
-
-function Footer({ children, error }: { children: string; error?: boolean }) {
-  const colors = useColors();
-  return <Text modifiers={[foregroundStyle(error ? colors.danger : colors.muted)]}>{children}</Text>;
-}
-
-function Curve({ bands, muted = false, pinned = false }: { bands: number[]; muted?: boolean; pinned?: boolean }) {
-  const colors = useColors();
-  if (!Plot) return null;
-  const caption = [font({ textStyle: 'caption' }), foregroundStyle(colors.muted)];
-  return <VStack spacing={6} modifiers={pinned ? [padding({ horizontal: 32, vertical: 8 })] : []}>
-    <Plot bands={bands} color={muted ? colors.muted : colors.accent} />
-    <HStack>
-      <Text modifiers={caption}>Bass</Text><Spacer />
-      <Text modifiers={caption}>Mids</Text><Spacer />
-      <Text modifiers={caption}>Treble</Text>
-    </HStack>
-  </VStack>;
+function OutputCurve({ setting, profiles }: { setting: EqualizerSetting; profiles: EqualizerProfile[] }) {
+  const parametric = editableParametricCurve(setting, profiles);
+  return parametric ? <Curve points={parametricResponseDb(parametric.filters)} />
+    : <Curve muted={!setting.profileId && setting.preset === 'off'} bands={editableCurve(setting, profiles).bandsDb} />;
 }
 
 function Badge({ icon, color }: { icon: string; color: string }) {
@@ -57,6 +38,9 @@ function Badge({ icon, color }: { icon: string; color: string }) {
 /** The same editor opens from Settings and the Playback Device sheet. */
 export function equalizerPage(page: string) {
   if (page === 'settings/equalizer') return <EqualizerPage />;
+  if (page === 'eq-autoeq') return <AutoEqPage />;
+  if (page.startsWith('eq-autoeq-entry/')) return <AutoEqEntryPage id={decodeURIComponent(page.slice('eq-autoeq-entry/'.length))} />;
+  if (page === 'eq-import') return <ImportEqualizerPage />;
   if (page.startsWith('eq-profile/')) return <ProfilePage id={page.slice('eq-profile/'.length)} />;
   if (page.startsWith('eq-output/')) return <OutputPage uid={page.slice('eq-output/'.length)} />;
   return null;
@@ -92,27 +76,33 @@ function EqualizerPage() {
         <SheetRowLabel title={current.name} subtitle={device ? 'Edit Device' : 'Save Device'}
           cover={<Badge icon={current.icon} color={device?.color ?? colors.muted} />} />
       </NavigationLink>}
-      {!custom && <Curve muted={active === 'off'} bands={editableCurve(setting, profiles).bandsDb} />}
+      {!custom && <OutputCurve setting={setting} profiles={profiles} />}
       <SheetPickerRow label={device ? 'Device EQ' : 'Default EQ'} value={active} options={equalizerChoices(profiles)}
         onChange={value => setStoredEqualizer(chooseEqualizer(setting, value))} />
     </Section>
     {custom && <CustomEqualizer setting={setting} onChange={setStoredEqualizer} saveAsProfile={create} />}
-    {(!custom || profiles.length > 0) && <Section title="My Profiles" footer={<Footer>{api?.external
+    <Section title="My Profiles" footer={<Footer>{api?.external
       ? `Profiles for this server stay on this ${deviceNoun()}.`
       : 'Profiles sync across your account.'}</Footer>}>
       {profiles.map(profile => <HStack key={profile.id} spacing={8}>
         <Button onPress={() => setStoredEqualizer(chooseEqualizer(setting, profile.id))}
           modifiers={[plainButton, accessibilityLabel(`Use ${profile.name}`), ...(profile.id === active ? [accessibilityAddTraits(['isSelected'])] : [])]}>
           <SheetRowLabel title={profile.name}
-            cover={Plot && <Plot compact bands={profile.bandsDb} color={profile.id === active ? colors.accent : colors.muted} />}
+            subtitle={isParametricEqualizerProfile(profile) ? profile.source || `Parametric · ${profile.filters.length} ${profile.filters.length === 1 ? 'filter' : 'filters'}` : undefined}
+            cover={Plot && <Plot compact
+              bands={isParametricEqualizerProfile(profile) ? [] : profile.bandsDb}
+              points={isParametricEqualizerProfile(profile) ? parametricResponseDb(profile.filters) : []}
+              color={profile.id === active ? colors.accent : colors.muted} />}
             trailing={profile.id === active ? <Symbol name="checkmark" color={colors.accent} size={16} /> : null} />
         </Button>
         <Button onPress={() => push(`eq-profile/${profile.id}`)} modifiers={[plainButton, accessibilityLabel(`Edit ${profile.name}`)]}>
           <HStack modifiers={[frame({ width: 44, height: 44 }), hitShape]}><Symbol name="pencil.circle" color={colors.muted} size={23} /></HStack>
         </Button>
       </HStack>)}
-      {!custom && <Button label="New Profile" systemImage="plus" onPress={create} />}
-    </Section>}
+      <Button label="Find Headphones (AutoEq)" systemImage="headphones" onPress={() => push('eq-autoeq')} />
+      <Button label="Import Parametric EQ" systemImage="doc.text" onPress={() => push('eq-import')} />
+      <Button label="New Profile" systemImage="plus" onPress={create} />
+    </Section>
     {devices.length > 0 && <Section title="Other Outputs" footer={<Footer>Unsaved outputs use the default EQ.</Footer>}>
       {device && <SheetPickerRow label="Default EQ" options={equalizerChoices(profiles)} value={fallback.profileId ?? fallback.preset}
         onChange={value => setDefaultEqualizer(chooseEqualizer(fallback, value))} />}
@@ -131,20 +121,6 @@ const swatches = [
   ['#7052BE', 'Purple'], ['#276CC6', 'Blue'], ['#138370', 'Teal'], ['#C6651F', 'Orange'],
   ['#BE406C', 'Pink'], ['#556075', 'Slate'],
 ] as const;
-
-function NameField({ value, label, onChange }: { value: string; label: string; onChange: (value: string) => void }) {
-  const text = useNativeState(value);
-  const colors = useColors();
-  const [focused, setFocused] = useState(false);
-  return <HStack>
-    <TextField text={text} onTextChange={onChange} onFocusChange={setFocused} placeholder={label} maxLength={60}
-      modifiers={[accessibilityLabel(label), autocorrectionDisabled(), submitLabel('done')]} />
-    {focused && value.length > 0 && <Button modifiers={[plainButton, accessibilityLabel('Clear Name')]}
-      onPress={() => { text.set(''); onChange(''); }}>
-      <Symbol name="xmark.circle.fill" color={colors.muted} size={19} />
-    </Button>}
-  </HStack>;
-}
 
 function sameCurve(a: EqualizerSetting['custom'], b: EqualizerSetting['custom']) {
   return a.preampDb === b.preampDb && a.bandsDb.every((gain, index) => gain === b.bandsDb[index]);
@@ -211,7 +187,7 @@ function OutputPage({ uid }: { uid: string }) {
       </HStack>
     </Section>
     <Section footer={<Footer>Applied automatically when audio plays through this output.</Footer>}>
-      {value !== 'custom' && <Curve muted={value === 'off'} bands={editableCurve(setting, profiles).bandsDb} />}
+      {value !== 'custom' && <OutputCurve setting={setting} profiles={profiles} />}
       <SheetPickerRow label="Device EQ" options={options} value={value} onChange={setChoice} />
     </Section>
     {value === 'custom' && <CustomEqualizer setting={setting} onChange={next => setCustom(next.custom)} />}
@@ -222,62 +198,30 @@ function OutputPage({ uid }: { uid: string }) {
 
 function ProfilePage({ id }: { id: string }) {
   const state = useEqualizerState();
-  const { account, profiles, port } = state;
+  const { profiles } = state;
   const device = activeDevice(state);
-  const api = useSignedInApi();
-  const query = useQueryClient();
   const { pop } = useSheetNavigation();
-  const colors = useColors();
-  const [opened] = useState(() => ({ profile: profiles.find(p => p.id === id), uid: port?.uid, setting: storedEqualizer() }));
+  const [opened] = useState(() => ({ profile: profiles.find(p => p.id === id), setting: storedEqualizer() }));
   const { profile } = opened;
-  const [name, setName] = useState(profile?.name ?? '');
-  const [draft, setDraft] = useState<EqualizerSetting>(() => ({
-    preset: 'custom', custom: profile ? { bandsDb: profile.bandsDb, preampDb: profile.preampDb } : editableCurve(opened.setting, profiles),
-  }));
-  const [preview, setPreview] = useState(!profile || id === opened.setting.profileId);
-  const samePort = port?.uid === opened.uid;
-  const [source, setSource] = useState(profile ? id : opened.setting.profileId ?? opened.setting.preset);
-  const input = EqualizerProfileInput.safeParse({ name, ...draft.custom });
-  const unchanged = profile && profile.name === name.trim() && sameCurve(profile, draft.custom);
-  const duplicate = profiles.some(p => p.id !== id && p.name.toLowerCase() === name.trim().toLowerCase());
-  useEffect(() => () => previewEqualizer(null), []);
-  useEffect(() => {
-    previewEqualizer(preview && samePort ? draft : null);
-  }, [draft, preview, samePort]);
-  const change = useMutation({
-    networkMode: 'always',
-    mutationFn: (action: EqualizerProfileChange) => {
-      if (action.kind === 'delete') return api!.userdata.deleteEqualizerProfile(action.id);
-      if (action.kind === 'update') return api!.userdata.updateEqualizerProfile(action.id, action.input);
-      return api!.userdata.createEqualizerProfile(action.input);
-    },
-    onSuccess: async settings => {
-      if (!account || equalizerState().account !== account) return;
-      await query.cancelQueries({ queryKey: queryKeys.settings() });
-      if (equalizerState().account !== account) return;
-      query.setQueryData<UserSettings>(queryKeys.settings(), current => current ? { ...current, equalizerProfiles: settings.equalizerProfiles } : settings);
-      setEqualizerProfiles(account, settings.equalizerProfiles ?? []);
-    },
+  const [mode, setMode] = useState(() => id === 'new-parametric' || (profile && isParametricEqualizerProfile(profile)) ? 'parametric' : 'graphic');
+  const parametric = mode === 'parametric';
+  const [parametricDraft, setParametricDraft] = useState<ParametricSetting>(() => {
+    if (profile && isParametricEqualizerProfile(profile)) return { filters: profile.filters, preampDb: profile.preampDb, source: profile.source };
+    return { filters: [], preampDb: null };
   });
-  const save = () => {
-    if (!input.success || unchanged || duplicate || change.isPending) return;
-    change.mutate(profile ? { kind: 'update', id, input: input.data } : { kind: 'create', input: input.data }, {
-      onSuccess: settings => {
-        const created = settings.equalizerProfiles?.at(-1);
-        if (!profile && created && account === equalizerState().account && opened.uid === equalizerState().port?.uid) {
-          setStoredEqualizer(chooseEqualizer(storedEqualizer(), created.id));
-        }
-        pop();
-      },
-    });
-  };
+  const [draft, setDraft] = useState<EqualizerSetting>(() => ({
+    preset: 'custom', custom: profile && !isParametricEqualizerProfile(profile)
+      ? { bandsDb: profile.bandsDb, preampDb: profile.preampDb } : editableCurve(opened.setting, profiles),
+  }));
+  const editor = useProfileEditor(parametric ? parametricDraft : draft.custom, profile?.name ?? '', pop, profile);
+  const [source, setSource] = useState(profile ? id : opened.setting.profileId ?? opened.setting.preset);
   const remove = () => Alert.alert('Delete Profile?',
-    `“${profile?.name}” will be deleted ${api?.external ? 'from this device' : 'from your account'}. Outputs using it will switch EQ off.`, [
-    { text: 'Cancel', style: 'cancel' },
-    { text: 'Delete', style: 'destructive', onPress: () => change.mutate({ kind: 'delete', id }, { onSuccess: pop }) },
+    `“${profile?.name}” will be deleted ${editor.external ? 'from this device' : 'from your account'}. Outputs using it will switch EQ off.`, [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: editor.remove },
   ]);
   const local = opened.setting.custom;
-  const options = equalizerChoices(profiles, local.preampDb !== null || local.bandsDb.some(gain => gain !== 0))
+  const graphic = profiles.filter(p => !isParametricEqualizerProfile(p));
+  const options = equalizerChoices(graphic, local.preampDb !== null || local.bandsDb.some(gain => gain !== 0))
     .map(o => o.value === 'off' ? { value: o.value, label: 'Flat' } : o);
   const modified = source === 'modified';
   const load = (value: string) => {
@@ -291,24 +235,24 @@ function ProfilePage({ id }: { id: string }) {
       { text: 'Cancel', style: 'cancel' }, { text: 'Replace', onPress: replace },
     ]);
   };
-  return <SheetPage title={profile ? 'Edit Profile' : 'New Profile'} header={<Curve pinned bands={draft.custom.bandsDb} />}>
-    <Section title="Name" footer={duplicate ? <Footer error>You already have a profile with this name.</Footer> : undefined}>
-      <NameField value={name} label="Profile Name" onChange={setName} />
-      {change.isPending && <ProgressView />}
-      {change.isError && <Footer error>{saveFailure(change.error)}</Footer>}
-    </Section>
-    <Section footer={<Footer>{!samePort ? 'The output changed. Save this profile, then choose where to use it.'
+  return <SheetPage title={profile ? 'Edit Profile' : 'New Profile'} header={parametric
+    ? <Curve pinned points={parametricResponseDb(parametricDraft.filters)} /> : <Curve pinned bands={draft.custom.bandsDb} />}>
+    <ProfileNameSection editor={editor} />
+    <Section footer={<Footer>{!editor.samePort ? 'The output changed. Save this profile, then choose where to use it.'
       : profile ? 'Saving changes the sound on every device using this profile.'
         : device ? `Saving applies this profile to ${device.name}.`
           : 'Saving sets the default EQ for all unsaved outputs.'}</Footer>}>
-      <SheetPickerRow label={modified ? 'Curve' : profile ? 'Copy Curve From' : 'Start From'}
+      {!profile && <SheetPickerRow label="Type" value={mode} onChange={setMode}
+        options={[{ label: '10-Band Graphic', value: 'graphic' }, { label: 'Parametric', value: 'parametric' }]} />}
+      {!parametric && <SheetPickerRow label={modified ? 'Curve' : profile ? 'Copy Curve From' : 'Start From'}
         value={modified || options.some(o => o.value === source) ? source : 'off'}
-        options={modified ? [{ label: 'Modified', value: 'modified' }, ...options] : options} onChange={load} />
-      {samePort && <Toggle isOn={preview} onIsOnChange={setPreview} modifiers={[tint(colors.accent)]}><Text>Live Preview</Text></Toggle>}
+        options={modified ? [{ label: 'Modified', value: 'modified' }, ...options] : options} onChange={load} />}
+      <PreviewToggles editor={editor} />
     </Section>
-    <CustomEqualizer setting={draft} onChange={next => { setSource('modified'); setDraft(next); }} />
-    {profile && <Section><Button label="Delete Profile" role="destructive" onPress={remove} modifiers={[disabled(change.isPending)]} /></Section>}
-    <SheetAction title="Save Profile" confirms onPress={save} disabled={!input.success || unchanged || duplicate || change.isPending} />
+    {parametric ? <ParametricEqualizerSection curve={parametricDraft} onChange={setParametricDraft} />
+      : <CustomEqualizer setting={draft} onChange={next => { setSource('modified'); setDraft(next); }} />}
+    {profile && <Section><Button label="Delete Profile" role="destructive" onPress={remove} modifiers={[disabled(editor.pending)]} /></Section>}
+    <SheetAction title="Save Profile" confirms onPress={editor.save} disabled={!editor.canSave} />
   </SheetPage>;
 }
 
@@ -340,30 +284,4 @@ function CustomEqualizer({ setting, onChange, saveAsProfile }: {
     </Section>
     <Section><Button label="Reset" onPress={() => change({ bandsDb: bandsDb.map(() => 0), preampDb: null })} modifiers={[disabled(untouched)]} /></Section>
   </>;
-}
-
-/**
- * One band's slider, with its frequency on the left and its gain on the right, in half
- * decibels; `note` goes under the label (the preamp's "Automatic"), so every slider is as wide.
- */
-function GainSlider({ label, spoken, value, min, max, note, stacked, onChange }: {
-  label: string; spoken: string; value: number; min: number; max: number; note?: string;
-  stacked: boolean; onChange: (value: number) => void;
-}) {
-  const colors = useColors();
-  const text = formatGain(value);
-  const caption = <VStack alignment="leading" spacing={1} modifiers={stacked ? [] : [frame({ width: 66, alignment: 'leading' })]}>
-    <Text modifiers={[font({ textStyle: 'subheadline' }), monospacedDigit()]}>{label}</Text>
-    {note && <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.muted)]}>{note}</Text>}
-  </VStack>;
-  const gain = <Text modifiers={[font({ textStyle: 'subheadline' }), monospacedDigit(), foregroundStyle(colors.muted),
-    ...(stacked ? [] : [frame({ width: 62, alignment: 'trailing' })])]}>{text}</Text>;
-  const slider = <Slider value={value} min={min} max={max} step={0.5} onValueChange={onChange}
-    modifiers={[tint(colors.accent), accessibilityLabel(spoken), accessibilityValue(`${note ? `${note}, ` : ''}${text.replace('−', 'minus ')}`)]} />;
-  return stacked
-    ? <VStack alignment="leading" spacing={6}>
-      <HStack spacing={8}>{caption}<Spacer minLength={8} />{gain}</HStack>
-      {slider}
-    </VStack>
-    : <HStack spacing={10}>{caption}{slider}{gain}</HStack>;
 }

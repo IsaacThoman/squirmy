@@ -44,9 +44,17 @@ internal class AudioItem : Record {
   @Field val autoplay: Boolean = false
 }
 
+internal data class ParametricFilter(
+  @Field val type: String = "peaking",
+  @Field val frequencyHz: Double = 1000.0,
+  @Field val gainDb: Double = 0.0,
+  @Field val q: Double = 1.0,
+) : Record
+
 internal data class EqualizerCurve(
   @Field val bandsDb: List<Double> = emptyList(),
   @Field val preampDb: Double = 0.0,
+  @Field val filters: List<ParametricFilter> = emptyList(),
 ) : Record
 
 internal data class NowPlayingItem(

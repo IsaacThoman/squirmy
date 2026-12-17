@@ -15,6 +15,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sinh
+import kotlin.math.sqrt
 
 private fun linear(db: Double) = 10.0.pow(db / 20)
 
@@ -91,7 +92,7 @@ internal class PlaybackDsp : BaseAudioProcessor() {
 }
 
 internal class Equalizer(curve: EqualizerCurve?, rate: Int, channels: Int) {
-  private val preamp = linear(curve?.preampDb?.coerceIn(-12.0, 12.0) ?: 0.0)
+  private val preamp = linear(curve?.preampDb?.takeIf { it.isFinite() }?.coerceIn(-24.0, 12.0) ?: 0.0)
   private val frequencies = List(10) { 31.25 * 2.0.pow(it) }.takeWhile { it < rate * 0.45 }
   private val filters = design(curve, rate)
   private val z1 = Array(channels) { DoubleArray(filters.size) }
@@ -109,9 +110,11 @@ internal class Equalizer(curve: EqualizerCurve?, rate: Int, channels: Int) {
     return value * preamp
   }
 
-  /** Match the Apple engine's octave bandwidth and solve for the gain at each band's center. */
+  /** Match the Apple engine's parametric RBJ biquads or 10-band octave solver. */
   private fun design(curve: EqualizerCurve?, rate: Int): List<DoubleArray> {
-    val targets = frequencies.mapIndexed { index, _ -> curve?.bandsDb?.getOrNull(index)?.coerceIn(-12.0, 12.0) ?: 0.0 }
+    if (curve == null || rate <= 0) return emptyList()
+    if (curve.filters.isNotEmpty()) return designParametric(curve.filters, rate)
+    val targets = frequencies.mapIndexed { index, _ -> curve.bandsDb.getOrNull(index)?.coerceIn(-12.0, 12.0) ?: 0.0 }
     if (targets.all { it == 0.0 }) return emptyList()
     val angles = frequencies.map { 2 * PI * it / rate }
     fun peaking(angle: Double, db: Double): DoubleArray {
@@ -140,6 +143,58 @@ internal class Equalizer(curve: EqualizerCurve?, rate: Int, channels: Int) {
       gains = gains.zip(solve(interaction, error), Double::plus)
     }
     return angles.mapIndexed { index, angle -> peaking(angle, gains[index].coerceIn(-24.0, 24.0)) }
+  }
+
+  private fun designParametric(filters: List<ParametricFilter>, rate: Int): List<DoubleArray> {
+    val nyquistLimit = rate * 0.49
+    val sections = ArrayList<DoubleArray>(minOf(filters.size, 20))
+    for (filter in filters) {
+      if (sections.size >= 20) break
+      if (!filter.frequencyHz.isFinite() || !filter.gainDb.isFinite() || !filter.q.isFinite()) continue
+      if (filter.gainDb == 0.0 || filter.q <= 0.0 || filter.frequencyHz <= 0.0 || filter.frequencyHz >= nyquistLimit) continue
+      val a = 10.0.pow(filter.gainDb / 40.0)
+      val w0 = 2.0 * PI * filter.frequencyHz / rate
+      val cosW0 = cos(w0)
+      val sinW0 = sin(w0)
+      val alpha = sinW0 / (2.0 * filter.q)
+      val section = when (filter.type) {
+        "peaking" -> {
+          val a0 = 1.0 + alpha / a
+          doubleArrayOf(
+            (1.0 + alpha * a) / a0,
+            (-2.0 * cosW0) / a0,
+            (1.0 - alpha * a) / a0,
+            (-2.0 * cosW0) / a0,
+            (1.0 - alpha / a) / a0,
+          )
+        }
+        "lowshelf" -> {
+          val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+          val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+          doubleArrayOf(
+            (a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0,
+            (2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) / a0,
+            (a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0,
+            (-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) / a0,
+            ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0,
+          )
+        }
+        "highshelf" -> {
+          val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+          val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+          doubleArrayOf(
+            (a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0,
+            (-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) / a0,
+            (a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0,
+            (2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) / a0,
+            ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0,
+          )
+        }
+        else -> continue
+      }
+      sections.add(section)
+    }
+    return sections
   }
 
   private fun solve(matrix: List<DoubleArray>, vector: List<Double>): List<Double> {

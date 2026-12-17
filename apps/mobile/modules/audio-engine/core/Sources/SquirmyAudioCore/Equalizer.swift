@@ -1,10 +1,33 @@
 import Accelerate
 import Foundation
 
-/// What the equalizer is set to: a gain for each of `Equalizer.frequencies` and the preamp, in dB.
+/// The biquad shape of one section in a parametric equalizer curve.
+enum ParametricFilterType: String, Equatable {
+  case peaking
+  case lowshelf
+  case highshelf
+}
+
+/// One biquad section of a parametric equalizer curve (e.g. AutoEq or Equalizer APO).
+struct ParametricFilter: Equatable {
+  var type: ParametricFilterType
+  var frequencyHz: Double
+  var gainDb: Double
+  var q: Double
+}
+
+/// What the equalizer is set to: either a gain for each of `Equalizer.frequencies`, or
+/// arbitrary parametric biquad filters, plus the preamp in dB.
 struct EqualizerCurve: Equatable {
   var bandsDb: [Float]
   var preampDb: Float
+  var filters: [ParametricFilter]
+
+  init(bandsDb: [Float] = [], preampDb: Float = 0, filters: [ParametricFilter] = []) {
+    self.bandsDb = bandsDb
+    self.preampDb = preampDb
+    self.filters = filters
+  }
 }
 
 /**
@@ -103,7 +126,14 @@ struct Equalizer {
 
   /// A flat curve with no preamp is no curve: it lets the samples through.
   private func normalized(_ curve: EqualizerCurve?) -> EqualizerCurve? {
-    guard let curve, curve.preampDb != 0 || curve.bandsDb.contains(where: { $0 != 0 }) else { return nil }
+    guard let curve else { return nil }
+    let hasPreamp = curve.preampDb.isFinite && curve.preampDb != 0
+    let hasBands = curve.filters.isEmpty && curve.bandsDb.contains(where: { $0.isFinite && $0 != 0 })
+    let hasFilters = curve.filters.contains(where: {
+      $0.gainDb.isFinite && $0.frequencyHz.isFinite && $0.q.isFinite
+        && $0.gainDb != 0 && $0.q > 0 && $0.frequencyHz > 0 && $0.frequencyHz < sampleRate * 0.49
+    })
+    guard hasPreamp || hasBands || hasFilters else { return nil }
     return curve
   }
 
@@ -120,20 +150,22 @@ struct Equalizer {
 /// One way through the equalizer: its filters (none for flat), their state for each channel,
 /// and the preamp.
 private struct Path {
-  static let dry = Path(cascade: nil, gain: 1, delays: [[], []])
+  static let dry = Path(cascade: nil, gain: 1, delays: [[], []], isParametric: false)
 
   var cascade: Cascade?
   var gain: Float
   /// For each channel, `vDSP_biquad`'s delay line: the last two values into and out of each
   /// section, oldest first (`2 * sections + 2`).
   var delays: [[Float]]
+  var isParametric: Bool
 
   var isDry: Bool { cascade == nil && gain == 1 }
 
-  init(cascade: Cascade?, gain: Float, delays: [[Float]]) {
+  init(cascade: Cascade?, gain: Float, delays: [[Float]], isParametric: Bool) {
     self.cascade = cascade
     self.gain = gain
     self.delays = delays
+    self.isParametric = isParametric
   }
 
   /// The path for `curve`. Continuing `old`: with its filters' state where the sections match,
@@ -143,11 +175,15 @@ private struct Path {
       self = .dry
       return
     }
-    let sections = EqualizerDesign.sections(curve.bandsDb, sampleRate: sampleRate)
+    isParametric = !curve.filters.isEmpty
+    let sections = isParametric
+      ? EqualizerDesign.parametricSections(curve.filters, sampleRate: sampleRate)
+      : EqualizerDesign.sections(curve.bandsDb, sampleRate: sampleRate)
     cascade = sections.isEmpty ? nil : Cascade(sections)
-    gain = powf(10, curve.preampDb / 20)
+    let preampDb = curve.preampDb.isFinite ? max(-24, min(12, curve.preampDb)) : 0
+    gain = powf(10, preampDb / 20)
     let length = 2 * sections.count + 2
-    if let old, old.cascade?.count == sections.count, !sections.isEmpty {
+    if let old, old.isParametric == isParametric, old.cascade?.count == sections.count, !sections.isEmpty {
       delays = old.delays
     } else {
       delays = (0..<2).map { side in
@@ -219,6 +255,55 @@ enum EqualizerDesign {
   private static let highest = 0.45
   /// The gain the interaction between the filters is measured at.
   private static let probeDb = 6.0
+
+  /// `[b0, b1, b2, a1, a2]` for each active parametric filter, normalized to `a0 = 1`.
+  /// Uses the RBJ audio EQ cookbook formulas with Q (`alpha = sin(w0) / (2 * Q)`), matching
+  /// Equalizer APO / AutoEq.
+  static func parametricSections(_ filters: [ParametricFilter], sampleRate: Double) -> [[Double]] {
+    guard sampleRate > 0 else { return [] }
+    let nyquistLimit = sampleRate * 0.49
+    return filters.compactMap { filter in
+      guard filter.frequencyHz.isFinite, filter.gainDb.isFinite, filter.q.isFinite,
+        filter.gainDb != 0, filter.q > 0, filter.frequencyHz > 0, filter.frequencyHz < nyquistLimit
+      else { return nil }
+      let a = pow(10, filter.gainDb / 40)
+      let w0 = 2 * Double.pi * filter.frequencyHz / sampleRate
+      let cosW0 = cos(w0)
+      let sinW0 = sin(w0)
+      let alpha = sinW0 / (2 * filter.q)
+      switch filter.type {
+      case .peaking:
+        let a0 = 1 + alpha / a
+        return [
+          (1 + alpha * a) / a0,
+          (-2 * cosW0) / a0,
+          (1 - alpha * a) / a0,
+          (-2 * cosW0) / a0,
+          (1 - alpha / a) / a0,
+        ]
+      case .lowshelf:
+        let twoSqrtAAlpha = 2 * sqrt(a) * alpha
+        let a0 = (a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha
+        return [
+          (a * ((a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha)) / a0,
+          (2 * a * ((a - 1) - (a + 1) * cosW0)) / a0,
+          (a * ((a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha)) / a0,
+          (-2 * ((a - 1) + (a + 1) * cosW0)) / a0,
+          ((a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha) / a0,
+        ]
+      case .highshelf:
+        let twoSqrtAAlpha = 2 * sqrt(a) * alpha
+        let a0 = (a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha
+        return [
+          (a * ((a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha)) / a0,
+          (-2 * a * ((a - 1) + (a + 1) * cosW0)) / a0,
+          (a * ((a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha)) / a0,
+          (2 * ((a - 1) - (a + 1) * cosW0)) / a0,
+          ((a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha) / a0,
+        ]
+      }
+    }
+  }
 
   /// `[b0, b1, b2, a1, a2]` for each band in use, normalized to `a0 = 1`. Empty for a flat curve.
   static func sections(_ bandsDb: [Float], sampleRate: Double) -> [[Double]] {

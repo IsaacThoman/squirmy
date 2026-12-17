@@ -1,7 +1,7 @@
-import type { EqualizerProfile } from '@squirmy/contracts'
+import { isParametricEqualizerProfile, type EqualizerProfile } from '@squirmy/contracts'
 import { useSyncExternalStore } from 'react'
 import { CROSSFADE_SECONDS } from './engine/crossfade-engine'
-import { DEFAULT_EQUALIZER, parseEqualizer, type Equalizer } from './engine/equalizer'
+import { DEFAULT_EQUALIZER, FLAT, parseEqualizer, type Equalizer, type EqualizerCurve } from './engine/equalizer'
 
 /** Named curves live in the account. The choice and any work in progress stay with the output. */
 export type EqualizerChoice = { local: Equalizer; profileId?: string; draft?: Equalizer }
@@ -21,7 +21,11 @@ export type AudioSettings = {
 export const AUDIO_STORAGE_KEY = 'squirmy.audio'
 const DEFAULTS: AudioSettings = { equalizer: DEFAULT_EQUALIZER, equalizers: {}, outputDevice: '', crossfadeSeconds: 0, smartTransitions: false }
 
+/** Flat curve used to bypass any saved EQ during a live preview (A/B toggle). */
+export const BYPASS_EQUALIZER_CURVE: EqualizerCurve = { mode: 'parametric', filters: [], preampDb: 0 }
+
 let current: AudioSettings = DEFAULTS
+let equalizerPreview: EqualizerCurve | null = null
 let started = false
 const listeners = new Set<() => void>()
 
@@ -45,9 +49,33 @@ export function outputEqualizer(settings: AudioSettings, key: string, profiles?:
   const choice = settings.equalizers[key] ?? { local: settings.equalizer }
   const profile = profiles?.find(item => item.id === choice.profileId)
   const equalizer: Equalizer = choice.draft ?? (profile
-    ? { preset: 'custom', custom: profile.bandsDb, preampDb: profile.preampDb }
+    ? isParametricEqualizerProfile(profile)
+      ? {
+          preset: 'custom',
+          mode: 'parametric',
+          custom: FLAT,
+          filters: profile.filters,
+          preampDb: profile.preampDb,
+          source: profile.source ?? null,
+        }
+      : { preset: 'custom', custom: profile.bandsDb, preampDb: profile.preampDb }
     : choice.profileId ? { ...choice.local, preset: 'off' } : choice.local)
   return { choice, profile, equalizer }
+}
+
+/** Transient in-memory curve for live auditioning; null returns playback to the saved output setting. */
+export function getEqualizerPreview(): EqualizerCurve | null {
+  return equalizerPreview
+}
+
+/** Auditions `curve` live without writing to storage. Pass `null` to stop previewing. */
+export function setEqualizerPreview(curve: EqualizerCurve | null): void {
+  equalizerPreview = curve
+  for (const listener of listeners) listener()
+}
+
+export function useEqualizerPreview(): EqualizerCurve | null {
+  return useSyncExternalStore(subscribeAudioSettings, getEqualizerPreview, () => null)
 }
 
 export function setOutputEqualizer(key: string, choice: EqualizerChoice) {
@@ -111,6 +139,7 @@ export function subscribeAudioSettings(listener: () => void): () => void {
 /** Reads the stored settings again, as a new page would (tests). */
 export function reloadAudioSettings() {
   current = read()
+  equalizerPreview = null
   for (const listener of listeners) listener()
 }
 

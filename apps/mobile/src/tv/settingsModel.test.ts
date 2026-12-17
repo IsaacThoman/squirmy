@@ -1,5 +1,6 @@
 import type { ScrobbleService, UserSettings } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
+import { chooseEqualizer, defaultEqualizer, equalizerChoices, equalizerCurve, equalizerLabel } from '../player/engine/equalizer';
 import {
   canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue,
 } from './settingsModel';
@@ -63,6 +64,17 @@ describe('isChoice', () => {
     expect(isChoice(undefined)).toBe(false);
     // The device's own are not the account's.
     expect(isChoice('equalizer')).toBe(false);
+  });
+
+  it('offers synced parametric EQ on Apple TV without the custom editor and resolves the selected filters', () => {
+    const filters = [{ type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.7 }];
+    const profile = { id: '01955032-ff35-7000-8000-5433a59dcd46', name: 'Headphones', mode: 'parametric' as const, filters, preampDb: -6 };
+    const choices = equalizerChoices([profile], false);
+    expect(choices).toContainEqual({ label: profile.name, value: profile.id });
+    expect(choices.some(choice => choice.value === 'custom')).toBe(false);
+    const selected = chooseEqualizer(defaultEqualizer, profile.id);
+    expect(equalizerLabel(selected, [profile])).toBe(profile.name);
+    expect(equalizerCurve(selected, [profile])).toEqual({ bandsDb: [], filters, preampDb: -6 });
   });
 
   it('knows the settings that belong to the device', () => {

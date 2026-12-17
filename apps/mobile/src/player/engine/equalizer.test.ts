@@ -1,7 +1,10 @@
+import { automaticParametricPreamp } from '@squirmy/client-core';
+import type { ParametricEqualizerProfile, ParametricFilter } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  automaticPreamp, clampGain, defaultEqualizer, equalizerBands, equalizerChoices, equalizerCurve, equalizerOptions, formatGain, readEqualizer,
-  tvEqualizerOptions, type EqualizerSetting,
+  automaticPreamp, chooseEqualizer, clampGain, defaultEqualizer, editableCurve, editableParametricCurve, equalizerBands,
+  equalizerChoices, equalizerCurve, equalizerOptions, formatGain, parametricPreview, readEqualizer, tvEqualizerOptions,
+  type EqualizerSetting,
 } from './equalizer';
 
 const custom = (bandsDb: number[], preampDb: number | null = null): EqualizerSetting => ({ preset: 'custom', custom: { bandsDb, preampDb } });
@@ -28,6 +31,50 @@ describe('equalizerCurve', () => {
     expect(equalizerCurve(custom(equalizerBands.map(() => 0)))).toBeNull();
     expect(equalizerCurve(custom(equalizerBands.map(() => 0), -3))).toEqual({ bandsDb: equalizerBands.map(() => 0), preampDb: -3 });
   });
+
+  it('builds a native parametric curve with automatic or explicit preamp and drops bypassed filters', () => {
+    const filters: ParametricFilter[] = [
+      { type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.7 },
+      { type: 'peaking', frequencyHz: 1403, gainDb: -2.8, q: 1.83, enabled: true },
+      { type: 'peaking', frequencyHz: 3000, gainDb: 4, q: 2, enabled: false },
+      { type: 'highshelf', frequencyHz: 10000, gainDb: 0, q: 0.7 },
+    ];
+    const auto = equalizerCurve(parametricPreview(filters));
+    expect(auto).toEqual({
+      bandsDb: [],
+      preampDb: automaticParametricPreamp(filters),
+      filters: [
+        { type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.7 },
+        { type: 'peaking', frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+      ],
+    });
+    expect(equalizerCurve(parametricPreview(filters, -6.2))?.preampDb).toBe(-6.2);
+    // All filters disabled or zero gain with auto preamp collapses to null (bypass).
+    expect(equalizerCurve(parametricPreview([{ type: 'peaking', frequencyHz: 1000, gainDb: 5, q: 1, enabled: false }]))).toBeNull();
+    // Explicit preamp without active filters still applies attenuation.
+    expect(equalizerCurve(parametricPreview([], -4))).toEqual({ bandsDb: [], preampDb: -4, filters: [] });
+  });
+
+  it('resolves parametric and graphic profiles when profiles are supplied', () => {
+    const hd600: ParametricEqualizerProfile = {
+      id: '01955032-ff35-7000-8000-5433a59dcd99',
+      name: 'HD 600 (Oratory1990)',
+      mode: 'parametric',
+      filters: [{ type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 }],
+      preampDb: -5.8,
+      source: 'oratory1990',
+    };
+    const chosen = chooseEqualizer(defaultEqualizer, hd600.id);
+    expect(equalizerCurve(chosen, [hd600])).toEqual({
+      bandsDb: [],
+      preampDb: -5.8,
+      filters: [{ type: 'lowshelf', frequencyHz: 105, gainDb: 5.5, q: 0.71 }],
+    });
+    expect(editableCurve(chosen, [hd600])).toEqual({ bandsDb: equalizerBands.map(() => 0), preampDb: null });
+    expect(editableParametricCurve(chosen, [hd600])).toEqual({
+      filters: hd600.filters, preampDb: -5.8, source: 'oratory1990',
+    });
+  });
 });
 
 describe('readEqualizer', () => {
@@ -48,6 +95,16 @@ describe('readEqualizer', () => {
 
   it('keeps gains in range, in half decibels', () => {
     expect(readEqualizer(custom([40, -40, 0.3, 0.26, 0, 0, 0, 0, 0, 0], 99)).custom).toEqual({ bandsDb: [12, -12, 0.5, 0.5, 0, 0, 0, 0, 0, 0], preampDb: 6 });
+  });
+
+  it('sanitizes stored parametric fields and drops invalid ones without affecting legacy settings', () => {
+    const valid = parametricPreview([{ type: 'peaking', frequencyHz: 1000, gainDb: -3, q: 1.4 }], -30, 'AutoEq');
+    expect(readEqualizer(valid).parametric).toEqual({
+      filters: [{ type: 'peaking', frequencyHz: 1000, gainDb: -3, q: 1.4 }],
+      preampDb: -24,
+      source: 'AutoEq',
+    });
+    expect(readEqualizer({ ...defaultEqualizer, parametric: { filters: 'bad' } })).toEqual(defaultEqualizer);
   });
 });
 
