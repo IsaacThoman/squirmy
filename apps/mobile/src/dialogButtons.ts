@@ -11,7 +11,7 @@ export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void; s
 const plainWords = new Set([
   'Account', 'Activity', 'Add', 'Again', 'Album', 'All', 'Another', 'Anyway', 'Boost', 'Browser', 'Cache', 'Code', 'Content',
   'Device', 'Download', 'Downloads', 'Edge', 'Equalizer', 'History', 'In', 'Limit', 'Listening', 'Loudness', 'Night', 'Out', 'Passkey',
-  'Playlist', 'Quality', 'Reducer', 'Rules', 'Saver', 'Second', 'Seconds', 'Song', 'Speaker', 'Transitions', 'Up', 'Upload', 'Uploads',
+  'Playlist', 'Quality', 'Reducer', 'Repeat', 'Rules', 'Saver', 'Second', 'Seconds', 'Song', 'Speaker', 'Transitions', 'Up', 'Upload', 'Uploads',
 ]);
 
 /**

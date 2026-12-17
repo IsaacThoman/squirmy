@@ -132,6 +132,9 @@ vi.mock('../player/engine/output', () => ({
 vi.mock('../player/queueHeaders', () => ({
   queueHeaderOptions: [], setQueueHeaderMode: vi.fn(), useQueueHeaderMode: () => 'top',
 }));
+vi.mock('../player/transportModes', () => ({
+  setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
+}));
 vi.mock('../SheetUI', () => ({
   SheetPickerRow: ({ label }: { label: string }) => <div>{label}</div>,
   SheetAction: ({ title, onPress, disabled }: { title: string; onPress: () => void; disabled: boolean }) =>
@@ -402,6 +405,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Equalizer' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Crossfade' })).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByText('Adaptive Quality')).toBeTruthy();
     expect(screen.getByText('Star Ratings')).toBeTruthy();
     expect(screen.getByText('All Server Music')).toBeTruthy();
@@ -428,6 +432,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Equalizer' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Crossfade' })).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByText('Wi-Fi')).toBeTruthy();
     expect(screen.getByText('Cellular')).toBeTruthy();
     expect(screen.getByText('Adaptive Quality')).toBeTruthy();

@@ -14,6 +14,7 @@ import {
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
+import { setShowTransportModes, transportModesLabel, transportModesSupporting, useShowTransportModes } from '../player/transportModes';
 import { audioFormatRules, audioFormatSummary } from '../audioFormats';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { useAccount } from './AccountProvider';
@@ -67,6 +68,7 @@ export function SettingsScreen() {
   // Beside a crossfade that is on, which they shape.
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
+  const showTransportModes = useShowTransportModes();
 
   return <SettingsPage title="Settings" onBack={() => closeSheet(router)}>
     {settings ? <>
@@ -85,6 +87,8 @@ export function SettingsScreen() {
         {crossfadeAvailable && <ChoiceItem headline="Crossfade" value={crossfade} options={crossfadeOptions} note={crossfadeNote} onChange={setCrossfade} stops />}
         {smartAvailable && <SwitchItem headline={smartTransitionsLabel} supporting={copy.smartTransitions}
           value={smartTransitions} onChange={setSmartTransitions} />}
+        <SwitchItem headline={transportModesLabel} supporting={transportModesSupporting}
+          value={showTransportModes} onChange={setShowTransportModes} />
       </SettingsSection>
       {equalizerAvailable && equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
       <SettingsSection title="Streaming quality">

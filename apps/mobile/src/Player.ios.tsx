@@ -20,7 +20,7 @@ import {
   grab, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes, usePlaybackOutput,
   usePosition, usePositionClock, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
@@ -31,6 +31,7 @@ import { useStatusLines } from './player/usePlaybackStatus';
 import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { coversScreen } from './player/covers';
+import { useShowTransportModes } from './player/transportModes';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
@@ -934,6 +935,7 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
   const outputName = detached ? DETACHED_LABEL : routed ? route.name : output.name;
   const actions = usePlaybackActions();
   const loading = useLoading();
+  const showModes = useShowTransportModes();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   const control = (run: () => void) => () => {
     selectionFeedback();
@@ -943,7 +945,8 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
       <Scrubber key={entryId ?? 'none'} large={large} />
-      <View style={[styles.transportButtons, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
+      <View style={[styles.transportButtons, showModes && styles.transportButtonsWithModes, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
+        {showModes && <TransportShuffleButton large={large} />}
         <PlayerButton icon="backward.fill" label="Previous track" size={large ? 34 : 27} onPress={control(actions.previous)} />
         <PlayerButton
           icon={playing ? 'pause.fill' : 'play.fill'}
@@ -955,6 +958,7 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
           style={[styles.primaryButton, compact && styles.primaryButtonCompact, large && styles.primaryButtonLarge]}
         />
         <PlayerButton icon="forward.fill" label="Next track" size={large ? 34 : 27} onPress={control(actions.next)} />
+        {showModes && <TransportRepeatButton large={large} />}
       </View>
       {/* Choose the sound output in the device sheet. */}
       <View style={styles.volumeRow}>
@@ -998,6 +1002,39 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
       </View>
     </View>
   );
+}
+
+/** Shuffle in the transport row; reads modes alone so toggling never re-renders the transport. */
+function TransportShuffleButton({ large }: { large: boolean }) {
+  const colors = useColors();
+  const { shuffle } = usePlaybackModes();
+  const actions = usePlaybackActions();
+  return <PlayerButton
+    icon="shuffle"
+    label="Shuffle"
+    selected={shuffle}
+    filled={shuffle}
+    size={large ? 24 : 20}
+    color={colors.muted}
+    onPress={() => { selectionFeedback(); actions.toggleShuffle(); }}
+  />;
+}
+
+/** Repeat in the transport row (off, all, one). */
+function TransportRepeatButton({ large }: { large: boolean }) {
+  const colors = useColors();
+  const { repeat } = usePlaybackModes();
+  const actions = usePlaybackActions();
+  const active = repeat !== 'off';
+  return <PlayerButton
+    icon={repeat === 'one' ? 'repeat.1' : 'repeat'}
+    label={repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'Repeat'}
+    selected={active}
+    filled={active}
+    size={large ? 24 : 20}
+    color={colors.muted}
+    onPress={() => { selectionFeedback(); actions.cycleRepeat(); }}
+  />;
 }
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
@@ -1051,6 +1088,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // The format pill, a little taller than the times, centred on their line.
   timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
+  // Aligns the outer 36 pt active circles flush with the scrubber edges while keeping 44 pt targets.
+  transportButtonsWithModes: { justifyContent: 'space-between', marginHorizontal: -4 },
   primaryButton: { width: 66, height: 66 },
   primaryButtonCompact: { width: 56, height: 56 },
   primaryButtonLarge: { width: 80, height: 80 },
