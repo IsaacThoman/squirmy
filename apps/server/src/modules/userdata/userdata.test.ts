@@ -559,6 +559,58 @@ describe('userdata', () => {
       expect(errorCode(await create('   '), 400)).toBe('invalid_request')
       expect(body(await call(user, { url: '/me/settings' }), UserSettings).equalizerProfiles).toEqual(profiles)
     })
+
+    it('creates, updates, reads, and deletes parametric EQ profiles alongside graphic profiles and rejects invalid filters', async () => {
+      const user = await signIn()
+      const graphic = body(await call(user, { method: 'POST', url, payload: input }), UserSettings).equalizerProfiles![0]!
+      const parametricInput = {
+        name: 'Sennheiser HD 650',
+        mode: 'parametric' as const,
+        filters: [
+          { type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.7 },
+          { type: 'peaking' as const, frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+          { type: 'highshelf' as const, frequencyHz: 8000, gainDb: 3.2, q: 0.71, enabled: false },
+        ],
+        preampDb: -16.5,
+        source: 'oratory1990',
+      }
+      const created = body(await call(user, { method: 'POST', url, payload: parametricInput }), UserSettings).equalizerProfiles!
+      expect(created).toHaveLength(2)
+      const parametric = created[1]!
+      expect(parametric).toEqual({ ...parametricInput, id: parametric.id })
+
+      const target = `${url}/${parametric.id}`
+      const updatedInput = {
+        ...parametricInput,
+        name: 'HD 650 (Warm)',
+        filters: parametricInput.filters.slice(0, 2),
+        preampDb: null,
+        source: null,
+      }
+      expect(body(await call(user, { method: 'PUT', url: target, payload: updatedInput }), UserSettings).equalizerProfiles)
+        .toEqual([graphic, { ...updatedInput, id: parametric.id }])
+      expect(body(await call(user, { url: '/me/settings' }), UserSettings).equalizerProfiles)
+        .toEqual([graphic, { ...updatedInput, id: parametric.id }])
+
+      // Rejects too many filters (> 20) and out-of-range frequency, gain, Q, or preampDb.
+      const validFilter = { type: 'peaking' as const, frequencyHz: 1000, gainDb: 2, q: 1.41 }
+      for (const bad of [
+        { ...parametricInput, name: 'Too many', filters: Array(21).fill(validFilter) },
+        { ...parametricInput, name: 'Low freq', filters: [{ ...validFilter, frequencyHz: 5 }] },
+        { ...parametricInput, name: 'High freq', filters: [{ ...validFilter, frequencyHz: 25_000 }] },
+        { ...parametricInput, name: 'High gain', filters: [{ ...validFilter, gainDb: 25 }] },
+        { ...parametricInput, name: 'Low Q', filters: [{ ...validFilter, q: 0.05 }] },
+        { ...parametricInput, name: 'High Q', filters: [{ ...validFilter, q: 25 }] },
+        { ...parametricInput, name: 'Low preamp', preampDb: -25 },
+        { ...parametricInput, name: 'High preamp', preampDb: 13 },
+      ]) {
+        expect(errorCode(await call(user, { method: 'POST', url, payload: bad }), 400)).toBe('invalid_request')
+      }
+
+      // Deleting the parametric profile leaves the graphic profile intact.
+      expect(body(await call(user, { method: 'DELETE', url: target }), UserSettings).equalizerProfiles).toEqual([graphic])
+      expect(body(await call(user, { url: '/me/settings' }), UserSettings).equalizerProfiles).toEqual([graphic])
+    })
   })
 
   describe('settings', () => {

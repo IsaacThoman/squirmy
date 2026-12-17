@@ -103,16 +103,63 @@ const StoredAudioFormats = z.preprocess(
   z.array(AudioFormatRule),
 )
 
+export const ParametricFilterType = z.enum(['peaking', 'lowshelf', 'highshelf'])
+export type ParametricFilterType = z.infer<typeof ParametricFilterType>
+
+/** One biquad section of a parametric equalizer profile (e.g. AutoEq or Equalizer APO). */
+export const ParametricFilter = z.object({
+  type: ParametricFilterType,
+  frequencyHz: z.number().min(10).max(24_000),
+  gainDb: z.number().min(-24).max(24),
+  q: z.number().min(0.1).max(20),
+  /** Omitted or true applies the filter; false keeps its parameters while bypassing it. */
+  enabled: z.boolean().optional(),
+})
+export type ParametricFilter = z.infer<typeof ParametricFilter>
+
+/** Most filters in one parametric equalizer profile. */
+export const MAX_PARAMETRIC_FILTERS = 20
+
+const EqualizerProfileName = z.string().trim().min(1).max(60).regex(/^[^\p{Cc}\p{Cs}]+$/u)
+const EqualizerProfileSource = z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cs}]+$/u)
+
 /** Ten bands from 31 Hz to 16 kHz. A null preamp follows the largest boost. */
-export const EqualizerProfileInput = z.object({
-  name: z.string().trim().min(1).max(60).regex(/^[^\p{Cc}\p{Cs}]+$/u),
+export const GraphicEqualizerProfileInput = z.object({
+  name: EqualizerProfileName,
   bandsDb: z.array(z.number().min(-12).max(12)).length(10),
   preampDb: z.number().min(-12).max(6).nullable(),
 })
+export type GraphicEqualizerProfileInput = z.infer<typeof GraphicEqualizerProfileInput>
+
+/** Arbitrary peaking and shelf filters for headphone correction (AutoEq) or custom parametric EQ. */
+export const ParametricEqualizerProfileInput = z.object({
+  name: EqualizerProfileName,
+  mode: z.literal('parametric'),
+  filters: z.array(ParametricFilter).max(MAX_PARAMETRIC_FILTERS),
+  preampDb: z.number().min(-24).max(12).nullable(),
+  /** Optional provenance label, e.g. measurement source for an AutoEq preset. */
+  source: EqualizerProfileSource.nullable().optional(),
+})
+export type ParametricEqualizerProfileInput = z.infer<typeof ParametricEqualizerProfileInput>
+
+export const EqualizerProfileInput = z.union([GraphicEqualizerProfileInput, ParametricEqualizerProfileInput])
 export type EqualizerProfileInput = z.infer<typeof EqualizerProfileInput>
 
-export const EqualizerProfile = EqualizerProfileInput.extend({ id: Id })
+export const GraphicEqualizerProfile = GraphicEqualizerProfileInput.extend({ id: Id })
+export type GraphicEqualizerProfile = z.infer<typeof GraphicEqualizerProfile>
+
+export const ParametricEqualizerProfile = ParametricEqualizerProfileInput.extend({ id: Id })
+export type ParametricEqualizerProfile = z.infer<typeof ParametricEqualizerProfile>
+
+export const EqualizerProfile = z.union([GraphicEqualizerProfile, ParametricEqualizerProfile])
 export type EqualizerProfile = z.infer<typeof EqualizerProfile>
+
+/** True when `profile` is a parametric equalizer profile rather than a ten-band graphic curve. */
+export function isParametricEqualizerProfile<T extends EqualizerProfile | EqualizerProfileInput>(
+  profile: T,
+): profile is Extract<T, { mode: 'parametric' }> {
+  return 'mode' in profile && profile.mode === 'parametric'
+}
 
 export type EqualizerProfileChange =
   | { kind: 'create'; input: EqualizerProfileInput }

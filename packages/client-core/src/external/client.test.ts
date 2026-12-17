@@ -34,6 +34,32 @@ describe('external account isolation', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('stores parametric equalizer profiles in local settings across launches without contacting the server', async () => {
+    const { connect, fetch } = setup()
+    const parametric = {
+      name: 'HD 650',
+      mode: 'parametric' as const,
+      filters: [
+        { type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.7 },
+        { type: 'peaking' as const, frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+      ],
+      preampDb: -16.5,
+      source: 'oratory1990',
+    }
+    const created = await connect().userdata.createEqualizerProfile(parametric)
+    const id = created.equalizerProfiles![0]!.id
+    expect(await connect().userdata.settings()).toMatchObject({
+      equalizerProfiles: [{ ...parametric, id }],
+    })
+    await expect(connect().userdata.createEqualizerProfile({ ...parametric, name: ' hd 650 ' })).rejects.toMatchObject({ status: 409 })
+    const updated = { ...parametric, preampDb: null, source: null }
+    await connect().userdata.updateEqualizerProfile(id, updated)
+    expect((await connect().userdata.settings()).equalizerProfiles).toEqual([{ ...updated, id }])
+    await connect().userdata.deleteEqualizerProfile(id)
+    expect((await connect().userdata.settings()).equalizerProfiles).toEqual([])
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('restores a later-page pin on page one, shows it once, and removes the saved preview on unpin', async () => {
     const { connect, saved } = setup()
     const artist = { id: '00000000-0000-8000-8000-000000000001', name: 'Late', image: null, mbid: null, inLibrary: true, blocked: false }

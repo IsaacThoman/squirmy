@@ -36,8 +36,20 @@ export type NativeItem = {
  */
 export type NativeTiming = { bpm: number | null; beatOffsetMs: number | null; audibleStartMs: number | null; audibleEndMs: number | null; introEndMs: number | null; outroStartMs: number | null };
 
-/** The equalizer's curve: a gain for each band from 31 Hz to 16 kHz, and the preamp, in dB. */
-export type NativeEqualizer = { bandsDb: number[]; preampDb: number };
+/** One biquad section of a parametric equalizer curve (Equalizer APO / AutoEq). */
+export type NativeParametricFilter = {
+  type: 'peaking' | 'lowshelf' | 'highshelf';
+  frequencyHz: number;
+  gainDb: number;
+  q: number;
+};
+
+/** The equalizer's curve: ten graphic bands or parametric filters, plus the preamp in dB. */
+export type NativeEqualizer = {
+  bandsDb: number[];
+  preampDb: number;
+  filters?: NativeParametricFilter[];
+};
 
 export type NativeStatus = {
   entryId: string | null;
@@ -146,7 +158,7 @@ export function nativePlayingBars(): ComponentType<PlayingBarsProps> | null {
   return playingBars;
 }
 
-type PlotProps = { bands: number[]; color: string; compact?: boolean };
+export type PlotProps = { bands?: number[]; points?: number[]; rangeDb?: number; color: string; compact?: boolean };
 
 /** SwiftUI preview in the iOS equalizer. Absent in older development builds. */
 export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {

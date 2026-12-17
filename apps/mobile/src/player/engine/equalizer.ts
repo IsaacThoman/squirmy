@@ -1,5 +1,9 @@
-import type { EqualizerProfile } from '@squirmy/contracts';
-import type { NativeEqualizer } from '../../../modules/audio-engine';
+import { activeParametricFilters, automaticParametricPreamp } from '@squirmy/client-core';
+import {
+  isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS, ParametricFilter as ParametricFilterSchema,
+  type EqualizerProfile, type ParametricFilter,
+} from '@squirmy/contracts';
+import type { NativeEqualizer, NativeParametricFilter } from '../../../modules/audio-engine';
 
 /**
  * The native engine's equalizer as Settings shows it: presets and a custom curve over ten
@@ -18,7 +22,18 @@ export const equalizerRangeDb = 12;
 /** How far the preamp turns everything up: a little, for curves that mostly cut. */
 export const maxPreampDb = 6;
 
+/** Preamp bounds for parametric profiles (which can hold steeper boosts than graphic bands). */
+export const minParametricPreampDb = -24;
+export const maxParametricPreampDb = 12;
+
 export type EqualizerPreset = 'off' | 'bassBoost' | 'bassReducer' | 'trebleBoost' | 'vocal' | 'lateNight' | 'custom';
+
+/** Parametric curve parameters carried by previews and resolved parametric profiles. */
+export type ParametricSetting = {
+  filters: ParametricFilter[];
+  preampDb: number | null;
+  source?: string | null;
+};
 
 /**
  * The device's equalizer: what is chosen, and the custom curve, kept when a preset is chosen
@@ -28,6 +43,7 @@ export type EqualizerSetting = {
   profileId?: string;
   preset: EqualizerPreset;
   custom: { bandsDb: number[]; preampDb: number | null };
+  parametric?: ParametricSetting;
 };
 
 const flat = (): number[] => equalizerBands.map(() => 0);
@@ -72,9 +88,40 @@ export function automaticPreamp(bandsDb: readonly number[]): number {
   return boost === 0 ? 0 : -boost;
 }
 
+function parametricCurve(parametric: { filters: readonly ParametricFilter[]; preampDb: number | null }): NativeEqualizer | null {
+  const filters: NativeParametricFilter[] = activeParametricFilters(parametric.filters).map(({ type, frequencyHz, gainDb, q }) => ({
+    type, frequencyHz, gainDb, q,
+  }));
+  const preampDb = parametric.preampDb !== null ? parametric.preampDb : automaticParametricPreamp(parametric.filters);
+  if (preampDb === 0 && filters.length === 0) return null;
+  return { bandsDb: [], preampDb, filters };
+}
+
+/** Builds a preview setting for auditioning a parametric curve (e.g. AutoEq or profile draft). */
+export function parametricPreview(
+  filters: readonly ParametricFilter[],
+  preampDb: number | null = null,
+  source: string | null = null,
+): EqualizerSetting {
+  return {
+    preset: 'custom',
+    custom: defaultEqualizer.custom,
+    parametric: { filters: [...filters], preampDb, ...(source !== null ? { source } : {}) },
+  };
+}
+
 /** The curve to hand the engine, or null when the equalizer is off (or flat, which is the same). */
-export function equalizerCurve(setting: EqualizerSetting): NativeEqualizer | null {
+export function equalizerCurve(setting: EqualizerSetting, profiles?: readonly EqualizerProfile[]): NativeEqualizer | null {
+  if (setting.profileId && profiles) {
+    const profile = profiles.find(p => p.id === setting.profileId);
+    if (!profile) return null;
+    if (isParametricEqualizerProfile(profile)) return parametricCurve(profile);
+    const preampDb = profile.preampDb !== null ? profile.preampDb : automaticPreamp(profile.bandsDb);
+    if (preampDb === 0 && profile.bandsDb.every(gain => gain === 0)) return null;
+    return { bandsDb: [...profile.bandsDb], preampDb };
+  }
   if (setting.preset === 'off') return null;
+  if (setting.parametric) return parametricCurve(setting.parametric);
   const bandsDb = setting.preset === 'custom' ? setting.custom.bandsDb : [...presetCurves[setting.preset]];
   const preampDb = setting.preset === 'custom' && setting.custom.preampDb !== null ? setting.custom.preampDb : automaticPreamp(bandsDb);
   if (preampDb === 0 && bandsDb.every(gain => gain === 0)) return null;
@@ -88,20 +135,37 @@ export function formatGain(gainDb: number): string {
   return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded).toFixed(rounded % 1 ? 1 : 0)} dB`;
 }
 
+function readParametric(raw: unknown): ParametricSetting | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { filters, preampDb, source } = raw as Partial<ParametricSetting>;
+  const parsed = ParametricFilterSchema.array().max(MAX_PARAMETRIC_FILTERS).safeParse(filters);
+  if (!parsed.success) return null;
+  const clampedPreamp = typeof preampDb === 'number' && Number.isFinite(preampDb)
+    ? Math.max(minParametricPreampDb, Math.min(maxParametricPreampDb, Math.round(preampDb * 10) / 10))
+    : null;
+  return {
+    filters: parsed.data,
+    preampDb: clampedPreamp,
+    ...(typeof source === 'string' && source.trim() ? { source: source.trim() } : source === null ? { source: null } : {}),
+  };
+}
+
 /** What was stored, or the default for anything unreadable (an older or damaged value). */
 export function readEqualizer(stored: unknown): EqualizerSetting {
   if (!stored || typeof stored !== 'object') return defaultEqualizer;
-  const { preset, custom, profileId } = stored as Partial<EqualizerSetting>;
+  const { preset, custom, profileId, parametric } = stored as Partial<EqualizerSetting>;
   const bands = custom && Array.isArray(custom.bandsDb) && custom.bandsDb.length === equalizerBands.length
     && custom.bandsDb.every(gain => typeof gain === 'number' && Number.isFinite(gain))
     ? custom.bandsDb.map(clampGain)
     : flat();
   const preamp = custom && typeof custom.preampDb === 'number' && Number.isFinite(custom.preampDb)
     ? Math.min(maxPreampDb, clampGain(custom.preampDb)) : null;
+  const parsedParametric = readParametric(parametric);
   return {
     ...(typeof profileId === 'string' && profileId ? { profileId } : {}),
     preset: preset && presetOrder.includes(preset) ? preset : 'off',
     custom: { bandsDb: bands, preampDb: preamp },
+    ...(parsedParametric ? { parametric: parsedParametric } : {}),
   };
 }
 
@@ -136,7 +200,20 @@ export function equalizerLabel(setting: EqualizerSetting, profiles: readonly Equ
 
 export function editableCurve(setting: EqualizerSetting, profiles: readonly EqualizerProfile[]) {
   const profile = profiles.find(p => p.id === setting.profileId);
-  if (profile) return { bandsDb: profile.bandsDb, preampDb: profile.preampDb };
+  if (profile) {
+    if (isParametricEqualizerProfile(profile)) return { bandsDb: flat(), preampDb: null };
+    return { bandsDb: profile.bandsDb, preampDb: profile.preampDb };
+  }
   if (setting.preset === 'custom') return setting.custom;
-  return { bandsDb: equalizerCurve(setting)?.bandsDb ?? flat(), preampDb: null };
+  const curveBands = equalizerCurve(setting)?.bandsDb;
+  return { bandsDb: curveBands && curveBands.length === equalizerBands.length ? curveBands : flat(), preampDb: null };
+}
+
+export function editableParametricCurve(setting: EqualizerSetting, profiles: readonly EqualizerProfile[]): ParametricSetting | null {
+  const profile = profiles.find(p => p.id === setting.profileId);
+  if (profile) {
+    if (!isParametricEqualizerProfile(profile)) return null;
+    return { filters: profile.filters, preampDb: profile.preampDb, source: profile.source ?? null };
+  }
+  return setting.parametric ?? null;
 }

@@ -269,9 +269,28 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun setEqualizer(curve: EqualizerCurve?) {
+    val validTypes = setOf("peaking", "lowshelf", "highshelf")
     this.curve = curve?.let {
-      EqualizerCurve(it.bandsDb.take(10).map { db -> if (db.isFinite()) db else 0.0 },
-        if (it.preampDb.isFinite()) it.preampDb else 0.0)
+      EqualizerCurve(
+        bandsDb = it.bandsDb.take(10).map { db -> if (db.isFinite()) db else 0.0 },
+        preampDb = if (it.preampDb.isFinite()) it.preampDb.coerceIn(-24.0, 12.0) else 0.0,
+        filters = it.filters.asSequence()
+          .filter { f ->
+            f.type in validTypes &&
+              f.frequencyHz.isFinite() && f.gainDb.isFinite() && f.q.isFinite() &&
+              f.frequencyHz > 0.0 && f.q > 0.0
+          }
+          .take(20)
+          .map { f ->
+            ParametricFilter(
+              type = f.type,
+              frequencyHz = f.frequencyHz.coerceIn(10.0, 24_000.0),
+              gainDb = f.gainDb.coerceIn(-24.0, 24.0),
+              q = f.q.coerceIn(0.1, 20.0),
+            )
+          }
+          .toList(),
+      )
     }
     deck.dsp.curve = this.curve
     standby?.dsp?.curve = this.curve

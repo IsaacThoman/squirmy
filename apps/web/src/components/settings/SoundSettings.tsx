@@ -24,6 +24,10 @@ const DEFAULT_DEVICE = 'default'
 export function SoundSettings({ userId, choosesOutput, external }: { userId: string; choosesOutput: boolean; external: boolean }) {
   const { crossfadeSeconds, smartTransitions } = useAudioSettings()
   const outputDevice = useOutputDevice()
+  const [outputs, setOutputs] = useOutputs()
+  const outputDeviceLabel = outputDevice
+    ? outputs?.devices.find(device => device.id === outputDevice)?.label
+    : outputs?.defaultLabel
   return (
     <>
       <AdaptiveQualitySetting />
@@ -35,8 +39,8 @@ export function SoundSettings({ userId, choosesOutput, external }: { userId: str
           <Switch id="smart-transitions" checked={smartTransitions} onCheckedChange={on => setAudioSettings({ smartTransitions: on })} />
         </Row>
       )}
-      {choosesOutput && <OutputDevice value={outputDevice} />}
-      <EqualizerSettings key={outputDevice} userId={userId} outputDevice={outputDevice} external={external} choosesOutput={choosesOutput} />
+      {choosesOutput && <OutputDevice value={outputDevice} outputs={outputs} setOutputs={setOutputs} />}
+      <EqualizerSettings key={outputDevice} userId={userId} outputDevice={outputDevice} outputDeviceLabel={outputDeviceLabel} external={external} choosesOutput={choosesOutput} />
     </>
   )
 }
@@ -62,21 +66,21 @@ function AdaptiveQualitySetting() {
   )
 }
 
-type OutputDevices = { devices: { id: string; label: string }[]; named: boolean }
+type OutputDevices = { devices: { id: string; label: string }[]; named: boolean; defaultLabel?: string }
 
 /** The audio outputs the browser names to the page. Without a permission it names none. */
 async function listOutputs(): Promise<OutputDevices> {
   const all = await navigator.mediaDevices.enumerateDevices()
   // "default" and "communications" are the system's choices, which "System default" already is.
   const outputs = all.filter(device => device.kind === 'audiooutput' && device.deviceId && device.deviceId !== 'default' && device.deviceId !== 'communications')
-  return { devices: outputs.map(device => ({ id: device.deviceId, label: device.label || 'Output device' })), named: outputs.some(device => device.label) }
+  const defaultLabel = all.find(device => device.kind === 'audiooutput' && device.deviceId === 'default')?.label.replace(/^Default\s*[-–]\s*/i, '')
+  return { devices: outputs.map(device => ({ id: device.deviceId, label: device.label })), named: outputs.some(device => device.label), defaultLabel }
 }
 
 type AudioOutputPicker = { selectAudioOutput?: () => Promise<MediaDeviceInfo> }
 
-function OutputDevice({ value }: { value: string }) {
+function useOutputs() {
   const [outputs, setOutputs] = useState<OutputDevices | null>(null)
-  const [refused, setRefused] = useState(false)
   useEffect(() => {
     const media = navigator.mediaDevices
     if (!media?.enumerateDevices) return
@@ -89,6 +93,13 @@ function OutputDevice({ value }: { value: string }) {
       media.removeEventListener?.('devicechange', refresh)
     }
   }, [])
+  return [outputs, setOutputs] as const
+}
+
+function OutputDevice({ value, outputs, setOutputs }: {
+  value: string; outputs: OutputDevices | null; setOutputs: (outputs: OutputDevices) => void
+}) {
+  const [refused, setRefused] = useState(false)
 
   // Where the browser has its own device chooser, it asks nothing more; elsewhere the page may
   // list outputs only once it may use the microphone, which is stopped as soon as it is granted.
@@ -111,7 +122,7 @@ function OutputDevice({ value }: { value: string }) {
 
   const devices = outputs?.devices ?? []
   const known = devices.some(device => device.id === value)
-  const options: SelectOption<string>[] = [{ value: DEFAULT_DEVICE, label: 'System default' }, ...devices.map(device => ({ value: device.id, label: device.label }))]
+  const options: SelectOption<string>[] = [{ value: DEFAULT_DEVICE, label: 'System default' }, ...devices.map(device => ({ value: device.id, label: device.label || 'Output device' }))]
   const description = refused
     ? 'Your browser didn’t allow it, so Squirmy plays through the system’s output.'
     : outputs?.named

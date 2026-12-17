@@ -1,4 +1,4 @@
-import { EqualizerProfile } from '@squirmy/contracts';
+import { EqualizerProfile, isParametricEqualizerProfile } from '@squirmy/contracts';
 import { useSyncExternalStore } from 'react';
 import { accountItem } from '../../data/accountStorage';
 import { defaultEqualizer, readEqualizer, type EqualizerSetting } from './equalizer';
@@ -104,7 +104,15 @@ export function playingEqualizer(): EqualizerSetting {
   const setting = storedEqualizer();
   if (!setting.profileId) return setting;
   const profile = equalizerState().profiles.find(p => p.id === setting.profileId);
-  return profile ? { preset: 'custom', custom: profile } : defaultEqualizer;
+  if (!profile) return defaultEqualizer;
+  if (isParametricEqualizerProfile(profile)) {
+    return {
+      preset: 'custom',
+      custom: defaultEqualizer.custom,
+      parametric: { filters: profile.filters, preampDb: profile.preampDb, source: profile.source ?? null },
+    };
+  }
+  return { preset: 'custom', custom: { bandsDb: profile.bandsDb, preampDb: profile.preampDb } };
 }
 
 /** A profile editor auditions its draft on just the port it opened on. */

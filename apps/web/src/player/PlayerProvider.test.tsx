@@ -5,8 +5,10 @@ import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, type QueueEntry, type Trac
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, allTracks, playlistDetail, track } from '@/fixtures/catalog'
-import { currentUser } from '@/fixtures/server'
+import { currentUser, userSettings } from '@/fixtures/server'
+import { AUDIO_STORAGE_KEY, BYPASS_EQUALIZER_CURVE, readOutputKey, reloadAudioSettings, setEqualizerPreview, setOutputEqualizer } from '@/player/audio-settings'
 import { EngineContext } from '@/player/engine/engine-context'
+import { DEFAULT_EQUALIZER, type EqualizerCurve } from '@/player/engine/equalizer'
 import type { BrowserEngine } from '@/player/engine/types'
 import { endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { TRACK_ROW_HEIGHT } from '@/lib/density'
@@ -627,6 +629,86 @@ describe('dragging music to the queue and the player', () => {
     })
     const player = screen.getByRole('region', { name: 'Player' })
     expect(await within(player).findByText(/Decode failed\. Skipped\./)).toBeInTheDocument()
+  })
+
+  it('applies a saved parametric EQ profile to the engine and supports live preview override without mutating storage', async () => {
+    const { services, api } = fakeServices()
+    const filters = [
+      { type: 'lowshelf' as const, frequencyHz: 105, gainDb: 5.5, q: 0.7 },
+      { type: 'peaking' as const, frequencyHz: 1403, gainDb: -2.8, q: 1.83 },
+    ]
+    const parametricProfile = {
+      id: '00000000-0000-4000-8000-000000000099',
+      name: 'HD 650',
+      mode: 'parametric' as const,
+      filters,
+      preampDb: -6.2,
+      source: 'oratory1990',
+    }
+    api.userdata.settings.mockResolvedValue({ ...userSettings, equalizerProfiles: [parametricProfile] })
+    const outputKey = readOutputKey(currentUser.id, '')
+    setOutputEqualizer(outputKey, { local: DEFAULT_EQUALIZER, profileId: parametricProfile.id })
+    const storedBefore = localStorage.getItem(AUDIO_STORAGE_KEY)
+
+    const setEqualizer = vi.fn()
+    const fakeEngine: BrowserEngine = {
+      canBoost: false,
+      limiter: false,
+      load: vi.fn(),
+      preload: vi.fn(),
+      play: vi.fn(),
+      pause: vi.fn(),
+      seek: vi.fn(),
+      setGain: vi.fn(),
+      setRate: vi.fn(),
+      setEqualizer,
+      setOutputDevice: vi.fn(async () => {}),
+      stop: vi.fn(),
+      unlock: vi.fn(),
+      warm: vi.fn(),
+      isBlocked: () => false,
+      getStatus: () => ({ state: 'idle', entryId: null, positionMs: 0 }),
+      playbackQuery: () => ({}),
+      subscribe: () => () => {},
+      dispose: vi.fn(),
+    }
+
+    try {
+      renderWithApp(<EngineContext value={{ engine: fakeEngine, replace: vi.fn() }}><AppRoutes /></EngineContext>, '/', services)
+      await waitFor(() => expect(setEqualizer).toHaveBeenLastCalledWith({
+        mode: 'parametric',
+        filters,
+        preampDb: -6.2,
+      }))
+
+      // Live preview overrides the active curve without touching localStorage.
+      const auditionCurve: EqualizerCurve = {
+        mode: 'parametric',
+        filters: [{ type: 'highshelf', frequencyHz: 8000, gainDb: 3, q: 0.9 }],
+        preampDb: -3.1,
+      }
+      act(() => setEqualizerPreview(auditionCurve))
+      expect(setEqualizer).toHaveBeenLastCalledWith(auditionCurve)
+      expect(localStorage.getItem(AUDIO_STORAGE_KEY)).toBe(storedBefore)
+
+      // A/B bypass overrides the saved profile with a flat bypass curve, still without touching storage.
+      act(() => setEqualizerPreview(BYPASS_EQUALIZER_CURVE))
+      expect(setEqualizer).toHaveBeenLastCalledWith(BYPASS_EQUALIZER_CURVE)
+      expect(localStorage.getItem(AUDIO_STORAGE_KEY)).toBe(storedBefore)
+
+      // Clearing preview restores the saved parametric profile immediately.
+      act(() => setEqualizerPreview(null))
+      expect(setEqualizer).toHaveBeenLastCalledWith({
+        mode: 'parametric',
+        filters,
+        preampDb: -6.2,
+      })
+      expect(localStorage.getItem(AUDIO_STORAGE_KEY)).toBe(storedBefore)
+    } finally {
+      setEqualizerPreview(null)
+      localStorage.clear()
+      reloadAudioSettings()
+    }
   })
 })
 

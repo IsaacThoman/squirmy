@@ -51,7 +51,7 @@ const material: Record<string, AndroidSymbol> = {
   'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info',
   'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
   'music.note.square.stack.fill': 'library_music', 'nosign': 'block', 'pause.circle': 'pause_circle',
-  'link': 'link', 'doc.on.doc': 'content_copy', 'pencil': 'edit', 'pencil.circle': 'edit', 'person.2': 'group', 'person.2.fill': 'group', 'person': 'person', 'person.slash': 'person_off',
+  'link': 'link', 'doc.on.doc': 'content_copy', 'doc.text': 'description', 'pencil': 'edit', 'pencil.circle': 'edit', 'person.2': 'group', 'person.2.fill': 'group', 'person': 'person', 'person.slash': 'person_off',
   'bookmark': 'bookmark', 'bookmark.slash': 'bookmark_remove', 'line.3.horizontal.decrease': 'filter_list', 'line.3.horizontal.decrease.circle.fill': 'filter_alt',
   'key': 'key', 'person.badge.key': 'passkey', 'person.crop.circle.badge.minus': 'group_remove', 'person.crop.circle.badge.xmark': 'person_off', 'personalhotspot.slash': 'portable_wifi_off',
   'pin': 'push_pin', 'pin.fill': 'push_pin', 'pin.slash': 'wrong_location',

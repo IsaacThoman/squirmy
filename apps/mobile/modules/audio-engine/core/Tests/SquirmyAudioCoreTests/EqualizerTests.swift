@@ -129,7 +129,140 @@ final class EqualizerTests: XCTestCase {
     }
   }
 
+  // MARK: - Parametric
+
+  func testParametricPeakingShelfAndAutoEqCurvesMatchDesignedResponse() {
+    let autoEq: [ParametricFilter] = [
+      ParametricFilter(type: .lowshelf, frequencyHz: 105, gainDb: 5.5, q: 0.70),
+      ParametricFilter(type: .peaking, frequencyHz: 180, gainDb: -2.6, q: 1.15),
+      ParametricFilter(type: .peaking, frequencyHz: 1_403, gainDb: -2.8, q: 1.83),
+      ParametricFilter(type: .peaking, frequencyHz: 2_900, gainDb: 3.4, q: 2.10),
+      ParametricFilter(type: .peaking, frequencyHz: 5_800, gainDb: -4.2, q: 3.50),
+      ParametricFilter(type: .highshelf, frequencyHz: 10_000, gainDb: -2.0, q: 0.70),
+    ]
+    for rate in rates {
+      // Peaking boost and cut at centre, ~0 dB far away.
+      let peakBoost = [ParametricFilter(type: .peaking, frequencyHz: 1_000, gainDb: 6, q: 2.0)]
+      XCTAssertEqual(measuredParametricDb(peakBoost, at: 1_000, rate: rate), 6.0, accuracy: 0.05, "peaking +6 at \(rate)")
+      XCTAssertEqual(measuredParametricDb(peakBoost, at: 80, rate: rate), 0.0, accuracy: 0.1, "peaking +6 far low at \(rate)")
+      let peakCut = [ParametricFilter(type: .peaking, frequencyHz: 2_500, gainDb: -8.5, q: 3.0)]
+      XCTAssertEqual(measuredParametricDb(peakCut, at: 2_500, rate: rate), -8.5, accuracy: 0.05, "peaking -8.5 at \(rate)")
+
+      // Low-shelf: full gain well below corner, half gain at corner, ~0 dB well above.
+      let lowShelf = [ParametricFilter(type: .lowshelf, frequencyHz: 200, gainDb: 6.0, q: 0.7071)]
+      XCTAssertEqual(measuredParametricDb(lowShelf, at: 30, rate: rate), 6.0, accuracy: 0.15, "lowshelf low at \(rate)")
+      XCTAssertEqual(measuredParametricDb(lowShelf, at: 200, rate: rate), 3.0, accuracy: 0.1, "lowshelf corner at \(rate)")
+      XCTAssertEqual(measuredParametricDb(lowShelf, at: 4_000, rate: rate), 0.0, accuracy: 0.1, "lowshelf high at \(rate)")
+
+      // High-shelf: ~0 dB well below corner, half gain at corner, full gain well above.
+      let highShelf = [ParametricFilter(type: .highshelf, frequencyHz: 4_000, gainDb: -6.0, q: 0.7071)]
+      XCTAssertEqual(measuredParametricDb(highShelf, at: 200, rate: rate), 0.0, accuracy: 0.1, "highshelf low at \(rate)")
+      XCTAssertEqual(measuredParametricDb(highShelf, at: 4_000, rate: rate), -3.0, accuracy: 0.15, "highshelf corner at \(rate)")
+      XCTAssertEqual(measuredParametricDb(highShelf, at: 15_000, rate: rate), -6.0, accuracy: 0.25, "highshelf high at \(rate)")
+
+      // Multi-filter AutoEq cascade with negative preamp matches exact theoretical response.
+      let preamp: Float = -6.2
+      let sections = EqualizerDesign.parametricSections(autoEq, sampleRate: rate)
+      XCTAssertEqual(sections.count, autoEq.count)
+      for frequency in [40.0, 105.0, 180.0, 500.0, 1_403.0, 2_900.0, 5_800.0, 10_000.0, 16_000.0] {
+        let designed = EqualizerDesign.responseDb(sections, at: frequency, sampleRate: rate) + Double(preamp)
+        let measured = measuredParametricDb(autoEq, preamp: preamp, at: frequency, rate: rate)
+        XCTAssertEqual(measured, designed, accuracy: 0.06, "AutoEq at \(Int(frequency)) Hz, \(rate) Hz")
+      }
+    }
+  }
+
+  func testEmptyFlatAndOutOfRangeParametricCurvesBypassUntouched() {
+    let rate = 48_000.0
+    let signal = sweep(rate: rate, seconds: 0.5)
+    let flatCurves = [
+      EqualizerCurve(bandsDb: [], preampDb: 0, filters: []),
+      EqualizerCurve(bandsDb: [], preampDb: 0, filters: [
+        ParametricFilter(type: .peaking, frequencyHz: 1_000, gainDb: 0, q: 1.4),
+        ParametricFilter(type: .lowshelf, frequencyHz: 100, gainDb: 0, q: 0.7),
+      ]),
+      EqualizerCurve(bandsDb: [], preampDb: 0, filters: [
+        ParametricFilter(type: .peaking, frequencyHz: 24_000, gainDb: 6, q: 1.0), // >= 0.49 * 48k
+        ParametricFilter(type: .peaking, frequencyHz: 0, gainDb: 6, q: 1.0),
+        ParametricFilter(type: .peaking, frequencyHz: 1_000, gainDb: 6, q: 0),
+      ]),
+    ]
+    for curve in flatCurves {
+      var equalizer = Equalizer(sampleRate: rate)
+      equalizer.set(curve)
+      XCTAssertFalse(equalizer.isActive)
+      var samples = signal
+      equalizer.process(&samples)
+      XCTAssertEqual(samples, signal)
+    }
+  }
+
+  func testSwitchingBetweenGraphicAndParametricMidSongIsClickFree() {
+    let rate = 48_000.0
+    let signal = tone(1_000, rate: rate, seconds: 1).map { $0 * 0.2 }
+    let graphic = EqualizerCurve(bandsDb: [0, 0, 0, 0, 0, 10, 0, 0, 0, 0], preampDb: 0)
+    let parametricFew = EqualizerCurve(bandsDb: [], preampDb: 0, filters: [
+      ParametricFilter(type: .lowshelf, frequencyHz: 100, gainDb: 4, q: 0.71),
+      ParametricFilter(type: .peaking, frequencyHz: 1_000, gainDb: -8, q: 1.5),
+    ])
+    // Same section count (10) as graphic to verify delay-line isolation across modes.
+    let parametricTen = EqualizerCurve(bandsDb: [], preampDb: 0, filters: (0..<10).map { i in
+      ParametricFilter(type: .peaking, frequencyHz: 100 * pow(1.6, Double(i)), gainDb: i == 5 ? -6 : 1, q: 2.0)
+    })
+    let cases: [(name: String, from: EqualizerCurve?, to: EqualizerCurve?)] = [
+      ("graphic → parametric(2)", graphic, parametricFew),
+      ("parametric(2) → graphic", parametricFew, graphic),
+      ("graphic → parametric(10)", graphic, parametricTen),
+      ("parametric(2) → nil", parametricFew, nil),
+    ]
+    for (name, from, to) in cases {
+      var equalizer = Equalizer(sampleRate: rate)
+      equalizer.set(from)
+      var out: [Float] = []
+      let change = Int(rate / 2)
+      var frame = 0
+      while frame < signal.count / 2 {
+        if frame == change { equalizer.set(to) }
+        let end = min(signal.count / 2, frame + 1000)
+        var run = Array(signal[frame * 2..<end * 2])
+        equalizer.process(&run)
+        out += run
+        frame = end
+      }
+      let louder = Float(0.2 * pow(10.0, 10.0 / 20.0))
+      let slope = louder * Float(2 * Double.pi * 1_000 / rate)
+      let levelStep = louder / Float(rate * Equalizer.transitionSeconds)
+      let left = channel(out, 0)
+      let steps = zip(left, left.dropFirst()).map { abs($1 - $0) }
+      XCTAssertLessThan(steps.max()!, (slope + levelStep) * 1.15, name)
+    }
+  }
+
   // MARK: - In the engine
+
+  func testTheEnginePlaysParametricCurveGaplessly() {
+    let rate = Fixtures.rate
+    let curve = EqualizerCurve(bandsDb: [], preampDb: -6, filters: [
+      ParametricFilter(type: .lowshelf, frequencyHz: 105, gainDb: 5.5, q: 0.71),
+      ParametricFilter(type: .peaking, frequencyHz: 1_500, gainDb: -3.0, q: 1.8),
+      ParametricFilter(type: .highshelf, frequencyHz: 8_000, gainDb: 2.0, q: 0.71),
+    ])
+    let harness = Harness()
+    let pair = Fixtures.pair("flac", "flac")
+    harness.engine.setEqualizer(curve)
+    harness.engine.load(harness.item("a", pair.a), autoplay: false)
+    harness.engine.preload(harness.item("b", pair.b))
+    harness.settle()
+    harness.engine.play()
+    harness.settle()
+    harness.run(seconds: 3.4)
+    XCTAssertEqual(harness.ended, ["a", "b"])
+    XCTAssertEqual(harness.output.heardFrom, 0)
+    let expected = equalize(Fixtures.reference, curve, rate: rate, chunk: 4096)
+    let heard = Array(harness.output.heard.prefix(expected.count))
+    XCTAssertEqual(heard.count, expected.count)
+    XCTAssertLessThan(maxDifference(heard[...], expected[...]), 1e-6)
+  }
 
   func testTheEngineEqualizesWhatItPlaysAndStaysGapless() {
     let rate = Fixtures.rate
@@ -172,6 +305,16 @@ final class EqualizerTests: XCTestCase {
   }
 
   // MARK: - Helpers
+
+  /// The response at `frequency` in dB for parametric filters, measured with a sine through an equalizer.
+  private func measuredParametricDb(_ filters: [ParametricFilter], preamp: Float = 0, at frequency: Double, rate: Double) -> Double {
+    let input = tone(frequency, rate: rate, seconds: 0.7).map { $0 * 0.1 }
+    let output = equalize(input, EqualizerCurve(bandsDb: [], preampDb: preamp, filters: filters), rate: rate, chunk: 2048)
+    let from = Int(rate * 0.3)
+    let periods = (0.35 * frequency).rounded(.up)
+    let to = from + Int((periods / frequency * rate).rounded())
+    return 20 * log10(Double(rms(Array(output[from * 2..<to * 2])) / rms(Array(input[from * 2..<to * 2]))))
+  }
 
   /// The response at `frequency` in dB, measured with a sine through an equalizer.
   private func measuredDb(_ bands: [Float], preamp: Float = 0, at frequency: Double, rate: Double) -> Double {

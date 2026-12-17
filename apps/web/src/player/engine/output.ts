@@ -1,4 +1,6 @@
-import { EQ_BANDS, EQ_Q, isFlat, preampDb, type EqGains } from './equalizer'
+import { biquadCoefficients } from '@squirmy/client-core'
+import type { ParametricFilter } from '@squirmy/contracts'
+import { EQ_BANDS, EQ_Q, isFlat, resolvePreampDb, type EqGains, type EqualizerCurve } from './equalizer'
 import { LIMITER_PROCESSOR } from './limiter-worklet.js'
 
 /** The analyser's window, in frames, as the native engines' (`SpectrumMeter`): about 43 ms at 48 kHz. */
@@ -6,6 +8,21 @@ export const ANALYSER_FFT_SIZE = 2048
 
 /** An equalizer change, or one between the filters and none, settles over this long instead of clicking. */
 const EQ_RAMP_SECONDS = 0.01
+/** Retired parametric branches stay connected through the crossfade, then disconnect. */
+const RETIRE_MS = Math.ceil(EQ_RAMP_SECONDS * 1000) + 20
+/** Shelf Q values within this of 1/√2 match Web Audio's built-in shelf `BiquadFilterNode`. */
+const SHELF_Q_TOLERANCE = 0.02
+
+type ParametricBranch = {
+  preamp: GainNode
+  filters: AudioNode[]
+  wet: GainNode
+}
+
+type RetiringBranch = {
+  branch: ParametricBranch
+  timer: ReturnType<typeof setTimeout>
+}
 
 /** `AudioContext.setSinkId`, in Chromium 110 and later; not in TypeScript's DOM types yet. */
 type SinkContext = BaseAudioContext & { setSinkId?: (sinkId: string) => Promise<void> }
@@ -60,7 +77,10 @@ export class OutputChain {
   readonly analyser: AnalyserNode | null
   private limiter: AudioNode | null = null
   private limiterState: 'loading' | 'ready' | 'none' = 'none'
-  private equalized = false
+  private mode: 'dry' | 'graphic' | 'parametric' = 'dry'
+  private parametric: ParametricBranch | null = null
+  private parametricKey: string | null = null
+  private readonly retiring = new Set<RetiringBranch>()
   private disposed = false
 
   constructor(context: BaseAudioContext, destination: AudioNode, options: OutputOptions = {}) {
@@ -126,22 +146,60 @@ export class OutputChain {
     return this.limiting ? gain : Math.min(gain, 1)
   }
 
-  /** Sets the bands, in dB; flat (or null) takes the filters out of what plays. Ramped, so a change mid-song does not click. */
-  setEqualizer(gains: EqGains | null, preamp?: number | null): void {
-    if (!this.preamp) return
+  /** Sets the equalizer curve (or legacy graphic bands in dB); flat or null bypasses to the dry path. Ramped, so a change mid-song does not click. */
+  setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void {
+    if (this.disposed || !this.preamp) return
+    const curve = normalizeCurve(gains, preamp)
     const now = this.context.currentTime
-    const on = gains !== null && (!isFlat(gains) || Boolean(preamp))
-    if (on) {
-      // Out of the chain, the filters take their values at once; in it, they glide to them.
-      const glide = this.equalized
-      this.filters.forEach((filter, index) => setParam(filter.gain, gains[index] ?? 0, now, glide))
-      setParam(this.preamp.gain, 10 ** ((preamp ?? preampDb(gains)) / 20), now, glide)
+    const sampleRate = Number.isFinite(this.context.sampleRate) && this.context.sampleRate > 0 ? this.context.sampleRate : 48_000
+    if (!curve) {
+      this.fadeToDry(now)
+      return
     }
-    if (on === this.equalized) return
-    this.equalized = on
-    // A linear ramp ends on its value exactly: dry at 1 and wet at 0 are the entry's samples untouched.
-    fade(this.wet.gain, on ? 1 : 0, now)
-    fade(this.dry.gain, on ? 0 : 1, now)
+    if (curve.mode === 'graphic') {
+      const on = !isFlat(curve.bandsDb) || Boolean(curve.preampDb)
+      if (!on) {
+        this.fadeToDry(now)
+        return
+      }
+      // Out of the chain, the filters take their values at once; in it, they glide to them.
+      const glide = this.mode === 'graphic'
+      this.filters.forEach((filter, index) => setParam(filter.gain, curve.bandsDb[index] ?? 0, now, glide))
+      setParam(this.preamp.gain, 10 ** (resolvePreampDb(curve, sampleRate) / 20), now, glide)
+      if (this.mode === 'graphic') return
+      if (this.mode === 'parametric') this.retireParametric(now)
+      else fade(this.dry.gain, 0, now)
+      fade(this.wet.gain, 1, now)
+      this.mode = 'graphic'
+      return
+    }
+
+    const active = curve.filters.filter(filter =>
+      filter.enabled !== false
+      && filter.gainDb !== 0
+      && Number.isFinite(filter.frequencyHz)
+      && Number.isFinite(filter.gainDb)
+      && Number.isFinite(filter.q)
+      && filter.q > 0
+      && filter.frequencyHz > 0
+      && filter.frequencyHz < sampleRate * 0.49,
+    )
+    const preampGainDb = resolvePreampDb(curve, sampleRate)
+    if (active.length === 0 && preampGainDb === 0) {
+      this.fadeToDry(now)
+      return
+    }
+    const key = parametricSignature(active, preampGainDb, sampleRate)
+    if (this.mode === 'parametric' && this.parametricKey === key) return
+
+    const branch = this.buildParametricBranch(active, preampGainDb, sampleRate)
+    if (this.mode === 'parametric') this.retireParametric(now)
+    else if (this.mode === 'graphic') fade(this.wet.gain, 0, now)
+    else fade(this.dry.gain, 0, now)
+    fade(branch.wet.gain, 1, now)
+    this.parametric = branch
+    this.parametricKey = key
+    this.mode = 'parametric'
   }
 
   /** Plays through the output device `sinkId` ('' is the system's default). Rejects when it is gone or not allowed. */
@@ -152,8 +210,95 @@ export class OutputChain {
 
   dispose(): void {
     this.disposed = true
+    for (const entry of this.retiring) {
+      clearTimeout(entry.timer)
+      this.disconnectBranch(entry.branch)
+    }
+    this.retiring.clear()
+    if (this.parametric) {
+      this.disconnectBranch(this.parametric)
+      this.parametric = null
+      this.parametricKey = null
+    }
     for (const node of [this.input, this.bus, this.dry, this.wet, this.preamp, ...this.filters, this.analyser, this.limiter]) node?.disconnect()
   }
+
+  private fadeToDry(now: number): void {
+    if (this.mode === 'dry') return
+    if (this.mode === 'graphic') fade(this.wet.gain, 0, now)
+    else this.retireParametric(now)
+    // A linear ramp ends on its value exactly: dry at 1 and wet at 0 are the entry's samples untouched.
+    fade(this.dry.gain, 1, now)
+    this.mode = 'dry'
+  }
+
+  private buildParametricBranch(filters: readonly ParametricFilter[], preampGainDb: number, sampleRate: number): ParametricBranch {
+    const preamp = this.context.createGain()
+    preamp.gain.value = 10 ** (preampGainDb / 20)
+    const nodes: AudioNode[] = []
+    for (const filter of filters) {
+      const node = this.createParametricFilterNode(filter, sampleRate)
+      if (node) nodes.push(node)
+    }
+    const wet = this.context.createGain()
+    wet.gain.value = 0
+    let previous: AudioNode = this.input.connect(preamp)
+    for (const node of nodes) previous = previous.connect(node)
+    previous.connect(wet).connect(this.bus)
+    return { preamp, filters: nodes, wet }
+  }
+
+  private createParametricFilterNode(filter: ParametricFilter, sampleRate: number): AudioNode | null {
+    if (filter.type !== 'peaking' && Math.abs(filter.q - Math.SQRT1_2) > SHELF_Q_TOLERANCE && typeof this.context.createIIRFilter === 'function') {
+      const coeffs = biquadCoefficients(filter, sampleRate)
+      if (!coeffs) return null
+      const [b0, b1, b2, a1, a2] = coeffs
+      return this.context.createIIRFilter([b0, b1, b2], [1, a1, a2])
+    }
+    const node = this.context.createBiquadFilter()
+    node.type = filter.type
+    node.frequency.value = filter.frequencyHz
+    if (filter.type === 'peaking') node.Q.value = filter.q
+    node.gain.value = filter.gainDb
+    return node
+  }
+
+  private retireParametric(now: number): void {
+    const branch = this.parametric
+    this.parametric = null
+    this.parametricKey = null
+    if (!branch) return
+    fade(branch.wet.gain, 0, now)
+    const entry: RetiringBranch = {
+      branch,
+      timer: setTimeout(() => {
+        this.retiring.delete(entry)
+        this.disconnectBranch(branch)
+      }, RETIRE_MS),
+    }
+    this.retiring.add(entry)
+  }
+
+  private disconnectBranch(branch: ParametricBranch): void {
+    try {
+      this.input.disconnect(branch.preamp)
+    } catch {
+      // Already disconnected (e.g. during dispose).
+    }
+    branch.preamp.disconnect()
+    for (const filter of branch.filters) filter.disconnect()
+    branch.wet.disconnect()
+  }
+}
+
+function normalizeCurve(input: EqGains | EqualizerCurve | null, preamp?: number | null): EqualizerCurve | null {
+  if (input === null) return null
+  if ('mode' in input) return input
+  return { mode: 'graphic', bandsDb: input, preampDb: preamp ?? null }
+}
+
+function parametricSignature(filters: readonly ParametricFilter[], preampGainDb: number, sampleRate: number): string {
+  return `${sampleRate}|${preampGainDb}|${filters.map(filter => `${filter.type}:${filter.frequencyHz}:${filter.gainDb}:${filter.q}`).join(';')}`
 }
 
 function setParam(param: AudioParam, value: number, now: number, glide: boolean): void {
@@ -188,7 +333,7 @@ export class EngineOutput {
   chain: OutputChain | null = null
   /** The chain, or a stage of another engine's graph it was given. */
   private stage: OutputStage | null = null
-  private equalizer: EqGains | null = null
+  private equalizer: EqGains | EqualizerCurve | null = null
   private preamp?: number | null
   private unavailable?: () => void
   private sinkId = ''
@@ -214,7 +359,7 @@ export class EngineOutput {
     return this.stage ? this.stage.headroom(gain) : Math.min(gain, 1)
   }
 
-  setEqualizer(gains: EqGains | null, preamp?: number | null): void {
+  setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void {
     this.equalizer = gains
     this.preamp = preamp
     this.chain?.setEqualizer(gains, preamp)
