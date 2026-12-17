@@ -49,7 +49,7 @@ const material: Record<string, AndroidSymbol> = {
   'exclamationmark.triangle': 'warning', 'eye': 'visibility', 'eye.slash': 'visibility_off', 'folder': 'folder',
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',
   'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info',
-  'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
+  'moon.fill': 'dark_mode', 'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
   'music.note.square.stack.fill': 'library_music', 'nosign': 'block', 'pause.circle': 'pause_circle',
   'link': 'link', 'doc.on.doc': 'content_copy', 'pencil': 'edit', 'pencil.circle': 'edit', 'person.2': 'group', 'person.2.fill': 'group', 'person': 'person', 'person.slash': 'person_off',
   'bookmark': 'bookmark', 'bookmark.slash': 'bookmark_remove', 'line.3.horizontal.decrease': 'filter_list', 'line.3.horizontal.decrease.circle.fill': 'filter_alt',

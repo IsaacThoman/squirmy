@@ -39,6 +39,9 @@ public class TVMenuModule: Module {
       Prop("enabled") { (view: TVButtonView, enabled: Bool?) in
         view.button.isEnabled = enabled ?? true
       }
+      Prop("activeDot") { (view: TVButtonView, activeDot: Bool?) in
+        view.activeDot = activeDot ?? false
+      }
     }
   }
 }
@@ -156,28 +159,67 @@ final class TVButtonView: ExpoView {
   let onButtonPress = EventDispatcher()
   let onAction = EventDispatcher()
   let button = UIButton(type: .system)
+  private let dotView: UIView = {
+    let dot = UIView()
+    dot.backgroundColor = UIColor(white: 1, alpha: 0.92)
+    dot.layer.cornerRadius = 3
+    dot.isUserInteractionEnabled = false
+    dot.isAccessibilityElement = false
+    dot.isHidden = true
+    return dot
+  }()
   var title: String? { didSet { configure() } }
   var systemImage: String? { didSet { configure() } }
   var prominent = false { didSet { configure() } }
   var selected = false { didSet { configure() } }
   var tint: UIColor? { didSet { configure() } }
   var actions: [MenuAction] = [] { didSet { configure() } }
+  var activeDot = false {
+    didSet {
+      dotView.isHidden = !activeDot
+      setNeedsLayout()
+    }
+  }
+
+  override var accessibilityLabel: String? {
+    didSet { updateAccessibilityLabel() }
+  }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = false
     button.addAction(UIAction { [weak self] _ in self?.onButtonPress([:]) }, for: .primaryActionTriggered)
     addSubview(button)
+    addSubview(dotView)
     configure()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     button.frame = bounds
+    let dotSize: CGFloat = 6
+    dotView.frame = CGRect(x: bounds.midX - dotSize / 2, y: bounds.maxY + 8, width: dotSize, height: dotSize)
+  }
+
+  private func baseConfiguration() -> UIButton.Configuration {
+#if os(tvOS)
+    if #available(tvOS 26.0, *) {
+      return .glass()
+    }
+#endif
+    return prominent || selected ? .borderedProminent() : .bordered()
+  }
+
+  private func updateAccessibilityLabel() {
+    let raw = accessibilityLabel ?? title
+    let collapsed = raw?
+      .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespaces)
+    button.accessibilityLabel = collapsed?.isEmpty == true ? nil : collapsed
   }
 
   private func configure() {
-    var configuration = prominent || selected ? UIButton.Configuration.borderedProminent() : UIButton.Configuration.bordered()
+    var configuration = baseConfiguration()
     configuration.cornerStyle = .capsule
     configuration.title = title
     // One line, always: the view's width comes from React Native, which cannot measure the button.
@@ -189,16 +231,30 @@ final class TVButtonView: ExpoView {
     if let tint { configuration.baseForegroundColor = tint }
     if title == nil { configuration.contentInsets = .zero }
     button.configuration = configuration
-    // A toggle that is on: a lighter platter than a resting button's, with dark ink, as the
-    // system's music app shows Autoplay on. Focused, it turns white like any other button.
-    button.configurationUpdateHandler = selected ? { button in
-      guard var configuration = button.configuration else { return }
-      configuration.baseBackgroundColor = button.isFocused ? .white : UIColor(white: 1, alpha: 0.62)
-      configuration.baseForegroundColor = UIColor(white: 0.07, alpha: 1)
-      button.configuration = configuration
-    } : nil
+    let darkInk = UIColor(white: 0.07, alpha: 1)
+    let restingInk = tint ?? UIColor.white
+    if selected || prominent {
+      // Keep resting prominent/selected controls clearly elevated in frosted glass with bright ink,
+      // reserving pure solid white exclusively for the single currently focused control.
+      let restingFill = selected ? UIColor(white: 1, alpha: 0.28) : UIColor(white: 1, alpha: 0.22)
+      button.configurationUpdateHandler = { button in
+        guard var configuration = button.configuration else { return }
+        configuration.background.backgroundColor = button.isFocused ? .white : restingFill
+        configuration.baseForegroundColor = button.isFocused ? darkInk : restingInk
+        button.configuration = configuration
+      }
+    } else if let tint {
+      // Preserve custom resting tint (such as a liked heart) while keeping dark ink on focus.
+      button.configurationUpdateHandler = { button in
+        guard var configuration = button.configuration else { return }
+        configuration.baseForegroundColor = button.isFocused ? darkInk : tint
+        button.configuration = configuration
+      }
+    } else {
+      button.configurationUpdateHandler = nil
+    }
     button.setNeedsUpdateConfiguration()
-    button.accessibilityLabel = accessibilityLabel ?? title
+    updateAccessibilityLabel()
     if actions.isEmpty {
       button.menu = nil
       button.showsMenuAsPrimaryAction = false

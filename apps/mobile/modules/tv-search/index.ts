@@ -4,6 +4,7 @@ import type { NativeSyntheticEvent, ViewProps } from 'react-native';
 
 export type TVSearchProps = ViewProps & {
   placeholder?: string;
+  text?: string;
   onChangeText?: (event: NativeSyntheticEvent<{ text: string }>) => void;
   onSubmit?: (event: NativeSyntheticEvent<{ text: string }>) => void;
 };

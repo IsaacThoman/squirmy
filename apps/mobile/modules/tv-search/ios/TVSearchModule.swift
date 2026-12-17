@@ -10,9 +10,38 @@ public class TVSearchModule: Module {
       Prop("placeholder") { (view: TVSearchView, placeholder: String?) in
         view.placeholder = placeholder ?? ""
       }
+      Prop("text") { (view: TVSearchView, text: String?) in
+        view.externalText = text
+      }
     }
   }
 }
+
+#if os(tvOS)
+/**
+ * Guards `UISearchContainerViewController` against re-presenting a search controller that is
+ * already presented or mid-presentation, or when the container is no longer in a window (for
+ * example during a react-native-screens pop transition).
+ */
+private final class SafeSearchContainerViewController: UISearchContainerViewController {
+  override func viewWillAppear(_ animated: Bool) {
+    guard parent != nil,
+          !isBeingDismissed,
+          searchController.presentingViewController == nil,
+          !searchController.isBeingPresented else { return }
+    super.viewWillAppear(animated)
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    guard viewIfLoaded?.window != nil,
+          parent != nil,
+          !isBeingDismissed,
+          searchController.presentingViewController == nil,
+          !searchController.isBeingPresented else { return }
+    super.viewDidAppear(animated)
+  }
+}
+#endif
 
 /**
  * The system's search field with its keyboard, as the system's apps show it at the top of
@@ -23,9 +52,38 @@ public class TVSearchModule: Module {
 final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate {
   let onChangeText = EventDispatcher()
   let onSubmit = EventDispatcher()
-  private let results = UIViewController()
-  private lazy var search: UISearchController = {
+  private var search: UISearchController?
+  private var container: UIViewController?
+  private var lastText = ""
+  /** React Native's select recognizers above this view, switched off while the keyboard has focus. */
+  private var quieted: [UIGestureRecognizer] = []
+
+  var placeholder = "" {
+    didSet { search?.searchBar.placeholder = placeholder }
+  }
+
+  var externalText: String? {
+    didSet {
+      guard let text = externalText, text != lastText else { return }
+      lastText = text
+      if search?.searchBar.text != text {
+        search?.searchBar.text = text
+      }
+    }
+  }
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    clipsToBounds = false
+  }
+
+  private func makeSearchController() -> UISearchController {
+    let results = UIViewController()
+    results.view.backgroundColor = .clear
+    results.view.isUserInteractionEnabled = false
     let controller = UISearchController(searchResultsController: results)
+    controller.searchBar.placeholder = placeholder
+    controller.searchBar.text = lastText
     controller.searchResultsUpdater = self
     controller.searchBar.delegate = self
     controller.obscuresBackgroundDuringPresentation = false
@@ -34,31 +92,18 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
     controller.searchControllerObservedScrollView = nil
 #endif
     return controller
-  }()
-  private var container: UIViewController?
-  private var lastText = ""
-  /** React Native's select recognizers above this view, switched off while the keyboard has focus. */
-  private var quieted: [UIGestureRecognizer] = []
-
-  var placeholder = "" {
-    didSet { search.searchBar.placeholder = placeholder }
-  }
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    clipsToBounds = false
-    results.view.backgroundColor = .clear
-    results.view.isUserInteractionEnabled = false
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
     guard window != nil, container == nil, let parent = owningViewController() else { return }
+    let controller = makeSearchController()
+    search = controller
 #if os(tvOS)
-    let host = UISearchContainerViewController(searchController: search)
+    let host = SafeSearchContainerViewController(searchController: controller)
 #else
     let host = UIViewController()
-    host.view.addSubview(search.searchBar)
+    host.view.addSubview(controller.searchBar)
 #endif
     host.view.backgroundColor = .clear
     parent.addChild(host)
@@ -101,17 +146,29 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
 
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
-    // Leaving the screen with the keyboard focused (a sign-out, an account switch) must not leave
-    // React Native's select recognizers off, nor the search controller attached.
+    // Leaving the screen with the keyboard focused (a sign-out, an account switch, or a pushed
+    // screen) must not leave React Native's select recognizers off, nor the search controller
+    // attached to a detached container.
     if newWindow == nil { tearDown() }
   }
 
   private func tearDown() {
     restoreRemote()
+    if let activeSearch = search {
+      activeSearch.searchResultsUpdater = nil
+      activeSearch.searchBar.delegate = nil
+      if activeSearch.isActive {
+        activeSearch.isActive = false
+      }
+      if activeSearch.presentingViewController != nil {
+        activeSearch.dismiss(animated: false)
+      }
+    }
     container?.willMove(toParent: nil)
     container?.view.removeFromSuperview()
     container?.removeFromParent()
     container = nil
+    search = nil
   }
 
   override func removeFromSuperview() {
@@ -134,6 +191,7 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
   }
 
   func updateSearchResults(for searchController: UISearchController) {
+    guard searchController === search else { return }
     let text = searchController.searchBar.text ?? ""
     guard text != lastText else { return }
     lastText = text
@@ -141,6 +199,7 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
   }
 
   func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+    guard searchBar === search?.searchBar else { return }
     onSubmit(["text": searchBar.text ?? ""])
   }
 }

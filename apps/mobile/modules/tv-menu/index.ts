@@ -46,6 +46,8 @@ export type TVButtonProps = ViewProps & {
   selected?: boolean;
   /** The ink of the title and symbol while resting. */
   tint?: string;
+  /** Subtle white dot below the button when an associated mode is active. */
+  activeDot?: boolean;
   enabled?: boolean;
   /** Opened by a click instead of `onButtonPress`. */
   actions?: MenuAction[];

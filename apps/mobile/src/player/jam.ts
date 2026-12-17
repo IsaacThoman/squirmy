@@ -35,7 +35,7 @@ export function useJamRun() {
   }, []);
   const run = async (request: JamRequest, then?: () => void) => {
     if (busy) return;
-    if (request.action !== 'setLibraryEdits') void Haptics.selectionAsync();
+    if (request.action !== 'setLibraryEdits') void Promise.resolve(Haptics.selectionAsync()).catch(() => undefined);
     setBusy(request);
     setFailure(null);
     const result = await actions.jam(request);
