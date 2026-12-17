@@ -3,18 +3,19 @@ import {
   VStack, useNativeState, type SecureFieldRef, type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityLabel, autocorrectionDisabled, defaultScrollAnchorForRole, buttonStyle, controlSize, disabled, font, foregroundStyle,
-  frame, keyboardType, lineLimit, listRowBackground, listRowInsets, minimumScaleFactor, multilineTextAlignment, navigationTitle, onSubmit, padding,
-  pickerStyle, scrollDismissesKeyboard, submitLabel, tag, textContentType, textInputAutocapitalization, tint, toolbarTitleDisplayMode, truncationMode,
+  accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityRemoveTraits, autocorrectionDisabled, defaultScrollAnchorForRole,
+  buttonStyle, controlSize, disabled, fixedSize, font, foregroundStyle,
+  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, minimumScaleFactor, multilineTextAlignment, navigationTitle, onSubmit, padding,
+  pickerStyle, scrollDismissesKeyboard, submitLabel, tag, textContentType, textInputAutocapitalization, textSelection, tint, toolbarTitleDisplayMode, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { Keyboard, KeyboardAvoidingView, Platform, PlatformColor, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { BrandMark } from '../BrandMark';
 import { isAccessibilitySize } from '../fontScale';
-import { Symbol } from '../native/Controls';
+import { IconButton, Symbol } from '../native/Controls';
 import { useProminentTint } from '../SheetStack';
-import { useColors } from '../theme';
+import { palettesFor, useColors } from '../theme';
 import { displayAddress, serverVersion } from './address';
 import type {
   AuthFieldProps, AuthLinkProps, AuthNoteProps, AuthPageProps, AuthSectionProps, AuthServerProps, AuthSubmitProps, FieldKind, ServerChoice, ServerPickerProps,
@@ -23,28 +24,26 @@ import type {
 export type { FieldHandle, ServerChoice } from './AuthForm';
 
 export function ServerPicker({ value, onChange }: ServerPickerProps) {
-  return <Section>
-    <Picker label="Server Type" selection={value} onSelectionChange={(next: ServerChoice) => onChange(next)}
-      modifiers={[pickerStyle('menu'), accessibilityLabel('Server type')]}>
-      <Text modifiers={[tag('squirmy')]}>Squirmy</Text>
-      <Text modifiers={[tag('subsonic')]}>OpenSubsonic</Text>
-      <Text modifiers={[tag('jellyfin')]}>Jellyfin</Text>
-      <Text modifiers={[tag('plex')]}>Plex</Text>
-      <Text modifiers={[tag('emby')]}>Emby</Text>
-    </Picker>
-  </Section>;
+  return <Picker label="Server Type" selection={value} onSelectionChange={(next: ServerChoice) => onChange(next)} modifiers={[pickerStyle('menu')]}>
+    <Text modifiers={[tag('squirmy')]}>Squirmy</Text>
+    <Text modifiers={[tag('subsonic')]}>OpenSubsonic</Text>
+    <Text modifiers={[tag('jellyfin')]}>Jellyfin</Text>
+    <Text modifiers={[tag('plex')]}>Plex</Text>
+    <Text modifiers={[tag('emby')]}>Emby</Text>
+  </Picker>;
 }
 
 const markSize = 84;
 
 const clearRow = [listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })];
+const fieldRow = [frame({ minHeight: 44 }), listRowInsets({ top: 4, leading: 20, bottom: 4, trailing: 8 })];
 
 const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = {
   url: [keyboardType('url'), textContentType('URL'), submitLabel('go')],
   username: [textContentType('username'), submitLabel('next')],
   password: [textContentType('password'), submitLabel('go')],
   newPassword: [textContentType('newPassword'), submitLabel('go')],
-  code: [textContentType('oneTimeCode'), submitLabel('next')],
+  code: [textContentType('oneTimeCode'), submitLabel('go')],
 };
 
 /**
@@ -87,13 +86,12 @@ export function AuthPage({ title, message, onCancel, children }: AuthPageProps) 
 const readableWidth = 560;
 
 function CancelStack({ title, onCancel, children }: { title: string; onCancel: () => void; children: ReactNode }) {
-  const colors = useColors();
   return <NavigationStack>
     <Toolbar>
       <VStack modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), frame({ maxWidth: Infinity, maxHeight: Infinity })]}>{children}</VStack>
       <Toolbar.Content>
         <ToolbarItem placement="cancellationAction">
-          <Button label="Cancel" onPress={onCancel} modifiers={[tint(colors.accent)]} />
+          <Button label="Cancel" onPress={onCancel} />
         </ToolbarItem>
       </Toolbar.Content>
     </Toolbar>
@@ -114,64 +112,119 @@ function useKeyboardShown(): boolean {
   return shown;
 }
 
-export function AuthSection({ footer, tone, children }: AuthSectionProps) {
+export function AuthSection({ title, footer, tone, children }: AuthSectionProps) {
   const colors = useColors();
-  return <Section footer={footer
-    ? <Text modifiers={[foregroundStyle(tone === 'error' ? colors.danger : colors.muted)]}>{footer}</Text>
-    : undefined}>
+  // Adding or removing SwiftUI's footer rebuilds the section and drops focus. A nullable
+  // footer keeps the slot mounted even when editing has cleared the last error.
+  return <Section title={title} footer={footer !== undefined && <VStack alignment="leading">
+    {footer && <Text modifiers={[foregroundStyle(tone === 'error' ? colors.danger : colors.muted)]}>{footer}</Text>}
+  </VStack>}>
     {children}
   </Section>;
 }
 
 export function AuthField({ kind, placeholder, value, onChange, onSubmit: submit, autoFocus, ref }: AuthFieldProps) {
+  const colors = useColors();
+  // Both native controls bind to this same buffer. Re-seeding it from the last JS change
+  // event when revealing a password could lose the most recent keystroke.
   const text = useNativeState(value);
   const field = useRef<TextFieldRef & SecureFieldRef>(null);
-  // SwiftUI applies autoFocus whenever a form row reappears, which happens when a section
-  // around it changes; only the first appearance should take focus.
-  const [focusedOnce, setFocusedOnce] = useState(false);
-  const focus = autoFocus && !focusedOnce;
-  const onFocusChange = (focused: boolean) => {
-    if (focused) setFocusedOnce(true);
-  };
-  useImperativeHandle(ref, () => ({ focus: () => { void field.current?.focus(); }, clear: () => text.set('') }), [text]);
+  const secret = kind === 'password' || kind === 'newPassword';
+  const [shown, setShown] = useState(false);
+  const credential = placeholder === 'Password' ? 'password' : placeholder;
+  // The outgoing control can report a blur after its replacement has taken focus.
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  // Focus on first appearance only, or when replacing a focused password control.
+  const [focused, setFocused] = useState<boolean>();
+  const focus = focused === undefined ? autoFocus : secret && focused;
+  useImperativeHandle(ref, () => ({
+    focus: () => { void field.current?.focus(); },
+    clear: () => { text.set(''); setShown(false); },
+  }), [text]);
   const modifiers = [
     accessibilityLabel(placeholder), autocorrectionDisabled(), textInputAutocapitalization('never'),
     ...fieldModifiers[kind], ...(submit ? [onSubmit(submit)] : []),
   ];
-  return kind === 'password' || kind === 'newPassword'
-    ? <SecureField ref={field} text={text} onTextChange={onChange} onFocusChange={onFocusChange} placeholder={placeholder}
-      autoFocus={focus} modifiers={modifiers} />
-    : <TextField ref={field} text={text} onTextChange={onChange} onFocusChange={onFocusChange} placeholder={placeholder}
-      autoFocus={focus} modifiers={modifiers} />;
+  const Field = secret && !shown ? SecureField : TextField;
+  const input = <Field ref={field} text={text} onTextChange={onChange} onFocusChange={next => {
+    if (shownRef.current === shown) setFocused(next);
+  }} placeholder={placeholder}
+    autoFocus={focus} modifiers={modifiers} />;
+  if (Platform.isTV || kind === 'code') return input;
+  return <HStack spacing={4} modifiers={fieldRow}>
+    {input}
+    {secret
+      ? <IconButton symbol={shown ? 'eye.slash' : 'eye'} label={`${shown ? 'Hide' : 'Show'} ${credential}`}
+        color={colors.muted} onPress={() => setShown(now => !now)} />
+      : Boolean(value) && <IconButton symbol="xmark.circle.fill" size={17} label={`Clear ${placeholder}`} color={colors.muted}
+        onPress={() => { text.set(''); onChange(''); }} />}
+  </HStack>;
 }
 
-export function AuthSubmit({ title, busyTitle, busy, disabled: off, destructive, onPress }: AuthSubmitProps) {
+const GroupedActions = createContext(false);
+// The dark palette's pale red is for text. A white label needs the deeper red in both appearances.
+const destructiveTint = palettesFor(false, false).light.danger;
+
+/** Related actions share a clear row, without the gap between Form sections. */
+export function AuthActions({ children }: { children: ReactNode }) {
+  return <Section modifiers={clearRow}>
+    <VStack spacing={12}><GroupedActions.Provider value>{children}</GroupedActions.Provider></VStack>
+  </Section>;
+}
+
+export function AuthSubmit({ title, variant = 'primary', icon, busyTitle, busy, disabled: off, destructive, onPress }: AuthSubmitProps) {
   const colors = useColors();
   const prominent = useProminentTint();
-  // Busy keeps the accent fill (a disabled button turns gray and hides the spinner); the
-  // screen ignores presses meanwhile. The row's height is fixed so the spinner moves nothing.
-  return <Section modifiers={clearRow}>
-    <Button onPress={onPress} modifiers={[
-      buttonStyle(isLiquidGlassAvailable() ? 'glassProminent' : 'borderedProminent'), controlSize('large'), tint(destructive ? colors.danger : prominent),
-      disabled(Boolean(off) && !busy), accessibilityLabel(busy ? busyTitle ?? title : title),
-    ]}>
-      <HStack spacing={8} modifiers={[frame({ maxWidth: Infinity, minHeight: 24, maxHeight: 24 })]}>
-        {busy && <ProgressView modifiers={[controlSize('small'), tint('white')]} />}
-        <Text modifiers={[font({ textStyle: 'headline' }), foregroundStyle('white'), lineLimit(1)]}>{busy ? busyTitle ?? title : title}</Text>
-      </HStack>
-    </Button>
-  </Section>;
+  const grouped = useContext(GroupedActions);
+  const large = isAccessibilitySize(useWindowDimensions().fontScale);
+  const primary = variant === 'primary';
+  const style = isLiquidGlassAvailable() ? (primary ? 'glassProminent' : 'glass') : (primary ? 'borderedProminent' : 'bordered');
+  // Busy keeps its fill and spinner. Only an unavailable action gets the disabled label.
+  const inactive = Boolean(off) && !busy;
+  const label = busy ? busyTitle ?? title : title;
+  const color = primary ? 'white' : colors.text;
+  const button = <Button onPress={busy ? undefined : onPress} modifiers={[
+    buttonStyle(style), controlSize('large'), ...(primary ? [tint(destructive ? destructiveTint : prominent)] : []),
+    disabled(inactive), accessibilityLabel(label), ...(busy ? [accessibilityRemoveTraits(['isButton'])] : []),
+  ]}>
+    <HStack spacing={8} modifiers={[frame({ maxWidth: Infinity, minHeight: 24 })]}>
+      {busy ? <ProgressView modifiers={[controlSize('small'), tint(color)]} /> : icon && <Symbol name={icon} size={large ? 24 : 17} color={inactive ? undefined : color} />}
+      <Text modifiers={[font({ textStyle: 'headline' }), ...(inactive ? [] : [foregroundStyle(color)]), multilineTextAlignment('center'),
+        fixedSize({ horizontal: false, vertical: true })]}>{label}</Text>
+    </HStack>
+  </Button>;
+  return grouped ? button : <Section modifiers={clearRow}>{button}</Section>;
 }
 
 export function AuthLink({ title, icon, destructive, onPress }: AuthLinkProps) {
   const colors = useColors();
+  const large = isAccessibilitySize(useWindowDimensions().fontScale);
   const color = destructive ? colors.danger : colors.accent;
-  return <Button onPress={onPress} modifiers={[tint(color)]}>
+  return <Button role={destructive ? 'destructive' : undefined} onPress={onPress} modifiers={[tint(color)]}>
     <HStack spacing={10}>
-      {icon && <Symbol name={icon} size={17} color={color} />}
+      {icon && <HStack modifiers={[frame({ width: large ? 32 : 26 })]}>
+        <Symbol name={icon} size={large ? 24 : 17} color={destructive ? colors.danger : colors.muted} />
+      </HStack>}
       <Text modifiers={[foregroundStyle(color)]}>{title}</Text>
     </HStack>
   </Button>;
+}
+
+export function AuthWaiting() {
+  const colors = useColors();
+  return <HStack spacing={8} modifiers={[frame({ maxWidth: Infinity })]}>
+    <ProgressView modifiers={[controlSize('small'), tint(colors.muted), accessibilityHidden(true)]} />
+    <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted)]}>Waiting for approval…</Text>
+  </HStack>;
+}
+
+export function AuthCode({ code }: { code: string }) {
+  return <VStack spacing={12} modifiers={[frame({ maxWidth: Infinity }), padding({ vertical: 12 })]}>
+    <Text modifiers={[font({ textStyle: 'largeTitle', weight: 'bold', design: 'monospaced' }), kerning(4), lineLimit(1),
+      minimumScaleFactor(0.5), textSelection(true), accessibilityLabel(code.split('').join(' '))]}>{code}</Text>
+    <AuthWaiting />
+  </VStack>;
 }
 
 export function AuthNote({ text }: AuthNoteProps) {
@@ -189,7 +242,7 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
     return <Section title="Server">
       <VStack alignment="leading" spacing={4}>
         <HStack spacing={12}>
-          <Symbol name="server.rack" size={20} color={symbol} />
+          <Symbol name="server.rack" size={28} color={symbol} />
           <Text modifiers={[font({ textStyle: 'body', weight: 'semibold' })]}>{server.name}</Text>
         </HStack>
         {/* On one line, shrunk to fit: wrapped, SwiftUI hyphenates it ("death-grips.org"), which misnames the host. */}

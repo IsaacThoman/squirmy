@@ -27,7 +27,7 @@ const material: Record<string, AndroidSymbol> = {
   'quote.bubble': 'lyrics', 'translate': 'translate', 'timer': 'timer', 'gauge.with.dots.needle.67percent': 'speed', 'waveform': 'graphic_eq', 'xmark': 'close', 'xmark.circle.fill': 'cancel',
   'square.grid.2x2': 'grid_view', 'square.grid.3x3': 'grid_on', 'square.grid.4x3.fill': 'view_comfy', 'person.crop.circle': 'account_circle', 'person.crop.circle.fill': 'account_circle',
   'person.crop.circle.badge.plus': 'person_add', 'server.rack': 'dns', 'arrow.left.arrow.right': 'swap_horiz',
-  'rectangle.portrait.and.arrow.right': 'logout', 'safari': 'open_in_browser', 'ticket': 'confirmation_number', 'music.note.list': 'library_music', 'music.note.house': 'home',
+  'rectangle.portrait.and.arrow.right': 'logout', 'safari': 'open_in_browser', 'globe': 'language', 'ticket': 'confirmation_number', 'music.note.list': 'library_music', 'music.note.house': 'home',
   'heart.slash': 'heart_broken', 'dot.radiowaves.left.and.right': 'radio', 'star': 'star', 'star.fill': 'star', 'star.slash': 'star_half',
   'square.stack': 'album', 'music.mic': 'person', 'minus.circle': 'remove_circle', 'gearshape': 'settings',
   'wifi': 'wifi', 'wifi.exclamationmark': 'wifi_off', 'antenna.radiowaves.left.and.right': 'signal_cellular_alt',
