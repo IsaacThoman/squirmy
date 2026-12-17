@@ -89,8 +89,10 @@ function EqualizerPage() {
           modifiers={[plainButton, accessibilityLabel(`Use ${profile.name}`), ...(profile.id === active ? [accessibilityAddTraits(['isSelected'])] : [])]}>
           <SheetRowLabel title={profile.name}
             subtitle={isParametricEqualizerProfile(profile) ? profile.source || `Parametric · ${profile.filters.length} ${profile.filters.length === 1 ? 'filter' : 'filters'}` : undefined}
-            cover={Plot && <Plot compact {...(isParametricEqualizerProfile(profile)
-              ? { points: parametricResponseDb(profile.filters) } : { bands: profile.bandsDb })} color={profile.id === active ? colors.accent : colors.muted} />}
+            cover={Plot && <Plot compact
+              bands={isParametricEqualizerProfile(profile) ? [] : profile.bandsDb}
+              points={isParametricEqualizerProfile(profile) ? parametricResponseDb(profile.filters) : []}
+              color={profile.id === active ? colors.accent : colors.muted} />}
             trailing={profile.id === active ? <Symbol name="checkmark" color={colors.accent} size={16} /> : null} />
         </Button>
         <Button onPress={() => push(`eq-profile/${profile.id}`)} modifiers={[plainButton, accessibilityLabel(`Edit ${profile.name}`)]}>

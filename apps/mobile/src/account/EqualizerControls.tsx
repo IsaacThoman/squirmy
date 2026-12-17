@@ -22,7 +22,7 @@ export function Curve({ bands, points, muted = false, pinned = false }: { bands?
   if (!Plot) return null;
   const caption = [font({ textStyle: 'caption' }), foregroundStyle(colors.muted)];
   return <VStack spacing={6} modifiers={pinned ? [padding({ horizontal: 32, vertical: 8 })] : []}>
-    <Plot bands={bands} points={points} color={muted ? colors.muted : colors.accent} />
+    <Plot key={points ? 'parametric' : 'graphic'} bands={bands ?? []} points={points ?? []} color={muted ? colors.muted : colors.accent} />
     <HStack>
       <Text modifiers={caption}>Bass</Text><Spacer />
       <Text modifiers={caption}>Mids</Text><Spacer />
