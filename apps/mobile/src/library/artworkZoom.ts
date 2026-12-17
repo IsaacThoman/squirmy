@@ -40,28 +40,66 @@ export function originTransform(origin: Rect, layout: ViewerLayout): { x: number
   };
 }
 
-/**
- * The offset that keeps the point under the fingers (`focal`, from the square's center) still
- * while the zoom goes from `startZoom` to `zoom`, starting from `startOffset`.
- */
-export function zoomOffset(focal: number, startOffset: number, startZoom: number, zoom: number): number {
-  'worklet';
-  return focal - (focal - startOffset) * (zoom / startZoom);
-}
-
-/** How far the zoomed artwork may move along one axis before its edge leaves the screen's (`extent` wide). */
-export function panLimit(size: number, zoom: number, extent: number): number {
-  'worklet';
-  return Math.max(0, (size * zoom - extent) / 2);
-}
-
-export function clamp(value: number, limit: number): number {
-  'worklet';
-  return Math.min(limit, Math.max(-limit, value));
-}
-
 /** Keeps zoom strictly within `[1, maxZoom]` with no rubber-band overshoot. */
 export function clampZoom(scale: number): number {
   'worklet';
   return Math.min(maxZoom, Math.max(1, scale));
+}
+
+type ArtworkTransform = { scale: number; x: number; y: number };
+export const fit: ArtworkTransform = { scale: 1, x: 0, y: 0 };
+
+type Point = { x: number; y: number };
+type Touch = Point & { id: number };
+export type Contact = Point & { span: number };
+
+/** Gesture Handler includes the fingers that just lifted in allTouches on both platforms. */
+export function remainingTouches(allTouches: readonly Touch[], lifted: readonly Touch[]): Touch[] {
+  'worklet';
+  return allTouches.filter(touch => !lifted.some(up => up.id === touch.id));
+}
+
+/** Measure in the stationary viewer, never in the picture being transformed. */
+export function contact(touches: readonly Point[]): Contact | null {
+  'worklet';
+  const [a, b] = touches;
+  if (!a || touches.length > 2) return null;
+  if (!b) return { x: a.x, y: a.y, span: 0 };
+  // A minimum separation keeps nearly coincident fingers from multiplying tiny movements.
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.max(16, Math.hypot(b.x - a.x, b.y - a.y)) };
+}
+
+/**
+ * As the picture grows, move its center from the captioned layout to the screen center.
+ * Once it fills this axis, either edge can reach the screen edge and no farther.
+ */
+function boundedOffset(offset: number, center: number, size: number, scaled: number, extent: number): number {
+  'worklet';
+  const middle = extent / 2 - center;
+  if (scaled < extent) return middle * (scaled - size) / (extent - size);
+  const limit = (scaled - extent) / 2;
+  return Math.min(middle + limit, Math.max(middle - limit, offset));
+}
+
+/**
+ * Carry the point under the previous midpoint to the new one. Each step starts from what is
+ * actually on screen, so reversing at a pan or scale limit takes effect on the first move.
+ */
+export function moveArtwork(
+  current: ArtworkTransform, from: Contact, to: Contact, layout: ViewerLayout, screen: { width: number; height: number },
+): ArtworkTransform {
+  'worklet';
+  const scale = from.span && to.span ? clampZoom(current.scale * to.span / from.span) : current.scale;
+  if (scale === 1) return fit;
+  const ratio = scale / current.scale;
+  const { size, left, top } = layout;
+  const cx = left + size / 2;
+  const cy = top + size / 2;
+  const x = to.x - cx - (from.x - cx - current.x) * ratio;
+  const y = to.y - cy - (from.y - cy - current.y) * ratio;
+  return {
+    scale,
+    x: boundedOffset(x, cx, size, size * scale, screen.width),
+    y: boundedOffset(y, cy, size, size * scale, screen.height),
+  };
 }
