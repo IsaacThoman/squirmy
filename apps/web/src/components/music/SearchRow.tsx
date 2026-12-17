@@ -7,15 +7,16 @@ import { PlaylistCover } from './CollectionArt'
 import { Cover } from './Cover'
 
 /** The artwork of a result, at the size `className` gives it. */
-export function SearchItemArt({ item, dimmed, className }: { item: SearchItem; dimmed?: boolean; className: string }) {
+export function SearchItemArt({ item, dimmed, className, large }: { item: SearchItem; large?: boolean; dimmed?: boolean; className: string }) {
+  const size = large ? 300 : 96
   switch (item.type) {
     case 'artist':
       return item.artist.image
-        ? <Cover artwork={item.artist.image} round dimmed={dimmed} size={96} className={className} />
+        ? <Cover artwork={item.artist.image} round dimmed={dimmed} size={size} className={className} />
         : <Monogram name={item.artist.name} className={cn(className, 'shrink-0 text-sm', dimmed && 'opacity-55')} />
-    case 'album': return <Cover artwork={item.album.artwork} dimmed={dimmed} size={96} className={cn(className, 'rounded-cover-sm')} />
-    case 'track': return <Cover artwork={item.track.album?.artwork ?? null} dimmed={dimmed} size={96} className={cn(className, 'rounded-cover-sm')} />
-    case 'playlist': return <PlaylistCover artworks={item.playlist.artworks} name={item.playlist.name} size={96} className={cn(className, 'rounded-cover-sm')} />
+    case 'album': return <Cover artwork={item.album.artwork} dimmed={dimmed} size={size} className={cn(className, 'rounded-cover-sm')} />
+    case 'track': return <Cover artwork={item.track.album?.artwork ?? null} dimmed={dimmed} size={size} className={cn(className, 'rounded-cover-sm')} />
+    case 'playlist': return <PlaylistCover artworks={item.playlist.artworks} name={item.playlist.name} size={size} className={cn(className, 'rounded-cover-sm')} />
   }
 }
 

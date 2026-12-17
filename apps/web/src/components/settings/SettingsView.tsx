@@ -3,15 +3,17 @@ import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { externalServerLabel } from '@/auth/external-url'
 import { shareLinkDetail } from '@/components/share/share-detail'
 import { ShareLinkLabel } from '@/components/share/share-links'
+import { BrowseHeader } from '@/components/layout/Page'
+import { IconButton } from '@/components/ui/icon-button'
 import { Button } from '@/components/ui/button'
 import { CopyField } from '@/components/ui/copy-field'
-import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter, DialogFrame, DialogTitle } from '@/components/ui/dialog'
+import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Badge, Kbd, Separator, Skeleton } from '@/components/ui/feedback'
 import { Field, FormError, Input } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
@@ -19,6 +21,7 @@ import { Select, type SelectOption } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { formatDate, formatRelative } from '@/lib/format'
 import { DownloadsPanel } from '@/offline/DownloadsPanel'
+import { isComposing } from '@/lib/keyboard'
 import { modKey } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { WebhookSettings } from '../integrations/WebhookSettings'
@@ -28,7 +31,7 @@ import { DeleteAccountDialog, type DeleteAccountProps } from './DeleteAccountDia
 import { HistoryTransfer } from './HistoryTransfer'
 import { SecuritySettings, type SecuritySettingsProps } from './SecuritySettings'
 import { SoundSettings } from './SoundSettings'
-import type { SettingsSection } from './settings-dialog'
+import type { SettingsSection } from './settings-sections'
 
 const sections: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'playback', label: 'Playback', icon: AudioLines },
@@ -83,9 +86,8 @@ export type ExternalSettingsInfo = {
   canRate: boolean
 }
 
-export type SettingsDialogProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
+export type SettingsViewProps = {
+  onClose: () => void
   section: SettingsSection
   onSectionChange: (section: SettingsSection) => void
   user: User
@@ -142,19 +144,19 @@ export type SettingsDialogProps = {
   errors?: Partial<Record<'playback' | 'library' | 'scrobbling', string>>
   /** What Last.fm answered when it sent the browser back here, said at the top of Scrobbling. */
   lastFm?: { message: string; ok: boolean }
-  /** The password was changed while the dialog is open: the Account section says so. */
+  /** The password was changed while Settings is open: the Account section says so. */
   passwordChanged?: boolean
 }
 
 /** How long "Saved" stays beside a field that saves as it is left. */
 const SAVED_MS = 2500
 
-/** The user's settings in a dialog: sections down the left, the chosen one on the right. */
-export function SettingsDialog({
-  open, onOpenChange, section, onSectionChange, user, external, serverName, version, settings, onSettingsChange, boosts = false, choosesOutput = false, deviceName, defaultDeviceName, onDeviceNameChange,
+/** The user's settings page: sections down the left, the chosen one on the right. */
+export function SettingsView({
+  onClose, section, onSectionChange, user, external, serverName, version, settings, onSettingsChange, boosts = false, choosesOutput = false, deviceName, defaultDeviceName, onDeviceNameChange,
   scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, deleteAccount, onOpenAdmin, onOpenUploads, blockedArtists, onUnblockArtist, onOpenArtist, failures,
   errors, lastFm, passwordChanged,
-}: SettingsDialogProps) {
+}: SettingsViewProps) {
   const visibleSections = external
     ? sections.filter(({ id }) => (
         id === 'playback'
@@ -179,28 +181,35 @@ export function SettingsDialog({
   const [disconnecting, setDisconnecting] = useState<ScrobbleService | null>(null)
   const close = (next: boolean) => { if (!next) setDialog(null) }
   const nav = useRef<HTMLElement>(null)
-  const currentSection = () => nav.current?.querySelector<HTMLElement>('[aria-current="page"]') ?? null
+  useEffect(() => {
+    const focused = document.activeElement
+    const previous = !focused || focused === document.body || focused.closest('[role="menu"]')
+      ? document.querySelector('[data-account-menu]')
+      : focused
+    nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [])
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isComposing(event) || event.defaultPrevented) return
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="alertdialog"]')) return
+      if (event.target instanceof Element && event.target.closest('[role="listbox"]')) return
+      onClose()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [onClose])
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogFrame
-        // Focus starts on the section that shows, not the first in the list.
-        onOpenAutoFocus={event => {
-          const button = currentSection()
-          if (!button) return
-          event.preventDefault()
-          button.focus()
-        }}
-        className="flex h-[min(680px,calc(100dvh-var(--dialog-inset-y)*2))] flex-col overflow-hidden sm:h-[600px] sm:max-h-[85vh] lg:max-w-3xl"
-      >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden sm:flex-row">
-          <div className="flex w-full shrink-0 flex-col border-b bg-muted/30 p-2 sm:w-52 sm:border-b-0 sm:border-r sm:p-3">
-            <DialogTitle className="px-2 pb-1.5 pr-8 text-sm font-semibold sm:pb-2 sm:pr-2">Settings</DialogTitle>
-            {/*
-              On a phone the sections are a grid of small tiles, every one in sight: a row that
-              scrolled sideways hid half of them with nothing to say they were there. They start a little
-              lower than the title, clear of the dialog's Close, whose 44 px reaches below its box on touch.
-            */}
-            <nav ref={nav} aria-label="Settings sections" className="mt-3 grid grid-cols-3 gap-1 sm:mt-0 sm:block sm:space-y-0.5">
+    <section data-own-keys="" aria-label="Settings" className="@container/settings">
+      <BrowseHeader title="Settings">
+        <IconButton label="Close" onClick={onClose}><X /></IconButton>
+      </BrowseHeader>
+      <div className="mx-auto w-full max-w-5xl px-(--gutter) pb-10">
+        <div className="flex min-w-0 flex-col gap-4 @2xl/settings:flex-row @2xl/settings:gap-10">
+          <div className="w-full shrink-0 @2xl/settings:w-52">
+            <nav ref={nav} aria-label="Settings sections" className="grid grid-cols-3 gap-1 @2xl/settings:block @2xl/settings:space-y-0.5">
               {visibleSections.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -208,19 +217,17 @@ export function SettingsDialog({
                   aria-current={activeSection === id ? 'page' : undefined}
                   onClick={() => onSectionChange(id)}
                   className={cn(
-                    'relative flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:w-full sm:flex-row sm:justify-start sm:gap-2.5 sm:px-2.5 sm:py-2 sm:text-sm sm:pointer-coarse:min-h-11',
-                    // The selected fill is close to the panel behind it, so the section that shows also gets
-                    // the sidebar's marker: a bar in the action color (under a phone's tile, beside a row) and its icon in that color.
-                    'before:absolute before:rounded-full before:bg-primary before:opacity-0 before:inset-x-4 before:bottom-0.5 before:h-[3px] sm:before:inset-x-auto sm:before:bottom-auto sm:before:inset-y-2 sm:before:left-0 sm:before:h-auto sm:before:w-[3px]',
-                    activeSection === id ? 'bg-accent font-medium before:opacity-100 [&_svg]:text-primary' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                    'relative flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring @2xl/settings:min-h-0 @2xl/settings:w-full @2xl/settings:flex-row @2xl/settings:justify-start @2xl/settings:gap-2.5 @2xl/settings:px-2.5 @2xl/settings:py-2 @2xl/settings:text-sm @2xl/settings:pointer-coarse:min-h-11',
+                    activeSection === id ? 'bg-accent font-semibold' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                    (id === 'account' || id === 'scrobbling' || id === 'about') && '@2xl/settings:mt-4',
                   )}
                 >
-                  <Icon aria-hidden className="size-4 shrink-0" /><span className="max-w-full truncate">{label}</span>
+                  <Icon aria-hidden className="size-4 shrink-0" /><span className="max-w-full text-balance wrap-anywhere">{label}</span>
                 </button>
               ))}
             </nav>
             {onOpenAdmin && (
-              <div className="mt-auto hidden border-t pt-3 sm:block">
+              <div className="mt-4 hidden border-t pt-3 sm:block">
                 <button type="button" onClick={onOpenAdmin} className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 pointer-coarse:min-h-11 text-sm text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
                   <ShieldCheck aria-hidden className="size-4" />Admin panel
                 </button>
@@ -228,7 +235,7 @@ export function SettingsDialog({
             )}
           </div>
 
-          <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
+          <div className="@container min-w-0 flex-1 py-3">
             {activeSection === 'playback' && (
               <Panel title="Playback">
                 {settings ? (
@@ -355,7 +362,7 @@ export function SettingsDialog({
               </Panel>
             )}
 
-            {activeSection === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={() => onOpenChange(false)} /></Panel>}
+            {activeSection === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={onClose} /></Panel>}
 
             {activeSection === 'appearance' && <Panel title="Appearance"><AppearanceSettings /></Panel>}
 
@@ -557,24 +564,24 @@ export function SettingsDialog({
           confirmLabel="Revoke"
           onConfirm={() => onRevokeShareLink(unsharing!.id)}
         />
-      </DialogFrame>
-    </Dialog>
+      </div>
+    </section>
   )
 }
 
-/** One section of the dialog: its title, then its rows. */
+/** One section of the page: its title, then its rows. */
 function Panel({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div>
       <div className="flex items-start justify-between gap-4 pr-6">
         <div className="min-w-0">
-          <h2 className="text-base font-semibold">{title}</h2>
+          <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
           {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
         </div>
         {action}
       </div>
       <Separator className="my-3" />
-      <div className="flex flex-col gap-4">{children}</div>
+      <div className="flex flex-col divide-y [&>*]:py-3">{children}</div>
     </div>
   )
 }

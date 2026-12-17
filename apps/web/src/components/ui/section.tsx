@@ -18,12 +18,12 @@ export function Section({ title, description, action, danger, children, classNam
     <section className={cn('@container', className)}>
       <div className="flex items-end justify-between gap-4">
         <div className="min-w-0">
-          <h2 className={cn('text-sm font-semibold', danger && 'text-destructive')}>{title}</h2>
+          <h2 className={cn('text-base font-semibold tracking-tight', danger && 'text-destructive')}>{title}</h2>
           {description && <p className="mt-0.5 max-w-2xl text-xs text-muted-foreground">{description}</p>}
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
       </div>
-      <div className="mt-3 divide-y rounded-xl border bg-card px-4 [&>*]:py-3">{children}</div>
+      <div className="mt-2 divide-y border-y [&>*]:py-3">{children}</div>
     </section>
   )
 }
@@ -39,12 +39,12 @@ type RowProps = {
 
 /**
  * A setting: its label and description on the left, its control on the right. In a container
- * narrower than 28rem (a phone; the settings dialog is about 32rem wide) the control moves below.
- * Used inside a `Section` and in the settings dialog.
+ * narrower than 28rem (such as a phone) the control moves below.
+ * Used inside a `Section` and on the settings page.
  */
 export function Row({ label, description, htmlFor, children, className }: RowProps) {
   return (
-    <div className={cn('flex min-w-0 flex-col items-stretch gap-2 @md:flex-row @md:items-center @md:justify-between @md:gap-6', className)}>
+    <div className={cn('flex min-h-12 min-w-0 flex-col items-stretch gap-2 @md:flex-row @md:items-center @md:justify-between @md:gap-6', className)}>
       <div className="min-w-0 flex-1 wrap-anywhere">
         {htmlFor ? <label htmlFor={htmlFor} className="block text-sm font-medium">{label}</label> : <div className="text-sm font-medium">{label}</div>}
         {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}

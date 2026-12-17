@@ -31,7 +31,6 @@ import { useLoadingSpinner } from '@/player/use-still-loading'
 import { MemberAvatar } from './ListenTogether'
 import { GuestQueueContext } from './queue-guest'
 import { useSongMenuEntries } from './use-song-menu'
-import { touchTarget } from './Transport'
 
 const rowHeight = 48
 
@@ -51,7 +50,7 @@ type QueueContentProps = {
   /** The queue is on screen. Shown again (as a pane of Now Playing is), it goes back to the song playing. */
   shown?: boolean
   /** The queue as a panel of its own, which this closes; without it, a pane of Now Playing, over its artwork. */
-  onClose?: () => void
+  docked?: boolean
   /** Before a song's menu goes to its album or artist: Now Playing closes over the page. */
   onNavigate?: () => void
   className?: string
@@ -65,7 +64,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
   if (
     prev.modes !== next.modes
     || prev.shown !== next.shown
-    || prev.onClose !== next.onClose
+    || prev.docked !== next.docked
     || prev.onNavigate !== next.onNavigate
     || prev.className !== next.className
     || prev.player.controls !== next.player.controls
@@ -103,7 +102,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
  * or, once a list's heading has scrolled away, that list's heading, so the list scrolls under
  * nothing.
  */
-export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onClose, onNavigate, className }: QueueContentProps) {
+export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, docked, onNavigate, className }: QueueContentProps) {
   const { state, controls } = player
   const { retryQueueSummaries } = controls
   const loading = useLoadingSpinner(state.current?.entry, state.waiting)
@@ -151,10 +150,10 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   return (
     <QueueMovesContext value={moves}>
       <div className={cn('flex min-h-0 flex-col', className)}>
-        <div className={cn('queue-toolbar flex h-12 shrink-0 items-center gap-2 border-b', onClose ? 'pl-4 pr-2' : 'border-foreground/10 px-2')}>
+        <div className={cn('queue-toolbar flex h-12 shrink-0 items-center gap-2 border-b', docked ? 'px-4' : 'border-foreground/10 px-2')}>
           {/* The list scrolled to, in the place of "Queue": its heading in the list says the same to a screen reader. */}
           <div className="grid min-w-0 flex-1 [&>*]:col-start-1 [&>*]:row-start-1">
-            <h2 className={cn('self-center text-sm font-semibold transition-opacity duration-150', shownHeading && 'opacity-0')}>Queue</h2>
+            <h2 className={cn('self-center text-sm font-semibold transition-opacity duration-150', shownHeading && 'opacity-0')}>{docked ? 'Playing now' : 'Queue'}</h2>
             {shownHeading && (
               <div aria-hidden className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -172,12 +171,10 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 : <>{state.history.length ? 'History' : 'Previous songs'} <ChevronUp aria-hidden className="size-4" /></>}
             </button>
           )}
-          {/* No tooltip: the floating queue puts focus here as it opens, and a tooltip shown on focus would take the first Escape, so closing would need two. */}
-          {onClose && <IconButton label="Close queue" tooltip={false} size="sm" onClick={onClose} className={touchTarget}><X /></IconButton>}
         </div>
         <ScrollArea className="min-h-0 flex-1">
           {/* The queue keeps its own place as the lists above grow (`useQueuePlacement`); the browser's scroll anchoring would move it twice. */}
-          <div data-drop-target="" className={cn('flex flex-col pb-4 [overflow-anchor:none]', onClose && 'px-2')} {...drop.handlers}>
+          <div data-drop-target="" className={cn('flex flex-col pb-4 [overflow-anchor:none]', docked && 'px-2')} {...drop.handlers}>
             {hasAbove && (
               <div ref={above}>
                 {state.history.length > 0 && (
@@ -1130,8 +1127,3 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
     </li>
   )
 })
-
-/** The queue under its title bar. The shell docks it beside the page or floats it over the page. */
-export function QueuePanel({ player, shown, onClose }: { player: Player; shown: boolean; onClose: () => void }) {
-  return <QueueContent player={player} shown={shown} onClose={onClose} className="h-full w-full" />
-}

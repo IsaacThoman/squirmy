@@ -12,7 +12,6 @@ import { observeWholeLinks } from '@/components/music/whole-links'
 import { Dialog } from '@/components/ui/dialog'
 import { IconButton } from '@/components/ui/icon-button'
 import type { MenuEntry } from '@/components/ui/menu'
-import { useAppearance } from '@/lib/appearance'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
@@ -192,7 +191,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   const creditLine = useRef<HTMLParagraphElement>(null)
   useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, leanBack])
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
-  const appearance = useAppearance().resolved
+  const appearance = 'dark'
   const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
   const close = useEventCallback(() => onOpenChange(false))
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={close}>{children}</SongContextMenu> : children)
@@ -222,7 +221,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                 {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
                 {showSource && label && (
                   <>
-                    <p className={output.remote ? 'sr-only' : 'text-[11px] font-medium uppercase tracking-wider text-muted-foreground'}>{label.heading}</p>
+                    <p className={output.remote ? 'sr-only' : 'text-xs font-medium text-muted-foreground'}>{label.heading}</p>
                     <p className="truncate text-sm font-medium">{label.title}</p>
                   </>
                 )}
@@ -239,7 +238,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
               They come first in the document, drawn after: Tab reaches Play and Seek before the lines of a
               song or a long queue.
             */}
-            <div className="relative flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:items-center">
+            <div className="now-playing-body relative flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:items-center">
               <div data-pane={pane} className="now-playing-controls relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[clamp(17.75rem,50%,24rem)] short-landscape:px-3! short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                 <div className="now-playing-track mb-4 flex items-center gap-3">
                   <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">

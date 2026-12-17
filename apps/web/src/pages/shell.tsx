@@ -1,13 +1,13 @@
 import { useMovePlaylistToFolder, usePlaylistFolders } from '@/api/playlist-folders'
 /**
  * The container of the app shell: the sidebar's playlists, the search dialog and the settings
- * dialog, each with the data it needs.
+ * page, each with the data it needs.
  */
 import type { PlaylistSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
 import { Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Search, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { HOVER_DELAY_MS, prefetchPage, usePrefetchStartPages, type PrefetchTarget } from '@/api/prefetch'
 import { itemsOf, useDailyMixes, useLikedMixes, useLikedTracks, usePlaylists } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -15,15 +15,14 @@ import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
 import { useIsExternal } from '@/auth/external'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
-import { AppShell, type SearchDialogState, type SettingsDialogState } from '@/components/layout/AppShell'
-import { ErrorBoundary, ErrorMessage } from '@/components/layout/ErrorBoundary'
+import { AppShell, type SearchDialogState } from '@/components/layout/AppShell'
 import { LazyDialog } from '@/components/layout/LazyDialog'
 import { usePaletteCommands } from '@/components/layout/palette-commands'
 import { COMMAND_PREFIX, SearchDialog, type SearchChoice, type SearchDestination } from '@/components/layout/SearchDialog'
 import { downloadsPath } from '@/components/music/search-row'
-import { isSettingsSection, useSettingsDialog } from '@/components/settings/settings-dialog'
-import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { isSettingsSection } from '@/components/settings/settings-sections'
 import { canUploadMusic } from '@/lib/catalog'
+import { usePageTitle } from '@/lib/document-title'
 import { plural } from '@/lib/format'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useLibrary } from '@/player/library-context'
@@ -33,7 +32,7 @@ import { useSearchChoice } from './use-search-choice'
 
 // Settings and playlist tools are separate downloads; settings waits until the page is idle.
 const loadSettings = () => import('@/pages/settings')
-const SettingsDialogHost = lazy(() => loadSettings().then(module => ({ default: module.SettingsDialogHost })))
+const SettingsPage = lazy(() => loadSettings().then(module => ({ default: module.SettingsPage })))
 const NewPlaylistFolderDialog = lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module.NewPlaylistFolderDialog })))
 const ImportPlaylistDialog = lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module.ImportPlaylistDialog })))
 
@@ -42,7 +41,6 @@ const noPlaylists: PlaylistSummary[] = []
 
 // The shell is memoized: these keep one identity, so it renders only when what it shows changes.
 const renderSearch = (state: SearchDialogState) => state.open && <SearchDialogHost {...state} />
-const renderSettings = (state: SettingsDialogState) => <SettingsDialogMount {...state} />
 
 export function ShellPage() {
   const user = useCurrentUser()
@@ -89,7 +87,6 @@ export function ShellPage() {
       onPlayPlaylist={onPlayPlaylist}
       onPlayLiked={onPlayLiked}
       renderSearch={renderSearch}
-      renderSettings={renderSettings}
     />
     <LazyDialog open={playlistDialog === 'folder'} onClose={() => setPlaylistDialog(null)} title="New playlist folder">
       {playlistDialog === 'folder' && <NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} />}
@@ -98,26 +95,6 @@ export function ShellPage() {
       {playlistDialog === 'import' && <ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} />}
     </LazyDialog>
     </>
-  )
-}
-
-/** Loads the settings when they are first opened, and keeps them mounted so closing animates. */
-function SettingsDialogMount(state: SettingsDialogState) {
-  const [mounted, setMounted] = useState(state.open)
-  if (state.open && !mounted) setMounted(true)
-  if (!mounted) return null
-  return (
-    // A download that failed (a new version was deployed) says so in the dialog; closing it clears the error.
-    <ErrorBoundary
-      resetKey={state.open}
-      fallback={({ error, retry }) => (
-        <Dialog open={state.open} onOpenChange={state.onOpenChange}>
-          <DialogContent title="Settings"><ErrorMessage error={error} onRetry={retry} className="py-6" /></DialogContent>
-        </Dialog>
-      )}
-    >
-      <Suspense fallback={null}><SettingsDialogHost {...state} /></Suspense>
-    </ErrorBoundary>
   )
 }
 
@@ -209,22 +186,29 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
   )
 }
 
-/**
- * `/settings` and `/settings/<section>`: settings are a dialog, so these addresses open it over
- * the home page. Last.fm returns here with `?lastfm=`: the Scrobbling section opens and says
- * what Last.fm answered. Linking single sign-on returns to `/settings/security` with `?sso=linked`
- * or `?sso_error=`, said in Security.
- */
+// Switching sections replaces the current entry, so Back returns to the music.
 export function SettingsRoute() {
-  const { openSettings } = useSettingsDialog()
+  usePageTitle('Settings')
   const { section } = useParams()
+  const { state } = useLocation()
+  const navigate = useNavigate()
   const [params] = useSearchParams()
-  const lastFm = params.get('lastfm')
-  const sso = params.get('sso_error') ?? params.get('sso')
-  useEffect(() => {
-    if (lastFm !== null) openSettings('scrobbling', { lastFm })
-    else if (sso !== null) openSettings('security', { sso })
-    else openSettings(isSettingsSection(section) ? section : undefined)
-  }, [lastFm, sso, section, openSettings])
-  return <Navigate to="/" replace />
+  const lastFm = params.get('lastfm') ?? undefined
+  const sso = params.get('sso_error') ?? params.get('sso') ?? undefined
+  const active = lastFm !== undefined ? 'scrobbling' : sso !== undefined ? 'security' : isSettingsSection(section) ? section : 'playback'
+  const close = () => {
+    if (state?.returnToPage) void navigate(-1)
+    else void navigate('/', { replace: true })
+  }
+  return (
+    <Suspense fallback={<div role="status" className="p-6">Loading settings…</div>}>
+      <SettingsPage
+        section={active}
+        lastFm={lastFm}
+        sso={sso}
+        onClose={close}
+        onSectionChange={next => void navigate(`/settings/${next}`, { replace: true, state })}
+      />
+    </Suspense>
+  )
 }

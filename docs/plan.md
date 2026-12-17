@@ -203,7 +203,7 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 - Library: a combined view with sorting, a grid or list, and search within it. Filter chips narrow the view to playlists, mixes, albums, artists or songs.
 - On this server: all of the server's music in the Library's view (albums, artists, songs), from Home's Recently added.
 - Search: a search page, and a quick search dialog from any page.
-- Settings in a dialog. Appearance is light, dark or the system's, with a choice of color themes, kept per browser.
+- Settings in the main pane with a link to each section. Each browser keeps its appearance, density, accent color and single-key shortcut preferences.
 - Audio: `HTMLAudioElement`, the Media Session API, and Web Audio gain.
 - Admin: setup wizard, library roots, job status, review queue, organize preview, users and approvals, providers, everyone's uploads.
 - Upload by dragging in a folder or zip; Your uploads lists and deletes what you uploaded.

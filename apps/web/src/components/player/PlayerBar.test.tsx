@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,7 @@ import type { Player, PlayerControls, PlayerState } from '@/player/player-contex
 import { LOADING_SPINNER_DELAY_MS, STILL_LOADING_MS } from '@/player/use-still-loading'
 import { renderWithApp } from '@/test/render'
 import { MiniPlayer, PlayerBar } from './PlayerBar'
+import { PlayerStatusLine } from './PlayerStatus'
 import { VolumeControl } from './Transport'
 
 const song = track('night-swimming-demo')
@@ -174,6 +175,17 @@ describe('MiniPlayer with nothing loaded', () => {
 })
 
 describe('the player\'s status line', () => {
+  it('announces only the song that settles after rapid skips', () => {
+    const { rerender } = render(<PlayerStatusLine status={null} nowPlaying="Night Swimming by Mira Vale" />)
+    const live = screen.getByRole('status')
+    act(() => { vi.advanceTimersByTime(300) })
+    rerender(<PlayerStatusLine status={null} nowPlaying="Soft Signal by Mira Vale" />)
+    act(() => { vi.advanceTimersByTime(300) })
+    expect(live).toBeEmptyDOMElement()
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(live).toHaveTextContent('Now playing Soft Signal by Mira Vale')
+  })
+
   it('says what happened to playback under the song, in a polite live region', () => {
     renderWithApp(bar(player('ready', 'entry-status', song, { status: { message: 'Skipped “Intro” — not available', tone: 'info', key: 'notice' } })))
     const region = screen.getByRole('region', { name: 'Player' })

@@ -1,4 +1,4 @@
-import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type AudioFormatRule, type MixDetail } from '@squirmy/contracts'
+import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
 import { albumFormat, albumNeedsPreparing, songCountLabel } from '@squirmy/client-core'
 import { Music, Tags, Wand2 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
@@ -8,7 +8,7 @@ import { useCurrentUser } from '@/auth/session'
 import { FixMatch } from '@/components/admin/FixMatch'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
-import { CollectionHeader, CollectionMenuButton, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
+import { CollectionHeader, CollectionMenuButton, PlayActions } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
 import { albumMenuEntries } from '@/components/music/album-menu'
 import { Rail, RailItem } from '@/components/music/Rail'
@@ -80,6 +80,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const playable = tracks.filter(track => isPlayable(track, viewer))
   const dimmed = albumPresentation(album, viewer) === 'dimmed'
   // The songs are on their way. Play can be pressed already, for music that plays; it starts once they arrive.
+  const format = albumFormat(album, { audioFormats: settings?.audioFormats, atmosCapable })
   const awaiting = awaitsTrackList(album)
   const overdue = useOverdue(awaiting, album.id)
   const [checking, setChecking] = useState(false)
@@ -113,8 +114,8 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
         art={<Cover artwork={album.artwork} size={600} alt={`${album.title} cover`} dimmed={dimmed} />}
         byline={<><ArtistLinks credit={album} /><DownloadedBadge target={target} /></>}
         // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
-        meta={[album.type !== 'album' && albumTypeLabel(album.type), album.genres[0], album.year ? String(album.year) : null]}
-        details={<AlbumDetails album={album} songs={tracks.length} note={note} audioFormats={settings?.audioFormats} atmosCapable={atmosCapable} />}
+        meta={[album.type !== 'album' && albumTypeLabel(album.type), album.year ? String(album.year) : null, tracks.length > 0 && songCountLabel(tracks.length, { durationMs: album.durationMs })]}
+        details={note && <p className="text-sm text-muted-foreground">{note}</p>}
         actions={(
           <PlayActions
             id={album.id}
@@ -161,7 +162,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
         {listing
           ? <div role="status" aria-label="Loading songs" className="px-2 pt-2"><TrackRowsSkeleton rows={Math.min(Math.max(album.trackCount, 6), 14)} /></div>
           : tracks.length
-            ? <div className="-mx-2"><TrackList label={`${album.title} tracks`} tracks={tracks} discs={album.discs} variant="album" albumCredit={album.artistCredit} {...actions} /></div>
+            ? <div className="-mx-2"><TrackList label={`${album.title} tracks`} tracks={tracks} discs={album.discs} header={false} variant="album" albumCredit={album.artistCredit} {...actions} /></div>
             : overdue
               ? (
                 <EmptyState
@@ -174,7 +175,8 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
               : <EmptyState icon={<Music />} title="No songs listed" description="The server doesn’t know this album’s songs yet." />}
 
         {/* Under the songs, as in the iOS app: the facts first, then what is written about the album. */}
-        <footer className="mt-8 flex flex-col gap-4 md:max-w-2xl">
+        <footer className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm md:max-w-3xl">
+          {format && <p role="img" aria-label={format.accessibilityLabel} className="text-sm text-muted-foreground">{format.label}</p>}
           {(album.releaseDate || album.label) && (
             <div className="text-xs leading-relaxed text-muted-foreground">
               {album.releaseDate && <p>{formatReleaseDate(album.releaseDate)}</p>}
@@ -184,7 +186,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
           {album.genres.length > 0 && (
             <div className="flex flex-wrap gap-1.5">{album.genres.map(genre => <Badge key={genre} tone="outline">{genre}</Badge>)}</div>
           )}
-          {album.description && <p className="text-pretty text-sm leading-relaxed text-muted-foreground">{album.description}</p>}
+          {album.description && <p className="basis-full text-pretty text-sm leading-relaxed text-muted-foreground">{album.description}</p>}
         </footer>
 
         {(versions.length > 0 || (more.length > 0 && artist) || similar) && (
@@ -204,24 +206,6 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
         />
       )}
     </div>
-  )
-}
-
-/**
- * Under an album's genre and year, as on iOS: the format of the version that plays, in plain words
- * like the facts above it (the pill is Now Playing's), why it does not all play, and how many songs
- * it has and how long they last, in small capitals.
- */
-function AlbumDetails({ album, songs, note, audioFormats, atmosCapable }: { album: AlbumDetail; songs: number; note: string | null; audioFormats?: readonly AudioFormatRule[]; atmosCapable?: boolean }) {
-  const format = albumFormat(album, { audioFormats, atmosCapable })
-  return (
-    <>
-      {/* Read as its spoken name ("AAC, 320 kilobits per second"), not the abbreviations. */}
-      {format && <p role="img" aria-label={format.accessibilityLabel} className="text-sm text-muted-foreground">{format.label}</p>}
-      {note && <p className="text-sm text-muted-foreground">{note}</p>}
-      {/* The songs listed, as the iOS app counts them: `trackCount` can run ahead of the list while it fills in. */}
-      {songs > 0 && <HeaderCaps>{songCountLabel(songs, { durationMs: album.durationMs })}</HeaderCaps>}
-    </>
   )
 }
 

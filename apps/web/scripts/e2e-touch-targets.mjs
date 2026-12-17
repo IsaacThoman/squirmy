@@ -322,11 +322,11 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
   })
   await step(`${viewport}: Settings`, async () => {
     for (const section of ['playback', 'appearance', 'account', 'scrobbling', 'app-passwords', 'about']) {
-      await visit(`/settings/${section}`, () => page.getByRole('dialog').waitFor())
+      await visit(`/settings/${section}`, () => page.getByRole('region', { name: 'Settings' }).waitFor())
       await audited(page, `Settings ${section}`, viewport)
     }
-    await visit('/settings/account', () => page.getByRole('dialog').waitFor())
-    await tapButton('Change password', page.getByRole('dialog'))
+    await visit('/settings/account', () => page.getByRole('region', { name: 'Settings' }).waitFor())
+    await tapButton('Change password', page.getByRole('region', { name: 'Settings' }))
     await page.getByRole('dialog', { name: 'Change password' }).waitFor()
     await audited(page, 'Change password', viewport)
   })
@@ -360,7 +360,7 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
     await picker.waitFor({ state: 'hidden' })
     if (viewport === 'tablet') {
       await tapButton('Queue')
-      await page.getByRole('heading', { name: 'Queue' }).first().waitFor()
+      await page.getByRole('tab', { name: 'Queue', selected: true }).waitFor()
       await audited(page, 'queue panel', viewport, 'aside[aria-label="Queue"]')
       await page.keyboard.press('Escape')
     }
@@ -371,7 +371,7 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
     await sleep(300)
     await audited(page, 'Now Playing queue', viewport)
     // Rotation used to crop Repeat and the bottom controls. At 844 px the
-    // sidebar leaves the player only 580 px, including the touch targets.
+    // sidebar leaves the player 788 px, including the touch targets.
     const rotated = size.width === 320 ? { width: 568, height: 320 } : size.width === 390 ? { width: 844, height: 390 } : null
     if (rotated) {
       await page.setViewportSize(rotated)
@@ -418,7 +418,7 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
         const menu = page.getByRole('dialog', { name: 'More player controls' })
         await menu.waitFor()
         await audited(page, 'more player controls in landscape', viewport, '[role=dialog][aria-label="More player controls"]')
-        check(`${viewport}: shuffle and repeat remain available`, await menu.getByRole('button', { name: /shuffle/i }).isVisible() && await menu.getByRole('button', { name: /repeat/i }).isVisible())
+        check(`${viewport}: shuffle and repeat remain available`, await page.getByRole('button', { name: /shuffle/i }).isVisible() && await page.getByRole('button', { name: /repeat/i }).isVisible())
         await page.keyboard.press('Escape')
         await menu.waitFor({ state: 'hidden' })
       }

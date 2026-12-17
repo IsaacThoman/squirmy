@@ -71,7 +71,7 @@ describe('a read that fails says so where its content would be, with a retry', (
     fake.api.scrobble.status.mockRejectedValue(refused())
     fake.api.auth.appPasswords.mockRejectedValue(refused())
     renderWithApp(<AppRoutes />, '/settings/playback', fake.services)
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await screen.findByRole('region', { name: 'Settings' })
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Your playback settings did not load')
     // What does not depend on the failed read stays.
     expect(within(dialog).getByLabelText('This browser’s name')).toBeInTheDocument()
@@ -90,7 +90,7 @@ describe('a read that fails says so where its content would be, with a retry', (
       .mockResolvedValueOnce({ ...userSettings, showRatings: false, shareActivity: false })
       .mockRejectedValue(new TypeError('Offline'))
     renderWithApp(<AppRoutes />, '/settings/library', fake.services)
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await screen.findByRole('region', { name: 'Settings' })
     const ratings = await within(dialog).findByRole('switch', { name: 'Show star ratings' })
     expect(ratings).toHaveAttribute('aria-checked', 'false')
     await userEvent.click(ratings)

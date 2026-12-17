@@ -1,5 +1,5 @@
 import { ApiError } from '@squirmy/client-core'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -325,7 +325,7 @@ describe('external music servers', () => {
     expect(await within(player).findByText('Night Swimming')).toBeInTheDocument()
     await userEvent.click(within(player).getByRole('button', { name: 'Lyrics' }))
     expect(await screen.findByText('Water under moonlight')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Close Now Playing' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close lyrics' }))
 
     // Library hides Mixes chip; Search hides Lyrics/Credits chips and facet controls.
     await userEvent.click(screen.getByRole('link', { name: 'Library' }))
@@ -343,7 +343,7 @@ describe('external music servers', () => {
 
     // Settings exposes only supported external sections and hides Squirmy-only sections/controls.
     await userEvent.click(screen.getByRole('button', { name: /Account,/ }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
+    await act(async () => { await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ })) })
     const settingsNav = await screen.findByRole('navigation', { name: 'Settings sections' })
     expect(within(settingsNav).getByRole('button', { name: 'Playback' })).toBeInTheDocument()
     expect(within(settingsNav).getByRole('button', { name: 'Library' })).toBeInTheDocument()
@@ -434,7 +434,7 @@ describe('external music servers', () => {
 
     // Jellyfin Settings omits the Library section (no star ratings support).
     await userEvent.click(screen.getByRole('button', { name: /Account,/ }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
+    await act(async () => { await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ })) })
     const nav = await screen.findByRole('navigation', { name: 'Settings sections' })
     expect(within(nav).queryByRole('button', { name: 'Library' })).toBeNull()
     expect(within(nav).getByRole('button', { name: 'Playback' })).toBeInTheDocument()
@@ -517,7 +517,7 @@ describe('external music servers', () => {
     expect(dialog.queryByRole('switch')).toBeNull()
     await userEvent.keyboard('{Escape}')
     await userEvent.click(screen.getByRole('button', { name: /Account,/ }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
+    await act(async () => { await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ })) })
     const nav = await screen.findByRole('navigation', { name: 'Settings sections' })
     await userEvent.click(within(nav).getByRole('button', { name: 'Library' }))
     await userEvent.click(await screen.findByRole('switch', { name: 'Show star ratings' }))

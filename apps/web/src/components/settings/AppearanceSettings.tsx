@@ -1,8 +1,10 @@
 import { Check, Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react'
-import { useId } from 'react'
+import { useId, useState } from 'react'
+import { Switch } from '@/components/ui/switch'
+import { setSingleKeyShortcuts, singleKeyShortcutsEnabled } from '@/player/shortcuts'
 import { Row } from '@/components/ui/section'
 import { setAppearanceMode, setColorTheme, useAppearance, type AppearanceMode } from '@/lib/appearance'
-import { COLOR_THEMES, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
+import { COLOR_THEMES } from '@/lib/color-themes'
 import { setDensity, useDensitySetting, type Density } from '@/lib/density'
 import { cn } from '@/lib/utils'
 
@@ -31,6 +33,7 @@ export function AppearanceSettings() {
   const themeLabel = useId()
   const densityLabel = useId()
   const density = useDensitySetting()
+  const [shortcuts, setShortcuts] = useState(singleKeyShortcutsEnabled)
   return (
     <>
       <Row label={<span id={modeLabel}>Theme</span>} description="System follows your device between light and dark.">
@@ -59,8 +62,8 @@ export function AppearanceSettings() {
       </Row>
       <div>
         <div id={themeLabel} className="text-sm font-medium">Color theme</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">Each theme has light and dark colors. Your choice is kept in this browser.</p>
-        <div role="group" aria-labelledby={themeLabel} className="mt-3 grid grid-cols-2 gap-2 @md:grid-cols-3">
+        <p className="mt-0.5 text-xs text-muted-foreground">Choose the accent for buttons, hearts and focus.</p>
+        <div role="group" aria-labelledby={themeLabel} className="mt-3 flex flex-wrap gap-2">
           {COLOR_THEMES.map(theme => {
             const selected = theme.id === appearance.theme
             return (
@@ -70,12 +73,12 @@ export function AppearanceSettings() {
                 aria-pressed={selected}
                 onClick={() => setColorTheme(theme.id)}
                 className={cn(
-                  'min-w-0 rounded-lg border p-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring',
-                  selected && 'ring-2 ring-foreground ring-offset-2 ring-offset-background',
+                  'flex min-h-11 items-center gap-2 rounded-full px-3 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring',
+                  selected && 'bg-accent font-medium',
                 )}
               >
-                <ThemePreview theme={theme} appearance={appearance.resolved} />
-                <span className="mt-1.5 flex items-center gap-1 px-0.5 text-sm">
+                <span aria-hidden className="size-5 rounded-full" style={{ backgroundColor: theme[appearance.resolved].action }} />
+                <span className="flex items-center gap-1 text-sm">
                   <span className="min-w-0 truncate">{theme.name}</span>
                   {selected && <Check aria-hidden className="size-3.5 shrink-0" />}
                 </span>
@@ -84,33 +87,12 @@ export function AppearanceSettings() {
           })}
         </div>
       </div>
+      <Row htmlFor="single-key-shortcuts" label="Single-key shortcuts" description="Use keys like Q for the queue and M to mute. Shortcuts with Ctrl or ⌘ always work.">
+        <Switch id="single-key-shortcuts" checked={shortcuts} onCheckedChange={enabled => {
+          setSingleKeyShortcuts(enabled)
+          setShortcuts(singleKeyShortcutsEnabled())
+        }} />
+      </Row>
     </>
-  )
-}
-
-/** The app in miniature, in a theme's colors: the sidebar, a row of covers and the player. */
-function ThemePreview({ theme, appearance }: { theme: ColorTheme; appearance: ThemeAppearance }) {
-  const palette = resolvePalette(theme[appearance])
-  return (
-    <div aria-hidden className="flex h-16 overflow-hidden rounded-md border" style={{ backgroundColor: palette.background, borderColor: palette.border }}>
-      <div className="flex w-1/4 flex-col gap-1 p-1.5" style={{ backgroundColor: palette.sidebar, borderRight: `1px solid ${palette.sidebarBorder}` }}>
-        <div className="h-1.5 rounded-full" style={{ backgroundColor: palette.sidebarSelection }} />
-        <div className="h-1 w-3/4 rounded-full" style={{ backgroundColor: palette.mutedText, opacity: 0.6 }} />
-        <div className="h-1 w-2/3 rounded-full" style={{ backgroundColor: palette.mutedText, opacity: 0.6 }} />
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex min-h-0 flex-1 items-center gap-1.5 px-2">
-          {[0.9, 0.55, 0.3].map(strength => <div key={strength} className="aspect-square h-5 rounded-[3px]" style={{ backgroundColor: palette.action, opacity: strength }} />)}
-          <div className="ml-1 flex min-w-0 flex-1 flex-col gap-1">
-            <div className="h-1 w-4/5 rounded-full" style={{ backgroundColor: palette.text, opacity: 0.75 }} />
-            <div className="h-1 w-1/2 rounded-full" style={{ backgroundColor: palette.mutedText }} />
-          </div>
-        </div>
-        <div className="flex h-4 items-center gap-1.5 px-2" style={{ backgroundColor: palette.sidebar, borderTop: `1px solid ${palette.sidebarBorder}` }}>
-          <div className="size-2 rounded-full" style={{ backgroundColor: palette.action }} />
-          <div className="h-0.5 flex-1 rounded-full" style={{ backgroundColor: palette.mutedText, opacity: 0.5 }} />
-        </div>
-      </div>
-    </div>
   )
 }

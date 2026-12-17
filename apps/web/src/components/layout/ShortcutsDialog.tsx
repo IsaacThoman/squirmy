@@ -8,7 +8,7 @@ function Keys({ keys }: { keys: string[][] }) {
       {keys.map((combo, index) => (
         <span key={index} className="flex items-center gap-1">
           {index > 0 && <span aria-hidden>or</span>}
-          {combo.map(key => <Kbd key={key} className="min-w-5 text-center text-[11px]">{key}</Kbd>)}
+          {combo.map(key => <Kbd key={key} className="min-w-5 text-center text-xs">{key}</Kbd>)}
         </span>
       ))}
     </span>
@@ -23,7 +23,7 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
         <div className="flex flex-col gap-5">
           {SHORTCUT_GROUPS.map(group => (
             <section key={group.title} aria-label={group.title}>
-              <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{group.title}</h3>
+              <h3 className="mb-1.5 text-xs font-semibold text-muted-foreground">{group.title}</h3>
               <dl className="flex flex-col">
                 {group.shortcuts.map(shortcut => (
                   <div key={shortcut.label} className="flex items-center justify-between gap-4 border-b py-1.5 text-sm last:border-b-0">

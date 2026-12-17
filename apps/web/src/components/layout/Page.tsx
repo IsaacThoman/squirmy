@@ -25,16 +25,12 @@ type PageHeaderProps = {
  * the page scrolls under it, and on phones leaves room for the button that opens the sidebar.
  */
 export function PageHeader({ title, nav, navLabel, children, controls = 'end', className }: PageHeaderProps) {
-  const hasControls = Boolean(nav || children)
   return (
     <header
-      data-page-header={hasControls ? '' : undefined}
-      className={hasControls
-        ? cn('sticky top-0 z-20 flex h-12 shrink-0 items-center gap-4 border-b bg-background/85 px-(--gutter) backdrop-blur-md max-md:pl-12', className)
-        : 'max-md:h-8'}
+      data-page-header=""
+      className={cn('sticky top-0 z-20 flex min-h-14 shrink-0 items-center gap-4 bg-background/95 px-(--gutter) backdrop-blur-md max-md:pl-13 md:min-h-16', className)}
     >
-      {/* A title-only header still names the page and leaves room for the mobile sidebar button. */}
-      <h1 dir="auto" className={hasControls ? 'shrink-0 text-sm font-semibold' : 'sr-only'}>{title}</h1>
+      <h1 dir="auto" className="min-w-0 truncate text-xl font-bold tracking-tight md:text-[1.75rem]">{title}</h1>
       {nav && <HeaderNav label={navLabel ?? `${title} sections`}>{nav}</HeaderNav>}
       {children && <div className={cn('flex min-w-0 items-center gap-2', controls === 'fill' ? 'flex-1' : 'ml-auto')}>{children}</div>}
     </header>
@@ -98,7 +94,7 @@ export function HeaderLink({ to, end, count, children }: { to: string; end?: boo
       {children}
       {count ? (
         <>
-          <span aria-hidden className="min-w-4 rounded-full bg-primary px-1 text-center text-[11px] font-medium leading-4 tabular text-primary-foreground">{count > 99 ? '99+' : count}</span>
+          <span aria-hidden className="min-w-4 rounded-full bg-primary px-1 text-center text-xs font-medium leading-4 tabular text-primary-foreground">{count > 99 ? '99+' : count}</span>
           <span className="sr-only">, {count} open</span>
         </>
       ) : null}
@@ -108,12 +104,7 @@ export function HeaderLink({ to, end, count, children }: { to: string; end?: boo
 
 /** A browsing page's title and top action, beside the drawer button on a phone. */
 export function BrowseHeader({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <header data-page-header="" className="flex min-h-12 items-center justify-between gap-2 px-(--gutter) max-md:sticky max-md:top-0 max-md:z-20 max-md:bg-background/90 max-md:pl-13 max-md:backdrop-blur-md md:pt-6">
-      <PageTitle className="shrink-0 font-bold md:text-3xl">{title}</PageTitle>
-      {children}
-    </header>
-  )
+  return <PageHeader title={title}>{children}</PageHeader>
 }
 
 /** The large title of a page that has no header bar. */

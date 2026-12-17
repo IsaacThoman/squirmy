@@ -32,41 +32,26 @@ export function PlaylistCover({ artworks, name, size = 300, className }: { artwo
   return <MadeCover name={name} artworks={[]} className={className} />
 }
 
-/**
- * A mix: its made cover. A daily mix wears its label as a title ("Indie Folk Mix"), a custom mix
- * its own name, over a row of its first covers on their colour; never one album's cover alone.
- */
+/** A mix uses its first three covers. Its name lives in the caption. */
 export function MixCover({ artworks, name, custom, className }: { artworks: Artwork[]; name: string; custom?: boolean; className?: string }) {
   return <MadeCover name={mixCoverName(name, custom)} artworks={artworks} className={className} />
 }
 
-/**
- * A cover made for a list nobody drew one for (a mix, a Home section, an empty playlist): its
- * name in white at the top left on one colour of its first cover (`artTone`, or a deep neutral
- * without covers), over a row of up to three of its covers, in the proportions of client-core's
- * `madeCoverLayout`. It scales with its box (container units), from a card to a page's header;
- * in a row too small to read a name in (under 72px, the sidebar's), its name gives way and the
- * rest of the picture stays: its colour over its row of covers.
- */
+// Stagger the sleeves around a common centre, including in the tiny sidebar version.
 export function MadeCover({ name, artworks, className }: { name: string; artworks: Artwork[]; className?: string }) {
-  const covers = mosaicCovers(artworks)
-  const row = covers.slice(0, madeCoverCount)
+  const row = mosaicCovers(artworks).slice(0, madeCoverCount)
   return (
-    // Its name is the card's or page's title, which is read there: the cover is a picture.
-    <div aria-hidden className={cn('@container relative aspect-square shrink-0 overflow-hidden rounded-cover', className)} style={{ backgroundColor: artTone(covers[0] ?? null) }}>
-      <span
-        className={cn(
-          'absolute left-[8.5cqw] right-[8.5cqw] top-[8cqw] line-clamp-3 text-[13.5cqw] font-bold leading-[1.08] text-white wrap-break-word hyphens-auto',
-          '@max-[4.5rem]:hidden',
-        )}
-      >
-        {name}
-      </span>
-      {row.length > 0 && (
-        <div className="absolute bottom-[8.5cqw] left-[8.5cqw] flex gap-[3cqw]">
-          {row.map(artwork => <Cover key={artwork.id} artwork={artwork} size={96} className="w-[calc((100cqw-17cqw-6cqw)/3)] rounded-[max(2px,2.5cqw)]" />)}
+    <div aria-hidden className={cn('@container relative grid aspect-square shrink-0 place-items-center overflow-hidden rounded-cover', className)} style={{ backgroundColor: artTone(row[0] ?? null) }}>
+      {row.length === 0 && <span className="line-clamp-3 px-[8cqw] text-[13cqw] font-bold leading-tight text-white wrap-anywhere">{name}</span>}
+      {row.map((artwork, index) => (
+        <div
+          key={artwork.id}
+          className="absolute w-[58%] shadow-[0_4cqw_10cqw_#0006]"
+          style={{ transform: `translateX(${(index - (row.length - 1) / 2) * 30}%) rotate(${(index - (row.length - 1) / 2) * 10}deg)` }}
+        >
+          <Cover artwork={artwork} size={160} className="rounded-[max(1px,3cqw)]" />
         </div>
-      )}
+      ))}
       <span aria-hidden className={edge} />
     </div>
   )

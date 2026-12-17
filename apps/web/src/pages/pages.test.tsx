@@ -54,12 +54,11 @@ describe('pages', () => {
     expect(await screen.findByRole('heading', { level: 1, name: heading }, wait)).toBeInTheDocument()
   }, LAZY_DEV_PAGE_MS + 2000)
 
-  it.each([['/', 'Listen now'], ['/imports', 'Add music']])('%s has a page heading without a header bar', async (route, title) => {
+  it.each([['/', 'Listen now'], ['/imports', 'Add music']])('%s keeps its page heading in view', async (route, title) => {
     renderWithApp(<AppRoutes />, route)
     const heading = await screen.findByRole('heading', { level: 1, name: title })
-    if (route === '/') expect(heading).not.toHaveClass('sr-only')
-    else expect(heading).toHaveClass('sr-only')
-    expect(heading.closest('header')).not.toHaveClass('sticky')
+    expect(heading).not.toHaveClass('sr-only')
+    expect(heading.closest('header')).toHaveClass('sticky')
   })
 
   it('/wantlist goes home while the server has the wantlist off', async () => {
@@ -68,12 +67,11 @@ describe('pages', () => {
     expect(screen.queryByRole('link', { name: 'Wantlist' })).not.toBeInTheDocument()
   })
 
-  it.each(['/settings', '/settings/appearance'])('%s opens the settings dialog over the home page', async route => {
+  it.each(['/settings', '/settings/appearance'])('%s opens settings in the main pane', async route => {
     renderWithApp(<AppRoutes />, route)
-    expect(await screen.findByRole('dialog', { name: 'Settings' })).toBeInTheDocument()
-    // The dialog is modal, so the page behind it is out of reach while it is open.
-    expect(await screen.findByRole('heading', { level: 1, name: 'Listen now', hidden: true })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'Settings' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Listen now' })).toBeNull()
   })
 
   it.each(signedOut)('%s renders signed out', async (route, heading) => {

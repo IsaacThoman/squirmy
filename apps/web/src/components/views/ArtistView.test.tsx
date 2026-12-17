@@ -59,7 +59,7 @@ describe('artist sections', () => {
     }
     const section = await screen.findByRole('region', { name: title })
     const seeAll = await within(section).findByRole('link', { name: 'See all' })
-    expect(within(section).queryByText(tracks[5].title)).toBeNull()
+    expect(within(section).getByText(tracks[5].title)).toBeInTheDocument()
     await userEvent.click(seeAll)
     await screen.findByRole('heading', { level: 1, name: mix.name })
     expect(fake.api.catalog.artistSongs).toHaveBeenCalledWith(id, kind)

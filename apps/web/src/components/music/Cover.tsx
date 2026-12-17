@@ -57,7 +57,7 @@ export function Cover({ artwork, size = 300, alt = '', round, artUrl, className,
       {crossfade
         ? <CrossfadeImages artwork={artwork} size={size} url={url} alt={alt} />
         : artwork && src
-          ? <CoverImage key={`${artwork.id}:${src}`} artworkId={artwork.id} src={src} srcSet={srcSet(url, artwork, size)} alt={alt} />
+          ? <CoverImage key={`${artwork.id}:${src}`} artworkId={artwork.id} src={src} srcSet={srcSet(url, artwork, size)} priority={size >= 600} alt={alt} />
           : <Fallback />}
       {/* A hairline that keeps pale artwork apart from the page; it follows whatever corners the cover has. */}
       <div aria-hidden data-edge className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-foreground/10" />
@@ -89,7 +89,7 @@ function CrossfadeImages({ artwork, size, url, alt }: { artwork: Artwork | null;
   })
 }
 
-function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId: string; src: string; srcSet: string; alt: string; slow?: boolean; onShown?: () => void }) {
+function CoverImage({ artworkId, src, srcSet, alt, slow, onShown, priority }: { priority?: boolean; artworkId: string; src: string; srcSet: string; alt: string; slow?: boolean; onShown?: () => void }) {
   const [displayOnly, setDisplayOnly] = useState(false)
   const external = externalArtSource(src)
   const cors = external && !displayOnly
@@ -113,7 +113,8 @@ function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId:
       src={src}
       srcSet={srcSet}
       alt={alt}
-      loading="lazy"
+      loading={priority ? 'eager' : 'lazy'}
+      fetchPriority={priority ? 'high' : undefined}
       decoding="async"
       draggable={false}
       onLoad={event => {

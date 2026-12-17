@@ -1,4 +1,4 @@
-import { clampLightness, contrastRatio, flattenHex, lightness, mixHex, mostReadable, solidHex } from './color'
+import { contrastRatio, flattenHex, lightness, mixHex, mostReadable, solidHex } from './color'
 
 /**
  * Color themes. A theme gives each appearance (light and dark) a few colors; every color it
@@ -31,54 +31,28 @@ export type ColorTheme = {
 
 export const DEFAULT_COLOR_THEME_ID = 'squirmy'
 
-/** Names are product names, so they stay as they are in every language. */
+// Keep the frame neutral. Only actions, their labels and focus change with the accent.
+const light = {
+  background: '#ffffff', surface: '#ffffff', raisedSurface: '#f3f3f5', hover: '#e9e9ed',
+  text: '#18181b', mutedText: '#64646d', border: '#e4e4e7', sidebar: '#f4f4f6',
+  sidebarSelection: '#e2e2e7', sidebarBorder: '#dedee3', error: '#bf2432',
+}
+const dark = {
+  background: '#171719', surface: '#202023', raisedSurface: '#29292d', hover: '#353539',
+  text: '#fafafa', mutedText: '#adadb6', border: '#333337', sidebar: '#0d0d0f',
+  sidebarSelection: '#29292d', sidebarBorder: '#28282b', error: '#ff737b',
+}
+
+function theme(id: string, name: string, day: string, night: string): ColorTheme {
+  return { id, name, light: { ...light, action: day }, dark: { ...dark, action: night } }
+}
+
 export const COLOR_THEMES: readonly ColorTheme[] = [
-  {
-    id: DEFAULT_COLOR_THEME_ID,
-    name: 'Squirmy',
-    light: {
-      background: '#fbf9ff', surface: '#ffffff', raisedSurface: '#f1edf9', hover: '#ebe5f7', text: '#1d1929', mutedText: '#67607c',
-      border: '#e2dbf0', action: '#b5368f', focus: '#7c5ce0',
-      sidebar: '#f4f0fc', sidebarSelection: '#e6ddf8', sidebarBorder: '#e2dbf0', error: '#c42e3a',
-    },
-    dark: {
-      background: '#1d1929', surface: '#231e31', raisedSurface: '#383443', hover: '#403c4b', text: '#fffaff', mutedText: '#aca6b5',
-      border: '#4d4366', action: '#f099d8', focus: '#9d7df2',
-      sidebar: '#272139', sidebarSelection: '#3d325d', sidebarBorder: '#362d51', error: '#fe5a5e',
-    },
-  },
-  {
-    id: 'pulpo',
-    name: 'Pulpo',
-    light: {
-      background: '#ffffff', surface: '#ffffff', raisedSurface: '#f4f4f5', hover: '#f4f4f5', text: '#09090b', mutedText: '#686872',
-      border: '#e4e4e7', action: '#18181b', actionText: '#fafafa', focus: '#71717b',
-      sidebar: '#fafafa', sidebarSelection: '#f4f4f5', sidebarBorder: '#e4e4e7', error: '#cd000f',
-    },
-    dark: {
-      background: '#0d0d0f', surface: '#131316', raisedSurface: '#212124', hover: '#262629', text: '#fafafa', mutedText: '#9f9fa9',
-      border: '#ffffff17', action: '#e4e4e7', actionText: '#18181b', focus: '#71717b',
-      sidebar: '#111114', sidebarSelection: '#212124', sidebarBorder: '#ffffff14', error: '#f84b4e',
-    },
-  },
-  {
-    id: 'ocean',
-    name: 'Ocean',
-    light: { background: '#f7fbfe', text: '#0f1d2b', action: '#0b6fbd', sidebar: '#eef5fb' },
-    dark: { background: '#0f1720', text: '#e6f1fa', action: '#4fb0ee', sidebar: '#0c131b' },
-  },
-  {
-    id: 'forest',
-    name: 'Forest',
-    light: { background: '#f8fbf8', text: '#14231a', action: '#1d7f4a', sidebar: '#eef5ef' },
-    dark: { background: '#121a16', text: '#e7f2ea', action: '#5cc48a', sidebar: '#0f1612' },
-  },
-  {
-    id: 'ember',
-    name: 'Ember',
-    light: { background: '#fffaf6', text: '#2a1a12', action: '#bd4f18', sidebar: '#fbf1ea' },
-    dark: { background: '#1c1512', text: '#fbefe8', action: '#f08a4b', sidebar: '#18110e' },
-  },
+  theme(DEFAULT_COLOR_THEME_ID, 'Squirmy', '#5b439e', '#8b74f2'),
+  theme('pulpo', 'Pulpo', '#18181b', '#fafafa'),
+  theme('ocean', 'Ocean', '#0b6fbd', '#4fb0ee'),
+  theme('forest', 'Forest', '#187043', '#5cc48a'),
+  theme('ember', 'Ember', '#b34514', '#f08a4b'),
 ]
 
 /** The theme with this id, or the default when the id is unknown (a theme that was removed). */
@@ -159,19 +133,6 @@ export function resolvePalette(colors: ThemeColors): ThemePalette {
     palette[role] = OPAQUE.has(role) ? flattenHex(color, background) : color
   }
   return palette as ThemePalette
-}
-
-/**
- * How light an artwork's color may be when it tints a dark page's header (OKLab lightness). The
- * dark tint is strong (`--album-tint`), and a pale cover would otherwise lift the header until its
- * secondary text no longer reads; `color-themes.test.ts` checks every theme against pale, vivid
- * and dark covers. Light pages tint weakly enough to take any color.
- */
-export const DARK_TINT_MAX_LIGHTNESS = 0.6
-
-/** The colors that tint a collection header in light and in dark mode. */
-export function headerTints(color: string): { light: string; dark: string } {
-  return { light: color, dark: clampLightness(color, 0, DARK_TINT_MAX_LIGHTNESS) }
 }
 
 /** The palette as the CSS custom properties `index.css` declares. */

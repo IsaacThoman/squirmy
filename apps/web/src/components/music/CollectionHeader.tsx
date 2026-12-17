@@ -1,9 +1,9 @@
 import type { Artwork } from '@squirmy/contracts'
 import { BookmarkCheck, BookmarkPlus, ChevronDown } from 'lucide-react'
-import type { ComponentProps, CSSProperties, ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { usePageBackdrop } from '@/components/layout/page-backdrop'
-import { headerTints } from '@/lib/color-themes'
+import { useArtworkTint } from './use-artwork-pixels'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
 import { Button } from '@/components/ui/button'
@@ -22,12 +22,7 @@ type CollectionHeaderProps = {
   details?: ReactNode
   /** A few lines about the collection: a playlist's description. */
   description?: string | null
-  /** The artwork's dominant color; tints the header. */
-  tint?: string | null
-  /**
-   * The artwork whose colors the whole page sits on (`usePageBackdrop`), in place of `tint`: an
-   * album, a playlist, a mix, Liked Songs.
-   */
+  /** The artwork whose flat tint fills the content pane. */
   backdrop?: Artwork | null
   actions?: ReactNode
 }
@@ -35,19 +30,17 @@ type CollectionHeaderProps = {
 /**
  * Artwork beside the collection name on every screen. A phone has the actions above it,
  * opposite the sidebar and Back buttons, with long descriptions spanning the whole width.
- * An artist tints the header. Albums, playlists, mixes and Liked Songs put the whole page
+ * Collections and artists put the whole page
  * on the cover's colors, with text in white (black in light appearance) as on iOS.
  */
-export function CollectionHeader({ kind, title, art, byline, meta, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
-  usePageBackdrop(backdrop)
-  const tints = !backdrop && tint ? headerTints(tint) : null
-  // Secondary words are a little nearer the text than muted text: over a strong tint, muted text drops under 4.5:1.
-  const secondary = tints ? 'text-tint-muted-foreground' : 'text-muted-foreground'
-  const style = tints ? { '--tint': tints.light, '--tint-dark': tints.dark } as CSSProperties : undefined
+export function CollectionHeader({ kind, title, art, byline, meta, details, description, backdrop, actions }: CollectionHeaderProps) {
+  const tint = useArtworkTint(backdrop ?? null)
+  usePageBackdrop(backdrop && { ...backdrop, color: tint ?? null })
+  const secondary = 'text-muted-foreground'
   return (
-    <CollectionFrame art={art} actions={actions} className={tints ? 'album-tint' : undefined} style={style}>
+    <CollectionFrame art={art} actions={actions}>
       <div className="flex min-w-0 flex-col items-start gap-1 md:gap-1.5 short-landscape:flex-row short-landscape:flex-wrap short-landscape:items-baseline short-landscape:gap-x-3! short-landscape:gap-y-1!">
-        {kind && <span className={cn('text-[11px] font-medium uppercase tracking-wider', secondary)}>{kind}</span>}
+        {kind && <span className={cn('text-sm font-medium', secondary)}>{kind}</span>}
         <h1 dir="auto" className={cn('text-balance font-bold tracking-tight md:font-semibold short-landscape:basis-full short-landscape:text-xl! short-landscape:leading-tight!', title.length > 40 ? 'text-lg leading-tight md:text-2xl lg:text-3xl' : 'text-xl leading-tight min-[375px]:text-2xl md:text-3xl lg:text-4xl')}>{title}</h1>
         {byline && <div className="text-base font-medium md:text-lg [&_a]:relative [&_a]:touch-target">{byline}</div>}
         {meta?.some(Boolean) && <p className={cn('text-sm', secondary)}>{meta.filter(Boolean).join(' · ')}</p>}
@@ -58,9 +51,9 @@ export function CollectionHeader({ kind, title, art, byline, meta, details, desc
   )
 }
 
-/** A short line in small spaced capitals under a header's title, as "11 SONGS · 41 MIN". */
+/** The collection size under its title. */
 export function HeaderCaps({ children }: { children: ReactNode }) {
-  return <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{children}</p>
+  return <p className="text-sm font-medium text-muted-foreground">{children}</p>
 }
 
 /** One action menu, as on the phone. Make it clear where to start or shuffle the collection. */

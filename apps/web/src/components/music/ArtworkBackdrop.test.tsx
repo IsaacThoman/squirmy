@@ -3,7 +3,7 @@ import { act, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AmbientArtwork } from '@/components/player/AmbientArtwork'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
-import { ArtistHeader } from '@/components/views/ArtistView'
+import { useArtworkTint } from './use-artwork-pixels'
 import { ArtworkBackdrop } from './ArtworkBackdrop'
 import { Cover } from './Cover'
 
@@ -87,18 +87,14 @@ describe('external artwork without a ThumbHash', () => {
   })
 
   it('tints an artist header from its portrait only when the server omitted the color', () => {
-    const artist = { id: 'artist', name: 'Test', mbid: null, image: artwork, inLibrary: true, blocked: false }
     release = registerExternalArtwork('', { artwork: () => 'https://music.test/portrait' })
-    const page = render(<ArtistHeader artist={{ ...artist, image: { ...artwork, color: '#0000ff' } }} />)
+    const hook = renderHook((color: string | null) => useArtworkTint({ ...artwork, color }), { initialProps: '#0000ff' as string | null })
+    expect(hook.result.current).toBe('#0000ff')
     expect(requests).toHaveLength(0)
-    page.rerender(<ArtistHeader artist={artist} />)
+    hook.rerender(null)
     expect(requests).toHaveLength(1)
     act(() => requests[0]!.image.onload!())
-    const header = page.container.querySelector('header')!
-    expect(header).toHaveClass('album-tint')
-    expect(header.style.getPropertyValue('--tint')).toMatch(/^#[a-f0-9]{6}$/)
-    page.rerender(<ArtistHeader artist={{ ...artist, image: null }} />)
-    expect(header).not.toHaveClass('album-tint')
+    expect(hook.result.current).toMatch(/^#[a-f0-9]{6}$/)
   })
 
   it('preloads both player sizes with the same request policy as a visible external cover', () => {

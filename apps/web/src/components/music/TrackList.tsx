@@ -482,7 +482,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 /** The names of the columns, laid out as a row is so that they sit over them. */
 function ListHeader({ variant, dated, continuable, className }: { variant: TrackListVariant; dated: boolean; continuable: boolean; className?: string }) {
   return (
-    <div aria-hidden className={cn('mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground', className)}>
+    <div aria-hidden className={cn('mb-1 border-b px-2 text-xs font-medium text-muted-foreground', className)}>
       <div className={cn('grid h-8 items-center gap-x-3', columnsOf(variant, dated))}>
         {variant !== 'compact' && <span className="text-center">#</span>}
         <span>Title</span>

@@ -18,17 +18,16 @@ type SectionHeaderProps = {
 export function SectionHeader({ title, href, action, quiet, className, id }: SectionHeaderProps) {
   return (
     <div className={cn('mb-3 flex min-h-8 items-center justify-between gap-3', className)}>
-      <h2 id={id} className={cn('min-w-0 truncate', quiet ? 'text-sm font-medium text-muted-foreground' : 'text-base font-semibold')}>{title}</h2>
-      {(action || href) && (
-        <div className="flex shrink-0 items-center gap-1">
-          {action}
-          {href && (
-            <Link to={href} className="inline-flex h-8 pointer-coarse:h-11 items-center gap-0.5 rounded-md pl-2.5 pr-1.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-              See all<ChevronRight aria-hidden className="size-3.5" />
-            </Link>
-          )}
-        </div>
-      )}
+      <div className="flex min-w-0 items-center gap-1">
+        <h2 id={id} className={cn('min-w-0 truncate', quiet ? 'text-sm font-medium text-muted-foreground' : 'text-xl font-semibold tracking-tight')}>{title}</h2>
+        {href && (
+          <Link to={href} className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-11">
+            <span className="sr-only">See all</span>
+            <ChevronRight aria-hidden className="size-5" />
+          </Link>
+        )}
+      </div>
+      {action}
     </div>
   )
 }
