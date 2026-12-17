@@ -70,37 +70,20 @@ export function contact(touches: readonly Point[]): Contact | null {
 }
 
 /**
- * As the picture grows, move its center from the captioned layout to the screen center.
- * Once it fills this axis, either edge can reach the screen edge and no farther.
+ * Carry the detail under the previous midpoint to the new one, even when that exposes
+ * the backdrop. Clamping either axis to the screen would move a corner out of the pinch.
  */
-function boundedOffset(offset: number, center: number, size: number, scaled: number, extent: number): number {
+export function moveArtwork(current: ArtworkTransform, from: Contact, to: Contact, layout: ViewerLayout): ArtworkTransform {
   'worklet';
-  const middle = extent / 2 - center;
-  if (scaled < extent) return middle * (scaled - size) / (extent - size);
-  const limit = (scaled - extent) / 2;
-  return Math.min(middle + limit, Math.max(middle - limit, offset));
-}
-
-/**
- * Carry the point under the previous midpoint to the new one. Each step starts from what is
- * actually on screen, so reversing at a pan or scale limit takes effect on the first move.
- */
-export function moveArtwork(
-  current: ArtworkTransform, from: Contact, to: Contact, layout: ViewerLayout, screen: { width: number; height: number },
-): ArtworkTransform {
-  'worklet';
+  if (current.scale === 1 && !from.span) return current;
   const scale = from.span && to.span ? clampZoom(current.scale * to.span / from.span) : current.scale;
-  if (scale === 1) return fit;
   const ratio = scale / current.scale;
-  const { size, left, top } = layout;
-  const cx = left + size / 2;
-  const cy = top + size / 2;
-  const x = to.x - cx - (from.x - cx - current.x) * ratio;
-  const y = to.y - cy - (from.y - cy - current.y) * ratio;
+  const cx = layout.left + layout.size / 2;
+  const cy = layout.top + layout.size / 2;
   return {
     scale,
-    x: boundedOffset(x, cx, size, size * scale, screen.width),
-    y: boundedOffset(y, cy, size, size * scale, screen.height),
+    x: to.x - cx - (from.x - cx - current.x) * ratio,
+    y: to.y - cy - (from.y - cy - current.y) * ratio,
   };
 }
 

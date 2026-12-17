@@ -50,7 +50,7 @@ export function viewableArtwork(item: Pick<Collection, 'artwork' | 'artworks'>):
 /**
  * A collection's artwork across the screen, over its colours. It grows out of the page's cover
  * and shrinks back into it. A pinch or a double tap zooms in, and a drag then moves around the
- * zoomed picture within its edges. At full view, swipe down or tap beside it to close.
+ * zoomed picture freely. At full view, swipe down or tap beside it to close.
  */
 export function ArtworkViewer({ item, title, subtitle, origin, originRadius, originSize, onShown, onClose }: ArtworkViewerProps) {
   const styles = useStyles();
@@ -123,7 +123,7 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
         beginDrag(event.handlerTag);
       }
       if (dismissStart.value) pull.value = Math.max(0, to.y - dismissStart.value.y);
-      else transform.value = moveArtwork(transform.value, from, to, layout, screen);
+      else transform.value = moveArtwork(transform.value, from, to, layout);
       previous.value = to;
     },
     onTouchesUp: event => {
@@ -141,7 +141,10 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
       previous.value = null;
       if (dismissStart.value && !closing.value) pull.value = withTiming(0, zoomMotion);
       dismissStart.value = null;
-      if (dragging.value && !closing.value && transform.value.scale <= 1.01) transform.value = fit;
+      // A pinch can reach 1× away from the center. Wait for release before returning to fit.
+      if (dragging.value && !closing.value && transform.value.scale <= 1.01) {
+        transform.value = withTiming(fit, zoomMotion);
+      }
       dragging.value = false;
     },
   });
@@ -155,7 +158,7 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
       // A double tap is a pinch at a fixed midpoint, from 1× to the target scale.
       const point = { x: event.x, y: event.y, span: 1 };
       const target = transform.value.scale > 1.01 ? fit
-        : moveArtwork(fit, point, { ...point, span: doubleTapZoom }, layout, screen);
+        : moveArtwork(fit, point, { ...point, span: doubleTapZoom }, layout);
       transform.set(withTiming(target, zoomMotion));
     },
   });
@@ -193,9 +196,15 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
   const chromeStyle = useAnimatedStyle(() => ({
     opacity: interpolate(progress.value, [0.55, 1], [0, 1], 'clamp') * interpolate(pull.value, [0, 36], [1, 0], 'clamp'),
   }));
-  const asideStyle = useAnimatedStyle(() => ({
-    opacity: closing.value ? withTiming(0, { duration: 160 }) : interpolate(transform.value.scale, [1, 1.1], [1, 0], 'clamp'),
-  }));
+  const asideStyle = useAnimatedStyle(() => {
+    if (closing.value) return { opacity: withTiming(0, { duration: 160 }) };
+    // At 1× the picture may still be on its way back to the caption.
+    const { scale, x, y } = transform.value;
+    return { opacity: Math.min(
+      interpolate(scale, [1, 1.1], [1, 0], 'clamp'),
+      interpolate(Math.hypot(x, y), [0, 36], [1, 0], 'clamp'),
+    ) };
+  });
 
   const label = `Artwork for ${title}`;
   return <Modal transparent visible animationType="none" onRequestClose={() => close()} statusBarTranslucent navigationBarTranslucent

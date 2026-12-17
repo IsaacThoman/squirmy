@@ -29,14 +29,13 @@ describe('originTransform', () => {
 });
 
 describe('moving artwork', () => {
-  const screen = { width: 400, height: 800 };
   const layout = { size: 300, left: 50, top: 200 };
   const pinch = (x: number, y: number, span: number) => contact([{ x: x - span / 2, y }, { x: x + span / 2, y }])!;
   const finger = (x: number, y: number) => contact([{ x, y }])!;
 
   it('follows a moving midpoint from an already panned and zoomed picture', () => {
     const start = { scale: 3, x: 30, y: 60 };
-    const next = moveArtwork(start, pinch(260, 440, 120), pinch(275, 430, 160), layout, screen);
+    const next = moveArtwork(start, pinch(260, 440, 120), pinch(275, 430, 160), layout);
     expect(next.scale).toBe(4);
     // The same detail, ten points right and down in the original, is still between the fingers.
     expect(200 + next.x + 10 * next.scale).toBe(275);
@@ -44,16 +43,16 @@ describe('moving artwork', () => {
   });
 
   it('keeps the new scale while dragging with either remaining finger and pinching again', () => {
-    const zoomed = moveArtwork(fit, pinch(200, 350, 80), pinch(200, 350, 240), layout, screen);
+    const zoomed = moveArtwork(fit, pinch(200, 350, 80), pinch(200, 350, 240), layout);
     const left = { id: 3, x: 80, y: 350 };
     const right = { id: 1, x: 320, y: 350 };
     for (const lifted of [left, right]) {
       const from = contact(remainingTouches([left, right], [lifted]))!;
       const x = lifted === left ? right.x : left.x;
-      const moved = moveArtwork(zoomed, from, finger(x - 8, 355), layout, screen);
+      const moved = moveArtwork(zoomed, from, finger(x - 8, 355), layout);
       expect(moved).toEqual({ scale: 3, x: zoomed.x - 8, y: zoomed.y + 5 });
       const pair = pinch(150, 420, 100);
-      expect(moveArtwork(moved, pair, pair, layout, screen)).toEqual(moved);
+      expect(moveArtwork(moved, pair, pair, layout)).toEqual(moved);
     }
   });
 
@@ -65,23 +64,35 @@ describe('moving artwork', () => {
     expect(contact(remainingTouches(pair, pair))).toBeNull();
   });
 
-  it('reverses immediately at an edge and at maximum zoom', () => {
-    const edge = moveArtwork(fit, pinch(200, 350, 40), pinch(200, 350, 240), layout, screen);
-    expect(edge.scale).toBe(maxZoom);
-    const back = moveArtwork(edge, pinch(200, 350, 240), pinch(200, 350, 216), layout, screen);
-    expect(back.scale).toBe(4.5);
-    const right = moveArtwork(back, finger(0, 400), finger(600, 400), layout, screen);
-    expect(right.x).toBe(475);
-    expect(moveArtwork(right, finger(600, 400), finger(599, 400), layout, screen).x).toBe(474);
+  it('keeps a bottom-left detail between the fingers from the first small spread', () => {
+    const start = pinch(80, 475, 48);
+    const small = moveArtwork(fit, start, pinch(80, 475, 54), layout);
+    const zoomed = moveArtwork(small, pinch(80, 475, 54), pinch(130, 425, 120), layout);
+    // The detail starts 120 points left and 125 below the cover's center.
+    expect(200 + small.x - 120 * small.scale).toBeCloseTo(80);
+    expect(350 + small.y + 125 * small.scale).toBeCloseTo(475);
+    expect(200 + zoomed.x - 120 * zoomed.scale).toBeCloseTo(130);
+    expect(350 + zoomed.y + 125 * zoomed.scale).toBeCloseTo(425);
   });
 
-  it('accounts for the caption when reaching the top and bottom edges and returns to fit', () => {
-    const start = { scale: 3, x: 0, y: 50 };
-    const down = moveArtwork(start, finger(200, 200), finger(200, 600), layout, screen);
-    expect(layout.top + layout.size / 2 + down.y - 450).toBe(0);
-    const up = moveArtwork(down, finger(200, 600), finger(200, 200), layout, screen);
-    expect(layout.top + layout.size / 2 + up.y + 450).toBe(screen.height);
-    expect(moveArtwork(up, pinch(180, 290, 240), pinch(120, 420, 60), layout, screen)).toEqual(fit);
+  it('lets a zoomed corner move freely even when the backdrop comes into view', () => {
+    const zoomed = moveArtwork(fit, pinch(80, 475, 48), pinch(80, 475, 96), layout);
+    const moved = moveArtwork(zoomed, finger(80, 475), finger(230, 310), layout);
+    expect(moved).toEqual({ scale: 2, x: 270, y: -290 });
+    expect(moveArtwork(moved, finger(230, 310), finger(80, 475), layout)).toEqual(zoomed);
+  });
+
+  it('reverses immediately at maximum zoom', () => {
+    const max = moveArtwork(fit, pinch(200, 350, 40), pinch(200, 350, 240), layout);
+    expect(max.scale).toBe(maxZoom);
+    expect(moveArtwork(max, pinch(200, 350, 240), pinch(200, 350, 216), layout).scale).toBe(4.5);
+  });
+
+  it('keeps the focal point through the last step of a pinch back to 1×', () => {
+    const offset = { scale: 2, x: 160, y: -100 };
+    const last = moveArtwork(offset, pinch(160, 450, 160), pinch(160, 450, 80), layout);
+    expect(last).toEqual({ scale: 1, x: 60, y: 0 });
+    expect(moveArtwork(fit, finger(100, 400), finger(150, 395), layout)).toEqual(fit);
   });
 });
 
