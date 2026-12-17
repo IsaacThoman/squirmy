@@ -29,6 +29,8 @@ export type ListItemProps = {
   /** Supporting text may wrap to two lines (a three-line item), or to as many as it needs with 0 (a setting's description). */
   supportingLines?: number;
   selected?: boolean;
+  checked?: boolean;
+  accessibilityRole?: 'button' | 'switch';
   disabled?: boolean;
   /** Headline colour override (a gray, unavailable song uses `useColors().fadedTitle`). */
   headlineColor?: string;
@@ -51,7 +53,8 @@ export type ListItemProps = {
  */
 export const ListItem = memo(function ListItem({
   headline, headlineLines = 1, supporting, overline, leading, trailing, onPress, onLongPress, supportingLines = 1, selected = false,
-  disabled = false, headlineColor, supportingColor, accessibilityLabel, accessibilityHint, onAccessibilityFocus, style, segment, testID,
+  checked, accessibilityRole = 'button', disabled = false, headlineColor, supportingColor, accessibilityLabel, accessibilityHint,
+  onAccessibilityFocus, style, segment, testID,
 }: ListItemProps) {
   const colors = useM3Colors();
   // Wrapping freely (0), it starts at two lines' height and grows with its text.
@@ -88,14 +91,14 @@ export const ListItem = memo(function ListItem({
         disabled={disabled}
         unstable_pressDelay={listPressDelay}
         android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
-        accessibilityRole="button"
+        accessibilityRole={accessibilityRole}
         accessibilityLabel={accessibilityLabel}
         accessibilityHint={accessibilityHint}
         accessibilityActions={onAccessibilityFocus ? [{ name: 'accessibilityFocus' }] : undefined}
         onAccessibilityAction={onAccessibilityFocus && (event => {
           if (event.nativeEvent.actionName === 'accessibilityFocus') onAccessibilityFocus();
         })}
-        accessibilityState={{ selected, disabled }}
+        accessibilityState={checked === undefined ? { selected, disabled } : { checked, disabled }}
         style={rowStyle}>
         {body}
       </Pressable>

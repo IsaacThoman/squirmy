@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { useState } from 'react';
+import { Platform } from 'react-native';
 import { loadFailure } from '../data/errors';
 import { useScrobbling, useUpdateSettings, useUserSettings } from '../data/queries';
 import { announce } from '../inlineFeedback';
@@ -41,6 +42,92 @@ export const qualityOptions: readonly { value: StreamQuality; label: string }[] 
   { value: 'data_saver', label: 'Data Saver' },
 ];
 
+function optionLabel<T extends string | number>(options: readonly { value: T; label: string }[], value: T): string {
+  return options.find(option => option.value === value)?.label ?? '';
+}
+
+/** Value or labeled subtitle for iOS Settings → Streaming Quality (avoids ambiguous shorthand). */
+export function streamingQualityDetail(settings: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'>): { value?: string; subtitle?: string } {
+  const wifi = optionLabel(qualityOptions, settings.qualityWifi);
+  const cellular = optionLabel(qualityOptions, settings.qualityCellular);
+  return wifi === cellular ? { value: wifi } : { subtitle: `Wi-Fi: ${wifi} · Cellular: ${cellular}` };
+}
+
+/** Short summary for Settings → Streaming Quality when both networks match, or labeled pair. */
+export function streamingQualitySummary(settings: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'>): string {
+  const wifi = optionLabel(qualityOptions, settings.qualityWifi);
+  const cellular = optionLabel(qualityOptions, settings.qualityCellular);
+  return wifi === cellular ? wifi : `Wi-Fi: ${wifi} · Cellular: ${cellular}`;
+}
+
+/** One-line supporting summary for Android Settings → Streaming quality. */
+export function streamingQualitySupporting(settings: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'>): string {
+  const wifi = optionLabel(qualityOptions, settings.qualityWifi);
+  const cellular = optionLabel(qualityOptions, settings.qualityCellular);
+  if (wifi === cellular) return `${wifi} on Wi-Fi and mobile data`;
+  return `Wi-Fi: ${wifi} · Mobile data: ${cellular}`;
+}
+
+/** Short summary for iOS Settings → Volume Normalization. */
+export function normalizationSummary(settings: Pick<UserSettings, 'normalization'>): string {
+  return optionLabel(normalizationOptions, settings.normalization);
+}
+
+/** Supporting summary for Android Settings → Volume normalization. */
+export function normalizationSupporting(settings: Pick<UserSettings, 'normalization' | 'normalizationTarget'>): string {
+  const mode = optionLabel(normalizationOptions, settings.normalization);
+  if (settings.normalization === 'off') return mode;
+  const target = optionLabel(targetOptions, normalizationTarget(settings));
+  return `${mode} · ${target}`;
+}
+
+/** Short summary for iOS Settings → Privacy (names what is shared rather than inverting "Privacy: Off"). */
+export function privacySummary(settings: Pick<UserSettings, 'shareActivity' | 'shareNowPlaying'>): string {
+  const activity = settings.shareActivity;
+  const nowPlaying = settings.shareNowPlaying ?? false;
+  if (activity && nowPlaying) return 'Sharing Both';
+  if (activity) return 'Listening Activity';
+  if (nowPlaying) return 'Other Apps';
+  return 'Not Sharing';
+}
+
+/** Supporting summary for Android Settings → Privacy. */
+export function privacySupporting(settings: Pick<UserSettings, 'shareActivity' | 'shareNowPlaying'>): string {
+  const activity = settings.shareActivity;
+  const nowPlaying = settings.shareNowPlaying ?? false;
+  if (activity && nowPlaying) return 'Sharing listening activity and current song';
+  if (activity) return 'Sharing listening activity on this server';
+  if (nowPlaying) return 'Sharing current song in Subsonic apps';
+  return 'Not sharing what you play';
+}
+
+/** Summary for Settings → Scrobbling on both iOS and Android (ignores unavailable services). */
+export function scrobblingSummary(
+  services: readonly (ScrobbleService | undefined)[],
+  scrobbleEnabled: (service: ScrobbleService) => boolean,
+  failure: unknown,
+): string | undefined {
+  const present = services.filter((item): item is ScrobbleService => Boolean(item));
+  if (!present.length) return failure ? 'Unavailable' : undefined;
+  const available = present.filter(service => service.available);
+  if (available.some(service => service.connected && (service.needsAttention || Boolean(service.lastError)))) {
+    return 'Needs Attention';
+  }
+  const active = available.filter(service => service.connected && scrobbleEnabled(service));
+  if (active.length) return active.map(service => service.target === 'listenbrainz' ? 'ListenBrainz' : 'Last.fm').join(', ');
+  if (available.some(service => service.connected)) return 'Paused';
+  return 'Off';
+}
+
+/** Supporting summary for Android Settings → Library on a Squirmy server. */
+export function librarySupporting(settings: Pick<UserSettings, 'libraryIncludesServerMusic' | 'showRatings'>, allowExplicit: boolean): string {
+  const parts: string[] = [];
+  if (settings.libraryIncludesServerMusic) parts.push('All server music');
+  if (settings.showRatings) parts.push('Star ratings');
+  if (!allowExplicit) parts.push('Explicit off');
+  return parts.length ? parts.join(' · ') : 'Server music, star ratings, explicit content';
+}
+
 export const dolbyAtmosOptions: readonly { value: DolbyAtmosMode; label: string }[] = [
   { value: 'off', label: 'Off' },
   { value: 'auto', label: 'Automatic' },
@@ -58,7 +145,17 @@ function boostNote(boosts: boolean): string {
     : 'Squirmy turns loud songs down to it but never turns quiet ones up.';
 }
 
-/** Under the normalization settings. */
+/** Under the mode section of Volume Normalization (concise single sentence, no Target Loudness repetition). */
+export const normalizationModeNote = 'Plays every song at a similar volume; Automatic keeps an album’s dynamics when played in order.';
+
+/** Under the Target Loudness section of Volume Normalization (concise single sentence). */
+export function targetLoudnessNote(boosts: boolean): string {
+  return boosts
+    ? 'Loud matches most streaming services while Quiet preserves more dynamics, with a limiter so quiet songs turned up don’t distort.'
+    : 'Loud matches most streaming services while Quiet preserves more dynamics; Squirmy turns loud songs down but never boosts quiet ones.';
+}
+
+/** Under the normalization settings (kept for Apple TV's single-note layout). */
 export function normalizationNote(boosts: boolean): string {
   return `Plays every song at a similar volume. Automatic keeps an album’s own dynamics when you play it in order. Target Loudness sets that volume: Loud is about as loud as most streaming services. ${boostNote(boosts)}`;
 }
@@ -168,7 +265,8 @@ export function useSettingsScreen() {
   const connectLastFm = useMutation({
     mutationFn: async () => {
       const WebBrowser = await webBrowser();
-      const returnTo = Linking.createURL('settings');
+      // Android returns via an intent into Expo Router, so target the Scrobbling screen directly.
+      const returnTo = Linking.createURL(Platform.OS === 'android' ? 'settings-scrobbling' : 'settings');
       // The server finishes the connection, then sends the browser back to the app, which closes
       // it and says how it went. A build whose scheme the server doesn't know (Expo Go) can only
       // open the approval and look again when the browser is closed.
@@ -192,13 +290,24 @@ export function useSettingsScreen() {
     update.mutate(change, { onError: error => setError(section, saveFailure(error)), onSettled });
   };
 
+  const settingsFailure = failureOf(settings);
+  const rawScrobblingFailure = failureOf(scrobbling);
+  // On the Scrobbling page, retrying after an offline error should refetch both scrobbling and settings.
+  const scrobblingFailure = rawScrobblingFailure && {
+    ...rawScrobblingFailure,
+    retry: rawScrobblingFailure.retry ? () => {
+      rawScrobblingFailure.retry?.();
+      if (settingsFailure?.retry) settingsFailure.retry();
+    } : null,
+  };
+
   return {
     isAdmin: state.status === 'signedIn' && state.user.role === 'admin',
     settings: settings.data,
     /** Why the settings didn't load, with a way to try again. */
-    settingsFailure: failureOf(settings),
+    settingsFailure,
     /** Why the scrobbling connections didn't load, with a way to try again. */
-    scrobblingFailure: failureOf(scrobbling),
+    scrobblingFailure,
     update: (change: UpdateUserSettings) => save('playback', change),
     /** Whether the library holds all of the server's music, not only what the user saved. */
     setLibraryIncludesServerMusic: (libraryIncludesServerMusic: boolean) => save('library', { libraryIncludesServerMusic }),

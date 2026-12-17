@@ -8,9 +8,15 @@ import { accountPage } from './AccountPages';
 import { connectEqualizer, equalizerState, saveOutput, setEqualizerProfiles, setOutputPort, storedEqualizer } from '../player/engine/equalizerStore';
 import { chooseEqualizer, defaultEqualizer } from '../player/engine/equalizer';
 import { AudioFormatScreen as IosAudioFormatScreen } from './AudioFormatScreen.ios';
-import { AudioFormatPage, NormalizationPage, PasskeysPage, SettingsPage, WatchPage } from './SettingsPage';
+import {
+  AppearancePage, AudioFormatPage, LibrarySettingsPage, NormalizationPage, PasskeysPage, PrivacyPage, ScrobblingPage, SettingsPage,
+  StreamingQualityPage, WatchPage,
+} from './SettingsPage';
 import { PasskeysSection as IosPasskeysSection } from './PasskeysSection.ios';
 import { PasskeysSection as AndroidPasskeysSection } from './PasskeysSection';
+import { privacySummary, scrobblingSummary, streamingQualityDetail, streamingQualitySummary } from './settings';
+import { totalStorageBytes } from './storageUsage';
+import { watchRowStatus } from '../watch/model';
 
 type Props = { children?: ReactNode; [key: string]: unknown };
 
@@ -130,7 +136,7 @@ vi.mock('../player/engine/output', () => ({
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
 vi.mock('../player/queueHeaders', () => ({
-  queueHeaderOptions: [], setQueueHeaderMode: vi.fn(), useQueueHeaderMode: () => 'top',
+  queueHeaderNote: 'Queue headers note', queueHeaderOptions: [], setQueueHeaderMode: vi.fn(), useQueueHeaderMode: () => 'top',
 }));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
@@ -148,6 +154,11 @@ vi.mock('../SheetStack', () => ({
   useSheetNavigation: () => ({ pop: vi.fn() }),
 }));
 vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <div>StorageSection</div> }));
+vi.mock('./storageUsage', () => ({
+  totalStorageBytes: (accounts: readonly { downloads: { bytes: number }; cache: { bytes: number } }[]) =>
+    accounts.reduce((sum, item) => sum + item.downloads.bytes + item.cache.bytes, 0),
+  useTotalStorageSummary: () => ({ totalBytes: 0, shortLabel: 'Empty', supporting: 'Nothing stored yet' }),
+}));
 vi.mock('../surfaces/mediaSuggestions', () => ({
   mediaSuggestionsAvailable: () => harness.mediaSuggestionsAvailable, mediaSuggestionsLabel: 'Media Suggestions', mediaSuggestionsNote: '', setMediaSuggestions: vi.fn(), useMediaSuggestions: () => false,
 }));
@@ -165,6 +176,7 @@ vi.mock('./AccountProvider', () => ({
       server: { url: 'https://music.example.com', passkeysAvailable: harness.passkeysAvailable, external: harness.external },
     },
   }),
+  useAccountKey: () => 'https://music.example.com|u1',
   useSignedInApi: () => ({
     userdata: { createEqualizerProfile: harness.createProfile },
     auth: { security: vi.fn(), deletePasskey: vi.fn(), renamePasskey: vi.fn(), startPasskey: vi.fn(), addPasskey: vi.fn() },
@@ -338,7 +350,8 @@ describe('PasskeysSection offline paused state', () => {
     };
 
     const ios = wrap(<IosPasskeysSection />);
-    expect(screen.getByRole('button', { name: 'Couldn’t load passkeys. Try again' })).toBeTruthy();
+    expect(screen.getByText('Couldn’t load passkeys')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
     ios.unmount();
 
@@ -398,29 +411,53 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     harness.settingsScreen.lastFm = { target: 'lastfm', available: false, connected: false, enabled: false, needsAttention: false, lastError: null };
   }
 
-  it('shows all Squirmy settings for a native Squirmy server', () => {
+  it('shows all Squirmy settings sections and subpages for a native Squirmy server', () => {
     enableAllFeatures();
-    wrap(<SettingsPage />);
+    const root = wrap(<SettingsPage />);
     expect(screen.getByRole('button', { name: 'Audio Format' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Streaming Quality' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Equalizer' })).toBeTruthy();
+    expect(screen.getByText('Equalizer')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Crossfade' })).toBeTruthy();
-    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
-    expect(screen.getByText('Adaptive Quality')).toBeTruthy();
-    expect(screen.getByText('Star Ratings')).toBeTruthy();
-    expect(screen.getByText('All Server Music')).toBeTruthy();
-    expect(screen.getByText('Explicit Content')).toBeTruthy();
-    expect(screen.getByText('Listening Activity')).toBeTruthy();
-    expect(screen.getByText('Now Playing in Other Apps')).toBeTruthy();
-    expect(screen.getByText('Couldn’t load scrobbling')).toBeTruthy();
-    expect(screen.getByLabelText('ListenBrainz')).toBeTruthy();
-    expect(screen.getByText('Blur')).toBeTruthy();
-    expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Library' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Appearance' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Privacy' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Scrobbling' })).toBeTruthy();
     expect(screen.getByText('Media Suggestions')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Passkeys' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Storage' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Apple Watch' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Delete Account' })).toBeTruthy();
+    root.unmount();
+
+    const streaming = wrap(<StreamingQualityPage />);
+    expect(screen.getByText('Wi-Fi')).toBeTruthy();
+    expect(screen.getByText('Cellular')).toBeTruthy();
+    expect(screen.getByText('Adaptive Quality')).toBeTruthy();
+    streaming.unmount();
+
+    const library = wrap(<LibrarySettingsPage />);
+    expect(screen.getByText('All Server Music')).toBeTruthy();
+    expect(screen.getByText('Star Ratings')).toBeTruthy();
+    expect(screen.getByText('Explicit Content')).toBeTruthy();
+    library.unmount();
+
+    const appearance = wrap(<AppearancePage />);
+    expect(screen.getByText('Blur')).toBeTruthy();
+    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
+    expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
+    expect(screen.getByText('Queue Headers')).toBeTruthy();
+    appearance.unmount();
+
+    const privacy = wrap(<PrivacyPage />);
+    expect(screen.getByText('Listening Activity')).toBeTruthy();
+    expect(screen.getByText('Now Playing in Other Apps')).toBeTruthy();
+    privacy.unmount();
+
+    const scrobbling = wrap(<ScrobblingPage />);
+    expect(screen.getByText('Couldn’t load scrobbling')).toBeTruthy();
+    expect(screen.getByLabelText('ListenBrainz')).toBeTruthy();
+    scrobbling.unmount();
   });
 
   it('gates Squirmy-only settings on Subsonic while keeping local audio, quality, appearance, storage and Star Ratings', () => {
@@ -429,27 +466,19 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     wrap(<SettingsPage />);
 
     // Kept on Subsonic
+    expect(screen.getByRole('button', { name: 'Streaming Quality' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Equalizer' })).toBeTruthy();
+    expect(screen.getByText('Equalizer')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Crossfade' })).toBeTruthy();
-    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
-    expect(screen.getByText('Wi-Fi')).toBeTruthy();
-    expect(screen.getByText('Cellular')).toBeTruthy();
-    expect(screen.getByText('Adaptive Quality')).toBeTruthy();
     expect(screen.getByText('Star Ratings')).toBeTruthy();
-    expect(screen.getByText('Blur')).toBeTruthy();
-    expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Appearance' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Storage' })).toBeTruthy();
 
     // Hidden on Subsonic
     expect(screen.queryByRole('button', { name: 'Audio Format' })).toBeNull();
-    expect(screen.queryByText('All Server Music')).toBeNull();
-    expect(screen.queryByText('Explicit Content')).toBeNull();
-    expect(screen.queryByText('Listening Activity')).toBeNull();
-    expect(screen.queryByText('Now Playing in Other Apps')).toBeNull();
-    expect(screen.queryByText('Couldn’t load scrobbling')).toBeNull();
-    expect(screen.queryByLabelText('ListenBrainz')).toBeNull();
-    expect(screen.queryByText(/Last\.fm scrobbling/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Library' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Privacy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Scrobbling' })).toBeNull();
     expect(screen.queryByText('Media Suggestions')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Passkeys' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Apple Watch' })).toBeNull();
@@ -461,7 +490,9 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     harness.external = jellyfinAccount;
     wrap(<SettingsPage />);
 
+    expect(screen.getByRole('button', { name: 'Streaming Quality' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Appearance' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Storage' })).toBeTruthy();
     expect(screen.queryByText('Star Ratings')).toBeNull();
     expect(screen.queryByLabelText('Library')).toBeNull();
@@ -473,7 +504,10 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     harness.settingsScreen.settings = fullSettings;
     harness.external = subsonicAccount;
 
-    for (const page of ['settings/audio-format', 'settings/passkeys', 'settings/watch', 'delete-account', 'uploads', 'uploads/a1', 'pair']) {
+    for (const page of [
+      'settings/audio-format', 'settings/library', 'settings/privacy', 'settings/scrobbling',
+      'settings/passkeys', 'settings/watch', 'delete-account', 'uploads', 'uploads/a1', 'pair',
+    ]) {
       const rendered = wrap(accountPage(page));
       expect(rendered.container.textContent).toBe('');
       rendered.unmount();
@@ -503,5 +537,53 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     const savedDownloads = wrap(accountPage('downloads'));
     expect(screen.getByText('DownloadsPage')).toBeTruthy();
     savedDownloads.unmount();
+  });
+
+  it('formats accurate settings row summaries across playback, privacy, scrobbling, storage and watch', () => {
+    expect(streamingQualitySummary({ qualityWifi: 'original', qualityCellular: 'original' })).toBe('Original');
+    expect(streamingQualitySummary({ qualityWifi: 'original', qualityCellular: 'high' })).toBe('Wi-Fi: Original · Cellular: High');
+    expect(streamingQualityDetail({ qualityWifi: 'original', qualityCellular: 'original' })).toEqual({ value: 'Original' });
+    expect(streamingQualityDetail({ qualityWifi: 'original', qualityCellular: 'high' })).toEqual({ subtitle: 'Wi-Fi: Original · Cellular: High' });
+    expect(privacySummary({ shareActivity: false, shareNowPlaying: false })).toBe('Not Sharing');
+    expect(privacySummary({ shareActivity: true, shareNowPlaying: false })).toBe('Listening Activity');
+    expect(privacySummary({ shareActivity: false, shareNowPlaying: true })).toBe('Other Apps');
+    expect(privacySummary({ shareActivity: true, shareNowPlaying: true })).toBe('Sharing Both');
+    const base = { account: 'alice', connectedAt: null, pending: 0, failed: 0 };
+    expect(scrobblingSummary(
+      [{ ...base, target: 'listenbrainz', available: true, connected: true, enabled: true, needsAttention: false, lastError: null }],
+      () => true,
+      null,
+    )).toBe('ListenBrainz');
+    expect(scrobblingSummary(
+      [{ ...base, target: 'listenbrainz', available: true, connected: true, enabled: false, needsAttention: false, lastError: null }],
+      () => false,
+      null,
+    )).toBe('Paused');
+    expect(scrobblingSummary(
+      [{ ...base, target: 'lastfm', available: true, connected: true, enabled: true, needsAttention: true, lastError: null }],
+      () => true,
+      null,
+    )).toBe('Needs Attention');
+    // An unavailable connected service must never advertise as active.
+    expect(scrobblingSummary(
+      [{ ...base, target: 'lastfm', available: false, connected: true, enabled: true, needsAttention: false, lastError: null }],
+      () => true,
+      null,
+    )).toBe('Off');
+    // Total storage includes downloads and streaming cache across all accounts.
+    expect(totalStorageBytes([
+      { downloads: { bytes: 5_000_000, count: 2 }, cache: { bytes: 0, count: 0 } },
+      { downloads: { bytes: 1_000_000, count: 1 }, cache: { bytes: 500_000, count: 1 } },
+    ])).toBe(6_500_000);
+    // Watch row status surfaces failures and sign-in issues before plain status.
+    expect(watchRowStatus({ supported: true, paired: true, installed: false, reachable: false }, 'k1')).toBe('Not Installed');
+    expect(watchRowStatus({
+      supported: true, paired: true, installed: true, reachable: false,
+      status: { t: 'watch.status', signedIn: true, accountKey: 'k1', storageBytes: 42_000_000 },
+    }, 'k1')).toBe('42 MB');
+    expect(watchRowStatus({
+      supported: true, paired: true, installed: true, reachable: false,
+      deliveries: [{ deliveryId: 'd1', t: 'download.add', kind: 'album', id: 'a1', title: 'Album', accountKey: 'k1', state: 'failed', sentAt: 1 }],
+    }, 'k1')).toBe('Needs Attention');
   });
 });

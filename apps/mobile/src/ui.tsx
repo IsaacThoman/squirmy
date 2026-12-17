@@ -21,7 +21,7 @@ const material: Record<string, AndroidSymbol> = {
   'laptopcomputer': 'laptop_mac', 'laptopcomputer.and.iphone': 'devices', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle', 'ellipsis.vertical': 'more_vert', 'opticaldisc': 'album',
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
   'plus': 'add', 'plus.circle.fill': 'add_circle', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',
-  'speaker.fill': 'volume_mute', 'speaker.wave.3.fill': 'volume_up', 'speaker.wave.2.fill': 'volume_up',
+  'speaker.fill': 'volume_mute', 'speaker.wave.3.fill': 'volume_up', 'speaker.wave.2': 'volume_up', 'speaker.wave.2.fill': 'volume_up',
   'square.and.arrow.up': 'share', 'text.badge.plus': 'playlist_add', 'text.insert': 'playlist_play',
   'text.line.first.and.arrowtriangle.forward': 'playlist_play', 'text.line.last.and.arrowtriangle.forward': 'queue_music', 'trash': 'delete',
   'quote.bubble': 'lyrics', 'translate': 'translate', 'timer': 'timer', 'gauge.with.dots.needle.67percent': 'speed', 'waveform': 'graphic_eq', 'xmark': 'close', 'xmark.circle.fill': 'cancel',
@@ -58,6 +58,7 @@ const material: Record<string, AndroidSymbol> = {
   'play.circle': 'play_circle', 'play.circle.fill': 'play_circle',
   'plus.square.on.square': 'add_to_photos', 'slider.horizontal.3': 'tune', 'slider.vertical.3': 'equalizer',
   'sparkles': 'auto_awesome', 'speaker.minus.fill': 'volume_down', 'speaker.plus.fill': 'volume_up',
+  'paintbrush': 'palette', 'hand.raised': 'privacy_tip',
   'square.stack.fill': 'album', 'stop.circle': 'stop_circle', 'wand.and.stars': 'auto_awesome',
   'waveform.path': 'graphic_eq',
 };

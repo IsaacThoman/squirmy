@@ -146,5 +146,18 @@ export function watchSummary(watch: WatchState, accountKey: string | null): { ap
   return { app, account: name, note: null };
 }
 
+/** Concise trailing value for Settings → Apple Watch, surfacing problems before storage or status. */
+export function watchRowStatus(watch: WatchState, accountKey: string | null): string {
+  if (!watch.installed) return 'Not Installed';
+  const deliveries = watchDeliveries(watch, accountKey);
+  if (deliveries.some(item => item.state === 'failed')) return 'Needs Attention';
+  const status = watch.status;
+  if (!status) return watch.reachable ? 'Open' : 'Installed';
+  if (!status.signedIn) return 'Not Signed In';
+  if (accountKey && status.accountKey !== accountKey) return 'Other Account';
+  if (status.storageBytes) return formatBytes(status.storageBytes);
+  return 'Signed In';
+}
+
 /** The watch's request, answered: approving its pairing code, or waking this phone's session. */
 export type WatchAnswer = { ok: true; [key: string]: unknown } | { ok: false; error: string };

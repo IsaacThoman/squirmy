@@ -5,7 +5,10 @@ import { useAccount } from './AccountProvider';
 import { DeleteAccountPage } from './DeleteAccountPage';
 import { equalizerPage } from './EqualizerPage';
 import { PairingSteps, pairingTitle } from './PairTvSheet';
-import { AudioFormatPage, CrossfadePage, NormalizationPage, PasskeysPage, SettingsPage, StoragePage, WatchPage } from './SettingsPage';
+import {
+  AppearancePage, AudioFormatPage, CrossfadePage, LibrarySettingsPage, NormalizationPage, PasskeysPage, PrivacyPage,
+  ScrobblingPage, SettingsPage, StoragePage, StreamingQualityPage, WatchPage,
+} from './SettingsPage';
 import { UploadAlbumPage, UploadsPage } from './UploadsPage';
 
 /*
@@ -19,9 +22,14 @@ import { UploadAlbumPage, UploadsPage } from './UploadsPage';
 export function accountPage(page: string): ReactNode {
   switch (page) {
     case 'settings': return <SettingsPage />;
-    case 'settings/normalization': return <NormalizationPage />;
     case 'settings/audio-format': return <SquirmyOnly><AudioFormatPage /></SquirmyOnly>;
+    case 'settings/streaming-quality': return <StreamingQualityPage />;
+    case 'settings/normalization': return <NormalizationPage />;
     case 'settings/crossfade': return <CrossfadePage />;
+    case 'settings/library': return <SquirmyOnly><LibrarySettingsPage /></SquirmyOnly>;
+    case 'settings/appearance': return <AppearancePage />;
+    case 'settings/privacy': return <SquirmyOnly><PrivacyPage /></SquirmyOnly>;
+    case 'settings/scrobbling': return <SquirmyOnly><ScrobblingPage /></SquirmyOnly>;
     case 'settings/passkeys': return <SquirmyOnly><PasskeysPage /></SquirmyOnly>;
     case 'settings/storage': return <StoragePage />;
     case 'settings/watch': return <SquirmyOnly><WatchPage /></SquirmyOnly>;

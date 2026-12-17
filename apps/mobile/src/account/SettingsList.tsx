@@ -91,18 +91,25 @@ export function ChoiceItem<T extends string | number>({ headline: label, options
   </>;
 }
 
-/** An on/off setting: the whole row toggles it, as the switch at its end does. */
-export function SwitchItem({ headline: label, supporting, value, onChange, disabled, segment }: {
+/** An on/off setting: the whole row toggles it as one accessible switch. */
+export function SwitchItem({ headline: label, supporting, icon, value, onChange, disabled, segment }: {
   headline: string;
   supporting?: string | null;
+  icon?: string;
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
 } & Segment) {
+  const colors = useM3Colors();
   const headline = sentenceCase(label);
-  return <ListItem headline={headline} headlineLines={0} supporting={supporting && sentenceCase(supporting)} supportingLines={0} segment={segment} disabled={disabled}
-    accessibilityLabel={headline}
-    trailing={<Switch value={value} disabled={disabled} onValueChange={onChange} accessibilityLabel={headline} />}
+  const summary = supporting ? sentenceCase(supporting) : null;
+  return <ListItem headline={headline} headlineLines={0} supporting={summary} supportingLines={0} segment={segment} disabled={disabled}
+    leading={icon ? { icon, color: colors.onSurfaceVariant } : undefined}
+    accessibilityRole="switch" checked={value}
+    accessibilityLabel={summary ? `${headline}, ${summary}` : headline}
+    trailing={<View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+      <Switch value={value} disabled={disabled} onValueChange={onChange} accessibilityLabel={headline} />
+    </View>}
     onPress={disabled ? undefined : () => onChange(!value)} />;
 }
 
@@ -127,6 +134,44 @@ export function ActionItem({ headline, supporting, icon, destructive = false, di
   return <ListItem headline={headline} headlineLines={0} supporting={supporting} supportingLines={0} segment={segment} disabled={disabled}
     headlineColor={destructive ? colors.error : undefined} accessibilityLabel={accessibilityLabel}
     leading={icon ? { icon, color: destructive ? colors.error : colors.onSurfaceVariant } : undefined} onPress={onPress} />;
+}
+
+/** A navigation row in Android Settings: leading icon, title and live summary. */
+export function LinkItem({ headline: label, supporting, icon, destructive = false, preserveSupportingCase = false, onPress, segment }: {
+  headline: string;
+  supporting?: string | null;
+  icon?: string;
+  destructive?: boolean;
+  /** Leave user-authored supporting text (such as an EQ profile name) verbatim. */
+  preserveSupportingCase?: boolean;
+  onPress: () => void;
+} & Segment) {
+  const colors = useM3Colors();
+  const headline = sentenceCase(label);
+  const summary = supporting ? (preserveSupportingCase ? supporting : sentenceCase(supporting)) : null;
+  return <ListItem headline={headline} headlineLines={0} supporting={summary} supportingLines={0} segment={segment}
+    headlineColor={destructive ? colors.error : undefined}
+    accessibilityLabel={summary ? `${headline}, ${summary}` : headline}
+    leading={icon ? { icon, color: destructive ? colors.error : colors.onSurfaceVariant } : undefined}
+    onPress={onPress} />;
+}
+
+/** One selectable option inside a settings subpage, highlighted in `secondaryContainer` when chosen. */
+export function SelectItem({ headline: label, supporting, selected, preserveCase = false, onPress, segment }: {
+  headline: string;
+  supporting?: string | null;
+  selected: boolean;
+  /** Leave user-authored labels (such as a custom EQ profile name) verbatim. */
+  preserveCase?: boolean;
+  onPress: () => void;
+} & Segment) {
+  const colors = useM3Colors();
+  const headline = preserveCase ? label : sentenceCase(label);
+  const summary = supporting ? sentenceCase(supporting) : null;
+  return <ListItem headline={headline} headlineLines={0} supporting={summary} supportingLines={0}
+    segment={segment} selected={selected} accessibilityLabel={summary ? `${headline}, ${summary}` : headline}
+    trailing={selected ? <Icon name="checkmark" size={22} color={colors.onSecondaryContainer} /> : undefined}
+    onPress={onPress} />;
 }
 
 /**

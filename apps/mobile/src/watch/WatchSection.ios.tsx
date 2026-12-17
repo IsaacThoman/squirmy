@@ -1,5 +1,5 @@
-import { Button, LabeledContent, List, ProgressView, Section, Text, VStack } from '@expo/ui/swift-ui';
-import { accessibilityLabel, font, foregroundStyle, lineLimit, tint } from '@expo/ui/swift-ui/modifiers';
+import { Button, ContentUnavailableView, LabeledContent, List, ProgressView, Section, Text, VStack } from '@expo/ui/swift-ui';
+import { accessibilityLabel, font, foregroundStyle, lineLimit, listRowBackground, tint } from '@expo/ui/swift-ui/modifiers';
 import { Alert } from 'react-native';
 import { useAccountKey } from '../account/AccountProvider';
 import { useColors } from '../theme';
@@ -15,7 +15,12 @@ export function WatchSection() {
   const colors = useColors();
   const accountKey = useAccountKey();
   const watch = useWatchSnapshot();
-  if (!watch?.paired) return null;
+  if (!watch?.paired) {
+    return <Section modifiers={[listRowBackground('clear')]}>
+      <ContentUnavailableView title="No Apple Watch Paired" systemImage="applewatch.slash"
+        description="Pair an Apple Watch with this iPhone to send downloads and control playback from your wrist." />
+    </Section>;
+  }
   const muted = foregroundStyle(colors.muted);
   const summary = watchSummary(watch, accountKey);
   const status = statusFor(watch, accountKey);
@@ -27,7 +32,7 @@ export function WatchSection() {
     if (accountKey) void watchStore.request(downloadMessage(row.target, accountKey, false)).catch(unavailable);
   };
   return <>
-    <Section title="Apple Watch" footer={summary.note ? <Text modifiers={[muted]}>{summary.note}</Text> : undefined}>
+    <Section footer={summary.note ? <Text modifiers={[muted]}>{summary.note}</Text> : undefined}>
       <LabeledContent label="Squirmy"><Text modifiers={[muted]}>{summary.app}</Text></LabeledContent>
       {watch.status?.deviceName && <LabeledContent label="Connect Name"><Text modifiers={[muted]}>{watch.status.deviceName}</Text></LabeledContent>}
       {watch.installed && <LabeledContent label="Signed In As"><Text modifiers={[muted]}>{summary.account}</Text></LabeledContent>}

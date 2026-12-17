@@ -13,7 +13,7 @@ import { haptics, IconButton, ListItem, Text, useM3Colors } from '../material';
 import { supportedCodecs } from '../player/engine';
 import { deviceNoun } from '../thisDevice';
 import { useAccount } from './AccountProvider';
-import { SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
+import { ActionItem, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
 import { useSettingsScreen } from './settings';
 
 /**
@@ -27,7 +27,7 @@ export function AudioFormatScreen() {
   const router = useRouter();
   const colors = useM3Colors();
   const { state } = useAccount();
-  const { settings, update, errors } = useSettingsScreen();
+  const { settings, settingsFailure, update, errors } = useSettingsScreen();
   const viewer = useViewer();
   if (state.status === 'signedIn' && state.server.external) return null;
   const rules = audioFormatRules(settings);
@@ -62,7 +62,11 @@ export function AudioFormatScreen() {
         {rules.map(rule => <SwitchItem key={rule.tier} headline={audioTierLabel(rule.tier)} value={rule.acquireOnDemand}
           onChange={on => save(setAcquireOnDemand(rules, rule.tier, on))} />)}
       </SettingsSection>}
-    </> : <SectionLoading label="Loading settings" />}
+    </> : settingsFailure
+      ? <SettingsSection error={settingsFailure.description}>
+        {settingsFailure.retry && <ActionItem headline="Try again" icon="arrow.clockwise" onPress={settingsFailure.retry} />}
+      </SettingsSection>
+      : <SectionLoading label="Loading settings" />}
   </SettingsPage>;
 }
 

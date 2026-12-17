@@ -152,9 +152,11 @@ export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value
 }
 
 /** A row that pushes `page` inside the sheet, with the system's chevron. */
-export function SheetLink({ page, title, icon, value }: { page: string; title: string; icon?: string; value?: string }) {
+export function SheetLink({ page, title, subtitle, icon, value, destructive }: {
+  page: string; title: string; subtitle?: string; icon?: string; value?: string; destructive?: boolean;
+}) {
   return <NavigationLink value={page}>
-    <SheetRowLabel title={title} icon={icon} value={value} />
+    <SheetRowLabel title={title} subtitle={subtitle} icon={icon} value={value} destructive={destructive} />
   </NavigationLink>;
 }
 

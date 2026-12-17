@@ -1,5 +1,8 @@
-import { Button, HStack, ProgressView, Section, SecureField, Text, TextField, VStack, useNativeState } from '@expo/ui/swift-ui';
-import { accessibilityLabel, autocorrectionDisabled, buttonStyle, disabled, font, foregroundStyle, textInputAutocapitalization, tint } from '@expo/ui/swift-ui/modifiers';
+import { Button, HStack, ProgressView, Section, SecureField, Spacer, Text, TextField, VStack, useNativeState } from '@expo/ui/swift-ui';
+import {
+  accessibilityLabel, autocorrectionDisabled, buttonStyle, disabled, font, foregroundStyle, listRowBackground, listRowInsets,
+  textInputAutocapitalization, tint,
+} from '@expo/ui/swift-ui/modifiers';
 import { ApiError } from '@squirmy/client-core';
 import { PasskeyName, type Passkey } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -46,7 +49,7 @@ export function PasskeysSection() {
   };
   const remove = (passkey: Passkey) => {
     change.reset();
-    Alert.alert('Remove passkey?', `“${passkey.name}” will no longer sign in to this account.`, [
+    Alert.alert('Remove Passkey?', `“${passkey.name}” will no longer sign in to this account.`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Remove', style: 'destructive', onPress: () => change.mutate({ kind: 'remove', id: passkey.id }) },
     ]);
@@ -56,9 +59,25 @@ export function PasskeysSection() {
 
   const failed = security.isError || (security.isPending && security.fetchStatus === 'paused');
 
-  return <Section title="Passkeys">
-    {failed && <Button label="Couldn’t load passkeys. Try again" onPress={() => void security.refetch()} />}
-    {!failed && security.isPending && <ProgressView />}
+  if (failed) {
+    return <Section>
+      <HStack>
+        <VStack alignment="leading" spacing={2}>
+          <Text>Couldn’t load passkeys</Text>
+          <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted)]}>Check your connection to the server.</Text>
+        </VStack>
+        <Spacer />
+        <Button label="Try Again" onPress={() => void security.refetch()} />
+      </HStack>
+    </Section>;
+  }
+  if (security.isPending) {
+    return <Section modifiers={[listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })]}>
+      <HStack><Spacer /><ProgressView /><Spacer /></HStack>
+    </Section>;
+  }
+
+  return <Section footer={<Text modifiers={[foregroundStyle(colors.muted)]}>Passkeys let you sign in with Face ID or Touch ID without typing your password.</Text>}>
     {security.data?.passkeys.map(passkey => <VStack key={passkey.id} alignment="leading" spacing={6}>
       <Text modifiers={[font({ textStyle: 'body', weight: 'medium' })]}>{passkey.name}</Text>
       <HStack spacing={16}>
@@ -88,9 +107,9 @@ function PasskeyForm({ edit, busy, needsPassword, onSave, onCancel }: {
   const askPassword = edit.kind === 'add' && needsPassword;
   const valid = PasskeyName.safeParse(name);
   return <>
-    <TextField text={nameField} onTextChange={setName} placeholder="Passkey name"
+    <TextField text={nameField} onTextChange={setName} placeholder="Passkey Name"
       modifiers={[accessibilityLabel('Passkey name'), disabled(busy)]} />
-    {askPassword && <SecureField text={passwordField} onTextChange={setPassword} placeholder="Current password"
+    {askPassword && <SecureField text={passwordField} onTextChange={setPassword} placeholder="Current Password"
       modifiers={[accessibilityLabel('Current password'), autocorrectionDisabled(), textInputAutocapitalization('never'), disabled(busy)]} />}
     <HStack spacing={16}>
       <Button label={edit.kind === 'add' ? 'Continue' : 'Save Name'}

@@ -101,6 +101,8 @@ function Routes() {
   const { state } = useAccount();
   const restoring = state.status === 'restoring';
   const signedIn = state.status === 'signedIn';
+  const isSquirmy = signedIn && !state.server.external;
+  const passkeysAvailable = isSquirmy && Boolean(state.server.passkeysAvailable);
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
   const legacySheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
   // iOS sheets (src/SheetStack.tsx) are the system's: half height or full, the same opaque gray at both.
@@ -142,7 +144,21 @@ function Routes() {
         <Stack.Screen name="account" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="pair" options={sheet} />
         <Stack.Screen name="settings" options={tall} />
-        <Stack.Screen name="audio-format" options={tall} />
+        <Stack.Screen name="settings-streaming" options={tall} />
+        <Stack.Screen name="settings-normalization" options={tall} />
+        <Stack.Screen name="settings-equalizer" options={tall} />
+        <Stack.Screen name="settings-crossfade" options={tall} />
+        <Stack.Screen name="settings-storage" options={tall} />
+        <Stack.Protected guard={isSquirmy}>
+          <Stack.Screen name="audio-format" options={tall} />
+          <Stack.Screen name="settings-library" options={tall} />
+          <Stack.Screen name="settings-privacy" options={tall} />
+          <Stack.Screen name="settings-scrobbling" options={tall} />
+          <Stack.Screen name="delete-account" options={tall} />
+        </Stack.Protected>
+        <Stack.Protected guard={passkeysAvailable}>
+          <Stack.Screen name="settings-passkeys" options={tall} />
+        </Stack.Protected>
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
         {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}
@@ -150,7 +166,6 @@ function Routes() {
         {/* Android: a full-screen dialog, as Material's long forms are. */}
         {/* A long form, so the page sheet; a swipe down with changes still asks first (usePreventRemove). */}
         <Stack.Screen name="custom-mix" options={tall} />
-        <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
         </Stack.Protected>

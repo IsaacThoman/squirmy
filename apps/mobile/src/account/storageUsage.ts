@@ -102,3 +102,19 @@ export function useAccountStorage(): AccountStorage[] {
     };
   });
 }
+
+/** Total bytes kept on this device across every saved account's downloads and streaming cache. */
+export function totalStorageBytes(accounts: readonly Pick<AccountStorage, 'downloads' | 'cache'>[]): number {
+  return accounts.reduce((sum, item) => sum + item.downloads.bytes + item.cache.bytes, 0);
+}
+
+/** Concise total on-device storage summary for the Settings → Storage row. */
+export function useTotalStorageSummary(): { totalBytes: number; shortLabel: string; supporting: string } {
+  const accounts = useAccountStorage();
+  const totalBytes = totalStorageBytes(accounts);
+  return {
+    totalBytes,
+    shortLabel: totalBytes > 0 ? formatBytes(totalBytes) : 'Empty',
+    supporting: totalBytes > 0 ? `${formatBytes(totalBytes)} on this ${device}` : 'Nothing stored yet',
+  };
+}

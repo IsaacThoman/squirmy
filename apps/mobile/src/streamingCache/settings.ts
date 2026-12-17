@@ -29,6 +29,7 @@ export function useStorageSection() {
     limitBytes,
     setLimit,
     used: summary.count ? `${plural(summary.count, 'song')} · ${formatBytes(summary.usedBytes)}` : 'Nothing yet',
+    shortUsed: summary.count ? formatBytes(summary.usedBytes) : 'Empty',
     empty: !summary.count,
     // One tap would empty what plays offline, so it asks first, as Sign out does.
     clear: () => {
