@@ -2,19 +2,19 @@ import { ApiError, startPlexLink, type PlexServerChoice } from '@squirmy/client-
 import { DEFAULT_PENDING_MESSAGE } from '@squirmy/contracts';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { useEffect, useRef, useState } from 'react';
-import { Linking, Platform } from 'react-native';
+import { createContext, useContext, useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Platform } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount, type LibraryChoice } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
 import {
-  AuthActions, AuthCode, AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, AuthWaiting, ServerPicker, type ServerChoice, type FieldHandle,
+  AuthActions, AuthCode, AuthDestination, AuthStack, AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, AuthWaiting, ServerPicker, type ServerChoice, type FieldHandle,
 } from './AuthForm';
 import { useApprovalSocket } from './approval';
 import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
-import { ConnectError, externalServer, fetchWithTimeout, findServer, protocolNames } from './server';
+import { ConnectError, externalServer, fetchWithTimeout, findServer, protocolNames, type Server } from './server';
 import { clientDevice, lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
@@ -42,9 +42,105 @@ function librarySuffix(external?: import('@squirmy/client-core').ExternalAccount
   return library ? ' · ' + library.name : '';
 }
 
+/** Only page names cross the native bridge. Challenges and library credentials stay in React. */
+type Step =
+  | { name: 'plex' | 'quick' | 'delete' }
+  | { name: 'servers'; servers: PlexServerChoice[] }
+  | { name: 'library'; choice: LibraryChoice; plex: boolean }
+  | { name: 'register' | 'apiKey'; username: string }
+  | { name: 'code'; challenge: string; username: string; expired: (error: ApiError) => void };
+
+type Navigation = { push: (step: Step) => void; pop: () => void; changeServer: () => void };
+const AuthNavigation = createContext<Navigation | null>(null);
+
 export function ConnectScreen() {
+  const { state } = useAccount();
+  if (state.status === 'restoring') return <ActivityIndicator style={{ flex: 1 }} accessibilityLabel="Opening Account" />;
+  return ios ? <AuthFlow /> : <Connect />;
+}
+
+export function SignInScreen() {
+  return ios ? <AuthFlow /> : <Credentials />;
+}
+
+export function PendingScreen() {
+  const { state } = useAccount();
+  useApprovalSocket();
+  if (state.status !== 'pending') return null;
+  return ios ? <AuthFlow pending /> : <Pending />;
+}
+
+function AuthFlow({ pending = false }: { pending?: boolean }) {
+  const { state, addAccount, cancelLogin } = useAccount();
+  const [steps, setSteps] = useState<Step[]>([]);
+  const [pairing, setPairing] = useState(0);
+  const signingIn = !pending && state.status === 'signIn';
+  const path = [...(signingIn ? ['signIn'] : []), ...steps.map(step => step.name)];
+  // SwiftUI reads the destination throughout the pop. Removing it along with the path
+  // would slide an empty page away. Release the departing forms on native disappearance.
+  const [popping, setPopping] = useState<number | null>(null);
+  const leaving = useRef(false);
+  const backTo = (length: number) => {
+    if (leaving.current) return;
+    leaving.current = true;
+    cancelLogin();
+    setPopping(length);
+  };
+  const didLeave = (name: string) => {
+    if (popping === null || name !== path.at(-1)) return;
+    const length = popping;
+    leaving.current = false;
+    setPopping(null);
+    const depth = Math.max(0, length - Number(signingIn));
+    // Pairing codes are single-use. Returning from a server or library needs a fresh code.
+    const previous = steps[depth - 1]?.name;
+    if (previous === 'quick' || previous === 'plex') setPairing(n => n + 1);
+    setSteps(steps.slice(0, depth));
+    if (signingIn && !length) addAccount();
+  };
+  const push = useCallback((step: Step) => {
+    if (leaving.current) {
+      if (step.name === 'library') step.choice.cancel();
+      return;
+    }
+    setSteps(current => current.some(item => item.name === step.name) ? current : [...current, step]);
+  }, []);
+  const navigation = {
+    push,
+    pop: () => backTo(path.length - 1),
+    changeServer: () => backTo(0),
+  };
+  return <AuthNavigation.Provider value={navigation}>
+    <AuthStack path={popping === null ? path : path.slice(0, popping)} onBack={backTo}>
+      {pending ? <Pending /> : <Connect />}
+      {signingIn && <AuthDestination value="signIn" didLeave={() => didLeave('signIn')}><Credentials /></AuthDestination>}
+      {steps.map(step => <AuthDestination key={step.name} value={step.name} didLeave={() => didLeave(step.name)}>
+        <Destination key={pairing} step={step} />
+      </AuthDestination>)}
+    </AuthStack>
+  </AuthNavigation.Provider>;
+}
+
+function Destination({ step }: { step: Step }) {
+  const navigation = useContext(AuthNavigation)!;
+  const { state, cancelAdd } = useAccount();
+  const { push } = navigation;
+  const choose = useCallback((choice: LibraryChoice) => push({ name: 'library', choice, plex: false }), [push]);
+  switch (step.name) {
+    case 'delete': return <DeleteAccountScreen onClose={navigation.pop} />;
+    case 'plex': return <PlexLink onBack={navigation.pop} />;
+    case 'servers': return <PlexLink onBack={navigation.pop} addresses={step.servers} />;
+    case 'quick': return <QuickConnect onBack={navigation.pop} onChoice={choose} />;
+    case 'library': return <LibraryPicker onCancel={cancelAdd ?? undefined} choice={step.choice} server={state.status === 'signIn' ? state.server : null}
+      changeServer={step.plex ? navigation.pop : navigation.changeServer} />;
+    default: return <Credentials step={step} />;
+  }
+}
+
+function Connect() {
+  const navigation = useContext(AuthNavigation);
   const { state, accounts, connect, switchTo, cancelAdd } = useAccount();
-  const previous = state.status === 'connect' ? state.previous : null;
+  const previous = state.status === 'connect' ? state.previous : state.status === 'signIn' ? state.server : null;
   const [address, setAddress] = useState(previous ? displayAddress(previous.url) : '');
   const [kind, setKind] = useState<ServerChoice>(previous?.protocol ?? 'squirmy');
   const [link, setLink] = useState(false);
@@ -83,7 +179,7 @@ export function ConnectScreen() {
         : 'Squirmy plays the music on your own server. Enter its address to get started.'}>
     {plex && <>
       <AuthSection>{picker}</AuthSection>
-      <AuthSubmit title="Link with Plex" icon="link" onPress={() => setLink(true)} />
+      <AuthSubmit title="Link with Plex" icon="link" onPress={() => navigation ? navigation.push({ name: 'plex' }) : setLink(true)} />
     </>}
     <AuthSection title={plex ? (ios ? 'Manual Connection' : 'Manual connection') : undefined}
       footer={setupUrl ? 'Create the first account in your browser, then return here to continue.' : problem?.message ?? addressHint}
@@ -113,15 +209,18 @@ export function ConnectScreen() {
 }
 
 /** Account authorization is completed at Plex. The browser never returns a token in a deep link. */
-function PlexLink({ onBack }: { onBack: () => void }) {
-  const { linkPlex } = useAccount();
+function PlexLink({ onBack, addresses }: { onBack: () => void; addresses?: PlexServerChoice[] }) {
+  const navigation = useContext(AuthNavigation);
+  const push = navigation?.push;
+  const { linkPlex, cancelAdd } = useAccount();
   const [code, setCode] = useState('');
-  const [servers, setServers] = useState<PlexServerChoice[]>([]);
+  const [servers, setServers] = useState<PlexServerChoice[]>(addresses ?? []);
   const [libraries, setLibraries] = useState<LibraryChoice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const connection = useRef<AbortController | null>(null);
   useEffect(() => {
+    if (addresses) return () => connection.current?.abort();
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
@@ -132,14 +231,15 @@ function PlexLink({ onBack }: { onBack: () => void }) {
       const poll = () => {
         void session.poll(signal).then(result => {
           if (signal.aborted) return;
-          if (result) setServers(result);
+          if (result && push) push({ name: 'servers', servers: result });
+          else if (result) setServers(result);
           else timer = setTimeout(poll, 3000);
         }, fail);
       };
       timer = setTimeout(poll, 3000);
     }, fail);
     return () => { controller.abort(); connection.current?.abort(); clearTimeout(timer); };
-  }, []);
+  }, [addresses, push]);
   const choose = async (server: PlexServerChoice) => {
     if (connection.current) return;
     const controller = new AbortController();
@@ -149,7 +249,10 @@ function PlexLink({ onBack }: { onBack: () => void }) {
     setError('');
     try {
       const result = await linkPlex(server, signal);
-      if (result?.choose && !signal.aborted) setLibraries(result.choose);
+      if (result?.choose && !signal.aborted) {
+        if (navigation) navigation.push({ name: 'library', choice: result.choose, plex: true });
+        else setLibraries(result.choose);
+      }
     } catch (cause) {
       if (!signal.aborted) setError(cause instanceof ApiError ? cause.message : signInErrorMessage(cause, server.name));
     } finally {
@@ -168,7 +271,7 @@ function PlexLink({ onBack }: { onBack: () => void }) {
   const message = busy ? 'Connecting…' : libraries ? 'Choose a music library.'
     : servers.length ? 'Choose a server address. HTTPS keeps the connection private.'
     : code ? 'Enter this code at plex.tv/link to approve Squirmy, then return here.' : 'Requesting a code from Plex…';
-  return <AuthPage title="Link with Plex" message={error || message} onCancel={back}>
+  return <AuthPage onCancel={cancelAdd ?? undefined} title="Link with Plex" message={error || message}>
     <SystemBack enabled onBack={back} />
     {libraries ? <AuthSection>
       {libraries.libraries.map(lib => <AuthLink key={lib.id} title={lib.name} onPress={() => void libraries.select(lib.id)} />)}
@@ -178,13 +281,15 @@ function PlexLink({ onBack }: { onBack: () => void }) {
       <AuthSection><AuthCode code={code} /></AuthSection>
       <AuthSubmit title="Open Plex" icon="safari" onPress={() => void Linking.openURL('https://plex.tv/link/?pin=' + encodeURIComponent(code))} />
     </> : null}
-    {(!ios || libraries) && <AuthSection><AuthLink title={busy ? 'Cancel Connection' : libraries ? 'Change Server' : 'Back'} icon="chevron.backward" onPress={back} /></AuthSection>}
+    {(!ios || busy) && <AuthSection><AuthLink title={busy ? 'Cancel Connection' : libraries ? 'Change Server' : 'Back'} icon="chevron.backward" onPress={back} /></AuthSection>}
   </AuthPage>;
 }
 
 /** Keep the secret inside the request closure. Leaving the page cancels any pending sign-in. */
 function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (choice: LibraryChoice) => void }) {
-  const { quickConnect } = useAccount();
+  const account = useAccount();
+  // Keep the same pairing session through account metadata changes and the pop animation.
+  const [quickConnect] = useState(() => account.quickConnect);
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
@@ -208,17 +313,41 @@ function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (cho
     }, fail);
     return () => { controller.abort(); clearTimeout(timer); };
   }, [quickConnect, onChoice]);
-  return <AuthPage title="Quick Connect" message={error || (code
+  return <AuthPage onCancel={account.cancelAdd ?? undefined} title="Quick Connect" message={error || (code
     ? 'Open Quick Connect in Jellyfin on a device where you’re signed in. Enter this code to approve sign-in.'
-    : 'Requesting a code from Jellyfin…')} onCancel={onBack}>
+    : 'Requesting a code from Jellyfin…')}>
     {Boolean(code && !error) && <AuthSection><AuthCode code={code} /></AuthSection>}
     {!ios && <AuthSection><AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={onBack} /></AuthSection>}
   </AuthPage>;
 }
 
+function LibraryPicker({ choice, server, changeServer, onCancel }: {
+  choice: LibraryChoice; server: Server | null; changeServer: () => void; onCancel?: () => void;
+}) {
+  const selected = useRef(false);
+  // A swipe can dismiss the entire Add Account sheet without a Back or Cancel press.
+  useEffect(() => () => {
+    if (ios && !selected.current) choice.cancel();
+  }, [choice]);
+  const select = (id?: string) => {
+    selected.current = true;
+    if (id === undefined) void choice.select();
+    else void choice.select(id);
+  };
+  return <AuthPage title="Music Library" message={server ? `Choose the library to browse on ${server.name}.` : 'Choose a music library.'} onCancel={onCancel}>
+    <AuthSection>
+      {server?.protocol === 'subsonic' && <AuthLink title="All Music Folders" icon="music.note.list" onPress={() => select()} />}
+      {choice.libraries.map(library => <AuthLink key={library.id} title={library.name} icon="music.note.list" onPress={() => select(library.id)} />)}
+    </AuthSection>
+    <AuthSection><AuthLink title="Change Server" icon="chevron.backward" onPress={changeServer} /></AuthSection>
+  </AuthPage>;
+}
+
 type Mode = 'signIn' | 'signUp';
 
-export function SignInScreen() {
+function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
+  const navigation = useContext(AuthNavigation);
+  const [expired, setExpired] = useState<ApiError | null>(null);
   const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, signUp, addAccount, cancelAdd } = useAccount();
   const onCancel = cancelAdd ?? undefined;
   const sso = useMutation({
@@ -231,16 +360,16 @@ export function SignInScreen() {
     onSuccess: signedIn => { if (signedIn) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
     onError: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
   });
-  const [mode, setMode] = useState<Mode>('signIn');
+  const [mode, setMode] = useState<Mode>(step?.name === 'register' ? 'signUp' : 'signIn');
   const [quick, setQuick] = useState(false);
-  const [apiKey, setApiKey] = useState(false);
+  const [apiKey, setApiKey] = useState(step?.name === 'apiKey');
   const [choice, setChoice] = useState<LibraryChoice | null>(null);
   // Set once the password was right and the account wants a code from an authenticator app too.
-  const [challenge, setChallenge] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState<string | null>(step?.name === 'code' ? step.challenge : null);
   const [code, setCode] = useState('');
   const serverUrl = state.status === 'signIn' ? state.server.url : '';
   const [remembered] = useState(() => lastUsername(serverUrl));
-  const [username, setUsername] = useState(remembered);
+  const [username, setUsername] = useState(step?.username ?? remembered);
   const [password, setPassword] = useState('');
   const [wrongPassword, setWrongPassword] = useState(0);
   const passwordField = useRef<FieldHandle>(null);
@@ -269,11 +398,15 @@ export function SignInScreen() {
     onSuccess: result => {
       if (result?.choose) {
         clearPassword();
-        setChoice(result.choose);
+        if (navigation) navigation.push({ name: 'library', choice: result.choose, plex: false });
+        else setChoice(result.choose);
         return;
       }
       if (result?.twoFactor) {
-        setChallenge(result.twoFactor);
+        if (navigation) {
+          clearPassword();
+          navigation.push({ name: 'code', challenge: result.twoFactor, username, expired: setExpired });
+        } else setChallenge(result.twoFactor);
         return;
       }
       if (!apiKey && !(state.status === 'signIn' && state.server.protocol)) rememberUsername(serverUrl, username.trim());
@@ -284,6 +417,11 @@ export function SignInScreen() {
       if (error instanceof ApiError && error.code === 'invalid_code') clearCode();
       // The step is gone (too slow, or too many wrong codes): back to the password.
       if (error instanceof ApiError && error.code === 'invalid_challenge') {
+        if (step?.name === 'code') {
+          step.expired(error);
+          navigation?.pop();
+          return;
+        }
         setChallenge(null);
         clearCode();
         clearPassword();
@@ -298,7 +436,7 @@ export function SignInScreen() {
   if (state.status !== 'signIn') return null;
 
   const { server, notice } = state;
-  const changeServer = () => { if (!passkey.isPending) addAccount(); };
+  const changeServer = () => { if (!passkey.isPending) (navigation?.changeServer ?? addAccount)(); };
   // Sign-up makes a password account, which could not sign in while passwords are off.
   const canSignUp = server.newAccounts !== 'off' && server.passwordLogin !== false;
   const registering = mode === 'signUp' && canSignUp;
@@ -313,8 +451,9 @@ export function SignInScreen() {
         : plex && attempt.error instanceof ApiError && attempt.error.code === 'invalid_credentials' ? attempt.error.message
         : apiKey && attempt.error instanceof ApiError && attempt.error.code === 'invalid_credentials'
           ? 'That API key wasn’t accepted. Check the key and try again.'
-          : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
+          : attempt.error ? signInErrorMessage(attempt.error, server.name) : expired ? signInErrorMessage(expired, server.name) : null;
   const resetError = () => {
+    setExpired(null);
     if (attempt.error) attempt.reset();
     if (sso.error && !sso.isPending) sso.reset();
     if (passkey.error && !passkey.isPending) passkey.reset();
@@ -329,14 +468,7 @@ export function SignInScreen() {
     }
   };
 
-  if (choice) return <AuthPage title="Music Library" message={`Choose the library to browse on ${server.name}.`} onCancel={onCancel && (() => { choice.cancel(); onCancel(); })}>
-    <AuthSection>
-      {server.protocol === 'subsonic' && <AuthLink title="All Music Folders" icon="music.note.list" onPress={() => void choice.select()} />}
-      {choice.libraries.map(library => <AuthLink key={library.id} title={library.name} icon="music.note.list" onPress={() => void choice.select(library.id)} />)}
-    </AuthSection>
-    <AuthSection><AuthLink title="Change Server" icon="chevron.backward" onPress={() => { choice.cancel(); changeServer(); }} /></AuthSection>
-  </AuthPage>;
-
+  if (choice) return <LibraryPicker choice={choice} server={server} onCancel={onCancel} changeServer={() => { choice.cancel(); changeServer(); }} />;
   if (quick) return <QuickConnect onBack={() => setQuick(false)} onChoice={setChoice} />;
   if (challenge) {
     const submitCode = () => {
@@ -349,14 +481,14 @@ export function SignInScreen() {
           onChange={value => { setCode(value); resetError(); }} onSubmit={submitCode} autoFocus />
       </AuthSection>
       <AuthSubmit title="Verify" busyTitle="Verifying…" busy={attempt.isPending} disabled={!code.trim()} onPress={submitCode} />
-      <AuthSection>
+      {!ios && <AuthSection>
         <AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={() => {
           attempt.reset();
           setChallenge(null);
           clearCode();
           clearPassword();
         }} />
-      </AuthSection>
+      </AuthSection>}
     </AuthPage>;
   }
 
@@ -409,7 +541,11 @@ export function SignInScreen() {
     </AuthActions>
     {server.protocol === 'jellyfin' && <AuthSection>
       <AuthLink title="Use Quick Connect" icon="key" onPress={() => {
-        if (!attempt.isPending) { clearPassword(); attempt.reset(); setQuick(true); }
+        if (attempt.isPending) return;
+        clearPassword();
+        attempt.reset();
+        if (navigation) navigation.push({ name: 'quick' });
+        else setQuick(true);
       }} />
     </AuthSection>}
     {server.protocol === 'subsonic' && <AuthSection>
@@ -417,7 +553,9 @@ export function SignInScreen() {
         if (attempt.isPending) return;
         clearPassword();
         attempt.reset();
-        setApiKey(!apiKey);
+        if (!navigation) setApiKey(!apiKey);
+        else if (apiKey) navigation.pop();
+        else navigation.push({ name: 'apiKey', username });
       }} />
     </AuthSection>}
     {canSignUp && <AuthSection>
@@ -429,7 +567,9 @@ export function SignInScreen() {
           sso.reset();
           // A password typed to sign in is not one chosen for a new account.
           clearPassword();
-          setMode(registering ? 'signIn' : 'signUp');
+          if (!navigation) setMode(registering ? 'signIn' : 'signUp');
+          else if (registering) navigation.pop();
+          else navigation.push({ name: 'register', username });
         }} />
     </AuthSection>}
   </AuthPage>;
@@ -440,10 +580,10 @@ export function SignInScreen() {
  * know, and the two things a waiting account can do. A socket of its own hears the approval,
  * and the app opens.
  */
-export function PendingScreen() {
+function Pending() {
+  const navigation = useContext(AuthNavigation);
   const { state, signOut } = useAccount();
   const [deleting, setDeleting] = useState(false);
-  useApprovalSocket();
   if (state.status !== 'pending') return null;
   if (deleting) {
     const closeDelete = () => setDeleting(false);
@@ -470,7 +610,7 @@ export function PendingScreen() {
       <AuthLink title="Sign Out" icon="rectangle.portrait.and.arrow.right" onPress={confirmSignOut} />
     </AuthSection>
     <AuthSection>
-      <AuthLink title="Delete Account" icon="trash" destructive onPress={() => setDeleting(true)} />
+      <AuthLink title="Delete Account" icon="trash" destructive onPress={() => navigation ? navigation.push({ name: 'delete' }) : setDeleting(true)} />
     </AuthSection>
   </AuthPage>;
 }

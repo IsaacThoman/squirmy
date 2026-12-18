@@ -1,11 +1,11 @@
 import {
-  Button, Form, Host, HStack, NavigationStack, Picker, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
+  Button, Form, Host, HStack, NavigationDestination, NavigationStack, Picker, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
   VStack, useNativeState, type SecureFieldRef, type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityRemoveTraits, autocorrectionDisabled, defaultScrollAnchorForRole,
   buttonStyle, controlSize, disabled, fixedSize, font, foregroundStyle,
-  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, minimumScaleFactor, multilineTextAlignment, navigationTitle, onSubmit, padding,
+  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, listSectionMargins, minimumScaleFactor, multilineTextAlignment, navigationTitle, onDisappear, onSubmit, padding,
   pickerStyle, scrollDismissesKeyboard, submitLabel, tag, textContentType, textInputAutocapitalization, textSelection, tint, toolbarTitleDisplayMode, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
@@ -46,6 +46,8 @@ const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = 
   code: [textContentType('oneTimeCode'), submitLabel('go')],
 };
 
+const Pushed = createContext(false);
+
 /**
  * A sign-in page: the mark, the title and what to do, then the form. While the keyboard is up
  * the mark steps aside, so the fields and the button under them stay above it. On an iPad the
@@ -54,14 +56,16 @@ const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = 
  */
 export function AuthPage({ title, message, onCancel, children }: AuthPageProps) {
   const colors = useColors();
+  const pushed = useContext(Pushed);
+  const hasBar = pushed || Boolean(onCancel);
   const typing = useKeyboardShown();
   // Under a navigation bar, the title moves into it while typing, which leaves room for the fields and the button.
-  const header = !(typing && onCancel);
+  const header = !(typing && hasBar);
   // Anchored at the bottom as the keyboard takes room, so the button under the fields stays in view.
   const form = <Form modifiers={[scrollDismissesKeyboard('interactively'), defaultScrollAnchorForRole('bottom', 'sizeChanges'),
     frame({ maxWidth: readableWidth }), frame({ maxWidth: Infinity })]}>
-    {header && <Section modifiers={clearRow}>
-      <VStack spacing={8} modifiers={[frame({ maxWidth: Infinity }), padding({ top: typing ? 4 : 28, bottom: 4 })]}>
+    {header && <Section modifiers={[...clearRow, ...(hasBar ? [listSectionMargins({ edges: 'top', length: 0 })] : [])]}>
+      <VStack spacing={8} modifiers={[frame({ maxWidth: Infinity }), padding({ top: typing ? 4 : hasBar ? 0 : 28, bottom: 4 })]}>
         {!typing && <VStack modifiers={[padding({ bottom: 4 })]}>
           <RNHostView matchContents>
             <View style={styles.mark}><BrandMark size={markSize} /></View>
@@ -74,28 +78,35 @@ export function AuthPage({ title, message, onCancel, children }: AuthPageProps) 
     </Section>}
     {children}
   </Form>;
-  // The form is hosted in a React Native view, which is what has to make room for the keyboard.
-  return <KeyboardAvoidingView behavior="padding" style={[styles.page, styles.grouped]}>
-    <Host style={styles.page}>
-      {onCancel ? <CancelStack title={header ? '' : title} onCancel={onCancel}>{form}</CancelStack> : form}
-    </Host>
-  </KeyboardAvoidingView>;
+  return <Toolbar>
+    <VStack modifiers={[navigationTitle(header ? '' : title), toolbarTitleDisplayMode('inline'), frame({ maxWidth: Infinity, maxHeight: Infinity })]}>{form}</VStack>
+    <Toolbar.Content>
+      {onCancel && <ToolbarItem placement="topBarTrailing">
+        <Button label="Cancel" onPress={onCancel} />
+      </ToolbarItem>}
+    </Toolbar.Content>
+  </Toolbar>;
 }
 
 /** The widest a sign-in form gets, as on an iPad: the system's readable width. */
 const readableWidth = 560;
 
-function CancelStack({ title, onCancel, children }: { title: string; onCancel: () => void; children: ReactNode }) {
-  return <NavigationStack>
-    <Toolbar>
-      <VStack modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), frame({ maxWidth: Infinity, maxHeight: Infinity })]}>{children}</VStack>
-      <Toolbar.Content>
-        <ToolbarItem placement="cancellationAction">
-          <Button label="Cancel" onPress={onCancel} />
-        </ToolbarItem>
-      </Toolbar.Content>
-    </Toolbar>
-  </NavigationStack>;
+export function AuthDestination({ value, children, didLeave }: { value: string; children: ReactNode; didLeave: () => void }) {
+  return <NavigationDestination value={value}>
+    <Pushed.Provider value>
+      <VStack modifiers={[onDisappear(didLeave)]}>{children}</VStack>
+    </Pushed.Provider>
+  </NavigationDestination>;
+}
+
+export function AuthStack({ path, onBack, children }: { path: string[]; onBack: (depth: number) => void; children: ReactNode }) {
+  return <KeyboardAvoidingView behavior="padding" style={[styles.page, styles.grouped]}>
+    <Host style={styles.page}>
+      <NavigationStack path={path} onPathChange={next => { if (next.length < path.length) onBack(next.length); }}>
+        {children}
+      </NavigationStack>
+    </Host>
+  </KeyboardAvoidingView>;
 }
 
 /** Whether the keyboard is up, from the moment it starts to rise. */
