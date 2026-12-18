@@ -1,6 +1,8 @@
 import { formatBytes, GIGABYTE, plural, UNAVAILABLE_LABEL } from '@squirmy/client-core';
 import type { StreamQuality } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
+import { useMemo } from 'react';
+import { Platform } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { albumCollection, likedCollection, playlistCollection, type Collection } from '../library/shared';
@@ -112,14 +114,21 @@ export function useDownloadsScreen() {
       retry: false,
     } : summary.unavailable ? { text: `${count(summary.unavailable)} not available`, retry: true } : null;
 
+  const usedBytes = summary?.usedBytes ?? 0;
+  // Disk stats are synchronous native calls; compute once per byte-count change instead of every render.
+  const { freeBytes, totalBytes } = useMemo(() => ({
+    freeBytes: freeSpace(),
+    totalBytes: Platform.OS === 'android' ? totalSpace() : 0,
+  }), [usedBytes]);
+
   return {
     summary,
     used: summary ? `${count(summary.count)} · ${formatBytes(summary.usedBytes)}` : '',
-    free: formatBytes(freeSpace()),
+    free: formatBytes(freeBytes),
     /** This account's downloads, in bytes, for Android's storage bar. */
-    usedBytes: summary?.usedBytes ?? 0,
-    freeBytes: freeSpace(),
-    totalBytes: totalSpace(),
+    usedBytes,
+    freeBytes,
+    totalBytes,
     device,
     status,
     albums: items(['album']),

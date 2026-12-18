@@ -2,7 +2,7 @@ import { NavigationLink, ProgressView, Section, Text, TextField, useNativeState 
 import { accessibilityLabel, autocorrectionDisabled, submitLabel, textInputAutocapitalization } from '@expo/ui/swift-ui/modifiers';
 import { automaticParametricPreamp, parametricResponseDb } from '@squirmy/client-core';
 import type { AutoEqEntry } from '@squirmy/client-core/autoeq';
-import { useMemo, type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import type { ParametricSetting } from '../player/engine/equalizer';
 import { SheetPage, SheetRowLabel, useSheetNavigation } from '../SheetStack';
 import { SheetAction, SheetPickerRow } from '../SheetUI';
@@ -11,14 +11,28 @@ import { Curve, Footer, Plot, PreviewToggles, ProfileNameSection } from './Equal
 import { headphoneForms, parametricGain, useApoText, useAutoEqCatalog, useAutoEqSearch, useProfileEditor } from './equalizerProfiles';
 import { ApoField, filterSummary } from './ParametricEqualizerSection';
 
+const responseCache = new WeakMap<readonly unknown[], number[]>();
+function cachedResponseDb(filters: AutoEqEntry['filters']): number[] {
+  let points = responseCache.get(filters);
+  if (!points) {
+    points = parametricResponseDb(filters);
+    responseCache.set(filters, points);
+  }
+  return points;
+}
+
+const AutoEqRow = memo(function AutoEqRow({ entry, subtitle, color }: { entry: AutoEqEntry; subtitle?: string; color: string }) {
+  return <NavigationLink value={`eq-autoeq-entry/${encodeURIComponent(entry.id)}`}>
+    <SheetRowLabel title={entry.name} subtitle={subtitle}
+      cover={Plot && <Plot compact points={cachedResponseDb(entry.filters)} color={color} />} />
+  </NavigationLink>;
+});
+
 export function AutoEqPage() {
   const { catalog, failed, search, setSearch, form, setForm, suggestions, output, results } = useAutoEqSearch();
   const text = useNativeState('');
   const colors = useColors();
-  const row = (entry: AutoEqEntry) => <NavigationLink key={entry.id} value={`eq-autoeq-entry/${encodeURIComponent(entry.id)}`}>
-    <SheetRowLabel title={entry.name} subtitle={catalog?.autoEqSourceLabel(entry)}
-      cover={Plot && <Plot compact points={parametricResponseDb(entry.filters)} color={colors.accent} />} />
-  </NavigationLink>;
+  const row = (entry: AutoEqEntry) => <AutoEqRow key={entry.id} entry={entry} subtitle={catalog?.autoEqSourceLabel(entry)} color={colors.accent} />;
   return <SheetPage title="Headphone AutoEq">
     <Section>
       <TextField text={text} onTextChange={setSearch} placeholder="Search 8,850+ headphones…"

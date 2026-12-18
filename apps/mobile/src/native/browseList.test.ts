@@ -221,4 +221,22 @@ describe('BrowseItemCache', () => {
     expect(rows2.items['rows:all:c']).not.toBe(rows1.items['rows:all:c']);
     expect(rows2.items['rows:all:d']).toBe(rows1.items['rows:all:d']);
   });
+
+  it('reuses tiles when the artwork source function changes but resolved cover art is unchanged', () => {
+    const cache = new BrowseItemCache();
+    const items = [make('a'), make('b')];
+    const source1 = (artwork: Parameters<typeof source>[0], size: number) => source(artwork, size);
+    const source2 = (artwork: Parameters<typeof source>[0], size: number) => source(artwork, size);
+
+    cache.begin();
+    const tiles1 = items.map(item => cache.tile('grid:all', item, { size: 120, radius: 8, source: source1, menu: true, plain: true }));
+    cache.finish();
+
+    cache.begin();
+    const tiles2 = items.map(item => cache.tile('grid:all', item, { size: 120, radius: 8, source: source2, menu: true, plain: true }));
+    cache.finish();
+
+    expect(tiles2[0]).toBe(tiles1[0]);
+    expect(tiles2[1]).toBe(tiles1[1]);
+  });
 });

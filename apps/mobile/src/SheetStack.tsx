@@ -5,7 +5,7 @@ import {
   accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, lineLimit, listRowBackground, listSectionSpacing, navigationTitle,
   onGeometryChange, scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
 import { isAccessibilitySize } from './fontScale';
 import { hitShape, Symbol } from './native/Controls';
@@ -59,10 +59,11 @@ export function SheetStack({ pages, children }: { pages?: (page: string) => Reac
     push: (page: string) => setPath(current => [...current, page]),
     pop: () => setPath(current => current.slice(0, -1)),
   }));
+  const navValue = useMemo(() => ({ ...navigation, path }), [navigation, path]);
   // The form is hosted in a React Native view, which is what has to make room for the keyboard.
   return <KeyboardAvoidingView behavior="padding" style={styles.page}>
     <Host style={styles.page}>
-      <SheetNav.Provider value={{ ...navigation, path }}>
+      <SheetNav.Provider value={navValue}>
         <NavigationStack path={path} onPathChange={setPath}>
           {children}
           {pages && path.map(page => <NavigationDestination key={page} value={page}>{pages(page)}</NavigationDestination>)}

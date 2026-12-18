@@ -32,8 +32,7 @@ export function useListData(listId: string, snapshot: ListSnapshot, items: Reado
     if (!Lists) return;
     const known = sent.current.items;
     const objects = sent.current.objects;
-    const changed: Record<string, ListItem> = {};
-    let count = 0;
+    const changed: string[] = [];
     for (const id in items) {
       const item = items[id]!;
       // The same object as last sent is the same content: a long list keeps its rows' objects.
@@ -42,11 +41,10 @@ export function useListData(listId: string, snapshot: ListSnapshot, items: Reado
       const json = JSON.stringify(item);
       if (known.get(id) === json) continue;
       known.set(id, json);
-      changed[id] = item;
-      count++;
+      changed.push(`${JSON.stringify(id)}:${json}`);
     }
     // Content first, so rows the new snapshot brings are drawn with it.
-    if (count) void Lists.updateItems(listId, JSON.stringify({ items: changed }));
+    if (changed.length) void Lists.updateItems(listId, `{"items":{${changed.join(',')}}}`);
     // The same snapshot object goes unread: a long list's thousands of row ids aren't looked at again.
     if (snapshot !== sent.current.shape) {
       sent.current.shape = snapshot;

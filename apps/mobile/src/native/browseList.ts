@@ -182,14 +182,29 @@ function sameMark(a: ListMark | undefined, b: ListMark | undefined): boolean {
   return a.symbol === b.symbol && a.tone === b.tone && a.progress === b.progress;
 }
 
+function sameListCover(a: ListCover, b: ListCover): boolean {
+  return a.uri === b.uri && a.key === b.key && a.thumbhash === b.thumbhash;
+}
+
+function sameCoverArt(a: CoverArt, b: CoverArt): boolean {
+  if (a === b) return true;
+  if (a.radius !== b.radius || a.round !== b.round || a.icon !== b.icon || a.name !== b.name || a.tone !== b.tone || a.symbol !== b.symbol) return false;
+  if ((a.gradient?.[0] !== b.gradient?.[0]) || (a.gradient?.[1] !== b.gradient?.[1])) return false;
+  const ac = a.covers;
+  const bc = b.covers;
+  if (ac === bc) return true;
+  if (!ac || !bc || ac.length !== bc.length) return false;
+  return ac.every((cover, index) => sameListCover(cover, bc[index]!));
+}
+
 /**
  * Reuses built `TileSpec` and `ListItem` objects across pagination and single-item updates
- * (such as one album's download mark advancing), so `useListData`'s identity fast-path skips
- * re-serializing unchanged rows.
+ * (such as one album's download mark advancing or another cover finishing caching), so
+ * `useListData`'s identity fast-path skips re-serializing unchanged rows.
  */
 export class BrowseItemCache {
   private readonly tiles = new Map<string, {
-    item: Collection; size: number; radius: number; source: CoverSource;
+    item: Collection; size: number; radius: number; source: CoverSource; cover: CoverArt;
     mark: ListMark | undefined; viewerId: string | null | undefined; menu: boolean; plain: boolean; tile: TileSpec;
   }>();
   private readonly rows = new Map<string, {
@@ -213,17 +228,21 @@ export class BrowseItemCache {
     this.seenTiles.add(key);
     const plain = Boolean(options.plain);
     const known = this.tiles.get(key);
-    if (known && known.item === item && known.size === options.size && known.radius === options.radius
-      && known.source === options.source && sameMark(known.mark, options.mark)
-      && known.viewerId === options.viewerId && known.menu === options.menu && known.plain === plain) {
+    const sameMeta = known && known.item === item && known.size === options.size && known.radius === options.radius
+      && sameMark(known.mark, options.mark) && known.viewerId === options.viewerId
+      && known.menu === options.menu && known.plain === plain;
+    if (sameMeta && known.source === options.source) return known.tile;
+    const cover = coverArt(item, options.size, options.radius, options.source);
+    if (sameMeta && sameCoverArt(known.cover, cover)) {
+      known.source = options.source;
       return known.tile;
     }
-    const built = collectionTile(item, coverArt(item, options.size, options.radius, options.source), {
+    const built = collectionTile(item, cover, {
       menu: options.menu, mark: options.mark, viewerId: options.viewerId,
     });
     const tile = plain ? plainTile(built) : built;
     this.tiles.set(key, {
-      item, size: options.size, radius: options.radius, source: options.source,
+      item, size: options.size, radius: options.radius, source: options.source, cover,
       mark: options.mark, viewerId: options.viewerId, menu: options.menu, plain, tile,
     });
     return tile;

@@ -1,28 +1,17 @@
 import { requireNativeView } from 'expo';
-import { useEffect, useMemo, useState } from 'react';
-import { AccessibilityInfo, StyleSheet, type ViewProps } from 'react-native';
+import { useMemo } from 'react';
+import { StyleSheet, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { EdgeFade, edgeStops } from './edgeFade';
 import { scrollEdgeBlur, scrollEdgeFadeKind, scrollEdgeReveal } from './edgeStops';
 import type { ScrollEdgeProps } from './ScrollEdge';
-import { useAppearance } from './theme';
+import { useAccessibilityLook, useAppearance } from './theme';
 
 type ExpoGlobal = { expo?: { getViewConfig?: (moduleName: string) => { validAttributes: Record<string, unknown> } | null } };
 type BlurProps = ViewProps & { tint: 'dark' | 'light'; intensity: number; gradientMask: string[] };
 
 const ScrollBlur = (globalThis as ExpoGlobal).expo?.getViewConfig?.('ExpoBlur')?.validAttributes.gradientMask
   ? requireNativeView<BlurProps>('ExpoBlur') : null;
-
-function useReduceTransparency() {
-  const [reduce, setReduce] = useState(false);
-  useEffect(() => {
-    let live = true;
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(value => { if (live) setReduce(value); });
-    const subscription = AccessibilityInfo.addEventListener('reduceTransparencyChanged', setReduce);
-    return () => { live = false; subscription.remove(); };
-  }, []);
-  return reduce;
-}
 
 /**
  * Soften artwork behind the status text and taper the material off within the safe area.
@@ -32,7 +21,7 @@ function useReduceTransparency() {
  */
 export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color, textRow }: ScrollEdgeProps) {
   const appearance = useAppearance();
-  const reduce = useReduceTransparency();
+  const { reduceTransparency: reduce } = useAccessibilityLook();
   const fadeKind = scrollEdgeFadeKind(solid > 0, reduce);
   const fadeStart = solid * 0.44;
   const blurHeight = scrollEdgeBlur(solid, fade);

@@ -8,7 +8,7 @@ import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { CollectionCover } from '../library/shared';
 import { hitShape, plainButton } from '../native/Controls';
-import { SheetPickerRow } from '../SheetUI';
+import { SheetLoading, SheetPickerRow } from '../SheetUI';
 import { SheetPage } from '../SheetStack';
 import { useColors } from '../theme';
 import { capNote, capOptions, downloadQualityOptions, useDownloadsScreen, type DownloadItem } from './screen';
@@ -37,7 +37,9 @@ export function DownloadsPage({ onClose }: { onClose?: () => void }) {
   const value = foregroundStyle(colors.muted);
 
   return <SheetPage title="Downloads" onClose={onClose}>
-    {empty
+    {!summary
+      ? <SheetLoading label="Loading downloads" />
+      : empty
       ? <Section modifiers={[listRowBackground('clear')]}>
         <ContentUnavailableView title="No Downloads" systemImage="arrow.down.circle"
           description={screen.canDownload ? 'Download an album, a playlist or Liked Songs to play it without a connection.'

@@ -3,7 +3,7 @@ import type { SquirmySocket } from '@squirmy/client-core/socket';
 import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Network from 'expo-network';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { AppState } from 'react-native';
 import { io } from 'socket.io-client';
 import { useAccount } from '../account/AccountProvider';
@@ -364,22 +364,25 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     };
   }, [changeListeners, echoes, listeners, queryClient, reach, serverUrl, token]);
 
+  const onInvalidate = useCallback<Realtime['onInvalidate']>(listener => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }, [listeners]);
+  const onChanges = useCallback<Realtime['onChanges']>(listener => {
+    changeListeners.add(listener);
+    return () => { changeListeners.delete(listener); };
+  }, [changeListeners]);
+
   const value = useMemo<Realtime>(() => ({
     socket,
     offline,
     emitExternalInvalidation,
-    onInvalidate: listener => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    onChanges: listener => {
-      changeListeners.add(listener);
-      return () => changeListeners.delete(listener);
-    },
+    onInvalidate,
+    onChanges,
     expectEcho: echoes.expect,
     setPlayingHere,
     holdOpen,
-  }), [changeListeners, echoes, emitExternalInvalidation, holdOpen, listeners, offline, setPlayingHere, socket]);
+  }), [echoes, emitExternalInvalidation, holdOpen, offline, onChanges, onInvalidate, setPlayingHere, socket]);
 
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
 }

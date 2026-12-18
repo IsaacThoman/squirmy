@@ -68,7 +68,10 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
 
   const problem = recipeProblem(draft);
   const config = useMemo(() => toConfig(draft), [draft]);
-  const settled = useSettled(problem ? null : config, 500);
+  // Run the initial preview immediately when entering Studio (or opening an existing mix) instead
+  // of making the user wait 500ms before the first preview request fires; subsequent edits debounce.
+  const settledDelayed = useSettled(problem ? null : config, 500);
+  const settled = previewing && !changed ? (problem ? null : config) : settledDelayed;
   const preview = useQuery({
     queryKey: ['mix-preview', settled, previewNonce],
     queryFn: ({ signal }) => api!.radio.previewMix(settled!, { signal }),

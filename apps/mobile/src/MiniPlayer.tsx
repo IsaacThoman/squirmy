@@ -102,7 +102,8 @@ export function MiniPlayer({ compact = false, native = false, card }: Pick<MiniP
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     registerBubble({ compact, native, width, height });
-    // Keep the way back accurate if the bubble moves while the player covers it.
+    // Keep the way back accurate if the bubble moves while the player covers it; skip worklet dispatch while collapsed.
+    if (!motion.active.get()) return;
     scheduleOnUI(() => {
       'worklet';
       const target = motion.bubble.value;

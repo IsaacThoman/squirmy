@@ -389,4 +389,35 @@ describe('LibraryStore', () => {
     expect(store.index.libraryItems('played')?.[0]?.playedAt).toBe(confirmedAt);
     store.stop();
   });
+
+  it('optimistically pins and unpins items and rolls back on failure', async () => {
+    const { api } = fakeApi([firstPage, secondPage], [
+      changes({ seq: '10' }),
+      changes({ seq: '11', library: { hash: 'h-pinned', pins: [id('pl1')], order: { played: [id('al1'), LIKED_SONGS_ID] } } }),
+    ]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+
+    // Pinning moves the playlist to the front immediately with pinned: true.
+    const settleFail = store.markPinned(id('pl1'), true);
+    expect(store.index.libraryItems('played')!.map(item => [item.kind, item.pinned])).toEqual([
+      ['playlist', true], ['album', false], ['liked', false],
+    ]);
+
+    // Rolling back restores the original order and unpinned state.
+    settleFail?.(false);
+    expect(store.index.libraryItems('played')!.map(item => [item.kind, item.pinned])).toEqual([
+      ['album', false], ['playlist', false], ['liked', false],
+    ]);
+
+    // Confirmed pin stays pinned and reconciles cleanly with the pull.
+    const settleOk = store.markPinned(id('pl1'), true);
+    settleOk?.(true);
+    await store.pull();
+    expect(store.index.libraryItems('played')!.map(item => [item.kind, item.pinned])).toEqual([
+      ['playlist', true], ['album', false], ['liked', false],
+    ]);
+    store.stop();
+  });
 });

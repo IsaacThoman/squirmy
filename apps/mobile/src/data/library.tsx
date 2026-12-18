@@ -332,8 +332,11 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   }), []);
 
   const { failures: wantFailures, fail: failWant, drop: dropWantFailure } = useBriefFailures<boolean>();
+  const wantSeq = useRef(new Map<string, number>());
   const setWanted = useCallback((type: WantEntityType, id: string, wanted: boolean, title: string) => {
     if (!api) return;
+    const seq = (wantSeq.current.get(id) ?? 0) + 1;
+    wantSeq.current.set(id, seq);
     dropWantFailure(id);
     changeWant(id, wanted);
     const patchAlbum = (value: boolean) => {
@@ -344,11 +347,11 @@ export function LibraryProvider({ children }: PropsWithChildren) {
       () => {
         if (activeApi.current !== api) return;
         return queryClient.invalidateQueries({ queryKey: queryKeys.wants() }).then(() => {
-          if (activeApi.current === api) changeWant(id, undefined);
+          if (activeApi.current === api && wantSeq.current.get(id) === seq) changeWant(id, undefined);
         });
       },
       () => {
-        if (activeApi.current !== api) return;
+        if (activeApi.current !== api || wantSeq.current.get(id) !== seq) return;
         changeWant(id, undefined);
         patchAlbum(!wanted);
         // The control shows it, and a tap on it sends the same change again.
@@ -532,12 +535,15 @@ export function usePlaylistActions() {
   const queryClient = useQueryClient();
   const { failPlaylist, playlistEdits, tracks: trackStore } = useLibrary();
   const { emitExternalInvalidation } = useRealtime();
+  const store = useLibraryStore();
   const playlistsChanged = () => {
     void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
     void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
     if (api?.external) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
       emitExternalInvalidation([queryKeys.playlists()]);
+    } else {
+      store?.requestPull();
     }
   };
   const settle = (playlist: PlaylistDetail | PlaylistSummary) => {

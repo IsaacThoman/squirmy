@@ -110,6 +110,7 @@ vi.mock('../modules/now-playing', () => ({
 vi.mock('./SheetUI', () => ({
   SheetFrame: ({ title, children }: { title: string; children?: ReactNode }) => <div data-sheet={title}>{children}</div>,
   SheetInfo: ({ title }: { title?: string }) => <div>{title}</div>,
+  SheetLoading: () => <div data-loading="true" />,
   SheetRows: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   SheetRow: ({ title, onPress }: { title: string; onPress?: () => void }) => <button type="button" onClick={onPress}>{title}</button>,
   SheetAction: ({ title, disabled, onPress }: { title: string; disabled?: boolean; onPress?: () => void }) => (
@@ -304,5 +305,28 @@ describe('SessionSheets', () => {
     await flush();
     expect(harness.playlistActions.add).not.toHaveBeenCalled();
     expect(harness.closeSheet).not.toHaveBeenCalled();
+  });
+
+  it('recovers instead of locking up when playlists.repeated rejects on iOS', async () => {
+    harness.os = 'ios';
+    harness.playlistActions.has.mockReturnValue(undefined);
+    harness.playlistActions.repeated.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce([]);
+    harness.playlistActions.add.mockResolvedValueOnce({ skipped: false });
+    const { AddToPlaylistSheet } = await import('./SessionSheets');
+    const view = render(<AddToPlaylistSheet trackId="track-1" albumId="album-1" />);
+
+    fireEvent.click(view.getByText('Favorites'));
+    fireEvent.click(view.getByText('Add'));
+    await flush();
+
+    // First attempt failed during duplicate check; confirm button must be re-enabled for retry.
+    const addButton = view.getByText('Add') as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    expect(harness.closeSheet).not.toHaveBeenCalled();
+
+    fireEvent.click(addButton);
+    await flush();
+    expect(harness.playlistActions.add).toHaveBeenCalledTimes(1);
+    expect(harness.closeSheet).toHaveBeenCalledTimes(1);
   });
 });

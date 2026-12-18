@@ -79,9 +79,10 @@ function useBrowseWindow() {
  */
 export function useFloatingNav(gap: number): { top: number; contentTop: number; inTabBar: boolean; side: number } {
   const { top, width, windowed } = useBrowseWindow();
+  const windowInsets = useContext(TabWindowInsets);
   const side = (width - tabBarWidth) / 2;
   // The status bar's inset. Inside a native tab the safe area also takes in a tab bar at the top.
-  const statusBar = initialWindowMetrics?.insets.top ?? top;
+  const statusBar = windowInsets?.top ?? initialWindowMetrics?.insets.top ?? top;
   // None in a narrow window, where an iPad puts the tab bar at the bottom.
   const tabBar = top - statusBar;
   if (!windowed && Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() && tabBar >= navButtonHeight) {

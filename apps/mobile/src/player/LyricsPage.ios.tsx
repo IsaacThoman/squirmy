@@ -108,9 +108,13 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     onAlternates(alternates.map(({ field }) => field));
     return () => onAlternates([]);
   }, [alternates, onAlternates]);
-  // Keep the page scrolled to the sung line behind the artwork. Only follow individual words
-  // while drawn (including fade-out). useWordsStarted reads the current word on reveal.
-  const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
+  // Stay drawn until the panel finishes fading out so hiding lyrics never snaps browsing or a wave mid-fade.
+  const [lingering, setLingering] = useState(visible);
+  if (visible && !lingering) setLingering(true);
+  const drawn = visible || (shown && lingering);
+  // Poll the active lyric line only while drawn: `useActiveLyricLine` computes the live line
+  // synchronously on reveal, avoiding 250ms polling and offscreen SwiftUI blur updates on Cover/Queue.
+  const sung = useActiveLyricLine(synced ? lines : undefined, 250, drawn && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
   const { contrast, reduceTransparency } = useAccessibilityLook();
@@ -133,9 +137,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const browsing = !following;
 
   useImperativeHandle(ref, () => ({ touchControls: () => dispatch({ type: 'touchControls' }) }), [dispatch]);
-  // Stay drawn until the panel finishes fading out so hiding lyrics never snaps browsing or a wave mid-fade.
-  const [lingering, setLingering] = useState(visible);
-  if (visible && !lingering) setLingering(true);
   useEffect(() => {
     if (visible) {
       dispatch({ type: 'show' });
@@ -153,7 +154,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     }, hideFadeMs);
     return () => clearTimeout(timer);
   }, [visible, shown, lingering, dispatch]);
-  const drawn = visible || (shown && lingering);
   useEffect(() => dispatch({ type: 'rules' }), [rules.canHide, dispatch]);
   useEffect(() => {
     const deadline = chromeDeadline(chrome);
@@ -170,6 +170,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const wave: Wave = { shift: useSharedValue(0), clock: useSharedValue(waveDuration) };
   const lineBoxes = useRef<LineBox[]>([]);
   const [viewport, setViewport] = useState(0);
+  const viewportRef = useRef(0);
+  const viewportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (viewportTimer.current) clearTimeout(viewportTimer.current); }, []);
   // Every line that fits on the page is blurred, however tall the page is.
   const reach = blurReachFor(viewport);
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
@@ -307,15 +310,28 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
         contentInsetAdjustmentBehavior="never"
         onLayout={(event) => {
           const { height } = event.nativeEvent.layout;
-          setViewport(height);
           scrollable.value = contentHeight.current - height;
+          // Apply the first measurement immediately, then debounce animated `bottom` resizes
+          // (when controls auto-hide) so the 260ms transition settles in one React render instead of 15-30.
+          if (viewportRef.current === 0) {
+            viewportRef.current = height;
+            setViewport(height);
+            return;
+          }
+          if (Math.abs(height - viewportRef.current) < 1) return;
+          viewportRef.current = height;
+          if (viewportTimer.current) clearTimeout(viewportTimer.current);
+          viewportTimer.current = setTimeout(() => {
+            viewportTimer.current = null;
+            setViewport(viewportRef.current);
+          }, 120);
         }}
         onContentSizeChange={(_, height) => {
           const changed = contentHeight.current !== height;
           contentHeight.current = height;
           scrollable.value = height - viewport;
           // A scroll issued while content was still growing may have been clamped; re-check once it grows.
-          if (changed) setPlaced(count => count + 1);
+          if (changed && drawn) setPlaced(count => count + 1);
         }}
         // Room under the last line for it to reach its place, which in the side pane is further down.
         contentContainerStyle={[styles.content, { paddingTop: lead, paddingBottom: middle === undefined ? screenHeight * 0.6 : Math.max(screenHeight * 0.6, viewport) }]}

@@ -7,6 +7,7 @@ import { useServerUrl, useSignedInApi, type Api } from '../account/AccountProvid
 import { useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
+import { useLibraryStore } from '../library-store/hooks';
 import { usePlaybackActions } from '../playback';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { RowAction } from './BrowseControls';
@@ -59,12 +60,15 @@ export function usePinCollection() {
   const api = useSignedInApi();
   const { pins } = useCapabilities();
   const queryClient = useQueryClient();
+  const store = useLibraryStore();
   return (item: Collection, pinned: boolean) => {
     const target = pinTarget(item);
     if (!api || !pins || !target) return;
     const [kind, id] = target;
+    const settle = store?.markPinned(id, pinned);
     void (pinned ? api.userdata.pin(kind, id) : api.userdata.unpin(kind, id))
       .then(() => {
+        settle?.(true);
         const preview = item.preview;
         if (pinned && preview && api.external?.rememberPin) {
           const info = { playedAt: null, pinned: true };
@@ -75,6 +79,7 @@ export function usePinCollection() {
         return queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
       })
       .catch((error: unknown) => {
+        settle?.(false);
         const { connection, description } = loadFailure(error);
         showAlert(pinned ? `Couldn’t pin “${item.title}”` : `Couldn’t unpin “${item.title}”`, connection ? 'Check your connection to the server.' : description);
       });

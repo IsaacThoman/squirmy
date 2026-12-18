@@ -57,7 +57,7 @@ export function DeleteAccountPage({ onClose }: { onClose?: () => void }) {
           <Section footer={<Text modifiers={[muted]}>{message}</Text>}>
             <Button role="destructive" onPress={submit} modifiers={[disabled(!ready || busy), accessibilityLabel(busy ? 'Deleting' : 'Delete Account')]}>
               <HStack spacing={8}>
-                <Text modifiers={[foregroundStyle(colors.danger)]}>{busy ? 'Deleting…' : 'Delete Account'}</Text>
+                <Text modifiers={[foregroundStyle(!ready && !busy ? colors.muted : colors.danger)]}>{busy ? 'Deleting…' : 'Delete Account'}</Text>
                 {busy && <ProgressView />}
               </HStack>
             </Button>

@@ -1,6 +1,6 @@
 import type { Artwork } from '@squirmy/contracts';
 import { Image } from 'expo-image';
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { backdropColor } from '@squirmy/client-core';
@@ -58,8 +58,14 @@ export function useBackdrop(artwork: Artwork | null | undefined, dark = false) {
 export const ArtworkBackdrop = memo(function ArtworkBackdrop({ artwork, dark = false }: { artwork: Artwork | null | undefined; dark?: boolean }) {
   const { color, uri } = useBackdrop(artwork, dark);
   const reduceMotion = useReducedMotion();
+  // Hold the previous cover's image while an external track's preview is still being generated,
+  // avoiding a hard snap to the flat fallback colour between tracks.
+  const heldUri = useRef<string | null>(null);
+  if (uri) heldUri.current = uri;
+  else if (!artwork) heldUri.current = null;
+  const shownUri = uri ?? (artwork ? heldUri.current : null);
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color }]}>
-    {uri && <Image source={{ uri }} contentFit="cover" transition={reduceMotion ? 0 : fadeMs} style={StyleSheet.absoluteFill}
+    {shownUri && <Image source={{ uri: shownUri }} contentFit="cover" transition={reduceMotion ? 0 : fadeMs} style={StyleSheet.absoluteFill}
       accessible={false} />}
   </View>;
 });

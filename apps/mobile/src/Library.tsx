@@ -215,13 +215,6 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   );
   const viewer = useViewer();
   const router = useRouter();
-  const scan = useScanProgress();
-  const empty = homeEmpty({
-    canFindMusic: !capabilities.external && canFetch(viewer),
-    isAdmin: !capabilities.external && state.status === 'signedIn' && state.user.role === 'admin',
-    scan: capabilities.external ? null : scan,
-    external: capabilities.external,
-  });
   const list = useRef<LibraryListHandle>(null);
   // Re-tapping Home goes back to its top, as the system's tabs do.
   useTabRetap(() => list.current?.scrollToTop(true));
@@ -231,8 +224,12 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
     && <AccountButton name={state.user.displayName ?? state.user.username} onPress={() => { tapFeedback(); onOpenAccount(); }} />;
   const states = <>
     {!home.data && <QueryState query={home} what="your music" />}
-    {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
-      action={empty.findMusic ? { title: materialTabs ? 'Find music' : 'Find Music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
+    {home.data && !sections.length && <HomeEmptyState
+      canFindMusic={!capabilities.external && canFetch(viewer)}
+      isAdmin={!capabilities.external && state.status === 'signedIn' && state.user.role === 'admin'}
+      external={capabilities.external}
+      onFindMusic={() => { tapFeedback(); router.navigate('/(tabs)/(search)'); }}
+    />}
   </>;
 
   // With large text on a narrow phone the title shrinks to stay on one line.
@@ -254,6 +251,16 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   </View>;
 }
 
+
+/** Isolated so scan progress socket ticks only subscribe while Home is actually empty. */
+function HomeEmptyState({ canFindMusic, isAdmin, external, onFindMusic }: {
+  canFindMusic: boolean; isAdmin: boolean; external: boolean; onFindMusic: () => void;
+}) {
+  const scan = useScanProgress();
+  const empty = homeEmpty({ canFindMusic, isAdmin, scan: external ? null : scan, external });
+  return <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
+    action={empty.findMusic ? { title: materialTabs ? 'Find music' : 'Find Music', onPress: onFindMusic } : undefined} />;
+}
 
 /** Whether the active account keeps any downloads on this device, so they remain reachable even if new downloads are disallowed. */
 function useHasDownloads(): boolean {
@@ -383,7 +390,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const pagedAlbums = useLibraryList('albums', albumSort, usePagedAlbums);
   const pagedArtists = useLibraryList('artists', 'title', usePagedArtists);
   const serverAlbums = useServerAlbums(server && sort !== 'played' ? sort : serverSort(serverDefaultSort), server);
-  const offlineSongs = materialTabs && !server && showSongs && offline;
+  const offlineSongs = !server && showSongs && offline;
   // Subsonic keeps its server order. Android can still sort the device's own songs offline.
   const fixedSongOrder = capabilities.externalKind === 'subsonic' && !offlineSongs;
   const songSort = fixedSongOrder || sortOptions[songSortName] === 'played' ? 'recent' : sortOptions[songSortName];
@@ -498,7 +505,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       return pinnedFirst(items.filter(found).map(collectionDim), new Set(pinned.map(item => item.key)));
     }
     const categoryMatches = (item: Collection) => category === 'Library' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
-    if (!searching) return allItems.filter(item => categoryMatches(item) && found(item)).map(collectionDim);
+    // Keep instant local matches visible while the debounced server search is still pending, so
+    // typing a 2nd character in Library search never blanks out visible albums and artists.
+    if (!searching || (!offline && !matched)) return allItems.filter(item => categoryMatches(item) && found(item)).map(collectionDim);
     const matchingPlaylists = server ? [] : [liked, ...playlists.items.map(playlistItem)].filter(found);
     const matchingMixes = server || !capabilities.customMixes ? [] : likedMixes.items.map(mixItem).filter(found);
     return [
@@ -618,7 +627,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     onPress: newPlaylist,
   };
   const showDownloads = Boolean(onOpenDownloads) && !server && (capabilities.canDownload || hasDownloads);
-  const choose = <T,>(set: (value: T) => void, value: T) => () => { tapFeedback(); set(value); };
+  const choose = <T,>(set: (value: T) => void, value: T) => () => { tapFeedback(); set(value); scrollToTop(); };
   const sortChoices = <T extends string>(options: readonly T[], value: T, set: (value: T) => void) =>
     ({ heading: 'Sort By', options: options.map(option => ({ id: `sort:${option}`, title: headingTitle(option), checked: option === value, onPress: choose(set, option) })) });
   // Matches from the server come best first, whatever the sort. Artist lists on external servers
@@ -959,6 +968,14 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const genreColumns = materialTabs ? fontScale >= largeTextScale ? 1 : 2 : wideGenreColumns(width, fontScale, genreNames.length);
   const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
   const genreCovers = useGenreCovers(genreNames);
+  const genreGridItems = useMemo(() => genreNames.map((name, index) => {
+    const artwork = genreCovers[index]?.artwork;
+    return {
+      id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork, dim: offline,
+      cover: materialTabs ? <Cover artwork={artwork} size={85} radius={radii.tile} /> : <></>,
+      onPress: () => { dismissKeyboard(); onOpen(link('genre', name)); }, href: link('genre', name),
+    };
+  }), [genreCovers, genreNames, genreWidth, link, offline, onOpen]);
 
   const retry = () => void list.refetch();
   const notice = active ? searchNotice(list, offline, activeFilter) : null;
@@ -985,8 +1002,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   </> : localScope ? <ScopeHeading title={localScope} /> : undefined;
   const footer = listActive ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
     : end === 'loading' ? <BusyIndicator style={styles.more} color={colors.muted} /> : undefined)
-    // iOS: while the field has the keyboard, the recently viewed alone, as Apple Music's recent searches.
-    : focused && !materialTabs ? undefined
+    // iOS: while the field has the keyboard and there are recently viewed items, show them alone,
+    // as Apple Music's recent searches. When there are none yet, keep genres instead of going blank.
+    : focused && !materialTabs && shown.length > 0 ? undefined
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
     : genreNames.length === 0 ? shown.length ? undefined : genres.data
       ? <EmptyState icon="magnifyingglass" title={materialTabs ? 'Search your music' : 'Search Your Music'} description="Find songs, albums, artists and playlists by name." />
@@ -994,13 +1012,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     : <View style={materialTabs ? styles.materialGenres : styles.searchGenres}>
       {materialTabs ? <TabSection title="Browse by genre" /> : <SectionTitle title="Browse by Genre" />}
       <View style={materialTabs ? styles.materialGenreGrid : styles.genres}>
-        <GenreGrid columns={genreColumns} items={genreNames.map((name, index) => {
-          const artwork = genreCovers[index]?.artwork;
-          return {
-            id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork, dim: offline,
-            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => { dismissKeyboard(); onOpen(link('genre', name)); }, href: link('genre', name),
-          };
-        })} />
+        <GenreGrid columns={genreColumns} items={genreGridItems} />
       </View>
     </View>;
 

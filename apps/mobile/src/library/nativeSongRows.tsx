@@ -24,7 +24,8 @@ export type NativeSongSection = { id: string; songs: SongListProps };
 const rowCover = 42;
 /** Rows from the end of the last section at which the next page is asked for. */
 const endRows = 25;
-const noSubscription = () => () => undefined;
+const noUnsubscribe = () => undefined;
+const noSubscription = () => noUnsubscribe;
 const noVersion = () => 0;
 
 type MenuRequest = { request: number; item: string; menu: 'row' | 'links' };
@@ -53,7 +54,37 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
   const manager = useDownloadManager();
-  const downloads = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getVersion ?? noVersion);
+  const [ranges, setRanges] = useState<Ranges>({});
+  const shaped = useSectionRows(sections, listSection);
+  // Subscribe to structural download state changes (add/remove/finish/pause) globally, and only
+  // subscribe to 4 Hz progress ticks for visible near rows that are actively downloading.
+  const stateVersion = useSyncExternalStore(
+    useShownSubscription(manager?.subscribeState ?? noSubscription),
+    manager?.getStateVersion ?? noVersion,
+  );
+  const activeTrackIds = useMemo(() => {
+    if (!manager) return '';
+    const ids: string[] = [];
+    for (const section of shaped) {
+      const [from, to] = nearRows(ranges[section.listSection], section.rows.length);
+      for (let index = from; index <= to; index++) {
+        const trackId = section.rows[index]!.track.id;
+        if (manager.track(trackId)?.state === 'downloading') ids.push(trackId);
+      }
+    }
+    return ids.join(',');
+    // Re-evaluate which visible rows are downloading whenever download state changes.
+  }, [manager, ranges, shaped, stateVersion]);
+  const progressSubscribe = useCallback((listener: () => void) => {
+    if (!manager || !activeTrackIds) return noUnsubscribe;
+    const unsubs = activeTrackIds.split(',').map(id => manager.subscribeTrack(id, listener));
+    return () => { for (const stop of unsubs) stop(); };
+  }, [activeTrackIds, manager]);
+  const progressVersion = useSyncExternalStore(
+    useShownSubscription(progressSubscribe),
+    () => (activeTrackIds && manager ? manager.getVersion() : 0),
+  );
+  const downloads = stateVersion + progressVersion;
   // The context by its kind and id, what `isOtherContext` compares: the session's hello after a
   // reconnect brings an equal context as a new object, which redrew every list for nothing.
   const session = useSessionSelection(snapshot => ({
@@ -63,12 +94,10 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
     && a.context?.type === b.context?.type && a.context?.id === b.context?.id);
   const loading = useTrackLoading(session.trackId ?? undefined);
   const artwork = useArtworkSources();
-  const [ranges, setRanges] = useState<Ranges>({});
   const [requests, setRequests] = useState<MenuRequest[]>([]);
   const selectors = useRef(new Map<string, Selector>());
   const built = useRef(new Map<string, { row: SongRowItem; key: string; item: ListItem }>());
 
-  const shaped = useSectionRows(sections, listSection);
   const songsById = useRef(new Map<string, SongListProps>());
   songsById.current = new Map(sections.map(section => [section.id, section.songs]));
   const songsOf = useCallback((section: SectionRows): SongListProps | undefined => songsById.current.get(section.id), []);

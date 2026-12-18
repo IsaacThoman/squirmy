@@ -1,8 +1,11 @@
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { NativeTabs } from 'expo-router/native-tabs';
+import { useMemo } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSharedPagePrefetch } from '../../src/data/queries';
+import { useAvailabilityFlags } from '../../src/downloads/DownloadsProvider';
 import { MiniPlayer } from '../../src/MiniPlayer';
 import { minimizeBehavior, useTabBarMinimizes } from '../../src/tabBarMinimize';
 import { useTabBarHidden } from '../../src/tabBarHidden';
@@ -26,6 +29,8 @@ function Accessory() {
 }
 
 export default function TabLayout() {
+  // Tiles start loading their page as a finger lands on them (`ZoomLink`); register once for all tabs.
+  useSharedPagePrefetch(useAvailabilityFlags());
   if (MaterialTabs) return <MaterialTabs tabs={tabs} />;
   if (!usesNativeTabs()) return <FallbackTabs />;
   return <NativeTabLayout />;
@@ -37,6 +42,7 @@ function NativeTabLayout() {
   const minimizes = useTabBarMinimizes();
   // Hidden while a playlist is reordered (src/tabBarHidden.ts).
   const hidden = useTabBarHidden();
+  const labelStyle = useMemo(() => ({ color: colors.muted }), [colors.muted]);
 
   return (
     <TabWindowInsets.Provider value={insets}>
@@ -44,7 +50,7 @@ function NativeTabLayout() {
           On iPad the three tabs stay a bar at the top of the window, with no sidebar: a sidebar of three
           entries took a third of a landscape window, and closing it left the pages laid out for it.
           `false`, not left out: left out, the system may still choose a sidebar (UITabBarController's automatic mode). */}
-      <NativeTabs tintColor={colors.accent} labelStyle={{ color: colors.muted }} minimizeBehavior={minimizeBehavior(minimizes)} hidden={hidden}
+      <NativeTabs tintColor={colors.accent} labelStyle={labelStyle} minimizeBehavior={minimizeBehavior(minimizes)} hidden={hidden}
         sidebarAdaptable={false}>
         {/* Gone with the tab bar while a list is edited: alone it would still float over the rows' handles. */}
         {!hidden && <NativeTabs.BottomAccessory><Accessory /></NativeTabs.BottomAccessory>}
