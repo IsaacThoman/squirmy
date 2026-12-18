@@ -23,6 +23,7 @@ const harness = vi.hoisted(() => ({
   passkeys: true,
   glass: true,
   fontScale: 1,
+  keyboardVisible: false,
   platform: 'ios',
   account: {
     accounts: [] as { server: { name: string }; key: string }[],
@@ -51,7 +52,7 @@ vi.mock('@squirmy/client-core', async original => ({
 vi.mock('react-native', () => ({
   Linking: { openURL: vi.fn() },
   Platform: { get OS() { return harness.platform; }, isTV: false },
-  Keyboard: { isVisible: () => false, addListener: () => ({ remove: vi.fn() }) },
+  Keyboard: { isVisible: () => harness.keyboardVisible, addListener: () => ({ remove: vi.fn() }) },
   KeyboardAvoidingView: ({ children }: Props) => <div>{children}</div>, PlatformColor: (name: string) => name,
   View: ({ children }: Props) => <div>{children}</div>,
   ScrollView: ({ children }: Props) => <div>{children}</div>,
@@ -162,14 +163,20 @@ vi.mock('@expo/ui/swift-ui', () => {
         {path.length > 0 && <button onClick={() => onPathChange(path.slice(0, -1))}>Back</button>}
         {Children.toArray(children).map((child, index) => <Page key={index} visible={index === path.length}>{child}</Page>)}
       </div>, RNHostView: pass, Toolbar: Object.assign(pass, { Content: pass }),
-    ToolbarItem: pass, VStack: pass, Spacer: () => null,
+    ToolbarItem: pass,
+    VStack: (props: Props) => {
+      const attrs = attributes(props);
+      return <div data-nav-title={attrs.navigationTitle} data-top-padding={attrs.padding?.top}>{props.children}</div>;
+    }, Spacer: () => null,
     ProgressView: (props: Props) => <span role="progressbar" data-tint={attributes(props).tint} />,
     Picker: (props: Props & { selection: string; onSelectionChange: (kind: string) => void }) =>
       <select aria-label={props.label} value={props.selection} onChange={event => props.onSelectionChange(event.target.value)}>
         <option value="squirmy">Squirmy</option><option value="plex">Plex</option>
       </select>,
-    Section: ({ title, children, footer }: Props & { title?: string; footer?: ReactNode }) =>
-      <section aria-label={title}><div key={String(Boolean(footer))}>{children}</div>{footer}</section>,
+    Section: (props: Props & { title?: string; footer?: ReactNode }) =>
+      <section aria-label={props.title} data-top-margin={attributes(props).listSectionMargins?.length}>
+        <div key={String(Boolean(props.footer))}>{props.children}</div>{props.footer}
+      </section>,
     Text: (props: Props) => {
       const attrs = attributes(props);
       return attrs.accessibilityAddTraits?.includes('isHeader') ? <h1>{props.children}</h1>
@@ -194,7 +201,8 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     accessibilityHidden: mod, accessibilityLabel: mod, autocorrectionDisabled: mod, defaultScrollAnchorForRole: mod,
     fixedSize: (fixedSize: unknown) => ({ fixedSize }), tint: (tint: string) => ({ tint }),
     controlSize: mod, font: mod, frame: mod, kerning: mod, keyboardType: mod, listRowBackground: mod,
-    listRowInsets: mod, minimumScaleFactor: mod, multilineTextAlignment: mod, navigationTitle: mod, onDisappear: mod, onSubmit: mod, padding: mod,
+    listRowInsets: mod, listSectionMargins: (listSectionMargins: unknown) => ({ listSectionMargins }), minimumScaleFactor: mod, multilineTextAlignment: mod,
+    navigationTitle: (navigationTitle: string) => ({ navigationTitle }), onDisappear: mod, onSubmit: mod, padding: (padding: unknown) => ({ padding }),
     pickerStyle: mod, scrollDismissesKeyboard: mod, tag: mod, textContentType: mod, textInputAutocapitalization: mod,
     textSelection: mod, toolbarTitleDisplayMode: mod, truncationMode: mod,
   };
@@ -218,6 +226,7 @@ beforeEach(() => {
   harness.glass = true;
   harness.passkeys = true;
   harness.fontScale = 1;
+  harness.keyboardVisible = false;
   vi.clearAllMocks();
   harness.backHandlers = [];
   harness.account.signIn.mockReset();
@@ -247,6 +256,21 @@ describe('Sign-in actions', () => {
     expect(screen.getByTestId('stack').dataset.path).toBe('signIn/register');
     fireEvent.click(screen.getByText('Change'));
     expect(harness.account.addAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops redundant top spacing under the navigation bar and moves the title into it while typing', () => {
+    harness.account.state = { status: 'signIn', server };
+    const { container, unmount } = wrap(<ConnectScreen />);
+    expect(container.querySelector('[data-top-margin="0"]')).not.toBeNull();
+    expect(container.querySelector('[data-top-padding="0"]')).not.toBeNull();
+    expect(screen.getByRole('heading', { name: 'Sign In' })).toBeTruthy();
+    expect(container.querySelector('[data-nav-title="Sign In"]')).toBeNull();
+    unmount();
+
+    harness.keyboardVisible = true;
+    const typing = wrap(<ConnectScreen />);
+    expect(screen.queryByRole('heading', { name: 'Sign In' })).toBeNull();
+    expect(typing.container.querySelector('[data-nav-title="Sign In"]')).not.toBeNull();
   });
 
   it('pops a library choice and cancels its unused session', async () => {

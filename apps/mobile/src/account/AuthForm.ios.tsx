@@ -5,7 +5,7 @@ import {
 import {
   accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityRemoveTraits, autocorrectionDisabled, defaultScrollAnchorForRole,
   buttonStyle, controlSize, disabled, fixedSize, font, foregroundStyle,
-  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, minimumScaleFactor, multilineTextAlignment, navigationTitle, onDisappear, onSubmit, padding,
+  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, listSectionMargins, minimumScaleFactor, multilineTextAlignment, navigationTitle, onDisappear, onSubmit, padding,
   pickerStyle, scrollDismissesKeyboard, submitLabel, tag, textContentType, textInputAutocapitalization, textSelection, tint, toolbarTitleDisplayMode, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
@@ -46,6 +46,8 @@ const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = 
   code: [textContentType('oneTimeCode'), submitLabel('go')],
 };
 
+const Pushed = createContext(false);
+
 /**
  * A sign-in page: the mark, the title and what to do, then the form. While the keyboard is up
  * the mark steps aside, so the fields and the button under them stay above it. On an iPad the
@@ -54,14 +56,16 @@ const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = 
  */
 export function AuthPage({ title, message, onCancel, children }: AuthPageProps) {
   const colors = useColors();
+  const pushed = useContext(Pushed);
+  const hasBar = pushed || Boolean(onCancel);
   const typing = useKeyboardShown();
   // Under a navigation bar, the title moves into it while typing, which leaves room for the fields and the button.
-  const header = !(typing && onCancel);
+  const header = !(typing && hasBar);
   // Anchored at the bottom as the keyboard takes room, so the button under the fields stays in view.
   const form = <Form modifiers={[scrollDismissesKeyboard('interactively'), defaultScrollAnchorForRole('bottom', 'sizeChanges'),
     frame({ maxWidth: readableWidth }), frame({ maxWidth: Infinity })]}>
-    {header && <Section modifiers={clearRow}>
-      <VStack spacing={8} modifiers={[frame({ maxWidth: Infinity }), padding({ top: typing ? 4 : 28, bottom: 4 })]}>
+    {header && <Section modifiers={[...clearRow, ...(hasBar ? [listSectionMargins({ edges: 'top', length: 0 })] : [])]}>
+      <VStack spacing={8} modifiers={[frame({ maxWidth: Infinity }), padding({ top: typing ? 4 : hasBar ? 0 : 28, bottom: 4 })]}>
         {!typing && <VStack modifiers={[padding({ bottom: 4 })]}>
           <RNHostView matchContents>
             <View style={styles.mark}><BrandMark size={markSize} /></View>
@@ -89,7 +93,9 @@ const readableWidth = 560;
 
 export function AuthDestination({ value, children, didLeave }: { value: string; children: ReactNode; didLeave: () => void }) {
   return <NavigationDestination value={value}>
-    <VStack modifiers={[onDisappear(didLeave)]}>{children}</VStack>
+    <Pushed.Provider value>
+      <VStack modifiers={[onDisappear(didLeave)]}>{children}</VStack>
+    </Pushed.Provider>
   </NavigationDestination>;
 }
 
