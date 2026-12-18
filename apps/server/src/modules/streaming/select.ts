@@ -105,13 +105,18 @@ function deliveredTier(file: MediaFile, profile: StreamProfile): AudioTier {
 
 /**
  * Picks the file to play for a recording and the profile to serve it with. Among present
- * files, in order: the one in the user's pick for the song; those on `albumId`; those in
- * the user's pick for their own album; eligible stereo/Atmos copies ahead of non-Atmos
- * multichannel and ineligible Atmos; the user's ordered `audioFormats` priority (with
+ * files, in order: the one in the user's pick for the song; the user's pick for `albumId`
+ * (exact edition+tier on `albumId`, matching tier on `albumId`, then matching tier on another
+ * album); eligible stereo/Atmos copies ahead of non-Atmos multichannel and ineligible Atmos;
+ * when `albumId` only holds eligible Dolby Atmos for the recording (no stereo copy on it),
+ * higher-priority stereo copies from another album ahead of that Atmos copy; those on `albumId`;
+ * those in the user's pick for their own album; the user's ordered `audioFormats` priority (with
  * `dolby_atmos` eligible only when the client decodes E-AC-3 at original quality); the best
  * the client receives (lossless first, then finer, then the file as it is over a transcode);
  * then lossless, higher bitrate, newest.
- * The album comes before quality so a hi-res single never takes over a song mid-album.
+ * The album comes before stereo quality so a hi-res single never takes over a song mid-album,
+ * while an album that only holds Dolby Atmos never forces Atmos over a higher-priority stereo
+ * copy living on another release (such as a pre-release single).
  * See docs/architecture.md, "Editions and versions". Null when the recording has no
  * present file.
  */
@@ -125,13 +130,14 @@ export async function selectFile(
   if (files.length === 0) return null
   const codecs = parseCodecs(options.codecs)
   const [preferences, settings] = await Promise.all([
-    filePreferences(options.userId, recordingId, files.map((file) => file.id)),
+    filePreferences(options.userId, recordingId, files.map((file) => file.id), options.albumId),
     options.userId ? getUserSettings(options.userId).catch(() => undefined) : undefined,
   ])
   const formats = settings?.audioFormats ?? DEFAULT_AUDIO_FORMATS
   const tierOrder = new Map(formats.map((rule, index) => [rule.tier, index]))
   const ineligibleRank = formats.length
-  const ranked = files.map((file, order) => {
+  const atmosRank = tierOrder.get('dolby_atmos') ?? ineligibleRank
+  const candidates = files.map((file, order) => {
     const profile = options.originalOnly ? 'original' : chooseProfile(file, options.quality, codecs, options)
     const preference = preferences.get(file.id)
     const reaches = delivered(file, profile)
@@ -149,11 +155,29 @@ export async function selectFile(
     const sourceRank = atmos && !atmosEligible ? ineligibleRank : (tierOrder.get(tier) ?? ineligibleRank)
     const deliveredRank = atmos && !atmosEligible ? ineligibleRank : (tierOrder.get(deliveredTier(file, profile)) ?? ineligibleRank)
     const formatRank = Math.max(sourceRank, deliveredRank)
+    const onAlbum = Boolean(options.albumId && file.albumId === options.albumId)
+    return { file, profile, preference, reaches, atmos, channelGroup, sourceRank, formatRank, onAlbum, order }
+  })
+  // When the requested album only holds Dolby Atmos (no eligible stereo copy on it — e.g. its
+  // stereo copy lives on a pre-release single), don't let the album match force Atmos ahead of
+  // a higher-priority stereo copy from another album.
+  const albumHasOnlyAtmos = Boolean(options.albumId)
+    && candidates.some((item) => item.onAlbum && item.channelGroup === 0 && item.atmos)
+    && !candidates.some((item) => item.onAlbum && item.channelGroup === 0 && !item.atmos)
+  const ranked = candidates.map(({ file, profile, preference, reaches, atmos, channelGroup, sourceRank, formatRank, onAlbum, order }) => {
+    const albumPickRank = options.albumId
+      ? (onAlbum && preference?.albumPick ? 0
+        : onAlbum && preference?.albumTierPick ? 1
+          : preference?.requestedAlbumTierPick ? 2 : 3)
+      : (preference?.albumPick ? 0 : preference?.albumTierPick ? 1 : 3)
+    const stereoAheadOfAlbumAtmos = albumHasOnlyAtmos && channelGroup === 0 && !atmos && formatRank < atmosRank ? 0 : 1
     const key = [
       preference?.songPick ? 0 : 1,
-      options.albumId && file.albumId !== options.albumId ? 1 : 0,
-      preference?.albumPick ? 0 : preference?.albumTierPick ? 1 : 2,
+      albumPickRank,
       channelGroup,
+      stereoAheadOfAlbumAtmos,
+      options.albumId && !onAlbum ? 1 : 0,
+      preference?.albumPick ? 0 : preference?.albumTierPick ? 1 : 2,
       formatRank,
       sourceRank,
       reaches.lossless ? 0 : 1,
