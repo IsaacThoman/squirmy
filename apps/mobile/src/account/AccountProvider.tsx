@@ -5,7 +5,7 @@ import {
   ApiError, createApiClient, createExternalClient, externalUser, loginExternal, registerExternalArtwork, startJellyfinConnect,
   type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary, type PlexServerChoice,
 } from '@squirmy/client-core';
-import { queryKeys, TwoFactorChallenge, type DeleteAccountRequest } from '@squirmy/contracts';
+import { queryKeys, TwoFactorChallenge, type User, type DeleteAccountRequest } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
@@ -98,6 +98,8 @@ type AccountContextValue = {
   /** The accounts signed in to on this device, the one in use first. */
   accounts: AccountChoice[];
   connect: (server: Server) => void;
+  cancelLogin: () => void;
+  activate: (server: Server, token: string, user: User) => Promise<void>;
   /**
    * Resolves with `twoFactor` (the challenge) when the password was right but the account also
    * wants a code from an authenticator app: `signInWithCode` finishes then.
@@ -265,6 +267,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     if (status.data && server && !server.protocol) dispatch({ type: 'serverLoaded', server: serverFrom(server.url, status.data) });
   }, [server, status.data]);
 
+  const login = useLoginLifetime();
   const value = useMemo<AccountContextValue>(() => {
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
     const open = async (user: { id: string }, url = server?.url) => {
@@ -276,57 +279,24 @@ export function AccountProvider({ children }: PropsWithChildren) {
       pagesRead.current = null;
       if (url) await restoreCache(queryClient, accountKey(url, user.id));
     };
-    // A second Jellyfin or Emby login on the same DeviceId revokes the first library's token.
-    const mediaDeviceId = () => server?.external?.deviceId ?? randomUUID();
-    const finishExternal = async (auth: ExternalAuth, signal?: AbortSignal, target = server) => {
-      if (!target?.protocol) return;
-      let cancelled = false;
-      let opening = false;
-      const cancel = () => {
-        if (cancelled) return;
-        cancelled = true;
-        if (auth.account.kind === 'jellyfin' || auth.account.kind === 'emby') {
-          void apiFor(target.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
-        }
-      };
-      if (signal?.aborted) return cancel();
-      const libraries = auth.account.libraries ?? [];
-      const select = async (libraryId?: string, check?: AbortSignal) => {
-        if (opening || cancelled) return;
-        opening = true;
-        const library = libraries.find(item => item.id === libraryId);
-        const external = { ...auth.account, libraryId: library?.id };
-        const user = externalUser(target.url, external);
-        const name = external.serverName;
-        rememberUsername(target.url, user.username);
-        await open(user, target.url);
-        if (cancelled || check?.aborted) return cancel();
-        if (state.status === 'connect') dispatch({ type: 'connected', server: target });
-        dispatch({
-          type: 'signedIn', token: auth.token, user,
-          server: { ...target, name, version: external.version, external },
-        });
-      };
-      const saved = target.external?.userId === auth.account.userId ? target.external.libraryId : undefined;
-      if (libraries.length > 1 && !libraries.some(item => item.id === saved)) return { choose: { libraries, select, cancel } };
-      return select(libraries.find(item => item.id === saved)?.id ?? auth.account.libraryId ?? libraries[0]?.id, signal);
-    };
-    const switchTo = async (key: string) => {
-      const account = store.account(key);
-      if (!account || key === current || switching.current) return;
+    const activate = async (target: Server, next: string | null, user: User) => {
+      if (switching.current || current !== currentRef.current) return;
       switching.current = true;
       try {
-        const next = store.token(key);
         if (current) release();
         else void AppIntents?.clearMusicMemory?.().catch(() => undefined);
-        // Every screen and the player close first, so nothing asks either server meanwhile.
+        // Close the player and queries before reading a different library into this cache.
         dispatch({ type: 'switching' });
-        if (next) await restoreCache(queryClient, key);
-        else rememberUsername(account.server.url, account.user.username);
-        dispatch({ type: 'restored', server: account.server, token: next, user: next ? account.user : null });
+        if (next) await restoreCache(queryClient, accountKey(target.url, user.id));
+        else rememberUsername(target.url, user.username);
+        dispatch({ type: 'restored', server: target, token: next, user: next ? user : null });
       } finally {
         switching.current = false;
       }
+    };
+    const switchTo = async (key: string) => {
+      const account = store.account(key);
+      if (account && key !== current) await activate(account.server, store.token(key), account.user);
     };
     return {
       state,
@@ -341,83 +311,15 @@ export function AccountProvider({ children }: PropsWithChildren) {
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
-      linkPlex: async (choice, signal) => {
-        const target = externalServer(choice.url, 'plex');
-        const request = fetchWithTimeout(requestTimeoutMs);
-        const auth = await choice.login((url, init) => request(url, { ...init, signal }));
-        return finishExternal(auth, signal, target);
-      },
-      quickConnect: async () => {
-        if (server?.protocol !== 'jellyfin') throw new Error('Choose a Jellyfin server first.');
-        const session = await startJellyfinConnect({
-          baseUrl: server.url, deviceId: mediaDeviceId(),
-          fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
-        });
-        return {
-          code: session.code,
-          poll: async signal => {
-            const auth = await session.poll();
-            if (!auth) return null;
-            return (await finishExternal(auth, signal)) ?? {};
-          },
-        };
-      },
-      signIn: async (username, password, apiKey = false) => {
-        if (server?.protocol) {
-          const deviceId = server.protocol === 'jellyfin' || server.protocol === 'emby' ? mediaDeviceId() : (await clientDevice()).id;
-          const auth = await loginExternal(server.protocol, {
-            baseUrl: server.url, username: username.trim(), password, apiKey, deviceId,
-            fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
-          });
-          return finishExternal(auth);
-        }
-        let response;
-        try {
-          response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice() });
-        } catch (error) {
-          const challenge = error instanceof ApiError && error.code === 'two_factor_required' ? TwoFactorChallenge.safeParse(error.details).data : undefined;
-          if (challenge) return { twoFactor: challenge.challenge };
-          throw error;
-        }
-        await open(response.user);
-        dispatch({ type: 'signedIn', token: response.token, user: response.user });
-      },
-      signInWithPasskey: async () => {
-        if (!api || !server || state.status !== 'signIn') return false;
-        const { challenge, options } = await api.auth.passkeyLoginOptions();
-        const credential = await getPasskey(server.url, options);
-        if (!credential) return false;
-        const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice() });
-        rememberUsername(server.url, response.user.username);
-        await open(response.user);
-        dispatch({ type: 'signedIn', token: response.token, user: response.user });
-        return true;
-      },
-      signInWithSso: async () => {
-        const redirect = `${appScheme()}://auth/sso`;
-        const start = `${server!.url}/api/v1/auth/sso/start?client=native&redirect=${encodeURIComponent(redirect)}`;
-        const WebBrowser = await import('expo-web-browser');
-        // ASWebAuthenticationSession: the redirect comes back to this call only, not to any app
-        // that claims the scheme, and the one-time code works once, for two minutes.
-        const result = await WebBrowser.openAuthSessionAsync(start, redirect);
-        if (result.type !== 'success') return;
-        const answer = ssoRedirectResult(result.url);
-        if (!answer) return;
-        if ('error' in answer) throw new SsoError(answer.error);
-        const response = await api!.auth.ssoExchange({ code: answer.code, device: await clientDevice() });
-        await open(response.user);
-        dispatch({ type: 'signedIn', token: response.token, user: response.user });
-      },
-      signInWithCode: async (challenge, code) => {
-        const response = await api!.auth.loginTwoFactor({ challenge, code, device: await clientDevice() });
-        await open(response.user);
-        dispatch({ type: 'signedIn', token: response.token, user: response.user });
-      },
-      signUp: async (username, password) => {
-        const response = await api!.auth.signup({ username: username.trim(), password, device: await clientDevice() });
-        await open(response.user);
-        dispatch({ type: 'signedIn', token: response.token, user: response.user });
-      },
+      ...loginActions(server, api, async (target, next, user, cancelled) => {
+        if (login.signal.aborted || cancelled?.() || switching.current) return;
+        await open(user, target.url);
+        if (login.signal.aborted || cancelled?.()) return;
+        if (state.status === 'connect') dispatch({ type: 'connected', server: target });
+        dispatch({ type: 'signedIn', token: next, user, server: target });
+      }),
+      activate,
+      cancelLogin: login.cancel,
       signOut: () => {
         // Best effort: the server may be unreachable, and the token is dropped here either way.
         if (token) void api?.auth.logout().catch(() => undefined);
@@ -460,9 +362,156 @@ export function AccountProvider({ children }: PropsWithChildren) {
         void AppIntents?.clearMusicMemory?.().catch(() => undefined);
       },
     };
-  }, [accounts, api, current, queryClient, reach, release, returnTo, server, setAddingFrom, state, store, token, unsaved]);
+  }, [accounts, api, current, login, queryClient, reach, release, returnTo, server, setAddingFrom, state, store, token, unsaved]);
 
   return <AccountContext.Provider value={value}>{api?.external && artworkFor !== api ? null : children}</AccountContext.Provider>;
+}
+
+// Back or sheet dismissal can win a race with an in-flight login. Each request closes
+// over its original lifetime, so another attempt cannot revive an abandoned one.
+function useLoginLifetime() {
+  const [request, setRequest] = useState(() => new AbortController());
+  useLayoutEffect(() => () => request.abort(), [request]);
+  return useMemo(() => ({
+    signal: request.signal,
+    cancel: () => {
+      request.abort();
+      setRequest(new AbortController());
+    },
+  }), [request]);
+}
+
+type Complete = (server: Server, token: string, user: User, cancelled?: () => boolean) => Promise<void>;
+
+/** Sign-in can target a new server without replacing the account playing beneath the sheet. */
+function loginActions(server: Server | null, api: Api | null, complete: Complete): Pick<AccountContextValue,
+  'linkPlex' | 'quickConnect' | 'signIn' | 'signInWithPasskey' | 'signInWithSso' | 'signInWithCode' | 'signUp'> {
+  // A second Jellyfin or Emby login on the same DeviceId revokes the first library's token.
+  const mediaDeviceId = () => server?.external?.deviceId ?? randomUUID();
+  const finishExternal = async (auth: ExternalAuth, signal?: AbortSignal, target = server) => {
+    if (!target?.protocol) return;
+    let cancelled = false;
+    let opening = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (auth.account.kind === 'jellyfin' || auth.account.kind === 'emby') {
+        void apiFor(target.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
+      }
+    };
+    if (signal?.aborted) return cancel();
+    const libraries = auth.account.libraries ?? [];
+    const select = async (libraryId?: string, check?: AbortSignal) => {
+      if (opening || cancelled) return;
+      opening = true;
+      const library = libraries.find(item => item.id === libraryId);
+      const external = { ...auth.account, libraryId: library?.id };
+      const user = externalUser(target.url, external);
+      const name = external.serverName;
+      rememberUsername(target.url, user.username);
+      await complete({ ...target, name, version: external.version, external }, auth.token, user, () => cancelled || Boolean(check?.aborted));
+      if (check?.aborted) cancel();
+    };
+    const saved = target.external?.userId === auth.account.userId ? target.external.libraryId : undefined;
+    if (libraries.length > 1 && !libraries.some(item => item.id === saved)) return { choose: { libraries, select, cancel } };
+    return select(libraries.find(item => item.id === saved)?.id ?? auth.account.libraryId ?? libraries[0]?.id, signal);
+  };
+  return {
+    linkPlex: async (choice, signal) => {
+      const target = externalServer(choice.url, 'plex');
+      const request = fetchWithTimeout(requestTimeoutMs);
+      const auth = await choice.login((url, init) => request(url, { ...init, signal }));
+      return finishExternal(auth, signal, target);
+    },
+    quickConnect: async () => {
+      if (server?.protocol !== 'jellyfin') throw new Error('Choose a Jellyfin server first.');
+      const session = await startJellyfinConnect({
+        baseUrl: server.url, deviceId: mediaDeviceId(),
+        fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
+      });
+      return {
+        code: session.code,
+        poll: async signal => {
+          const auth = await session.poll();
+          if (!auth) return null;
+          return (await finishExternal(auth, signal)) ?? {};
+        },
+      };
+    },
+    signIn: async (username, password, apiKey = false) => {
+      if (server?.protocol) {
+        const deviceId = server.protocol === 'jellyfin' || server.protocol === 'emby' ? mediaDeviceId() : (await clientDevice()).id;
+        const auth = await loginExternal(server.protocol, {
+          baseUrl: server.url, username: username.trim(), password, apiKey, deviceId,
+          fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
+        });
+        return finishExternal(auth);
+      }
+      let response;
+      try {
+        response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice() });
+      } catch (error) {
+        const challenge = error instanceof ApiError && error.code === 'two_factor_required' ? TwoFactorChallenge.safeParse(error.details).data : undefined;
+        if (challenge) return { twoFactor: challenge.challenge };
+        throw error;
+      }
+      await complete(server!, response.token, response.user);
+    },
+    signInWithPasskey: async () => {
+      if (!api || !server) return false;
+      const { challenge, options } = await api.auth.passkeyLoginOptions();
+      const credential = await getPasskey(server.url, options);
+      if (!credential) return false;
+      const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice() });
+      rememberUsername(server.url, response.user.username);
+      await complete(server!, response.token, response.user);
+      return true;
+    },
+    signInWithSso: async () => {
+      const redirect = `${appScheme()}://auth/sso`;
+      const start = `${server!.url}/api/v1/auth/sso/start?client=native&redirect=${encodeURIComponent(redirect)}`;
+      const WebBrowser = await import('expo-web-browser');
+      // ASWebAuthenticationSession: the redirect comes back to this call only, not to any app
+      // that claims the scheme, and the one-time code works once, for two minutes.
+      const result = await WebBrowser.openAuthSessionAsync(start, redirect);
+      if (result.type !== 'success') return;
+      const answer = ssoRedirectResult(result.url);
+      if (!answer) return;
+      if ('error' in answer) throw new SsoError(answer.error);
+      const response = await api!.auth.ssoExchange({ code: answer.code, device: await clientDevice() });
+      await complete(server!, response.token, response.user);
+    },
+    signInWithCode: async (challenge, code) => {
+      const response = await api!.auth.loginTwoFactor({ challenge, code, device: await clientDevice() });
+      await complete(server!, response.token, response.user);
+    },
+    signUp: async (username, password) => {
+      const response = await api!.auth.signup({ username: username.trim(), password, device: await clientDevice() });
+      await complete(server!, response.token, response.user);
+    },
+  };
+}
+
+/** A dismissible sign-in draft. Only a successful login switches the library and player. */
+export function AddAccountProvider({ children, close }: PropsWithChildren<{ close: () => void }>) {
+  const account = useAccount();
+  const [state, dispatch] = useReducer(reduceAuth, { status: 'connect', previous: hasSession(account.state) ? account.state.server : null });
+  const server = state.status === 'signIn' ? state.server : null;
+  const login = useLoginLifetime();
+  const draft = useMemo<AccountContextValue>(() => {
+    const api = server && !server.protocol ? apiFor(server.url, null, requestTimeoutMs) : null;
+    return {
+      ...account, state, api, accounts: [],
+      connect: target => dispatch({ type: 'connected', server: target }),
+      addAccount: () => dispatch({ type: 'switchServer' }),
+      cancelLogin: login.cancel,
+      cancelAdd: () => { login.cancel(); close(); },
+      ...loginActions(server, api, async (target, token, user, cancelled) => {
+        if (!login.signal.aborted && !cancelled?.()) await account.activate(target, token, user);
+      }),
+    };
+  }, [account, close, login, server, state]);
+  return <AccountContext.Provider value={draft}>{children}</AccountContext.Provider>;
 }
 
 /** The provider's error code from a single sign-on that came back without signing in. */

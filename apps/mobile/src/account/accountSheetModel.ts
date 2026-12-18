@@ -64,7 +64,7 @@ export function useAccountSheet() {
     keptSongs: downloads?.count ? plural(downloads.count, 'song') : undefined,
     close: () => closeSheet(router),
     switchTo: (key: string) => leave(() => void switchTo(key)),
-    addAccount: leave(addAccount),
+    addAccount: Platform.OS === 'ios' && !Platform.isTV ? leave(() => router.push('/add-account')) : leave(addAccount),
     confirmSignOut,
     signOutPrompt,
   };
