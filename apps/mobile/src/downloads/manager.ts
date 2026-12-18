@@ -140,6 +140,7 @@ export class DownloadManager {
   private artVersion = 0;
   private readonly artFetches = new Map<string, Promise<string | null>>();
   private readonly listeners = new Set<() => void>();
+  private readonly stateListeners = new Set<() => void>();
   private readonly fileListeners = new Set<() => void>();
   /** Per-track listeners for `useTrackDownload`: 4 Hz progress ticks notify only the downloading track(s). */
   private readonly trackListeners = new Map<string, Set<() => void>>();
@@ -277,6 +278,12 @@ export class DownloadManager {
     return () => this.listeners.delete(listener);
   };
 
+  /** Called when download state or counts change, skipping 4 Hz progress ticks. */
+  subscribeState = (listener: () => void): (() => void) => {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  };
+
   /** Called when a download arrives, goes away or its playback restrictions change. */
   onFilesChanged(listener: () => void): () => void {
     this.fileListeners.add(listener);
@@ -299,6 +306,9 @@ export class DownloadManager {
 
   /** Bumped on every change, progress included. */
   getVersion = (): number => this.version;
+
+  /** Bumped when download state or counts change, skipping progress-only ticks. */
+  getStateVersion = (): number => this.stateVersion;
 
   /** Bumped when a file arrives, goes away or changes whether it can play. */
   getFilesVersion = (): number => this.filesVersion;
@@ -786,6 +796,7 @@ export class DownloadManager {
         }
       }
     } else {
+      for (const listener of [...this.stateListeners]) listener();
       this.dirtyProgress.clear();
       for (const set of [...this.trackListeners.values()]) {
         for (const listener of [...set]) listener();

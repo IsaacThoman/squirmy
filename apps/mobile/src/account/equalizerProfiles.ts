@@ -2,7 +2,7 @@ import { parseEqualizerApo } from '@squirmy/client-core';
 import type { AutoEqForm } from '@squirmy/client-core/autoeq';
 import { EqualizerProfileInput, MAX_PARAMETRIC_FILTERS, queryKeys, type EqualizerProfile, type EqualizerProfileChange, type UserSettings } from '@squirmy/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { chooseEqualizer, defaultEqualizer, parametricPreview, type EqualizerSetting, type ParametricSetting } from '../player/engine/equalizer';
 import {
   equalizerState, previewEqualizer, setEqualizerProfiles, setStoredEqualizer, storedEqualizer, useEqualizerState,
@@ -34,12 +34,15 @@ export function useAutoEqCatalog() {
 export function useAutoEqSearch() {
   const { catalog, failed } = useAutoEqCatalog();
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [form, setForm] = useState<AutoEqForm | 'all'>('all');
   const output = useEqualizerState().port?.name;
-  const suggestions = useMemo(() => search.trim() ? [] : catalog?.suggestAutoEqForOutput(output).matches
-    .filter(entry => form === 'all' || entry.form === form) ?? [], [catalog, output, form, search]);
-  const results = useMemo(() => catalog?.searchAutoEq(search, { form, limit: 40 })
-    .filter(entry => !suggestions.some(match => match.id === entry.id)) ?? [], [catalog, search, form, suggestions]);
+  const suggestions = useMemo(() => deferredSearch.trim() ? [] : catalog?.suggestAutoEqForOutput(output).matches
+    .filter(entry => form === 'all' || entry.form === form) ?? [], [catalog, output, form, deferredSearch]);
+  // Show a smaller initial slice before searching so opening AutoEq doesn't mount 40 Canvas plots at once.
+  const limit = deferredSearch.trim() ? 40 : 20;
+  const results = useMemo(() => catalog?.searchAutoEq(deferredSearch, { form, limit })
+    .filter(entry => !suggestions.some(match => match.id === entry.id)) ?? [], [catalog, deferredSearch, form, limit, suggestions]);
   return { catalog, failed, search, setSearch, form, setForm, suggestions, output, results };
 }
 

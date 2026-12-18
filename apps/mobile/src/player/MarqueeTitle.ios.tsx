@@ -26,7 +26,7 @@ export function MarqueeTitle({ title, visible, mini = false, ...textProps }: Tit
 
   const label = <Text {...textProps} numberOfLines={1} onLayout={event => setNatural(event.nativeEvent.layout.width)}>{title}</Text>;
   return <View onLayout={event => setAvailable(event.nativeEvent.layout.width)}>
-    {available > 0 && natural > available
+    {visible && available > 0 && natural > available
       ? <ScrollingLine width={available} distance={natural + gap} visible={visible} mini={mini}>
         {label}
         <Text {...textProps} numberOfLines={1} accessible={false}>{title}</Text>

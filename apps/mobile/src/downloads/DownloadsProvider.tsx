@@ -147,11 +147,12 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       codecs: supportedCodecs,
     });
     // Read off the JavaScript thread; until the index is read there are no downloads, and
-    // playback waits for it (`ready`).
+    // playback waits for it (`ready`). Start index load in parallel with measuring other accounts' usage.
     let current = true;
-    // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
-    void downloadUsageAsync().then(usage => next.setOptions({ otherBytes: otherAccountsBytes(usage, account) }), () => undefined)
-      .then(() => current ? next.start() : undefined)
+    void downloadUsageAsync().then(usage => {
+      if (current) next.setOptions({ otherBytes: otherAccountsBytes(usage, account) });
+    }, () => undefined);
+    void Promise.resolve(next.start())
       .then(() => { if (current) tracks.prime(next.tracks(), { onlyMissing: true }); })
       .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
     const stopBlocks = tracks.onBlock((id, blocked) => next.setBlocked(id, blocked));
@@ -249,9 +250,9 @@ export function useDownloadManager(): DownloadManager | null {
   return useContext(DownloadsContext).manager;
 }
 
-/** Re-renders on every change to the downloads, progress included. */
-function useVersion(manager: DownloadManager | null): number {
-  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getVersion ?? noVersion);
+/** Re-renders when download state or counts change, skipping 4 Hz progress ticks. */
+function useStateVersion(manager: DownloadManager | null): number {
+  return useSyncExternalStore(useShownSubscription(manager?.subscribeState ?? noSubscription), manager?.getStateVersion ?? noVersion);
 }
 
 /** Re-renders when a download arrives or is removed. */
@@ -301,7 +302,7 @@ export function useCollectionMarks(): (item: { kind: string; key: string }) => D
 
 export function useDownloadsSummary() {
   const manager = useDownloadManager();
-  useVersion(manager);
+  useStateVersion(manager);
   return manager?.summary() ?? null;
 }
 

@@ -161,11 +161,12 @@ export function PlayerTransitionProvider({ children }: PropsWithChildren) {
     },
   );
 
+  // Register each `(compact, native)` shape once: `BubbleContent` reads live width and height from
+  // `motion.bubble` on the UI thread, so minimizing the tab bar during a scroll never re-renders it.
   const registerBubble = useCallback((variant: BubbleVariant) => setVariants((known) => {
     const index = known.findIndex(item => item.compact === variant.compact && item.native === variant.native);
     if (index < 0) return [...known, variant];
-    if (known[index].width === variant.width && known[index].height === variant.height) return known;
-    return known.map((item, position) => position === index ? variant : item);
+    return known;
   }), []);
 
   const close = useCallback(() => scheduleOnUI(() => {

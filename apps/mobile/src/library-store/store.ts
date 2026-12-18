@@ -67,6 +67,7 @@ export class LibraryStore {
   /** Newest values per field received before all copies of a recording are in memory. */
   private readonly openingPatches: ChangePlan['patches'] = new Map();
   private stopped = false;
+  private startPromise: Promise<void> | null = null;
   private pulling: Promise<void> | null = null;
   private again = false;
   private pullTimer: ReturnType<typeof setTimeout> | undefined;
@@ -76,6 +77,7 @@ export class LibraryStore {
   private readonly listeners = new Set<() => void>();
   private readonly pulledListeners = new Set<(pulled: Pulled) => void>();
   private readonly localPlays = new Map<OptimisticCollectionPlay, { id: string; confirmed: boolean }>();
+  private readonly localPins = new Map<symbol, { id: string; pinned: boolean; confirmed: boolean }>();
   private unsubscribeIndex: () => void;
   private version = 0;
   lastSync: SyncReport | null = null;
@@ -111,8 +113,15 @@ export class LibraryStore {
     for (const listener of [...this.listeners]) listener();
   };
 
-  /** Reads the saved library, then brings it up to date. */
-  async start(): Promise<void> {
+  /** Reads the saved library, then brings it up to date. Safe to call more than once. */
+  start(): Promise<void> {
+    if (this.startPromise) return this.startPromise;
+    if (this.stopped) return Promise.resolve();
+    this.startPromise = this.runStart();
+    return this.startPromise;
+  }
+
+  private async runStart(): Promise<void> {
     const started = this.now();
     const loaded = await this.storage.load(this.index, () => this.stopped).catch(() => false);
     if (this.stopped) return;
@@ -310,6 +319,7 @@ export class LibraryStore {
     this.index.forgetComposed();
     this.index = next;
     this.applyLocalPlays();
+    this.applyLocalPins();
     this.unsubscribeIndex = next.subscribe(this.emit);
     next.takeDirty();
     this.emit();
@@ -323,6 +333,7 @@ export class LibraryStore {
     const started = this.now();
     const index = this.index;
     const confirmed = [...this.localPlays].flatMap(([play, state]) => state.confirmed ? [play] : []);
+    const confirmedPins = [...this.localPins].flatMap(([token, state]) => state.confirmed ? [token] : []);
     const changes = await this.api.changes({ since: index.seq!, ...index.library ? { library: index.library.hash } : {} });
     if (this.stopped || index !== this.index) return false;
     if (changes.resync) return resync ? this.snapshot() : false;
@@ -339,6 +350,10 @@ export class LibraryStore {
     if (confirmed.length) {
       for (const play of confirmed) this.localPlays.delete(play);
       this.applyLocalPlays();
+    }
+    if (confirmedPins.length) {
+      for (const token of confirmedPins) this.localPins.delete(token);
+      this.applyLocalPins();
     }
     if (removes) index.dropUnlisted();
     this.lastSync = { kind: 'changes', ms: this.now() - started, pages: 1, tracks: changes.tracks.length + fetched };
@@ -437,6 +452,35 @@ export class LibraryStore {
       byId.set(id, play.at);
     }
     this.index.setLocalPlays(byId);
+  }
+
+  /** Optimistically pins or unpins a library collection so Library updates without waiting on the sync pull. */
+  markPinned(id: string, pinned: boolean): ((ok: boolean) => void) | undefined {
+    if (this.stopped || !this.index.synced) return;
+    const token = Symbol('pin');
+    const state = { id, pinned, confirmed: false };
+    this.localPins.set(token, state);
+    this.applyLocalPins();
+    this.index.changed();
+    return ok => {
+      if (this.stopped) return;
+      if (ok) state.confirmed = true;
+      else {
+        this.localPins.delete(token);
+        this.applyLocalPins();
+        this.index.changed();
+      }
+      this.requestPull();
+    };
+  }
+
+  private applyLocalPins(): void {
+    const byId = new Map<string, boolean>();
+    for (const { id, pinned } of this.localPins.values()) {
+      byId.delete(id);
+      byId.set(id, pinned);
+    }
+    this.index.setLocalPins(byId);
   }
 
   /** Looks up a library collection as a `HomeItem` for optimistic Jump back in updates. */

@@ -68,8 +68,8 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   const limit = twoLines || compact ? twoLineLimit : oneLineLimit;
   const size = miniCoverSize(compact, native);
   const { motion } = usePlayerTransition();
-  // The cover crossfades to a new song's (`Cover`'s transition) as the titles land on it.
-  const cover = preview ? <View style={{ width: size, height: size }} /> : <Cover artwork={track?.album?.artwork} size={size} radius={radii.rowCover} />;
+  // The cover crossfades to a new song's (`Cover`'s transition) while holding the previous cover so it never flashes a placeholder.
+  const cover = preview ? <View style={{ width: size, height: size }} /> : <Cover artwork={track?.album?.artwork} size={size} radius={radii.rowCover} holdPrevious />;
   // While Now Playing grows out of this bubble it draws the bubble's content itself. Stay barely
   // visible rather than hidden so the controls still take touches as the player settles back in.
   const visibility = useAnimatedStyle(() => ({
@@ -99,7 +99,8 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
         <HStack spacing={0} modifiers={[frame({ maxHeight: Infinity })]}>
           {showHeart && <Heart preview={preview} />}
           <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
-            busy={loading !== 'none'} size={compact ? 19 : 21} width={buttonWidth} onPress={preview ? undefined : actions.playPause} />
+            busy={loading !== 'none'} size={compact ? 19 : 21} width={buttonWidth}
+            onPress={preview ? undefined : () => { selectionFeedback(); actions.playPause(); }} />
         </HStack>
       </Host>
     </Animated.View>

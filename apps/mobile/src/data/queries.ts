@@ -19,7 +19,7 @@ import { useTrackStore } from './library';
 import { useScreenQueries } from '../screenVisibility';
 
 const pageSize = 60;
-const searchDelayMs = 250;
+const searchDelayMs = 150;
 
 /** A query against the signed-in server, refreshed by realtime changes while its screen is in front. Disabled while signed out. */
 function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promise<T>, options: { enabled?: boolean; subscribed?: boolean } = {}) {
@@ -79,18 +79,23 @@ function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefine
   const showAll = useCallback(() => setShown(Infinity), []);
   const items = useMemo(() => (stored && stored.length > shown ? stored.slice(0, shown) : stored), [shown, stored]);
   const data = useMemo(() => items && { pages: [{ items: items as T[], nextCursor: null }], pageParams: [undefined] }, [items]);
-  if (!stored || !items || !data) return query;
-  const more = items.length < stored.length;
-  return {
-    ...query, data, items: items as T[], all: stored, status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
-    isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
-    hasNextPage: more, isFetchingNextPage: false, isFetchNextPageError: false,
-    // Each step at least doubles what is shown: a native list lays all of a section's rows out
-    // again for every step (UIKit's list layout), so ten thousand songs in steps of 300 cost the
-    // square of their length; doubling makes that a handful of steps.
-    loadMore: () => { if (more && step) setShown(items.length + Math.max(step, items.length)); },
-    showAll,
-  } as StoredPages<T>;
+  const more = Boolean(stored && items && items.length < stored.length);
+  const loadMore = useCallback(() => {
+    if (more && step && items) setShown(items.length + Math.max(step, items.length));
+  }, [items, more, step]);
+  return useMemo(() => {
+    if (!stored || !items || !data) return query;
+    return {
+      ...query, data, items: items as T[], all: stored, status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
+      isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
+      hasNextPage: more, isFetchingNextPage: false, isFetchNextPageError: false,
+      // Each step at least doubles what is shown: a native list lays all of a section's rows out
+      // again for every step (UIKit's list layout), so ten thousand songs in steps of 300 cost the
+      // square of their length; doubling makes that a handful of steps.
+      loadMore,
+      showAll,
+    } as StoredPages<T>;
+  }, [data, items, loadMore, more, query, showAll, stored]);
 }
 
 /** `usePagedQuery`'s answer for a list the library store may hold whole: `all` of it, and `showAll` to show it so. */

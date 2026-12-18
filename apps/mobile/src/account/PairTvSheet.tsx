@@ -4,7 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Keyboard, Platform } from 'react-native';
-import { SheetAction, SheetField, SheetFrame, SheetInfo, SheetNote } from '../SheetUI';
+import { SheetAction, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows } from '../SheetUI';
 import { closeSheet } from '../closeSheet';
 import { sentenceCase } from '../dialogButtons';
 import { useAccount } from './AccountProvider';
@@ -64,7 +64,7 @@ export function PairingSteps({ initialCode, account, onDone }: { initialCode?: s
         <SheetNote>{words.done}</SheetNote>
         <SheetAction title="Done" confirms onPress={onDone} />
       </> : preview ? <>
-        <SheetInfo title={`Sign in ${preview.deviceName}?`} subtitle={`IP address ${preview.ipAddress}`} icon={words.icon} />
+        <SheetRows><SheetInfo title={`Sign in ${preview.deviceName}?`} subtitle={`IP address ${preview.ipAddress}`} icon={words.icon} /></SheetRows>
         <SheetNote>{`Approve only if your ${words.noun} shows ${code.slice(0, 4)}-${code.slice(4)}. It will sign in as ${account}.`}</SheetNote>
         <SheetAction title={approve.isPending ? 'Approving…' : label(`Approve ${words.Noun}`)} disabled={approve.isPending} confirms
           onPress={() => approve.mutate({ id: preview.id, code })} />

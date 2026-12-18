@@ -85,7 +85,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
 
   const itemCache = useRef<BrowseItemCache | null>(null);
   itemCache.current ??= new BrowseItemCache();
-  const { snapshot, data } = useMemo(() => {
+  const built = useMemo(() => {
     const cache = itemCache.current!;
     cache.begin();
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -127,12 +127,13 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       parts.push(cache.railSection(`rail:${section.id}`, tiles, size));
     }
     cache.finish();
-    const built = joinSections(parts);
-    return {
-      snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
-      data: { ...built.items, ...rows.items },
-    };
-  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, spreadIds, viewerId, width]);
+    return joinSections(parts);
+  }, [fontScale, link, markOf, onOpen, rails, rows.ids, sections, source, spreadIds, viewerId, width]);
+  // Kept apart from `rows.items` so scroll-window updates and song state changes skip re-scanning snapshot sections.
+  const snapshot = useMemo<ListSnapshot>(() => ({
+    sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'],
+  }), [bottomInset, built.sections]);
+  const data = useMemo(() => ({ ...built.items, ...rows.items }), [built.items, rows.items]);
   useListData(listId, snapshot, data);
 
   // What a key names: a collection on a rail.

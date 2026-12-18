@@ -1,8 +1,7 @@
 import { BlurView } from 'expo-blur';
-import { Image } from 'expo-image';
-import { usePathname, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { BackHandler, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View, type HostInstance } from 'react-native';
+import { useRouter } from 'expo-router';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
+import { Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View, type HostInstance } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion,
@@ -12,7 +11,6 @@ import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-
 import { scheduleOnRN } from 'react-native-worklets';
 import { formatDuration, formatPlaybackPosition, formatRemaining } from '@squirmy/client-core';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
-import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
 import { MiniPlayerContent } from './MiniPlayer';
@@ -26,7 +24,7 @@ import {
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
-import { ArtworkPrefetch } from './player/ArtworkPrefetch';
+import { PrefetchAhead, SwipeArtwork } from './player/SwipeArtwork';
 import { useStatusLines } from './player/usePlaybackStatus';
 import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
@@ -47,7 +45,7 @@ import { holdFeedback, selectionFeedback } from './player/design';
 import { playbackRoutePicker, showRoutePickerFrom } from './player/destination';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
-  artistLines, metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
+  artistLines, metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkSize, tabletPaneWidth,
   titleLines, titleScaleCap, type Rhythm,
 } from './player/layout';
 import { MarqueeTitle } from './player/MarqueeTitle.ios';
@@ -56,9 +54,10 @@ import { useAudioRoute } from './player/useAudioRoute';
 import type { LyricAlternate } from '@squirmy/client-core';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock, type Clock } from './player/clock';
-import { skipCommits } from './player/skipSwipe';
+import { useSkipSwipe } from './player/SwipeStrip';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
+import { createScreenShown, ScreenShownContext, setScreenShown } from './screenVisibility';
 
 const artworkRadius = radii.playerCover;
 const grabberHeight = 32;
@@ -71,7 +70,6 @@ const compactArtworkTop = 7;
 const miniCoverRadius = radii.rowCover;
 const cardRadius = 38;
 const handover = 50;
-const sheetRoutes = ['/devices', '/listen-together', '/track-actions', '/track-info', '/add-to-playlist'];
 const modeMotion = { duration: 360, easing: Easing.inOut(Easing.cubic) };
 const panelMotion = { duration: 210 };
 /**
@@ -134,7 +132,6 @@ export default function Player() {
 const Stage = DarkStage ?? View;
 
 function NowPlaying() {
-  const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
   const { motion, close } = usePlayerTransition();
@@ -168,14 +165,11 @@ function NowPlaying() {
   // devices) leave this whole tree alone, though it stays mounted while collapsed.
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
-  const actions = usePlaybackActions();
   const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
-  const artworkImage = useArtworkImage(artwork, tablet ? tabletArtworkLimit : 440);
   const detail = useSharedValue(0);
   const queueShown = useSharedValue(0);
   const nowPlayingShift = useSharedValue(0);
-  const trackDrag = useSharedValue(0);
   const dragStart = useSharedValue(0);
   const startLead = useSharedValue(1);
   const startFollow = useSharedValue(1);
@@ -208,7 +202,6 @@ function NowPlaying() {
   // as Apple Music's does, and the rest stays under it.
   const titleDrop = tablet ? 0 : Math.max(0, deckHeight - artSize - artworkRoom) / 2;
   const artworkPage = docked || page === 'player';
-  const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
   // A featured artist named in the title goes on the artist line, so the title fits its one line.
   const credited = track ? titleAndCredit(track.title, track.artistCredit ?? '') : null;
   const title = credited?.title ?? (currentId ? '' : 'Not Playing');
@@ -234,13 +227,6 @@ function NowPlaying() {
   useEffect(() => {
     paneProgress.set(docked ? withTiming(paneOpen ? 1 : 0, modeMotion) : 0);
   }, [docked, paneOpen, paneProgress]);
-
-  useAnimatedReaction(
-    () => motion.active.value,
-    (now, before) => {
-      if (before && !now) trackDrag.set(0);
-    },
-  );
 
   const dismissPan = {
     activeOffsetY: 8,
@@ -274,25 +260,8 @@ function NowPlaying() {
   const artworkDismiss = usePanGesture(dismissPan);
   // Swiping down over the controls closes Now Playing too; the sliders take only sideways drags.
   const transportDismiss = usePanGesture(dismissPan);
-  const skipTrack = (direction: number) => {
-    selectionFeedback();
-    if (direction < 0) actions.next();
-    else actions.previousTrack();
-  };
-  const skipSwipe = usePanGesture({
-    activeOffsetX: [-14, 14],
-    failOffsetY: [-12, 12],
-    onUpdate: (event) => {
-      if (motion.expanding.value) trackDrag.value = Math.max(-48, Math.min(48, event.translationX * 0.32));
-    },
-    onDeactivate: (event) => {
-      if (motion.expanding.value && !event.canceled && skipCommits(event.translationX, event.velocityX)) {
-        scheduleOnRN(skipTrack, event.translationX);
-      }
-      trackDrag.value = withSpring(0, { damping: 25, stiffness: 280 });
-    },
-  });
-  const artworkGesture = useCompetingGestures(artworkDismiss, skipSwipe);
+  const swipe = useSkipSwipe(motion, { kind: 'artwork', currentId, feedback: selectionFeedback });
+  const artworkGesture = useCompetingGestures(artworkDismiss, swipe.gesture);
   const closePane = () => {
     selectionFeedback();
     setPage('player');
@@ -344,7 +313,7 @@ function NowPlaying() {
   // `pane` is the side pane's progress and `pause` the artwork's paused scale (`artScale`), passed in so
   // each style that places the artwork reads them itself: a style reruns only for the shared values its
   // own closure reads.
-  const placedArtwork = (d: number, drag: number, shift = 0, pane = 0, pause = 1): ArtworkFrame => {
+  const placedArtwork = (d: number, shift = 0, pane = 0, pause = 1): ArtworkFrame => {
     'worklet';
     const fraction = docked ? pane : 0;
     const size = artSize + (artSizeBesidePane - artSize) * fraction;
@@ -355,7 +324,7 @@ function NowPlaying() {
     const shrink = 1 - (1 - pause) * (1 - d);
     const inset = placed * (1 - shrink) / 2;
     return {
-      x: insets.left + artX + (artworkInset - artX) * d + drag * (1 - d) + inset,
+      x: insets.left + artX + (artworkInset - artX) * d + inset,
       y: top + headerHeight + artY + (compactArtworkTop - artY) * d + shift + inset,
       size: placed * shrink,
       radius: artworkRadius + (compactArtworkRadius - artworkRadius) * d,
@@ -367,7 +336,7 @@ function NowPlaying() {
     const { lead, follow } = progress(motion);
     if (!bubble) return { left: 0, top: 0, width, height, borderRadius: 0, opacity: lead };
     const { left, right } = sideInsets(bubble, follow, width);
-    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
+    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
       artScale.value));
     const edge = bubble.y * (1 - lead);
     const floor = bubble.y + bubble.height + (height - bubble.y - bubble.height) * follow;
@@ -395,7 +364,7 @@ function NowPlaying() {
     const bubble = motion.bubble.value;
     if (!bubble) return { transform: [{ translateX: 0 }, { translateY: 0 }] };
     const { follow } = progress(motion);
-    const placed = placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value, artScale.value);
+    const placed = placedArtwork(detail.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value, artScale.value);
     const art = artworkInFlight(bubble, follow, placed);
     return { transform: [
       { translateX: -sideInsets(bubble, follow, width).left },
@@ -407,6 +376,12 @@ function NowPlaying() {
     if (!motion.bubble.value) return { intensity: 0 };
     const { lead, follow } = progress(motion);
     return { intensity: interpolate(follow, [0, 0.1, 0.45, 0.6], [0, 70, 70, 0], clamp) * fill(lead) };
+  });
+  // Hide the live UIVisualEffectView once the opaque backdrop covers it (BlurEffectView clamps intensity to 0.01).
+  const glassStyle = useAnimatedStyle(() => {
+    if (!motion.bubble.value) return { opacity: 0 };
+    const { lead, follow } = progress(motion);
+    return { opacity: follow >= 0.6 || lead <= 0.02 ? 0 : 1 };
   });
 
   const backdropStyle = useAnimatedStyle(() => {
@@ -428,9 +403,9 @@ function NowPlaying() {
   // decoded once, at full size, and nothing is laid out while it flies. It is drawn from the decoded
   // cover itself: a copy resized to the view (`allowDownscaling`) is made on the main thread, which
   // a skip would wait on mid-swipe.
-  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, drag: number, shift = 0, pane = 0, pause = 1): ArtworkFrame => {
+  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, shift = 0, pane = 0, pause = 1): ArtworkFrame => {
     'worklet';
-    const placed = placedArtwork(d, drag, shift, pane, pause);
+    const placed = placedArtwork(d, shift, pane, pause);
     if (!bubble) return placed;
     const art = artworkInFlight(bubble, follow, placed);
     return { ...art, x: art.x - sideInsets(bubble, follow, width).left };
@@ -438,14 +413,17 @@ function NowPlaying() {
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     const follow = progress(motion).follow;
-    const frame = artworkFrame(bubble, follow, detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
+    const frame = artworkFrame(bubble, follow, detail.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
       artScale.value);
     const hidden = onQueue(detail.value, queueShown.value, bubble ? follow : 1) ? 0 : 1;
     return { ...artworkTransform(frame, artSize), opacity: hidden };
   });
+  // A neighbouring cover must never slide over the iPad's lyrics or queue pane.
+  const artworkClipStyle = useAnimatedStyle(() => ({
+    right: docked ? paneWidth * paneProgress.value * (motion.bubble.value ? progress(motion).follow : 1) : 0,
+  }));
   const artworkDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
-    transform: [{ translateX: trackDrag.value }],
   }));
   const compactDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0.38, 0.92], [0, 1], clamp) *
@@ -510,14 +488,7 @@ function NowPlaying() {
       {/* The lyrics' translate button, in the header beside the heart rather than over the lines. */}
       {compact && page === 'lyrics' && lyricAlternates.length > 0
         && <LyricsAlternatesButton available={lyricAlternates} shown={shownAlternates} onToggle={toggleAlternate} />}
-      {track && <PlayerButton
-        icon={heart.icon}
-        label={heart.label}
-        selected={heart.selected}
-        onPress={toggleLiked}
-        // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
-        color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
-      />}
+      {track && <NowPlayingHeart />}
       {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
   );
@@ -525,8 +496,10 @@ function NowPlaying() {
     accessibilityElementsHidden={page !== 'queue'}
     importantForAccessibility={page === 'queue' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, queueStyle]}>
-    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
-      nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
+    <QueueScope active={page === 'queue'}>
+      <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
+        nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
+    </QueueScope>
   </Animated.View>;
   const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
@@ -540,10 +513,10 @@ function NowPlaying() {
   return (
     <Overlay>
       {/* Outside the panel, which is laid out again on every frame of the morph. */}
-      <ArtworkPrefetch size={artSize} />
+      <PrefetchAhead size={artSize} />
       <ArtworkPause scale={artScale} />
       <Animated.View style={[styles.panel, panelStyle]}>
-        <Glass tint="systemThinMaterial" animatedProps={glassProps} style={StyleSheet.absoluteFill} />
+        <Glass tint="systemThinMaterial" animatedProps={glassProps} style={[StyleSheet.absoluteFill, glassStyle]} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
           <Stage style={styles.stage}>
           {/* The cover's colours, as behind its album's page and following the same Appearance settings, always
@@ -596,7 +569,7 @@ function NowPlaying() {
                       accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
                       onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                       onTouchStart={() => lyricsPage.current?.touchControls()}>
-                      <Transport entryId={currentId} compact={smallScreen || (tablet && !large)} large={large}
+                      <Transport compact={smallScreen || (tablet && !large)} large={large}
                         tabletWidth={tabletTransport ? Math.max(348, shownArtSize + 48) : undefined}
                         rhythm={rhythm} page={page} onToggle={togglePage}
                         onDevices={() => router.push('/devices')} />
@@ -619,12 +592,10 @@ function NowPlaying() {
         <ArtworkSurface on={false}>
           <Bubbles width={width} />
         </ArtworkSurface>
-        <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize }, artworkStyle]}>
-          {artworkImage
-            ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
-              contentFit="cover" cachePolicy="memory-disk" allowDownscaling={false} transition={160} style={StyleSheet.absoluteFill} />
-            : <NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} trackDrag={trackDrag} pane={paneProgress} pause={artScale} />}
-        </Animated.View>
+        <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize}
+          width={width - (paneOpen ? paneWidth : 0)} clipStyle={artworkClipStyle}
+          coverStyle={[styles.artwork, artworkStyle]}
+          fallback={<NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} pane={paneProgress} pause={artScale} />} />
       </Animated.View>
     </Overlay>
   );
@@ -683,19 +654,18 @@ function ArtworkPause({ scale }: { scale: SharedValue<number> }) {
 }
 
 /** The note shown without artwork, kept at its size as the frame around it grows. */
-function NoArtwork({ base, frame, motion, detail, trackDrag, pane, pause }: {
+function NoArtwork({ base, frame, motion, detail, pane, pause }: {
   base: number;
-  frame: (bubble: Bubble | null, follow: number, d: number, drag: number, shift: number, pane: number, pause: number) => ArtworkFrame;
+  frame: (bubble: Bubble | null, follow: number, d: number, shift: number, pane: number, pause: number) => ArtworkFrame;
   motion: Motion;
   detail: SharedValue<number>;
-  trackDrag: SharedValue<number>;
   pane: SharedValue<number>;
   pause: SharedValue<number>;
 }) {
   const colors = useColors();
   const styles = useStyles();
   const style = useAnimatedStyle(() => ({
-    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, trackDrag.value, 0, pane.value, pause.value).size }],
+    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, 0, pane.value, pause.value).size }],
   }));
   return <View style={styles.noArtwork}>
     <Animated.View style={style}><Icon name="music.note" size={48} color={colors.quiet} /></Animated.View>
@@ -708,10 +678,8 @@ function NoArtwork({ base, frame, motion, detail, trackDrag, pane, pause }: {
  * while it is moving.
  */
 function Overlay({ children }: PropsWithChildren) {
-  const pathname = usePathname();
   const { motion, close } = usePlayerTransition();
   const [expanded, setExpanded] = useState(false);
-  const sheetOpen = sheetRoutes.includes(pathname);
 
   useAnimatedReaction(
     () => {
@@ -722,15 +690,6 @@ function Overlay({ children }: PropsWithChildren) {
       if (now !== null && now !== before) scheduleOnRN(setExpanded, now);
     },
   );
-
-  useEffect(() => {
-    if (!expanded || sheetOpen) return;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      close();
-      return true;
-    });
-    return () => back.remove();
-  }, [close, expanded, sheetOpen]);
 
   // The stage is dark in either appearance, so the clock and battery are drawn light while it covers
   // the screen, and go back to the screen's own as soon as it starts to close or a finger drags it,
@@ -779,31 +738,60 @@ function BubbleContent({ variant, width }: { variant: BubbleVariant; width: numb
   const { motion } = usePlayerTransition();
   const style = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
-    if (!bubble || bubble.compact !== variant.compact) return { opacity: 0, transform: [{ translateX: 0 }] };
+    if (!bubble || bubble.compact !== variant.compact) {
+      return { opacity: 0, width: variant.width, height: variant.height, transform: [{ translateX: 0 }] };
+    }
     const { lead, follow } = progress(motion);
     return {
       opacity: bubbleShown(lead),
+      width: bubble.width,
+      height: bubble.height,
       transform: [{ translateX: bubble.x - sideInsets(bubble, follow, width).left }],
     };
   });
   return (
-    <Animated.View pointerEvents="none" style={[styles.bubbleContent, { width: variant.width, height: variant.height }, style]}>
+    <Animated.View pointerEvents="none" style={[styles.bubbleContent, style]}>
       <MiniPlayerContent native={variant.native} compact={variant.compact} preview />
     </Animated.View>
   );
 }
 
+/** Leaf component so heart toggles don't re-render the entire Now Playing tree. */
+function NowPlayingHeart() {
+  const colors = useColors();
+  const { heart, toggle } = useCurrentTrackHeart();
+  return <PlayerButton
+    icon={heart.icon}
+    label={heart.label}
+    selected={heart.selected}
+    onPress={toggle}
+    // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
+    color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
+  />;
+}
+
+/** Pauses QueuePage's external store subscriptions while collapsed or viewing Cover/Lyrics. */
+function QueueScope({ active, children }: PropsWithChildren<{ active: boolean }>) {
+  const shown = usePlayerShown();
+  const live = active && shown;
+  const [screenShown] = useState(() => createScreenShown(live));
+  useLayoutEffect(() => {
+    setScreenShown(screenShown, live);
+  }, [live, screenShown]);
+  return <ScreenShownContext value={screenShown}>{children}</ScreenShownContext>;
+}
+
 /**
  * This phone's volume slider. Collapsed, Now Playing stays mounted but unseen, so the native
- * volume view is detached until Now Playing is open: side buttons show the system's volume
- * indicator while collapsed, and suppress it once Now Playing is on screen.
+ * volume view is detached until Now Playing has settled open: side buttons show the system's
+ * volume indicator while collapsed, and suppress it once Now Playing is on screen.
  */
 function PlayerSystemVolume() {
   const styles = useStyles();
   const colors = useColors();
-  const shown = usePlayerShown();
+  const settled = usePlayerSettled();
   if (!SystemVolumeSlider) return null;
-  return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={shown} style={styles.systemVolume} />;
+  return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={settled} style={styles.systemVolume} />;
 }
 
 /**
@@ -836,6 +824,12 @@ function Scrubber({ large }: { large: boolean }) {
   const [draft, setDraft] = useState<number | null>(null);
   // Where the last drag let go, shown until playback reports it, so the bar never flicks back meanwhile.
   const [landing, setLanding] = useState<number | null>(null);
+  const [forEntry, setForEntry] = useState(current);
+  if (forEntry !== current) {
+    setForEntry(current);
+    setDraft(null);
+    setLanding(null);
+  }
   const pinned = draft ?? landing;
   const clock = useMemo(() => (pinned === null ? live : stoppedClock(pinned, duration)), [duration, live, pinned]);
   // Drawn here only without the native times, where the clock is stopped: this is where it stands.
@@ -908,9 +902,7 @@ function Scrubber({ large }: { large: boolean }) {
   );
 }
 
-function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggle, onDevices }: {
-  /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
-  entryId: string | null;
+function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevices }: {
   compact: boolean;
   /** A regular-width iPad's: larger buttons, times and volume glyphs. */
   large: boolean;
@@ -944,7 +936,7 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
-      <Scrubber key={entryId ?? 'none'} large={large} />
+      <Scrubber large={large} />
       <View style={[styles.transportButtons, showModes && styles.transportButtonsWithModes, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
         {showModes && <TransportShuffleButton large={large} />}
         <PlayerButton icon="backward.fill" label="Previous track" size={large ? 34 : 27} onPress={control(actions.previous)} />

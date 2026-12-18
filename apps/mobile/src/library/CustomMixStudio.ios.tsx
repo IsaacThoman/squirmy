@@ -2,7 +2,7 @@ import { RNHostView } from '@expo/ui/swift-ui';
 import type { Artwork } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
+import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
 import { radii, useColors } from '../theme';
 import { Cover, Icon } from '../ui';
 import type { MadeCover as Made } from './madeArt';
@@ -60,10 +60,19 @@ export type BlendSegment = { key: string; label: string; percent: number; color:
  */
 export function BlendBar({ segments, onAdjust }: { segments: readonly BlendSegment[]; onAdjust: (divider: number, delta: number) => void }) {
   const colors = useColors();
-  const [width, setWidth] = useState(0);
+  const windowWidth = useWindowDimensions().width;
+  // Estimate initial row width before `onLayout` refines it so handles and labels appear on frame 1.
+  const [width, setWidth] = useState(() => Math.max(0, windowWidth - 72));
+  const [drag, setDrag] = useState<{ divider: number; delta: number } | null>(null);
+  useEffect(() => setDrag(null), [segments]);
+  const shownSegments = drag ? segments.map((segment, index) => {
+    if (index === drag.divider) return { ...segment, percent: segment.percent + drag.delta };
+    if (index === drag.divider + 1) return { ...segment, percent: segment.percent - drag.delta };
+    return segment;
+  }) : segments;
   const height = 40;
   let start = 0;
-  const edges = segments.map(segment => {
+  const edges = shownSegments.map(segment => {
     const left = start;
     start += segment.percent;
     return left;
@@ -71,47 +80,57 @@ export function BlendBar({ segments, onAdjust }: { segments: readonly BlendSegme
   return <RNHostView matchContents={{ vertical: true }}>
     <View style={{ height: height + 16, justifyContent: 'center' }} onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}>
       <View style={[styles.bar, { height, backgroundColor: colors.chip }]} accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-        {segments.map(segment => <View key={segment.key} style={[styles.segment, { width: `${segment.percent}%`, backgroundColor: segment.color }]}>
+        {shownSegments.map(segment => <View key={segment.key} style={[styles.segment, { width: `${segment.percent}%`, backgroundColor: segment.color }]}>
           {/* A part names its source where it has room, and always says its share. */}
           {width * (segment.percent / 100) >= 30 && <Text numberOfLines={1} maxFontSizeMultiplier={1.2} style={styles.segmentText}>
             {width * (segment.percent / 100) >= 96 ? `${segment.label} ${segment.percent}%` : `${segment.percent}%`}
           </Text>}
         </View>)}
       </View>
-      {width > 0 && segments.slice(0, -1).map((segment, index) => <BlendHandle key={`${segment.key}:${segments[index + 1]!.key}`}
-        x={(edges[index + 1]! / 100) * width} width={width} height={height} left={segment} right={segments[index + 1]!}
-        onAdjust={delta => onAdjust(index, delta)} />)}
+      {width > 0 && shownSegments.slice(0, -1).map((segment, index) => <BlendHandle key={`${segment.key}:${shownSegments[index + 1]!.key}`}
+        x={(edges[index + 1]! / 100) * width} width={width} height={height} left={segment} right={shownSegments[index + 1]!}
+        minDelta={-(segments[index]!.percent - 5)} maxDelta={segments[index + 1]!.percent - 5}
+        onPreview={delta => setDrag(delta === null ? null : { divider: index, delta })}
+        onAdjust={delta => { setDrag(null); onAdjust(index, delta); }} />)}
     </View>
   </RNHostView>;
 }
 
-function BlendHandle({ x, width, height, left, right, onAdjust }: {
-  x: number; width: number; height: number; left: BlendSegment; right: BlendSegment; onAdjust: (delta: number) => void;
+function BlendHandle({ x, width, height, left, right, minDelta, maxDelta, onPreview, onAdjust }: {
+  x: number; width: number; height: number; left: BlendSegment; right: BlendSegment;
+  minDelta: number; maxDelta: number; onPreview: (delta: number | null) => void; onAdjust: (delta: number) => void;
 }) {
   const colors = useColors();
-  // The share already applied in this drag: the editor takes steps, so each move sends only what is new.
-  const applied = useRef(0);
-  const adjust = useRef(onAdjust);
-  adjust.current = onAdjust;
-  const span = useRef(width);
-  span.current = width;
+  const pending = useRef(0);
+  const latest = useRef({ minDelta, maxDelta, onPreview, onAdjust, span: width });
+  latest.current = { minDelta, maxDelta, onPreview, onAdjust, span: width };
+  const finish = () => {
+    const delta = pending.current;
+    pending.current = 0;
+    if (delta !== 0) {
+      void Haptics.selectionAsync();
+      latest.current.onAdjust(delta);
+    } else {
+      latest.current.onPreview(null);
+    }
+  };
   const [responder] = useState(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: () => {
-      applied.current = 0;
+      pending.current = 0;
     },
     onPanResponderMove: (_event, gesture) => {
-      const total = Math.round((gesture.dx / Math.max(1, span.current)) * 100);
-      const step = total - applied.current;
-      if (step === 0) return;
-      applied.current = total;
-      adjust.current(step);
+      const { minDelta: lo, maxDelta: hi, span } = latest.current;
+      const raw = Math.round((gesture.dx / Math.max(1, span)) * 100);
+      const clamped = Math.max(lo, Math.min(hi, raw));
+      if (clamped === pending.current) return;
+      pending.current = clamped;
+      latest.current.onPreview(clamped);
     },
-    onPanResponderRelease: () => {
-      if (applied.current !== 0) void Haptics.selectionAsync();
-    },
+    onPanResponderRelease: finish,
+    onPanResponderTerminate: finish,
   }));
   const onAction = (event: AccessibilityActionEvent) => {
     if (event.nativeEvent.actionName === 'increment') onAdjust(5);
@@ -143,7 +162,8 @@ export function RangeSlider({ label, min, max, step = 1, bigStep, low, high, uni
   onChange: (low: number | null, high: number | null) => void;
 }) {
   const colors = useColors();
-  const [width, setWidth] = useState(0);
+  const windowWidth = useWindowDimensions().width;
+  const [width, setWidth] = useState(() => Math.max(0, windowWidth - 72));
   // The values as drawn: the editor's, or a drag's until it ends.
   const [drag, setDrag] = useState<{ low: number; high: number } | null>(null);
   const lo = drag?.low ?? low ?? min;

@@ -78,8 +78,9 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const { state: auth } = useAccount();
   const userId = auth.status === 'signedIn' ? auth.user.id : null;
   const shown = usePlayerShown();
+  const active = selected && shown;
   const store = useTrackStore();
-  const summaries = useSummariesVersion(shown);
+  const summaries = useSummariesVersion(active);
   const availability = useAvailability();
   const artworkSource = useArtworkSources();
   const headerMode = useQueueHeaderMode();
@@ -94,8 +95,12 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const [requests, setRequests] = useState<MenuRequest[]>([]);
   const [homeRequest, setHomeRequest] = useState(0);
   const selectors = useRef(new Map<string, Selector>());
+  const lastBuilt = useRef<{ snapshot: ReturnType<typeof queueListSnapshot>['snapshot']; items: ReturnType<typeof queueListSnapshot>['items'] } | null>(null);
 
   const { snapshot, items } = useMemo(() => {
+    // Keep the previous snapshot while Queue is hidden or Now Playing is collapsed so background
+    // broadcasts and Frame 0 of opening Cover never rebuild and JSON-stringify the full queue.
+    if (!active && lastBuilt.current) return lastBuilt.current;
     void summaries;
     const behind = queueBehind(queue.history, queue.playedInCycle);
     const ranges = rangesRef.current;
@@ -110,7 +115,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       upNext: queue.queue.length,
       autoplay: queue.autoplayQueue.length,
     };
-    return queueListSnapshot({
+    const built = queueListSnapshot({
       queue, modes, nowPlaying: nowItem,
       // Only rows near the view load their songs; the others show what is already at hand.
       track: (entry, part, index) => near(part, index, counts[part])
@@ -122,7 +127,9 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       cover: artwork => artworkSource(artwork, rowCover),
       heart: track => listHeart(likes.get(`track:${track.id}`) ?? track.liked ?? false, track.title, likeFailures.get(`track:${track.id}`)),
     });
-  }, [artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
+    lastBuilt.current = built;
+    return built;
+  }, [active, artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.

@@ -3,11 +3,11 @@ import {
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityElement, accessibilityLabel, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
-  listRowBackground, listRowInsets, submitLabel, textInputAutocapitalization, tint,
+  listRowBackground, listRowInsets, onSubmit, submitLabel, textInputAutocapitalization, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { audioTierLabel, canFetch } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
@@ -344,13 +344,22 @@ function ListenBrainzSection({ service, enabled, busy, error, onConnect, onToggl
   const [token, setToken] = useState('');
   const text = useNativeState('');
   const connected = service.connected && !service.needsAttention;
+  useEffect(() => {
+    if (!connected) return;
+    setToken('');
+    text.set('');
+  }, [connected, text]);
+  const submit = () => {
+    const trimmed = token.trim();
+    if (trimmed && !busy) onConnect(trimmed);
+  };
   return <Section title="ListenBrainz" footer={<Footer>{scrobbleFooter(service, enabled)}</Footer>}>
     <ServiceStatus service={service} enabled={enabled} onToggle={onToggle} />
     {connected ? <Button label="Disconnect" role="destructive" onPress={onDisconnect} /> : <>
       <Button label="Get Your Token" systemImage="arrow.up.forward.square" onPress={openListenBrainzSettings} />
       <TextField text={text} onTextChange={setToken} placeholder="User Token"
-        modifiers={[accessibilityLabel('ListenBrainz user token'), autocorrectionDisabled(), textInputAutocapitalization('never'), submitLabel('done')]} />
-      <Button onPress={() => onConnect(token.trim())} modifiers={[disabled(!token.trim() || busy)]}>
+        modifiers={[accessibilityLabel('ListenBrainz user token'), autocorrectionDisabled(), textInputAutocapitalization('never'), submitLabel('done'), onSubmit(submit)]} />
+      <Button onPress={submit} modifiers={[disabled(!token.trim() || busy)]}>
         <HStack spacing={8}>
           <Text>Connect</Text>
           {busy && <ProgressView />}

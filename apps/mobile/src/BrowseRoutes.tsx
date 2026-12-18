@@ -2,11 +2,9 @@ import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigation, useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useState, type PropsWithChildren } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSharedPagePrefetch } from './data/queries';
-import { useAvailabilityFlags } from './downloads/DownloadsProvider';
 import { HomeScreen, LibraryPlaceholder, LibraryScreen, SearchPlaceholder, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
@@ -18,17 +16,33 @@ import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { usesNativeTabs, useTabChrome } from './tabChrome';
 import { useColors } from './theme';
 
-/** `visible`: this tab is the selected one. `mounted`: it has been shown, so its first screen draws. */
-const TabContext = createContext({ visible: true, mounted: true });
+/** Whether this tab is the selected one. Split from mounted so tab switches do not re-render BrowseIndex. */
+const TabVisibleContext = createContext(true);
+/** Whether this tab's root screen has mounted. */
+const TabMountedContext = createContext(true);
 
 /**
- * Library and Search draw their first screen when first shown, not at launch, where they cost
- * Home half its renders and mounts. Drawing them later, once the app had been idle a while,
- * put that work in whatever the user was doing then (a scroll, a return to the app).
+ * Stagger-mount inactive iOS tabs right after launch interactions settle so switching to Library
+ * or Search is instantaneous on the first tap without penalizing Home's initial frame.
  */
-function useTabMounted(visible: boolean): boolean {
+const iosTabWarmupMs: Record<string, number> = { '(library)': 60, '(search)': 140 };
+
+function useTabMounted(visible: boolean, routeName: string): boolean {
   const [mounted, setMounted] = useState(visible);
   if (visible && !mounted) setMounted(true);
+  useEffect(() => {
+    if (mounted || !iosPlaceholder) return;
+    const delay = iosTabWarmupMs[routeName];
+    if (delay === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => setMounted(true), delay);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [mounted, routeName]);
   return mounted;
 }
 
@@ -36,22 +50,25 @@ type StackState = { index: number; routes: readonly { key: string }[] };
 const isFront = (state: StackState, key: string | undefined) => state.routes[state.index]?.key === key;
 
 /**
- * Keep Home and Library's roots rendered for interactive back gestures. A local play can
- * change the list behind a detail before the gesture reveals it. Other screens can freeze.
+ * Keep Home and Library's roots rendered for interactive back gestures. On iOS, each tab's front
+ * screen stays unfrozen across tab switches so UIKit never reveals a suspended/hidden view before
+ * JS catches up; screens buried underneath a pushed route still freeze.
  */
 export function BrowseStack() {
   const colors = useColors();
-  // Tiles start loading their page as a finger lands on them (`ZoomLink`).
-  useSharedPagePrefetch(useAvailabilityFlags());
   const route = useRoute();
   const visible = useNavigationState(state => isFront(state, route.key));
   // Read from the state being rendered: `navigation.getState()` while the stack renders a push is
   // the stack before it, which froze the page just pushed (front, but not yet in that state) after
   // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
   const front = useNavigationState(state => frontScreen(state, route.key));
-  const mounted = useTabMounted(visible);
+  const mounted = useTabMounted(visible, route.name);
   const thawed = useThawOnSchemeChange(colors.background);
   const left = useJustLeft(front);
+  // On iOS, keep each tab's front screen unfrozen regardless of `visible`, which also keeps
+  // `screenOptions` referentially stable across tab switches.
+  const frontNeedsVisible = Platform.OS !== 'ios';
+  const keepVisible = frontNeedsVisible ? visible : true;
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string; name: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
@@ -61,11 +78,16 @@ export function BrowseStack() {
     unstable_nativeProps: {
       freezeOnBlur: true,
       shouldFreeze: mounted && !keepsCollectionOrder(route.name, screen.name) && !thawed && screen.key !== left
-        && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
+        && !(keepVisible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
     },
-  }), [colors.background, front, left, mounted, route.name, thawed, visible]);
-  const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
-  const stack = <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
+  }), [colors.background, front, keepVisible, left, mounted, route.name, thawed]);
+  const stack = (
+    <TabVisibleContext value={visible}>
+      <TabMountedContext value={mounted}>
+        <Stack screenOptions={screenOptions} />
+      </TabMountedContext>
+    </TabVisibleContext>
+  );
   return usesNativeTabs() ? <SteadyTabInsets>{stack}</SteadyTabInsets> : stack;
 }
 
@@ -150,13 +172,16 @@ function InFront({ children }: PropsWithChildren) {
   const route = useRoute();
   const front = useNavigationState(state => isFront(state, route.key));
   const root = useNavigationState(state => state.routes[0]?.key === route.key);
-  const { visible } = use(TabContext);
+  const visible = use(TabVisibleContext);
   const shown = front && visible;
-  const [screenShown] = useState(() => createScreenShown(shown));
+  // On iOS each tab's front screen stays unfrozen so switching tabs never shows stale local state
+  // that snaps into place after `onTabSelected`.
+  const subscribed = Platform.OS === 'ios' ? front : shown;
+  const [screenShown] = useState(() => createScreenShown(subscribed));
   useLayoutEffect(() => {
     showScreen(queryClient, route.key, shown);
-    setScreenShown(screenShown, shown);
-  }, [queryClient, route.key, screenShown, shown]);
+    setScreenShown(screenShown, subscribed);
+  }, [queryClient, route.key, screenShown, shown, subscribed]);
   useEffect(() => () => forgetScreen(route.key), [route.key]);
   // Android's bottom chrome takes the scheme of the screen in front, from the moment its
   // transition starts: a back gesture's pop reaches the state only once it has finished.
@@ -192,7 +217,7 @@ export function ServerMusicRoute({ tab }: { tab: Tab }) {
 }
 
 export function BrowseIndex({ tab }: { tab: Tab }) {
-  const { mounted } = use(TabContext);
+  const mounted = use(TabMountedContext);
   if (!mounted) {
     if (!iosPlaceholder) return null;
     return tab === 'library' ? <LibraryIndexPlaceholder /> : tab === 'search' ? <SearchPlaceholder /> : null;

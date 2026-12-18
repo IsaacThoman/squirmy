@@ -2,7 +2,7 @@ import { mergeSearch, continuesQuery, filterKind, keepOrder, searchItemKey, sear
 import {
   addRecentSearch, parseRecentSearches, type RecentSearch,
 } from '@squirmy/client-core';
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useAccountKey } from '../account/AccountProvider';
 import { useSearch, useSearchPages } from '../data/queries';
 import { useRealtime } from '../data/realtime';
@@ -120,11 +120,13 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
 
   // The last results shown stand in, faded, while the next ones are on their way: for the same
   // filter and the same search typed on or deleted back (any search on iOS, `acrossScopes`).
-  // Kept by what it lists, not by identity: the query results it is built from are new objects
-  // on most renders, and storing each would render again without end.
-  const [shown, setShown] = useState<{ term: string; filter: SearchFilter; signature: string; list: SearchList } | null>(null);
+  // Kept in a ref so recording an answer does not force an extra render pass.
+  const shownRef = useRef<{ term: string; filter: SearchFilter; signature: string; list: SearchList } | null>(null);
   const signature = current?.items ? `${term}\n${filter}\n${current.items.map(searchItemKey).join(',')}` : null;
-  if (current && signature !== null && signature !== shown?.signature) setShown({ term, filter, signature, list: current });
+  if (current && signature !== null && signature !== shownRef.current?.signature) {
+    shownRef.current = { term, filter, signature, list: current };
+  }
+  const shown = shownRef.current;
   // A query the local index cannot answer must never fall through to cached online results.
   if (offline && term) {
     const items = !local ? [] : filter === 'all' ? local : local.filter(item => item.type === filter);

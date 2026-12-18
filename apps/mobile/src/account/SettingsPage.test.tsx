@@ -103,7 +103,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
   return {
     accessibilityAddTraits: mod, accessibilityElement: mod, accessibilityLabel: (label: string) => ({ label }), accessibilityValue: mod, keyboardType: mod, lineLimit: mod,
     autocorrectionDisabled: mod, buttonStyle: mod, disabled: mod, font: mod, foregroundStyle: mod, frame: mod,
-    listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
+    listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, onSubmit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
     background: mod, shapes: { circle: mod },
   };
 });

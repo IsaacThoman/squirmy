@@ -25,7 +25,8 @@ import { heartColor } from '../library/heart';
 import { libraryToggle } from '../material/playbackAccessibility';
 import { useTalkBackFocus } from '../material/useTalkBackFocus';
 import { usePlayerShown } from './visibility';
-import { skipActions, SwipeTitles, useSkipNeighbours, type SkipSwipe } from './SwipeTitles';
+import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
+import type { SkipSwipe } from './SwipeStrip';
 import { PlayPauseButton } from './PlayPauseButton';
 import { haptics } from '../material/haptics';
 
