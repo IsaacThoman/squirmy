@@ -14,20 +14,27 @@ const mocks = vi.hoisted(() => ({
   offline: false,
   playable: true,
   downloaded: false,
+  liked: false,
   labels: [] as string[],
+  presses: new Map<string, () => void>(),
   fontScale: 1,
   lines: new Map<string, number>(),
   pan: vi.fn((gesture: Pan) => gesture),
   spring: vi.fn((to: number, _config: unknown, _finished?: (done: boolean) => void) => to),
   confirm: vi.fn(),
+  toggleOn: vi.fn(),
+  toggleOff: vi.fn(),
   jobs: [] as (() => void)[],
   view: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock('react-native', () => ({
   Dimensions: { get: () => ({ width: 400 }) },
   useWindowDimensions: () => ({ width: 400, fontScale: mocks.fontScale }),
-  Pressable: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => {
-    if (accessibilityLabel) mocks.labels.push(accessibilityLabel);
+  Pressable: ({ children, accessibilityLabel, onPress }: { children?: ReactNode; accessibilityLabel?: string; onPress?: () => void }) => {
+    if (accessibilityLabel) {
+      mocks.labels.push(accessibilityLabel);
+      if (onPress) mocks.presses.set(accessibilityLabel, onPress);
+    }
     return children;
   }, View: mocks.view, Text: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines: number }) => {
     if (typeof children === 'string') mocks.lines.set(children, numberOfLines);
@@ -43,12 +50,12 @@ vi.mock('react-native-reanimated', () => ({
   withSpring: mocks.spring,
 }));
 vi.mock('react-native-worklets', () => ({ scheduleOnRN: (job: () => void) => { mocks.jobs.push(job); } }));
-vi.mock('../data/library', () => ({ useLiked: () => false, useLikeFailure: () => undefined }));
+vi.mock('../data/library', () => ({ useLiked: () => mocks.liked, useLikeFailure: () => undefined }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: mocks.offline }) }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useCanPlay: () => mocks.playable, useTrackDownload: () => mocks.downloaded ? { state: 'done' } : undefined, useViewer: () => null }));
 vi.mock('../downloads/DownloadMarkIcon', () => ({ DownloadMarkIcon: () => null }));
 vi.mock('../material', () => ({
-  haptics: { segmentTick: () => undefined, confirm: mocks.confirm },
+  haptics: { segmentTick: () => undefined, confirm: mocks.confirm, toggleOn: mocks.toggleOn, toggleOff: mocks.toggleOff },
   motion: { spatial: { default: {} } },
   shape: {}, type: {}, useM3Colors: () => ({}), withAlpha: () => undefined, listPressDelay: 0,
 }));
@@ -123,6 +130,39 @@ it('mounts swipe feedback before the first gesture and keeps it mounted when a s
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(run.mock.calls.map(([, action]) => action.id)).toEqual(['last', 'next']);
   } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it('plays toggle haptics when hearting and unhearting a song row', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const song = track('1', null, { title: 'Open Window' });
+  const handlers = { play: vi.fn(), unavailable: vi.fn(), menu: vi.fn(), remove: vi.fn(), continueFrom: vi.fn() };
+  const run = vi.fn();
+  mocks.presses.clear();
+  mocks.toggleOn.mockClear();
+  mocks.toggleOff.mockClear();
+  try {
+    mocks.liked = false;
+    await act(async () => root.render(<SongRow item={{ key: song.id, track: song, index: 0, showArtist: true }} handlers={handlers} run={run} noSwipes />));
+    mocks.presses.get('Save Open Window to library')?.();
+    expect(mocks.toggleOn).toHaveBeenCalledTimes(1);
+    expect(mocks.toggleOff).not.toHaveBeenCalled();
+    expect(run).toHaveBeenLastCalledWith(song, expect.objectContaining({ id: 'like' }));
+
+    mocks.liked = true;
+    const likedSong = { ...song, liked: true };
+    await act(async () => root.render(<SongRow item={{ key: likedSong.id, track: likedSong, index: 0, showArtist: true }} handlers={handlers} run={run} noSwipes />));
+    mocks.presses.get('Remove Open Window from library')?.();
+    expect(mocks.toggleOn).toHaveBeenCalledTimes(1);
+    expect(mocks.toggleOff).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenLastCalledWith(likedSong, expect.objectContaining({ id: 'unlike' }));
+  } finally {
+    mocks.liked = false;
+    mocks.presses.clear();
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }
