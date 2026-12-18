@@ -87,7 +87,7 @@ const hoverOnly = 'hidden pointer-fine:flex'
 /** The round play button over a card's artwork, and over a row's in the list layout. */
 function PlayButton({ title, onPlay, className }: { title: string; onPlay: () => void; className?: string }) {
   return (
-    <button type="button" aria-label={`Play ${title}`} onClick={onPlay} className={cn(overArt, revealed, hoverOnly, 'bg-primary text-primary-foreground shadow-lg hover:bg-primary/90 active:scale-95', className)}>
+    <button type="button" aria-label={`Play ${title}`} onClick={onPlay} className={cn(overArt, revealed, hoverOnly, 'bg-black/60 text-white shadow-md hover:bg-black/80 active:scale-95', className)}>
       <Play className="size-4 translate-x-px" fill="currentColor" />
     </button>
   )

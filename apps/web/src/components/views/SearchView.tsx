@@ -87,7 +87,7 @@ type SearchViewProps = {
 const RECENT_ITEMS = 10
 
 /**
- * One list of results for what is typed, every kind mixed and ranked by the server, with
+ * Results are ranked by the server and grouped on wide screens, with
  * chips that narrow it to one kind and page further. Music on the server and music it can
  * fetch look the same; what does not play is gray. Enter in the field opens or plays the best
  * match; the arrow keys move from the field down through the rows (and back up to it), each
@@ -192,7 +192,7 @@ function SearchControls({ filter, filters = searchFilters, onFilterChange, facet
   const count = facetCount(facets)
   const controls = filter !== 'playlist' && facets && onFacetsChange && <FacetControls value={facets} onChange={onFacetsChange} />
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-3 max-md:items-stretch max-md:flex-col">
       {narrow ? (
         <div className="flex flex-wrap items-center gap-2">
           <Select label="Show" size="sm" value={filter} onValueChange={onFilterChange} options={scopeOptions} className="min-w-32 flex-1" />
@@ -219,6 +219,7 @@ type ResultsProps = {
 }
 
 function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsProps) {
+  const wide = useMediaQuery('(min-width: 1024px)')
   const { items, creditItems, stale, pending, failed, catalogFailed, retry, retrying = false, loadMore, hasMore, moreFailed, moreError } = list
   // Every song found, in the order the page lists them (the list, then credit matches), each
   // once: a song whose title and credits both match is one song to pick, play or queue.
@@ -281,11 +282,16 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
       />
     )
   }
-  const resultRows = (entries: SearchItem[]) => entries.map(item => {
+  // Keep the first hit (Enter's destination) first, and keep every song in playback order.
+  const grouped = wide && !offline && filter === 'all' && items && items.length > 1
+  const music = grouped ? items.slice(1).filter(item => item.type !== 'track') : []
+  const songs = grouped ? items.slice(1).filter(item => item.type === 'track') : []
+  const resultRows = (entries: SearchItem[], featured = false) => entries.map(item => {
     const songIndex = item.type === 'track' ? (songIndexes.get(item.track.id) ?? -1) : undefined
     return (
       <ResultRow
         key={searchItemKey(item)}
+        featured={featured}
         item={item}
         reason={reasonFor(item)}
         songIndex={songIndex}
@@ -310,8 +316,7 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
     )
   })
   return (
-    // A row reads across: past this width its duration and menu drift away from its title.
-    <div aria-busy={(!offline && (stale || pending)) || undefined} className="flex max-w-4xl flex-col gap-3">
+    <div aria-busy={(!offline && (stale || pending)) || undefined} className="@container/results flex flex-col gap-3">
       {catalogFailed && !stale && (
         <LoadError
           title="Couldn’t search the catalog"
@@ -326,9 +331,27 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
         <div ref={rowsList} onKeyDown={selection.onListKeyDown} className="contents">
           {items.length > 0 && (
             // Results of an earlier query stay, faded, while this one's load, but are not there to be opened.
-            <ol aria-label={`Results for ${term}`} inert={stale || undefined} className="-mx-2.5 flex flex-col">
-              {resultRows(items)}
-            </ol>
+            grouped && songs.length > 0 ? (
+              <div inert={stale || undefined} className="grid min-w-0 gap-7 @3xl/results:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @3xl/results:gap-x-10">
+                <section className="min-w-0">
+                  <SectionHeader title="Top result" />
+                  <ol aria-label={`Results for ${term}`}>{resultRows(items.slice(0, 1), true)}</ol>
+                  {music.length > 0 && (
+                    <ol aria-label="More matches" className="-mx-2.5 mt-4">{resultRows(music)}</ol>
+                  )}
+                </section>
+                {songs.length > 0 && (
+                  <section className="min-w-0">
+                    <SectionHeader title="Songs" />
+                    <ol aria-label="Songs" className="-mx-2.5">{resultRows(songs)}</ol>
+                  </section>
+                )}
+              </div>
+            ) : (
+              <ol aria-label={`Results for ${term}`} inert={stale || undefined} className="-mx-2.5 flex flex-col">
+                {resultRows(items)}
+              </ol>
+            )
           )}
           {creditItems?.length ? (
             <section inert={stale || undefined}>
@@ -347,6 +370,7 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
 }
 
 type ResultRowProps = {
+  featured?: boolean
   item: SearchItem
   reason?: string
   stale: boolean
@@ -369,7 +393,7 @@ const focusedRow = 'has-[[data-search-row]:focus-visible]:bg-accent'
  * play is gray and opens its album. Its heart and its menu (the overflow button, or a right
  * click) are controls of their own beside it, the menu the one the same kind has everywhere.
  */
-function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resultMenu, onLike, songIndex }: ResultRowProps) {
+function ResultRow({ featured, item, reason: itemReason, stale, onChoose, trackMenu, resultMenu, onLike, songIndex }: ResultRowProps) {
   const controls = usePlayerControls()
   const detailId = useId()
   const { rowProps, trigger, renderMenu } = useTrackRowMenu()
@@ -435,10 +459,11 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
       title={reason}
       // Its own size container: the duration shows when the row, not the window, has room for it.
       data-selected={pickedCount > 0 || undefined}
-      className={cn('group/row @container relative [-webkit-touch-callout:none]', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
+      className={cn('group/row @container relative [-webkit-touch-callout:none]', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow,
+        featured && 'h-auto flex-col items-start gap-4 rounded-xl bg-muted p-5 text-xl tracking-tight [&>span]:max-w-full [&>div:last-child]:absolute [&>div:last-child]:right-3 [&>div:last-child]:top-3', pickedCount > 0 && 'bg-accent hover:bg-accent')}
     >
-      <div className="relative size-10 shrink-0">
-        <SearchItemArt item={item} dimmed={dimmed} className="size-10" />
+      <div className={cn('relative shrink-0', featured ? 'size-28' : 'size-10')}>
+        <SearchItemArt item={item} dimmed={dimmed} large={featured} className="size-full" />
         {track && !unavailable && (
           // Over a song's cover: the playing marker, the buffering spinner, or a play button on hover.
           // The markers are decoration, but music on its way is said, as a track row's spinner is.

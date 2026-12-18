@@ -1,5 +1,5 @@
 // Walks the account flows in real Chromium against a server that has not been set up yet:
-// setup, sign out and in, sign-up and approval, admin-only pages, the settings dialog
+// setup, sign out and in, sign-up and approval, admin-only pages, the settings page
 // (opening it, its sections, the Last.fm return said in Scrobbling), appearance kept across reloads with no
 // flash of the wrong colors, password changes, app passwords, server settings, the app shell
 // (folding and resizing the sidebar, the phone drawer) and the reconnect notice.
@@ -36,7 +36,7 @@ async function step(name, body) {
 
 const path = page => new URL(page.url()).pathname + new URL(page.url()).search
 const heading = (page, name) => page.getByRole('heading', { name, exact: true })
-const settings = page => page.getByRole('dialog', { name: 'Settings' })
+const settings = page => page.getByRole('region', { name: 'Settings' })
 const settingsSection = (page, name) => settings(page).getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name, exact: true })
 // A closed phone drawer is aria-hidden, so it is found by its markup rather than its role.
 const sidebar = page => page.locator('aside[aria-label="Sidebar"]')
@@ -77,7 +77,7 @@ async function apiLogin(username, password) {
 }
 
 const browser = await chromium.launch()
-const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
 await context.addInitScript(() => {
   if (sessionStorage.getItem('e2e.watch-sidebar') !== '1') return
   sessionStorage.removeItem('e2e.watch-sidebar')
@@ -165,7 +165,6 @@ await step('sign up and wait for approval', async () => {
   check('signing up waits for an admin', true)
 
   await page.goto(`${base}/admin/users`)
-  await heading(page, 'Users').waitFor()
   await page.getByRole('button', { name: 'Approve…' }).click()
   await page.getByRole('dialog', { name: `Approve @${member.username}?` }).getByRole('button', { name: 'Approve' }).click()
   await heading(guest, 'Listen now').waitFor()
@@ -188,7 +187,7 @@ await step('sign up and wait for approval', async () => {
   await other.close()
 })
 
-await step('the settings dialog', async () => {
+await step('the settings page', async () => {
   await page.goto(`${base}/`)
   await heading(page, 'Listen now').waitFor()
   await page.getByRole('button', { name: /^Account, / }).click()
@@ -196,7 +195,7 @@ await step('the settings dialog', async () => {
   check('an admin\'s account menu links to the admin panel', true)
   await page.getByRole('menuitem', { name: 'Settings' }).click()
   await settings(page).waitFor()
-  check('Settings in the account menu opens the dialog on Playback', await settingsSection(page, 'Playback').getAttribute('aria-current') === 'page')
+  check('Settings in the account menu opens the page on Playback', await settingsSection(page, 'Playback').getAttribute('aria-current') === 'page')
   for (const name of ['Playback', 'Appearance', 'Account', 'Scrobbling', 'App passwords', 'About']) {
     await settingsSection(page, name).click()
     await settings(page).getByRole('heading', { name, exact: true, level: 2 }).waitFor({ timeout: 5000 })
@@ -216,7 +215,7 @@ await step('the settings dialog', async () => {
 
   await page.goto(`${base}/settings/app-passwords`)
   await settings(page).waitFor()
-  check('/settings/<section> opens that section over Home', await settingsSection(page, 'App passwords').getAttribute('aria-current') === 'page' && path(page) === '/', path(page))
+  check('/settings/<section> opens that section directly', await settingsSection(page, 'App passwords').getAttribute('aria-current') === 'page' && path(page) === '/settings/app-passwords', path(page))
   await page.keyboard.press('Escape')
 
   await page.goto(`${base}/settings?lastfm=connected`)
@@ -308,7 +307,7 @@ await step('server settings persist', async () => {
   await name.press('Enter')
   await page.getByRole('status').getByText('Saved').waitFor()
   await page.getByRole('switch', { name: 'Deezer' }).click()
-  await page.getByRole('button', { name: 'Add key' }).nth(1).click()
+  await page.locator('section').filter({ has: heading(page, 'API keys') }).getByRole('button', { name: 'Add key' }).nth(1).click()
   await page.getByRole('dialog').getByLabel('API key').fill('an-acoustid-key')
   await page.getByRole('button', { name: 'Save key' }).click()
   await page.getByRole('dialog').waitFor({ state: 'detached' })
@@ -332,13 +331,13 @@ await step('the sidebar folds and keeps its width', async () => {
   await page.goto(`${base}/`)
   await heading(page, 'Listen now').waitFor()
   const open = await sidebarWidth(page)
-  check('the sidebar starts open at its default width', open === 264, `${open}px`)
+  check('the sidebar starts open at its default width', open === 248, `${open}px`)
   await page.keyboard.press('ControlOrMeta+b')
   await settle(page)
-  check('Ctrl/Cmd+B folds it to a rail', await sidebarWidth(page) === 52 && await sidebar(page).getByRole('button', { name: 'Open sidebar' }).isVisible(), `${await sidebarWidth(page)}px`)
+  check('Ctrl/Cmd+B folds it to a rail', await sidebarWidth(page) === 56 && await sidebar(page).getByRole('button', { name: 'Open sidebar' }).isVisible(), `${await sidebarWidth(page)}px`)
   check('the rail keeps its links', await sidebar(page).getByRole('link', { name: 'Library' }).isVisible())
   const foldedLoad = [...new Set(await reloadWatchingSidebar(page))]
-  check('folded survives a reload, with no animation on load', foldedLoad.length === 1 && foldedLoad[0] === 52, foldedLoad.join(' → '))
+  check('folded survives a reload, with no animation on load', foldedLoad.length === 1 && foldedLoad[0] === 56, foldedLoad.join(' → '))
   await page.keyboard.press('ControlOrMeta+b')
   await settle(page)
   check('Ctrl/Cmd+B opens it again', await sidebarWidth(page) === open)
@@ -369,7 +368,7 @@ await step('the sidebar folds and keeps its width', async () => {
   await page.mouse.move(again.x - 250, y, { steps: 6 })
   await page.mouse.up()
   await settle(page)
-  check('dragging it in past the snap point folds it', await sidebarWidth(page) === 52, `${await sidebarWidth(page)}px`)
+  check('dragging it in past the snap point folds it', await sidebarWidth(page) === 56, `${await sidebarWidth(page)}px`)
   await page.keyboard.press('ControlOrMeta+b')
   await settle(page)
   check('it reopens at the width it had', Math.abs(await sidebarWidth(page) - dragged) <= 1, `${await sidebarWidth(page)}px`)
@@ -385,13 +384,13 @@ await step('the phone drawer', async () => {
   await heading(tab, 'Listen now').waitFor()
   const drawerOpen = async () => (await sidebar(tab).evaluate(aside => !aside.inert && aside.getBoundingClientRect().left >= 0))
   check('the sidebar is closed on a phone', !(await drawerOpen()))
-  check('there is no tab bar', await tab.evaluate(() => [...document.querySelectorAll('nav')].every(nav => nav.closest('aside'))))
+  check('the phone tabs are available', (await tab.getByRole('navigation', { name: 'Browse' }).getByRole('link').allTextContents()).join() === 'Home,Library,Search')
   const opener = tab.getByRole('button', { name: 'Open sidebar' })
   await opener.click()
   await tab.waitForTimeout(300)
   check('Open sidebar slides the drawer in', await drawerOpen())
   await sidebar(tab).getByRole('link', { name: 'Library' }).click()
-  await tab.waitForURL('**/library?filter=*')
+  await tab.waitForURL(url => url.pathname === '/library')
   await tab.waitForTimeout(300)
   check('following a link navigates and closes the drawer', !(await drawerOpen()))
   await opener.click()
@@ -418,14 +417,40 @@ await step('the admin panel', async () => {
   await page.getByRole('heading', { name: 'Admin', level: 1 }).waitFor()
   check('Admin panel in the account menu opens the admin library', true)
   const nav = page.getByRole('navigation', { name: 'Admin sections' })
-  const sections = { 'Library': 'library', 'Review queue': 'reviews', 'Organize': 'organize', 'Search index': 'search-index', 'Providers': 'providers', 'Users': 'users', 'Server settings': 'settings', 'Jobs': 'jobs' }
-  const listed = (await nav.getByRole('link').allTextContents()).map(text => text.trim())
-  check('the header lists every admin section', listed.join() === Object.keys(sections).join(), listed.join(' · '))
+  const sections = {
+    'Library': 'library',
+    'Uploads': 'uploads',
+    'Review queue': 'reviews',
+    'Organize': 'organize',
+    'Duplicates & quality': 'duplicates',
+    'File health': 'file-health',
+    'Search index': 'search-index',
+    'Providers': 'providers',
+    'Users': 'users',
+    'Sharing': 'sharing',
+    'Connect & remote': 'connect',
+    'Server settings': 'settings',
+    'Integrations': 'integrations',
+    'Jobs': 'jobs',
+  }
+  const more = nav.getByRole('button', { name: 'More' })
+  const visible = await nav.getByRole('link').allTextContents()
+  await more.click()
+  const listed = [...visible, ...await page.getByRole('menuitem').allTextContents()].map(text => text.trim())
+  check('the header and More menu list every admin section', listed.join() === Object.keys(sections).join(), listed.join(' · '))
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
+  await nav.waitFor()
   const missed = []
   let slowest = 0
   for (const [name, slug] of Object.entries(sections)) {
     const started = Date.now()
-    await nav.getByRole('link', { name, exact: true }).click()
+    const link = nav.getByRole('link', { name, exact: true })
+    if (await link.isVisible()) await link.click()
+    else {
+      await more.click()
+      await page.getByRole('menuitem', { name, exact: true }).click()
+    }
     await page.waitForURL(`**/admin/${slug}`)
     // Navigation renders in a transition: the address changes first, the page when it is ready.
     await nav.locator('[aria-current="page"]').filter({ hasText: name }).waitFor({ timeout: 5000 }).catch(() => {})

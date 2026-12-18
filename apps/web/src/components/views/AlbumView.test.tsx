@@ -647,29 +647,24 @@ describe('album page', () => {
     expect(within(more).queryByRole('link', { name: 'BLUE HOUR???' })).toBeNull()
   })
 
-  it('sits the whole page on the cover\'s colors, with its genre, year, song count and format in the header', async () => {
+  it('sits the whole page on the cover\'s colors, with a short header and the remaining facts below the songs', async () => {
     const { services, api } = fakeServices()
     api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], versionId: null })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const header = (await screen.findByRole('heading', { name: 'Blue Hour', level: 1 })).closest('header')!
-    // The backdrop is the shell's, behind the scrolling page, and the page takes the artwork palette.
+    // The pane uses a single tint, even when the artwork has a ThumbHash.
     const main = header.closest('main')!
     expect(main).toHaveAttribute('data-on-artwork')
     expect(['#FFFFFF', '#000000']).toContain(main.style.getPropertyValue('--foreground'))
-    expect(main.parentElement!.querySelector(':scope > [data-slot="artwork-backdrop"] .backdrop-layer')).not.toBeNull()
+    expect(main.parentElement!.querySelector(':scope > [data-slot="artwork-backdrop"]')).toBeNull()
     // "Album" goes without saying on an album's page.
     expect(within(header).queryByText('Album')).toBeNull()
-    expect(within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))).toBeInTheDocument()
     const tracks = blueHour.discs.flatMap(disc => disc.tracks)
-    const facts = within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))
-    const count = within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))
-    expect(count).toHaveClass('uppercase')
-    // The format is a plain line between the facts and the count, styled like the facts: the pill is Now Playing's.
-    const format = within(header).getByRole('img', { name: 'FLAC, lossless' })
-    expect(format).toHaveTextContent(/^FLAC$/)
-    expect(format.className).toBe(facts.className)
-    expect(facts.compareDocumentPosition(format) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(format.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const count = songCountLabel(tracks.length, { durationMs: blueHour.durationMs })
+    expect(within(header).getByText(`${blueHour.year} · ${count}`)).toBeInTheDocument()
+    const footer = within(main.querySelector('footer')!)
+    expect(footer.getByText(blueHour.genres[0]!)).toBeInTheDocument()
+    expect(footer.getByRole('img', { name: 'FLAC, lossless' })).toHaveTextContent(/^FLAC$/)
   })
 
   it('ends with its Similar songs, which play the mix from a song and open it in full', async () => {

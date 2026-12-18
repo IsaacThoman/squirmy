@@ -29,7 +29,7 @@ The button with your name, at the foot of the sidebar, opens the account menu: *
 The sidebar changes shape, and this browser remembers how you left it:
 
 - **Fold it** to a rail of icons with **Close sidebar**, the button at its top. The rail keeps the pages, Liked Songs and your playlists (as their covers, named when you point at them) and the account menu. The logo at the top of the rail opens it again (**Open sidebar**). Ctrl+B (⌘B on a Mac) does both.
-- **Resize it** by dragging its right edge. Dragging far enough to the left folds it, and a double click on the edge brings back the default width.
+- **Resize it** by dragging its right edge. Dragging far enough to the left folds it, and a double click on the edge brings back the default width. Between 768 and 1023 pixels wide, the sidebar starts folded. Opening it there keeps your desktop preference intact.
 - **On a phone** or in a window narrower than 768 pixels, tap **Home**, **Library** or **Search** below the player. The button at the top left opens the full sidebar as a drawer. Choose a destination, tap outside the drawer or press Escape to close it.
 
 **Back** and **Forward** restore your place on a page, including how far you scrolled sideways in each row. Album, artist, playlist, mix and Liked Songs pages also have a **Back to** button when you open them from a browsing page. For example, **Back to Library** takes you back to the same search and filter. On a phone, look for the page's actions at the top right above the cover and title.
@@ -38,9 +38,9 @@ The sidebar changes shape, and this browser remembers how you left it:
 - **Library** opens [your library](#your-library) on **All**. Choose **Playlists**, **Mixes**, **Albums**, **Artists** or **Songs** to narrow it down. On a phone, swipe the filters sideways below the title. Look beside the title for sorting, **New playlist** or **New mix**, depending on the filter.
 - **Albums, playlists, mixes and Liked Songs** have **Play** and **Shuffle** in the page's **Play & more** menu. To start at a particular song, tap its row or double-click it with a mouse.
 
-Artist pages start with top songs and group releases by kind. Choose **See all** for every release in a row, or **Appears on** for releases by others that feature the artist. **Loading discography…** means the server is still looking up releases. The biography comes last. Choose **More** to read past the first three lines.
+Artist pages start with top songs and group releases by kind. Albums appear in a grid. Choose **See all** for every release in a group, or **Appears on** for releases by others that feature the artist. **Loading discography…** means the server is still looking up releases. The biography comes last. Choose **More** to read past the first three lines.
 
-An album page shows the artist, genre, year, audio format, song count and length beside the cover. Albums, playlists, mixes and Liked Songs take their colors from the artwork. The colors fade between pages unless you’ve turned on reduced motion. If the server is still looking up an album's songs after a minute, choose **Check again**. **No songs listed** means the server doesn't know them.
+An album page shows the artist, year, song count and length beside the cover. Look below the songs for the audio format, release details and genres. Albums, playlists, mixes and Liked Songs use a subtle tint from the artwork. If the server is still looking up an album's songs after a minute, choose **Check again**. **No songs listed** means the server doesn't know them.
 
 Below the songs you'll find the release date, label, album notes, **Other versions** (such as deluxe or remastered editions), **More by** the artist and **Similar songs**. Playing a song in **Similar songs** starts the mix there. **See all** opens the mix.
 
@@ -94,7 +94,7 @@ From **Made for you** to **Most played**, the rows that hold what you usually pl
 
 Open **Search** from the sidebar or the bottom of the screen. On a touch screen, tap the field to bring up the keyboard. Enter at least two letters or digits to find music. Search covers music on your server, the wider catalog and playlists you can access. Matches from your server appear first when the catalog takes longer.
 
-- The list is ordered by how well each name matches what you typed and how well known it is: for "tate", Tate McRae comes before an artist named exactly TATE whom few people listen to, but an artist named exactly as you typed still comes before another artist's songs that only share part of a name. Music in your library, and what you play and like, rank higher.
+- On wide screens, **All** shows the **Top result** beside matching **Songs** when both are available. Other matches appear under the top result. Narrow screens and offline searches keep one ranked list. Matches take account of the name, popularity, your library and what you play and like.
 - Choose **All**, **Songs**, **Albums**, **Artists**, **Playlists**, **Lyrics** or **Credits** above the results. On a phone, open **All results** to choose a kind. Scroll down for more matches in that category. If the next page fails, choose **Try again** to pick up where you left off.
 - Try a song title with its artist or album, such as “Radiohead Karma Police” or “Karma Police OK Computer”. A misspelling can still find a name, including names written in Japanese, Korean, Cyrillic, Greek and Arabic.
 - **Lyrics** looks through the lyrics already stored for music on your server. Matching songs show an excerpt, the closest to the words you typed first: a line typed nearly word for word comes before songs that only share some of its words. On **All** (and **Songs**), songs whose lyrics hold most of a line you typed are listed among the other songs, ranked with them; a title that is what you typed still comes first.
@@ -126,9 +126,9 @@ Ctrl+K (⌘K on a Mac), Ctrl+F (⌘F) or **/** opens a search box over the curre
 
 Tap a song, double-click it with a mouse or choose **Play** from a collection’s **Play & more** menu. The player bar along the bottom has playback controls, the seek bar, volume, the heart (**Save to library**), **Lyrics**, **Queue** and **Devices**. In a narrower window, volume and then **Now Playing** move under **More player controls** (**⋯**). On a narrow tablet the playback controls get their own row. If the screen is too short for two rows, look under **More player controls** for **Shuffle**, **Repeat**, **Lyrics** and **Save to library**. A narrow bar can also show the active sleep timer, playback speed or listening group in that menu.
 
-On a phone, the mini-player sits above **Home**, **Library** and **Search**. Tap the cover or song title to open **Now Playing** for the queue, lyrics, heart and **Devices**. On the narrowest screens the mini-player shows the heart beside play or pause, switching to **Devices** when another device is active or this tab is playing separately. Before anything plays, use **Devices** to choose where the first song plays.
+On a phone, the mini-player sits above **Home**, **Library** and **Search**. Use **Next** beside play or pause to skip a song. Tap the cover or song title to open **Now Playing** for the queue, lyrics, heart and **Devices**. On narrow screens some controls move into Now Playing. **Devices** stays handy when another device is active or this tab is playing separately.
 
-On larger screens, **Queue** opens beside the page. Between 768 and 1279 pixels wide, the panel floats over the page. Click outside it or press Escape to return to **Queue** in the player bar.
+On larger screens, **Queue** and **Lyrics** share a panel beside the page. Switch between them at the top of the panel or press **Q** or **Y**. Between 768 and 1279 pixels wide, the panel floats over the page. Click outside it or press Escape to close it.
 
 Click the artwork or up chevron, or scroll down over the player bar, to open **Now Playing**. Click the down chevron or scroll up over the artwork or controls to return to the bar. Now Playing remembers the last pane you chose. Tab reaches the controls before the lyrics or queue. In synced lyrics, use the arrows to move through the lines and Enter to jump to one.
 
@@ -138,7 +138,7 @@ Under the song, the player says what happened to playback: a song that was skipp
 
 **Sleep timer**: the moon button in Now Playing, beside **Lyrics** and **Queue**, stops playback after 5 to 60 minutes, at the **End of song**, or at the **End of album** (or playlist, or queue). The one set has a check mark, and **Turn off timer** cancels it. While one is set the moon is highlighted, and the player bar shows a moon with the time left (or what it waits for); click it for the same menu. The music fades out over the last ten seconds. The timer is your session's: it stops whichever device plays. See [Sleep timer](../server/playback.md#sleep-timer).
 
-**Now Playing**, and **Full screen**, sit on the cover's colors across the whole screen, kept dark (light in light appearance) as on an album page, with everything on them in white (or black): the queue, the lyrics, the controls and the switches, where your color theme's color would be. The colors turn slowly while the music plays and fade into the next song's colors when it changes. They stand still while the music is paused, and under your system's reduced-motion setting. Covers in the player fade from one song to the next.
+**Now Playing** and **Full screen** use a dark background drawn from the cover in both light and dark appearance. The colors turn slowly while the music plays and fade into the next song's colors when it changes. They stand still while the music is paused, and under your system's reduced-motion setting. Covers in the player fade from one song to the next.
 
 **Full screen** (the button at the top of **Now Playing**, or **F**) is a lean-back view for watching from across the room or on a TV: the cover large, the lyrics beside it when the song has some, and the controls under them. While the music plays and nothing is touched, the controls and the pointer fade away after a few seconds; any key, pointer move or tap brings them back. A key that only brings them back does nothing else. On the screen itself Enter or Space plays and pauses, ← and → seek, and ↑ and ↓ change the volume; Tab goes to the controls, where ← and → move from button to button. **Exit full screen**, Escape or **F** leaves it, and **Q** or **Y** leaves it for Now Playing's queue or lyrics. A right-click on the cover opens the song's menu, as in Now Playing. A browser that cannot fill the screen (some TV browsers) fills its window instead.
 
@@ -309,7 +309,7 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 
 ## Settings
 
-**Settings** opens as a dialog over the page you are on. Choose it in the account menu, or press Ctrl+, (⌘, on a Mac). Its sections:
+Open **Settings** from the account menu or press Ctrl+, (⌘, on a Mac). Choose a section in the main pane. Use **Close** or Escape to go back to where you were.
 
 - **Downloads** shows offline storage used and lets you remove saved songs and collections.
 - **Playback**: the settings listed under [Playing music](#playing-music).
@@ -326,15 +326,16 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 
 The expanded sidebar shows **Listening now** while other users on this server are sharing and playing music. If you turn on **Share listening activity**, signed-in users on the server can see your name, song, artist, and album while your connected player is playing. **Listening now** follows the viewer’s explicit content setting.
 
-Each section has an address that opens the dialog on it, such as `/settings/appearance`.
+Each section has its own address, such as `/settings/appearance`. Opening a section directly and closing it takes you to Home.
 
 ## Appearance and themes
 
-**Settings → Appearance** has three choices:
+In **Settings → Appearance**, you can adjust the following options.
 
 - **Theme**: **Light**, **Dark** or **System**, which follows your device between light and dark.
 - **Density**: **Comfortable** (the default) or **Compact**, with shorter song rows and smaller album cards, so more fits on the screen. On a touch screen rows keep their size, so every song stays easy to tap.
-- **Color theme**: **Squirmy** (the default: soft violet with a berry accent), **Pulpo** (neutral grays), **Ocean** (blue), **Forest** (green) or **Ember** (orange). Each has light and dark colors, and its preview shows the ones in use now.
+- **Color theme** sets the accent on neutral surfaces. Choose **Squirmy** (purple), **Pulpo** (gray), **Ocean** (blue), **Forest** (green) or **Ember** (orange).
+- **Single-key shortcuts** lets you turn off the letter and punctuation shortcuts, including Q, Y and /. Shortcuts with Ctrl or ⌘ still work.
 
 They apply at once. They are kept in this browser, not in your account, so each browser and device has its own.
 

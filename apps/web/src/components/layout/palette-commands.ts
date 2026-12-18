@@ -12,7 +12,7 @@ import { useViewer } from '@/player/on-demand-context'
 import { labelDevice, usePlayer } from '@/player/player-context'
 import { useOpenJam } from '@/components/player/listen-together'
 import { toggleMute } from '@/components/player/mute'
-import type { SettingsSection } from '@/components/settings/settings-dialog'
+import type { SettingsSection } from '@/components/settings/settings-sections'
 import type { ShellCommands } from './AppShell'
 import type { PaletteCommand } from './SearchDialog'
 

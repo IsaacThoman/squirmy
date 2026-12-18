@@ -114,9 +114,11 @@ function AdminNav({ sections, counts }: { sections: Section[]; counts?: Counts }
         />
       )}
       {/* Never seen or read: every link and the More button at their own widths, for measuring. */}
-      <div ref={ruler} aria-hidden inert className="pointer-events-none invisible absolute left-0 top-0 flex w-max">
-        {sections.map(({ to, label }) => <span key={to} className={pillClass}>{label}{counts?.[to] ? <Count value={counts[to]!} /> : null}</span>)}
-        <span className={pillClass}>More<ChevronDown className="-mr-1 size-3.5" /></span>
+      <div aria-hidden inert className="pointer-events-none invisible absolute inset-0 overflow-hidden">
+        <div ref={ruler} className="flex w-max">
+          {sections.map(({ to, label }) => <span key={to} className={pillClass}>{label}{counts?.[to] ? <Count value={counts[to]!} /> : null}</span>)}
+          <span className={pillClass}>More<ChevronDown className="-mr-1 size-3.5" /></span>
+        </div>
       </div>
     </nav>
   )
@@ -124,7 +126,7 @@ function AdminNav({ sections, counts }: { sections: Section[]; counts?: Counts }
 
 /** The small number beside a section, as `HeaderLink` draws it. */
 function Count({ value }: { value: number }) {
-  return <span aria-hidden className="min-w-4 rounded-full bg-primary px-1 text-center text-[11px] font-medium leading-4 tabular text-primary-foreground">{value > 99 ? '99+' : value}</span>
+  return <span aria-hidden className="min-w-4 rounded-full bg-primary px-1 text-center text-xs font-medium leading-4 tabular text-primary-foreground">{value > 99 ? '99+' : value}</span>
 }
 
 /** The top of an admin page: what it is for, and its main actions. */

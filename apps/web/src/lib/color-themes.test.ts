@@ -1,9 +1,10 @@
+import { collectionTint } from './backdrop'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { contrastRatio, flattenHex, lightness, mixHex, normalizeHex } from './color'
+import { contrastRatio, flattenHex, lightness, normalizeHex } from './color'
 import {
-  COLOR_THEMES, colorThemeStylesheet, CONTROL_SURFACES, DEFAULT_COLOR_THEME_ID, findColorTheme, headerTints, NON_TEXT_CONTRAST, paletteVariables,
+  COLOR_THEMES, colorThemeStylesheet, CONTROL_SURFACES, DEFAULT_COLOR_THEME_ID, findColorTheme, NON_TEXT_CONTRAST, paletteVariables,
   resolvePalette, THEME_APPEARANCES, THEME_ROLES, type ColorTheme, type ThemeColors, type ThemePalette, type ThemeRole,
 } from './color-themes'
 
@@ -227,13 +228,11 @@ describe('contrast of text drawn in derived colors', () => {
       }
     }
   }
-  /** `--album-tint` in index.css: how much of the cover tints the top of a header. */
-  const strength = { light: 0.16, dark: 0.42 }
-
-  it.each(palettes)('%s: secondary words in a collection header read at 4.5:1 over any cover\'s tint', (_name, palette, appearance) => {
-    // `--color-tint-muted-foreground`: the text, a fifth of the way to the page.
-    const words = mixHex(palette.text, palette.background, 0.2)
-    const worst = Math.min(...covers.map(cover => contrastRatio(words, mixSrgb(headerTints(cover)[appearance], palette.background, strength[appearance]))))
+  it.each(palettes)('%s: secondary text reads at 4.5:1 on collection tints', (_name, _palette, appearance) => {
+    const worst = Math.min(...covers.map(cover => {
+      const tint = collectionTint(cover, appearance)
+      return contrastRatio(flattenHex(appearance === 'dark' ? '#ffffffbf' : '#000000a3', tint), tint)
+    }))
     expect(worst).toBeGreaterThanOrEqual(READABLE)
   })
 

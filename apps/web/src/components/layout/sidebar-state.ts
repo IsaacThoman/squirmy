@@ -1,6 +1,6 @@
 /** The desktop sidebar's folded rail; the open sidebar is as wide as the user drags it. */
-export const SIDEBAR_COLLAPSED_WIDTH = 52
-export const DEFAULT_SIDEBAR_WIDTH = 264
+export const SIDEBAR_COLLAPSED_WIDTH = 56
+export const DEFAULT_SIDEBAR_WIDTH = 248
 export const SIDEBAR_MIN_WIDTH = 200
 export const SIDEBAR_MAX_WIDTH = 385
 /** Dragging the edge in past this folds the sidebar to its rail; dragging the rail out past it opens it. */

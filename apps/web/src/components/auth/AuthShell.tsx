@@ -8,26 +8,26 @@ import { cn } from '@/lib/utils'
 type AuthFrameProps = {
   title: string
   description?: ReactNode
-  /** A strip across the top of the card: the wizard's steps. */
+  /** A strip across the top of the form: the wizard's steps. */
   header?: ReactNode
-  /** Under the form, inside the card: the way to the other form. */
+  /** Under the fields: the way to the other form. */
   footer?: ReactNode
-  /** The server's version, shown under the card. */
+  /** The server's version, shown under the form. */
   version?: string
   /** For steps with more than a couple of fields. */
   wide?: boolean
   children: ReactNode
 }
 
-/** The logo over a centered card, for every page shown before the app itself. */
+/** The logo over a centered form, for every page shown before the app itself. */
 export function AuthFrame({ title, description, header, footer, version, wide, children }: AuthFrameProps) {
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10">
       <Logo className="mb-8" />
-      <main className={cn('w-full animate-slide-in overflow-hidden rounded-xl border bg-card shadow-xs', wide ? 'max-w-lg' : 'max-w-sm')}>
+      <main className={cn('w-full animate-slide-in', wide ? 'max-w-lg' : 'max-w-sm')}>
         {header}
-        <div className="p-6">
-          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        <div className="py-4">
+          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
           {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
           <div className="mt-6">{children}</div>
           {footer && <p className="mt-6 text-center text-sm text-muted-foreground">{footer}</p>}

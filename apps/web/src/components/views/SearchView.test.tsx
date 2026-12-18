@@ -68,6 +68,23 @@ describe('search page', () => {
     expect(screen.getByTestId('where')).toHaveTextContent('/search?q=mira')
   })
 
+  it('features the best match beside songs on desktop without changing Enter', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media, matches: media === '(min-width: 1024px)', addEventListener() {}, removeEventListener() {},
+    }))
+    try {
+      renderWithApp(<><AppRoutes /><Where /></>, '/search?q=mira%20vale')
+      await screen.findByRole('heading', { name: 'Top result' })
+      expect(within(await results()).getByRole('link', { name: 'Mira Vale, Artist' })).toBeInTheDocument()
+      expect(within(screen.getByRole('list', { name: 'Songs' })).getAllByRole('listitem').length).toBeGreaterThan(0)
+      field().focus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.getByTestId('where').textContent).toMatch(/^\/artist\//)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('lists every kind in one ranked list, each row saying what it is, with no sections', async () => {
     renderWithApp(<AppRoutes />, '/search?q=mira%20vale')
     await results()

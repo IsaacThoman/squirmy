@@ -121,9 +121,9 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col items-center gap-5 text-center sm:flex-row sm:items-end sm:text-left">
-        <Cover artwork={share.artwork} size={600} alt="" className="size-48 shadow-lg sm:size-56" />
+        <Cover artwork={share.artwork} size={600} alt="" className="size-48 rounded-cover-lg shadow-cover sm:size-56" />
         <div className="flex min-w-0 flex-col gap-1.5">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{meta}</p>
+          <p className="text-sm font-medium text-muted-foreground">{meta}</p>
           <h1 className="text-3xl font-bold tracking-tight wrap-anywhere sm:text-4xl">{share.title}</h1>
           {share.artistCredit && <p className="text-base text-muted-foreground">{share.artistCredit}</p>}
           {canPlay && first && (
@@ -153,10 +153,14 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
         {share.tracks.map((track, index) => {
           const current = playing?.index === index && playing.trackId === track.id
           const playable = canPlay && track.available
+          const detail = track.available
+            ? [share.kind === 'album' && track.artistCredit === share.artistCredit ? null : track.artistCredit,
+                share.kind === 'album' && track.albumTitle === share.title ? null : track.albumTitle].filter(Boolean).join(' · ')
+            : 'Not available'
           return (
             <li
               key={`${track.id}-${index}`}
-              className={cn('group flex min-h-12 items-center gap-3 rounded-md px-2 py-1.5', playable && 'hover:bg-accent/60', !track.available && 'text-muted-foreground opacity-60')}
+              className={cn('group flex min-h-12 items-center gap-3 border-b border-foreground/10 px-2 py-1.5', playable && 'hover:bg-accent/60', !track.available && 'text-muted-foreground opacity-60')}
             >
               <div className="flex w-8 shrink-0 justify-center">
                 {playable ? (
@@ -171,9 +175,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
                   <span className="truncate">{track.title}</span>
                   {track.explicit && <ExplicitBadge />}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {track.available ? [share.kind === 'album' && track.artistCredit === share.artistCredit ? null : track.artistCredit, track.albumTitle].filter(Boolean).join(' · ') || ' ' : 'Not available'}
-                </p>
+                {detail && <p className="truncate text-xs text-muted-foreground">{detail}</p>}
               </div>
               <span className="shrink-0 text-xs tabular text-muted-foreground">{track.durationMs ? formatDuration(track.durationMs) : ''}</span>
             </li>

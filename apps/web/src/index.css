@@ -22,37 +22,36 @@
  */
 :root {
   color-scheme: light;
-  --background: #fbf9ff;
-  --foreground: #1d1929;
+  --background: #ffffff;
+  --foreground: #18181b;
   --card: #ffffff;
-  --card-foreground: #1d1929;
+  --card-foreground: #18181b;
   --popover: #ffffff;
-  --popover-foreground: #1d1929;
-  --primary: #b5368f;
+  --popover-foreground: #18181b;
+  --primary: #5b439e;
   --primary-foreground: #ffffff;
-  --secondary: #f1edf9;
-  --secondary-foreground: #1d1929;
-  --muted: #f1edf9;
-  --muted-foreground: #67607c;
-  --accent: #ebe5f7;
-  --accent-foreground: #1d1929;
-  --destructive: #c42e3a;
+  --secondary: #f3f3f5;
+  --secondary-foreground: #18181b;
+  --muted: #f3f3f5;
+  --muted-foreground: #64646d;
+  --accent: #e9e9ed;
+  --accent-foreground: #18181b;
+  --destructive: #bf2432;
   --destructive-foreground: #ffffff;
-  --border: #e2dbf0;
-  --input: #8a8794;
-  --ring: #7c5ce0;
-  --sidebar: #f4f0fc;
-  --sidebar-foreground: #1d1929;
-  --sidebar-accent: #e6ddf8;
-  --sidebar-accent-foreground: #1d1929;
-  --sidebar-border: #e2dbf0;
+  --border: #e4e4e7;
+  --input: #8b8b8d;
+  --ring: #5b439e;
+  --sidebar: #f4f4f6;
+  --sidebar-foreground: #18181b;
+  --sidebar-accent: #e2e2e7;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #dedee3;
 
   --radius: 0.5rem;
   /* The open sidebar's width; the shell sets the user's. */
-  --sidebar-width: 264px;
-  /* How strongly an album's color tints its page, and what cover shadows are made of. */
-  --album-tint: 0.16;
-  --shadow-color: 270deg 30% 20%;
+  --sidebar-width: 248px;
+  /* Cover shadows. */
+  --shadow-color: 240deg 6% 20%;
   /*
    * The theme's action color as the page has it. A custom property is computed where it is set,
    * so this stays the theme's under a page on a cover's colors, which makes `--primary` white
@@ -63,32 +62,31 @@
 
 .dark {
   color-scheme: dark;
-  --background: #1d1929;
-  --foreground: #fffaff;
-  --card: #231e31;
-  --card-foreground: #fffaff;
-  --popover: #231e31;
-  --popover-foreground: #fffaff;
-  --primary: #f099d8;
+  --background: #171719;
+  --foreground: #fafafa;
+  --card: #202023;
+  --card-foreground: #fafafa;
+  --popover: #202023;
+  --popover-foreground: #fafafa;
+  --primary: #8b74f2;
   --primary-foreground: #000000;
-  --secondary: #383443;
-  --secondary-foreground: #fffaff;
-  --muted: #383443;
-  --muted-foreground: #aca6b5;
-  --accent: #403c4b;
-  --accent-foreground: #fffaff;
-  --destructive: #fe5a5e;
+  --secondary: #29292d;
+  --secondary-foreground: #fafafa;
+  --muted: #29292d;
+  --muted-foreground: #adadb6;
+  --accent: #353539;
+  --accent-foreground: #fafafa;
+  --destructive: #ff737b;
   --destructive-foreground: #000000;
-  --border: #4d4366;
-  --input: #837e8b;
-  --ring: #9d7df2;
-  --sidebar: #272139;
-  --sidebar-foreground: #fffaff;
-  --sidebar-accent: #3d325d;
-  --sidebar-accent-foreground: #fffaff;
-  --sidebar-border: #362d51;
+  --border: #333337;
+  --input: #737374;
+  --ring: #8b74f2;
+  --sidebar: #0d0d0f;
+  --sidebar-foreground: #fafafa;
+  --sidebar-accent: #29292d;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #28282b;
 
-  --album-tint: 0.42;
   --shadow-color: 0deg 0% 0%;
 }
 
@@ -117,8 +115,6 @@
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
-  /* Secondary words over an artwork tint (collection headers): see headerTints in lib/color-themes.ts. */
-  --color-tint-muted-foreground: color-mix(in oklab, var(--foreground) 80%, var(--background));
   /*
    * A pressed-on or hovered fill of the action color: a little toward the text, so the words on
    * it read at least as well as on the action color itself (color-themes.test.ts). A translucent
@@ -143,7 +139,11 @@
   --radius-cover: var(--cover-radius, 8px);
   --radius-cover-lg: 12px;
   --radius-cover-sm: 5px;
-  --radius-field: 10px;
+  --radius-field: 6px;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --shadow-cover: 0 10px 28px -10px hsl(var(--shadow-color) / 0.45), 0 2px 6px -2px hsl(var(--shadow-color) / 0.2);
@@ -260,21 +260,6 @@
   &::-webkit-scrollbar { display: none; }
 }
 
-/*
- * An album page header: the artwork's dominant color blended into the page at the theme's strength.
- * Dark mode takes `--tint-dark`, the same color kept from going too light (headerTints).
- */
-@utility album-tint {
-  --header-tint: var(--tint, var(--background));
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--header-tint) calc(var(--album-tint) * 100%), var(--background)) 0%,
-    color-mix(in srgb, var(--header-tint) calc(var(--album-tint) * 55%), var(--background)) 60%,
-    var(--background) 100%
-  );
-}
-.dark .album-tint { --header-tint: var(--tint-dark, var(--tint, var(--background))); }
-
 @utility spinner {
   animation: spinner 1s linear infinite;
 }
@@ -295,4 +280,10 @@
     animation-duration: 1.6s !important;
     animation-iteration-count: infinite !important;
   }
+}
+
+/* Box-shadow focus rings disappear when the OS supplies the palette. */
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight !important; outline-offset: -2px; }
+  [aria-current='page'], [aria-pressed='true'] { border: 1px solid Highlight; }
 }

@@ -336,15 +336,13 @@ describe('setup wizard', () => {
   })
 })
 
-// Settings are a dialog over the app. A dialog opened from it hides it from assistive
-// technology, so while one is open the only dialog queries find is that one.
 describe('account', () => {
   it('shows a new app password once and revokes after confirming', async () => {
     const { services, api } = fakeServices()
     renderWithApp(app, '/', services)
     await userEvent.click(await screen.findByRole('button', { name: 'Account, Alex Rivera' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Settings' }))
-    const settings = await screen.findByRole('dialog', { name: 'Settings' })
+    await act(async () => { await userEvent.click(await screen.findByRole('menuitem', { name: 'Settings' })) })
+    const settings = await screen.findByRole('region', { name: 'Settings' })
     await userEvent.click(within(settings).getByRole('button', { name: 'App passwords' }))
 
     await userEvent.click(await within(settings).findByRole('button', { name: 'Create' }))
@@ -365,9 +363,9 @@ describe('account', () => {
     const { services, api } = fakeServices()
     api.auth.changePassword.mockRejectedValueOnce(new ApiError(403, 'invalid_credentials', 'The current password is wrong'))
     renderWithApp(app, '/settings/account', services)
-    const settings = await screen.findByRole('dialog', { name: 'Settings' })
+    const settings = await screen.findByRole('region', { name: 'Settings' })
     expect(within(settings).getByRole('button', { name: 'Account' })).toHaveAttribute('aria-current', 'page')
-    await waitFor(() => expect(where()).toBe('/'))
+    expect(where()).toBe('/settings/account')
 
     await userEvent.click(within(settings).getByRole('button', { name: 'Change password' }))
     const changing = await screen.findByRole('dialog', { name: 'Change password' })

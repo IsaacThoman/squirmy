@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-Press **?** outside a field, menu or dialog to see the web app's shortcuts. **Settings → About** lists the main ones.
+Press **?** outside a field, menu or dialog to see the web app's shortcuts. **Settings → About** lists the main ones. Turn off **Settings → Appearance → Single-key shortcuts** to disable letter and punctuation shortcuts in this browser. Space, arrows and Ctrl or ⌘ combinations still work.
 
 ## Anywhere
 
@@ -44,7 +44,7 @@ One key each, with no Ctrl, Alt or Cmd. They work anywhere but where letters are
 | / | Open search and commands |
 | ? | List every shortcut |
 
-While [Now Playing](./web.md#playing-music) is open, Q shows its queue, as on a phone, rather than the queue panel it covers.
+On larger screens, Q and Y switch between the queue and lyrics in the side panel. On phones or while [Now Playing](./web.md#playing-music) is open, these keys control its queue and lyrics instead.
 
 ## Now Playing
 

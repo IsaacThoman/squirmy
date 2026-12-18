@@ -8,9 +8,9 @@ import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
 import { useExternalSession } from '@/auth/external'
 import { useCurrentUser, useSetupStatus, useSharingEnabled } from '@/auth/session'
-import type { SettingsDialogState } from '@/components/layout/AppShell'
+import type { SettingsSection } from '@/components/settings/settings-sections'
 import type { SecuritySettingsProps } from '@/components/settings/SecuritySettings'
-import { SettingsDialog } from '@/components/settings/SettingsDialog'
+import { SettingsView } from '@/components/settings/SettingsView'
 import { loadFailure } from '@/components/ui/load-failure'
 import { canUploadMusic } from '@/lib/catalog'
 import { browserName, deviceName } from '@/lib/device'
@@ -24,7 +24,7 @@ const appPasswordsKey = ['app-passwords'] as const
 const securityKey = ['account-security'] as const
 const sessionsKey = ['auth-sessions'] as const
 
-/** Settings → Security: the second factor and the signed-in devices, read while the dialog is open. */
+/** Settings → Security: the second factor and the signed-in devices, read while Settings is open. */
 function useSecuritySettings(open: boolean, ssoNotice: string | undefined): SecuritySettingsProps {
   const api = useApi()
   const queryClient = useQueryClient()
@@ -139,12 +139,17 @@ function useScrobbleConnections() {
   return { listenBrainz, lastFm, disconnect }
 }
 
-/** The settings dialog with the signed-in user's settings, connections and app passwords. */
-export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, onSectionChange }: SettingsDialogState) {
+export function SettingsPage({ section, lastFm, sso, onClose, onSectionChange }: {
+  section: SettingsSection
+  lastFm?: string
+  sso?: string
+  onClose: () => void
+  onSectionChange: (section: SettingsSection) => void
+}) {
   const api = useApi()
   const external = useExternalSession()
   const isExternal = external !== null
-  const nativeOpen = open && !isExternal
+  const nativeOpen = !isExternal
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const user = useCurrentUser()
@@ -184,19 +189,9 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
   const [deleting, setDeleting] = useState(false)
   const deletion = useAccountDeletion(nativeOpen && deleting)
   const externalLibraryName = external?.account.libraries?.find(item => item.id === external.account.libraryId)?.name
-  // What the dialog said goes with it: opened again, it starts afresh.
-  const change = (next: boolean) => {
-    if (!next) {
-      update.reset()
-      changePassword.reset()
-      connections.lastFm.reset()
-    }
-    onOpenChange(next)
-  }
   return (
-    <SettingsDialog
-      open={open}
-      onOpenChange={change}
+    <SettingsView
+      onClose={onClose}
       section={section}
       onSectionChange={onSectionChange}
       user={user}
@@ -233,11 +228,11 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
       onRename={!isExternal && user.role === 'admin' ? displayName => rename.mutateAsync(displayName) : undefined}
       onLogout={logout}
       deleteAccount={isExternal ? undefined : { open: deleting, onOpenChange: setDeleting, ...deletion }}
-      onOpenAdmin={!isExternal && user.role === 'admin' ? () => { onOpenChange(false); void navigate('/admin') } : undefined}
-      onOpenUploads={!isExternal && canUploadMusic(user) ? () => { onOpenChange(false); void navigate('/uploads') } : undefined}
+      onOpenAdmin={!isExternal && user.role === 'admin' ? () => { void navigate('/admin') } : undefined}
+      onOpenUploads={!isExternal && canUploadMusic(user) ? () => { void navigate('/uploads') } : undefined}
       blockedArtists={blockedArtists.data?.items}
       onUnblockArtist={isExternal ? undefined : artist => library.setArtistBlocked(artist, false)}
-      onOpenArtist={artistId => { onOpenChange(false); void navigate(`/artist/${artistId}`) }}
+      onOpenArtist={artistId => { void navigate(`/artist/${artistId}`) }}
       failures={{
         settings: loadFailure(settings, 'Your playback settings did not load'),
         sharing: loadFailure(settings, 'Your now-playing sharing setting did not load'),

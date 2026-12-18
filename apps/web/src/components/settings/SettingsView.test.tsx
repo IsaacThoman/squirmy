@@ -11,7 +11,7 @@ import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, readOutputKey, reloadAudioSettings, type AudioSettings } from '@/player/audio-settings'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
-import { SettingsDialog, type SettingsDialogProps } from './SettingsDialog'
+import { SettingsView, type SettingsViewProps } from './SettingsView'
 
 const listenBrainz: ScrobbleService = {
   target: 'listenbrainz', available: true, connected: true, account: 'alex', enabled: true, needsAttention: false, lastError: null,
@@ -24,30 +24,29 @@ const scrobbling = (...services: ScrobbleService[]): ScrobblingStatus => ({ serv
 
 function props() {
   return {
-    open: true,
-    onOpenChange: vi.fn<SettingsDialogProps['onOpenChange']>(),
+    onClose: vi.fn<SettingsViewProps['onClose']>(),
     section: 'playback',
-    onSectionChange: vi.fn<SettingsDialogProps['onSectionChange']>(),
+    onSectionChange: vi.fn<SettingsViewProps['onSectionChange']>(),
     user: currentUser,
     serverName: 'Basement',
     version: '1.4.2',
     settings: userSettings,
-    onSettingsChange: vi.fn<SettingsDialogProps['onSettingsChange']>(),
+    onSettingsChange: vi.fn<SettingsViewProps['onSettingsChange']>(),
     deviceName: 'Firefox on macOS',
     defaultDeviceName: 'Firefox on macOS',
-    onDeviceNameChange: vi.fn<SettingsDialogProps['onDeviceNameChange']>(),
+    onDeviceNameChange: vi.fn<SettingsViewProps['onDeviceNameChange']>(),
     scrobbling: scrobbling(listenBrainz, lastFm),
-    onConnectListenBrainz: vi.fn<SettingsDialogProps['onConnectListenBrainz']>(async () => {}),
-    onConnectLastFm: vi.fn<SettingsDialogProps['onConnectLastFm']>(),
-    onDisconnect: vi.fn<SettingsDialogProps['onDisconnect']>(async () => {}),
+    onConnectListenBrainz: vi.fn<SettingsViewProps['onConnectListenBrainz']>(async () => {}),
+    onConnectLastFm: vi.fn<SettingsViewProps['onConnectLastFm']>(),
+    onDisconnect: vi.fn<SettingsViewProps['onDisconnect']>(async () => {}),
     appPasswords,
-    onCreateAppPassword: vi.fn<SettingsDialogProps['onCreateAppPassword']>(async request => ({ ...appPasswords[0], name: request.name, secret: 'sq-secret' })),
-    onRevokeAppPassword: vi.fn<SettingsDialogProps['onRevokeAppPassword']>(async () => {}),
+    onCreateAppPassword: vi.fn<SettingsViewProps['onCreateAppPassword']>(async request => ({ ...appPasswords[0], name: request.name, secret: 'sq-secret' })),
+    onRevokeAppPassword: vi.fn<SettingsViewProps['onRevokeAppPassword']>(async () => {}),
     shareLinks,
     sharingEnabled: true,
-    onRevokeShareLink: vi.fn<SettingsDialogProps['onRevokeShareLink']>(async () => {}),
-    onChangePassword: vi.fn<SettingsDialogProps['onChangePassword']>(async () => {}),
-    onLogout: vi.fn<SettingsDialogProps['onLogout']>(),
+    onRevokeShareLink: vi.fn<SettingsViewProps['onRevokeShareLink']>(async () => {}),
+    onChangePassword: vi.fn<SettingsViewProps['onChangePassword']>(async () => {}),
+    onLogout: vi.fn<SettingsViewProps['onLogout']>(),
     security: {
       security: accountSecurity,
       sessions: authSessions,
@@ -66,14 +65,14 @@ function props() {
       onLinkSso: vi.fn(async () => {}),
       onUnlinkSso: vi.fn(async () => {}),
     },
-  } satisfies SettingsDialogProps
+  } satisfies SettingsViewProps
 }
 
 /** Holds the open section, as the shell does. */
-function Harness({ section: initial, onSectionChange, ...rest }: SettingsDialogProps) {
+function Harness({ section: initial, onSectionChange, ...rest }: SettingsViewProps) {
   const [section, setSection] = useState(initial)
   return (
-    <SettingsDialog
+    <SettingsView
       {...rest}
       section={section}
       onSectionChange={next => {
@@ -84,15 +83,15 @@ function Harness({ section: initial, onSectionChange, ...rest }: SettingsDialogP
   )
 }
 
-function renderSettings(overrides: Partial<SettingsDialogProps> = {}) {
+function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
   const given = props()
   renderWithApp(<Harness {...given} {...overrides} />)
   return given
 }
 
-const settings = () => screen.getByRole('dialog', { name: 'Settings' })
+const settings = () => screen.getByRole('region', { name: 'Settings' })
 const sections = () => within(within(settings()).getByRole('navigation', { name: 'Settings sections' }))
-/** The open section's title; the dialog's own title is a heading of the same level. */
+/** The open section's title. */
 const panelTitles = () => within(settings()).getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)
 
 afterEach(() => {
@@ -102,12 +101,12 @@ afterEach(() => {
   reloadAudioSettings()
 })
 
-describe('SettingsDialog', () => {
+describe('SettingsView', () => {
   it('lists its sections and opens on the one it is given', () => {
     renderSettings()
     expect(sections().getAllByRole('button').map(button => button.textContent)).toEqual(['Playback', 'Library', 'Downloads', 'Appearance', 'Account', 'Security', 'App passwords', 'Share links', 'Scrobbling', 'Listening history', 'Webhooks', 'About'])
     expect(sections().getByRole('button', { name: 'Playback' })).toHaveAttribute('aria-current', 'page')
-    expect(panelTitles()).toEqual(['Settings', 'Playback'])
+    expect(panelTitles()).toEqual(['Playback'])
   })
 
   it.each([
@@ -125,20 +124,15 @@ describe('SettingsDialog', () => {
     const { onSectionChange } = renderSettings({ section: id === 'playback' ? 'about' : 'playback' })
     await userEvent.click(sections().getByRole('button', { name }))
     expect(onSectionChange).toHaveBeenCalledWith(id)
-    expect(panelTitles()).toEqual(['Settings', name])
+    expect(panelTitles()).toEqual([name])
     expect(sections().getByRole('button', { name })).toHaveAttribute('aria-current', 'page')
     expect(sections().getAllByRole('button').filter(button => button.hasAttribute('aria-current'))).toHaveLength(1)
   })
 
   it('asks to close from its Close button', async () => {
-    const { onOpenChange } = renderSettings()
+    const { onClose } = renderSettings()
     await userEvent.click(within(settings()).getByRole('button', { name: 'Close' }))
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-  })
-
-  it('shows nothing while closed', () => {
-    renderSettings({ open: false })
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(onClose).toHaveBeenCalledOnce()
   })
 
   describe('Library', () => {
@@ -531,7 +525,7 @@ describe('SettingsDialog', () => {
   })
 
   describe('Security', () => {
-    const security = (overrides: Partial<SettingsDialogProps['security']> = {}) => ({ ...props().security, ...overrides })
+    const security = (overrides: Partial<SettingsViewProps['security']> = {}) => ({ ...props().security, ...overrides })
 
     it('turns two-factor on: password, then the QR code and a code, then the recovery codes', async () => {
       const given = security()

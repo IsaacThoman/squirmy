@@ -10,6 +10,7 @@ type RailProps = {
   href?: string
   /** A rail inside a titled group, such as "Albums" under "In your library". */
   quiet?: boolean
+  wrap?: boolean
   children: ReactNode
 }
 
@@ -20,7 +21,7 @@ type RailProps = {
 const atEnd = 'aria-disabled:pointer-events-none aria-disabled:opacity-40'
 
 /** A titled, horizontally scrolling row, with paging buttons on wide screens while it overflows. */
-export function Rail({ title, href, quiet, children }: RailProps) {
+export function Rail({ title, href, quiet, wrap, children }: RailProps) {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   const [edges, setEdges] = useState({ start: true, end: true })
   // Back to this page returns the row to where it was left.
@@ -54,7 +55,7 @@ export function Rail({ title, href, quiet, children }: RailProps) {
   )
 
   return (
-    <section aria-label={title} className="min-w-0">
+    <section aria-label={title} className="@container/rail min-w-0">
       <SectionHeader
         title={title}
         href={href}
@@ -71,7 +72,9 @@ export function Rail({ title, href, quiet, children }: RailProps) {
       <div
         ref={setScroller}
         onScroll={measure}
-        className="scrollbar-none relative -mx-(--gutter) -my-2 flex snap-x snap-mandatory scroll-px-(--gutter) gap-4 overflow-x-auto px-(--gutter) py-2"
+        className={wrap
+          ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-x-4 gap-y-6 [&>*]:w-full [&>*]:max-w-none'
+          : 'scrollbar-none relative -mx-(--gutter) -my-2 flex snap-x snap-mandatory scroll-px-(--gutter) gap-4 overflow-x-auto px-(--gutter) py-2'}
       >
         {children}
       </div>
@@ -81,5 +84,5 @@ export function Rail({ title, href, quiet, children }: RailProps) {
 
 /** A fixed-width slot in a rail. */
 export function RailItem({ children, wide }: { children: ReactNode; wide?: boolean }) {
-  return <div className={wide ? 'w-[min(78vw,22rem)] shrink-0 snap-start' : 'w-36 shrink-0 snap-start sm:w-40 lg:w-44 compact:w-32 compact:sm:w-32 compact:lg:w-36'}>{children}</div>
+  return <div className={wide ? 'w-[min(78vw,22rem)] shrink-0 snap-start' : 'w-36 shrink-0 snap-start @lg/rail:w-[calc((100%-2rem)/3)] @2xl/rail:w-[calc((100%-3rem)/4)] @4xl/rail:w-[calc((100%-4rem)/5)] @6xl/rail:w-[calc((100%-5rem)/6)] @7xl/rail:w-[calc((100%-6rem)/7)] max-w-60 compact:max-w-36'}>{children}</div>
 }

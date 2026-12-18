@@ -13,7 +13,6 @@ import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { GridSkeleton } from '@/components/music/Skeletons'
 import { TrackList } from '@/components/music/TrackList'
-import { useArtworkTint } from '@/components/music/use-artwork-pixels'
 import { VirtualGrid } from '@/components/music/VirtualGrid'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
@@ -147,7 +146,7 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
                 ? <LoadError title="These songs didn’t load" error={personal.error} retrying={personal.isFetching} onRetry={() => void personal.refetch()} />
                 : <Spinner label="Loading songs" />
               : songs.length
-                ? <div className="-mx-2"><TrackList key={kind} label={title} tracks={songs.slice(0, 5)} variant="compact" header={false} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} {...actions} /></div>
+                ? <div className="-mx-2 @3xl:[&_ol]:grid @3xl:[&_ol]:grid-cols-2 @3xl:[&_ol]:gap-x-6"><TrackList key={kind} label={title} tracks={songs.slice(0, 10)} variant="compact" header={false} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} {...actions} /></div>
                 : <p role="status" className="text-sm text-muted-foreground">{artistSongEmpty[kind]}</p>}
           </section>
         )}
@@ -166,10 +165,11 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
           </p>
         )}
 
-        {/* One row per section, newest first; "See all" pages the rest of a section on its own page. */}
+        {/* Albums wrap, other groups scroll sideways; "See all" pages the rest of a section on its own page. */}
         {sections.map(section => (
           <Rail
             key={section.key}
+            wrap={section.key === 'album'}
             title={artistSectionTitle(section.key, section.title)}
             href={section.total > section.items.length ? artistReleasesPath(artist.id, section.key) : undefined}
           >
@@ -247,12 +247,11 @@ function ArtistAbout({ artist }: { artist: ArtistDetail }) {
  * summary leaves it out. The disambiguation leads the line, so two artists of one name can be told apart.
  */
 export function ArtistHeader({ artist, blocked = false, line, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; blocked?: boolean; line?: string; actions?: ReactNode }) {
-  const tint = useArtworkTint(artist.image)
   return (
     <CollectionHeader
       kind={blocked ? 'Artist · Blocked' : artist.inLibrary ? 'Artist · In your library' : 'Artist'}
       title={artist.name}
-      tint={tint}
+      backdrop={artist.image}
       art={artist.image ? <Cover artwork={artist.image} round dimmed={blocked} size={600} alt={artist.name} /> : <Monogram name={artist.name} className={cn('text-6xl', blocked && 'opacity-55')} />}
       meta={[artist.disambiguation, line]}
       actions={actions}

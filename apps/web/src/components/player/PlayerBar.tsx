@@ -1,4 +1,4 @@
-import { ChevronUp, Ellipsis, Heart, ListMusic, ListStart, MessageSquareQuote, MonitorSpeaker, Music2, PictureInPicture2 } from 'lucide-react'
+import { ChevronUp, Ellipsis, Heart, ListMusic, ListStart, MessageSquareQuote, MonitorSpeaker, Music2, PictureInPicture2, SkipForward } from 'lucide-react'
 import { useId, useLayoutEffect, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
@@ -171,7 +171,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
       <div
         data-layout={stacked ? 'stacked' : 'row'}
         className={cn(
-          'grid items-center border-t px-4',
+          'grid items-center px-5',
           stacked ? 'grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 pb-2 pt-3' : [
             'h-[4.5rem] gap-4 pointer-coarse:h-[5.75rem]',
             !lyricsFit ? 'grid-cols-[minmax(0,1.3fr)_minmax(10rem,1fr)_auto] gap-3'
@@ -201,7 +201,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
                     ? STILL_LOADING_LABEL
                     : <ArtistLinks credit={item.track} />}
                 </p>
-                <PlayerStatusLine status={state.status} />
+                <PlayerStatusLine status={state.status} nowPlaying={state.playing && !state.waiting ? `${item.track.title} by ${item.track.artistCredit}` : undefined} />
               </div>
               {/* The heart is named after the song: the page beside it (an album, an artist) has a heart of its own. */}
               {heartFits && <SaveHeart id={item.track.id} liked={liked} onToggle={onToggleLike} title={item.track.title} size="sm" className={cn('ml-1 shrink-0', touchTarget)} />}
@@ -226,7 +226,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
 
         <div className={cn('flex min-w-0 items-center justify-end gap-1', stacked && 'col-start-2 row-start-1')}>
           <div data-active-controls="" className="flex shrink-0 items-center gap-1 empty:hidden">{inlineChips && chips}</div>
-          {lyricsFit && <IconButton label={lyricsOpen ? 'Hide lyrics' : 'Lyrics'} size="sm" pressed={lyricsOpen} disabled={!item} onClick={onToggleLyrics} className={touchTarget}><MessageSquareQuote /></IconButton>}
+          {lyricsFit && <IconButton data-lyrics-toggle="" label={lyricsOpen ? 'Hide lyrics' : 'Lyrics'} size="sm" pressed={lyricsOpen} disabled={!item} onClick={onToggleLyrics} className={touchTarget}><MessageSquareQuote /></IconButton>}
           <IconButton label={queueOpen ? 'Hide queue' : 'Queue'} size="sm" pressed={queueOpen} onClick={onToggleQueue} aria-expanded={queueOpen} data-queue-toggle="" className={touchTarget}><ListMusic /></IconButton>
           {!state.singleDevice && (
             <DevicesPopover
@@ -320,7 +320,7 @@ export function MiniPlayer({ player, liked, onToggleLike, onOpenNowPlaying }: Pi
       <JamButton player={player} compact />
       <DevicesPopover
         player={player}
-        trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', item && !elsewhere && !state.detached && '@max-[22.5rem]:hidden', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
+        trigger={<IconButton label="Devices" tooltip={false} size="lg" className={cn('size-11', item && !elsewhere && !state.detached && '@max-[25rem]:hidden', (elsewhere || state.detached) && 'text-primary hover:text-primary')}><MonitorSpeaker /></IconButton>}
       />
     </>
   )
@@ -341,8 +341,8 @@ export function MiniPlayer({ player, liked, onToggleLike, onOpenNowPlaying }: Pi
     )
   }
   return (
-    <section aria-label="Player" className={cn(barClass, 'relative')} onWheel={onWheel}>
-      <div className="flex h-15 items-center gap-0.5 border-t pl-3 pr-2 @max-[22.5rem]:px-2">
+    <section aria-label="Player" className={cn(barClass, 'relative mx-2 mt-1 overflow-hidden rounded-2xl bg-card shadow-md ring-1 ring-foreground/10')} onWheel={onWheel}>
+      <div className="flex h-15 items-center gap-0.5 pl-3 pr-2 @max-[22.5rem]:px-2">
         <button type="button" aria-label={`Open Now Playing, ${item.track.title}`} aria-describedby={credit} onClick={onOpenNowPlaying} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
           <Cover artwork={item.track.album?.artwork ?? null} size={96} crossfade className="size-10 rounded-cover-sm" />
           <span className="min-w-0">
@@ -352,15 +352,15 @@ export function MiniPlayer({ player, liked, onToggleLike, onOpenNowPlaying }: Pi
             </span>
           </span>
         </button>
-        {/* On the narrowest phones keep one secondary control, preferring Devices for a
-            remote session. Both controls are always available inside Now Playing. */}
-        <SaveHeart id={item.track.id} liked={liked} onToggle={onToggleLike} title={item.track.title} size="lg" tooltip={false} className={cn('size-11', (elsewhere || state.detached) && '@max-[22.5rem]:hidden')} />
+        {/* Keep Next within reach on every phone. The heart and Devices also live in Now Playing. */}
+        <SaveHeart id={item.track.id} liked={liked} onToggle={onToggleLike} title={item.track.title} size="lg" tooltip={false} className={cn('size-11', '@max-[20rem]:hidden', (elsewhere || state.detached) && '@max-[25rem]:hidden')} />
         {devices}
         {/* A 40px disc whose touch target is 44px (the icon button's own). */}
         <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} className="mx-1 size-10 [&_svg]:size-5" />
+        <IconButton label="Next" tooltip={false} size="lg" onClick={controls.next} className="size-11 text-foreground"><SkipForward fill="currentColor" /></IconButton>
       </div>
       {/* Outside the button, which names only the song. */}
-      <PlayerStatusLine status={state.status} className="-mt-2 pb-1.5 pl-16 pr-3" />
+      <PlayerStatusLine status={state.status} nowPlaying={state.playing && !state.waiting ? `${item.track.title} by ${item.track.artistCredit}` : undefined} className="-mt-2 pb-1.5 pl-16 pr-3" />
       <MiniProgress durationMs={item.entry.durationMs} />
     </section>
   )
@@ -371,7 +371,7 @@ function MiniProgress({ durationMs }: { durationMs: number }) {
   const position = usePosition(positionMs => progressPosition(positionMs, durationMs))
   // Scaled rather than sized: a transform moves without laying the bar out again on every step.
   return (
-    <div aria-hidden className="absolute inset-x-0 top-0 h-0.5">
+    <div aria-hidden className="absolute inset-x-3 bottom-0 h-0.5">
       <div className="h-full origin-left bg-primary" style={{ transform: `scaleX(${Math.min(1, Math.max(0, position / Math.max(durationMs, 1)))})` }} />
     </div>
   )

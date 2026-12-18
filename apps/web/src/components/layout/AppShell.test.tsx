@@ -31,7 +31,7 @@ const press = (key: string, modifier: 'Control' | 'Meta' = 'Control') => userEve
 
 const sidebar = () => screen.getByLabelText('Sidebar')
 const searchField = () => screen.findByRole('combobox', { name: 'Search' })
-const settings = () => screen.findByRole('dialog', { name: 'Settings' })
+const settings = () => screen.findByRole('region', { name: 'Settings' })
 const settingsSection = async () => within(await settings()).getAllByRole('heading', { level: 2 }).at(-1)?.textContent
 
 /** Lays the app out as on a phone or a desktop, and lets a test resize the window across the two. */
@@ -250,10 +250,10 @@ describe('AppShell', () => {
   describe('settings', () => {
     it.each(['Control', 'Meta'] as const)('open with %s+,', async modifier => {
       await renderShell()
-      await press(',', modifier)
+      await act(async () => { await press(',', modifier) })
       expect(await settings()).toBeInTheDocument()
       expect(await settingsSection()).toBe('Playback')
-      expect(where()).toBe('/')
+      expect(where()).toBe('/settings/playback')
     })
 
     it('open from the account menu', async () => {
@@ -269,7 +269,7 @@ describe('AppShell', () => {
       await userEvent.click(account)
       await userEvent.click(await screen.findByRole('menuitem', { name: 'Settings' }))
       await userEvent.click(within(await settings()).getByRole('button', { name: 'Close' }))
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Settings' })).not.toBeInTheDocument())
       await waitFor(() => expect(account).toHaveFocus())
 
       const home = screen.getByRole('link', { name: 'Home' })
@@ -277,16 +277,17 @@ describe('AppShell', () => {
       await press(',')
       await settings()
       await userEvent.keyboard('{Escape}')
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Settings' })).not.toBeInTheDocument())
       await waitFor(() => expect(home).toHaveFocus())
     })
 
-    it('open over the home page at /settings', async () => {
+    it('keep the route at /settings', async () => {
       await renderShell('/settings')
       expect(await settings()).toBeInTheDocument()
       expect(await settingsSection()).toBe('Playback')
-      await waitFor(() => expect(where()).toBe('/'))
-      expect(await screen.findByRole('heading', { level: 1, name: 'Listen now', hidden: true })).toBeInTheDocument()
+      expect(where()).toBe('/settings')
+      await userEvent.click(within(await settings()).getByRole('button', { name: 'Library' }))
+      expect(where()).toBe('/settings/library')
     })
 
     it.each([
@@ -300,7 +301,13 @@ describe('AppShell', () => {
     ])('open at %s on %s', async (route, section) => {
       await renderShell(route)
       expect(await settingsSection()).toBe(section)
-      await waitFor(() => expect(where()).toBe('/'))
+      expect(where()).toBe(route)
+    })
+
+    it('opens Security with the result of linking single sign-on', async () => {
+      await renderShell('/settings/security?sso=linked')
+      expect(await settingsSection()).toBe('Security')
+      expect(await within(await settings()).findByText(/Connected. You can sign in with/)).toHaveAttribute('role', 'status')
     })
 
     it('open on Scrobbling and say there that Last.fm sent the browser back connected', async () => {
@@ -308,7 +315,7 @@ describe('AppShell', () => {
       expect(await settingsSection()).toBe('Scrobbling')
       const said = await within(await settings()).findByText('Connected to Last.fm.')
       expect(said.closest('[role="status"]')).not.toBeNull()
-      await waitFor(() => expect(where()).toBe('/'))
+      expect(where()).toBe('/settings?lastfm=connected')
     })
 
     it.each([
@@ -322,7 +329,7 @@ describe('AppShell', () => {
       expect(await within(await settings()).findByText(notice)).toBeInTheDocument()
     })
 
-    it('let Last.fm’s answer go once the dialog closes', async () => {
+    it('let Last.fm’s answer go once the page closes', async () => {
       await renderShell('/settings?lastfm=connected')
       const dialog = await settings()
       expect(await within(dialog).findByText('Connected to Last.fm.')).toBeInTheDocument()
@@ -359,7 +366,7 @@ describe('AppShell', () => {
       await press(',')
       await userEvent.click(within(await settings()).getByRole('button', { name: 'Admin panel' }))
       await waitFor(() => expect(where()).toBe('/admin/library'))
-      expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Settings' })).not.toBeInTheDocument()
     })
 
     it('do not offer the admin panel to a member', async () => {
@@ -560,6 +567,25 @@ describe('AppShell', () => {
       expect(within(sheet).getByText('Previous or next song')).toBeInTheDocument()
     })
 
+    it('can disable letter keys without disabling shortcuts with modifiers', async () => {
+      await renderShell('/settings/appearance')
+      await userEvent.click(await screen.findByRole('switch', { name: 'Single-key shortcuts' }))
+      await userEvent.keyboard('{Escape}q')
+      expect(screen.queryByRole('complementary', { name: 'Queue' })).toBeNull()
+      await press('k')
+      expect(await searchField()).toBeInTheDocument()
+    })
+
+    it('switches between queue and lyrics without leaving the page', async () => {
+      await renderShell('/library')
+      await userEvent.keyboard('q')
+      await userEvent.click(screen.getByRole('tab', { name: 'Lyrics' }))
+      expect(screen.getByRole('tabpanel', { name: 'Lyrics' })).toBeInTheDocument()
+      expect(where()).toBe('/library')
+      await userEvent.keyboard('{ArrowLeft}')
+      expect(await screen.findByRole('tabpanel', { name: 'Queue' })).toBeInTheDocument()
+    })
+
     it('shows and hides the queue with Q, but not while typing', async () => {
       await renderShell()
       await userEvent.keyboard('q')
@@ -739,8 +765,13 @@ describe('AppShell', () => {
         await userEvent.tab()
         expect(queue).toContainElement(document.activeElement as HTMLElement)
       }
+      await userEvent.click(within(queue).getByRole('tab', { name: 'Lyrics' }))
+      for (let i = 0; i < 6; i++) {
+        await userEvent.tab({ shift: true })
+        expect(queue).toContainElement(document.activeElement as HTMLElement)
+      }
       await userEvent.keyboard('{Escape}')
-      expect(screen.queryByRole('dialog', { name: 'Queue' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Lyrics' })).not.toBeInTheDocument()
       expect(screen.getByRole('main').closest('[inert]')).toBeNull()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Queue' })).toHaveFocus())
     })

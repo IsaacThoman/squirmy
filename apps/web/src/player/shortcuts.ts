@@ -32,11 +32,23 @@ const ownsLetters = [
   '[role="menu"]', '[role="menuitem"]', '[role="listbox"]', '[role="option"]', '[role="combobox"]', '[role="tree"]',
 ].join(', ')
 
+const LETTER_KEYS = 'squirmy.singleKeyShortcuts'
+
+export function singleKeyShortcutsEnabled() {
+  try { return localStorage.getItem(LETTER_KEYS) !== 'off' }
+  catch { return true }
+}
+
+export function setSingleKeyShortcuts(enabled: boolean) {
+  try { localStorage.setItem(LETTER_KEYS, enabled ? 'on' : 'off') }
+  catch { /* Storage may be unavailable in a private window. */ }
+}
+
 /** Whether a letter key's press belongs to the focused element rather than the app's shortcuts. */
 export function letterIsTaken(event: Pick<KeyboardEvent, 'target' | 'altKey' | 'ctrlKey' | 'metaKey' | 'defaultPrevented' | 'isComposing'>): boolean {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return true
   const target = event.target instanceof Element ? event.target : null
-  return Boolean(target?.closest(ownsLetters) || target?.closest(ownsAllKeys))
+  return !singleKeyShortcutsEnabled() || Boolean(target?.closest(ownsLetters) || target?.closest(ownsAllKeys))
 }
 
 /** Whether a key press belongs to the focused element rather than the player. */

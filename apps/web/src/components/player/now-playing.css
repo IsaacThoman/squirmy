@@ -254,3 +254,27 @@
     transition: width 240ms ease, margin-inline-end 240ms ease, opacity 180ms ease;
   }
 }
+
+/* A pane shares the full height of the art and transport on a wide screen.
+   The narrow and short-landscape layouts retain their independent controls. */
+@media (width >= 64rem) and (height >= 42rem) {
+  .now-playing-body:has(.now-playing-controls:not([data-pane='art'])) {
+    --cover-side: min(41vw, 34rem, calc(100dvh - 21rem));
+    display: grid;
+    grid-template-columns: var(--cover-side) minmax(0, 36rem);
+    grid-template-rows: minmax(0, 1fr) auto;
+    justify-content: center;
+    align-content: center;
+    gap: 1.5rem clamp(3rem, 7vw, 9rem);
+    padding: 1rem 5vw 2rem;
+
+    .now-playing-stage { display: contents; }
+    .now-playing-art { align-items: end; }
+    .now-playing-details { grid-area: 1 / 2 / 3; }
+    .now-playing-pane { width: 100%; }
+    .now-playing-controls { grid-area: 2 / 1; padding: 0; }
+    .now-playing-transport { flex-wrap: wrap; row-gap: 1.25rem; }
+    .now-playing-transport > :nth-child(2) { order: 0; width: 100%; display: flex; justify-content: center; }
+    .now-playing-transport > :last-child { max-width: 45%; }
+  }
+}

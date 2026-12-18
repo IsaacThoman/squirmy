@@ -304,11 +304,13 @@ await step('search', async () => {
   check('library results come from the server', true)
   // The combined search waits 250 ms for typing to pause. With external lookups off it needs no follow-up.
   check('typing sends one combined search for the whole query', asked.length === 1 && asked[0] === 'server:blue hour', asked.join(', '))
-  // One ranked list, every kind mixed, each row saying what it is: no sections, none named for the library.
+  // A single album match keeps the compact list.
   const rows = await results.getByRole('listitem').allTextContents()
-  check('one list, the album named first, each row saying what it is', /^Blue Hour(Album|EP|Single) · Mira Vale/.test(rows[0] ?? '') && rows.every(row => / · |Artist|Playlist/.test(row)), rows.slice(0, 4).join(' / '))
+  check('the album is ranked first and says what it is', /^Blue Hour(Album|EP|Single) · Mira Vale/.test(rows[0] ?? '') && rows.every(row => / · |Artist|Playlist/.test(row)), rows.slice(0, 4).join(' / '))
+  await page.getByRole('searchbox', { name: 'Search' }).fill('mira')
+  await page.getByRole('list', { name: 'Songs', exact: true }).getByText('Night Swimming', { exact: true }).waitFor()
   const headings = await page.getByRole('main').getByRole('heading', { level: 2 }).allTextContents()
-  check('no sections', headings.length === 0, headings.join(' / '))
+  check('the desktop groups songs beside the top result', headings.includes('Top result') && headings.includes('Songs'), headings.join(' / '))
 })
 
 await step('quick search', async () => {
@@ -431,9 +433,10 @@ await step('lyrics', async () => {
   check('the lines follow the position', later === 'No one around us', later)
   // On a small phone the lines stay in their pane, above the song's title and the controls.
   await page.setViewportSize({ width: 375, height: 667 })
+  await page.getByRole('dialog').getByRole('listbox', { name: 'Lyrics' }).waitFor()
   const fit = await until(() => page.evaluate(() => {
     const box = element => element.getBoundingClientRect()
-    const scroller = box(document.querySelector('[role="listbox"][aria-label="Lyrics"]').parentElement)
+    const scroller = box(document.querySelector('#now-playing-lyrics [role="listbox"]').parentElement)
     const pane = box(document.getElementById('now-playing-lyrics'))
     const title = box(document.querySelector('[role="dialog"] h2.truncate'))
     return { scroller: Math.round(scroller.bottom), pane: Math.round(pane.bottom), title: Math.round(title.top) }
@@ -476,7 +479,7 @@ await step('a second device', async () => {
   await a.page.getByRole('menuitem', { name: 'Settings' }).click()
   await a.page.getByLabel('This browser’s name').fill('E2E Speaker')
   await a.page.getByLabel('This browser’s name').press('Enter')
-  const settings = a.page.getByRole('dialog', { name: 'Settings' })
+  const settings = a.page.getByRole('region', { name: 'Settings' })
   await settings.getByRole('status').filter({ hasText: /^Saved$/ }).waitFor({ timeout: 5000 }).catch(() => { throw new Error('no “Saved” beside the browser’s name') })
   await a.page.keyboard.press('Escape')
   const closed = await settings.waitFor({ state: 'detached', timeout: 2000 }).then(() => true, () => false)

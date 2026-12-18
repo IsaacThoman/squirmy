@@ -1,7 +1,8 @@
 import { artworkText, backdropColor, gradientPixels } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
 import { rgbaToThumbHash } from 'thumbhash'
-import type { ThemeAppearance } from './color-themes'
+import { COLOR_THEMES, type ThemeAppearance } from './color-themes'
+import { mixHex } from './color'
 
 /**
  * A page over a cover's colours, as on iOS: an album, a playlist, a mix, Liked Songs, and Now
@@ -21,6 +22,11 @@ export const BACKDROP_FADE_MS = 600
  */
 export function backdropFlat(artwork: Artwork | null, appearance: ThemeAppearance): string {
   return backdropColor(artwork?.color ?? '', appearance)
+}
+
+// Keep the full strength of the cover for Now Playing. Long lists use a single quieter tone.
+export function collectionTint(color: string, appearance: ThemeAppearance): string {
+  return mixHex(backdropColor(color, appearance), COLOR_THEMES[0][appearance].background, 0.55)
 }
 
 /**

@@ -1,20 +1,23 @@
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
-import { House, Library, PanelLeftOpen, Search } from 'lucide-react'
+import { House, Library, PanelLeftOpen, Search, X } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
-import { NavLink, Outlet, useLocation } from 'react-router'
-import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
 import { ListenTogetherProvider } from '@/components/player/ListenTogether'
 import { MiniPlayer, PlayerBar } from '@/components/player/PlayerBar'
 import { canPopOut, usePopOut } from '@/components/player/pop-out'
 import { toggleMute } from '@/components/player/mute'
-import { QueuePanel } from '@/components/player/Queue'
+import { QueueContent } from '@/components/player/Queue'
+import { LyricsPane } from '@/components/player/Lyrics'
+import { IconButton } from '@/components/ui/icon-button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useMediaQuery } from '@/lib/use-media-query'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
-import { SettingsDialogContext, type SettingsOpenOptions, type SettingsSection } from '@/components/settings/settings-dialog'
+import type { SettingsSection } from '@/components/settings/settings-sections'
 import { useAppearance } from '@/lib/appearance'
-import { artworkVariables, backdropFlat } from '@/lib/backdrop'
+import { artworkVariables, collectionTint } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
@@ -35,8 +38,6 @@ import {
 const PopOutPlayer = lazy(() => import('@/components/player/PopOutPlayer').then(module => ({ default: module.PopOutPlayer })))
 const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(module => ({ default: module.ShortcutsDialog })))
 
-/** `lastFm`: what Last.fm answered, while the dialog it opened stays open. */
-export type SettingsDialogState = { open: boolean; section: SettingsSection; lastFm?: string; sso?: string; onOpenChange: (open: boolean) => void; onSectionChange: (section: SettingsSection) => void }
 /** What the command palette can do to the shell itself, beside what the player does. */
 export type ShellCommands = {
   /** The queue panel, or Now Playing's queue on a phone. */
@@ -65,16 +66,16 @@ type AppShellProps = {
   onLogout: () => void
   /** The dialogs fetch their own data, so the pages render them; the shell says when they are open. */
   renderSearch: (state: SearchDialogState) => ReactNode
-  renderSettings: (state: SettingsDialogState) => ReactNode
 }
 
+type DockPane = 'queue' | 'lyrics'
 type NowPlayingView = { open: boolean; pane: NowPlayingPane }
 
 const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 /** The elements Tab reaches in `root`, in order. */
 function tabbables(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter(element => element.tabIndex >= 0 && !element.closest('[inert]'))
+  return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter(element => element.tabIndex >= 0 && !element.closest('[hidden], [inert]'))
 }
 
 /**
@@ -88,7 +89,9 @@ function keepTabIn(panel: HTMLElement, event: KeyboardEvent) {
   const last = items[items.length - 1]
   const active = document.activeElement
   if (active && !panel.contains(active) && active.closest('[role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]')) return
-  if (event.shiftKey && (active === first || !panel.contains(active))) {
+  // A roving tab list hands focus to its selected tab and skips the list on Shift+Tab.
+  const atStart = active === first || (first.getAttribute('role') === 'tablist' && first.contains(active))
+  if (event.shiftKey && (atStart || !panel.contains(active))) {
     event.preventDefault()
     last.focus()
   } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
@@ -125,8 +128,8 @@ function letterOf(event: KeyboardEvent): string {
  * something plays, and only the parts that show it (`ShellPlayer`, `ShellQueue`, `ShellNowPlaying`,
  * the sidebar's playing marker) render again for it.
  */
-export const AppShell = memo(function AppShell({ user, playlists, folders, likedCount, onPlayPlaylist, onPlayLiked, onLogout, renderSearch, renderSettings }: AppShellProps) {
-  const { pathname } = useLocation()
+export const AppShell = memo(function AppShell({ user, playlists, folders, likedCount, onPlayPlaylist, onPlayLiked, onLogout, renderSearch }: AppShellProps) {
+  const { pathname, state: locationState } = useLocation()
   const frame = useRef<HTMLDivElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
@@ -137,9 +140,12 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const [backdropClaim, setBackdropClaim] = useState<BackdropClaim | null>(null)
   const backdrop = backdropClaim?.artwork ?? null
   const appearance = useAppearance().resolved
-  const onArtwork = useMemo(() => (backdrop ? artworkVariables(appearance, backdropFlat(backdrop, appearance)) as CSSProperties : undefined), [backdrop, appearance])
+  const onArtwork = useMemo(() => (backdrop ? artworkVariables(appearance, collectionTint(backdrop.color ?? '', appearance)) as CSSProperties : undefined), [backdrop, appearance])
   const topBar = useTopBar(mobile ? scroller : null, pathname)
-  const [collapsed, setCollapsed] = useState(readSidebarCollapsed)
+  const tablet = useMediaQuery('(min-width: 768px) and (max-width: 1023.98px)')
+  const [desktopCollapsed, setCollapsed] = useState(readSidebarCollapsed)
+  const [tabletCollapsed, setTabletCollapsed] = useState(true)
+  const collapsed = tablet ? tabletCollapsed : desktopCollapsed
   const [drawerOpen, setDrawerOpen] = useState(false)
   // Only the room the frame leaves the sidebar matters, so resizing the window renders when that changes.
   const [maxWidth, setMaxWidth] = useState(() => sidebarMaxWidth(window.innerWidth))
@@ -157,29 +163,32 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const [tracking, setTracking] = useState(false)
 
   const [searchOpen, setSearchOpen] = useState(false)
-  const [settings, setSettings] = useState<{ open: boolean; section: SettingsSection; lastFm?: string; sso?: string }>({ open: false, section: 'playback' })
-  const [queueOpen, setQueueOpen] = useState(false)
+  const [dock, setDock] = useState<DockPane | null>(null)
   const [nowPlaying, setNowPlaying] = useState<NowPlayingView>({ open: false, pane: 'art' })
+  if (mobile && dock) {
+    if (!nowPlaying.open) setNowPlaying({ open: true, pane: dock })
+    setDock(null)
+  }
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const popOut = usePopOut()
 
-  // One dialog at a time: each shortcut closes the others.
-  const openSettings = useCallback((section: SettingsSection = 'playback', options: SettingsOpenOptions = {}) => {
+  const navigate = useNavigate()
+  const openSettings = useCallback((section: SettingsSection = 'playback') => {
     setDrawerOpen(false)
     setSearchOpen(false)
-    setSettings({ open: true, section, lastFm: options.lastFm, sso: options.sso })
-  }, [])
-  const settingsController = useMemo(() => ({ openSettings }), [openSettings])
+    const inside = pathname.split('/')[1] === 'settings'
+    void navigate(`/settings/${section}`, { replace: inside, state: inside ? locationState : { returnToPage: true } })
+  }, [navigate, pathname, locationState])
   const openSearch = useCallback(() => {
     setDrawerOpen(false)
-    setSettings(current => (current.open ? { ...current, open: false } : current))
     setSearchOpen(true)
   }, [])
 
   const setSidebarCollapsed = useCallback((next: boolean) => {
+    if (tablet) return setTabletCollapsed(next)
     setCollapsed(next)
     writeSidebarCollapsed(next)
-  }, [])
+  }, [tablet])
   const toggleSidebar = useCallback(() => {
     if (mobile) setDrawerOpen(open => !open)
     else setSidebarCollapsed(!collapsed)
@@ -263,7 +272,6 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
       if (event.repeat) return
       if (key === 'k') {
         setDrawerOpen(false)
-        setSettings(current => (current.open ? { ...current, open: false } : current))
         setSearchOpen(open => !open)
       } else if (key === 'f') {
         openSearch()
@@ -280,10 +288,13 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   // The queue's own panel from 768px; below that, and while Now Playing covers the panel, it is a
   // pane of Now Playing.
   const toggleQueue = useCallback(() => {
-    if (!mobile && !nowPlaying.open) return setQueueOpen(open => !open)
+    if (!mobile && !nowPlaying.open) return setDock(current => current === 'queue' ? null : 'queue')
     setNowPlaying(now => (now.open && now.pane === 'queue' ? { ...now, open: false } : { open: true, pane: 'queue' }))
   }, [mobile, nowPlaying.open])
-  const toggleLyrics = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' })), [])
+  const toggleLyrics = useCallback(() => {
+    if (!mobile && !nowPlaying.open) return setDock(current => current === 'lyrics' ? null : 'lyrics')
+    setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' }))
+  }, [mobile, nowPlaying.open])
   const openNowPlaying = useCallback(() => setNowPlaying(now => ({ ...now, open: true })), [])
   const showShortcuts = useCallback(() => {
     setSearchOpen(false)
@@ -292,16 +303,16 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const popOutSupported = canPopOut()
   const commands = useMemo<ShellCommands>(() => ({
     toggleQueue,
-    queueOpen: mobile || nowPlaying.open ? nowPlaying.open && nowPlaying.pane === 'queue' : queueOpen,
+    queueOpen: mobile || nowPlaying.open ? nowPlaying.open && nowPlaying.pane === 'queue' : dock === 'queue',
     toggleLyrics,
-    lyricsOpen: nowPlaying.open && nowPlaying.pane === 'lyrics',
+    lyricsOpen: mobile || nowPlaying.open ? nowPlaying.open && nowPlaying.pane === 'lyrics' : dock === 'lyrics',
     openNowPlaying,
     toggleSidebar,
     openSettings,
     showShortcuts,
     togglePopOut: popOutSupported ? popOut.toggle : undefined,
     poppedOut: popOut.popped !== null,
-  }), [toggleQueue, mobile, nowPlaying, queueOpen, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
+  }), [toggleQueue, mobile, nowPlaying, dock, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
 
   // The open drawer is modal: it takes focus, keeps Tab inside it, closes on Escape and gives focus back.
   const drawerShown = mobile && drawerOpen
@@ -338,14 +349,10 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const onSidebarToggle = useCallback(() => (mobile ? setDrawerOpen(false) : setSidebarCollapsed(!collapsed)), [mobile, collapsed, setSidebarCollapsed])
   const onOpenSettings = useCallback(() => openSettings(), [openSettings])
-  const closeQueue = useCallback(() => setQueueOpen(false), [])
+  const closeQueue = useCallback(() => setDock(null), [])
   const onSearchOpenChange = useCallback((open: boolean) => setSearchOpen(open), [])
-  // Last.fm's answer is for the visit it came back to: closing the dialog lets it go.
-  const onSettingsOpenChange = useCallback((open: boolean) => setSettings(current => ({ ...current, open, lastFm: open ? current.lastFm : undefined, sso: open ? current.sso : undefined })), [])
-  const onSettingsSectionChange = useCallback((section: SettingsSection) => setSettings(current => ({ ...current, section })), [])
 
   return (
-    <SettingsDialogContext value={settingsController}>
       <ListenTogetherProvider>
         <a
           href="#main-content"
@@ -361,7 +368,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
           * The page is drawn edge to edge (viewport-fit=cover); the shell keeps everything clear of
           * a phone's notch and rounded corners. The bottom navigation clears the home indicator.
           */}
-        <div ref={frame} data-shell-frame="" className="relative flex h-dvh overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
+        <div ref={frame} data-shell-frame="" className="relative flex h-dvh overflow-hidden bg-sidebar pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
           {mobile && (
             <button
               type="button"
@@ -405,7 +412,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
           {/* Everything behind the open drawer is inert, and covered while Now Playing fills the viewport. */}
           <PlaybackVisibilityContext value={!nowPlaying.open}>
           <div className="flex min-w-0 flex-1 flex-col" inert={drawerShown}>
-            <div className="relative flex min-h-0 flex-1">
+            <div className="relative flex min-h-0 flex-1 md:mr-2 md:mt-2 md:gap-2">
               {/*
                 * A page with no header bar (an album, an artist, a playlist) has the drawer button
                 * floating over it; once it scrolls, a bar behind the button takes the page's title,
@@ -430,8 +437,6 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                   <PanelLeftOpen aria-hidden className="size-5" />
                 </button>
               )}
-              {/* Behind the page, outside the scroll container, so it stays still while the page scrolls. */}
-              <ArtworkBackdrop artwork={backdrop} appearance={appearance} />
               <main
                 id="main-content"
                 ref={setScroller}
@@ -441,7 +446,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                 // Its own layer: a sticky page header stays under the floating queue's backdrop.
                 // The scroll padding keeps what takes focus clear of a sticky header or the bar above.
                 // It scrolls only up and down: rows that page sideways (rails) scroll inside themselves.
-                className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto overflow-x-hidden text-foreground outline-none [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:1.5rem]"
+                className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto overflow-x-hidden bg-background text-foreground outline-none md:rounded-xl [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:clamp(1.25rem,2.4vw,2.5rem)]"
               >
                 <ScrollContainerContext value={scroller}>
                   <PageBackdropContext value={setBackdropClaim}>
@@ -454,12 +459,12 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                 </ScrollContainerContext>
               </main>
 
-              <QueueDock open={queueOpen} onClose={closeQueue} />
+              <QueueDock pane={dock} onPane={setDock} onClose={closeQueue} />
             </div>
 
             <div ref={bottom} className="shrink-0">
               <OfflineIndicator />
-              <ShellPlayer mobile={mobile} queueOpen={queueOpen} setQueueOpen={setQueueOpen} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
+              <ShellPlayer mobile={mobile} commands={commands} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
               {mobile && <PhoneNavigation />}
             </div>
           </div>
@@ -474,16 +479,14 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
         </LazyDialog>
         {popOut.popped && <PopOutMount target={popOut.popped} />}
         {renderSearch({ open: searchOpen, onOpenChange: onSearchOpenChange, commands })}
-        {renderSettings({ open: settings.open, section: settings.section, lastFm: settings.lastFm, sso: settings.sso, onOpenChange: onSettingsOpenChange, onSectionChange: onSettingsSectionChange })}
       </ListenTogetherProvider>
-    </SettingsDialogContext>
   )
 })
 
 /** The same three destinations, in the same order, as the native tab bars. */
 function PhoneNavigation() {
   return (
-    <nav aria-label="Browse" className="flex border-t border-sidebar-border bg-sidebar pb-[env(safe-area-inset-bottom)]">
+    <nav aria-label="Browse" className="flex bg-sidebar pb-[env(safe-area-inset-bottom)]">
       {([
         ['/', 'Home', House],
         ['/library', 'Library', Library],
@@ -567,8 +570,7 @@ function ShellShortcuts({ commands, onSearch }: { commands: ShellCommands; onSea
 
 type ShellPlayerProps = {
   mobile: boolean
-  queueOpen: boolean
-  setQueueOpen: Dispatch<SetStateAction<boolean>>
+  commands: ShellCommands
   nowPlaying: NowPlayingView
   setNowPlaying: Dispatch<SetStateAction<NowPlayingView>>
   onTogglePopOut?: () => void
@@ -576,7 +578,7 @@ type ShellPlayerProps = {
 }
 
 /** The player along the bottom: the full bar on a desktop, the small one on a phone. */
-function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlaying, onTogglePopOut, poppedOut = false }: ShellPlayerProps) {
+function ShellPlayer({ mobile, commands, nowPlaying, setNowPlaying, onTogglePopOut, poppedOut = false }: ShellPlayerProps) {
   const player = usePlayer()
   const { liked, toggleLike } = useCurrentLike()
   const openNowPlaying = () => setNowPlaying(now => ({ ...now, open: true }))
@@ -587,10 +589,10 @@ function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlayin
       player={player}
       liked={liked}
       onToggleLike={toggleLike}
-      queueOpen={queueOpen}
-      onToggleQueue={() => setQueueOpen(open => !open)}
-      lyricsOpen={nowPlaying.open && nowPlaying.pane === 'lyrics'}
-      onToggleLyrics={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' }))}
+      queueOpen={commands.queueOpen}
+      onToggleQueue={commands.toggleQueue}
+      lyricsOpen={commands.lyricsOpen}
+      onToggleLyrics={commands.toggleLyrics}
       onOpenNowPlaying={openNowPlaying}
       onTogglePopOut={onTogglePopOut}
       poppedOut={poppedOut}
@@ -607,7 +609,11 @@ function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlayin
  * live beside it. Either way, closing it gives focus back to the player's Queue button when focus
  * was in the queue.
  */
-function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
+function QueueDock({ pane, onPane, onClose }: { pane: DockPane | null; onPane: (pane: DockPane) => void; onClose: () => void }) {
+  const open = pane !== null
+  const [lastPane, setLastPane] = useState<DockPane>('queue')
+  if (pane && pane !== lastPane) setLastPane(pane)
+  const active = pane ?? lastPane
   const [present, setPresent] = useState(open)
   if (open && !present) setPresent(true)
   const panel = useRef<HTMLElement>(null)
@@ -637,7 +643,9 @@ function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
       requestAnimationFrame(() => {
         const active = document.activeElement
         if (active && active !== document.body && !element?.contains(active)) return
-        document.querySelector<HTMLElement>('[data-queue-toggle]')?.focus()
+        const trigger = element?.dataset.pane === 'lyrics' ? document.querySelector<HTMLElement>('[data-lyrics-toggle]:enabled') : null
+        const button = trigger ?? document.querySelector<HTMLElement>('[data-queue-toggle]')
+        button?.focus()
       })
     }
   }, [open])
@@ -686,7 +694,8 @@ function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
     />
     <aside
       ref={panel}
-      aria-label="Queue"
+      data-pane={active}
+      aria-label={active === 'queue' ? 'Queue' : 'Lyrics'}
       // Floating, it is a modal dialog; docked, a part of the page.
       role={floating ? 'dialog' : undefined}
       aria-modal={floating && open ? true : undefined}
@@ -696,17 +705,33 @@ function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
       inert={!open}
       data-state={open ? 'open' : 'closed'}
       onAnimationEnd={event => { if (!open && event.target === event.currentTarget) setPresent(false) }}
-      className="absolute inset-y-2 right-2 z-40 hidden w-[22rem] animate-enter overflow-hidden rounded-lg border bg-background shadow-lg data-[state=closed]:animate-exit md:block xl:static xl:z-auto xl:w-[21rem] xl:animate-none xl:rounded-none xl:border-y-0 xl:border-r-0 xl:shadow-none xl:data-[state=closed]:animate-none"
+      className="absolute inset-y-2 right-2 z-40 hidden w-[22rem] animate-enter overflow-hidden rounded-lg border bg-background shadow-lg data-[state=closed]:animate-exit md:block xl:static xl:z-auto xl:w-[21rem] xl:animate-none xl:rounded-xl xl:border-0 xl:shadow-none xl:data-[state=closed]:animate-none"
     >
-      <ShellQueue shown={open} onClose={onClose} />
+      <Tabs className="flex h-full flex-col" value={active} onValueChange={value => onPane(value === 'lyrics' ? 'lyrics' : 'queue')}>
+        <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-3">
+          <TabsList aria-label="Player pane">
+            <TabsTrigger value="queue">Queue</TabsTrigger>
+            <TabsTrigger value="lyrics">Lyrics</TabsTrigger>
+          </TabsList>
+          <IconButton label={`Close ${active}`} tooltip={false} onClick={onClose}><X /></IconButton>
+        </div>
+        <TabsContent value="queue" className="min-h-0 flex-1"><ShellQueue shown={open} pane="queue" /></TabsContent>
+        <TabsContent value="lyrics" className="min-h-0 flex-1"><ShellQueue shown={open} pane="lyrics" /></TabsContent>
+      </Tabs>
     </aside>
     </>
   )
 }
 
 /** Reads the session only while the queue shows. */
-function ShellQueue({ shown, onClose }: { shown: boolean; onClose: () => void }) {
-  return <QueuePanel player={usePlayer()} shown={shown} onClose={onClose} />
+function ShellQueue({ shown, pane }: { shown: boolean; pane: DockPane }) {
+  const player = usePlayer()
+  if (pane === 'lyrics') return (
+    <div className="h-full px-4 [&_[role=option]]:text-xl">
+      <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={shown} />
+    </div>
+  )
+  return <QueueContent player={player} shown={shown} docked className="h-full" />
 }
 
 function ShellNowPlaying({ nowPlaying, setNowPlaying }: Pick<ShellPlayerProps, 'nowPlaying' | 'setNowPlaying'>) {

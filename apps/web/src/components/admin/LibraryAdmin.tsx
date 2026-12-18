@@ -19,7 +19,7 @@ import { DropdownMenu } from '@/components/ui/menu'
 import { formatBytes, formatRelative, formatTotalDuration, plural } from '@/lib/format'
 import { templateExample } from '@/lib/template'
 import { cn } from '@/lib/utils'
-import { AdminHeader, DialogForm, Stat } from './AdminLayout'
+import { AdminHeader, DialogForm } from './AdminLayout'
 import { ManagedConfirmation, ManagedSwitchRow, SwitchRow } from './ManagedSwitch'
 import { useNote } from './note'
 import { cardClass, DataTable, FolderPath, InlineNote, OptionGroup, Panel, Td, Th, Tr } from './Panel'
@@ -142,12 +142,18 @@ export function LibraryAdmin({ roots, stats, cache, openReviews, progress, templ
  */
 function LibraryStatistics({ stats, cache, openReviews, failure }: { stats: LibraryStats | undefined; cache: AcquisitionUsage | undefined; openReviews: number | undefined; failure?: ReactNode }) {
   if (!stats && failure) return failure
-  if (!stats) return <div className="@container"><div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">{[0, 1, 2, 3].map(index => <Skeleton key={index} className="h-24 rounded-xl" />)}</div></div>
-  const states = [
-    { label: 'Identified', count: stats.matched, className: 'bg-primary' },
-    { label: 'In review', count: stats.inReview, className: 'bg-primary/45' },
-    { label: 'From tags only', count: stats.unmatched, className: 'bg-muted-foreground/45' },
-    { label: 'Waiting', count: stats.pending, className: 'bg-muted-foreground/20' },
+  if (!stats) return <Skeleton className="h-40" />
+  const facts: [string, ReactNode][] = [
+    ['Songs', stats.tracks.toLocaleString()],
+    ['Albums', stats.albums.toLocaleString()],
+    ['Artists', stats.artists.toLocaleString()],
+    ['Playing time', stats.durationMs ? formatTotalDuration(stats.durationMs) : '0 min'],
+    ['Files', `${stats.files.toLocaleString()} · ${formatBytes(stats.bytes)}`],
+    ['Identified', stats.files ? `${stats.matched.toLocaleString()} (${Math.round(100 * stats.matched / stats.files)}%)` : '–'],
+    ['From tags only', stats.unmatched.toLocaleString()],
+    ['Waiting', stats.pending.toLocaleString()],
+    ['In review', stats.inReview.toLocaleString()],
+    ['Missing from disk', <span key="missing" className={stats.missing ? 'text-destructive' : undefined}>{stats.missing.toLocaleString()}</span>],
   ]
   return (
     <Panel
@@ -160,36 +166,16 @@ function LibraryStatistics({ stats, cache, openReviews, failure }: { stats: Libr
       )}
     >
       <div className="@container flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
-          <Stat label="Songs" value={stats.tracks.toLocaleString()} detail={`${plural(stats.albums, 'album')} · ${plural(stats.artists, 'artist')}`} />
-          <Stat label="Playing time" value={stats.durationMs ? formatTotalDuration(stats.durationMs) : '0 min'} detail={`${formatBytes(stats.bytes)} · ${plural(stats.files, 'file')}`} />
-          <Stat label="Identified" value={stats.files ? `${Math.round((stats.matched / stats.files) * 100)}%` : '–'} detail={`${stats.matched.toLocaleString()} of ${plural(stats.files, 'file')}`} />
-          <Stat
-            label="Needs review"
-            value={openReviews === undefined ? '–' : openReviews.toLocaleString()}
-            detail={openReviews ? <Link to="/admin/reviews" className="text-primary underline-offset-4 hover:underline">Open the review queue</Link> : 'Nothing waiting'}
-          />
-        </div>
-        {stats.files > 0 && (
-          <div className={cn(cardClass, 'p-4')}>
-            <p className="text-xs text-muted-foreground">Identification of {plural(stats.files, 'file')}</p>
-            <div className="mt-3 flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden>
-              {states.filter(state => state.count > 0).map(state => (
-                <span key={state.label} className={cn('h-full min-w-1.5', state.className)} style={{ flexGrow: state.count }} />
-              ))}
+        <dl className="grid gap-x-12 border-t text-sm @2xl:grid-cols-2">
+          {facts.map(([label, value]) => (
+            <div key={label} className="flex min-h-10 items-center justify-between gap-2 border-b">
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="font-medium tabular">{value}</dd>
             </div>
-            <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-muted-foreground">
-              {states.map(state => (
-                <li key={state.label} className="flex items-center gap-1.5">
-                  <span aria-hidden className={cn('size-2 rounded-full', state.className)} />
-                  {state.label} <span className="font-medium tabular text-foreground">{state.count.toLocaleString()}</span>
-                </li>
-              ))}
-              <li className={cn('flex items-center gap-1.5', stats.missing > 0 && 'text-destructive')}>
-                Missing from disk <span className={cn('font-medium tabular', !stats.missing && 'text-foreground')}>{stats.missing.toLocaleString()}</span>
-              </li>
-            </ul>
-          </div>
+          ))}
+        </dl>
+        {openReviews !== undefined && openReviews > 0 && (
+          <Link to="/admin/reviews" className="self-start text-sm font-medium text-primary hover:underline">Open the review queue ({openReviews.toLocaleString()})</Link>
         )}
         {stats.sonic && stats.sonic.files > 0 && <SonicAnalysis progress={stats.sonic} />}
       </div>
