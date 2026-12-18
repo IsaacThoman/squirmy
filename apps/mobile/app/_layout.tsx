@@ -100,6 +100,7 @@ function Routes() {
   const colors = useColors();
   const { state } = useAccount();
   const restoring = state.status === 'restoring';
+  const nativeAuth = Platform.OS === 'ios' && !Platform.isTV;
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
   const legacySheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
@@ -125,13 +126,13 @@ function Routes() {
     scrollEdgeEffects: noScrollEdgeEffects,
   }), [colors.background]);
 
-  if (restoring) return null;
+  if (restoring && !nativeAuth) return null;
   return <>
     <Stack screenOptions={stackScreenOptions}>
-      <Stack.Protected guard={state.status === 'connect'}>
+      <Stack.Protected guard={state.status === 'connect' || (nativeAuth && (restoring || state.status === 'signIn'))}>
         <Stack.Screen name="connect" options={authOptions} />
       </Stack.Protected>
-      <Stack.Protected guard={state.status === 'signIn'}>
+      <Stack.Protected guard={!nativeAuth && state.status === 'signIn'}>
         <Stack.Screen name="sign-in" options={authOptions} />
       </Stack.Protected>
       <Stack.Protected guard={state.status === 'pending'}>
@@ -145,6 +146,9 @@ function Routes() {
         <Stack.Screen name="track-info" options={trackSheet} />
         <Stack.Screen name="track-credits" options={trackSheet} />
         <Stack.Screen name="add-to-playlist" options={trackSheet} />
+        <Stack.Protected guard={nativeAuth}>
+          <Stack.Screen name="add-account" options={iosFullSheetOptions} />
+        </Stack.Protected>
         <Stack.Screen name="account" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="pair" options={sheet} />
         <Stack.Screen name="settings" options={tall} />

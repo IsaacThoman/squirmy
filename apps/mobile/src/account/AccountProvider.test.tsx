@@ -6,7 +6,7 @@ import type { User } from '@squirmy/contracts';
 import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
 import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
-import { AccountProvider, useAccount } from './AccountProvider';
+import { AccountProvider, AddAccountProvider, useAccount } from './AccountProvider';
 import type { Server } from './server';
 
 const serverA: Server = {
@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   deleteAccount: vi.fn(async () => undefined),
   unauthorized: [] as Array<() => void>,
   loginExternal: vi.fn(),
+  login: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
   initial: null as { server: Server | null; token: string | null; user: typeof userA | null } | null,
@@ -67,6 +68,7 @@ vi.mock('@squirmy/client-core', async original => ({
     return {
       auth: {
         logout: mocks.logout,
+        login: mocks.login,
         deleteAccount: mocks.deleteAccount,
         me: vi.fn(async () => userA),
         setupStatus: vi.fn(async () => ({})),
@@ -124,6 +126,39 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it.each(['cancel', 'back', 'success'])('isolates an Add Account sheet through %s', async outcome => {
+    const close = vi.fn();
+    const result = Promise.withResolvers<{ user: User; token: string }>();
+    mocks.login.mockReturnValueOnce(result.promise);
+    let parent: ReturnType<typeof useAccount>;
+    function Sheet({ children }: React.PropsWithChildren) {
+      parent = useAccount();
+      return parent.state.status === 'signedIn' ? <AddAccountProvider close={close}>{children}</AddAccountProvider> : null;
+    }
+    const view = renderHook(useAccount, { wrapper: ({ children }) => <AccountProvider><Sheet>{children}</Sheet></AccountProvider> });
+    try {
+      await waitFor(() => expect(view.result.current?.state.status).toBe('connect'));
+      act(() => view.result.current.connect(serverB));
+      expect(parent!.state).toMatchObject({ status: 'signedIn', token: 'token-a' });
+      const attempt = view.result.current.signIn('bob', 'secret');
+      await waitFor(() => expect(mocks.login).toHaveBeenCalled());
+      if (outcome === 'cancel') act(() => view.result.current.cancelAdd?.());
+      if (outcome === 'back') act(() => {
+        view.result.current.cancelLogin();
+        view.result.current.addAccount();
+      });
+      await act(async () => {
+        result.resolve({ user: userB, token: 'token-b' });
+        await attempt;
+      });
+      expect(close).toHaveBeenCalledTimes(outcome === 'cancel' ? 1 : 0);
+      expect(parent!.state).toMatchObject({ status: 'signedIn', token: outcome === 'success' ? 'token-b' : 'token-a' });
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('keeps Recently Viewed on switch and sign-out, and forgets only the removed account on disk and in memory', async () => {
     const view = renderHook(useAccount, { wrapper: AccountProvider });
     try {

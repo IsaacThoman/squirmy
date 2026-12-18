@@ -3,7 +3,8 @@ import { ApiError } from '@squirmy/client-core';
 import { DEFAULT_PENDING_MESSAGE } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import { createPortal } from 'react-dom';
+import { Children, isValidElement, useEffect, useState, type ReactNode, type Ref } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Linking } from 'react-native';
 import { PasskeyError } from '../../modules/passkeys';
@@ -22,6 +23,7 @@ const harness = vi.hoisted(() => ({
   passkeys: true,
   glass: true,
   fontScale: 1,
+  keyboardVisible: false,
   platform: 'ios',
   account: {
     accounts: [] as { server: { name: string }; key: string }[],
@@ -37,6 +39,7 @@ const harness = vi.hoisted(() => ({
     signUp: vi.fn(),
     signOut: vi.fn(),
     addAccount: vi.fn(),
+    cancelLogin: vi.fn(),
     cancelAdd: null as (() => void) | null,
   },
   backHandlers: [] as (() => void)[],
@@ -49,7 +52,7 @@ vi.mock('@squirmy/client-core', async original => ({
 vi.mock('react-native', () => ({
   Linking: { openURL: vi.fn() },
   Platform: { get OS() { return harness.platform; }, isTV: false },
-  Keyboard: { isVisible: () => false, addListener: () => ({ remove: vi.fn() }) },
+  Keyboard: { isVisible: () => harness.keyboardVisible, addListener: () => ({ remove: vi.fn() }) },
   KeyboardAvoidingView: ({ children }: Props) => <div>{children}</div>, PlatformColor: (name: string) => name,
   View: ({ children }: Props) => <div>{children}</div>,
   ScrollView: ({ children }: Props) => <div>{children}</div>,
@@ -131,6 +134,14 @@ type FieldProps = Props & {
 };
 
 vi.mock('@expo/ui/swift-ui', () => {
+  // A native push leaves earlier forms mounted but outside the accessible page.
+  function Page({ children, visible }: Props & { visible: boolean }) {
+    useEffect(() => {
+      if (!visible && isValidElement<{ didLeave?: () => void }>(children)) children.props.didLeave?.();
+    }, [visible]);
+    const [container] = useState(() => document.createElement('div'));
+    return <><div ref={node => { if (node && visible) node.append(container); else container.remove(); }} />{createPortal(children, container)}</>;
+  }
   const pass = ({ children }: Props) => <div>{children}</div>;
   const attributes = (props: Props) => Object.assign({}, ...(props.modifiers ?? []));
   // Like Expo, initialize the native buffer once and let both native field types edit it
@@ -146,15 +157,26 @@ vi.mock('@expo/ui/swift-ui', () => {
   return {
     useNativeState: (value: string) => useState<Buffer>(() => ({ value, set(next) { this.value = next; } }))[0],
     SecureField: input('password'), TextField: input('text'),
-    Form: pass, Host: pass, HStack: pass, NavigationStack: pass, RNHostView: pass, Toolbar: Object.assign(pass, { Content: pass }),
-    ToolbarItem: pass, VStack: pass, Spacer: () => null,
+    Form: pass, Host: pass, HStack: pass, NavigationDestination: pass,
+    NavigationStack: ({ path, onPathChange, children }: Props & { path: string[]; onPathChange: (path: string[]) => void }) =>
+      <div data-testid="stack" data-path={path.join('/')}>
+        {path.length > 0 && <button onClick={() => onPathChange(path.slice(0, -1))}>Back</button>}
+        {Children.toArray(children).map((child, index) => <Page key={index} visible={index === path.length}>{child}</Page>)}
+      </div>, RNHostView: pass, Toolbar: Object.assign(pass, { Content: pass }),
+    ToolbarItem: pass,
+    VStack: (props: Props) => {
+      const attrs = attributes(props);
+      return <div data-nav-title={attrs.navigationTitle} data-top-padding={attrs.padding?.top}>{props.children}</div>;
+    }, Spacer: () => null,
     ProgressView: (props: Props) => <span role="progressbar" data-tint={attributes(props).tint} />,
     Picker: (props: Props & { selection: string; onSelectionChange: (kind: string) => void }) =>
       <select aria-label={props.label} value={props.selection} onChange={event => props.onSelectionChange(event.target.value)}>
         <option value="squirmy">Squirmy</option><option value="plex">Plex</option>
       </select>,
-    Section: ({ title, children, footer }: Props & { title?: string; footer?: ReactNode }) =>
-      <section aria-label={title}><div key={String(Boolean(footer))}>{children}</div>{footer}</section>,
+    Section: (props: Props & { title?: string; footer?: ReactNode }) =>
+      <section aria-label={props.title} data-top-margin={attributes(props).listSectionMargins?.length}>
+        <div key={String(Boolean(props.footer))}>{props.children}</div>{props.footer}
+      </section>,
     Text: (props: Props) => {
       const attrs = attributes(props);
       return attrs.accessibilityAddTraits?.includes('isHeader') ? <h1>{props.children}</h1>
@@ -179,7 +201,8 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     accessibilityHidden: mod, accessibilityLabel: mod, autocorrectionDisabled: mod, defaultScrollAnchorForRole: mod,
     fixedSize: (fixedSize: unknown) => ({ fixedSize }), tint: (tint: string) => ({ tint }),
     controlSize: mod, font: mod, frame: mod, kerning: mod, keyboardType: mod, listRowBackground: mod,
-    listRowInsets: mod, minimumScaleFactor: mod, multilineTextAlignment: mod, navigationTitle: mod, onSubmit: mod, padding: mod,
+    listRowInsets: mod, listSectionMargins: (listSectionMargins: unknown) => ({ listSectionMargins }), minimumScaleFactor: mod, multilineTextAlignment: mod,
+    navigationTitle: (navigationTitle: string) => ({ navigationTitle }), onDisappear: mod, onSubmit: mod, padding: (padding: unknown) => ({ padding }),
     pickerStyle: mod, scrollDismissesKeyboard: mod, tag: mod, textContentType: mod, textInputAutocapitalization: mod,
     textSelection: mod, toolbarTitleDisplayMode: mod, truncationMode: mod,
   };
@@ -203,6 +226,7 @@ beforeEach(() => {
   harness.glass = true;
   harness.passkeys = true;
   harness.fontScale = 1;
+  harness.keyboardVisible = false;
   vi.clearAllMocks();
   harness.backHandlers = [];
   harness.account.signIn.mockReset();
@@ -224,6 +248,58 @@ function field(label: string) {
 }
 
 describe('Sign-in actions', () => {
+  it('keeps Connect beneath Sign In and changes server from a nested registration', () => {
+    harness.account.state = { status: 'signIn', server: { ...server, newAccounts: 'approval' } };
+    wrap(<ConnectScreen />);
+    expect(screen.getByTestId('stack').dataset.path).toBe('signIn');
+    fireEvent.click(screen.getByText('Create an Account'));
+    expect(screen.getByTestId('stack').dataset.path).toBe('signIn/register');
+    fireEvent.click(screen.getByText('Change'));
+    expect(harness.account.addAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops redundant top spacing under the navigation bar and moves the title into it while typing', () => {
+    harness.account.state = { status: 'signIn', server };
+    const { container, unmount } = wrap(<ConnectScreen />);
+    expect(container.querySelector('[data-top-margin="0"]')).not.toBeNull();
+    expect(container.querySelector('[data-top-padding="0"]')).not.toBeNull();
+    expect(screen.getByRole('heading', { name: 'Sign In' })).toBeTruthy();
+    expect(container.querySelector('[data-nav-title="Sign In"]')).toBeNull();
+    unmount();
+
+    harness.keyboardVisible = true;
+    const typing = wrap(<ConnectScreen />);
+    expect(screen.queryByRole('heading', { name: 'Sign In' })).toBeNull();
+    expect(typing.container.querySelector('[data-nav-title="Sign In"]')).not.toBeNull();
+  });
+
+  it('pops a library choice and cancels its unused session', async () => {
+    const cancel = vi.fn();
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'jellyfin' } };
+    harness.account.signIn.mockResolvedValueOnce({ choose: { libraries: [{ id: '1', name: 'Records' }], cancel } });
+    wrap(<ConnectScreen />);
+    fireEvent.click(primaryAction('Sign In'));
+    await screen.findByText('Records');
+    expect(screen.getByTestId('stack').dataset.path).toBe('signIn/library');
+    fireEvent.click(screen.getByText('Back'));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(field('Password').value).toBe('');
+  });
+
+  it('pops an expired challenge with an explanation on the password page', async () => {
+    harness.account.state = { status: 'signIn', server };
+    harness.account.signIn.mockResolvedValueOnce({ twoFactor: 'private challenge' });
+    harness.account.signInWithCode.mockRejectedValueOnce(new ApiError(401, 'invalid_challenge', 'Expired'));
+    wrap(<ConnectScreen />);
+    fireEvent.change(field('Password'), { target: { value: 'secret' } });
+    fireEvent.click(primaryAction('Sign In'));
+    fireEvent.change(await screen.findByLabelText('Authentication code'), { target: { value: '123456' } });
+    expect(screen.getByTestId('stack').dataset.path).toBe('signIn/code');
+    fireEvent.click(primaryAction('Verify'));
+    await screen.findByText(/took too long/);
+    expect(field('Password').value).toBe('');
+  });
+
   it.each([true, false])('groups secondary sign-in methods below the only prominent button (glass %s)', glass => {
     harness.glass = glass;
     harness.account.state = { status: 'signIn', server: { ...server, ssoName: 'Example', passkeysAvailable: true } };
@@ -441,10 +517,10 @@ describe('Connect to Server', () => {
     fireEvent.click(primaryAction('Link with Plex'));
     await screen.findByText('ABCD');
     expect(screen.getByText('Waiting for approval…')).toBeTruthy();
-    expect(screen.queryByText('Back')).toBeNull();
+    expect(screen.getByTestId('stack').dataset.path).toBe('plex');
     fireEvent.click(primaryAction('Open Plex'));
     expect(Linking.openURL).toHaveBeenCalledWith('https://plex.tv/link/?pin=ABCD');
-    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(screen.getByText('Back'));
     expect(primaryAction('Link with Plex')).toBeTruthy();
   });
 });
@@ -474,13 +550,26 @@ describe('SignInScreen 2FA invalid code clearing', () => {
     expect((codeInput as HTMLInputElement).value).toBe('');
     expect((screen.getByRole('button', { name: 'Verify' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(codeInput, { target: { value: '654321' } });
-    fireEvent.click(screen.getByText('Back to Sign In'));
+    fireEvent.click(screen.getByText('Back'));
     expect((screen.getByLabelText('Username') as HTMLInputElement).value).toBe('alice');
     expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('');
   });
 });
 
 describe('PendingScreen', () => {
+  it('removes the whole stack on approval during deletion without presenting a sheet', async () => {
+    harness.account.state = { status: 'pending', server, user: { id: 'u1', username: 'alice', role: 'pending' }, token: 't1' };
+    const client = new QueryClient();
+    const view = () => <QueryClientProvider client={client}><PendingScreen /></QueryClientProvider>;
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByText('Delete Account'));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'secret' } });
+    harness.account.state = { ...harness.account.state, status: 'signedIn' };
+    rerender(view());
+    expect(screen.queryByTestId('stack')).toBeNull();
+    expect(screen.queryByLabelText('Password')).toBeNull();
+  });
+
   it('restores a legacy pending account without a pendingMessage', () => {
     const user = { id: 'u1', username: 'alice', role: 'pending' };
     const saved = parseAccounts(JSON.stringify({
@@ -512,7 +601,7 @@ describe('PendingScreen', () => {
     expect(link.dataset.role).toBe('destructive');
     fireEvent.click(link);
     expect(screen.getByRole('heading', { name: 'Delete Account' })).toBeTruthy();
-    expect(harness.backHandlers).toHaveLength(1);
+    expect(screen.getByTestId('stack').dataset.path).toBe('delete');
     await screen.findByText('Enter your password to confirm.');
     const submit = primaryAction('Delete Account') as HTMLButtonElement;
     expect(submit.dataset.tint).toBe('#C42B2B');
@@ -524,7 +613,7 @@ describe('PendingScreen', () => {
     fireEvent.click(submit);
     expect(showAlert).toHaveBeenCalledWith('Delete your account on Home Server?', 'This can’t be undone.', expect.any(Array));
 
-    act(() => { harness.backHandlers[0]!(); });
+    fireEvent.click(screen.getByText('Back'));
     expect(screen.getByRole('heading', { name: 'Waiting for Approval' })).toBeTruthy();
     expect(harness.backHandlers).toHaveLength(0);
   });
@@ -548,13 +637,15 @@ describe('external account sign-in', () => {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Link with Plex' })); });
       expect(screen.getByText('ABCD')).toBeTruthy();
       await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(screen.getByTestId('stack').dataset.path).toBe('plex/servers');
       fireEvent.click(screen.getByText(/local.test/));
       const signal = harness.account.linkPlex.mock.calls[0]![1] as AbortSignal;
-      fireEvent.click(screen.getByText('Cancel'));
+      fireEvent.click(screen.getByText('Cancel Connection'));
       expect(signal.aborted).toBe(true);
       await act(async () => { fireEvent.click(screen.getByText(/remote.test/)); });
       await act(async () => { stalled.reject(new Error('cancelled')); });
       expect(screen.getByRole('button', { name: 'Change Server' })).toBeTruthy();
+      expect(screen.getByTestId('stack').dataset.path).toBe('plex/servers/library');
       fireEvent.click(screen.getByText('Concerts'));
       expect(select).toHaveBeenCalledWith('2');
       expect(poll).toHaveBeenCalledTimes(1);
@@ -619,9 +710,10 @@ describe('external account sign-in', () => {
     wrap(<SignInScreen />);
     fireEvent.click(screen.getByText('Use Quick Connect'));
     await screen.findByText('123456');
+    expect(screen.getByTestId('stack').dataset.path).toBe('signIn/quick');
     expect(screen.getByText('Waiting for approval…')).toBeTruthy();
     expect(screen.queryByText('Back to Sign In')).toBeNull();
-    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(screen.getByText('Back'));
     expect(screen.getByLabelText('Password')).toBeDefined();
     expect(harness.account.signIn).not.toHaveBeenCalled();
     expect(poll).not.toHaveBeenCalled();

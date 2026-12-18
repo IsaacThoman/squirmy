@@ -197,3 +197,12 @@ const styles = StyleSheet.create({
   serverText: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 170 },
   change: { marginLeft: 'auto' },
 });
+
+// Only the iOS form hosts a SwiftUI stack. Android handles Back with SystemBack.
+export function AuthStack({ children }: { path: string[]; onBack: (depth: number) => void; children: ReactNode }) {
+  return children;
+}
+
+export function AuthDestination({ children }: { value: string; children: ReactNode; didLeave: () => void }) {
+  return children;
+}
