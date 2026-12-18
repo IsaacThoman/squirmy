@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
 import { useIsFocused, useRouter } from 'expo-router';
+import { useRef } from 'react';
 import { Platform } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { useUserSettings } from '../data/queries';
@@ -34,7 +35,11 @@ export function useAccountSheet() {
   const others = accounts.filter(account => !account.current);
   // The sheet closes first, and the account goes once it is off screen: otherwise the next
   // screen appears beneath a sheet still showing this account while it slides away.
+  // Guard against double-taps during the 400ms dismissal so closeSheet and perform run at most once.
+  const leaving = useRef(false);
   const leave = (perform: () => void) => () => {
+    if (leaving.current) return;
+    leaving.current = true;
     closeSheet(router);
     setTimeout(perform, dismissMs);
   };

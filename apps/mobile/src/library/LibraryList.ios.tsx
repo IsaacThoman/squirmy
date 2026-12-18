@@ -68,7 +68,7 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
     return built;
   }, [columns, gap, groups, markOf, mode, source, tileSize, viewerId]);
   const songRows = rows.ids.get(ids.songs);
-  const { snapshot, data } = useMemo(() => {
+  const { snapshot, browseItems } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
     for (const { group, section } of collections) {
       if (group.title && group.items.length) parts.push(titleSection(`title:${group.id}`, { title: group.title, top: groupTop }, gutter));
@@ -86,9 +86,10 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
     ];
     return {
       snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
-      data: { ...built.items, ...rows.items },
+      browseItems: built.items,
     };
-  }, [bottomInset, collections, rows.items, showSongHeading, songRows]);
+  }, [bottomInset, collections, showSongHeading, songRows]);
+  const data = useMemo(() => ({ ...browseItems, ...rows.items }), [browseItems, rows.items]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => new Map(groups.flatMap(group => group.items.map(item => [item.key, item] as const))), [groups]);

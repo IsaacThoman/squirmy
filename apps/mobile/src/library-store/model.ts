@@ -97,6 +97,7 @@ export class LibraryIndex {
   private libraryVersion = 0;
   private likedOrder: { version: number; size: number; value: SyncLike[] } | null = null;
   private localPlays: ReadonlyMap<string, string> = new Map();
+  private localPins: ReadonlyMap<string, boolean> = new Map();
   private readonly composed = new Map<string, Composed<unknown>>();
   private readonly detailComposed = new Map<string, Composed<unknown>>();
   private readonly listeners = new Set<() => void>();
@@ -421,6 +422,10 @@ export class LibraryIndex {
     this.localPlays = plays;
   }
 
+  setLocalPins(pins: ReadonlyMap<string, boolean>): void {
+    this.localPins = pins;
+  }
+
   // Pages out.
 
   private keepDetail<T>(key: string, entry: Composed<T>): T {
@@ -556,15 +561,25 @@ export class LibraryIndex {
     const v3 = this.artists.size;
     const v4 = this.playlists.size + this.mixes.size;
     const cached = this.composed.get(key) as Composed<readonly LibraryItem[]> | undefined;
-    if (cached && cached.from[0] === library && cached.from[1] === this.localPlays && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3 && cached.v4 === v4) return cached.value;
+    if (cached && cached.from[0] === library && cached.from[1] === this.localPlays && cached.from[2] === this.localPins && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3 && cached.v4 === v4) return cached.value;
     const order = library.order[sort] ?? [];
-    const recent = sort === 'played' ? [...this.localPlays.keys()].reverse().filter(id => order.includes(id)) : [];
+    let effectivePins = library.pins;
+    let baseOrder = order;
+    if (this.localPins.size) {
+      const keptPins = library.pins.filter(id => this.localPins.get(id) !== false);
+      const addedPins = [...this.localPins.entries()].filter(([, pinned]) => pinned).map(([id]) => id).reverse().filter(id => !keptPins.includes(id));
+      effectivePins = [...addedPins, ...keptPins];
+      const pinSet = new Set(effectivePins);
+      const unpinned = library.pins.filter(id => this.localPins.get(id) === false && !order.includes(id));
+      baseOrder = [...unpinned, ...order.filter(id => !pinSet.has(id))];
+    }
+    const recent = sort === 'played' ? [...this.localPlays.keys()].reverse().filter(id => baseOrder.includes(id)) : [];
     const ids = recent.length
-      ? [...library.pins, ...recent, ...order.filter(id => !this.localPlays.has(id))]
-      : [...library.pins, ...order];
-    const pins = new Set(library.pins);
+      ? [...effectivePins, ...recent, ...baseOrder.filter(id => !this.localPlays.has(id))]
+      : [...effectivePins, ...baseOrder];
+    const pins = new Set(effectivePins);
     const rows = ids.map(id => this.albums.get(id) ?? this.artists.get(id) ?? this.playlists.get(id) ?? this.mixes.get(id) ?? id);
-    return this.compose(key, [library, this.localPlays, ...rows], v1, v2, v3, v4, () => rows.flatMap((row, index): LibraryItem[] => {
+    return this.compose(key, [library, this.localPlays, this.localPins, ...rows], v1, v2, v3, v4, () => rows.flatMap((row, index): LibraryItem[] => {
       const id = ids[index]!;
       const playedAt = this.localPlays.get(id) ?? library.playedAt[id] ?? null;
       const pinned = pins.has(id);

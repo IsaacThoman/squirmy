@@ -65,8 +65,10 @@ export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
     case 'signedIn':
       return state.status === 'signIn' ? session(event.server ?? state.server, event.token, event.user) : state;
     case 'userLoaded':
-      // An approval moves the waiting screen into the app.
-      return hasSession(state) ? session(state.server, state.token, event.user) : state;
+      // An approval moves the waiting screen into the app; skip replacing state when nothing changed.
+      return hasSession(state) && !sameUser(state.user, event.user)
+        ? session(state.server, state.token, event.user)
+        : state;
     case 'serverLoaded':
       return (state.status === 'signIn' || hasSession(state)) && state.server.url === event.server.url
         && !sameServer(state.server, event.server)
@@ -88,6 +90,15 @@ export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
     case 'switching':
       return { status: 'restoring' };
   }
+}
+
+function sameUser(a: User, b: User): boolean {
+  return a.id === b.id && a.username === b.username && a.displayName === b.displayName
+    && a.role === b.role && a.canUpload === b.canUpload && a.canAcquire === b.canAcquire
+    && a.createdAt === b.createdAt && a.disabled === b.disabled && a.email === b.email
+    && a.explicitRestricted === b.explicitRestricted && a.allowsExplicit === b.allowsExplicit
+    && a.blockedArtistIds.length === b.blockedArtistIds.length
+    && a.blockedArtistIds.every((id, index) => id === b.blockedArtistIds[index]);
 }
 
 function sameServer(a: Server, b: Server): boolean {

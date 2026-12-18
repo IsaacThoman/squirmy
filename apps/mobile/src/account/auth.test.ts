@@ -91,9 +91,10 @@ describe('reduceAuth', () => {
     expect(run(signedIn, { type: 'serverLoaded', server: on })).toEqual({ ...signedIn, server: on });
   });
 
-  it('updates the user while signed in and ignores stray events elsewhere', () => {
+  it('updates the user while signed in, keeps state identity when unchanged, and ignores stray events elsewhere', () => {
     const renamed = { ...user, displayName: 'Ada' };
     expect(run(signedIn, { type: 'userLoaded', user: renamed })).toEqual({ ...signedIn, user: renamed });
+    expect(run(signedIn, { type: 'userLoaded', user: { ...user, blockedArtistIds: [...user.blockedArtistIds] } })).toBe(signedIn);
     const connect: AuthState = { status: 'connect', previous: null };
     for (const event of [
       { type: 'signedIn', token: 'x', user }, { type: 'userLoaded', user }, { type: 'unauthorized', token: 'x' }, { type: 'signedOut' },

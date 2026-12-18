@@ -10,7 +10,7 @@ import { titleCase } from './dialogButtons';
 import { isAccessibilitySize } from './fontScale';
 import { JamContent } from './ListenTogetherSheet';
 import { TrackCover, Symbol } from './native/Controls';
-import { useEqualizerAvailable, usePlaybackState } from './playback';
+import { useEqualizerAvailable, useJam, usePlaybackState } from './playback';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring } from './player/detach';
 import { guestCount, jamDescription, useJamRun } from './player/jam';
 import { whereItPlays } from './player/session';
@@ -147,7 +147,7 @@ function SystemVolumeRow({ label }: { label: string }) {
 }
 
 function ListenTogetherRows() {
-  const { jam } = usePlaybackState();
+  const jam = useJam();
   const { push } = useSheetNavigation();
   const { busy, failure, run } = useJamRun();
   if (jam) return <SheetRows title="Listen Together">

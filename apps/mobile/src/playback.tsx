@@ -1096,14 +1096,34 @@ export function useTrackLoading(trackId: string | undefined): LoadingPhase {
   });
 }
 
+/** Shared AppState store so every `useAppActive()` caller shares a single native listener. */
+let appActive = AppState.currentState === 'active';
+const appActiveListeners = new Set<() => void>();
+let appActiveSub: ReturnType<typeof AppState.addEventListener> | null = null;
+function subscribeAppActive(listener: () => void): () => void {
+  appActiveListeners.add(listener);
+  if (!appActiveSub) {
+    appActive = AppState.currentState === 'active';
+    appActiveSub = AppState.addEventListener('change', status => {
+      const next = status === 'active';
+      if (next === appActive) return;
+      appActive = next;
+      for (const notify of [...appActiveListeners]) notify();
+    });
+  }
+  return () => {
+    appActiveListeners.delete(listener);
+    if (appActiveListeners.size === 0 && appActiveSub) {
+      appActiveSub.remove();
+      appActiveSub = null;
+    }
+  };
+}
+const getAppActive = () => appActive;
+
 /** Whether the app is on screen (not in the background or the app switcher). */
 export function useAppActive(): boolean {
-  const [active, setActive] = useState(AppState.currentState === 'active');
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', status => setActive(status === 'active'));
-    return () => subscription.remove();
-  }, []);
-  return active;
+  return useSyncExternalStore(subscribeAppActive, getAppActive, getAppActive);
 }
 
 /**
@@ -1134,11 +1154,11 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
     const at = Date.now();
     return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
   });
-  // Android: a new song's clock is read in the render that shows the song, not in the effect after
-  // it, so its progress never shows the song before's (full, at a natural end) under the new
-  // title and colour for the frames that effect takes on a busy song change.
+  // Read a new song's clock synchronously on the render that shows it so its progress never
+  // shows the previous song's position for a frame while the effect runs, allowing Scrubber to
+  // stay mounted across track changes without tearing down its native views.
   const [song, setSong] = useState(() => songKey(key));
-  if (Platform.OS === 'android' && songKey(key) !== song) {
+  if (songKey(key) !== song) {
     setSong(songKey(key));
     setClock(() => ({ positionMs: runtime?.seeks.position() ?? 0, at: Date.now(), rate: moving ? rate : 0, durationMs }));
   }

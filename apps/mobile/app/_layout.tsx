@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { DynamicColorIOS, Platform, PlatformColor } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -119,9 +119,15 @@ function Routes() {
     if (Platform.OS === 'ios' && !Platform.isTV) (require('../modules/menus') as typeof import('../modules/menus')).setWindowTint(colors.accent);
   }, [colors.accent]);
 
+  const stackScreenOptions = useMemo(() => ({
+    headerShown: false,
+    contentStyle: { backgroundColor: colors.background },
+    scrollEdgeEffects: noScrollEdgeEffects,
+  }), [colors.background]);
+
   if (restoring) return null;
   return <>
-    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, scrollEdgeEffects: noScrollEdgeEffects }}>
+    <Stack screenOptions={stackScreenOptions}>
       <Stack.Protected guard={state.status === 'connect'}>
         <Stack.Screen name="connect" options={authOptions} />
       </Stack.Protected>

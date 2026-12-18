@@ -1,6 +1,6 @@
 import { queryKeys, type AlbumDetail, type MixDetail, type PlaylistDetail } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { useEffect, useMemo, useRef, type PropsWithChildren } from 'react';
 import { useAccount, type Api } from '../account/AccountProvider';
 import { accountKey } from '../account/accounts';
 import { useRealtime } from '../data/realtime';
@@ -12,18 +12,14 @@ import { LibraryStore } from './store';
 
 
 /**
- * How long after an account opens its saved library is read: the first screen draws
- * without it, and pages need it only once someone opens one.
+ * Roots of the invalidations that move what the store keeps.
  */
-const startDelayMs = 1500;
-
-/** Roots of the invalidations that move what the store keeps. */
 const syncedRoots = new Set(['library', 'likes', 'playlists']);
 
 /**
- * Runs the signed-in account's `LibraryStore`: reads it after the first screen, asks for
- * changes whenever the socket connects or a message says the store is behind, and patches
- * it with what the socket sends (hearts from this device too, through `applyChanges`).
+ * Runs the signed-in account's `LibraryStore`: reads it right after the first frame paints,
+ * asks for changes whenever the socket connects or a message says the store is behind, and
+ * patches it with what the socket sends (hearts from this device too, through `applyChanges`).
  */
 export function LibraryStoreProvider({ children }: PropsWithChildren) {
   const { state, api } = useAccount();
@@ -33,31 +29,34 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   // The client changes with the token; the store stays the account's.
   const apiRef = useRef<Api | null>(api);
   apiRef.current = state.status === 'signedIn' ? api : null;
-  const [store, setStore] = useState<LibraryStore | null>(null);
 
-  useEffect(() => {
-    if (!account) return;
+  const store = useMemo(() => {
+    if (!account) return null;
     const sync = () => {
       const current = apiRef.current;
       if (!current) throw new Error('Signed out');
       return current.sync;
     };
-    const next = new LibraryStore({
+    return new LibraryStore({
       snapshot: query => sync().snapshot(query),
       changes: query => sync().changes(query),
       tracks: body => sync().tracks(body),
       rows: body => sync().rows(body),
     }, libraryStorage(account));
-    const detach = attachLibraryStore(queryClient, next);
-    setStore(next);
-    const timer = setTimeout(() => void next.start(), startDelayMs);
+  }, [account]);
+
+  useEffect(() => {
+    if (!store) return;
+    const detach = attachLibraryStore(queryClient, store);
+    // Start loading SQLite right after the first frame so Library and Search have local data ready
+    // before the user switches tabs, without blocking the initial Home paint.
+    const frame = requestAnimationFrame(() => void store.start());
     return () => {
-      clearTimeout(timer);
-      next.stop();
+      cancelAnimationFrame(frame);
+      store.stop();
       detach();
-      setStore(current => (current === next ? null : current));
     };
-  }, [account, queryClient]);
+  }, [queryClient, store]);
 
   // Messages missed while the socket was down are in the changes since the store's position.
   useEffect(() => {

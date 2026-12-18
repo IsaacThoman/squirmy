@@ -6,7 +6,7 @@ import {
   listRowBackground, listRowInsets, menuIndicator, minimumScaleFactor, multilineTextAlignment, onSubmit as onSubmitModifier,
   keyboardType, submitLabel, textInputAutocapitalization, tint, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
-import { useContext, useEffect, useRef, type ReactNode } from 'react';
+import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { SystemVolumeSlider } from '../modules/now-playing';
 import { BrandMark } from './BrandMark';
@@ -233,7 +233,7 @@ export function SheetAction({ title, disabled, confirms, secondary, onPress }: S
   const run = useRef(onPress);
   run.current = onPress;
   const toolbar = Boolean(confirms && setConfirm);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!toolbar) return;
     setConfirm?.({ title, disabled, run });
     return () => setConfirm?.(null);

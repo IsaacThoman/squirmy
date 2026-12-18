@@ -4,7 +4,7 @@ import { ListSlot, Lists, NativeList, type ListItem, type ListSection, type List
 import { useArtworkSources } from '../data/artwork';
 import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
-import { coverArt, collectionTile, noteSection, rowsSection } from '../native/browseList';
+import { BrowseItemCache, noteSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
@@ -46,18 +46,22 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const songSections = useMemo(() => runs.flatMap(run => run.kind !== 'songs' ? [] : [{
     id: run.id,
     songs: {
-      // An earlier search's results, faded, offer no swipe actions.
-      ...songs, tracks: run.tracks, noSwipes: stale, kind: mixed ? songs.kind : undefined,
+      // An earlier search's results offer no swipe actions only once faded, avoiding per-keystroke rewrites.
+      ...songs, tracks: run.tracks, noSwipes: faded, kind: mixed ? songs.kind : undefined,
       onPlay: index => songs.onPlay(run.start + index),
       ...songs.onUnavailable ? { onUnavailable: (index: number) => songs.onUnavailable?.(run.start + index) } : {},
       ...songs.onContinue ? { onContinue: (index: number) => songs.onContinue?.(run.start + index) } : {},
     } satisfies SongListProps,
-  }]), [mixed, runs, songs, stale]);
+  }]), [faded, mixed, runs, songs]);
   const rows = useNativeSongRows(songSections);
 
-  const { snapshot, data } = useMemo(() => {
+  const itemCache = useRef<BrowseItemCache | null>(null);
+  itemCache.current ??= new BrowseItemCache();
+  const { snapshot, browseItems } = useMemo(() => {
+    const cache = itemCache.current!;
+    cache.begin();
     const sections: ListSection[] = [{ id: 'header', kind: 'collection', items: [], slot: 'header' }];
-    const items: Record<string, ListItem> = { ...rows.items };
+    const items: Record<string, ListItem> = {};
     for (const run of runs) {
       if (run.kind === 'songs') {
         // Song rows start where song lists do and end on the gutter, among rows that stand on it.
@@ -72,16 +76,18 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
       }
       const tiles = run.items.map(item => {
         const collection = collectionDim(resultCollection(item, link));
-        const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection), viewerId });
-        return stale ? { ...tile, disabled: true } : tile;
+        const tile = cache.tile(run.id, collection, { size: resultCover, radius: 8, source, mark: markOf(collection), viewerId, menu: menuFor(item).length > 0 });
+        return faded ? { ...tile, disabled: true } : tile;
       });
-      const built = rowsSection(run.id, tiles, { size: resultCover, inset: gutter, trailing: rowsEnd });
+      const built = cache.rowsSection(run.id, tiles, { size: resultCover, inset: gutter, trailing: rowsEnd });
       sections.push(...built.sections);
       Object.assign(items, built.items);
     }
+    cache.finish();
     sections.push({ id: 'footer', kind: 'collection', items: [], slot: 'footer' });
-    return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, data: items };
-  }, [bottomInset, collectionDim, link, markOf, menuFor, rows.ids, rows.items, rowsEnd, runs, source, stale, viewerId]);
+    return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, browseItems: items };
+  }, [bottomInset, collectionDim, faded, link, markOf, menuFor, rows.ids, rowsEnd, runs, source, viewerId]);
+  const data = useMemo(() => ({ ...browseItems, ...rows.items }), [browseItems, rows.items]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => {
@@ -102,17 +108,17 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   });
   const { onAction: onSongAction, onMenuRequest: onSongMenuRequest, onVisibleRange: onSongVisibleRange } = rows;
   const onAction = useCallback<NativeListProps['onAction']>(event => {
-    // An earlier search's results, faded, neither play nor open.
-    if (stale) return;
+    // An earlier search's results stop responding once faded; full-opacity results remain tappable.
+    if (faded) return;
     if (!onSongAction(event.nativeEvent)) browse.onAction(event);
-  }, [browse, onSongAction, stale]);
+  }, [browse, faded, onSongAction]);
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
-    if (stale) {
+    if (faded) {
       void Lists?.provideMenu(event.nativeEvent.request, '[]');
       return;
     }
     if (!onSongMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
-  }, [browse, onSongMenuRequest, stale]);
+  }, [browse, faded, onSongMenuRequest]);
   const last = snapshot.sections.at(-2);
   // The next page loads as the end of the results comes near.
   const loadNearEnd = useCallback((ranges: VisibleRanges) => {

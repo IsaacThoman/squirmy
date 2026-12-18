@@ -15,10 +15,12 @@ export function playlistsShown(playlists: readonly PlaylistSummary[], { folder, 
 }
 
 /** Pinned first, most recently pinned first as the server lists the pins, then the rest in their order. */
-export function pinnedFirst<T extends { key: string }>(
+export function pinnedFirst<T extends { key: string; pinned?: boolean }>(
   items: readonly T[], pins: ReadonlySet<string>, playedOrder?: ReadonlyMap<string, number>,
 ): (T & { pinned: boolean })[] {
   const position = (key: string) => playedOrder?.get(key) ?? Number.MAX_SAFE_INTEGER;
-  return items.map(item => ({ ...item, pinned: pins.has(item.key) }))
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || position(a.key) - position(b.key));
+  return items.map(item => {
+    const pinned = pins.has(item.key);
+    return item.pinned === pinned ? (item as T & { pinned: boolean }) : { ...item, pinned };
+  }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || position(a.key) - position(b.key));
 }

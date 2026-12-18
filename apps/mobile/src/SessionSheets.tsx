@@ -24,7 +24,7 @@ import { useAudioRoute } from './player/useAudioRoute';
 import { useVolumeSlider } from './player/volume';
 import NowPlaying, { OutputSwitcher, SystemVolumeSlider, type WindowRect } from '../modules/now-playing';
 import {
-  SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
+  SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetLoading, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
 } from './SheetUI';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from './player/trackInfo';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring, moveFailure, separateRows } from './player/detach';
@@ -202,7 +202,7 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
   const { offline } = useRealtime();
   const viewer = useViewer();
   const run = useRunTrackAction(true);
-  if (!track) return <Sheet title="Track options" />;
+  if (!track) return <Sheet title="Track options"><SheetLoading label="Loading track options" /></Sheet>;
   return (
     <Sheet title="Track options">
       <TrackSummary track={track} subtitle={!playable ? `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}` : undefined} />
@@ -226,11 +226,12 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
 export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: string }) {
   const track = useTrack(id, albumId || null);
   const { open } = useTrackActionRunner(true);
+  if (!track) return <Sheet title="Credits"><SheetLoading label="Loading credits" /></Sheet>;
   return (
     <Sheet title="Credits">
-      <TrackSummary track={track} subtitle={track?.artistCredit} />
+      <TrackSummary track={track} subtitle={track.artistCredit} />
       <SheetRows>
-        {creditEntries(track ?? {}).map(credit => <SheetRow key={credit.key} title={credit.name}
+        {creditEntries(track).map(credit => <SheetRow key={credit.key} title={credit.name}
           subtitle={credit.role} icon="music.mic" onPress={() => {
             void Haptics.selectionAsync();
             open({ id: 'artist', title: credit.name, icon: 'music.mic', page: { page: 'artist', id: credit.artistId } });
@@ -283,8 +284,11 @@ function TrackVersionsSection({ trackId, albumId, playing }: { trackId: string; 
   const [picking, setPicking] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const open = useOpenRef();
-  // Another song started under the sheet: what failed was about the last one.
-  useEffect(() => setFailure(null), [trackId]);
+  // Another song started under the sheet: reset in-flight pick and failure from the previous track.
+  useEffect(() => {
+    setPicking(null);
+    setFailure(null);
+  }, [trackId]);
   const rows = trackVersionRows(versions.data, { albumId, playing });
   if (offline || !rows.length) return null;
   const choose = (row: VersionRow) => {
@@ -431,13 +435,13 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       const playlist = owned.find(item => item.id === id);
       if (!playlist) continue;
       setAdding(playlist.id);
-      const known = songs.length === 1 ? playlists.has(playlist.id, songs[0]!.id) : undefined;
-      const repeated = known !== undefined ? known ? songs : [] : await playlists.repeated(playlist.id, songs);
-      if (!open.current) return;
-      const choice = await answer(playlist, songs, repeated);
-      if (!open.current) return;
-      if (choice?.tracks.length) {
-        try {
+      try {
+        const known = songs.length === 1 ? playlists.has(playlist.id, songs[0]!.id) : undefined;
+        const repeated = known !== undefined ? known ? songs : [] : await playlists.repeated(playlist.id, songs);
+        if (!open.current) return;
+        const choice = await answer(playlist, songs, repeated);
+        if (!open.current) return;
+        if (choice?.tracks.length) {
           const { skipped } = await playlists.add(playlist, choice.tracks, { anyway: choice.anyway });
           if (!open.current) return;
           if (skipped && choice.tracks.length === 1 && !choice.anyway) {
@@ -452,15 +456,15 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
           } else {
             addedAny = true;
           }
-        } catch {
-          sending.current = false;
-          if (!open.current) return;
-          setAdding(null);
-          const message = playlistAddFailure(playlist.name);
-          setFailed(message);
-          announce(message);
-          return;
         }
+      } catch {
+        sending.current = false;
+        if (!open.current) return;
+        setAdding(null);
+        const message = playlistAddFailure(playlist.name);
+        setFailed(message);
+        announce(message);
+        return;
       }
       setChosen(current => current.filter(item => item !== playlist.id));
     }
@@ -477,6 +481,7 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       subtitle={plural(playlist.trackCount, 'song')} onPress={() => ios ? choose(playlist) : add(playlist)} />
   ));
   const many = owned.length > fittingPlaylists;
+  const matchingOwned = many ? owned.filter(playlist => matches(query, playlist.name)) : owned;
   return (
     <Sheet title="Add to playlist">
       {/* iOS leads with the playlists, as Apple Music's sheet does: the song is the one its menu was opened on. An album says how many songs it adds. */}
@@ -492,7 +497,10 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
         <SheetRow title={label('New playlist')} icon="plus" onPress={create} />
         {!many && rows(owned)}
       </SheetRows>
-      {many && <SheetScroll height={playlistListHeight}>{rows(owned.filter(playlist => matches(query, playlist.name)))}</SheetScroll>}
+      {list.isPending && !owned.length && <SheetLoading label="Loading playlists" />}
+      {many && (matchingOwned.length
+        ? <SheetScroll height={playlistListHeight}>{rows(matchingOwned)}</SheetScroll>
+        : <SheetNote>No matching playlists.</SheetNote>)}
       {ios && <SheetAction title={chosen.length > 1 ? `Add to ${chosen.length} Playlists` : 'Add'} confirms
         disabled={!chosen.length || !songs?.length || adding !== null} onPress={() => void addChosen()} />}
     </Sheet>
