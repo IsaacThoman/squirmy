@@ -1,6 +1,6 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { artworkTransform, upcomingArtworkEntries } from './artwork';
+import { artworkTransform, artworkAfterNext } from './artwork';
 
 /** Where the transform puts a `base`-square view laid out at the origin, as Core Animation draws it about its center. */
 function drawn(style: ReturnType<typeof artworkTransform>, base: number) {
@@ -35,19 +35,18 @@ describe('artworkTransform', () => {
 
 const entry = (id: string): QueueEntry => ({ id, trackId: `track-${id}`, albumId: null, durationMs: 1, state: 'ready' });
 
-describe('upcomingArtworkEntries', () => {
-  it('takes the next two in Up next and the one Previous returns to', () => {
-    const queue = { history: [entry('h1'), entry('h2')], manual: [], queue: [entry('q1'), entry('q2'), entry('q3')], autoplayQueue: [entry('a1')] };
-    expect(upcomingArtworkEntries(queue).map(item => item.id)).toEqual(['q1', 'q2', 'h2']);
-    expect(upcomingArtworkEntries({ ...queue, manual: [entry('m1')] }).map(item => item.id)).toEqual(['m1', 'q1', 'h2']);
+describe('artworkAfterNext', () => {
+  const queue = { manual: [], queue: [entry('q1'), entry('q2'), entry('q3')], autoplayQueue: [entry('a1')] };
+
+  it('looks one song beyond the next cover across manual, context and Autoplay queues', () => {
+    expect(artworkAfterNext(queue)?.id).toBe('q2');
+    expect(artworkAfterNext({ ...queue, manual: [entry('m1')] })?.id).toBe('q1');
+    expect(artworkAfterNext({ ...queue, queue: [entry('q1')] })?.id).toBe('a1');
   });
 
-  it('runs on into the Autoplay suggestions when Up next is short', () => {
-    const queue = { history: [], manual: [], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
-    expect(upcomingArtworkEntries(queue).map(item => item.id)).toEqual(['q1', 'a1']);
-  });
-
-  it('is empty with nothing either side', () => {
-    expect(upcomingArtworkEntries({ history: [], manual: [], queue: [], autoplayQueue: [] })).toEqual([]);
+  it('ignores failed entries and stops when there is only the next cover', () => {
+    const failed = { ...entry('failed'), state: 'failed' as const };
+    expect(artworkAfterNext({ ...queue, manual: [failed] })?.id).toBe('q2');
+    expect(artworkAfterNext({ ...queue, queue: [failed] })).toBeNull();
   });
 });

@@ -8,12 +8,11 @@ import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   Easing, Extrapolation, FadeIn, FadeOut, interpolate, interpolateColor, LayoutAnimationConfig, useAnimatedReaction, useAnimatedStyle, useSharedValue,
-  withDelay, withSequence, withSpring, withTiming, type SharedValue,
+  withDelay, withSequence, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from '@squirmy/client-core';
-import { useArtworkImage } from './data/artwork';
 import { useArtworkPreview } from './data/artworkPreview';
 import { heartColor } from './library/heart';
 import { layerAccess } from './material/layerAccess';
@@ -31,7 +30,7 @@ import {
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
-import { ArtworkPrefetch } from './player/ArtworkPrefetch';
+import { PrefetchAhead, SwipeArtwork } from './player/SwipeArtwork';
 import { usePlaybackStatus } from './player/usePlaybackStatus';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { useShowTransportModes } from './player/transportModes';
@@ -48,11 +47,11 @@ import { PlaybackSpeedSheet, SleepTimerSheet, speedLabel } from './player/Playba
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock } from './player/clock';
-import { skipCommits } from './player/skipSwipe';
+import { useSkipSwipe } from './player/SwipeStrip';
 import { artworkTextLayout, miniTextLayout, titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
-  Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
+  Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, shape, typeStyle,
   useArtworkScheme, useChromeColors, useM3Colors, useM3Scheme, useShowPlayerScheme, useVolumeSliderColors, withAlpha,
 } from './material';
 import { BackdropContext, backdropColorAt, coverBackdrop, queueChroma, type Backdrop as BackdropColors } from './player/backdrop';
@@ -180,10 +179,8 @@ function NowPlaying() {
   const contentWidth = width - insets.left - insets.right;
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
-  const actions = usePlaybackActions();
   const slowLoading = useSlowLoading();
   const artwork = useArtworkPreview(track?.album?.artwork);
-  const artworkImage = useArtworkImage(artwork, 440);
   const pageColors = useArtworkScheme(artwork) ?? appColors;
   // Sheets opened from Now Playing (a song's details, its credits) take its colours.
   useShowPlayerScheme(artwork, usePlayerShown());
@@ -195,7 +192,6 @@ function NowPlaying() {
   // The lyrics fade into the gradient's colour under the transport: light's glow behind it gives way there.
   const lyricsBackdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark, { glows: 'art' }), [artwork, pageColors, dark]);
   const detail = useSharedValue(0);
-  const trackDrag = useSharedValue(0);
   // Where the title and artist sit on the page (with the artwork, and compact with the lyrics or
   // queue), for the one title and artist that fly between the mini-player and the page.
   const pageRef = useRef<ComponentRef<typeof View>>(null);
@@ -226,13 +222,6 @@ function NowPlaying() {
     const timer = setTimeout(() => setSeenQueue(true), 400);
     return () => clearTimeout(timer);
   }, [settled, seenQueue]);
-
-  useAnimatedReaction(
-    () => motion.active.value,
-    (now, before) => {
-      if (before && !now) trackDrag.set(0);
-    },
-  );
 
   const dismissPan = {
     activeOffsetY: 8,
@@ -265,32 +254,14 @@ function NowPlaying() {
   const topBarDismiss = usePanGesture(dismissPan);
   const artworkDismiss = usePanGesture(dismissPan);
   const transportDismiss = usePanGesture(dismissPan);
-  const skipTrack = (direction: number) => {
-    haptics.gestureEnd();
-    if (direction < 0) actions.next();
-    else actions.previousTrack();
-  };
-  // Swiping the artwork sideways changes the song, as on the mini-player: the cover follows the finger a little.
-  const skipSwipe = usePanGesture({
-    activeOffsetX: [-14, 14],
-    failOffsetY: [-12, 12],
-    onUpdate: (event) => {
-      if (motion.expanding.value) trackDrag.value = Math.max(-56, Math.min(56, event.translationX * 0.35));
-    },
-    onDeactivate: (event) => {
-      if (motion.expanding.value && !event.canceled && skipCommits(event.translationX, event.velocityX)) {
-        scheduleOnRN(skipTrack, event.translationX);
-      }
-      trackDrag.value = withSpring(0, m3.spatial.default);
-    },
-  });
-  const artworkGesture = useCompetingGestures(artworkDismiss, skipSwipe);
+  const swipe = useSkipSwipe(motion, { kind: 'artwork', currentId, feedback: haptics.gestureEnd });
+  const artworkGesture = useCompetingGestures(artworkDismiss, swipe.gesture);
 
-  const placedArtwork = (d: number, drag: number): ArtworkFrame => {
+  const placedArtwork = (d: number): ArtworkFrame => {
     'worklet';
     const artX = (contentWidth - artSize) / 2;
     return {
-      x: insets.left + artX + (edgeInset - artX) * d + drag * (1 - d),
+      x: insets.left + artX + (edgeInset - artX) * d,
       y: top + topBarHeight + (compactArtworkTop) * d,
       size: artSize + (compactArtworkSize - artSize) * d,
       radius: artworkRadius + (compactArtworkRadius - artworkRadius) * d,
@@ -305,7 +276,7 @@ function NowPlaying() {
   // the title and artist under it) needs.
   const panelHeight = (bubble: Bubble, lead: number, follow: number) => {
     'worklet';
-    const placed = placedArtwork(detail.value, trackDrag.value);
+    const placed = placedArtwork(detail.value);
     const art = artworkInFlight(bubble, follow, placed);
     const edge = bubble.y * (1 - lead);
     const floor = bubble.y + bubble.height + (height - bubble.y - bubble.height) * follow;
@@ -359,9 +330,9 @@ function NowPlaying() {
 
   // Laid out once at its size in the player and moved there by transforms, so the cover is
   // decoded once, at full size, and nothing is laid out while it flies.
-  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, drag: number): ArtworkFrame => {
+  const artworkFrame = (bubble: Bubble | null, follow: number, d: number): ArtworkFrame => {
     'worklet';
-    const placed = placedArtwork(d, drag);
+    const placed = placedArtwork(d);
     if (!bubble) return placed;
     const art = artworkInFlight(bubble, follow, placed);
     return { ...art, x: art.x - sideInsets(bubble, follow, width).left };
@@ -373,7 +344,7 @@ function NowPlaying() {
     const bubble = motion.bubble.value;
     if (!bubble) return null;
     const follow = progress(motion).follow;
-    const placed = placedArtwork(detail.value, trackDrag.value);
+    const placed = placedArtwork(detail.value);
     const art = artworkInFlight(bubble, follow, placed);
     const left = sideInsets(bubble, follow, width).left;
     return {
@@ -401,12 +372,11 @@ function NowPlaying() {
   };
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
-    const frame = artworkFrame(bubble, progress(motion).follow, detail.value, trackDrag.value);
+    const frame = artworkFrame(bubble, progress(motion).follow, detail.value);
     return artworkTransform(frame, artSize);
   });
   const artworkDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
-    transform: [{ translateX: trackDrag.value }],
   }));
   const compactDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0.38, 0.92], [0, 1], clamp) *
@@ -489,7 +459,7 @@ function NowPlaying() {
 
   return (
     <Overlay onPageBack={page === 'player' ? null : () => setPage('player')}>
-      <ArtworkPrefetch size={artSize} />
+      <PrefetchAhead size={artSize} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
           {/* Everything on the page takes the cover's scheme; the mini-player it grows out of keeps the app's. */}
@@ -551,13 +521,9 @@ function NowPlaying() {
         {/* The lines turn from the mini-player's colours to the page's as they fly. */}
         <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={chromeColors}
           path={titlePath} full={fullLines} width={width} maxLines={playerLines} />
-        <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize, backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}>
-          {artworkImage
-            ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
-              contentFit="cover" cachePolicy="memory-disk" allowDownscaling={false} transition={{ duration: 280, effect: 'cross-dissolve' }}
-              style={StyleSheet.absoluteFill} />
-            : <NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} trackDrag={trackDrag} color={pageColors.onSurfaceVariant} />}
-        </Animated.View>
+        <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize}
+          width={width} coverStyle={[styles.artwork, { backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}
+          fallback={<NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} color={pageColors.onSurfaceVariant} />} />
       </Animated.View>
     </Overlay>
   );
@@ -770,16 +736,15 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
 }
 
 /** The note shown without artwork, kept at its size as the frame around it grows. */
-function NoArtwork({ base, frame, motion, detail, trackDrag, color }: {
+function NoArtwork({ base, frame, motion, detail, color }: {
   base: number;
-  frame: (bubble: Bubble | null, follow: number, d: number, drag: number) => ArtworkFrame;
+  frame: (bubble: Bubble | null, follow: number, d: number) => ArtworkFrame;
   motion: Motion;
   detail: SharedValue<number>;
-  trackDrag: SharedValue<number>;
   color: string;
 }) {
   const style = useAnimatedStyle(() => ({
-    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, trackDrag.value).size }],
+    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value).size }],
   }));
   return <View style={styles.noArtwork}>
     <Animated.View style={style}><Icon name="music.note" size={56} color={color} /></Animated.View>

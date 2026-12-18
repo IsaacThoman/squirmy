@@ -1,9 +1,8 @@
 import type { QueueEntry, SessionQueue, SessionState } from '@squirmy/contracts';
 
 /**
- * A sideways swipe changes the song: on Now Playing's artwork, and on the mini-player, where
- * the title slides with the finger and the neighbouring song's slides in after it. The two
- * share these numbers so they feel alike.
+ * A sideways swipe changes the song: Now Playing's artwork and the mini-player's titles
+ * follow the finger and bring the neighbouring song into view.
  */
 
 /** How far a slow swipe must travel to change the song. */
@@ -13,7 +12,7 @@ const flickVelocity = 720;
 const flickDistance = 20;
 /** Flung back the other way at least this fast, a swipe past `skipDistance` is called off. */
 const reverseVelocity = 300;
-/** How far the title gives when there is no song that way, at most. */
+/** How far the strip gives when there is no song that way, at most. */
 export const rubberBandLimit = 36;
 
 /** Whether a swipe that ended at `translationX`, moving at `velocityX`, changes the song. */
@@ -46,7 +45,7 @@ export function rubberBand(offset: number, limit?: number): number {
 }
 
 /**
- * Where the mini-player's titles sit for a finger `translationX` along: they follow it, up to
+ * Where the pages sit for a finger `translationX` along: they follow it, up to
  * a whole page (`width`), towards a song there is; towards none they only give a little.
  */
 export function swipeOffset(translationX: number, width: number, canNext: boolean, canPrevious: boolean): number {
@@ -72,7 +71,7 @@ export function nextEntry(session: Entries): QueueEntry | null {
   const queued = session.manual.find(playable) ?? session.queue.find(playable);
   if (queued) return queued;
   if (session.repeat === 'all') {
-    const again = [...session.playedInCycle, ...(session.fromManual ? [] : [session.current])].find(playable);
+    const again = session.playedInCycle.find(playable) ?? (!session.fromManual && playable(session.current) ? session.current : null);
     if (again) return again;
   }
   if (session.autoplay) return session.autoplayQueue.find(playable) ?? null;
@@ -88,13 +87,13 @@ export function previousEntry(session: Entries): QueueEntry | null {
   return session.playedInCycle.findLast(playable) ?? null;
 }
 
-/** A skip the mini-player has animated and dispatched, waiting for the session to show it. */
+/** A skip the strip has animated and dispatched, waiting for the session to show it. */
 export type PendingSkip = { from: string; direction: 1 | -1 };
 
 /**
- * Which page the titles' strip shows the current entry on. The strip moves on the UI thread
+ * Which page the strip shows the current entry on. The strip moves on the UI thread
  * and never jumps back; instead each song it lands on gets the next page along, decided in
- * the same render that shows the song, so the slide and the new title cannot disagree for
+ * the same render that shows the song, so the slide and the new song cannot disagree for
  * a frame. A song that changes any other way (a button, the lock screen, the song ending)
  * takes the place of the one shown, on the same page.
  */
