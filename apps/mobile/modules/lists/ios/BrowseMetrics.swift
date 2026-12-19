@@ -9,7 +9,7 @@ import UIKit
 enum BrowseMetrics {
   /** Between the tiles of a row, and between a rail's. */
   static let tileGap: CGFloat = 12
-  /** Under each row of a grid. */
+  /** Between two rows of a grid. */
   static let gridRowGap: CGFloat = 19
   /** Between a tile's cover and its titles, and between its title and subtitle. */
   static let tileSpacing: CGFloat = 6
@@ -128,12 +128,18 @@ enum BrowseMetrics {
     size + tileSpacing + tileTextHeight(tile, width: size, compact: compact, category: category)
   }
 
-  /** A row of a grid: the room above it (a first row with no title over it), its tallest tile, then the gap under it. */
+  /** Jump Back In puts the gap before each subsequent row so only the next section spaces its heading. */
+  static func gridInsets(_ content: BrowseContent) -> (top: CGFloat, bottom: CGFloat) {
+    if content.compact == true { return (content.top.map { CGFloat($0) } ?? gridRowGap, 0) }
+    return (CGFloat(content.top ?? 0), gridRowGap)
+  }
+
   static func gridRowHeight(_ content: BrowseContent, category: UIContentSizeCategory) -> CGFloat {
     let size = CGFloat(content.size ?? 0)
     let compact = content.compact == true
     let tallest = (content.tiles ?? []).map { tileHeight($0, size: size, compact: compact, category: category) }.max() ?? size
-    return CGFloat(content.top ?? 0) + tallest + gridRowGap
+    let insets = gridInsets(content)
+    return insets.top + tallest + insets.bottom
   }
 
   /**
@@ -179,21 +185,30 @@ enum BrowseMetrics {
   static func rowTitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
   static func rowSubtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
 
-  /**
-   * A row's subtitle and the gap over it. A row with none (an artist's, whose circle says what it
-   * is: `plainTile`) keeps no line for it, so its title is centred beside the cover.
-   */
-  static func rowSubtitle(_ row: TileSpec, textWidth: CGFloat, category: UIContentSizeCategory) -> (height: CGFloat, spacing: CGFloat) {
-    if row.subtitle.isEmpty && row.pinned != true { return (0, 0) }
-    return (subtitleHeight(row.subtitle, width: textWidth - pinWidth(row.pinned), lines: rowSubtitleLines(category), category: category), rowTitleSpacing)
+  /** Search uses song-sized covers (`resultCover`) and mixes these rows with songs in one list. */
+  static func rowText(_ row: TileSpec, size: CGFloat, width: CGFloat, category: UIContentSizeCategory)
+    -> (title: CGFloat, spacing: CGFloat, subtitle: CGFloat) {
+    let hasSubtitle = !row.subtitle.isEmpty || row.pinned == true
+    let subtitleWidth = width - pinWidth(row.pinned)
+    if size == SongRowLayout.cover {
+      let font = SongRowLayout.titleFont(category)
+      let title = textHeight(MarkBitmaps.measuring(row.title, mark: row.mark != nil, font: font),
+                             font: font, width: width, lines: rowTitleLines(category))
+      let subtitle = hasSubtitle ? textHeight(row.subtitle, font: SongRowLayout.detailFont(category),
+                                               width: subtitleWidth, lines: rowSubtitleLines(category)) : 0
+      return (title, hasSubtitle ? SongRowLayout.lineGap : 0, subtitle)
+    }
+    let title = titleHeight(row.title, mark: row.mark != nil, width: width, lines: rowTitleLines(category), category: category)
+    let subtitle = hasSubtitle ? subtitleHeight(row.subtitle, width: subtitleWidth, lines: rowSubtitleLines(category), category: category) : 0
+    return (title, hasSubtitle ? rowTitleSpacing : 0, subtitle)
   }
 
   static func rowHeight(_ row: TileSpec, size: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
     let textWidth = rowTextWidth(row, size: size, width: width)
-    let title = titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: rowTitleLines(category), category: category)
-    let subtitle = rowSubtitle(row, textWidth: textWidth, category: category)
-    // The ⋯ beside the button is 44 tall; the button is its content padded 7 above and below.
-    return pixels(max(max(size, title + subtitle.spacing + subtitle.height) + rowPadding * 2, row.menu == true ? 44 : 0)) + hairline
+    let text = rowText(row, size: size, width: textWidth, category: category)
+    let height = max(size, text.title + text.spacing + text.subtitle) + rowPadding * 2
+    // The song list draws its separator over the last point of the row, inside its padding.
+    return pixels(max(height, row.menu == true ? 44 : 0)) + (size == SongRowLayout.cover ? 0 : hairline)
   }
 
   // MARK: Section titles (`SectionTitle`)
@@ -253,27 +268,20 @@ enum BrowseMetrics {
     return CGSize(width: ceil(size.width), height: pixels(size.height))
   }
 
-  /**
-   * As `SectionTitle` wraps: the button (or the detail) on the title's line when both fit, the
-   * row centred on the button's 44; otherwise the title takes the width, in as many lines as it
-   * needs, and the button goes under it, 2 apart.
-   */
+  /** An inline button uses the space around the title for its hit area. A stacked one needs its own row. */
   static func sectionHeight(_ content: BrowseContent, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
-    let title = content.title ?? ""
-    let line = pixels(sectionFont(category).lineHeight)
-    var height: CGFloat
+    let title = sectionTitleHeight(content.title ?? "", width: width, category: category)
+    var height = CGFloat(content.top ?? 0) + title + sectionGap
     if let action = content.action {
-      height = sectionTitleFits(content, beside: actionWidth(action, category: category), width: width, category: category)
-        ? max(44, line)
-        : sectionTitleHeight(title, width: width, category: category) + 2 + 44
-    } else {
-      height = sectionTitleHeight(title, width: width, category: category)
-      if let detail = content.detail {
-        let size = sectionDetailSize(detail, category: category)
-        if !sectionTitleFits(content, beside: size.width, width: width, category: category) { height += 2 + size.height }
+      if sectionTitleFits(content, beside: actionWidth(action, category: category), width: width, category: category) {
+        return max(44, height)
       }
+      height += 2 + 44
+    } else if let detail = content.detail {
+      let size = sectionDetailSize(detail, category: category)
+      if !sectionTitleFits(content, beside: size.width, width: width, category: category) { height += 2 + size.height }
     }
-    return CGFloat(content.top ?? 0) + height + sectionGap
+    return height
   }
 
   static func textWidth(_ text: String, font: UIFont, kern: CGFloat = 0) -> CGFloat {

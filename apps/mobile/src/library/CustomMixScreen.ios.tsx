@@ -2,7 +2,7 @@ import {
   Button, Divider, Grid, HStack, Menu, Picker, ProgressView, ScrollView, Section, Spacer, SwipeActions, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityHidden, accessibilityLabel, background, disabled, fixedSize, font, foregroundStyle, frame, keyboardType, lineLimit,
+  accessibilityAddTraits, accessibilityHidden, accessibilityLabel, alignmentGuide, background, disabled, fixedSize, font, foregroundStyle, frame, keyboardType, lineLimit,
   listRowBackground, listRowInsets, menuIndicator, minimumScaleFactor, monospacedDigit, multilineTextAlignment, padding, pickerStyle, shapes, tag,
 } from '@expo/ui/swift-ui/modifiers';
 import { formatTotalDuration, MIX_SOURCE_KINDS, sourcePercentages, type MixTemplate, type MixTemplateId } from '@squirmy/client-core';
@@ -15,7 +15,7 @@ import { useWindowDimensions } from 'react-native';
 import { showAlert } from '../dialog';
 import { useGenres } from '../data/queries';
 import { isAccessibilitySize } from '../fontScale';
-import { NativeCover, Symbol, TrackCover, hitShape, plainButton } from '../native/Controls';
+import { IconButton, NativeCover, Symbol, TrackCover, hitShape, plainButton } from '../native/Controls';
 import { SheetLink, SheetPage, SheetStack, useProminentTint, useSheetNavigation } from '../SheetStack';
 import { SheetAction, SheetPickerRow } from '../SheetUI';
 import { iosSheetColors, radii, useAppearance, useColors } from '../theme';
@@ -30,6 +30,10 @@ import { BlendBar, MadeCoverPicture, RangeSlider, SeedBubble } from './CustomMix
 import { useCustomMixEditor, useMixStarterData, useSeedName, useSeedSearch, type CustomMixEditor, type SeedResult } from './useCustomMixEditor';
 
 type SFSymbol = ComponentProps<typeof Button>['systemImage'];
+
+// Clear grouped rows so horizontal rails and the 2×2 Dock sit directly on the sheet without card corners or stray dividers.
+const clearRow = [listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })];
+const railPadding = padding({ horizontal: 4, vertical: 6 });
 
 /** Choices in iOS's title case: the shared labels are sentence case. */
 const titled = <T extends string | number>(options: readonly Choice<T>[]): Choice<T>[] =>
@@ -165,7 +169,7 @@ function StartCanvas({ onSeeds, onTemplate, onShown }: {
   const bubbleSection = (bubbles.length > 0 || starter.loading) && <Section title="Spark From Your Library">
     {bubbles.length === 0
       ? <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 88 })]}><ProgressView /></HStack>
-      : <Grid horizontalSpacing={8} verticalSpacing={14} modifiers={[padding({ vertical: 6 })]}>
+      : <Grid alignment="top" horizontalSpacing={8} verticalSpacing={14} modifiers={[padding({ vertical: 6 })]}>
         {chunk(bubbles, columns).map(row => <Grid.Row key={row.map(seed => seed.id).join()}>
           {row.map(seed => {
             const on = isPicked(seed);
@@ -215,8 +219,8 @@ function Blueprints({ sparse, covers, onPick }: { sparse: boolean; covers: reado
             {row.map((template, index) => card(template, rowIndex * 2 + index, gridSize))}
           </Grid.Row>)}
         </Grid>
-        : <ScrollView axes="horizontal" showsIndicators={false} modifiers={[listRowInsets({ top: 14, leading: 0, bottom: 14, trailing: 0 })]}>
-          <HStack alignment="top" spacing={12} modifiers={[padding({ horizontal: 20 })]}>
+        : <ScrollView axes="horizontal" showsIndicators={false} modifiers={clearRow}>
+          <HStack alignment="top" spacing={12} modifiers={[railPadding]}>
             {templates.map((template, index) => card(template, index, 132))}
           </HStack>
         </ScrollView>}
@@ -334,9 +338,11 @@ function Hero({ editor }: { editor: CustomMixEditor }) {
     <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), ...large ? [] : [lineLimit(2)]]}>{preview.label}</Text>
     <Spacer minLength={4} />
     {preview.loading
-      ? <ProgressView />
+      ? <ProgressView modifiers={[frame({ width: 44, height: 44 })]} />
       : <Button onPress={editor.refreshPreview} modifiers={[plainButton, accessibilityLabel('Refresh Preview'), disabled(preview.tracks.length === 0 && !preview.failed)]}>
-        <Symbol name="arrow.clockwise" size={15} color={colors.accent} />
+        <HStack modifiers={[frame({ width: 44, height: 44 }), hitShape]}>
+          <Symbol name="arrow.clockwise" size={15} color={colors.accent} />
+        </HStack>
       </Button>}
   </HStack>;
   const fields = <VStack alignment="leading" spacing={6}>
@@ -371,7 +377,7 @@ function SeedsAndReach({ editor, source, onEditBlend }: { editor: CustomMixEdito
           {seeds.map(seed => <SeedChip key={`${seed.kind}:${seed.id}`} kind={seed.kind} id={seed.id} known={seed.kind === 'genres' ? seed.id : editor.seedNames.get(seed.id)}
             artwork={seed.kind === 'genres' ? undefined : editor.seedArtworks.get(seed.id)} onRemove={() => editor.removeSeed(source.key, seed.kind, seed.id)} />)}
           <Button onPress={() => setAdding(open => !open)} modifiers={[plainButton, accessibilityLabel(adding ? 'Done Adding' : 'Add Artists, Albums or Songs')]}>
-            <HStack spacing={4} modifiers={[padding({ horizontal: 14, vertical: 8 }), frame({ minHeight: 36 }), background(colors.chip, shapes.capsule()), hitShape]}>
+            <HStack spacing={4} modifiers={[padding({ horizontal: 14, vertical: 8 }), frame({ minHeight: 44 }), background(colors.chip, shapes.capsule()), hitShape]}>
               <Symbol name={adding ? 'checkmark' : 'plus'} size={13} color={colors.accent} />
               <Text modifiers={[font({ textStyle: 'subheadline', weight: 'semibold' }), foregroundStyle(colors.accent)]}>{adding ? 'Done' : 'Add'}</Text>
             </HStack>
@@ -411,13 +417,11 @@ function SeedChip({ kind, id, known, artwork, onRemove }: {
 }) {
   const colors = useColors();
   const name = useSeedName(kind === 'genres' ? 'artists' : kind, id, kind === 'genres' ? id : known);
-  return <HStack spacing={6} modifiers={[padding({ leading: artwork ? 4 : 12, trailing: 4, vertical: 4 }), frame({ minHeight: 36 }),
+  return <HStack spacing={0} modifiers={[padding({ leading: artwork ? 8 : 14 }),
     background(colors.chip, shapes.capsule())]}>
     {artwork && <NativeCover artwork={artwork} size={28} radius={kind === 'artists' ? 14 : radii.rowCover} />}
-    <Text modifiers={[font({ textStyle: 'subheadline' }), lineLimit(1)]}>{name}</Text>
-    <Button onPress={onRemove} modifiers={[plainButton, accessibilityLabel(`Remove ${name}`)]}>
-      <Symbol name="xmark.circle.fill" size={17} color={colors.muted} />
-    </Button>
+    <Text modifiers={[font({ textStyle: 'subheadline' }), lineLimit(1), padding({ leading: artwork ? 6 : 0 })]}>{name}</Text>
+    <IconButton symbol="xmark.circle.fill" label={`Remove ${name}`} size={17} color={colors.muted} onPress={onRemove} />
   </HStack>;
 }
 
@@ -512,9 +516,7 @@ function SeedRow({ kind, id, known, onRemove }: { kind: SeedKind; id: string; kn
     <Symbol name={kind === 'artists' ? 'music.mic' : kind === 'albums' ? 'square.stack' : 'music.note'} size={16} color={colors.muted} />
     <Text modifiers={[lineLimit(1)]}>{name}</Text>
     <Spacer />
-    <Button onPress={onRemove} modifiers={[plainButton, accessibilityLabel(`Remove ${name}`)]}>
-      <Symbol name="xmark.circle.fill" size={18} color={colors.muted} />
-    </Button>
+    <IconButton symbol="xmark.circle.fill" label={`Remove ${name}`} size={18} color={colors.muted} onPress={onRemove} />
   </HStack>;
 }
 
@@ -522,8 +524,8 @@ function SeedRow({ kind, id, known, onRemove }: { kind: SeedKind; id: string; kn
 function Vibes({ editor }: { editor: CustomMixEditor }) {
   const active = activeMixVibes(editor.draft);
   return <Section title="Vibe">
-    <ScrollView axes="horizontal" showsIndicators={false} modifiers={[listRowInsets({ top: 10, leading: 0, bottom: 10, trailing: 0 })]}>
-      <HStack spacing={8} modifiers={[padding({ horizontal: 20 })]}>
+    <ScrollView axes="horizontal" showsIndicators={false} modifiers={clearRow}>
+      <HStack spacing={8} modifiers={[railPadding]}>
         {MIX_VIBE_OPTIONS.map(vibe => <Pill key={vibe.id} label={titleCase(vibe.label)} on={active[vibe.id]} onPress={() => editor.toggleVibe(vibe.id)} />)}
       </HStack>
     </ScrollView>
@@ -543,9 +545,8 @@ function Dock({ editor }: { editor: CustomMixEditor }) {
     modifiers={[plainButton, accessibilityLabel(`${item.title}, ${item.value}, ${item.badge}`)]}>
     <VStack alignment="leading" spacing={3} modifiers={[
       padding({ horizontal: 14, vertical: 12 }), frame({ maxWidth: Infinity, minHeight: 84, alignment: 'topLeading' }),
-      // An active tile takes a wash of the accent over the row's colour.
-      ...item.active ? [background(colors.selection, shapes.roundedRectangle({ cornerRadius: radii.card }))] : [],
-      background(iosSheetColors.row[appearance], shapes.roundedRectangle({ cornerRadius: radii.card })), hitShape,
+      background(iosSheetColors.row[appearance], shapes.roundedRectangle({ cornerRadius: radii.card })),
+      hitShape,
     ]}>
       <HStack spacing={4}>
         <Text modifiers={[font({ textStyle: 'subheadline', weight: 'semibold' }), foregroundStyle(item.active ? colors.accent : colors.text)]}>{item.title}</Text>
@@ -557,7 +558,7 @@ function Dock({ editor }: { editor: CustomMixEditor }) {
     </VStack>
   </Button>;
   return <Section>
-    <Grid horizontalSpacing={10} verticalSpacing={10} modifiers={[listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })]}>
+    <Grid horizontalSpacing={10} verticalSpacing={10} modifiers={clearRow}>
       {chunk(tiles, large ? 1 : 2).map(row => <Grid.Row key={row[0]!.id}>{row.map(tile)}</Grid.Row>)}
     </Grid>
   </Section>;
@@ -568,6 +569,7 @@ function PreviewSection({ editor }: { editor: CustomMixEditor }) {
   const colors = useColors();
   const { preview, blocker } = editor;
   const count = preview.trackCount || preview.tracks.length;
+  const sample = preview.tracks.slice(0, 4);
   return <Section title="Preview" footer={blocker && blocker !== preview.label
     ? <Text modifiers={[foregroundStyle(colors.muted)]}>{blocker}</Text> : undefined}>
     {preview.tracks.length === 0 && <HStack spacing={8}>
@@ -575,14 +577,15 @@ function PreviewSection({ editor }: { editor: CustomMixEditor }) {
       <Spacer />
       {preview.loading && <ProgressView />}
     </HStack>}
-    {preview.tracks.slice(0, 4).map(track => <TrackRow key={track.id} track={track} />)}
+    {sample.map((track, index) => <TrackRow key={track.id} track={track} beforeLink={index === sample.length - 1} />)}
     {preview.tracks.length > 0 && <SheetLink page="preview" title={`See All ${count}`} />}
   </Section>;
 }
 
-function TrackRow({ track }: { track: TrackSummary }) {
+function TrackRow({ track, beforeLink }: { track: TrackSummary; beforeLink?: boolean }) {
   const colors = useColors();
-  return <HStack spacing={12} modifiers={[accessibilityLabel(`${track.title}, ${track.artistCredit}`)]}>
+  return <HStack spacing={12} modifiers={[accessibilityLabel(`${track.title}, ${track.artistCredit}`),
+    ...beforeLink ? [alignmentGuide('listRowSeparatorLeading', 0)] : []]}>
     <TrackCover track={track} size={40} />
     <VStack alignment="leading" spacing={2}>
       <Text modifiers={[lineLimit(1)]}>{track.title}</Text>
@@ -755,7 +758,7 @@ function Pill({ label, accessibility, on, onPress }: { label: string; accessibil
   const colors = useColors();
   const prominent = useProminentTint();
   return <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(accessibility ?? label), ...on ? [accessibilityAddTraits(['isSelected'])] : []]}>
-    <HStack spacing={5} modifiers={[padding({ horizontal: 13, vertical: 8 }), frame({ minHeight: 36 }), fixedSize({ horizontal: true, vertical: false }), background(on ? prominent : colors.chip, shapes.capsule()), hitShape]}>
+    <HStack spacing={5} modifiers={[padding({ horizontal: 13, vertical: 8 }), frame({ minHeight: 44 }), fixedSize({ horizontal: true, vertical: false }), background(on ? prominent : colors.chip, shapes.capsule()), hitShape]}>
       {on && <Symbol name="checkmark" size={12} color="#FFFFFF" />}
       <Text modifiers={[font({ textStyle: 'subheadline', weight: on ? 'semibold' : 'regular' }), foregroundStyle(on ? '#FFFFFF' : colors.text), lineLimit(1), fixedSize({ horizontal: true, vertical: false })]}>{label}</Text>
     </HStack>

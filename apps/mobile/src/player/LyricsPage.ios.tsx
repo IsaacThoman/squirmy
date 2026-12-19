@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, use
 import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent, type ViewProps } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
-  withTiming, type SharedValue,
+  withTiming, type DerivedValue, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { useTrackLyrics } from './useTrackLyrics';
@@ -22,6 +22,7 @@ import {
 } from './lyrics';
 import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
+export type { LyricsProps };
 import { usePlayerShown } from './visibility';
 import { withBreaks } from './lyricBreaks';
 import { LyricBreaks } from '../../modules/now-playing';
@@ -75,7 +76,7 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * or scrolling back up, brings it back. Scrolling by hand clears the blur, and a few seconds
  * after the scroll rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, alternates: headerShown, onAlternates }: LyricsProps) {
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, alternates: headerShown, onAlternates, expansion }: LyricsProps) {
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -302,9 +303,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             onPress: () => setShownAlternates(current => ({ ...current, [field]: !current[field] })),
           })) }]} />
       </View>}
-      {/* The lines fade out under the top edge (the compact header's), as the queue's rows do above
-          the transport, rather than be cut through there. A mask, not a scroll edge effect (those stay off). */}
-      <MaskedView style={styles.page} maskElement={topFade}>
+      <MaskedView style={styles.page} maskElement={<LyricsMask expansion={expansion} docked={keepControls} />}>
       <Animated.ScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="never"
@@ -440,22 +439,26 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
   before.live === after.live && before.opacity === after.opacity && before.blur === after.blur && before.watched === after.watched &&
   before.index === after.index && before.onSeek === after.onSeek && before.onLayout === after.onLayout);
 
-/** How far the lines fade in from the page's top edge. */
-const fadeHeight = 24;
-
 /** The package's own types predate this React Native's (they extend `NativeMethods`); its props are these. */
 const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
   solid: { flex: 1, backgroundColor: '#000' },
-  fade: { height: fadeHeight },
+  topFade: { height: 24 },
   // Its right edge on the header's above, the ⋯'s (`artworkInset`); the first line starts below it.
   alternates: { position: 'absolute', top: 0, right: 24, zIndex: 1 },
   content: { paddingLeft: leading, paddingRight: trailing },
 });
 
-const topFade = <View style={styles.page}>
-  <LinearGradient colors={['#00000000', '#000000']} style={styles.fade} />
-  <View style={styles.solid} />
-</View>;
+/** Match Queue's 28 pt fade above the transport. In a side pane the controls are beside the lines. */
+const LyricsMask = memo(function LyricsMask({ expansion, docked }: { expansion?: DerivedValue<number>; docked?: boolean }) {
+  const bottomFade = useAnimatedStyle(() => ({ height: 28 * (1 - (expansion?.value ?? 0)) }));
+  return <View style={styles.page}>
+    <LinearGradient colors={['#00000000', '#000000']} style={styles.topFade} />
+    <View style={styles.solid} />
+    {!docked && <Animated.View style={bottomFade}>
+      <LinearGradient colors={['#000000', '#00000000']} style={styles.page} />
+    </Animated.View>}
+  </View>;
+});

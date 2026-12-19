@@ -156,7 +156,9 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
           : <Button label={lastFm.connected ? 'Connect Again' : 'Connect'} onPress={screen.connectLastFm} />}
         {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
       </Section>}
-      {lastFm && !lastFm.available && screen.isAdmin && <Section footer={<Footer>{lastFmAdminNote}</Footer>}>{null}</Section>}
+      {lastFm && !lastFm.available && screen.isAdmin && <Section title="Last.fm" footer={<Footer>{lastFmAdminNote}</Footer>}>
+        <Text modifiers={[foregroundStyle(colors.muted)]}>Not Configured</Text>
+      </Section>}
     </>}
     {/* This device's own, so they show without the account's settings. */}
     {backdropStyleAvailable() && <Section title="Appearance" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
@@ -356,7 +358,7 @@ function ListenBrainzSection({ service, enabled, busy, error, onConnect, onToggl
   return <Section title="ListenBrainz" footer={<Footer>{scrobbleFooter(service, enabled)}</Footer>}>
     <ServiceStatus service={service} enabled={enabled} onToggle={onToggle} />
     {connected ? <Button label="Disconnect" role="destructive" onPress={onDisconnect} /> : <>
-      <Button label="Get Your Token" systemImage="arrow.up.forward.square" onPress={openListenBrainzSettings} />
+      <Button label="Get Your Token" onPress={openListenBrainzSettings} />
       <TextField text={text} onTextChange={setToken} placeholder="User Token"
         modifiers={[accessibilityLabel('ListenBrainz user token'), autocorrectionDisabled(), textInputAutocapitalization('never'), submitLabel('done'), onSubmit(submit)]} />
       <Button onPress={submit} modifiers={[disabled(!token.trim() || busy)]}>

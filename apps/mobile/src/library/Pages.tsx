@@ -4,7 +4,7 @@ import {
   albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, releaseSubtitle, songCountLabel,
 } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Share, useWindowDimensions } from 'react-native';
 import { useAccount, useServerUrl, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
@@ -15,7 +15,8 @@ import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/ar
 import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
-import { useHideTabBarWhile } from '../tabBarHidden';
+import { useHideTabBarWhile, useTabBarHidden } from '../tabBarHidden';
+import { TabWindowInsets } from '../tabChrome';
 import { useShareChoices, useShareItem, type ShareLinkTarget } from './shareLink';
 import { useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
@@ -513,6 +514,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   }, [editing, reorderable]);
   // iPhone: the tab bar and mini-player step aside while reordering, so neither covers a drag handle.
   useHideTabBarWhile(editing);
+  const windowInsets = useContext(TabWindowInsets);
+  const listBottom = useTabBarHidden() && editing && windowInsets ? windowInsets.bottom : bottomInset;
   const names = useMemo(() => (capabilities.playlistCollaborators && data ? addedByNames(data) : undefined), [capabilities.playlistCollaborators, data]);
   const songListProps: SongListProps = {
     tracks, only: local.only,
@@ -562,6 +565,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   ];
 
   const playlistItem = playlistCollection(data, link);
+  const playlistInfo = playlistInfoLabel(data, { collaborative: capabilities.playlistCollaborators });
+  const updated = onIos && updatedLabel(data.updatedAt).replace(/(\d+) days ago$/, '$1\u00a0days\u00a0ago');
   return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
     // The tile's summary counts the songs too, so the header is the same before and after they load.
     details={[
@@ -572,8 +577,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // Whose it is under the title, only when it is someone else's (as Apple Music's), then what it is
     // with when it last changed ("Playlist · Updated today").
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
-    info={onIos ? [playlistInfoLabel(data, { collaborative: capabilities.playlistCollaborators }), updatedLabel(data.updatedAt)].filter(Boolean).join(' · ')
-      : playlistInfoLabel(data, { collaborative: capabilities.playlistCollaborators })}
+    info={updated ? `${playlistInfo}\u00a0· ${updated}` : playlistInfo}
     description={data.description}
     download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
@@ -600,7 +604,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         // iOS: Share in ⋯ is a submenu of how long the link works.
         menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }) },
     ]}
-    onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
+    onBack={onBack} bottomInset={listBottom} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
       footer: onIos && <NextPageFooter loading={false} count={local.summary ?? songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
@@ -841,14 +845,20 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     remove: () => commands.remove(data, props.onBack),
   });
   const busy = commands.busy === data.id ? `Updating ${data.name}` : null;
-  // iOS titles a daily mix by its label ("Indie Folk Mix"); a custom mix's name is the user's.
-  const title = onIos ? mixTitle(data.name) : data.name;
+  // Only the server's suffix takes title case. Keep the dot with the artist on the cover and in the heading.
+  let title = onIos && !data.custom ? mixTitle(data.name) : data.name;
+  if (onIos && data.artistSongs) {
+    const { kind } = data.artistSongs;
+    const suffix = ` · ${artistSongTitles[kind]}`;
+    if (data.name.endsWith(suffix)) title = `${data.name.slice(0, -suffix.length)} · ${songHeading(kind)}`;
+  }
+  const displayTitle = onIos && data.artistSongs ? title.replaceAll(' · ', '\u00a0· ') : title;
   // iOS: its artists (or a custom mix's description) under the title, then what it is and when it was made.
   const header = onIos
     // One fact about time: when it refreshes, or for one refreshed by hand, when it last was.
     ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
     : { info: mixInfo(data), meta: mixMeta(data) };
-  return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
+  return <TrackListPage item={mixCollection(data, props.link)} title={displayTitle} {...header} tracks={data.tracks}
     nav={custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}

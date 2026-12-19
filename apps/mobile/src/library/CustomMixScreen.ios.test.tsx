@@ -8,7 +8,7 @@ import { draftFromSeeds, draftFromTemplate, type MixDraft } from './customMix';
 
 type AlertButton = { text: string; onPress?: () => void };
 type Props = { children?: ReactNode; [key: string]: unknown };
-type Modifier = { a11y?: string; tag?: string | number; selected?: boolean; disabled?: boolean };
+type Modifier = { a11y?: string; tag?: string | number; selected?: boolean; disabled?: boolean; height?: number; hitShape?: boolean; separator?: number };
 
 const harness = {
   preventRemoveCallback: null as ((args: { repeat: () => void }) => void) | null,
@@ -75,7 +75,9 @@ vi.mock('../dialog', () => ({
 vi.mock('@expo/ui/swift-ui', () => {
   const mods = (props: Props) => (props.modifiers as Modifier[] | undefined) ?? [];
   const a11y = (props: Props) => mods(props).find(item => item.a11y)?.a11y;
-  const Pass = (props: Props) => <div aria-label={a11y(props)}>{props.children}</div>;
+  const Pass = (props: Props) => <div aria-label={a11y(props)}
+    data-hit-height={mods(props).some(item => item.hitShape) ? mods(props).find(item => item.height)?.height : undefined}
+    data-separator={mods(props).find(item => item.separator !== undefined)?.separator}>{props.children}</div>;
   return {
     Button: (props: Props) => <button type="button" aria-label={a11y(props) ?? (props.label as string | undefined)}
       aria-pressed={mods(props).some(item => item.selected) || undefined} disabled={mods(props).some(item => item.disabled)}
@@ -115,13 +117,19 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
   return {
     accessibilityAddTraits: (traits: string[]) => ({ selected: traits.includes('isSelected') }),
     accessibilityHidden: mod, accessibilityLabel: (a11y: string) => ({ a11y }), background: mod, disabled: (disabled?: boolean) => ({ disabled }),
-    fixedSize: mod, font: mod, foregroundStyle: mod, frame: mod, keyboardType: mod, lineLimit: mod, listRowBackground: mod, listRowInsets: mod, menuIndicator: mod,
+    alignmentGuide: (guide: string, value: number) => guide === 'listRowSeparatorLeading' ? { separator: value } : {},
+    frame: (size: { height?: number; minHeight?: number }) => ({ height: size.height ?? size.minHeight }),
+    fixedSize: mod, font: mod, foregroundStyle: mod, keyboardType: mod, lineLimit: mod, listRowBackground: mod, listRowInsets: mod, listSectionMargins: mod, menuIndicator: mod,
+    strokeBorder: mod,
     minimumScaleFactor: mod, monospacedDigit: mod, multilineTextAlignment: mod, padding: mod, pickerStyle: mod, tag: (tag: string | number) => ({ tag }),
     shapes: { capsule: mod, circle: mod, roundedRectangle: mod },
   };
 });
 vi.mock('../data/queries', () => ({ useGenres: () => ({ data: [{ name: 'Indie' }] }) }));
-vi.mock('../native/Controls', () => ({ NativeCover: () => null, Symbol: () => null, TrackCover: () => null, hitShape: {}, plainButton: {} }));
+vi.mock('../native/Controls', () => ({
+  IconButton: ({ label, onPress }: { label: string; onPress: () => void }) => <button type="button" aria-label={label} onClick={onPress} />,
+  NativeCover: () => null, Symbol: () => null, TrackCover: () => null, hitShape: { hitShape: true }, plainButton: {},
+}));
 vi.mock('../SheetStack', () => ({
   SheetLink: ({ page, title }: { page: string; title: string }) => <button type="button" onClick={() => harness.push(page)}>{title}</button>,
   SheetPage: ({ title, children }: { title: string; children?: ReactNode }) => <div role="region" aria-label={title}>{children}</div>,
@@ -264,6 +272,15 @@ describe('Start canvas', () => {
 });
 
 describe('Studio', () => {
+  it('gives the refresh, add and vibe buttons at least 44 points of touch height', () => {
+    harness.editor = makeEditor(seedDraft());
+    render(<CustomMixForm template="blank" onClose={vi.fn()} onSaved={vi.fn()} />);
+    for (const name of ['Refresh Preview', 'Add Artists, Albums or Songs', 'Upbeat']) {
+      const label = screen.getByRole('button', { name }).firstElementChild;
+      expect(Number(label?.getAttribute('data-hit-height'))).toBeGreaterThanOrEqual(44);
+    }
+  });
+
   it('shows a seed-led mix as its seeds and reach, and opens the blend', () => {
     harness.editor = makeEditor(seedDraft());
     render(<CustomMixForm template="blank" onClose={vi.fn()} onSaved={vi.fn()} />);
@@ -310,6 +327,8 @@ describe('Studio', () => {
     expect(harness.editor.refreshPreview).toHaveBeenCalled();
     const preview = screen.getByRole('region', { name: 'Preview' });
     expect(within(preview).getByText('Song 4')).toBeTruthy();
+    expect(within(preview).getByLabelText('Song 4, Artist 4').getAttribute('data-separator')).toBe('0');
+    expect(within(preview).getByLabelText('Song 3, Artist 3').hasAttribute('data-separator')).toBe(false);
     expect(within(preview).queryByText('Song 5')).toBeNull();
     fireEvent.click(within(preview).getByRole('button', { name: 'See All 5' }));
     expect(harness.push).toHaveBeenCalledWith('preview');

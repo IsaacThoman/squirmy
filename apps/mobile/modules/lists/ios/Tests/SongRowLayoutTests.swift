@@ -3,11 +3,18 @@ import XCTest
 @testable import SquirmyLists
 
 final class SongRowLayoutTests: XCTestCase {
-  private func song(_ title: String) throws -> SongContent {
-    let data = try JSONSerialization.data(withJSONObject: [
-      "title": title, "label": "Play \(title)", "number": "4", "explicit": true, "detail": "The Strokes",
+  private func song(_ title: String, canContinue: Bool = false) throws -> SongContent {
+    var fields: [String: Any] = [
+      "title": title, "label": "Play \(title)", "explicit": true, "detail": "The Strokes",
       "mark": ["symbol": "arrow.down.circle.fill", "tone": "accent"],
-    ])
+    ]
+    if canContinue {
+      fields["cover"] = ["uri": ""]
+      fields["continueLabel"] = "Continue from here"
+    } else {
+      fields["number"] = "4"
+    }
+    let data = try JSONSerialization.data(withJSONObject: fields)
     return try JSONDecoder().decode(SongContent.self, from: data)
   }
 
@@ -20,6 +27,29 @@ final class SongRowLayoutTests: XCTestCase {
   /** How many lines the title takes. */
   private func lines(_ layout: SongRowLayout, _ category: UIContentSizeCategory, scale: CGFloat) -> Int {
     Int((layout.title.height / SongRowLayout.line(SongRowLayout.titleFont(category), scale)).rounded())
+  }
+
+  func testWrappedSongClearsThreeSquareButtons() throws {
+    let content = try song("A long title that wraps before the controls even on a wider phone", canContinue: true)
+    for width: CGFloat in [290, 372] {
+      for category: UIContentSizeCategory in [.large, .extraExtraExtraLarge, .accessibilityMedium] {
+        let layout = SongRowLayout(content, width: width, category: category, scale: 3)
+        let resume = try XCTUnwrap(layout.continueButton)
+        XCTAssertGreaterThan(lines(layout, category, scale: 3), 1)
+        for frame in [resume, layout.heart, layout.menu] {
+          XCTAssertEqual(frame.size, CGSize(width: 44, height: 44))
+        }
+        if category.isAccessibilityCategory {
+          XCTAssertEqual(layout.song.maxY, resume.minY)
+        } else {
+          XCTAssertEqual(layout.song.maxX, resume.minX)
+        }
+        XCTAssertEqual(resume.maxX, layout.heart.minX)
+        XCTAssertEqual(layout.heart.maxX, layout.menu.minX)
+        XCTAssertEqual(layout.menu.maxX, width)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(layout.mark).maxX, layout.song.maxX - SongRowLayout.spacer + 0.01)
+      }
+    }
   }
 
   func testBadgeAndMarkAreCentredOnTheTitlesCapitals() throws {

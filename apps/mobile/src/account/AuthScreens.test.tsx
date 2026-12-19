@@ -116,6 +116,13 @@ vi.mock('../material', () => ({
   </>,
 }));
 vi.mock('../SheetStack', () => ({ useProminentTint: () => 'purple' }));
+vi.mock('../SheetUI', () => ({
+  SheetPickerRow: ({ label, value, options, onChange }: {
+    label: string; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void;
+  }) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+    {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+  </select>,
+}));
 vi.mock('../theme', () => ({
   useColors: () => ({ muted: 'gray', accent: 'purple', text: 'primary', danger: '#FF8F87' }),
   palettesFor: () => ({ light: { danger: '#C42B2B' } }),
@@ -174,7 +181,7 @@ vi.mock('@expo/ui/swift-ui', () => {
         <option value="squirmy">Squirmy</option><option value="plex">Plex</option>
       </select>,
     Section: (props: Props & { title?: string; footer?: ReactNode }) =>
-      <section aria-label={props.title} data-top-margin={attributes(props).listSectionMargins?.length}>
+      <section aria-label={props.title} data-top-margin={attributes(props).listSectionMargins?.length} data-footer={Boolean(props.footer)}>
         <div key={String(Boolean(props.footer))}>{props.children}</div>{props.footer}
       </section>,
     Text: (props: Props) => {
@@ -264,6 +271,7 @@ describe('Sign-in actions', () => {
     expect(container.querySelector('[data-top-margin="0"]')).not.toBeNull();
     expect(container.querySelector('[data-top-padding="0"]')).not.toBeNull();
     expect(screen.getByRole('heading', { name: 'Sign In' })).toBeTruthy();
+    expect(primaryAction('Sign In').closest('section')?.dataset.topMargin).toBeUndefined();
     expect(container.querySelector('[data-nav-title="Sign In"]')).toBeNull();
     unmount();
 
@@ -271,6 +279,7 @@ describe('Sign-in actions', () => {
     const typing = wrap(<ConnectScreen />);
     expect(screen.queryByRole('heading', { name: 'Sign In' })).toBeNull();
     expect(typing.container.querySelector('[data-nav-title="Sign In"]')).not.toBeNull();
+    expect(primaryAction('Sign In').closest('section')?.dataset.topMargin).toBe('4');
   });
 
   it('pops a library choice and cancels its unused session', async () => {
@@ -462,9 +471,11 @@ describe('Sign-in actions', () => {
     harness.account.signIn.mockRejectedValueOnce(new ApiError(401, 'invalid_credentials', 'Wrong password'));
     wrap(<SignInScreen />);
     const input = field(label);
+    expect(input.closest('section')?.dataset.footer).toBe('false');
     fireEvent.change(field('Password'), { target: { value: 'wrong' } });
     fireEvent.click(primaryAction('Sign In'));
     await screen.findByText(/don’t match/);
+    expect(field(label)).toBe(input);
     expect(field('Password').value).toBe('');
     act(() => input.focus());
     fireEvent.change(input, { target: { value: 'changed' } });

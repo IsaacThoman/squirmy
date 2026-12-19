@@ -35,7 +35,8 @@ import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { StreamFormat } from './player/StreamFormat.ios';
 import NowPlayingModule, { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
-import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
+import type { LyricsHandle } from './player/LyricsPage';
+import LyricsPage, { type LyricsProps } from './player/LyricsPage.ios';
 import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
@@ -438,9 +439,10 @@ function NowPlaying() {
   const queueArtworkShown = useDerivedValue((): number => onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0);
   const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
   // The lines' bottom edge is the transport's top while any of it shows (`transportFade`).
+  const lyricsExpansion = useDerivedValue((): number => controlsHidden ? withDelay(transportFade.duration, withTiming(1, lyricsReach)) : 0);
   const lyricsStyle = useAnimatedStyle(() => ({
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
-    bottom: controlsHidden ? withDelay(transportFade.duration, withTiming(-(transportHeight + bottom), lyricsReach)) : 0,
+    bottom: -lyricsExpansion.value * (transportHeight + bottom),
   }));
   const transportStyle = useAnimatedStyle(() => ({ opacity: withTiming(controlsHidden ? 0 : 1, transportFade) }));
   // On iPad the artwork, the title and the transport stay together, centred as one block: the transport
@@ -506,7 +508,7 @@ function NowPlaying() {
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
     <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
-      onControlsHidden={setLyricsHideControls}
+      onControlsHidden={setLyricsHideControls} expansion={lyricsExpansion}
       {...docked ? {} : { alternates: shownAlternates, onAlternates: reportAlternates }} />
   </Animated.View>;
 
@@ -879,25 +881,21 @@ function Scrubber({ large }: { large: boolean }) {
           scrubbing.set(withTiming(scrubs ? 1 : 0, { duration: scrubs ? 160 : 260 }));
         }}
       />
-      {ScrubberTimes ? (
-        <View style={styles.timeRow}>
-          {/* Never seen: it gives the row the height of the times, at the system text size. */}
+      <View style={styles.timeRow}>
+        {ScrubberTimes ? <View style={styles.timeLabels} pointerEvents="none">
+          {/* The native times draw from the top, so centre a line at the system text size. */}
           <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeSpacer]}
             accessibilityElementsHidden importantForAccessibility="no-hide-descendants">0:00</Text>
-          <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.nativeTimes}
-            fontSize={(large ? styles.largeTime.fontSize : styles.time.fontSize) * Math.min(fontScale, secondaryFontScale)} color={colors.quiet}
-            activeColor={colors.text} />
-          <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-        </View>
-      ) : (
-        <View style={styles.timeRow}>
+          <ScrubberTimes clock={clock} running={shownPlayer} active={active} style={StyleSheet.absoluteFill}
+            fontSize={timeSize} color={colors.quiet} activeColor={colors.text} />
+        </View> : <>
           <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-          <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
           <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
             {formatRemaining(shown, duration)}
           </Animated.Text>
-        </View>
-      )}
+        </>}
+        <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+      </View>
     </>
   );
 }
@@ -928,6 +926,9 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
   const actions = usePlaybackActions();
   const loading = useLoading();
   const showModes = useShowTransportModes();
+  const primary = large ? styles.primaryButtonLarge : compact ? styles.primaryButtonCompact : styles.primaryButton;
+  // The 44 pt time row already includes about 14 pt below the labels at the default text size.
+  const buttonsTop = Math.max(0, rhythm.buttonsTop - 14);
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   const control = (run: () => void) => () => {
     selectionFeedback();
@@ -937,7 +938,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
       <Scrubber large={large} />
-      <View style={[styles.transportButtons, showModes && styles.transportButtonsWithModes, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
+      <View style={[styles.transportButtons, showModes && styles.transportButtonsWithModes, { marginTop: buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
         {showModes && <TransportShuffleButton large={large} />}
         <PlayerButton icon="backward.fill" label="Previous track" size={large ? 34 : 27} onPress={control(actions.previous)} />
         <PlayerButton
@@ -947,7 +948,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
           size={large ? 52 : 40}
           color={colors.text}
           onPress={control(actions.playPause)}
-          style={[styles.primaryButton, compact && styles.primaryButtonCompact, large && styles.primaryButtonLarge]}
+          style={primary}
         />
         <PlayerButton icon="forward.fill" label="Next track" size={large ? 34 : 27} onPress={control(actions.next)} />
         {showModes && <TransportRepeatButton large={large} />}
@@ -963,8 +964,8 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
         </View>
         <Icon name="speaker.wave.3.fill" size={large ? 19 : 15} color={colors.muted} style={styles.volumeHigh} />
       </View>
-      <View style={[styles.footer, { paddingTop: rhythm.footerTop }]}>
-        <View style={styles.footerSide}>
+      <View style={[styles.footer, showModes && styles.footerWithModes, { paddingTop: rhythm.footerTop }]}>
+        <View style={styles.footerLeading}>
           <PlayerButton icon="quote.bubble"
             label={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'}
             selected={page === 'lyrics'}
@@ -973,7 +974,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
             color={colors.muted}
             onPress={() => onToggle('lyrics')} />
         </View>
-        <View style={styles.output}>
+        <View style={[styles.output, { flexBasis: primary.width }]}>
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
             opensRoutePicker={routePicker !== null} anchorRef={deviceButton}
             onPress={() => {
@@ -982,7 +983,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
             }}
             onLongPress={() => { holdFeedback(); onDevices(); }} />
         </View>
-        <View style={styles.footerSide}>
+        <View style={styles.footerTrailing}>
           <PlayerButton icon="list.bullet"
             label={page === 'queue' ? 'Hide queue' : 'Show queue'}
             selected={page === 'queue'}
@@ -1069,16 +1070,15 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   transport: { width: '100%', maxWidth: 500, alignSelf: 'center', paddingHorizontal: edgeInset, paddingTop: 8, paddingBottom: 6 },
   transportCompact: { paddingTop: 2, paddingBottom: 2 },
   tabletTransport: { paddingHorizontal: artworkInset },
-  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -1, paddingHorizontal: 1 },
+  // TransportSlider's 44 pt target extends 8 pt past its layout on each side.
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 44, marginTop: 8, paddingHorizontal: 1 },
   time: { color: colors.quiet, fontVariant: ['tabular-nums'], fontSize: 12, fontWeight: '600' },
   // Each time grows from the end it sits at.
   timeStart: { transformOrigin: 'left top' },
   timeSpacer: { opacity: 0 },
-  // Over the row's padding, as the times drawn with text sit.
-  nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
+  timeLabels: { flex: 1 },
   timeEnd: { transformOrigin: 'right top' },
-  // The format pill, a little taller than the times, centred on their line.
-  timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
+  timeCenter: { position: 'absolute', top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
   // Aligns the outer 36 pt active circles flush with the scrubber edges while keeping 44 pt targets.
   transportButtonsWithModes: { justifyContent: 'space-between', marginHorizontal: -4 },
@@ -1097,9 +1097,11 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   volumeSlider: { flex: 1 },
   // The whole bar takes touches, 44pt tall, laid out as the 28pt the other sliders take.
   systemVolume: { height: 44, marginVertical: -8 },
-  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  footerSide: { flex: 1, alignItems: 'center' },
-  // The sides hold one 44 pt button each, centred under the previous and next buttons as in
-  // Apple Music; the device's name, such as "Only on this device", gets the rest.
-  output: { flex: 1.4, minWidth: 0 },
+  // Mirror the four equal gaps around Previous, Play and Next. The output gets Play's width
+  // plus both inner gaps. Shuffle and Repeat each take 44 pt, extending 4 pt beyond the edge.
+  footer: { flexDirection: 'row', alignItems: 'flex-start' },
+  footerWithModes: { marginHorizontal: 44 - 4 },
+  footerLeading: { flexGrow: 1, alignItems: 'flex-end' },
+  footerTrailing: { flexGrow: 1, alignItems: 'flex-start' },
+  output: { flexGrow: 2, minWidth: 0 },
 }));

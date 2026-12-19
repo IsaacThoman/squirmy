@@ -34,18 +34,16 @@ export function DeleteAccountPage({ onClose }: { onClose?: () => void }) {
   const { user, info, message, error, ready, submit, busy, retry, fields } = deletion;
   const muted = foregroundStyle(colors.muted);
   const footer = (text: string, tone?: 'error') => <Text modifiers={[foregroundStyle(tone ? colors.danger : colors.muted)]}>{text}</Text>;
-  return <SheetPage title="Delete Account" onClose={onClose}>
+  return <SheetPage title="Delete Account" onClose={onClose} centered={Boolean(info?.blocked)}>
     {!info
       ? error
         ? <Section footer={footer(error, 'error')}><Button label="Try Again" onPress={retry} /></Section>
         : <Section modifiers={[listRowBackground('clear')]}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>
       : info.blocked
         // Nothing to fill in: the page is the system's content-unavailable state, as Apple's are.
-        ? <Section modifiers={[listRowBackground('clear')]}>
-          <ContentUnavailableView title="Can’t Delete This Account" systemImage={blocked[info.blocked].icon} description={blocked[info.blocked].line}
-            actions={info.blocked === 'last_admin' && adminUsers
-              ? <Button label="Open Admin on the Web" onPress={() => void Linking.openURL(adminUsers)} /> : undefined} />
-        </Section>
+        ? <ContentUnavailableView title="Can’t Delete This Account" systemImage={blocked[info.blocked].icon} description={blocked[info.blocked].line}
+          actions={info.blocked === 'last_admin' && adminUsers
+            ? <Button label="Open Admin on the Web" onPress={() => void Linking.openURL(adminUsers)} /> : undefined} />
         : <>
           <Section footer={footer(error ?? (info.confirm === 'password' ? 'Enter your password to confirm.' : `Type your username, ${user.username}, to confirm.`),
             error ? 'error' : undefined)}>

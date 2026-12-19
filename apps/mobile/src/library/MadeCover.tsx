@@ -20,7 +20,7 @@ export function MadeCover({ made, size, radius, nameless }: {
   const room = (row ? size - layout.inset - layout.tile - layout.gap : size - layout.inset) - layout.top;
   // Its name is the page's or row's title, which VoiceOver reads there: the cover is skipped.
   return <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.cover, { width: size, height: size, borderRadius: radius, backgroundColor: made.tone }]}>
-    {!nameless && <Text numberOfLines={layout.lines} textBreakStrategy="simple" adjustsFontSizeToFit minimumFontScale={0.7} allowFontScaling={false}
+    {!nameless && <Text numberOfLines={layout.lines} lineBreakStrategyIOS="standard" textBreakStrategy="simple" adjustsFontSizeToFit minimumFontScale={0.7} allowFontScaling={false}
       style={[styles.name, { left: layout.inset, top: layout.top, width: size - layout.inset * 2, maxHeight: room, fontSize: layout.font, lineHeight: Math.round(layout.font * layout.lineHeight) }]}>
       {made.name}
     </Text>}

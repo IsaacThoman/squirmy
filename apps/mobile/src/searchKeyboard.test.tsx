@@ -76,6 +76,7 @@ vi.mock('./library/BrowseControls', () => ({
   TitleMenu: Scope, BrowseButton: () => null, BarButtons: () => null, LibraryViewMenu: () => null, LibrarySort: () => null, GenreGrid: () => null,
 }));
 vi.mock('./library/shared', async () => ({
+  pushedNavGap: 8, titleRowHeight: 48, contentUnderTitle: 23,
   ...await import('./library/collections'), gutter: 22, largeTextScale: 1.5, OfflineBadge: () => null,
   BusyIndicator: () => null, QueryState: () => null, SectionTitle: () => null,
   EmptyState: ({ description, action }: { description: string; action?: { title: string; onPress: () => void } }) =>
@@ -88,7 +89,7 @@ vi.mock('./theme', () => ({
   useColors: () => ({ muted: '#888', text: '#fff', background: '#000' }),
 }));
 vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }) }));
-vi.mock('./tabChrome', () => ({ useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
+vi.mock('./tabChrome', () => ({ navButtonHeight: 44, useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
 vi.mock('./library/MaterialTab', () => ({
   get materialTabs() { return android; }, tabGutter: 22, useTabScroll: vi.fn(),
   ScopeChip: Scope,
