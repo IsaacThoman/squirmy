@@ -1,5 +1,6 @@
 import { playedCollection, type ChangePlan, type OptimisticCollectionPlay, type PlayedCollection } from '@squirmy/client-core';
-import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, type AlbumDetail, type HomeItem, type MixDetail, type PlaylistDetail, type SyncChanges, type SyncRows, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
+import type { AlbumDetail, HomeItem, MixDetail, PlaylistDetail, SyncChanges, SyncRows, SyncSnapshotPage, SyncTracks } from '@squirmy/contracts';
+import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT } from '@squirmy/contracts/runtime';
 import type { LibraryStorage } from './database';
 import { LibraryIndex, type Dirty } from './model';
 

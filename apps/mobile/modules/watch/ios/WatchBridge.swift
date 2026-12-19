@@ -27,7 +27,7 @@ import WatchConnectivity
 final class WatchBridge: NSObject, WCSessionDelegate {
   static let shared = WatchBridge()
 
-  let queue = DispatchQueue(label: "squirmy.watch-bridge", qos: .userInitiated)
+  let queue = DispatchQueue(label: "squirmy.watch-bridge", qos: .utility)
   private let logger = Logger(subsystem: "squirmy", category: "watch")
   private let contextKey = "SquirmyWatchPhoneContext"
   private let outboxKey = "SquirmyWatchOutbox"
@@ -61,12 +61,17 @@ final class WatchBridge: NSObject, WCSessionDelegate {
 
   func start() {
     queue.async {
-      guard self.session == nil, Self.embedsWatchApp, WCSession.isSupported() else { return }
-      let session = WCSession.default
-      self.session = session
-      session.delegate = self
-      session.activate()
+      self.startSync()
     }
+  }
+
+  /// Must be called on `queue`.
+  func startSync() {
+    guard self.session == nil, Self.embedsWatchApp, WCSession.isSupported() else { return }
+    let session = WCSession.default
+    self.session = session
+    session.delegate = self
+    session.activate()
   }
 
   // MARK: JavaScript

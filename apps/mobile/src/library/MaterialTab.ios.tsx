@@ -15,6 +15,10 @@ export type { ChipGroup, TabAction } from './MaterialTab';
 
 export const materialTabs = false;
 
+export function MaterialLoadingIndicator(_props: { accessibilityLabel?: string }) {
+  return null;
+}
+
 export const tabGutter = gutter;
 
 export function useTabScroll(): SharedValue<number> | undefined {

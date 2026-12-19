@@ -1,4 +1,5 @@
-import { changedEntityKey, type ChangedEntity, type EntityChange, type EntityFields } from '@squirmy/contracts'
+import type { ChangedEntity, EntityChange, EntityFields } from '@squirmy/contracts'
+import { changedEntityKey } from '@squirmy/contracts/runtime'
 import { clearTimer, setTimer } from './timers.js'
 
 type QueryKey = readonly unknown[]

@@ -18,7 +18,7 @@ import {
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
 import {
-  FilterChips, materialTabs, ScopeChip, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
+  FilterChips, MaterialLoadingIndicator, materialTabs, ScopeChip, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
 } from './library/MaterialTab';
 import { LibraryList, type LibraryGroup, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
@@ -34,7 +34,6 @@ import {
   catalogNoteText, firstSearch, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
 } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
-import { LoadingIndicator } from './material';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
 import { BrowseBackButton } from './library/AlbumButtons';
@@ -53,7 +52,7 @@ import {
   albumCollection, artistCollection, BusyIndicator, contentUnderTitle, EmptyState, gutter, largeTextScale, likedCollection, matches,
   mixCollection, OfflineBadge, playlistCollection, pushedNavGap, QueryState, SectionTitle, tapFeedback, titleRowHeight, useCollectionDim, type Collection,
 } from './library/shared';
-import { useRealtime, useScanProgress } from './data/realtime';
+import { useOffline, useScanProgress } from './data/realtime';
 import { homeEmpty } from './library/homeEmpty';
 import { pinnedFirst, playlistsShown } from './library/playlistFolders';
 import type { SongListProps } from './library/SongList';
@@ -276,7 +275,7 @@ const categoryIcon = (category: LibraryCategory) => categoryIcons[category];
 export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpenDownloads'>) {
   const styles = useStyles();
   const titleRow = useTitleRow(12);
-  const { offline } = useRealtime();
+  const offline = useOffline();
   const capabilities = useCapabilities();
   const hasDownloads = useHasDownloads();
   const sections = useMemo(() => [{ options: visibleLibraryCategories(capabilities) }], [capabilities]);
@@ -333,7 +332,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // Each item keeps the one Collection made for it (`useMadeOnce`), dimmed or not, so a row
   // whose items did not change is the same row and the list skips redrawing it.
   const collectionDim = useMadeOnce(useCollectionDim({ labelOffline: true }));
-  const { offline } = useRealtime();
+  const offline = useOffline();
   const capabilities = useCapabilities();
   const hasDownloads = useHasDownloads();
   const categories = useMemo(() => visibleLibraryCategories(capabilities), [capabilities]);
@@ -832,7 +831,7 @@ function useReusedItems(items: readonly SearchItem[] | null): readonly SearchIte
  * found after it; an artist, album or playlist opens, and a long press or its ellipsis
  * offers what can be done with it. Before anything is typed: recently viewed results and genres.
  */
-export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
+export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155, fetchGenres = true }: BrowseProps & { fetchGenres?: boolean }) {
   const colors = useColors();
   const styles = useStyles();
   const { fontScale } = useWindowDimensions();
@@ -848,11 +847,11 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const list = useSearchList(query, activeFilter, { acrossScopes: !materialTabs });
   const recents = useRecentSearches();
   const trackStore = useTrackStore();
-  const genres = useGenres();
+  const genres = useGenres(fetchGenres);
   const link = useStableLink(anyLink);
   // At accessibility sizes the history's Clear button goes under its heading, so each word of it keeps a whole line.
   const stackHeading = isAccessibilitySize(fontScale);
-  const { offline } = useRealtime();
+  const offline = useOffline();
   const actions = usePlaybackActions();
   const albumPlayer = useAlbumPlayer();
   const viewer = useViewer();
@@ -962,7 +961,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   // window, spread so the last row is as full as the others.
   const genreColumns = materialTabs ? fontScale >= largeTextScale ? 1 : 2 : wideGenreColumns(width, fontScale, genreNames.length);
   const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
-  const genreCovers = useGenreCovers(genreNames);
+  const genreCovers = useGenreCovers(fetchGenres ? genreNames : []);
   const genreGridItems = useMemo(() => genreNames.map((name, index) => {
     const artwork = genreCovers[index]?.artwork;
     return {
@@ -989,7 +988,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         : activeFilter !== 'all' && (notice === 'noResults' || notice === 'offlineScope' || notice === 'offline')
           ? { title: materialTabs ? 'Search everything' : 'Search Everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
       : loading || notice === 'searching' ? <View style={styles.searching}>
-        {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" />
+        {materialTabs ? <MaterialLoadingIndicator accessibilityLabel="Searching" />
           // A first search kept the landing page for the moment already: its spinner shows at once.
           : spinnerAtOnce ? searchSpinner : <Delayed>{searchSpinner}</Delayed>}
       </View>

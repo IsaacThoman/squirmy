@@ -1,7 +1,5 @@
-import {
-  isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS, type EqualizerProfile,
-  type EqualizerProfileInput, type ParametricFilter, type ParametricFilterType,
-} from '@squirmy/contracts'
+import type { EqualizerProfile, EqualizerProfileInput, ParametricFilter, ParametricFilterType } from '@squirmy/contracts'
+import { isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS } from '@squirmy/contracts/runtime'
 
 /** Normalized biquad coefficients `[b0, b1, b2, a1, a2]` with `a0 = 1`. */
 export type BiquadCoefficients = readonly [number, number, number, number, number]

@@ -1,4 +1,5 @@
-import { EqualizerProfile, isParametricEqualizerProfile } from '@squirmy/contracts';
+import { EqualizerProfile } from '@squirmy/contracts';
+import { isParametricEqualizerProfile } from '@squirmy/contracts/runtime';
 import { useSyncExternalStore } from 'react';
 import { accountItem } from '../../data/accountStorage';
 import { defaultEqualizer, readEqualizer, type EqualizerSetting } from './equalizer';
@@ -19,9 +20,10 @@ function read(account: string | null): State {
     device && typeof device.uid === 'string' && typeof device.icon === 'string' && typeof device.name === 'string'
     && typeof device.color === 'string' && /^#[0-9a-f]{6}$/i.test(device.color),
   ).map(device => ({ ...device, setting: readEqualizer(device.setting) })) : [];
-  const profiles = EqualizerProfile.array().safeParse(saved && saved.profiles);
+  const rawProfiles = saved && Array.isArray(saved.profiles) && saved.profiles.length > 0 ? saved.profiles : null;
+  const profiles = rawProfiles ? EqualizerProfile.array().safeParse(rawProfiles) : null;
   return {
-    account, port: null, devices, profiles: profiles.success ? profiles.data : [],
+    account, port: null, devices, profiles: profiles?.success ? profiles.data : [],
     fallback: readEqualizer(saved ? saved.fallback : legacy.read()),
   };
 }

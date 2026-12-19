@@ -2,10 +2,11 @@ import {
   albumSummaryOf, artistSummaryOf, mixSummaryOf, playedCollection, playlistSummaryOf,
   reorderJumpBackIn, reorderLibraryItems, type OptimisticCollectionPlay, type PlayedCollection,
 } from '@squirmy/client-core';
-import {
-  queryKeys, type AlbumDetail, type ArtistDetail, type HomeItem, type HomeResponse,
-  type LibraryItem, type MixDetail, type Page, type PlaybackContext, type PlaylistDetail,
+import type {
+  AlbumDetail, ArtistDetail, HomeItem, HomeResponse,
+  LibraryItem, MixDetail, Page, PlaybackContext, PlaylistDetail,
 } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { replaceEqualDeep, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { libraryStoreOf } from '../library-store/registry';
 

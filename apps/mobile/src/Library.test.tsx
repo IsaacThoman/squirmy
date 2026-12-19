@@ -89,7 +89,7 @@ vi.mock('./library/shared', async () => ({
 }));
 vi.mock('expo-router', () => ({ useNavigation: () => ({ addListener: () => () => {} }) }));
 vi.mock('./theme', () => ({ createThemedStyles: () => () => ({}), radii: {}, useColors: () => ({}) }));
-vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }) }));
+vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }), useOffline: () => offline }));
 vi.mock('./tabChrome', () => ({ navButtonHeight: 44, useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
 vi.mock('./library/MaterialTab', () => ({
   get materialTabs() { return android; }, tabGutter: 22, useTabScroll: vi.fn(), tabBarEnd: () => 0,

@@ -8,7 +8,10 @@ import type { NetworkKind } from './model';
 
 /** Downloads live in the app's documents, where the system never clears them. */
 function folder(): Directory {
-  const directory = new Directory(Paths.document, 'downloads');
+  return new Directory(Paths.document, 'downloads');
+}
+
+function ensureFolder(directory: Directory): Directory {
   if (!directory.exists) directory.create({ idempotent: true, intermediates: true });
   return directory;
 }
@@ -20,6 +23,7 @@ function folder(): Directory {
 export function downloadFiles({ external = false } = {}): DownloadFiles {
   const directory = folder();
   const file = (name: string) => new File(directory, name);
+  const ensuredFile = (name: string) => new File(ensureFolder(directory), name);
   return {
     verifyAudio: external ? name => verifyMedia(file(name), 'audio') : undefined,
     transfer: (url, name, onProgress): Transfer => {
@@ -28,7 +32,7 @@ export function downloadFiles({ external = false } = {}): DownloadFiles {
       return {
         run: async () => {
           if (task) return done(await task.resumeAsync());
-          task = new DownloadTask(url, file(name), {
+          task = new DownloadTask(url, ensuredFile(name), {
             sessionType: 'background',
             deferBackgroundSessionCompletion: true,
             // The native events carry 64-bit integers, which arrive as BigInt whatever the types say.
@@ -43,18 +47,18 @@ export function downloadFiles({ external = false } = {}): DownloadFiles {
         finish: () => void task?.acknowledgeBackgroundCompletionAsync().catch(() => undefined),
       };
     },
-    fetch: (url, name) => fetchCoverFile(url, file(name), external),
+    fetch: (url, name) => fetchCoverFile(url, ensuredFile(name), external),
     remove: name => {
       const target = file(name);
       if (target.exists) target.delete();
     },
     list: async () => await fileSizes(directory.uri)
-      ?? new Map(directory.list().flatMap(entry => entry instanceof File ? [[entry.name, Number(entry.size)] as const] : [])),
+      ?? new Map(directory.exists ? directory.list().flatMap(entry => entry instanceof File ? [[entry.name, Number(entry.size)] as const] : []) : []),
     uri: name => file(name).uri,
     newName: extension => `${uuid.v4()}.${extension}`,
     // From the streaming cache's folder: a rename on the same volume, which a player reading the file does not notice.
     adopt: (uri, name) => {
-      const target = file(name);
+      const target = ensuredFile(name);
       new File(uri).moveSync(target);
       return Number(target.size);
     },
@@ -68,25 +72,39 @@ function kindOf(state: Network.NetworkState): NetworkKind {
   return 'other';
 }
 
-/** The network type, kept current by `expo-network`. Nothing downloads until it first answers. */
+/** The network type, kept current by `expo-network`. Starts listening lazily on first subscribe. */
 export function downloadNetwork(): DownloadNetwork & { dispose: () => void } {
   let kind: NetworkKind = 'none';
+  let disposed = false;
+  let started = false;
+  let subscription: { remove(): void } | null = null;
   const listeners = new Set<() => void>();
   const set = (state: Network.NetworkState) => {
+    if (disposed) return;
     const next = kindOf(state);
     if (next === kind) return;
     kind = next;
     for (const listener of [...listeners]) listener();
   };
-  void Network.getNetworkStateAsync().then(set, () => undefined);
-  const subscription = Network.addNetworkStateListener(set);
+  const start = () => {
+    if (started || disposed) return;
+    started = true;
+    void Network.getNetworkStateAsync().then(set, () => undefined);
+    subscription = Network.addNetworkStateListener(set);
+  };
   return {
     kind: () => kind,
     subscribe: listener => {
+      start();
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    dispose: () => subscription.remove(),
+    dispose: () => {
+      disposed = true;
+      subscription?.remove();
+      subscription = null;
+      listeners.clear();
+    },
   };
 }
 

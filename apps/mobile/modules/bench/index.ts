@@ -45,6 +45,7 @@ export type ImageStats = { started: number; finished: number; firstFinishedAt: n
 type BenchModule = {
   environment(): Record<string, string>;
   processStart(): number;
+  launchMarks?(): { dyldConstructorAt?: number; didFinishLaunchingAt?: number; moduleCreateAt?: number };
   device(): DeviceInfo;
   start(): void;
   resetFrames(): void;

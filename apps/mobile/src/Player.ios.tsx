@@ -125,7 +125,21 @@ function fill(lead: number) {
  * dark stage in either appearance, as Apple Music's is (`DarkStage` holds its native views to the
  * dark appearance too).
  */
+/**
+ * Now Playing stays unmounted on cold launch until the user first touches or opens the mini-player,
+ * avoiding ~20 invisible SwiftUI hosting views during Home's initial frame. Once mounted it stays
+ * mounted so every subsequent expand/collapse is instantaneous.
+ */
 export default function Player() {
+  const { motion } = usePlayerTransition();
+  const [mounted, setMounted] = useState(false);
+  useAnimatedReaction(
+    () => motion.active.value,
+    (active) => {
+      if (active) scheduleOnRN(setMounted, true);
+    },
+  );
+  if (!mounted) return null;
   return <ArtworkSurface dark><NowPlaying /></ArtworkSurface>;
 }
 
@@ -614,8 +628,8 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   const visible = props.selected && shown;
   const entryId = useCurrentEntryId();
   const track = useCurrentTrack();
-  // Fetched now, so the page has the lines even on the very first reveal.
-  useTrackLyrics(track);
+  // Fetch lyrics only once Now Playing is shown or lyrics are selected, not while collapsed at launch.
+  useTrackLyrics(shown || props.selected ? track : undefined);
   const current = useMemo<HeldLyrics>(() => ({ entryId, track }), [entryId, track]);
   const [held, setHeld] = useState<HeldLyrics | null>(() => (visible ? current : null));
   const plan = planLyricsPrepare(held, current, { visible, selected: props.selected, settled, shown });

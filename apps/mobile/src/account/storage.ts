@@ -4,6 +4,7 @@ import type { ClientDevice } from '@squirmy/contracts';
 import { uuid } from 'expo';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
+import Storage from 'expo-sqlite/kv-store';
 import { Platform } from 'react-native';
 import { deviceKind, deviceNoun } from '../thisDevice';
 import { AccountStore, type AccountBackend } from './accounts';
@@ -22,20 +23,29 @@ export const keychain = new Keychain({
   deleteItemAsync: key => SecureStore.deleteItemAsync(key, access),
 });
 
-function readLocal(key: string): string | null {
+async function readLocalAsync(key: string): Promise<string | null> {
   try {
-    return globalThis.localStorage?.getItem(key) ?? null;
+    return (await Storage.getItemAsync(key)) ?? null;
   } catch {
-    return null;
+    try {
+      return globalThis.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
   }
 }
 
-function writeLocal(key: string, value: string | null): void {
+async function writeLocalAsync(key: string, value: string | null): Promise<void> {
   try {
-    if (value === null) globalThis.localStorage?.removeItem(key);
-    else globalThis.localStorage?.setItem(key, value);
+    if (value === null) await Storage.removeItemAsync(key);
+    else await Storage.setItemAsync(key, value);
   } catch {
-    // The app still works for this launch; the next one starts at Connect.
+    try {
+      if (value === null) globalThis.localStorage?.removeItem(key);
+      else globalThis.localStorage?.setItem(key, value);
+    } catch {
+      // The app still works for this launch; the next one starts at Connect.
+    }
   }
 }
 
@@ -54,7 +64,7 @@ function accountBackend(): AccountBackend {
   if (Platform.isTV) {
     return { ...tokens, read: () => keychain.get(tvListKey), write: json => keychain.set(tvListKey, json) };
   }
-  return { ...tokens, read: async () => readLocal(listKey), write: async json => writeLocal(listKey, json) };
+  return { ...tokens, read: () => readLocalAsync(listKey), write: json => writeLocalAsync(listKey, json) };
 }
 
 /** The saved accounts on this device. One per `AccountProvider`. */

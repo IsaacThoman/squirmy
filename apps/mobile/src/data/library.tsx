@@ -1,8 +1,9 @@
 import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore, type ChangePlan } from '@squirmy/client-core';
-import {
-  changedEntityKey, queryKeys, type AlbumDetail, type ArtistDetail, type CreateCustomMixRequest, type LikeEntityType, type MixDetail, type Page,
-  type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary, type UpdateCustomMixRequest, type User, type WantEntityType,
+import type {
+  AlbumDetail, ArtistDetail, CreateCustomMixRequest, LikeEntityType, MixDetail, Page,
+  MovePlaylistItemRequest, PlaylistDetail, PlaylistSummary, TrackSummary, UpdateCustomMixRequest, User, WantEntityType,
 } from '@squirmy/contracts';
+import { changedEntityKey, queryKeys } from '@squirmy/contracts/runtime';
 import { useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
   createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,

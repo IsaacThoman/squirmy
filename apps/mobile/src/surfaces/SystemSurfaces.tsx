@@ -38,7 +38,8 @@ const nowPlayingLinkWaitMs = 5000;
  * follows the widgets' links. Renders nothing.
  */
 export function SystemSurfaces() {
-  return AppIntents ? <Surfaces native={AppIntents} /> : null;
+  const { state } = useAccount();
+  return AppIntents && state.status !== 'restoring' ? <Surfaces native={AppIntents} /> : null;
 }
 
 function Surfaces({ native }: { native: Native }) {

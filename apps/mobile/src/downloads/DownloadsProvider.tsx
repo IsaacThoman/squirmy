@@ -1,5 +1,6 @@
 import { ApiError, artworkUrl, canFetch, explicitBlocked, isTrackBlocked, streamUrl, type Viewer } from '@squirmy/client-core';
-import { queryKeys, type AlbumDetail, type MixDetail, type PlaylistDetail, type PlaylistItem, type SyncPlaylistItem, type TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, MixDetail, PlaylistDetail, PlaylistItem, SyncPlaylistItem, TrackSummary } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
@@ -47,6 +48,8 @@ type DownloadsValue = {
 };
 
 const DownloadsContext = createContext<DownloadsValue>({ manager: null, offline: false, viewer: null });
+/** Split from `DownloadsContext` so setting `manager` after mount does not re-render `useViewer()` consumers. */
+const ViewerContext = createContext<Viewer | null>(null);
 
 const noSubscription = () => () => undefined;
 const noVersion = () => 0;
@@ -110,7 +113,6 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   const settings = useUserSettings().data;
   const tracks = useTrackStore();
   const { offline, socket, onInvalidate } = useRealtime();
-  const [manager, setManager] = useState<DownloadManager | null>(null);
   const apiRef = useRef(api);
   apiRef.current = api;
   const { state } = useAccount();
@@ -129,12 +131,15 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     [allowsExplicit, blockedKey, canAcquire, role],
   );
   const fetches = canFetch(viewer);
+  const initialOptions = useRef({ settings, fetches, viewer });
+  initialOptions.current = { settings, fetches, viewer };
 
-  // Built once per account: rebuilding would cancel the downloads in flight and start them over.
+  // Built once per account without triggering a post-mount setState cascade across consumers.
   // Another account's downloads stay on the device, in the same folder, and wait for it to be opened again.
-  useEffect(() => {
-    if (!signedIn || Platform.isTV || !apiRef.current || !account) return;
+  const created = useMemo(() => {
+    if (!signedIn || Platform.isTV || !apiRef.current || !account) return null;
     const network = downloadNetwork();
+    const { settings: initSettings, fetches: initFetches, viewer: initViewer } = initialOptions.current;
     const next = new DownloadManager({
       canDownload: allowed,
       index: downloadIndex(account), files: downloadFiles({ external: Boolean(apiRef.current.external) }), network, source: source(() => {
@@ -142,10 +147,19 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
         return apiRef.current;
       }, serverUrl),
       options: {
-        quality: settings?.downloadQuality ?? 'original', wifiOnly: settings?.downloadOnWifiOnly ?? true, capBytes: savedLimit(capItem.read()), canFetch: fetches, viewer,
+        quality: initSettings?.downloadQuality ?? 'original', wifiOnly: initSettings?.downloadOnWifiOnly ?? true, capBytes: null, canFetch: initFetches, viewer: initViewer,
       },
       codecs: supportedCodecs,
     });
+    return { manager: next, network };
+  }, [account, allowed, serverUrl, signedIn]);
+  const manager = created?.manager ?? null;
+
+  useEffect(() => {
+    if (!created || !account) return;
+    const { manager: next, network } = created;
+    const capBytes = savedLimit(capItem.read());
+    if (capBytes !== null) next.setOptions({ capBytes });
     // Read off the JavaScript thread; until the index is read there are no downloads, and
     // playback waits for it (`ready`). Start index load in parallel with measuring other accounts' usage.
     let current = true;
@@ -156,15 +170,13 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       .then(() => { if (current) tracks.prime(next.tracks(), { onlyMissing: true }); })
       .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
     const stopBlocks = tracks.onBlock((id, blocked) => next.setBlocked(id, blocked));
-    setManager(next);
     return () => {
       stopBlocks();
       current = false;
       next.dispose();
       network.dispose();
-      setManager(null);
     };
-  }, [account, allowed, serverUrl, signedIn, tracks]);
+  }, [account, created, tracks]);
 
   useEffect(() => {
     if (settings) manager?.setOptions({ quality: settings.downloadQuality, wifiOnly: settings.downloadOnWifiOnly });
@@ -243,7 +255,11 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
 
   const keptFiles = useMemo(() => offline ? keptFileReader(manager) : undefined, [manager, offline]);
   const value = useMemo(() => ({ manager, offline, viewer, keptFiles }), [manager, offline, viewer, keptFiles]);
-  return <DownloadsContext.Provider value={value}>{children}</DownloadsContext.Provider>;
+  return (
+    <ViewerContext.Provider value={viewer}>
+      <DownloadsContext.Provider value={value}>{children}</DownloadsContext.Provider>
+    </ViewerContext.Provider>
+  );
 }
 
 export function useDownloadManager(): DownloadManager | null {
@@ -647,5 +663,5 @@ export function useDownloadActions() {
 
 /** The signed-in user as the availability rules see them, or null while signed out. */
 export function useViewer(): Viewer | null {
-  return useContext(DownloadsContext).viewer;
+  return useContext(ViewerContext);
 }

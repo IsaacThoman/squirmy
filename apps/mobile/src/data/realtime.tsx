@@ -1,6 +1,7 @@
 import { RealtimeBatch, type ChangePlan } from '@squirmy/client-core';
 import type { SquirmySocket } from '@squirmy/client-core/socket';
-import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts';
+import type { EntityChange, ServerEvent } from '@squirmy/contracts';
+import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Network from 'expo-network';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
@@ -72,6 +73,9 @@ const RealtimeContext = createContext<Realtime>({
   emitExternalInvalidation: () => undefined,
   holdOpen: () => () => undefined,
 });
+
+/** Separate from `RealtimeContext` so opening the socket on launch does not re-render screens that only read `offline`. */
+const OfflineContext = createContext(false);
 
 /** How long invalidations are collected, so a burst refetches each query once. */
 const batchMs = 100;
@@ -384,11 +388,20 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     holdOpen,
   }), [echoes, emitExternalInvalidation, holdOpen, offline, onChanges, onInvalidate, setPlayingHere, socket]);
 
-  return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
+  return (
+    <OfflineContext.Provider value={offline}>
+      <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>
+    </OfflineContext.Provider>
+  );
 }
 
 export function useRealtime(): Realtime {
   return useContext(RealtimeContext);
+}
+
+/** Narrow subscription to offline state alone, unaffected when the socket instance opens or reconnects. */
+export function useOffline(): boolean {
+  return useContext(OfflineContext);
 }
 
 /**

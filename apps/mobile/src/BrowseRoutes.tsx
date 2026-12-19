@@ -21,11 +21,18 @@ const TabVisibleContext = createContext(true);
 /** Whether this tab's root screen has mounted. */
 const TabMountedContext = createContext(true);
 
+function useTabEverVisible(): boolean {
+  const visible = use(TabVisibleContext);
+  const [ever, setEver] = useState(visible);
+  if (visible && !ever) setEver(true);
+  return ever;
+}
+
 /**
  * Stagger-mount inactive iOS tabs right after launch interactions settle so switching to Library
  * or Search is instantaneous on the first tap without penalizing Home's initial frame.
  */
-const iosTabWarmupMs: Record<string, number> = { '(library)': 60, '(search)': 140 };
+const iosTabWarmupMs: Record<string, number> = { '(library)': 120, '(search)': 200 };
 
 function useTabMounted(visible: boolean, routeName: string): boolean {
   const [mounted, setMounted] = useState(visible);
@@ -239,9 +246,14 @@ const BrowseTab = memo(function BrowseTab({ tab }: { tab: Tab }) {
   switch (tab) {
     case 'home': return <HomeScreen {...props} />;
     case 'library': return <LibraryScreen {...props} />;
-    case 'search': return <SearchScreen {...props} />;
+    case 'search': return <SearchTab {...props} />;
   }
 });
+
+function SearchTab(props: ReturnType<typeof useBrowseProps>) {
+  const everVisible = useTabEverVisible();
+  return <SearchScreen {...props} fetchGenres={everVisible} />;
+}
 
 const pages = {
   album: AlbumScreen, artist: ArtistScreen, playlist: PlaylistScreen, genre: GenreScreen, releases: ReleasesScreen, songs: SongsScreen,

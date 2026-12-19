@@ -1,5 +1,6 @@
 import { patchEntities, planChanges, type ChangePlan } from '@squirmy/client-core';
-import { changedEntityKey, type ChangedEntity, type EntityChange } from '@squirmy/contracts';
+import type { ChangedEntity, EntityChange } from '@squirmy/contracts';
+import { changedEntityKey } from '@squirmy/contracts/runtime';
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { libraryStoreOf } from '../library-store/registry';
 import { seqAfter } from '../library-store/store';

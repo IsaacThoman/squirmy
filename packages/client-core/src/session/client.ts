@@ -5,8 +5,6 @@ import {
   type DeviceInfo,
   type EntryFailure,
   type EngineReport,
-  HEARTBEAT_INTERVAL_MS,
-  HEARTBEAT_TIMEOUT_MS,
   type JamAck,
   type JamRequest,
   type NormalizationMode,
@@ -26,6 +24,7 @@ import {
   type SessionSyncAck,
   type SignalPath,
 } from '@squirmy/contracts'
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS } from '@squirmy/contracts/runtime'
 import { ApiError, streamUrl } from '../api/client.js'
 import type { EngineEvent, EngineMedia, EngineState, EngineStatus, PlayerEngine, ResolvedPlayback } from '../engine.js'
 import { appliedGain, REFERENCE_LUFS, type GainContext } from '../normalization.js'

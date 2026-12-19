@@ -2,11 +2,22 @@ import ExpoModulesCore
 import Foundation
 
 public final class CarPlayModule: Module {
+  private static var carPlayConfigured: Bool {
+    guard let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any],
+          let configs = manifest["UISceneConfigurations"] as? [String: Any],
+          let carPlay = configs["CPTemplateApplicationSceneSessionRoleApplication"] as? [Any] else {
+      return false
+    }
+    return !carPlay.isEmpty
+  }
+
   public func definition() -> ModuleDefinition {
     Name("SquirmyCarPlay")
     Events("onStateChange", "onSelect", "onTemplateAppear", "onMediaIntent")
 
     OnCreate { [weak self] in
+      // Skip initializing CarPlayRuntime (and loading CarPlay.framework) when CarPlay is not enabled in this build.
+      guard Self.carPlayConfigured else { return }
       DispatchQueue.main.async {
         guard let self else { return }
         CarPlayRuntime.shared.listen(self) { [weak self] name, payload in self?.sendEvent(name, payload) }
@@ -14,7 +25,7 @@ public final class CarPlayModule: Module {
     }
 
     OnDestroy { [weak self] in
-      guard let self else { return }
+      guard Self.carPlayConfigured, let self else { return }
       DispatchQueue.main.async { CarPlayRuntime.shared.stopListening(self) }
     }
 

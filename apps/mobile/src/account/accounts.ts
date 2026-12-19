@@ -147,15 +147,35 @@ export class AccountStore {
   }
 
   /** Reads the saved accounts and their tokens. */
-  async load(): Promise<StoredSession> {
+  async load(options?: {
+    /** Called as soon as the current account key is known, so persisted cache reads can run in parallel with Keychain I/O. */
+    onCurrent?: (key: string) => void;
+    /** When false, updates the snapshot without notifying subscribers immediately (avoids an extra render while still restoring). */
+    notify?: boolean;
+  }): Promise<StoredSession> {
     const saved = parseAccounts(await this.backend.read());
     if (!saved) return { server: null, token: null, user: null };
     this.saved = saved;
-    await Promise.all(saved.accounts.map(async account => {
-      const token = await this.backend.getToken(account.id);
-      if (token) this.tokens.set(account.key, token);
-    }));
-    this.changed();
+    const current = saved.current ? saved.accounts.find(account => account.key === saved.current) : undefined;
+    if (current) options?.onCurrent?.(current.key);
+    const others = current ? saved.accounts.filter(account => account.key !== current.key) : saved.accounts;
+    if (current) {
+      const token = await this.backend.getToken(current.id);
+      if (token) this.tokens.set(current.key, token);
+    } else {
+      await Promise.all(saved.accounts.map(async account => {
+        const token = await this.backend.getToken(account.id);
+        if (token) this.tokens.set(account.key, token);
+      }));
+    }
+    this.refreshSnapshot(options?.notify !== false);
+    // Load secondary accounts' tokens off the splash-screen critical path.
+    if (current && others.length > 0) {
+      void Promise.all(others.map(async account => {
+        const token = await this.backend.getToken(account.id);
+        if (token) this.tokens.set(account.key, token);
+      })).then(() => this.changed(), () => undefined);
+    }
     return sessionOf(saved, key => this.tokens.get(key) ?? null);
   }
 
@@ -224,12 +244,16 @@ export class AccountStore {
     return this.queue(() => this.backend.write(json));
   }
 
-  private changed(): void {
+  private refreshSnapshot(notify = true): void {
     const next = orderedAccounts(this.saved).map(account => ({
       ...account, signedIn: this.tokens.has(account.key), current: account.key === this.saved.current,
     }));
     if (JSON.stringify(next) === JSON.stringify(this.snapshot)) return;
     this.snapshot = next;
-    for (const listener of [...this.listeners]) listener();
+    if (notify) for (const listener of [...this.listeners]) listener();
+  }
+
+  private changed(): void {
+    this.refreshSnapshot(true);
   }
 }

@@ -7,6 +7,21 @@ const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
 
+// Defer module evaluation until first use so cold launch does not eagerly execute secondary
+// screens, external backends, or unused contract schemas before the first frame.
+const baseGetTransformOptions = config.transformer.getTransformOptions;
+config.transformer.getTransformOptions = async (...args) => {
+  const base = baseGetTransformOptions ? await baseGetTransformOptions(...args) : {};
+  return {
+    ...base,
+    transform: {
+      ...base?.transform,
+      experimentalImportSupport: true,
+      inlineRequires: true,
+    },
+  };
+};
+
 if (process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1') {
   const getPolyfills = config.serializer.getPolyfills;
   config.serializer.getPolyfills = options => [...getPolyfills(options), path.join(__dirname, 'src/dev/bench/reactHook.js')];

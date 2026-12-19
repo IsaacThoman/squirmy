@@ -138,7 +138,10 @@ let accessibility: Accessibility = { contrast: false, reduceTransparency: false 
 const accessibilityListeners = new Set<() => void>();
 
 function setAccessibility(next: Partial<Accessibility>) {
-  accessibility = { ...accessibility, ...next };
+  const contrast = next.contrast ?? accessibility.contrast;
+  const reduceTransparency = next.reduceTransparency ?? accessibility.reduceTransparency;
+  if (contrast === accessibility.contrast && reduceTransparency === accessibility.reduceTransparency) return;
+  accessibility = { contrast, reduceTransparency };
   for (const listener of accessibilityListeners) listener();
 }
 
@@ -234,13 +237,10 @@ export function useArtworkColors(): Palette {
 }
 
 export function createThemedStyles<T>(create: (colors: Palette) => T) {
-  const make = (from: Palettes): Record<PaletteKey, T> => ({
-    light: create(from.light), dark: create(from.dark), lightArtwork: create(from.lightArtwork), darkArtwork: create(from.darkArtwork),
-  });
-  const styles = make(palettes);
   // Android's palettes change with the wallpaper and over a cover, and iOS's with Increase
-  // Contrast and Reduce Transparency; each set is styled once.
-  const styled = new WeakMap<Palettes, Record<PaletteKey, T>>([[palettes, styles]]);
+  // Contrast and Reduce Transparency; each palette key is created lazily on first use so
+  // module evaluation does not eagerly run 4× StyleSheet.create across unused screens/themes.
+  const styled = new WeakMap<Palettes, Partial<Record<PaletteKey, T>>>();
   return function useStyles() {
     const override = useContext(PaletteOverride);
     const { contrast: high, reduceTransparency } = useAccessibilityLook();
@@ -248,10 +248,15 @@ export function createThemedStyles<T>(create: (colors: Palette) => T) {
     const from = override ?? palettesFor(high, reduceTransparency);
     let made = styled.get(from);
     if (!made) {
-      made = make(from);
+      made = {};
       styled.set(from, made);
     }
-    return made[key];
+    let result = made[key];
+    if (result === undefined) {
+      result = create(from[key]);
+      made[key] = result;
+    }
+    return result;
   };
 }
 

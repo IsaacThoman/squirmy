@@ -1,5 +1,6 @@
 import { CYCLE_LIMIT, HISTORY_LIMIT, queuedCount, reduceSession, type Session } from './reducer.js'
-import { QUEUE_LIMIT, type QueueEntry, type QueueMoveList, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
+import type { QueueEntry, QueueMoveList, SessionCommand } from '@squirmy/contracts'
+import { QUEUE_LIMIT, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts/runtime'
 
 /**
  * What undoing one queue edit needs, kept from the sessions before and after it (see "Undo"

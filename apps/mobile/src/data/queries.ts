@@ -1,8 +1,9 @@
 import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type ArtistSongKind, type CallOptions, type Viewer } from '@squirmy/client-core';
-import {
-  queryKeys, type AlbumDetail, type AlbumSummary, type DetailQuery, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
-  type MixSeed, type UserSettings,
+import type {
+  AlbumDetail, AlbumSummary, DetailQuery, ArtistSectionKey, ArtistSummary, LibraryItemsSort, LibrarySort, Lyrics, Page, SearchResultKind, SearchResponse, SearchResults, TrackSummary, UpdateUserSettings,
+  MixSeed, UserSettings,
 } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
