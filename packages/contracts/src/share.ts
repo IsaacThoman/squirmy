@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { Artwork } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
+export { SHARE_LIMIT, SHARE_PREVIEW_MS } from './runtime.js'
 
 /** What a share link points at. */
 export const ShareKind = z.enum(['album', 'playlist', 'track'])
@@ -13,18 +14,12 @@ export type ShareKind = z.infer<typeof ShareKind>
 export const SharePlayback = z.enum(['off', 'previews', 'full'])
 export type SharePlayback = z.infer<typeof SharePlayback>
 
-/** Length of a share preview. The server cuts the audio itself, so a client cannot ask for more. */
-export const SHARE_PREVIEW_MS = 30_000
-
 /**
  * How long a new link lasts. `never` lasts until its creator or an admin revokes it, the
  * creator's account is disabled or deleted, the item goes away, or the operator turns sharing off.
  */
 export const ShareExpiry = z.enum(['1d', '7d', '30d', 'never'])
 export type ShareExpiry = z.infer<typeof ShareExpiry>
-
-/** Most links one account may hold, expired ones included until they are cleaned up. */
-export const SHARE_LIMIT = 500
 
 /** `POST /me/shares`. A playlist must be one the creator can see: theirs, or public. */
 export const CreateShareRequest = z.object({

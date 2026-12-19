@@ -1,7 +1,7 @@
 import type { PlaybackContext, QueueEntry, SessionState, SleepTimer, SleepTimerRequest } from '@squirmy/contracts'
 import { SLEEP_FADE_MS } from '@squirmy/contracts/runtime'
 import { formatDuration, formatSpokenDuration } from '../format.js'
-import { positionAt } from './reducer.js'
+import { positionAt } from './core.js'
 
 /** What the timer's arithmetic reads of a session and its queue (a whole `Session` will do). */
 export type SleepView = Pick<SessionState, 'sleepTimer' | 'current' | 'repeat' | 'context' | 'playing' | 'stalled' | 'positionMs' | 'anchorAt'>
@@ -68,10 +68,13 @@ export function sleepRemainingMs(session: SleepView, now: number, positionMs = p
   if (timer.kind === 'track') return left / rate
   if (session.repeat === 'one') return null
   let total = left
-  for (const entry of [...session.manual, ...session.queue]) {
-    if (entry.state === 'failed') continue
-    if (entry.durationMs <= 0) return null
-    total += entry.durationMs
+  for (const list of [session.manual, session.queue]) {
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i]!
+      if (entry.state === 'failed') continue
+      if (entry.durationMs <= 0) return null
+      total += entry.durationMs
+    }
   }
   return total / rate
 }

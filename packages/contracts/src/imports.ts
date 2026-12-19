@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { AlbumSummary, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, PageQuery, page } from './common.js'
+export { AUDIO_EXTENSIONS, FETCHED_FOLDER, INCOMING_FOLDER, importFileKind, type ImportFileKind } from './runtime.js'
 
 /**
  * Imports: how new music enters the library through the server. An import is a batch of
@@ -19,15 +20,6 @@ import { Id, IsoDateTime, PageQuery, page } from './common.js'
  * `file_too_large`, `import_too_large`, `insufficient_storage` (507: the server would be
  * left with less than 1 GiB free), `too_many_imports` (429: `importMaxActivePerUser`).
  */
-
-/** Folder at the top of a managed root that holds imports until they are filed. */
-export const INCOMING_FOLDER = '_Incoming'
-/**
- * Folder of a managed root that Organize files provider deliveries under, with the root's
- * template inside it, so the root's own folders hold only music someone brought. The
- * scanner treats files found there as provider deliveries (cache).
- */
-export const FETCHED_FOLDER = '_Fetched'
 
 export const ImportKind = z.enum(['upload', 'inbox', 'acquisition'])
 export type ImportKind = z.infer<typeof ImportKind>
@@ -53,31 +45,6 @@ export const ImportFileRejection = z.enum([
   'unsupported_type', 'unsafe_path', 'hidden', 'duplicate_name', 'nested_archive', 'unsafe_archive', 'unreadable_archive', 'empty_file',
 ])
 export type ImportFileRejection = z.infer<typeof ImportFileRejection>
-
-/** Extensions the library scans as audio, lower case. */
-export const AUDIO_EXTENSIONS = ['mp3', 'flac', 'm4a', 'mp4', 'aac', 'ogg', 'oga', 'opus', 'wav', 'aiff', 'aif', 'wv', 'ape', 'wma', 'dsf'] as const
-const audioExtensions = new Set<string>(AUDIO_EXTENSIONS)
-const coverExtensions = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'])
-const sidecarExtensions = new Set(['lrc', 'ttml', 'cue', 'log'])
-
-export type ImportFileKind = 'audio' | 'sidecar' | 'archive'
-
-/**
- * What an import takes a file as, by its name (or path) alone, or null when it is
- * `unsupported_type`. Clients ask it before sending, so a file the server would refuse is
- * shown as refused from the start; the server asks it again.
- */
-export function importFileKind(name: string): ImportFileKind | null {
-  const base = name.slice(name.lastIndexOf('/') + 1)
-  const dot = base.lastIndexOf('.')
-  if (dot <= 0) return null
-  const extension = base.slice(dot + 1).toLowerCase()
-  if (audioExtensions.has(extension)) return 'audio'
-  if (extension === 'zip') return 'archive'
-  if (sidecarExtensions.has(extension)) return 'sidecar'
-  const stem = base.slice(0, dot).toLowerCase()
-  return (stem === 'cover' || stem === 'folder') && coverExtensions.has(extension) ? 'sidecar' : null
-}
 
 export const ImportCounts = z.object({
   /** Files accepted while receiving; an archive counts as one. */

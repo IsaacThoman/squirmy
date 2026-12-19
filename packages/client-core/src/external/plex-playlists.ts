@@ -1,5 +1,5 @@
 import type { CreatePlaylistRequest, PageQuery, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts'
-import { ApiError, type ApiClient, type CallOptions } from '../api/client.js'
+import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { collectionArt } from './helpers.js'
 import { localId } from './identity.js'
 import type { PlexApi } from './plex-api.js'

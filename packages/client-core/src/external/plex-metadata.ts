@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { AlbumSummary, ArtistRef, ArtistSummary, Artwork, TrackSummary } from '@squirmy/contracts'
-import { ApiError } from '../api/client.js'
+import { ApiError } from '../api/unvalidated.js'
 import { trackAlbums } from './helpers.js'
 import type { ExternalOptions } from './types.js'
 

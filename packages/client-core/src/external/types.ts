@@ -1,5 +1,5 @@
 import type { AlbumSummary, LibraryItem, LibraryItemsQuery, Page, PlaybackDescriptor, PlaylistDetail } from '@squirmy/contracts'
-import type { ApiClient, FetchLike } from '../api/client.js'
+import type { ApiClient, FetchLike } from '../api/unvalidated.js'
 
 export type ExternalKind = 'subsonic' | 'jellyfin' | 'plex' | 'emby'
 export type ExternalLibrary = { id: string; name: string }

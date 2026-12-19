@@ -1,11 +1,11 @@
 import { z } from 'zod'
 import { Id } from './common.js'
+export { editableCreditRoles } from './runtime.js'
 
 const text = z.string().trim().max(500)
 const number = z.number().int().min(1).max(9999).nullable()
 const names = z.array(text.min(1)).max(40)
 
-export const editableCreditRoles = ['composer', 'lyricist', 'arranger', 'producer'] as const
 export const AlbumTagPatch = z.object({
   album: text,
   albumArtist: text,

@@ -1,7 +1,5 @@
 import { z } from 'zod'
-
-/** Every native route lives under this prefix. */
-export const API_PREFIX = '/api/v1'
+export { API_PREFIX } from './runtime.js'
 
 export const Id = z.uuid()
 export type Id = z.infer<typeof Id>
