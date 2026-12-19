@@ -257,6 +257,14 @@ describe('SessionSheets', () => {
     expect(harness.versions).not.toHaveBeenCalled();
   });
 
+  it('separates New Playlist from the rows with cover art on iOS', async () => {
+    const { AddToPlaylistSheet } = await import('./SessionSheets');
+    const view = render(<AddToPlaylistSheet trackId="track-1" />);
+    const playlists = view.getByText('Favorites').parentElement;
+    expect(view.getByText('Road Trip').parentElement).toBe(playlists);
+    expect(view.getByText('New Playlist').parentElement).not.toBe(playlists);
+  });
+
   it('prompts Add Anyway when server skips a duplicate on iOS and keeps sheet open on Don’t Add', async () => {
     harness.os = 'ios';
     harness.playlistActions.add.mockResolvedValueOnce({ skipped: true }).mockResolvedValueOnce({ skipped: false });

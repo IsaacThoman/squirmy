@@ -1,9 +1,15 @@
 /** How long a scroll edge is, past the status bar, as it fades out. */
 export const scrollEdgeFade = 14;
 
-/** How tall a scroll edge's blur is: most of the status bar, or two thirds of the fade under a pinned header. */
+/** The blur fills the status bar, or two thirds of the fade under a pinned header. */
 export function scrollEdgeBlur(solid: number, fade: number): number {
-  return solid > 0 ? solid * 0.86 : fade * 2 / 3;
+  return solid > 0 ? solid : fade * 2 / 3;
+}
+
+/** Keep the clock and status symbols over full blur, then taper to clear at the safe area's edge. */
+export function scrollEdgeMask(solid: number, blurHeight: number): string[] {
+  const fadeStart = solid * 0.68;
+  return edgeStops(fadeStart, blurHeight - fadeStart);
 }
 
 /**

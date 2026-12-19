@@ -1,5 +1,5 @@
 import { HStack, NavigationLink, RNHostView, Section, Slider, Spacer, Text, VStack } from '@expo/ui/swift-ui';
-import { accessibilityLabel, font, foregroundStyle, lineLimit, tint } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityLabel, font, foregroundStyle, lineLimit, listRowInsets, tint } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { View, useWindowDimensions } from 'react-native';
@@ -134,7 +134,7 @@ function VolumeRow({ label, value, onChange }: { label: string; value: number; o
 function SystemVolumeRow({ label }: { label: string }) {
   const colors = useColors();
   if (!SystemVolumeSlider) return null;
-  return <HStack spacing={10} modifiers={[accessibilityLabel(label)]}>
+  return <HStack spacing={10} modifiers={[accessibilityLabel(label), listRowInsets({ top: 5, leading: 20, bottom: 5, trailing: 20 })]}>
     <Symbol name="speaker.fill" size={13} color={colors.muted} />
     {/* Keep the 44 pt touch height and take the width the row leaves. */}
     <RNHostView matchContents={{ vertical: true }}>

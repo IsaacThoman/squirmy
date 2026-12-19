@@ -27,6 +27,12 @@ import { createThemedStyles, radii, useColors } from '../theme';
 
 export { gutter, largeTextScale };
 
+/** iOS browse pages share a title row and the gap down to the first tiles (Home's 19 plus Jump Back In's 4). */
+export const titleRowHeight = 48;
+export const contentUnderTitle = 19 + 4;
+/** Under the safe area when a pushed page's buttons are outside the iPad tab bar. */
+export const pushedNavGap = 8;
+
 /**
  * How far a list of songs sits from the screen's edges. Less than the page's gutter, as in
  * Apple Music: a row pads its own number or cover in (`numberedRowLead`, `songRowLead`), so they line up

@@ -331,6 +331,7 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
 
 /** Scrobbling, pushed from Settings: ListenBrainz and Last.fm connections. */
 export function ScrobblingPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
   const { state } = useAccount();
   const screen = useSettingsScreen();
   const lastFm = screen.lastFm;
@@ -352,7 +353,9 @@ export function ScrobblingPage({ onClose }: { onClose?: () => void }) {
         : <Button label={lastFm.connected ? 'Connect Again' : 'Connect'} onPress={screen.connectLastFm} />}
       {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
     </Section>}
-    {lastFm && !lastFm.available && screen.isAdmin && <Section title="Last.fm" footer={<Footer>{lastFmAdminNote}</Footer>}>{null}</Section>}
+    {lastFm && !lastFm.available && screen.isAdmin && <Section title="Last.fm" footer={<Footer>{lastFmAdminNote}</Footer>}>
+      <Text modifiers={[foregroundStyle(colors.muted)]}>Not Configured</Text>
+    </Section>}
   </SheetPage>;
 }
 
@@ -454,7 +457,7 @@ function ListenBrainzSection({ service, enabled, busy, error, onConnect, onToggl
   return <Section title="ListenBrainz" footer={<Footer>{scrobbleFooter(service, enabled)}</Footer>}>
     <ServiceStatus service={service} enabled={enabled} onToggle={onToggle} />
     {connected ? <Button label="Disconnect" role="destructive" onPress={onDisconnect} /> : <>
-      <Button label="Get Your Token" systemImage="arrow.up.forward.square" onPress={openListenBrainzSettings} />
+      <Button label="Get Your Token" onPress={openListenBrainzSettings} />
       <TextField text={text} onTextChange={setToken} placeholder="User Token"
         modifiers={[accessibilityLabel('ListenBrainz user token'), autocorrectionDisabled(), textInputAutocapitalization('never'), submitLabel('done'), onSubmit(submit)]} />
       <Button onPress={submit} modifiers={[disabled(!token.trim() || busy)]}>

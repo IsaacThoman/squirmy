@@ -165,20 +165,21 @@ final class CollectionTitles {
     view.addSubview(pin)
   }
 
-  func configure(_ tile: TileSpec, colors: ListColors, category: UIContentSizeCategory, titleLines: Int, subtitleLines: Int) {
+  func configure(_ tile: TileSpec, colors: ListColors, category: UIContentSizeCategory, titleLines: Int, subtitleLines: Int,
+                 songSized: Bool = false) {
     let dim = tile.dim == true
-    let titleFont = BrowseMetrics.titleFont(category)
-    let subtitleFont = BrowseMetrics.subtitleFont(category)
+    let titleFont = songSized ? SongRowLayout.titleFont(category) : BrowseMetrics.titleFont(category)
+    let subtitleFont = songSized ? SongRowLayout.detailFont(category) : BrowseMetrics.subtitleFont(category)
     let scale = title.traitCollection.displayScale > 0 ? title.traitCollection.displayScale : UIScreen.main.scale
     title.numberOfLines = titleLines
     title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: titleFont,
-      spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: .label),
+      spacing: songSized ? 0 : BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: songSized ? colors.text : .label),
       font: titleFont, colors: colors, faded: dim, scale: scale)
     // Cut at the end of its last line, as Apple's titles are: it has wrapped as far as it may first.
     title.lineBreakMode = .byTruncatingTail
     subtitle.numberOfLines = subtitleLines
-    subtitle.attributedText = BrowseMetrics.lines(tile.subtitle, font: subtitleFont, spacing: BrowseMetrics.lineSpacing(.footnote, category, font: subtitleFont),
-                                                  color: colors.muted)
+    subtitle.attributedText = BrowseMetrics.lines(tile.subtitle, font: subtitleFont,
+      spacing: songSized ? 0 : BrowseMetrics.lineSpacing(.footnote, category, font: subtitleFont), color: colors.muted)
     subtitle.lineBreakMode = .byTruncatingTail
     pin.isHidden = tile.pinned != true
     if tile.pinned == true {
@@ -290,7 +291,7 @@ final class TileView: BrowsePressControl {
   }
 }
 
-/** A row of a grid of tiles: up to a row's worth, side by side, top-aligned, with the grid's gap under them. */
+/** A row of a grid of tiles: up to a row's worth, side by side, top-aligned. */
 final class TileRowCell: UICollectionViewCell {
   weak var delegate: BrowseCellDelegate?
   private(set) var itemId = ""
@@ -353,15 +354,15 @@ final class TileRowCell: UICollectionViewCell {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // A grid's first row may have room above it, standing in for a section title it has none of.
-    let top = CGFloat(content?.browse?.top ?? 0)
-    let height = contentView.bounds.height - top - BrowseMetrics.gridRowGap
-    let gap = content?.browse?.gap.map { CGFloat($0) } ?? BrowseMetrics.tileGap
+    guard let browse = content?.browse else { return }
+    let insets = BrowseMetrics.gridInsets(browse)
+    let height = contentView.bounds.height - insets.top - insets.bottom
+    let gap = browse.gap.map { CGFloat($0) } ?? BrowseMetrics.tileGap
     let scale = max(1, traitCollection.displayScale)
     for (index, tile) in tiles.enumerated() where !tile.isHidden {
       // On a whole pixel: a gap of a fraction of a point would otherwise blur a cover's edges.
       let x = (CGFloat(index) * (size + gap) * scale).rounded() / scale
-      tile.frame = CGRect(x: x, y: top, width: size, height: max(0, height))
+      tile.frame = CGRect(x: x, y: insets.top, width: size, height: max(0, height))
     }
   }
 
@@ -435,7 +436,9 @@ final class CollectionRowCell: UICollectionViewCell {
     contentView.isHidden = false
     size = CGFloat(content?.browse?.size ?? 50)
     cover.configure(row.cover, size: size, colors: colors, dim: row.dim == true)
-    titles.configure(row, colors: colors, category: category, titleLines: BrowseMetrics.rowTitleLines(category), subtitleLines: BrowseMetrics.rowSubtitleLines(category))
+    let songSized = size == SongRowLayout.cover
+    titles.configure(row, colors: colors, category: category, titleLines: BrowseMetrics.rowTitleLines(category),
+                     subtitleLines: BrowseMetrics.rowSubtitleLines(category), songSized: songSized)
     button.accessibilityLabel = row.label ?? row.title
     // An earlier search's results, faded while the next load, take no touches.
     button.isEnabled = row.disabled != true
@@ -450,7 +453,7 @@ final class CollectionRowCell: UICollectionViewCell {
     menuButton.isHidden = !hasMenu
     menu.tileId = row.id
     if hasMenu {
-      menuButton.set(symbol: "ellipsis", color: colors.muted)
+      menuButton.set(symbol: "ellipsis", color: songSized ? colors.text : colors.muted)
       menuButton.accessibilityLabel = row.menuLabel ?? "More options for \(row.title)"
       // Asks for the row the cell shows as it opens, so a recycled cell keeps its menu.
       if menuButton.menu == nil {
@@ -476,23 +479,24 @@ final class CollectionRowCell: UICollectionViewCell {
     super.layoutSubviews()
     guard let row = content?.browse?.row else { return }
     let bounds = contentView.bounds
-    let hairline = BrowseMetrics.hairline
-    let height = bounds.height - hairline
+    let songSized = size == SongRowLayout.cover
+    let thickness = songSized ? SongRowLayout.separatorHeight : BrowseMetrics.hairline
+    let height = songSized ? bounds.height : bounds.height - thickness
     let hasMenu = row.menu == true
     let buttonWidth = bounds.width - (hasMenu ? BrowseMetrics.rowMenuWidth : 0)
     button.frame = CGRect(x: 0, y: 0, width: buttonWidth, height: height)
     menuButton.frame = CGRect(x: buttonWidth, y: (height - 44) / 2, width: BrowseMetrics.rowMenuWidth, height: 44)
     cover.frame = CGRect(x: 0, y: (height - size) / 2, width: size, height: size)
     let textWidth = BrowseMetrics.rowTextWidth(row, size: size, width: bounds.width)
-    let titleHeight = BrowseMetrics.titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: BrowseMetrics.rowTitleLines(category), category: category)
-    let subtitle = BrowseMetrics.rowSubtitle(row, textWidth: textWidth, category: category)
-    let textHeight = titleHeight + subtitle.spacing + subtitle.height
+    let text = BrowseMetrics.rowText(row, size: size, width: textWidth, category: category)
+    let textHeight = text.title + text.spacing + text.subtitle
     titles.layout(at: CGPoint(x: size + BrowseMetrics.rowSpacing, y: (height - textHeight) / 2), width: textWidth,
-                  titleHeight: titleHeight, subtitleHeight: subtitle.height, spacing: subtitle.spacing)
+                  titleHeight: text.title, subtitleHeight: text.subtitle, spacing: text.spacing)
     if let image = chevron.image, !chevron.isHidden {
       chevron.frame = CGRect(x: buttonWidth - image.size.width, y: (height - image.size.height) / 2, width: image.size.width, height: image.size.height)
     }
-    separator.frame = CGRect(x: size + BrowseMetrics.rowSpacing, y: height, width: bounds.width - size - BrowseMetrics.rowSpacing, height: hairline)
+    let start = size + BrowseMetrics.rowSpacing
+    separator.frame = CGRect(x: start, y: bounds.height - thickness, width: bounds.width - start, height: thickness)
   }
 
   /** This row's collection, when `point` is on its cover and it opens a page. */
@@ -623,11 +627,10 @@ final class BrowseTitleCell: UICollectionViewCell {
     let top = CGFloat(browse.top ?? 0)
     let title = browse.title ?? ""
     let font = BrowseMetrics.sectionFont(category)
-    let lineHeight = BrowseMetrics.pixels(font.lineHeight)
+    let height = BrowseMetrics.sectionTitleHeight(title, width: bounds.width, category: category)
     let titleWidth = BrowseMetrics.textWidth(title, font: font, kern: BrowseMetrics.sectionKern)
+    titleLabel.frame = CGRect(x: 0, y: top, width: min(titleWidth, bounds.width), height: height)
     guard let spec = browse.action else {
-      let height = BrowseMetrics.sectionTitleHeight(title, width: bounds.width, category: category)
-      titleLabel.frame = CGRect(x: 0, y: top, width: min(titleWidth, bounds.width), height: height)
       if let detail = browse.detail {
         let size = BrowseMetrics.sectionDetailSize(detail, category: category)
         if BrowseMetrics.sectionTitleFits(browse, beside: size.width, width: bounds.width, category: category) {
@@ -641,13 +644,11 @@ final class BrowseTitleCell: UICollectionViewCell {
     }
     let actionWidth = BrowseMetrics.actionWidth(spec, category: category)
     if BrowseMetrics.sectionTitleFits(browse, beside: actionWidth, width: bounds.width, category: category) {
-      let band = max(44, lineHeight)
-      titleLabel.frame = CGRect(x: 0, y: top + (band - lineHeight) / 2, width: titleWidth, height: lineHeight)
-      action.frame = CGRect(x: bounds.width - actionWidth, y: top + (band - 44) / 2, width: actionWidth, height: 44)
+      // Keep the whole target inside the cell even at the smallest text sizes.
+      let y = max(0, min(titleLabel.frame.midY - 22, bounds.height - 44))
+      action.frame = CGRect(x: bounds.width - actionWidth, y: y, width: actionWidth, height: 44)
     } else {
       // The title across the width, in as many lines as it takes, and the button under it.
-      let height = BrowseMetrics.sectionTitleHeight(title, width: bounds.width, category: category)
-      titleLabel.frame = CGRect(x: 0, y: top, width: bounds.width, height: height)
       action.frame = CGRect(x: 0, y: top + height + 2, width: actionWidth, height: 44)
     }
     let label = ceil(actionLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 44)).width)

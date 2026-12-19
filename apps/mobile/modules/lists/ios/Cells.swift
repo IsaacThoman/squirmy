@@ -413,9 +413,11 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     row.frame = bounds
     row.transform = transform
     let heart = ListMetrics.rowHeartWidth
-    heartButton.frame = CGRect(x: bounds.width - heart, y: ((bounds.height - 44) / 2).rounded(), width: heart, height: 44)
+    // Leave breathing room before UIKit's reorder handle so the 44 pt heart never crowds or overlaps it.
+    let heartTrail: CGFloat = accessories.isEmpty ? 0 : 10
+    heartButton.frame = CGRect(x: bounds.width - heart - heartTrail, y: ((bounds.height - 44) / 2).rounded(), width: heart, height: 44)
     drawHeart()
-    let songWidth = bounds.width - (heartButton.isHidden ? 0 : heart)
+    let songWidth = bounds.width - (heartButton.isHidden ? 0 : heart + heartTrail)
     song.frame = CGRect(x: 0, y: 0, width: songWidth, height: bounds.height)
     let size = ListMetrics.rowCover
     cover.frame = CGRect(x: 0, y: ((bounds.height - size) / 2).rounded(), width: size, height: size)

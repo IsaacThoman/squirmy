@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import { edgeStops, scrollEdgeBlur, scrollEdgeFadeKind, scrollEdgeReveal } from './edgeStops';
+import { edgeStops, scrollEdgeBlur, scrollEdgeFadeKind, scrollEdgeMask, scrollEdgeReveal } from './edgeStops';
 
 const alpha = (stop: string) => parseInt(stop.slice(7), 16);
 
@@ -23,12 +23,20 @@ describe('edgeStops', () => {
   });
 });
 
+describe('scrollEdgeMask', () => {
+  it.each([47, 62])('holds full blur behind the symbols and clears at the %i pt safe area', solid => {
+    const height = scrollEdgeBlur(solid, 14);
+    expect(height).toBe(solid);
+    const alphas = scrollEdgeMask(solid, height).map(alpha);
+    expect(alphas[Math.floor((alphas.length - 1) * 2 / 3)]).toBe(255);
+    expect(alphas.at(-2)).toBeGreaterThan(0);
+    expect(alphas.at(-1)).toBe(0);
+  });
+});
+
 describe('scrollEdgeReveal', () => {
-  it('shows a status bar edge over the 12 points after the content reaches the bottom of its blur', () => {
-    // The blur covers 86 % of a 62 pt status bar; content 12 pt below the bar reaches its bottom after 62 − 53.32 + 12 points.
-    const [from, to] = scrollEdgeReveal(62, 14, 12);
-    expect(from).toBeCloseTo(62 - 62 * 0.86 + 12);
-    expect(to - from).toBe(12);
+  it('reveals the blur over 12 points once content reaches the safe area', () => {
+    expect(scrollEdgeReveal(62, 14, 12)).toEqual([12, 24]);
   });
 
   it('keeps the edge off content that starts inside the safe area until the page scrolls', () => {
@@ -38,6 +46,7 @@ describe('scrollEdgeReveal', () => {
 
   it('measures an edge under a pinned header from two thirds of its fade', () => {
     expect(scrollEdgeBlur(0, 12)).toBe(8);
+    expect(scrollEdgeMask(0, 8)).toEqual(edgeStops(0, 8));
     expect(scrollEdgeReveal(0, 12)).toEqual([-8, 4]);
   });
 });

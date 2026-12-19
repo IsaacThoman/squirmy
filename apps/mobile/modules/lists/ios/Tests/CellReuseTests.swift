@@ -188,6 +188,60 @@ final class CellReuseTests: XCTestCase {
   private let remove = SwipeSpec(id: "remove", title: "Remove from queue", icon: "trash", tint: nil, destructive: true)
   private let queue = SwipeSpec(id: "last", title: "Add to queue", icon: "text.line.last.and.arrowtriangle.forward", tint: "#3D826D", destructive: nil)
 
+  func testQueueAndHistoryKeepTheHeartInsideTheContentBesideTheSong() throws {
+    let heart = HeartSpec(icon: "heart", label: "Like", selected: false, tone: nil)
+    let item = ItemContent(kind: "queue", title: "A long title that fills the whole row", heart: heart)
+    let cell = QueueRowCell(frame: frame)
+    for reorders in [true, false] {
+      cell.configure(id: "song", content: item, colors: colors, reorders: reorders, category: .large)
+      cell.layoutIfNeeded()
+      let button = try XCTUnwrap(cell.contentView.descendants(of: IconControl.self).first)
+      let song = try XCTUnwrap(cell.contentView.descendants(of: PressArea.self).first)
+      XCTAssertEqual(button.frame.size, CGSize(width: 44, height: 44))
+      XCTAssertEqual(button.frame.minX, song.frame.maxX)
+      XCTAssertEqual(button.frame.maxX, cell.contentView.bounds.width)
+    }
+  }
+
+  func testSearchCollectionMatchesSongTypeAndSeparator() throws {
+    let row = TileSpec(id: "album", title: "Night Drive", subtitle: "Album · Artist", cover: CoverArt(radius: 5), menu: true)
+    let height = BrowseMetrics.rowHeight(row, size: 42, width: frame.width, category: .large)
+    XCTAssertEqual(height, SongRowLayout.minHeight)
+    let cell = CollectionRowCell(frame: frame)
+    let item = ItemContent(kind: "collection", browse: BrowseContent(size: 42, row: row))
+    cell.configure(id: "album", content: item, colors: colors, category: .large)
+    cell.layoutIfNeeded()
+    let labels = cell.contentView.descendants(of: UILabel.self)
+    let title = try XCTUnwrap(labels.first { $0.text == row.title })
+    let subtitle = try XCTUnwrap(labels.first { $0.text == row.subtitle })
+    XCTAssertEqual(title.attributedText?.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, SongRowLayout.titleFont(.large))
+    XCTAssertEqual(subtitle.attributedText?.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, SongRowLayout.detailFont(.large))
+    let divider = try XCTUnwrap(cell.contentView.subviews.first { $0.backgroundColor == colors.stroke })
+    XCTAssertEqual(divider.frame.minX, title.frame.minX)
+    XCTAssertEqual(divider.frame.height, SongRowLayout.separatorHeight)
+    XCTAssertEqual(divider.frame.maxY, height)
+  }
+
+  func testInlineSeeAllKeepsThePlainHeadingHeightAndFullTouchTarget() throws {
+    let plain = BrowseContent(title: "Most Played", top: 26)
+    var linked = plain
+    linked.action = BrowseActionSpec(title: "See All", label: "See all, Most Played", icon: "chevron.right")
+    for category: UIContentSizeCategory in [.extraSmall, .large, .extraExtraExtraLarge] {
+      let height = BrowseMetrics.sectionHeight(linked, width: 358, category: category)
+      XCTAssertEqual(height, BrowseMetrics.sectionHeight(plain, width: 358, category: category))
+      let cell = BrowseTitleCell(frame: CGRect(x: 0, y: 0, width: 358, height: height))
+      cell.configure(id: "heading", content: ItemContent(kind: "browseTitle", browse: linked), colors: colors, category: category)
+      cell.layoutIfNeeded()
+      let action = try XCTUnwrap(cell.contentView.descendants(of: BrowsePressControl.self).first)
+      XCTAssertGreaterThanOrEqual(action.bounds.width, 44)
+      XCTAssertEqual(action.bounds.height, 44)
+      XCTAssertTrue(cell.contentView.bounds.contains(action.frame))
+      let title = try XCTUnwrap(cell.contentView.subviews.first { $0.accessibilityTraits.contains(.header) })
+      XCTAssertEqual(title.frame.minY, 26)
+      XCTAssertFalse(title.frame.intersects(action.frame))
+    }
+  }
+
   func testReusedQueueRowCancelsRemoveSpring() throws {
     let window = UIWindow(frame: frame)
     window.isHidden = false

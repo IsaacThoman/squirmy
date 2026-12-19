@@ -5,7 +5,7 @@ import { memo, use, useCallback, useEffect, useImperativeHandle, useMemo, useRef
 import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type HostInstance, type LayoutChangeEvent } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
-  withSequence, withSpring, withTiming, type SharedValue,
+  withSequence, withSpring, withTiming, type DerivedValue, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { Chip, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
@@ -49,6 +49,8 @@ export type LyricsProps = {
    */
   alternates?: Record<LyricAlternate, boolean>;
   onAlternates?: (available: readonly LyricAlternate[]) => void;
+  /** iOS: from the top of the transport (0) to the bottom of the screen (1) as the controls disappear. */
+  expansion?: DerivedValue<number>;
 };
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
