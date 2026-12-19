@@ -13,7 +13,7 @@ export const queueHeaderOptions: readonly { value: QueueHeaderMode; label: strin
   { value: 'soft', label: 'Soft Edge' },
 ];
 
-export const queueHeaderNote = 'How the queue’s headings meet the songs scrolling under them. A trial setting, for choosing one.';
+export const queueHeaderNote = 'How the queue’s headings meet the songs scrolling under them.';
 
 /** Kept on this device only. */
 const item = accountItem<QueueHeaderMode>('queueHeaders', 'device');

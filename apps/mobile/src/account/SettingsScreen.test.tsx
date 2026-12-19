@@ -7,18 +7,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connectEqualizer, playingEqualizer, storedEqualizer } from '../player/engine/equalizerStore';
 import { AudioFormatScreen } from './AudioFormatScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { SettingsSectionScreen } from './SettingsSectionScreen';
 
 type Props = { children?: ReactNode; [key: string]: unknown };
 
 const harness = vi.hoisted(() => ({
   external: undefined as ExternalAccount | undefined,
+  passkeysAvailable: true,
   equalizerAvailable: true,
   createProfile: vi.fn(),
   crossfadeAvailable: true,
+  push: vi.fn(),
   settingsScreen: {
     isAdmin: false,
     settings: null as Record<string, unknown> | null,
     settingsFailure: null as { connection: boolean; description: string; retry: (() => void) | null } | null,
+    scrobblingLoaded: true,
     scrobblingFailure: null as { connection: boolean; description: string; retry: (() => void) | null } | null,
     update: vi.fn(),
     setLibraryIncludesServerMusic: vi.fn(),
@@ -57,7 +61,10 @@ vi.mock('@expo/ui/jetpack-compose/modifiers', () => {
   const mod = () => ({});
   return { fillMaxWidth: mod, padding: mod, semantics: mod, weight: mod, width: mod };
 });
-vi.mock('expo-router', () => ({ useRouter: () => ({ back: vi.fn(), canGoBack: () => true, push: vi.fn(), replace: vi.fn() }) }));
+vi.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({}),
+  useRouter: () => ({ back: vi.fn(), canGoBack: () => true, push: harness.push, replace: vi.fn() }),
+}));
 vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('expo-linking', () => ({ createURL: () => 'squirmy://settings' }));
@@ -65,7 +72,7 @@ vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }));
 vi.mock('../dialog', () => ({ showAlert: vi.fn() }));
 vi.mock('../data/queries', () => ({
   useScrobbling: () => ({ data: undefined }),
-  useUpdateSettings: () => ({ mutate: vi.fn() }),
+  useUpdateSettings: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(() => Promise.resolve()) }),
   useUserSettings: () => ({ data: undefined }),
 }));
 vi.mock('../thisDevice', () => ({ deviceNoun: () => 'phone' }));
@@ -92,6 +99,10 @@ vi.mock('../material', () => ({
   LoadingIndicator: () => <span role="progressbar" />,
   SegmentedButtons: ({ options, onChange }: { options: { key: string; label: string }[]; onChange: (key: string) => void }) =>
     options.map(option => <button key={option.key} onClick={() => onChange(option.key)}>{option.label}</button>),
+  Slider: ({ value, min, max, accessibilityLabel, onValueChange }: {
+    value: number; min?: number; max?: number; accessibilityLabel?: string; onValueChange?: (v: number) => void;
+  }) => <input type="range" aria-label={accessibilityLabel} value={value} min={min} max={max}
+    onChange={event => onValueChange?.(Number(event.target.value))} />,
   sheetEnd: () => 16,
   ButtonGroup: ({ children }: Props) => <div>{children}</div>,
   IconButton: ({ accessibilityLabel }: { accessibilityLabel?: string }) => <button type="button" aria-label={accessibilityLabel} />,
@@ -104,27 +115,34 @@ vi.mock('../material', () => ({
     onChange={event => (onChangeText as (text: string) => void)(event.target.value)} />,
   fonts: { text: 'sans' },
   gutter: 16,
-  haptics: { segmentTick: vi.fn() },
+  haptics: { segmentTick: vi.fn(), toggleOn: vi.fn(), toggleOff: vi.fn() },
   list: { padding: 16, segmentOuter: 16, segmentInner: 4 },
-  useM3Colors: () => ({ surfaceContainer: '#111', onSurface: '#fff', onSurfaceVariant: '#aaa', error: '#f00' }),
+  shape: { large: 16 },
+  useM3Colors: () => ({ surfaceContainer: '#111', onSurface: '#fff', onSurfaceVariant: '#aaa', primary: '#8B74F2', error: '#f00' }),
 }));
-vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <section aria-label="Storage">StorageSection</section> }));
+vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <section aria-label="Streaming cache">StorageSection</section> }));
 vi.mock('./PasskeysSection', () => ({ PasskeysSection: () => <section aria-label="Passkeys">PasskeysSection</section> }));
 vi.mock('./AccountProvider', () => ({
   useSignedInApi: () => ({ external: harness.external, userdata: { createEqualizerProfile: harness.createProfile } }),
+  useAccountKey: () => 'u1',
   useAccount: () => ({
     state: {
       status: 'signedIn',
       user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin', canUpload: true },
-      server: { url: 'https://music.example.com', name: 'Server', version: '1.0', external: harness.external },
+      server: { url: 'https://music.example.com', name: 'Server', version: '1.0', passkeysAvailable: harness.passkeysAvailable, external: harness.external },
     },
   }),
 }));
 vi.mock('./SettingsList', () => ({
   ActionItem: ({ headline, onPress }: { headline: string; onPress: () => void }) => <button type="button" onClick={onPress}>{headline}</button>,
   ChoiceItem: ({ headline }: { headline: string }) => <div>{headline}</div>,
+  NavigationItem: ({ headline, supporting, onPress }: { headline: string; supporting?: string | null; onPress: () => void }) =>
+    <button type="button" onClick={onPress}><span>{headline}</span>{supporting && <span>{supporting}</span>}</button>,
   Note: ({ children }: { children: string }) => <p>{children}</p>,
+  RadioItem: ({ headline, selected, onPress }: { headline: string; selected: boolean; onPress: () => void }) =>
+    <button type="button" role="radio" aria-checked={selected} onClick={onPress}>{headline}</button>,
   SectionLoading: ({ label }: { label: string }) => <span role="progressbar" aria-label={label} />,
+  SettingsEmpty: ({ title, description }: { title: string; description: string }) => <section><h2>{title}</h2><p>{description}</p></section>,
   SettingsPage: ({ title, children }: { title: string; children?: ReactNode }) => <main aria-label={title}>{children}</main>,
   SettingsSection: ({ title, footer, error, children }: { title?: string; footer?: string | null; error?: string | null; children?: ReactNode }) => (
     <section aria-label={title}>{children}{error ? <p>{error}</p> : null}{footer ? <p>{footer}</p> : null}</section>
@@ -170,11 +188,14 @@ const jellyfinAccount: ExternalAccount = {
 
 beforeEach(() => {
   harness.external = undefined;
+  harness.passkeysAvailable = true;
   harness.equalizerAvailable = true;
   harness.crossfadeAvailable = true;
+  harness.push.mockReset();
   harness.settingsScreen.isAdmin = true;
   harness.settingsScreen.settings = fullSettings;
   harness.settingsScreen.settingsFailure = null;
+  harness.settingsScreen.scrobblingLoaded = true;
   harness.settingsScreen.scrobblingFailure = { connection: false, description: 'Scrobble error', retry: null };
   harness.settingsScreen.listenBrainz = { target: 'listenbrainz', available: true, connected: false, enabled: false, needsAttention: false, lastError: null };
   harness.settingsScreen.lastFm = { target: 'lastfm', available: false, connected: false, enabled: false, needsAttention: false, lastError: null };
@@ -183,18 +204,33 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe('SettingsScreen & AudioFormatScreen external account gating (Android)', () => {
-  it('hides the preset browser when playback has no equalizer', () => {
+describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', () => {
+  it('hides Equalizer on root and shows an unavailable page when playback has no equalizer', () => {
     harness.equalizerAvailable = false;
+    const root = render(<SettingsScreen />);
+    expect(screen.queryByRole('button', { name: /Equalizer/ })).toBeNull();
+    root.unmount();
+
+    render(<SettingsSectionScreen section="equalizer" />);
+    expect(screen.getByText('Setting unavailable')).toBeTruthy();
+  });
+
+  it('keeps device-local Equalizer and Crossfade reachable when server settings fail offline', () => {
+    harness.settingsScreen.settings = null;
+    harness.settingsScreen.settingsFailure = { connection: true, description: 'Check your connection to the server.', retry: vi.fn() };
     render(<SettingsScreen />);
-    expect(screen.queryByText('AutoEq headphone presets')).toBeNull();
+    expect(screen.getByText('Check your connection to the server.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Equalizer/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Crossfade/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Storage/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Audio format/ })).toBeNull();
   });
 
   it('previews a search result, clears it on switching modes and applies a pasted profile on an external account', async () => {
     harness.external = jellyfinAccount;
     connectEqualizer('android');
     const client = new QueryClient();
-    const page = render(<QueryClientProvider client={client}><SettingsScreen /></QueryClientProvider>);
+    const page = render(<QueryClientProvider client={client}><SettingsSectionScreen section="equalizer" /></QueryClientProvider>);
     fireEvent.click(screen.getByText('AutoEq headphone presets'));
     fireEvent.change(screen.getByLabelText('Search 8,850+ headphones…'), { target: { value: 'hd650' } });
     fireEvent.click(await screen.findByRole('button', { name: /Sennheiser HD 650 oratory1990/ }));
@@ -218,70 +254,127 @@ describe('SettingsScreen & AudioFormatScreen external account gating (Android)',
     connectEqualizer(null);
   });
 
-  it('shows all Squirmy settings for a native server', () => {
+  it('shows organized sections, summaries and pushes subpages for a native Squirmy server', () => {
     render(<SettingsScreen />);
-    expect(screen.getByText('Audio format')).toBeTruthy();
-    expect(screen.getByText('Volume normalization')).toBeTruthy();
-    expect(screen.getByText('Target loudness')).toBeTruthy();
-    expect(screen.getByText('Equalizer')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'AutoEq headphone presets' })).toBeTruthy();
-    expect(screen.getByText('Crossfade')).toBeTruthy();
-    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
+    expect(screen.getByLabelText('Playback')).toBeTruthy();
+    expect(screen.getByLabelText('Now Playing')).toBeTruthy();
+    expect(screen.getByLabelText('General')).toBeTruthy();
+    expect(screen.getByLabelText('Account')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Audio format/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Streaming quality.*Wi-Fi: Original · Mobile: High/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Volume normalization.*Automatic/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Equalizer/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Crossfade/ })).toBeTruthy();
+    expect(screen.getByText('Show shuffle and repeat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Library/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Storage/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Scrobbling.*Off/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Privacy.*Not Sharing/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Passkeys/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Delete account' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Streaming quality/ }));
+    expect(harness.push).toHaveBeenCalledWith('/settings/streaming-quality');
+    fireEvent.click(screen.getByRole('button', { name: /Scrobbling/ }));
+    expect(harness.push).toHaveBeenCalledWith('/settings/scrobbling');
+  });
+
+  it('renders focused Android subpages with inline normalization radios and inline crossfade slider', () => {
+    const quality = render(<SettingsSectionScreen section="streaming-quality" />);
     expect(screen.getByText('Wi-Fi')).toBeTruthy();
     expect(screen.getByText('Mobile data')).toBeTruthy();
     expect(screen.getByText('Adaptive quality')).toBeTruthy();
+    quality.unmount();
+
+    const norm = render(<SettingsSectionScreen section="normalization" />);
+    expect(screen.getByRole('radio', { name: 'Automatic' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Standard (−18 LUFS)' })).toBeTruthy();
+    norm.unmount();
+
+    const eq = render(<SettingsSectionScreen section="equalizer" />);
+    expect(screen.getByText('Preset')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'AutoEq headphone presets' })).toBeTruthy();
+    eq.unmount();
+
+    const crossfade = render(<SettingsSectionScreen section="crossfade" />);
+    expect(screen.getByLabelText('Crossfade duration')).toBeTruthy();
+    expect(screen.getByText('Smart Transitions')).toBeTruthy();
+    crossfade.unmount();
+
+    const library = render(<SettingsSectionScreen section="library" />);
     expect(screen.getByText('Include all server music')).toBeTruthy();
     expect(screen.getByText('Show star ratings')).toBeTruthy();
     expect(screen.getByText('Allow explicit content')).toBeTruthy();
-    expect(screen.getByLabelText('Passkeys')).toBeTruthy();
-    expect(screen.getByLabelText('Storage')).toBeTruthy();
-    expect(screen.getByLabelText('Privacy')).toBeTruthy();
-    expect(screen.getByLabelText('Scrobbling')).toBeTruthy();
+    library.unmount();
+
+    const storage = render(<SettingsSectionScreen section="storage" />);
+    expect(screen.getByLabelText('Streaming cache')).toBeTruthy();
+    storage.unmount();
+
+    const scrobbling = render(<SettingsSectionScreen section="scrobbling" />);
     expect(screen.getByLabelText('ListenBrainz')).toBeTruthy();
     expect(screen.getByLabelText('Last.fm')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Delete account…' })).toBeTruthy();
+    scrobbling.unmount();
+
+    const privacy = render(<SettingsSectionScreen section="privacy" />);
+    expect(screen.getByText('Share Listening Activity')).toBeTruthy();
+    expect(screen.getByText('Now playing in other apps')).toBeTruthy();
+    privacy.unmount();
+
+    const passkeys = render(<SettingsSectionScreen section="passkeys" />);
+    expect(screen.getByText('PasskeysSection')).toBeTruthy();
+    passkeys.unmount();
   });
 
-  it('hides Squirmy-only sections on Subsonic while keeping audio, quality, storage and Star ratings', () => {
+  it('hides Squirmy-only sections on Subsonic and shows an unavailable page for direct gated routes', () => {
     harness.external = subsonicAccount;
-    render(<SettingsScreen />);
+    const root = render(<SettingsScreen />);
 
     // Kept
-    expect(screen.getByText('Volume normalization')).toBeTruthy();
-    expect(screen.getByText('Target loudness')).toBeTruthy();
-    expect(screen.getByText('Equalizer')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'AutoEq headphone presets' })).toBeTruthy();
-    expect(screen.getByText('Crossfade')).toBeTruthy();
-    expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
-    expect(screen.getByText('Wi-Fi')).toBeTruthy();
-    expect(screen.getByText('Mobile data')).toBeTruthy();
-    expect(screen.getByText('Adaptive quality')).toBeTruthy();
-    expect(screen.getByText('Show star ratings')).toBeTruthy();
-    expect(screen.getByLabelText('Storage')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Streaming quality/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Volume normalization/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Equalizer/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Crossfade/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Library.*Star ratings/ })).toBeTruthy();
+    expect(screen.getByText('Show shuffle and repeat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Storage/ })).toBeTruthy();
 
     // Hidden
-    expect(screen.queryByText('Audio format')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Audio format/ })).toBeNull();
+    expect(screen.queryByLabelText('Account')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Scrobbling/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Privacy/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Passkeys/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete account' })).toBeNull();
+    root.unmount();
+
+    const library = render(<SettingsSectionScreen section="library" />);
+    expect(screen.getByText('Show star ratings')).toBeTruthy();
     expect(screen.queryByText('Include all server music')).toBeNull();
     expect(screen.queryByText('Allow explicit content')).toBeNull();
     expect(screen.queryByText(/Your library is what you heart/)).toBeNull();
-    expect(screen.queryByLabelText('Passkeys')).toBeNull();
-    expect(screen.queryByLabelText('Privacy')).toBeNull();
-    expect(screen.queryByLabelText('Scrobbling')).toBeNull();
-    expect(screen.queryByLabelText('ListenBrainz')).toBeNull();
-    expect(screen.queryByLabelText('Last.fm')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete account…' })).toBeNull();
+    library.unmount();
+
+    for (const section of ['audio-format', 'scrobbling', 'privacy', 'passkeys', 'unknown']) {
+      const gated = render(<SettingsSectionScreen section={section} />);
+      expect(screen.getByText('Setting unavailable')).toBeTruthy();
+      gated.unmount();
+    }
   });
 
-  it('hides Star ratings and the Library section on Jellyfin', () => {
+  it('hides Library on Jellyfin while keeping Playback, Now Playing and Storage', () => {
     harness.external = jellyfinAccount;
-    render(<SettingsScreen />);
+    const root = render(<SettingsScreen />);
 
-    expect(screen.getByText('Volume normalization')).toBeTruthy();
-    expect(screen.getByLabelText('Storage')).toBeTruthy();
-    expect(screen.queryByText('Show star ratings')).toBeNull();
-    expect(screen.queryByLabelText('Library')).toBeNull();
-    expect(screen.queryByText('Audio format')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete account…' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Volume normalization/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Storage/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Library/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Audio format/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete account' })).toBeNull();
+    root.unmount();
+
+    render(<SettingsSectionScreen section="library" />);
+    expect(screen.getByText('Setting unavailable')).toBeTruthy();
   });
 
   it('renders AudioFormatScreen on Squirmy and returns null for external accounts', () => {

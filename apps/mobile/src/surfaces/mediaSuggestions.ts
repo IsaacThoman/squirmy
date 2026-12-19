@@ -40,7 +40,7 @@ export function resetMediaSuggestionsForTest(): void {
 
 /** Settings' row and its footer. */
 export const mediaSuggestionsLabel = 'Media Suggestions';
-export const mediaSuggestionsNote = 'Shares what you play and Jump back in with iOS so Squirmy can appear in Lock Screen and Control Center suggestions.';
+export const mediaSuggestionsNote = 'Shares what you play and Jump Back In with iOS so Squirmy can appear in Lock Screen and Control Center suggestions.';
 
 /** Whether Settings has the row: iOS phone/iPad builds compiled with the SiriKit media entitlement. */
 export function mediaSuggestionsAvailable(): boolean {

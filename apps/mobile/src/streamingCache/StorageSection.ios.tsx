@@ -16,8 +16,8 @@ export function StorageSection() {
   const accounts = useAccountStorage();
   const muted = foregroundStyle(colors.muted);
   return <>
-    <Section title="Storage" footer={<Text modifiers={[muted]}>{cacheNote}</Text>}>
-      <SheetPickerRow label="Streaming Cache" value={storage.limitBytes} options={limitOptions} onChange={storage.setLimit} />
+    <Section title="Streaming Cache" footer={<Text modifiers={[muted]}>{cacheNote}</Text>}>
+      <SheetPickerRow label="Cache Limit" value={storage.limitBytes} options={limitOptions} onChange={storage.setLimit} />
       <LabeledContent label="Used"><Text modifiers={[muted]}>{storage.used}</Text></LabeledContent>
       <Button label="Clear Streaming Cache" role="destructive" onPress={storage.clear}
         modifiers={[disabled(storage.empty), accessibilityLabel('Clear streaming cache')]} />
