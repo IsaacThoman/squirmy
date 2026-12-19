@@ -132,7 +132,11 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
     const items = !local ? [] : filter === 'all' ? local : local.filter(item => item.type === filter);
     return { items, stale: false, pending: local === undefined, failed: false, catalogFailed: false, local: true, refetch: async () => {} };
   }
-  if (!term) return { items: null, stale: false, pending: false, failed: false, catalogFailed: false, refetch: async () => {} };
+  if (!term) {
+    // The landing page is back. A new search must not briefly resurrect the cleared rows.
+    shownRef.current = null;
+    return { items: null, stale: false, pending: false, failed: false, catalogFailed: false, refetch: async () => {} };
+  }
   if (current) return current;
   if (shown?.list.items && shown.filter === filter && (acrossScopes || continuesQuery(term, shown.term))) {
     return { ...shown.list, stale: true, pending: true, loadMore: undefined, moreFailed: false };
