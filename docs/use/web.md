@@ -332,7 +332,7 @@ Each section has an address that opens the dialog on it, such as `/settings/appe
 
 - **Theme**: **Light**, **Dark** or **System**, which follows your device between light and dark.
 - **Density**: **Comfortable** (the default) or **Compact**, with shorter song rows and smaller album cards, so more fits on the screen. On a touch screen rows keep their size, so every song stays easy to tap.
-- **Color theme**: **Squirmy** (the default: soft violet with a berry accent), **Pulpo** (neutral grays), **Ocean** (blue), **Forest** (green) or **Ember** (orange). Each has light and dark colors, and its preview shows the ones in use now.
+- **Color theme**: **Pulpo** (the default: neutral grays), **Squirmy** (soft violet with a berry accent), **Ocean** (blue), **Forest** (green) or **Ember** (orange). Each has light and dark colors, and its preview shows the ones in use now.
 
 They apply at once. They are kept in this browser, not in your account, so each browser and device has its own.
 
