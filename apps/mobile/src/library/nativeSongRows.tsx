@@ -13,6 +13,7 @@ import { useCurrentTrackState, usePlaybackActions, useSessionSelection, useTrack
 import { useCapabilities } from './capabilities';
 import type { SongListProps } from './SongList';
 import { playSongRow, sameRow, songRows, type SongRowItem } from './rows';
+import { tapFeedback } from './shared';
 import { nearRows, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction, type TrackActionOptions } from './trackActions';
 import { useShownSubscription } from '../screenVisibility';
@@ -202,6 +203,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
       }
       case 'heart': {
         const liked = latest.current.likes.get(`track:${track.id}`) ?? track.liked ?? false;
+        tapFeedback();
         perform(event.item, liked ? quickActions.unlike : quickActions.like);
         return true;
       }

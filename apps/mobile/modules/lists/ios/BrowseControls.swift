@@ -273,8 +273,10 @@ final class SearchFieldProps: ExpoSwiftUI.ViewProps {
  */
 struct SearchFieldView: ExpoSwiftUI.View {
   @ObservedObject var props: SearchFieldProps
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var text: String?
   @FocusState private var focused: Bool
+  @State private var showsCancel = false
 
   init(props: SearchFieldProps) {
     self.props = props
@@ -331,22 +333,20 @@ struct SearchFieldView: ExpoSwiftUI.View {
   var body: some View {
     Group {
       if #available(iOS 26.0, *) {
-        GlassEffectContainer(spacing: 8) {
-          HStack(spacing: 8) {
-            field.glassEffect(.regular, in: .capsule)
-            if props.cancels && focused {
-              SwiftUI.Button(action: cancel) {
-                Image(systemName: "xmark")
-                  .font(.system(size: 17, weight: .medium, design: .default))
-                  .foregroundStyle(props.textColor)
-                  .frame(width: 46, height: 46)
-                  .hitShape()
-              }
-              .buttonStyle(.plain)
-              .glassEffect(.regular.interactive(), in: .circle)
-              .accessibilityLabel("Cancel")
-              .transition(.scale(scale: 0.6).combined(with: .opacity))
+        // A shared glass container fuses the departing button to the expanding field.
+        HStack(spacing: 8) {
+          field.glassEffect(.regular, in: .capsule)
+          if showsCancel {
+            SwiftUI.Button(action: cancel) {
+              Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .medium, design: .default))
+                .foregroundStyle(props.textColor)
+                .frame(width: 32, height: 32)
             }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("Cancel")
+            .transition(.scale(scale: 0, anchor: .trailing).combined(with: .opacity))
           }
         }
       } else {
@@ -354,7 +354,7 @@ struct SearchFieldView: ExpoSwiftUI.View {
           field
             .background(props.surfaceColor)
             .clipShape(RoundedRectangle(cornerRadius: CGFloat(props.radius)))
-          if props.cancels && focused {
+          if showsCancel {
             SwiftUI.Button("Cancel", action: cancel)
               .buttonStyle(.plain)
               .foregroundStyle(props.textColor)
@@ -363,7 +363,12 @@ struct SearchFieldView: ExpoSwiftUI.View {
         }
       }
     }
-    .animation(.smooth(duration: 0.25), value: focused)
+    // Focus changes can suppress implicit animations. Animate just the button and the space it takes.
+    .onChange(of: props.cancels && focused) { visible in
+      withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+        showsCancel = visible
+      }
+    }
     .onAppear {
       if props.autoFocus { focused = true }
     }

@@ -149,7 +149,10 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
     {/* A gray song's buttons fade with its text (still 3:1, and still working): a full-colour heart read as playable. */}
     {(!quietHeart || liked || heart.failed) && <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
       color={heart.failed ? colors.error : !playable ? palette.fadedCredit : heart.selected ? colors.primary : colors.onSurfaceVariant}
-      onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />}
+      onPress={() => {
+        (liked ? haptics.toggleOff : haptics.toggleOn)();
+        run(track, liked ? quickActions.unlike : quickActions.like);
+      }} />}
     <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={playable ? colors.onSurfaceVariant : palette.fadedCredit} onPress={onMenu} />
   </>;
   const row = <Pressable onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu}
