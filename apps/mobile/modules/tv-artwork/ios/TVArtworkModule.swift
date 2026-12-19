@@ -61,6 +61,10 @@ final class TVArtworkView: ExpoView {
     addSubview(imageView)
   }
 
+  deinit {
+    operation?.cancel()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     imageView.frame = bounds
@@ -78,6 +82,7 @@ final class TVArtworkView: ExpoView {
     }
     if loaded == uri, source != nil { return }
     source = nil
+    loaded = nil
     render()
     operation = SDWebImageManager.shared.loadImage(with: url, options: [.retryFailed], progress: nil) { [weak self] image, _, _, cacheType, _, _ in
       guard let self, self.uri == uri, let image else { return }
@@ -98,25 +103,26 @@ final class TVArtworkView: ExpoView {
   private func render(animated: Bool = false) {
     let size = bounds.size
     renderedSize = size
-    guard size.width > 0, size.height > 0 else { return }
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
     generation += 1
     let current = generation
     let source = self.source
-    let color = placeholderColor
+    let fillColor = placeholderColor.resolvedColor(with: traitCollection).cgColor
     let radius = circle ? min(size.width, size.height) / 2 : cornerRadius
     let round = circle
-    let scale = window?.screen.scale ?? UIScreen.main.scale
+    let displayScale = window?.screen.scale ?? traitCollection.displayScale
+    let scale = displayScale > 0 ? displayScale : 1
     let draw = {
       let format = UIGraphicsImageRendererFormat.preferred()
       format.opaque = false
       format.scale = scale
       let rect = CGRect(origin: .zero, size: size)
-      return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+      return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
         let path = round ? UIBezierPath(ovalIn: rect) : UIBezierPath(roundedRect: rect, cornerRadius: radius)
         path.addClip()
-        color.setFill()
-        UIRectFill(rect)
-        if let source {
+        ctx.cgContext.setFillColor(fillColor)
+        ctx.cgContext.fill(rect)
+        if let source, source.size.width > 0, source.size.height > 0 {
           // Aspect fill, centred.
           let fill = max(size.width / source.size.width, size.height / source.size.height)
           let drawn = CGSize(width: source.size.width * fill, height: source.size.height * fill)

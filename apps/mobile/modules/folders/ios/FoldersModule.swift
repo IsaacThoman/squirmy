@@ -22,8 +22,7 @@ public final class FoldersModule: Module {
       }
       var sizes: [String: Double] = [:]
       for entry in entries {
-        let values = try entry.resourceValues(forKeys: Set(keys))
-        guard values.isRegularFile == true else { continue }
+        guard let values = try? entry.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
         sizes[entry.lastPathComponent] = Double(values.fileSize ?? 0)
       }
       return sizes
