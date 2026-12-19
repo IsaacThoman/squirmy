@@ -1,7 +1,7 @@
 import { formatDuration, formatRemaining } from '@squirmy/client-core';
 import { memo, useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
-import { useCurrentDurationMs, usePlaybackActions, usePositionEvery } from '../../playback';
+import { useCurrentDurationMs, useCurrentEntryId, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
 import { focusMemory } from '../Focusable';
 import { colors, tv } from '../theme';
@@ -32,8 +32,11 @@ type Props = {
 export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPreferredFocus }: Props) {
   const position = usePositionEvery(250, live);
   const duration = useCurrentDurationMs();
+  const entryId = useCurrentEntryId();
   const actions = usePlaybackActions();
   const [focused, setFocused] = useState(false);
+  // Release preferred focus once placed so 4 Hz position updates do not pull focus back from other controls or the sidebar.
+  const [placed, setPlaced] = useState(false);
   const hit = useRef<ComponentRef<typeof Pressable> & { requestTVFocus?: () => void }>(null);
   // Where the remote has moved the playhead, before playback seeks there.
   const [preview, setPreview] = useState<number | null>(null);
@@ -43,6 +46,12 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
   const thickness = useRef(new Animated.Value(restingScale)).current;
   const seekable = !disabled && duration > 0;
 
+  // Discard any in-flight scrub or landing when playback moves to another song.
+  useEffect(() => {
+    clearTimeout(settle.current);
+    setPreview(null);
+    setLanding(null);
+  }, [entryId]);
   useEffect(() => {
     if (landing !== null && seekLanded(position, landing)) setLanding(null);
   }, [landing, position]);
@@ -52,7 +61,10 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
     const timer = setTimeout(() => setLanding(null), 4000);
     return () => clearTimeout(timer);
   }, [landing]);
-  useEffect(() => () => clearTimeout(settle.current), []);
+  useEffect(() => () => {
+    clearTimeout(settle.current);
+    if (focusMemory.last && focusMemory.last === hit.current) focusMemory.last = null;
+  }, []);
   useEffect(() => {
     Animated.spring(thickness, { toValue: focused ? 1 : restingScale, speed: 20, bounciness: 2, useNativeDriver: true }).start();
   }, [focused, thickness]);
@@ -78,6 +90,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
     const action = String(event.eventKeyAction);
     if (held ? action !== '0' : action === '0') return;
     const to = steppedPosition(from, step, length);
+    latest.current.shown = to;
     setPreview(to);
     clearTimeout(settle.current);
     settle.current = setTimeout(() => commit(to), seekSettleMs);
@@ -85,7 +98,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
 
   const select = () => {
     if (!awake()) return;
-    if (preview !== null) return commit(preview);
+    if (preview !== null && latest.current.seekable) return commit(preview);
     actions.playPause();
   };
 
@@ -102,15 +115,16 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
         if (!seekable) return;
         commit(steppedPosition(shown, nativeEvent.actionName === 'increment' ? 10_000 : -10_000, duration));
       }}
-      hasTVPreferredFocus={hasTVPreferredFocus}
+      hasTVPreferredFocus={hasTVPreferredFocus && !placed}
       onFocus={() => {
         setFocused(true);
+        setPlaced(true);
         // What the sidebar gives focus back to when Menu collapses it, as for the kit's `Focusable`.
         focusMemory.last = hit.current;
       }}
       onBlur={() => {
         setFocused(false);
-        if (preview !== null) commit(preview);
+        if (preview !== null && latest.current.seekable) commit(preview);
       }}
       onPress={select}
       tvParallaxProperties={{ enabled: false }}

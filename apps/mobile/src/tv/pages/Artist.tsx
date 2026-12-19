@@ -111,7 +111,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
             <Text style={styles.blockedTitle}>{blockedArtistTitle}</Text>
             <Text style={styles.blockedBody}>{blockedArtistBody(artist.name)}</Text>
           </View>
-          <SystemButton label="Unblock artist" icon="nosign" prominent onPress={() => void setArtistBlocked(artist.id, false, artist.name)} />
+          <SystemButton label="Unblock artist" icon="nosign" prominent disabled={offline} onPress={() => void setArtistBlocked(artist.id, false, artist.name)} />
         </View>
       )}
       {placeholder ? <ActivityIndicator style={styles.loading} color={colors.secondary} /> : <>
@@ -164,6 +164,7 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
   onOpenAlbum: (id: string) => void; link: (page: Parameters<typeof pageHref>[1], id: string) => ReturnType<typeof pageHref>;
 }) {
   const { restartIfCurrent } = usePlaybackActions();
+  const { canPlay } = useAvailability();
   // On the artist's own page their songs' menus offer neither Go to artist nor Block artist for them.
   const menuOptions = useMemo(() => ({ artist: artistId }), [artistId]);
   const render = useCallback(({ item }: { item: TopRowItem }) => {
@@ -175,10 +176,17 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
       case 'songs': return <View>
         <Text style={styles.rowTitle}>{item.first ? 'Top Songs' : ' '}</Text>
         <View style={styles.songColumn}>
-          {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
+          {item.tracks.map((track, index) => <SongCard key={`${track.id}:${item.start + index}`} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
             subtitle={track.album ? track.album.title : track.artistCredit}
-            // The song playing (or paused) restarts from the beginning, as its row does.
-            onPress={() => { if (!blocked && !restartIfCurrent(track.id)) onPlay(item.start + index); }} />)}
+            // The song playing (or paused) restarts from the beginning; an unplayable one opens its album.
+            onPress={() => {
+              if (blocked) return;
+              if (!canPlay(track)) {
+                if (track.album) onOpenAlbum(track.album.id);
+                return;
+              }
+              if (!restartIfCurrent(track.id)) onPlay(item.start + index);
+            }} />)}
         </View>
       </View>;
       case 'all': return <View>
@@ -186,7 +194,7 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
         <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />
       </View>;
     }
-  }, [blocked, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, restartIfCurrent, top.length]);
+  }, [blocked, canPlay, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, restartIfCurrent, top.length]);
   return <View style={styles.topRow}>
     <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />

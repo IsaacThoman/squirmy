@@ -31,7 +31,7 @@ export function OwnPlaylistsProvider({ children }: { children: ReactNode }) {
   const { state } = useAccount();
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const list = useAllPlaylists(viewer !== null);
-  const own = useMemo(() => list.items.filter(playlist => playlist.ownerId === viewer), [list.items, viewer]);
+  const own = useMemo(() => list.items.filter(playlist => playlist.ownerId === viewer || Boolean(playlist.collaboratorRole)), [list.items, viewer]);
   return createElement(OwnPlaylistsContext.Provider, { value: own.length ? own : noPlaylists }, children);
 }
 
@@ -143,6 +143,12 @@ function addAlbum(item: Collection, playlist: PlaylistSummary, { api, queryClien
 }) {
   if (!api) return;
   void queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) })
-    .then(album => add(playlist, album.discs.flatMap(disc => disc.tracks), `“${item.title}”`),
-      () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
+    .then(album => {
+      const tracks = album.discs.flatMap(disc => disc.tracks);
+      if (!tracks.length) {
+        playbackStatus.report({ message: `“${item.title}” has no songs yet` });
+        return;
+      }
+      add(playlist, tracks, `“${item.title}”`);
+    }, () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
 }

@@ -2,13 +2,14 @@ import { BlurView } from 'expo-blur';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useIsFocused, useRouter, useSegments, type Href } from 'expo-router';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, TVEventControl, TVFocusGuideView, View } from 'react-native';
+import { BackHandler, Pressable, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
 import { BrandMark } from '../BrandMark';
 import { Icon } from '../ui';
 import { Focusable, focusClock, focusMemory } from './Focusable';
 import { sidebarMenuPress } from './sidebarModel';
 import { colors } from './theme';
+import { acquireTVMenuKey, refreshTVMenuKey } from './tvMenuKey';
 
 /** The tabs, in the sidebar's order, with their symbols. Route names are the folders in `tv-app/(tabs)`. */
 export const sidebarTabs = [
@@ -19,21 +20,25 @@ export const sidebarTabs = [
   { route: 'settings', label: 'Settings', icon: 'gearshape.fill' },
 ] as const;
 
-type Chrome = {
+type SidebarActions = {
   /** A tab's first page scrolled away from its top: Menu scrolls it back before it opens the sidebar. */
   setScrolled: (scrolled: boolean) => void;
   /** The page on screen, which Menu scrolls back to its top. */
   setScrollToTop: (scroll: (() => void) | null) => void;
   /** A screen that handles Menu itself for now (an open panel), so the sidebar leaves it alone. */
   setMenuOwner: (owned: boolean) => void;
+  setOpen: (open: boolean) => void;
+};
+
+type Chrome = SidebarActions & {
   /** Whether the sidebar is open. */
   isOpen: boolean;
-  setOpen: (open: boolean) => void;
   /** The sidebar has just closed: the pill takes no focus for a moment, so focus goes on into the page. */
   settling: boolean;
 };
 
 const ChromeContext = createContext<Chrome | null>(null);
+const ActionsContext = createContext<SidebarActions | null>(null);
 
 /**
  * Focus back on what had it on the page before the sidebar opened, once the sidebar's tabs are
@@ -53,6 +58,11 @@ function returnFocus() {
 /** What a tab's screens tell the sidebar, and how they open it. */
 export function useSidebarChrome(): Chrome | null {
   return useContext(ChromeContext);
+}
+
+/** Stable sidebar callbacks that do not change when the sidebar opens or closes. */
+export function useSidebarActions(): SidebarActions | null {
+  return useContext(ActionsContext);
 }
 
 /** The tab on screen, from the route: `(tabs)/(home)/…`. */
@@ -77,9 +87,16 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   const [menuOwned, setMenuOwner] = useState(false);
   const [isOpen, setOpen] = useState(false);
   const [settling, setSettling] = useState(false);
+  const wasOpen = useRef(false);
   const scrollToTop = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (isOpen) return;
+    if (isOpen) {
+      wasOpen.current = true;
+      setSettling(false);
+      return;
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
     setSettling(true);
     const timer = setTimeout(() => setSettling(false), 600);
     return () => clearTimeout(timer);
@@ -93,8 +110,10 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   // may not be listening at launch.
   useEffect(() => {
     if (!atRoot) return;
-    TVEventControl.enableTVMenuKey();
-    return () => TVEventControl.disableTVMenuKey();
+    return acquireTVMenuKey();
+  }, [atRoot]);
+  useEffect(() => {
+    if (atRoot) refreshTVMenuKey();
   }, [atRoot, isOpen, menuOwned, scrolled]);
   // Added again as the sidebar opens, so it is the newest listener and hears Menu before a
   // screen that owns it: an open sidebar closes before anything under it does.
@@ -118,15 +137,16 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
     return () => listener.remove();
   }, [atRoot, isOpen, menuOwned, scrolled]);
 
-  const chrome = useMemo<Chrome>(() => ({
+  const actions = useMemo<SidebarActions>(() => ({
     setScrolled,
     setScrollToTop: scroll => { scrollToTop.current = scroll; },
     setMenuOwner,
-    isOpen,
     setOpen,
-    settling,
-  }), [isOpen, settling]);
-  return <ChromeContext.Provider value={chrome}>{children}</ChromeContext.Provider>;
+  }), []);
+  const chrome = useMemo<Chrome>(() => ({ ...actions, isOpen, settling }), [actions, isOpen, settling]);
+  return <ActionsContext.Provider value={actions}>
+    <ChromeContext.Provider value={chrome}>{children}</ChromeContext.Provider>
+  </ActionsContext.Provider>;
 }
 
 /**
@@ -190,20 +210,40 @@ export function SidebarPanel() {
   const router = useRouter();
   const inside = useRef(0);
   const leaving = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visible = Boolean(chrome?.isOpen && focusedScreen);
+  useEffect(() => {
+    if (visible) return;
+    inside.current = 0;
+    if (leaving.current) {
+      clearTimeout(leaving.current);
+      leaving.current = null;
+    }
+  }, [visible]);
   useEffect(() => () => { if (leaving.current) clearTimeout(leaving.current); }, []);
-  if (!chrome?.isOpen || !focusedScreen) return null;
+  if (!chrome || !visible) return null;
 
   // The panel closes once focus has left all of its items, such as moving right into the screen.
   const entered = () => {
     inside.current += 1;
-    if (leaving.current) clearTimeout(leaving.current);
+    if (leaving.current) {
+      clearTimeout(leaving.current);
+      leaving.current = null;
+    }
   };
   const left = () => {
     inside.current = Math.max(0, inside.current - 1);
     if (leaving.current) clearTimeout(leaving.current);
-    leaving.current = setTimeout(() => { if (inside.current === 0) chrome.setOpen(false); }, 80);
+    leaving.current = setTimeout(() => {
+      leaving.current = null;
+      if (inside.current === 0) chrome.setOpen(false);
+    }, 80);
   };
   const choose = (name: string) => {
+    inside.current = 0;
+    if (leaving.current) {
+      clearTimeout(leaving.current);
+      leaving.current = null;
+    }
     chrome.setOpen(false);
     if (name !== tab.route) router.navigate(`/(tabs)/${name}` as Href);
   };

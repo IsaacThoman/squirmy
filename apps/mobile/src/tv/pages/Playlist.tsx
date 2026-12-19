@@ -1,6 +1,6 @@
 import type { HistoryItem, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Alert } from 'react-native';
 import { useAccount, type Api } from '../../account/AccountProvider';
 import { isNotFound } from '../../data/errors';
@@ -109,6 +109,11 @@ function HistoryPage() {
 function UserPlaylistPage({ id }: { id: string }) {
   const { state } = useAccount();
   const router = useRouter();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const playlist = usePlaylist(id);
   const actions = usePlaybackActions();
   const { canPlay } = useAvailability();
@@ -138,7 +143,7 @@ function UserPlaylistPage({ id }: { id: string }) {
   const remove = () => Alert.alert(`Delete “${data.name}”?`, 'This can’t be undone.', [
     { text: 'Cancel', style: 'cancel' },
     // The page waits for the server, so a refusal is told here, on the playlist still there.
-    { text: 'Delete Playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => router.back(), () => undefined) },
+    { text: 'Delete Playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => { if (mounted.current && router.canGoBack()) router.back(); }, () => undefined) },
   ]);
   // The ⋯ menu, as the phone's: queue the playlist (`playActions`), and for its owner delete it.
   const enqueue = (placement: 'next' | 'last') => {

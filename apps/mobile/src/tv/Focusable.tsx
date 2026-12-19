@@ -51,6 +51,14 @@ export function Focusable(
   const target = pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
 
   useEffect(() => {
+    if (props.disabled) setPressed(false);
+  }, [props.disabled]);
+
+  useEffect(() => () => {
+    if (focusMemory.last && focusMemory.last === node.current) focusMemory.last = null;
+  }, []);
+
+  useEffect(() => {
     if (pressed) {
       Animated.timing(growth, { toValue: target, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
     } else {

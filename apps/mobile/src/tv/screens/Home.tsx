@@ -104,7 +104,7 @@ export function HomeScreen() {
 function SongShelf({ title, id, tracks, mix, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; mix?: Extract<HomeSection, { kind: 'tracks' }>['mix']; onSeeAll?: () => void }) {
   const actions = usePlaybackActions();
   const context = mix ? { type: 'mix' as const, id: mix.id, title: mix.name } : { type: 'other' as const, id, title };
-  return <Shelf<TrackSummary | null> title={title} items={onSeeAll ? [...tracks, null] : tracks} keyOf={track => track?.id ?? 'see-all'}
+  return <Shelf<TrackSummary | null> title={title} items={onSeeAll ? [...tracks, null] : tracks} keyOf={(track, index) => track ? `${track.id}:${index}` : 'see-all'}
     render={(track, index) => track
       ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context })} />
       : <SeeAllTile size={tv.tile} onPress={onSeeAll!} />} />;

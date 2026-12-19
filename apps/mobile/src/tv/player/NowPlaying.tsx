@@ -40,7 +40,7 @@ function Playing() {
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
   const [panel, setPanel] = useNowPlayingView();
   const failed = session.current?.state === 'failed';
-  const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused && canIdle({ playing: session.playing, failed }));
+  const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused, canIdle({ playing: session.playing, failed }));
   const shift = useIdleShift(focused && chrome === 'idle' && panel !== 'lyrics');
   const { current, autoplay } = session;
   const { history, manual, queue: upNext, autoplayQueue } = queue;
@@ -98,7 +98,7 @@ function Playing() {
     <View style={styles.controls}>
       <Animated.View style={{ opacity: controls }}>
         <Modes track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay} songOnly={panel === 'lyrics'}
-          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} />
+          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={focused} />
       </Animated.View>
       <Animated.View style={[styles.scrubber, { opacity: scrubber }]}>
         <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />

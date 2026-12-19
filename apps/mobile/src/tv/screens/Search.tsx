@@ -79,7 +79,7 @@ export function SearchScreen() {
     recents: recents.list.slice(0, recentItems),
     genres: genreNames,
   }), [active, filter, genreNames, list.items, offline, recents.list]);
-  const notice = active ? searchNotice(list, offline) : null;
+  const notice = active ? (offline ? 'offline' : searchNotice(list, false)) : null;
   const end = active ? searchEnd(list) : null;
   const stale = active && list.stale;
   const listRef = useRef<FlatList<SearchRow>>(null);
@@ -140,7 +140,7 @@ export function SearchScreen() {
       extraData={stale}
       ListHeaderComponent={header}
       ListFooterComponent={footer}
-      onEndReached={active ? list.loadMore : undefined}
+      onEndReached={active && !offline ? list.loadMore : undefined}
       onEndReachedThreshold={2}
       initialNumToRender={6}
       maxToRenderPerBatch={4}
@@ -221,8 +221,9 @@ function AlbumResult({ album, stale, onViewed }: { album: AlbumSummary; stale: b
   const item = dim(albumCollection(album, link));
   // A tile's menu leaves the heart to the album's page; here it goes after Add to playlist, as in the phone's Search.
   const base = menuFor(item);
-  const at = base.actions.findIndex(action => action.id === 'playlist') + 1;
-  const menu = save && at > 0 ? {
+  const playlistIndex = base.actions.findIndex(action => action.id === 'playlist');
+  const at = playlistIndex >= 0 ? playlistIndex + 1 : base.actions.length;
+  const menu = save ? {
     actions: [...base.actions.slice(0, at), save.action, ...base.actions.slice(at)],
     onAction: (id: string) => (id === save.action.id ? save.run() : base.onAction(id)),
   } : base;

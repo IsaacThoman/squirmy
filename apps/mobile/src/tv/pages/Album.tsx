@@ -93,7 +93,7 @@ export function AlbumPage({ id }: { id: string }) {
   const awaiting = album.isPlaceholderData || lookingUp;
   const checkNow = () => {
     setChecking(true);
-    void checkAgain().finally(() => setChecking(false));
+    void checkAgain().catch(() => undefined).finally(() => setChecking(false));
   };
   // The wantlist is for music this viewer can't play, as on the phone.
   const wants = !offline && wantlist && !awaiting && !playable;
@@ -187,7 +187,7 @@ function similarShown(mix: MixDetail, albumId: string) {
 function SimilarSongs({ mix, tracks, onSeeAll }: { mix: MixDetail; tracks: readonly TrackSummary[]; onSeeAll: () => void }) {
   const actions = usePlaybackActions();
   const context = { type: 'mix' as const, id: mix.id, title: mix.name };
-  return <Shelf<TrackSummary | null> title="Similar songs" items={[...tracks, null]} keyOf={track => track?.id ?? 'see-all'}
+  return <Shelf<TrackSummary | null> title="Similar songs" items={[...tracks, null]} keyOf={(track, index) => track ? `${track.id}:${index}` : 'see-all'}
     render={track => track
       ? <SongTile track={track} onPlay={() => actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context })} />
       : <SeeAllTile size={tv.tile} onPress={onSeeAll} />} />;

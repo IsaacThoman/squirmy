@@ -1,7 +1,7 @@
 import type { ScrobbleService } from '@squirmy/contracts';
 import Constants from 'expo-constants';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BrandMark } from '../BrandMark';
 import { appVersion, displayAddress, serverVersion } from '../account/address';
@@ -255,12 +255,12 @@ function Scrobbling({ screen, onNote }: { screen: Screen; onNote: (note: string 
     {services.map(service => {
       const enabled = screen.scrobbleEnabled(service);
       const toggle = canToggleScrobbling(service) ? () => screen.setScrobbling(service.target, !enabled) : undefined;
-      const menu = toggle ? {
+      const menu = service.connected ? {
         actions: [
-          { id: 'toggle', title: enabled ? 'Turn Off Scrobbling' : 'Turn On Scrobbling', image: enabled ? 'pause.circle' : 'play.circle' },
+          ...toggle ? [{ id: 'toggle', title: enabled ? 'Turn Off Scrobbling' : 'Turn On Scrobbling', image: enabled ? 'pause.circle' : 'play.circle' }] : [],
           { id: 'disconnect', title: 'Disconnect', image: 'xmark', destructive: true },
         ],
-        onAction: (id: string) => id === 'toggle' ? toggle() : screen.disconnect(service.target),
+        onAction: (id: string) => id === 'toggle' ? toggle?.() : screen.disconnect(service.target),
       } : undefined;
       return <Row key={service.target} title={serviceNames[service.target]} value={scrobbleValue(service, enabled)} onNote={onNote}
         note={`${scrobbleDetail(service)}.\n\n${toggle ? scrobbleFooter(service, enabled) : connectElsewhere}`} onPress={toggle} menu={menu} />;
@@ -271,11 +271,17 @@ function Scrobbling({ screen, onNote }: { screen: Screen; onNote: (note: string 
 /** A list of choices for one setting, opened from Settings. Choosing one saves it and goes back. */
 export function TvSettingsChoiceScreen() {
   const router = useRouter();
-  const { choice } = useLocalSearchParams<{ choice: string }>();
+  const { choice: rawChoice } = useLocalSearchParams<{ choice?: string | string[] }>();
+  const choice = Array.isArray(rawChoice) ? rawChoice[0] : rawChoice;
   const settings = useUserSettings();
   const update = useUpdateSettings();
   const [error, setError] = useState<string | null>(null);
   const boosts = useNormalizationBoosts();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   if (choice === 'cache') return <TvCacheLimitScreen />;
   if (isDeviceChoice(choice)) return <TvDeviceChoiceScreen choice={choice} />;
   if (!isChoice(choice)) return <PageState message="There’s no such setting." />;
@@ -286,16 +292,24 @@ export function TvSettingsChoiceScreen() {
     normalizationNote: normalizationNote(boosts), targetNote: targetNote(boosts),
   });
   const current = spec.current(settings.data);
+  const hasCurrent = spec.options.some(option => option.value === current);
   const choose = (value: string) => {
+    if (update.isPending) return;
     setError(null);
-    if (value === current) return router.back();
+    if (value === current) {
+      if (router.canGoBack()) router.back();
+      return;
+    }
     // The check moves at once; the list closes once the server has it, or says why it didn't.
-    update.mutate(spec.change(value), { onSuccess: () => router.back(), onError: failure => setError(saveFailure(failure)) });
+    update.mutate(spec.change(value), {
+      onSuccess: () => { if (mounted.current && router.canGoBack()) router.back(); },
+      onError: failure => { if (mounted.current) setError(saveFailure(failure)); },
+    });
   };
   return <SettingsLayout title={spec.title} note={spec.note}>
     <Section error={error}>
-      {spec.options.map(option => <Row key={option.value} title={option.label} checked={option.value === current}
-        hasTVPreferredFocus={option.value === current} onNote={() => undefined} onPress={() => choose(option.value)} />)}
+      {spec.options.map((option, index) => <Row key={option.value} title={option.label} checked={option.value === current}
+        hasTVPreferredFocus={hasCurrent ? option.value === current : index === 0} onNote={() => undefined} onPress={() => choose(option.value)} />)}
     </Section>
   </SettingsLayout>;
 }
@@ -303,11 +317,12 @@ export function TvSettingsChoiceScreen() {
 function TvCacheLimitScreen() {
   const router = useRouter();
   const storage = useStorageSection();
+  const hasCurrent = limitOptions.some(option => option.value === storage.limitBytes);
   return <SettingsLayout title="Streaming Cache" note={cacheNote}>
     <Section>
-      {limitOptions.map(option => <Row key={option.value} title={option.label} checked={option.value === storage.limitBytes}
-        hasTVPreferredFocus={option.value === storage.limitBytes} onNote={() => undefined}
-        onPress={() => { storage.setLimit(option.value); router.back(); }} />)}
+      {limitOptions.map((option, index) => <Row key={option.value} title={option.label} checked={option.value === storage.limitBytes}
+        hasTVPreferredFocus={hasCurrent ? option.value === storage.limitBytes : index === 0} onNote={() => undefined}
+        onPress={() => { storage.setLimit(option.value); if (router.canGoBack()) router.back(); }} />)}
     </Section>
   </SettingsLayout>;
 }
@@ -339,11 +354,12 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
       options: crossfadeOptions.map(option => ({ value: String(option.value), label: option.label })),
       choose: (value: string) => setCrossfade(Number(value)),
     };
+  const hasCurrent = spec.options.some(option => option.value === spec.current);
   return <SettingsLayout title={spec.title} note={spec.note}>
     <Section>
-      {spec.options.map(option => <Row key={option.value} title={option.label} checked={option.value === spec.current}
-        hasTVPreferredFocus={option.value === spec.current} onNote={() => undefined}
-        onPress={() => { spec.choose(option.value); router.back(); }} />)}
+      {spec.options.map((option, index) => <Row key={option.value} title={option.label} checked={option.value === spec.current}
+        hasTVPreferredFocus={hasCurrent ? option.value === spec.current : index === 0} onNote={() => undefined}
+        onPress={() => { spec.choose(option.value); if (router.canGoBack()) router.back(); }} />)}
     </Section>
   </SettingsLayout>;
 }
