@@ -23,7 +23,7 @@ import {
   createProviderServer, HoldingsLedger, ProviderBusyError, ProviderSettingsError, type DeliveryFile, type HoldingArtwork, type ProviderServer,
 } from '@squirmy/provider-kit'
 import { parseFile, selectCover } from 'music-metadata'
-import { albumId, ColdIndex, type ColdFile } from './catalog.js'
+import { albumId, artworkId, ColdIndex, type ColdFile } from './catalog.js'
 
 export { ColdIndex, DURATION_TOLERANCE_MS, type ColdFile } from './catalog.js'
 
@@ -81,7 +81,6 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const LISTING_FORMAT = 1
 const coverNames = /^(cover|folder|front|album|albumart)\.(jpe?g|png|webp)$/i
 const imageTypes: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
-const artworkId = (relDir: string) => `folder:${digest(relDir)}`
 
 /**
  * A file as the holdings listing carries it. Its id is its path's, so a file replaced in
@@ -152,7 +151,7 @@ export function createColdStorage(options: ColdStorageOptions): ColdStorageProvi
   /** The cover of one of the folder's folders: an image file in it, else the picture embedded in its first track. */
   async function artwork(id: string): Promise<HoldingArtwork | null> {
     if (!index) return null
-    const relDir = [...new Set(index.all().map((file) => path.posix.dirname(file.relPath)))].find((dir) => artworkId(dir) === id)
+    const relDir = index.artworkDir(id)
     if (relDir === undefined) return null
     const folder = path.join(index.root, relDir)
     const names = await readdir(folder).catch(() => [])
@@ -190,10 +189,9 @@ export function createColdStorage(options: ColdStorageOptions): ColdStorageProvi
   const server = createProviderServer({
     secret: options.secret,
     get capabilities() {
-      const formats = [...new Set(index?.all().map((file) => file.format))].sort()
       return {
         name: options.name ?? manifest?.name ?? 'Cold storage', coverage: 'must_resolve' as const, kinds: ['recording' as const, 'album' as const],
-        formats, maxConcurrent: options.maxConcurrent ?? 2,
+        formats: index ? [...index.formats] : [], maxConcurrent: options.maxConcurrent ?? 2,
       }
     },
     holdings: {
