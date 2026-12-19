@@ -50,8 +50,8 @@ import { genreColumns as wideGenreColumns } from './library/regularLayout';
 import { setLibraryView, useLibraryCategory, useLibraryView, type LibraryCategory } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
-  albumCollection, artistCollection, BusyIndicator, EmptyState, gutter, largeTextScale, likedCollection, matches,
-  mixCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
+  albumCollection, artistCollection, BusyIndicator, contentUnderTitle, EmptyState, gutter, largeTextScale, likedCollection, matches,
+  mixCollection, OfflineBadge, playlistCollection, pushedNavGap, QueryState, SectionTitle, tapFeedback, titleRowHeight, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
 import { homeEmpty } from './library/homeEmpty';
@@ -127,17 +127,11 @@ function useTabRetap(onRetap: () => void) {
   }), [navigation, tabs]);
 }
 
-/** The height of a tab's title row (`pageHeader`). */
-const titleRowHeight = 48;
-
-/**
- * iOS: how far under a tab's title row its first tiles start, as Home's do (its title row's 19
- * points and the recently played grid's 4).
- */
-const contentUnderTitle = 19 + 4;
 /** How far a list row, a collection's or a song's, pads its cover from its top (`BrowseMetrics.rowPadding`). */
 const rowCoverPadding = 7;
-/** Under the Library's title, the search field and folder rows sit closer, as Search's field does under its own. */
+/** The field starts at the same height on Library and Search. */
+const searchUnderTitle = 6;
+/** Folder rows and group headings sit closer to the title than tiles. */
 const controlsUnderTitle = 10;
 
 /** A tab's title row in the iPad's tab bar row: its top, and the width its title has before the tabs. */
@@ -326,7 +320,7 @@ const offlineSongSorts = [offlineFirst, 'Title', 'Artist'] as const;
 const songsContext: PlaybackContext = { type: 'other', id: null, title: 'Songs' };
 
 /** The space a pushed page keeps over its title for the floating back button (`albumNavSize` on the other pages). */
-const backButtonSpace = 8 + 44;
+const backButtonSpace = pushedNavGap + navButtonHeight;
 
 /**
  * The Library: the user's albums, artists, playlists and Liked Songs. With `server`, On this
@@ -345,7 +339,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const categories = useMemo(() => visibleLibraryCategories(capabilities), [capabilities]);
   const librarySections = useMemo(() => [{ options: categories }], [categories]);
   const libraryChips = useMemo<readonly ChipGroup<LibraryCategory>[]>(() => [{ options: categories.filter(item => item !== 'Library') }], [categories]);
-  const floatingNav = useFloatingNav(8);
+  const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
   const contentGap = 12;
   const titleRow = useTitleRow(contentGap);
@@ -578,7 +572,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // their own). The search field and folder rows sit closer, and a group's title (Your Mixes)
   // keeps its own room above it (`groupTop`).
   const foldersShown = capabilities.playlistFolders && (Boolean(currentFolder) || (playlistScope && !query.trim() && Boolean(folders.data?.length)));
-  const titleGap = showSearch || foldersShown || Boolean(groups?.[0]?.title) ? controlsUnderTitle
+  const titleGap = showSearch && !foldersShown ? searchUnderTitle
+    : foldersShown || groups?.[0]?.title ? controlsUnderTitle
     : showSongs || !grid ? contentUnderTitle - rowCoverPadding : contentUnderTitle;
   // With the title beside the iPad's tabs, the first tiles stand as far under them as Home's
   // (its recently played grid's 4 points); rows' covers, the search field and folder rows start at once.
@@ -1068,7 +1063,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   libraryHeader: { marginHorizontal: 0, marginBottom: contentUnderTitle },
   // Where the list puts its header (`LibraryList`'s slot): the gutter on each side.
   placeholderHeader: { paddingHorizontal: gutter },
-  librarySearch: { paddingBottom: 8 },
+  librarySearch: { paddingBottom: materialTabs ? 8 : 16 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },
   sortRow: { flexDirection: 'row', alignItems: 'center', minHeight: 43, marginBottom: 4 },
   libraryActions: { flexDirection: 'row', marginLeft: 'auto' },
@@ -1079,7 +1074,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
   // Under Search's title, as the Library's search field is under its own.
-  searchHeader: { marginHorizontal: gutter, marginTop: 6 },
+  searchHeader: { marginHorizontal: gutter, marginTop: searchUnderTitle },
   // Under the iPad's tabs the field starts where the other tabs' content does (`tabRowContentGap`).
   searchHeaderInline: { marginTop: 0 },
   // As a section title in the native list (`BrowseMetrics.sectionFont`, Title 2), and Recently Viewed's heading.

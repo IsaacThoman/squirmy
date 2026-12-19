@@ -48,6 +48,12 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   const wideStyles = useWideStyles();
   const styles = beside || under ? { ...plain, ...besideStyles, ...wide ? wideStyles : null } : plain;
   const sizes = wide ? wideSizes : besideSizes;
+  const artistScale = Math.min(useWindowDimensions().fontScale, secondaryFontScale);
+  const artistHeight = styles.artist.lineHeight * artistScale;
+  const artistSlop = Math.max(8, Math.ceil((44 - artistHeight) / 2));
+  const chevronSize = Math.round(12 * artistScale);
+  // TextKit places the inline chevron on the same low baseline as the title's explicit mark.
+  const chevronLift = PixelRatio.roundToNearestPixel(explicitMarkLift(artistHeight, chevronSize));
   const menu = useMenuSheet();
   const openArtist = () => {
     if (artistLinks.length === 1) {
@@ -73,15 +79,17 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
     </Text>}
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
-        onPress={openArtist} hitSlop={8} style={({ pressed }) => [styles.artistPress, pressed && styles.pressed]}>
+        onPress={openArtist} hitSlop={{ top: artistSlop, bottom: artistSlop, left: 8, right: 8 }} style={({ pressed }) => [styles.artistPress, pressed && styles.pressed]}>
         {/* A chevron after the name says it opens the artist, where over a cover the link is the text's own white or black. */}
         <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.link]} numberOfLines={2} lineBreakStrategyIOS="standard">
-          {artist}{'\u2009'}<Icon name="chevron.right" size={12} color={colors.muted} />
+          {artist}{'\u2009'}<Icon name="chevron.right" size={chevronSize} color={colors.muted} style={{ transform: [{ translateY: -chevronLift }] }} />
         </Text>
       </Pressable>
       : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist} numberOfLines={2} lineBreakStrategyIOS="standard">{artist}</Text>)}
     {facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]} numberOfLines={2}
-      accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>{facts.map(line => line.text).join(' · ')}</Text>}
+      accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>
+      {facts.map(line => line.role === 'fact' ? line.text.replaceAll(' ', '\u00a0') : line.text).join('\u00a0· ')}
+    </Text>}
     {rest.map((line, index) => {
       const { action } = line;
       const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken} lineBreakStrategyIOS="standard">

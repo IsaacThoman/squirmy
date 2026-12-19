@@ -3,7 +3,7 @@ import { accessibilityLabel, disabled, foregroundStyle } from '@expo/ui/swift-ui
 import { useAccountStorage } from '../account/storageUsage';
 import { SheetPickerRow } from '../SheetUI';
 import { useColors } from '../theme';
-import { accountNote, cacheNote, limitOptions, signedOutNote, useStorageSection } from './settings';
+import { accountNote, limitOptions, signedOutNote, useStorageSection } from './settings';
 import { deviceNoun } from '../thisDevice';
 
 /**
@@ -16,7 +16,7 @@ export function StorageSection() {
   const accounts = useAccountStorage();
   const muted = foregroundStyle(colors.muted);
   return <>
-    <Section title="Streaming Cache" footer={<Text modifiers={[muted]}>{cacheNote}</Text>}>
+    <Section title="Streaming Cache" footer={<Text modifiers={[muted]}>All accounts share this limit for recent and upcoming songs, and downloads stay separate.</Text>}>
       <SheetPickerRow label="Cache Limit" value={storage.limitBytes} options={limitOptions} onChange={storage.setLimit} />
       <LabeledContent label="Used"><Text modifiers={[muted]}>{storage.used}</Text></LabeledContent>
       <Button label="Clear Streaming Cache" role="destructive" onPress={storage.clear}

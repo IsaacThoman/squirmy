@@ -78,6 +78,10 @@ struct MenuEntry: Decodable {
   let row: Bool?
   /** With `row`: symbols alone, four across (a song's Save, Download, Add to Playlist and Share). The compact group draws four that way already. */
   let compact: Bool?
+
+  static func decode(_ json: String) -> [MenuEntry] {
+    (try? JSONDecoder().decode([MenuEntry].self, from: Data(json.utf8))) ?? []
+  }
 }
 
 final class ActionMenuProps: UIBaseViewProps {
@@ -119,7 +123,17 @@ struct ActionMenuView: ExpoSwiftUI.View {
       if props.trigger == "longPress" {
         anchor.contextMenu { content(children) }.menuOrder(.fixed)
       } else if #available(iOS 14.0, tvOS 17.0, *) {
+        #if os(iOS)
+        // SwiftUI.Menu has no destructive role for a submenu. menuEntriesJson omits this
+        // key on ordinary entries, so those menus stay in SwiftUI without a decode at mount.
+        if children.count == 1, props.entries.contains("\"destructive\"") {
+          MenuButton(props: props).frame(width: 44, height: 44).background { anchor.accessibilityHidden(true) }
+        } else {
+          SwiftUI.Menu { content(children) } label: { anchor }.menuOrder(.fixed)
+        }
+        #else
         SwiftUI.Menu { content(children) } label: { anchor }.menuOrder(.fixed)
+        #endif
       } else {
         anchor
       }
@@ -135,6 +149,57 @@ struct ActionMenuView: ExpoSwiftUI.View {
     }
   }
 }
+
+#if os(iOS)
+/** As in the queue's ListMenus, build the system menu only when the button opens it. */
+private struct MenuButton: UIViewRepresentable {
+  let props: ActionMenuProps
+
+  final class Button: UIButton {
+    weak var props: ActionMenuProps?
+  }
+
+  func makeUIView(context: Context) -> Button {
+    let button = Button(type: .custom)
+    button.showsMenuAsPrimaryAction = true
+    button.preferredMenuElementOrder = .fixed
+    button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak button] complete in
+      guard let props = button?.props else { return complete([]) }
+      complete(Self.elements(MenuEntry.decode(props.entries)) { id in props.onSelect(["id": id]) })
+    }])
+    return button
+  }
+
+  func updateUIView(_ button: Button, context: Context) {
+    button.props = props
+  }
+
+  private static func elements(_ entries: [MenuEntry], select: @escaping (String) -> Void) -> [UIMenuElement] {
+    entries.map { entry in
+      let image = entry.icon.flatMap { UIImage(systemName: $0) }
+      if let children = entry.children {
+        var options: UIMenu.Options = []
+        if entry.inline == true { options.insert(.displayInline) }
+        if entry.destructive == true { options.insert(.destructive) }
+        let menu = UIMenu(title: entry.title, image: image, options: options, children: elements(children, select: select))
+        menu.subtitle = entry.subtitle
+        if let label = entry.label { menu.accessibilityLabel = label }
+        if entry.row == true, !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {
+          menu.preferredElementSize = entry.compact == true ? .small : .medium
+        }
+        return menu
+      }
+      let action = UIAction(title: entry.title, image: image, attributes: entry.destructive == true ? .destructive : []) { _ in
+        select(entry.id)
+      }
+      action.subtitle = entry.subtitle
+      if let label = entry.label { action.accessibilityLabel = label }
+      if entry.checked == true { action.state = .on }
+      return action
+    }
+  }
+}
+#endif
 
 /**
  * A plain button that runs on a tap, not on a press that moved before it was let go.
@@ -165,7 +230,7 @@ struct MenuEntries: View {
   }
 
   var body: some View {
-    let entries = self.entries ?? json.flatMap { try? JSONDecoder().decode([MenuEntry].self, from: Data($0.utf8)) } ?? []
+    let entries = self.entries ?? json.map(MenuEntry.decode) ?? []
     ForEach(entries, id: \.id) { entry in
       if let children = entry.children, entry.inline == true {
         if entry.row == true, rowGroups, !largeText {

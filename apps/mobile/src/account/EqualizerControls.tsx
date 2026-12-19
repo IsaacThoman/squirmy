@@ -1,4 +1,4 @@
-import { Button, HStack, ProgressView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState } from '@expo/ui/swift-ui';
+import { Button, Divider, HStack, ProgressView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, accessibilityValue, autocorrectionDisabled, font, foregroundStyle, frame, monospacedDigit,
   padding, submitLabel, tint,
@@ -21,7 +21,7 @@ export function Curve({ bands, points, muted = false, pinned = false }: { bands?
   const colors = useColors();
   if (!Plot) return null;
   const caption = [font({ textStyle: 'caption' }), foregroundStyle(colors.muted)];
-  return <VStack spacing={6} modifiers={pinned ? [padding({ horizontal: 32, vertical: 8 })] : []}>
+  const curve = <VStack spacing={6} modifiers={pinned ? [padding({ horizontal: 32, top: 8, bottom: 12 })] : []}>
     <Plot key={points ? 'parametric' : 'graphic'} bands={bands ?? []} points={points ?? []} color={muted ? colors.muted : colors.accent} />
     <HStack>
       <Text modifiers={caption}>Bass</Text><Spacer />
@@ -29,6 +29,7 @@ export function Curve({ bands, points, muted = false, pinned = false }: { bands?
       <Text modifiers={caption}>Treble</Text>
     </HStack>
   </VStack>;
+  return pinned ? <VStack spacing={0}>{curve}<Divider /></VStack> : curve;
 }
 
 export function NameField({ value, label, onChange }: { value: string; label: string; onChange: (value: string) => void }) {

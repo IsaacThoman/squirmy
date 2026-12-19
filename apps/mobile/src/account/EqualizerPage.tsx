@@ -68,7 +68,7 @@ function EqualizerPage() {
   const create = () => push('eq-profile/new');
   const custom = active === 'custom';
   return <SheetPage title="Equalizer" header={custom ? <Curve pinned bands={setting.custom.bandsDb} /> : null} trailing={
-    <Button onPress={create} modifiers={[accessibilityLabel('New Profile')]}><Symbol name="plus" color={colors.accent} size={19} /></Button>
+    <Button onPress={create} modifiers={[accessibilityLabel('New Profile')]}><Symbol name="plus" color={colors.text} size={19} /></Button>
   }>
     <Section title="Current Output" footer={port && !device
       ? <Footer>Save this output to give it its own EQ. Other outputs use the default.</Footer> : undefined}>

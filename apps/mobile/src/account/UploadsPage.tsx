@@ -24,23 +24,20 @@ export function UploadsPage({ onClose }: { onClose?: () => void }) {
   const albums = useUploads();
   const muted = foregroundStyle(colors.muted);
   const items = albums.data?.pages.flatMap(page => page.items) ?? [];
+  if (albums.data && !items.length) return <SheetPage title="Your Uploads" onClose={onClose} centered>
+    <ContentUnavailableView title="No Uploads" systemImage="square.and.arrow.up" description="Upload music in the web app." />
+  </SheetPage>;
   return <SheetPage title="Your Uploads" onClose={onClose}>
     {!albums.data
       ? albums.isError || albums.fetchStatus === 'paused'
         ? <Section><LoadError error={albums.error} retry={() => void albums.refetch()} /></Section>
         : <Section modifiers={[listRowBackground('clear')]}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>
-      : items.length
-        ? <Section>
-          {items.map(item => <SheetLink key={item.album.id} page={uploadAlbumPage(item.album.id)} title={item.album.title}
-            value={formatBytes(item.bytes)} />)}
-          {albums.hasNextPage && <Button label={albums.isFetchingNextPage ? 'Loading…' : albums.isFetchNextPageError ? 'Try Again' : 'Load More'}
-            modifiers={[disabled(albums.isFetchingNextPage)]} onPress={() => void albums.fetchNextPage()} />}
-        </Section>
-        : <Section modifiers={[listRowBackground('clear')]}>
-          <ContentUnavailableView title="No Uploads" systemImage="square.and.arrow.up"
-            description="Music you upload to this server in the web app shows here." />
-        </Section>}
-    {items.length > 0 && <Section footer={<Text modifiers={[muted]}>Deleting an upload removes it from the server for everyone.</Text>}>{null}</Section>}
+      : <Section footer={<Text modifiers={[muted]}>Deleting an upload removes it from the server for everyone.</Text>}>
+        {items.map(item => <SheetLink key={item.album.id} page={uploadAlbumPage(item.album.id)} title={item.album.title}
+          value={formatBytes(item.bytes)} />)}
+        {albums.hasNextPage && <Button label={albums.isFetchingNextPage ? 'Loading…' : albums.isFetchNextPageError ? 'Try Again' : 'Load More'}
+          modifiers={[disabled(albums.isFetchingNextPage)]} onPress={() => void albums.fetchNextPage()} />}
+      </Section>}
   </SheetPage>;
 }
 

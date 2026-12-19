@@ -2,8 +2,8 @@ import { requireNativeView } from 'expo';
 import { useMemo } from 'react';
 import { StyleSheet, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
-import { EdgeFade, edgeStops } from './edgeFade';
-import { scrollEdgeBlur, scrollEdgeFadeKind, scrollEdgeReveal } from './edgeStops';
+import { EdgeFade } from './edgeFade';
+import { scrollEdgeBlur, scrollEdgeFadeKind, scrollEdgeMask, scrollEdgeReveal } from './edgeStops';
 import type { ScrollEdgeProps } from './ScrollEdge';
 import { useAccessibilityLook, useAppearance } from './theme';
 
@@ -23,10 +23,9 @@ export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color, t
   const appearance = useAppearance();
   const { reduceTransparency: reduce } = useAccessibilityLook();
   const fadeKind = scrollEdgeFadeKind(solid > 0, reduce);
-  const fadeStart = solid * 0.44;
   const blurHeight = scrollEdgeBlur(solid, fade);
   const [from, to] = scrollEdgeReveal(solid, fade, contentGap);
-  const mask = useMemo(() => edgeStops(fadeStart, blurHeight - fadeStart), [fadeStart, blurHeight]);
+  const mask = useMemo(() => scrollEdgeMask(solid, blurHeight), [solid, blurHeight]);
   const reveal = useAnimatedStyle(() => ({
     opacity: scrollOffset && !reduce ? interpolate(scrollOffset.value, [from, to], [0, 1], Extrapolation.CLAMP) : 1,
   }));

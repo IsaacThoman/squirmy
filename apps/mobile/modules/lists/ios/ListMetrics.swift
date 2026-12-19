@@ -99,7 +99,7 @@ enum ListMetrics {
 
   static let rowCover: CGFloat = 48
   /** The heart's column, as wide as a song row's (`SongRowLayout.heartWidth`). */
-  static let rowHeartWidth: CGFloat = 38
+  static let rowHeartWidth = SongRowLayout.heartWidth
   /** The cover, then 12 pt, then the text, then at least 4 pt before the heart. */
   static let rowTextLead: CGFloat = rowCover + 12
   static let rowTextTrail: CGFloat = 4

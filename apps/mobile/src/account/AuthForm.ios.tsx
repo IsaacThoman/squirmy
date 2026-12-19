@@ -1,12 +1,12 @@
 import {
-  Button, Form, Host, HStack, NavigationDestination, NavigationStack, Picker, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
+  Button, Form, Host, HStack, NavigationDestination, NavigationStack, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
   VStack, useNativeState, type SecureFieldRef, type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityRemoveTraits, autocorrectionDisabled, defaultScrollAnchorForRole,
   buttonStyle, controlSize, disabled, fixedSize, font, foregroundStyle,
   frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, listSectionMargins, minimumScaleFactor, multilineTextAlignment, navigationTitle, onDisappear, onSubmit, padding,
-  pickerStyle, scrollDismissesKeyboard, submitLabel, tag, textContentType, textInputAutocapitalization, textSelection, tint, toolbarTitleDisplayMode, truncationMode,
+  scrollDismissesKeyboard, submitLabel, textContentType, textInputAutocapitalization, textSelection, tint, toolbarTitleDisplayMode, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { createContext, useContext, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
@@ -15,6 +15,7 @@ import { BrandMark } from '../BrandMark';
 import { isAccessibilitySize } from '../fontScale';
 import { IconButton, Symbol } from '../native/Controls';
 import { useProminentTint } from '../SheetStack';
+import { SheetPickerRow } from '../SheetUI';
 import { palettesFor, useColors } from '../theme';
 import { displayAddress, serverVersion } from './address';
 import type {
@@ -23,14 +24,16 @@ import type {
 
 export type { FieldHandle, ServerChoice } from './AuthForm';
 
+const serverOptions: { value: ServerChoice; label: string }[] = [
+  { value: 'squirmy', label: 'Squirmy' },
+  { value: 'subsonic', label: 'OpenSubsonic' },
+  { value: 'jellyfin', label: 'Jellyfin' },
+  { value: 'plex', label: 'Plex' },
+  { value: 'emby', label: 'Emby' },
+];
+
 export function ServerPicker({ value, onChange }: ServerPickerProps) {
-  return <Picker label="Server Type" selection={value} onSelectionChange={(next: ServerChoice) => onChange(next)} modifiers={[pickerStyle('menu')]}>
-    <Text modifiers={[tag('squirmy')]}>Squirmy</Text>
-    <Text modifiers={[tag('subsonic')]}>OpenSubsonic</Text>
-    <Text modifiers={[tag('jellyfin')]}>Jellyfin</Text>
-    <Text modifiers={[tag('plex')]}>Plex</Text>
-    <Text modifiers={[tag('emby')]}>Emby</Text>
-  </Picker>;
+  return <SheetPickerRow label="Server Type" value={value} options={serverOptions} onChange={onChange} />;
 }
 
 const markSize = 84;
@@ -47,6 +50,7 @@ const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = 
 };
 
 const Pushed = createContext(false);
+const Typing = createContext(false);
 
 /**
  * A sign-in page: the mark, the title and what to do, then the form. While the keyboard is up
@@ -76,7 +80,7 @@ export function AuthPage({ title, message, onCancel, children }: AuthPageProps) 
         <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), multilineTextAlignment('center')]}>{message}</Text>
       </VStack>
     </Section>}
-    {children}
+    <Typing.Provider value={typing}>{children}</Typing.Provider>
   </Form>;
   return <Toolbar>
     <VStack modifiers={[navigationTitle(header ? '' : title), toolbarTitleDisplayMode('inline'), frame({ maxWidth: Infinity, maxHeight: Infinity })]}>{form}</VStack>
@@ -125,12 +129,15 @@ function useKeyboardShown(): boolean {
 
 export function AuthSection({ title, footer, tone, children }: AuthSectionProps) {
   const colors = useColors();
-  // Adding or removing SwiftUI's footer rebuilds the section and drops focus. A nullable
-  // footer keeps the slot mounted even when editing has cleared the last error.
-  return <Section title={title} footer={footer !== undefined && <VStack alignment="leading">
-    {footer && <Text modifiers={[foregroundStyle(tone === 'error' ? colors.danger : colors.muted)]}>{footer}</Text>}
-  </VStack>}>
+  // Switching SwiftUI's Section initializer drops focus. A section without a standing hint
+  // shows transient errors as its last row, so it never needs an empty footer slot.
+  const [hasFooter] = useState(Boolean(footer) && tone !== 'error');
+  const message = footer ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(tone === 'error' ? colors.danger : colors.muted)]}>
+    {footer}
+  </Text> : null;
+  return <Section title={title} footer={hasFooter && message}>
     {children}
+    {!hasFooter && message}
   </Section>;
 }
 
@@ -179,7 +186,8 @@ const destructiveTint = palettesFor(false, false).light.danger;
 
 /** Related actions share a clear row, without the gap between Form sections. */
 export function AuthActions({ children }: { children: ReactNode }) {
-  return <Section modifiers={clearRow}>
+  const typing = useContext(Typing);
+  return <Section modifiers={typing ? [...clearRow, listSectionMargins({ edges: 'vertical', length: 4 })] : clearRow}>
     <VStack spacing={12}><GroupedActions.Provider value>{children}</GroupedActions.Provider></VStack>
   </Section>;
 }

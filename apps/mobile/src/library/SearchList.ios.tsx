@@ -8,6 +8,7 @@ import { BrowseItemCache, noteSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
+import { radii } from '../theme';
 import { useNativeSongRows } from './nativeSongRows';
 import { RecentHeading, resultCollection, resultCover, underSearchField, type SearchListProps } from './searchResults';
 import { resultRuns, type CollectionResult } from './searchRuns';
@@ -76,7 +77,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
       }
       const tiles = run.items.map(item => {
         const collection = collectionDim(resultCollection(item, link));
-        const tile = cache.tile(run.id, collection, { size: resultCover, radius: 8, source, mark: markOf(collection), viewerId, menu: menuFor(item).length > 0 });
+        const tile = cache.tile(run.id, collection, { size: resultCover, radius: radii.rowCover, source, mark: markOf(collection), viewerId, menu: menuFor(item).length > 0 });
         return faded ? { ...tile, disabled: true } : tile;
       });
       const built = cache.rowsSection(run.id, tiles, { size: resultCover, inset: gutter, trailing: rowsEnd });

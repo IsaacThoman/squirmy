@@ -80,6 +80,7 @@ vi.mock('./library/BrowseControls', () => ({
     </select>,
 }));
 vi.mock('./library/shared', async () => ({
+  pushedNavGap: 8, titleRowHeight: 48, contentUnderTitle: 23,
   ...await import('./library/collections'), gutter: 22, EmptyState: ({ title }: { title: string }) => <div>{title}</div>, OfflineBadge: () => null,
   QueryState: () => <button>Try again</button>, BusyIndicator: ({ accessibilityLabel }: { accessibilityLabel: string }) => <span>{accessibilityLabel}</span>,
   matches: (text: string, ...names: string[]) => names.join(' ').toLowerCase().includes(text.toLowerCase()),
@@ -89,7 +90,7 @@ vi.mock('./library/shared', async () => ({
 vi.mock('expo-router', () => ({ useNavigation: () => ({ addListener: () => () => {} }) }));
 vi.mock('./theme', () => ({ createThemedStyles: () => () => ({}), radii: {}, useColors: () => ({}) }));
 vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }) }));
-vi.mock('./tabChrome', () => ({ useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
+vi.mock('./tabChrome', () => ({ navButtonHeight: 44, useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
 vi.mock('./library/MaterialTab', () => ({
   get materialTabs() { return android; }, tabGutter: 22, useTabScroll: vi.fn(), tabBarEnd: () => 0,
   TabTitle: ({ title }: { title: string }) => <span>{title}</span>,

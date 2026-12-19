@@ -1,6 +1,6 @@
-import { Button, HStack, Section, Text, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui';
+import { Button, HStack, Section, Spacer, Text, TextField, Toggle, VStack, useNativeState } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, autocorrectionDisabled, disabled, frame, keyboardType, lineLimit, monospacedDigit, textInputAutocapitalization, tint,
+  accessibilityLabel, autocorrectionDisabled, disabled, keyboardType, lineLimit, monospacedDigit, multilineTextAlignment, textInputAutocapitalization, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { automaticParametricPreamp, formatEqualizerApo } from '@squirmy/client-core';
 import { MAX_PARAMETRIC_FILTERS, type ParametricFilter } from '@squirmy/contracts';
@@ -37,8 +37,8 @@ export function ApoField({ apo }: { apo: ReturnType<typeof useApoText> }) {
 }
 
 // Keep incomplete decimal input in the field while typing. Only valid values reach the engine.
-function NumberField({ label, value, min, max, onChange }: {
-  label: string; value: number; min: number; max: number; onChange: (next: number) => void;
+function NumberField({ label, value, min, max, stacked, onChange }: {
+  label: string; value: number; min: number; max: number; stacked: boolean; onChange: (next: number) => void;
 }) {
   const text = useNativeState(String(value));
   const [invalid, setInvalid] = useState(false);
@@ -48,13 +48,13 @@ function NumberField({ label, value, min, max, onChange }: {
     setInvalid(!valid);
     if (valid) onChange(next);
   };
+  const field = <TextField text={text} placeholder={label} onTextChange={update}
+    onFocusChange={focused => { if (!focused && invalid) { text.set(String(value)); setInvalid(false); } }}
+    modifiers={[accessibilityLabel(label), keyboardType('decimal-pad'), monospacedDigit(), multilineTextAlignment(stacked ? 'leading' : 'trailing')]} />;
   return <>
-    <HStack>
-      <Text modifiers={[frame({ minWidth: 116, alignment: 'leading' })]}>{label}</Text>
-      <TextField text={text} placeholder={label} onTextChange={update}
-        onFocusChange={focused => { if (!focused && invalid) { text.set(String(value)); setInvalid(false); } }}
-        modifiers={[accessibilityLabel(label), keyboardType('decimal-pad'), monospacedDigit()]} />
-    </HStack>
+    {stacked
+      ? <VStack alignment="leading" spacing={4}><Text>{label}</Text>{field}</VStack>
+      : <HStack spacing={5}><Text>{label}</Text><Spacer minLength={8} />{field}</HStack>}
     {invalid && <Footer error>{`Enter a value from ${min} to ${max}. The last valid value is ${value}.`}</Footer>}
   </>;
 }
@@ -69,10 +69,10 @@ function FilterEditor({ filter, onChange, onDelete }: {
       <Text>Enabled</Text>
     </Toggle>
     <SheetPickerRow label="Filter Type" value={filter.type} options={types} onChange={type => onChange({ type })} />
-    <NumberField label="Frequency (Hz)" value={filter.frequencyHz} min={10} max={24000} onChange={frequencyHz => onChange({ frequencyHz })} />
+    <NumberField label="Frequency (Hz)" value={filter.frequencyHz} min={10} max={24000} stacked={stacked} onChange={frequencyHz => onChange({ frequencyHz })} />
     <GainSlider label="Gain" spoken="Gain" min={-24} max={24} step={0.1} value={filter.gainDb} format={parametricGain}
       stacked={stacked} onChange={gainDb => onChange({ gainDb: Math.round(gainDb * 10) / 10 })} />
-    <NumberField label="Q" value={filter.q} min={0.1} max={20} onChange={q => onChange({ q })} />
+    <NumberField label="Q" value={filter.q} min={0.1} max={20} stacked={stacked} onChange={q => onChange({ q })} />
     <Button label="Delete Filter" role="destructive" onPress={onDelete} />
   </>;
 }
@@ -129,7 +129,7 @@ export function ParametricEqualizerSection({ curve, onChange }: {
           onChange={patch => onChange({ ...curve, filters: filters.map((f, i) => i === index ? { ...f, ...patch } : f) })}
           onDelete={() => { setExpanded(null); onChange({ ...curve, filters: filters.filter((_, i) => i !== index) }); }} />}
       </Fragment>)}
-      <Button label="Add Filter" systemImage="plus" onPress={add} modifiers={[disabled(filters.length >= MAX_PARAMETRIC_FILTERS)]} />
+      <Button label="Add Filter" onPress={add} modifiers={[disabled(filters.length >= MAX_PARAMETRIC_FILTERS)]} />
     </Section>
     <Section title="Equalizer APO">
       {importing ? <ReplaceFilters onCancel={() => setImporting(false)}

@@ -495,8 +495,9 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       {many && <SheetField label="Find a playlist" value={query} onChange={setQuery} onSubmit={() => undefined} />}
       <SheetRows>
         <SheetRow title={label('New playlist')} icon="plus" onPress={create} />
-        {!many && rows(owned)}
+        {!ios && !many && rows(owned)}
       </SheetRows>
+      {ios && !many && owned.length > 0 && <SheetRows>{rows(owned)}</SheetRows>}
       {list.isPending && !owned.length && <SheetLoading label="Loading playlists" />}
       {many && (matchingOwned.length
         ? <SheetScroll height={playlistListHeight}>{rows(matchingOwned)}</SheetScroll>

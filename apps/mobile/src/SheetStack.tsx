@@ -75,14 +75,15 @@ export function SheetStack({ pages, children }: { pages?: (page: string) => Reac
 
 /**
  * One page of a sheet with an optional fixed header above the form and a trailing toolbar action.
+ * A standalone empty state uses `centered` to fill the page outside the form.
  * A confirmation takes precedence over the trailing action. `onClose` puts the system
  * close button in the toolbar: trailing on its own, leading when a `SheetAction` that `confirms`
  * puts its ✓ trailing. A pushed page leaves it out and gets the system back button. `reorders`
  * keeps the form in edit mode, so a list that moves (`List.ForEach` with `onMove`) shows its
  * rows' reorder handles for as long as the page is open, as Settings' ordered lists do.
  */
-export function SheetPage({ title, onClose, trailing, header, reorders = false, children }: {
-  title: string; onClose?: () => void; trailing?: ReactNode; header?: ReactNode; reorders?: boolean; children?: ReactNode;
+export function SheetPage({ title, onClose, trailing, header, centered = false, reorders = false, children }: {
+  title: string; onClose?: () => void; trailing?: ReactNode; header?: ReactNode; centered?: boolean; reorders?: boolean; children?: ReactNode;
 }) {
   const colors = useColors();
   const prominent = useProminentTint();
@@ -92,17 +93,19 @@ export function SheetPage({ title, onClose, trailing, header, reorders = false, 
   const appearance = useAppearance();
   const [confirm, setConfirm] = useState<SheetConfirm | null>(null);
   const close = onClose && <Button role="close" onPress={onClose} />;
-  const form = <Form modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), scrollDismissesKeyboard('interactively'),
-    listSectionSpacing('compact'), scrollContentBackground('hidden'), background(iosSheetColors.background[appearance]), tint(colors.accent),
-    ...reorders ? [environment('editMode', 'active')] : []]}>
-    <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
-      <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
-    </Group>
-  </Form>;
+  const page = [navigationTitle(title), toolbarTitleDisplayMode('inline'), background(iosSheetColors.background[appearance]), tint(colors.accent)];
+  const content = centered
+    ? <VStack modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity }), ...page]}>{children}</VStack>
+    : <Form modifiers={[scrollDismissesKeyboard('interactively'), listSectionSpacing('compact'), scrollContentBackground('hidden'), ...page,
+      ...reorders ? [environment('editMode', 'active')] : []]}>
+      <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
+        <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
+      </Group>
+    </Form>;
   return <Toolbar>
-    {header === undefined ? form : <VStack spacing={0} modifiers={[background(iosSheetColors.background[appearance])]}>
+    {header === undefined ? content : <VStack spacing={0} modifiers={[background(iosSheetColors.background[appearance])]}>
       {header}
-      {form}
+      {content}
     </VStack>}
     <Toolbar.Content>
       {confirm
