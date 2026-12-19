@@ -61,17 +61,16 @@ export function PasskeysSection() {
   const failed = security.isError || (security.isPending && security.fetchStatus === 'paused');
 
   if (failed) {
-    return <SettingsSection title="Passkeys" error={`Couldn’t load passkeys. ${loadFailure(security.error).description}`}>
+    return <SettingsSection error={`Couldn’t load passkeys. ${loadFailure(security.error).description}`}>
       <ActionItem headline="Try again" icon="arrow.clockwise" onPress={() => void security.refetch()} />
     </SettingsSection>;
   }
   if (!security.data) {
     return <View>
-      <SettingsSection title="Passkeys" />
       <SectionLoading label="Loading passkeys" />
     </View>;
   }
-  return <SettingsSection title="Passkeys" error={failure} footer={footer}>
+  return <SettingsSection error={failure} footer={footer}>
     {security.data.passkeys.map(passkey => passkey.id === renaming
       ? <RenameRow key={passkey.id} passkey={passkey} busy={change.isPending}
         onSave={name => change.mutate({ kind: 'rename', id: passkey.id, name })} onCancel={() => rename(null)} />

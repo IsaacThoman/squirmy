@@ -220,7 +220,7 @@ describe('AccountSheet external account gating (iOS & Android)', () => {
     expect(harness.showsUploadsCalls).toEqual([true]);
     expect(harness.listeningNowCalls).toBe(1);
     expect(screen.getByText('alice · Admin')).toBeTruthy();
-    expect(screen.getByText('Playback, streaming quality, scrobbling')).toBeTruthy();
+    expect(screen.getByText('Playback, library, account')).toBeTruthy();
     expect(screen.getByText('Downloads')).toBeTruthy();
     expect(screen.getByText('Your uploads')).toBeTruthy();
     expect(screen.getByText('Sign in a device…')).toBeTruthy();
@@ -253,7 +253,7 @@ describe('AccountSheet external account gating (iOS & Android)', () => {
     expect(screen.getByText('alice · OpenSubsonic')).toBeTruthy();
     expect(screen.getByText('Navidrome · Lossless')).toBeTruthy();
     expect(screen.queryByText(/Admin|Member/)).toBeNull();
-    expect(screen.getByText('Playback, streaming quality, storage')).toBeTruthy();
+    expect(screen.getByText('Playback, library, storage')).toBeTruthy();
     expect(screen.queryByText(/scrobbling/i)).toBeNull();
     expect(screen.getByText('Downloads')).toBeTruthy();
     expect(screen.getByText('Sign out')).toBeTruthy();
@@ -285,6 +285,7 @@ describe('AccountSheet external account gating (iOS & Android)', () => {
     ios.unmount();
 
     render(<AndroidAccountSheet />);
+    expect(screen.getByText('Playback, storage')).toBeTruthy();
     expect(screen.queryByText('Downloads')).toBeNull();
     expect(screen.queryByText('Your uploads')).toBeNull();
     expect(screen.queryByText('Sign in a device…')).toBeNull();

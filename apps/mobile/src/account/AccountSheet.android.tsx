@@ -21,6 +21,7 @@ export function AccountSheet() {
   const { router, state, unsaved, others, kept, keptLine } = sheet;
   const external = state.status === 'signedIn' ? state.server.external : undefined;
   const isExternal = Boolean(external);
+  const showRatings = !isExternal || external?.kind === 'subsonic' || external?.kind === 'plex';
   const canDownload = !external || external.canDownload;
   const showUploads = useShowsUploads(!isExternal);
   const colors = useM3Colors();
@@ -65,7 +66,7 @@ export function AccountSheet() {
           from them returns to the app (following the finger), not to this sheet. Sign in a device is a
           sheet of its own that takes this one's place rather than stacking on it.
         */}
-        <SheetRow title="Settings" subtitle={isExternal ? 'Playback, streaming quality, storage' : 'Playback, streaming quality, scrobbling'} icon="gearshape"
+        <SheetRow title="Settings" subtitle={!isExternal ? 'Playback, library, account' : showRatings ? 'Playback, library, storage' : 'Playback, storage'} icon="gearshape"
           onPress={() => router.replace('/settings')} />
         {(canDownload || sheet.kept) && <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
           onPress={() => router.replace('/downloads')} />}

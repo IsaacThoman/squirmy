@@ -12,8 +12,8 @@ export function StorageSection() {
   const storage = useStorageSection();
   const accounts = useAccountStorage();
   return <>
-    <SettingsSection title="Storage" footer={cacheNote}>
-      <ChoiceItem headline="Streaming cache" value={storage.limitBytes} options={limitOptions} note={cacheNote} onChange={storage.setLimit} />
+    <SettingsSection title="Streaming cache" footer={cacheNote}>
+      <ChoiceItem headline="Cache limit" value={storage.limitBytes} options={limitOptions} note={cacheNote} onChange={storage.setLimit} />
       <ValueItem headline="Used" value={storage.used} />
       <ActionItem headline="Clear streaming cache" icon="trash" destructive disabled={storage.empty} onPress={storage.clear} />
     </SettingsSection>
