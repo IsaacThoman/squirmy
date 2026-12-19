@@ -1101,17 +1101,19 @@ final class Engine {
   }
 
   private func enqueue(_ chunk: Chunk) {
-    if wantsPlay, state == .loading || seeking, output.rate > 0 {
-      // The clock may already be playing silence to keep the session active. Drop pure silence
-      // queued ahead of the playhead (or past any in-flight fade-out tail) so the music starts
-      // right away instead of waiting behind the loading silence lead, and on AirPlay pause the
-      // clock so the renderer prerolls real audio before starting.
+    if state == .loading || seeking {
+      // The clock may already be playing (or have queued inside this tick) silence to keep the
+      // session active. Drop pure silence queued ahead of the playhead (or past any in-flight
+      // fade-out tail) so the music starts right away instead of waiting behind the loading
+      // silence lead, and on AirPlay pause a running clock so the renderer prerolls real audio
+      // before starting.
       let playhead = Int64(output.currentFrame())
       let silenceStart = outgoing.map { max(playhead, $0.end) } ?? playhead
       let onlySilenceAhead = !segments.contains(where: { $0.slot != nil && $0.end > playhead })
-      if airPlay || (onlySilenceAhead && enqueued > silenceStart) {
-        output.setRate(0, at: playhead)
-        if onlySilenceAhead && enqueued > silenceStart {
+      let flushSilence = onlySilenceAhead && enqueued > silenceStart
+      if flushSilence || (airPlay && wantsPlay && output.rate > 0) {
+        if output.rate > 0 { output.setRate(0, at: playhead) }
+        if flushSilence {
           flushOutput()
           enqueued = playhead
           pcmHistory.discard(from: playhead)
@@ -1809,15 +1811,16 @@ final class Engine {
   // MARK: - Helpers
 
   private func makeSlot(_ item: EngineItem) -> Slot {
-    Slot(pipeline: Pipeline(item: item, factory: factory, engineRate: output.sampleRate, log: { [weak self] message in
-      self?.log(message)
-    }, onDecoded: { [weak self] decoded in
+    let onDecoded: ((Pipeline) -> Void)? = config.manualTicks ? nil : { [weak self] decoded in
       self?.queue.async { [weak self, weak decoded] in
         guard let self, let decoded, self.current?.pipeline === decoded,
               self.state == .loading || self.seeking || self.buffering else { return }
         self.tick()
       }
-    }), gain: item.gain)
+    }
+    return Slot(pipeline: Pipeline(item: item, factory: factory, engineRate: output.sampleRate, log: { [weak self] message in
+      self?.log(message)
+    }, onDecoded: onDecoded), gain: item.gain)
   }
 
   private func resetActivationRetry() {

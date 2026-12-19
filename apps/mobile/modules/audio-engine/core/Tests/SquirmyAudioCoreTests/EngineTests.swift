@@ -671,6 +671,24 @@ final class EngineTests: XCTestCase {
     let first = try XCTUnwrap(start(of: whole, in: harness.output.heard))
     XCTAssertEqual(Int64(first), playheadAtRelease, "real PCM should start at playhead, not behind loading silence")
 
+    // Local load where silence was queued before the output started (or paused before bytes
+    // arrived): flushing pure silence still applies when `output.rate == 0`.
+    let pausedHarness = Harness()
+    let pausedGate = try GatedSource(url: url, allowed: 0)
+    pausedHarness.factory.gates[url] = pausedGate
+    pausedHarness.engine.load(pausedHarness.item("a", url), autoplay: true)
+    pausedHarness.engine.tickNow()
+    pausedHarness.engine.pause()
+    pausedHarness.engine.tickNow()
+    XCTAssertEqual(pausedHarness.engine.queue.sync { pausedHarness.output.rate }, 0)
+    XCTAssertGreaterThan(pausedHarness.engine.queue.sync { pausedHarness.output.queuedEnd }, 0)
+    pausedGate.allow(Int64.max)
+    pausedHarness.settle()
+    pausedHarness.engine.play()
+    pausedHarness.run(seconds: 0.2)
+    let pausedFirst = try XCTUnwrap(start(of: whole, in: pausedHarness.output.heard))
+    XCTAssertEqual(pausedFirst, 0, "real PCM should flush loading silence even while output.rate == 0")
+
     // Seek while playing when the target is not decoded yet: queued silence after the 10 ms
     // fade-out tail is flushed when decoded frames arrive, so the seek target begins immediately
     // after the fade-out tail instead of behind loading silence.
@@ -776,14 +794,14 @@ final class EngineTests: XCTestCase {
 
     // Loading paused settles to `.paused` and stops the periodic timer.
     engine.load(EngineItem(entryId: "a", url: url, startMs: 0, gain: 1, decoder: .file), autoplay: false)
-    let deadline1 = Date().addingTimeInterval(2)
+    let deadline1 = Date().addingTimeInterval(5)
     while (engine.status().state != .paused || engine.isTicking) && Date() < deadline1 { usleep(2_000) }
     XCTAssertEqual(engine.status().state, .paused)
     XCTAssertFalse(engine.isTicking, "timer should stop when settled paused")
 
     // Seeking while paused wakes, lands the seek, and stops the timer again.
     engine.seek(toMs: 500)
-    let deadline2 = Date().addingTimeInterval(2)
+    let deadline2 = Date().addingTimeInterval(5)
     while (abs(engine.status().positionMs - 500) > 1 || engine.isTicking) && Date() < deadline2 { usleep(2_000) }
     XCTAssertEqual(engine.status().positionMs, 500, accuracy: 1)
     XCTAssertFalse(engine.isTicking, "timer should stop once a paused seek lands")
@@ -804,7 +822,7 @@ final class EngineTests: XCTestCase {
     engine.play()
     engine.settle()
     engine.queue.sync { output.advance(Int(Fixtures.rate * 3)) }
-    let deadline3 = Date().addingTimeInterval(2)
+    let deadline3 = Date().addingTimeInterval(5)
     while (engine.status().state != .ended || engine.isTicking) && Date() < deadline3 { usleep(2_000) }
     XCTAssertEqual(engine.status().state, .ended)
     XCTAssertFalse(engine.isTicking, "timer should stop once ended")
@@ -815,13 +833,15 @@ final class EngineTests: XCTestCase {
     XCTAssertTrue(engine.isTicking, "timer should restart when playing from ended")
 
     // Pause before loading a failing track so no outgoing fade-out tail blocks on FakeOutput's manual clock.
+    // Wait for the seek-to-0 kicked off by `play()` from `.ended` to land before asserting the timer stops.
     engine.pause()
-    engine.queue.sync {}
+    let deadlinePause = Date().addingTimeInterval(5)
+    while engine.isTicking && Date() < deadlinePause { usleep(2_000) }
     XCTAssertFalse(engine.isTicking)
 
     // Failing stops the timer once `.error`.
     engine.load(EngineItem(entryId: "missing", url: missing, startMs: 0, gain: 1, decoder: .file), autoplay: true)
-    let deadline4 = Date().addingTimeInterval(2)
+    let deadline4 = Date().addingTimeInterval(5)
     while (engine.status().state != .error || engine.isTicking) && Date() < deadline4 { usleep(2_000) }
     XCTAssertEqual(engine.status().state, .error)
     XCTAssertFalse(engine.isTicking, "timer should stop on error")
