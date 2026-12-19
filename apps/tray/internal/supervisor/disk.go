@@ -1,7 +1,7 @@
 package supervisor
 
 import (
-	"os"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
@@ -36,8 +36,12 @@ func dirSize(root string) int64 {
 		return 0
 	}
 	var total int64
-	_ = filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || info.IsDir() {
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
 			return nil
 		}
 		total += info.Size()

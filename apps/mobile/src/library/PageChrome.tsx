@@ -3,8 +3,6 @@ import type { AlbumDetail, Artwork, MixDetail, PlaybackContext, TrackSummary } f
 import type { Href } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { argbFromHex, Hct } from '@material/material-color-utilities';
-import { rgbaToDataURL } from 'thumbhash';
 import { use, useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { interpolate, useAnimatedReaction, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
@@ -14,8 +12,8 @@ import { useArtworkImage } from '../data/artwork';
 import { useArtworkPreview } from '../data/artworkPreview';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import {
-  appBar, artworkSeed, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
-  tileColor, useChromePage, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
+  appBar, artworkSeed, Button, cachedPageMesh, Card, ContentScheme, gutter, LoadingIndicator, pageGround, SectionHeader, shape, Text, TopAppBar,
+  tileColor, useChromePage, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type CachedPageMesh,
 } from '../material';
 import { ScreenKeyContext, ScreenShownContext } from '../screenVisibility';
 import { SystemBack } from '../systemBack';
@@ -122,27 +120,19 @@ function usePageScheme(artwork: Artwork | null | undefined, ground: string | nul
   useShowPageScheme(artwork, shown, follow);
 }
 
-type Mesh = PageMesh & { uri: string };
-const meshes = new Map<string, Mesh>();
-
 /**
- * The page's backdrop, from its cover's colours (`pageMesh`) in the page's scheme, as a small
- * image: drawn once and scaled up, never shaded again while the page scrolls.
+ * The page's backdrop, from its cover's colours (`cachedPageMesh`) in the page's scheme, as a small
+ * image: drawn once and scaled up, never shaded again while the page scrolls. Hero pages (artists)
+ * are drawn on one even tint (`pageGround`), skipping mesh rasterization and PNG encoding.
  */
-function usePageMesh(artwork: Artwork | null | undefined): Mesh {
+function usePageBackdrop(artwork: Artwork | null | undefined, hero: boolean): { mesh: CachedPageMesh | null; tint: string } {
   const { colors, dark } = useM3Scheme();
   const thumbhash = artwork?.thumbhash ?? null;
-  const key = `${thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}`;
-  let mesh = meshes.get(key);
-  if (!mesh) {
-    // Without a cover, the page's own scheme gives it its colour.
-    const own = Hct.fromInt(argbFromHex(colors.primaryContainer.slice(0, 7)));
-    const made = pageMesh(coverSwatches(thumbhash), { hue: own.hue, chroma: own.chroma }, dark, readableUnder(colors));
-    mesh = { ...made, uri: rgbaToDataURL(made.w, made.h, made.rgba) };
-    if (meshes.size >= 32) meshes.delete(meshes.keys().next().value!);
-    meshes.set(key, mesh);
-  }
-  return mesh;
+  return useMemo(() => {
+    if (hero) return { mesh: null, tint: pageGround(thumbhash, colors, dark) };
+    const mesh = cachedPageMesh(thumbhash, colors, dark);
+    return { mesh, tint: mesh.ground };
+  }, [colors, dark, hero, thumbhash]);
 }
 
 /**
@@ -171,10 +161,9 @@ function DetailPageContent({
   details, download, hero, backdrop,
 }: DetailProps) {
   const colors = useM3Colors();
-  const mesh = usePageMesh(backdrop);
-  const tint = heroTint(mesh);
+  const { mesh, tint } = usePageBackdrop(backdrop, Boolean(hero));
   // Its sheets and the bottom chrome take the page's colours while it shows.
-  usePageScheme(backdrop, hero ? tint : mesh.bottom);
+  usePageScheme(backdrop, mesh ? mesh.bottom : tint);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
   const { width, height, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
@@ -312,7 +301,7 @@ function DetailPageContent({
   // The page's colour is its first layer, not one more full-screen fill over the surface: an
   // artist's tint, or the opaque backdrop.
   return <View style={[styles.page, hero && { backgroundColor: tint }]}>
-    {hero ? null : <PageBackdrop mesh={mesh} />}
+    {mesh ? <PageBackdrop mesh={mesh} /> : null}
     {songs ? (
       // The first screen of rows comes with the header, in the push's first frame: the page grows out of
       // its tile whole (the container transform), never as a header over an empty list that fills a moment later.
@@ -327,7 +316,7 @@ function DetailPageContent({
     )}
     {reordering && plan.reorder
       ? <ReorderBar reorder={plan.reorder} title={title} />
-      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8} overArt={banner}
+      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(mesh ? mesh.top : tint, colors.onSurface)} fillAt={banner || hero ? undefined : 8} overArt={banner}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
         trailing={<><OfflineMark labelled last={!barActions} />{barActions}</>} />}
     {viewer}
@@ -343,19 +332,10 @@ function DetailPageContent({
  * still image scaled up, drawn once into a hardware layer: each frame of a fling only copies that
  * texture (a gradient shaded again each frame cost about a quarter more raster work per frame).
  */
-function PageBackdrop({ mesh }: { mesh: Mesh }) {
+function PageBackdrop({ mesh }: { mesh: CachedPageMesh }) {
   return <View pointerEvents="none" renderToHardwareTextureAndroid style={[StyleSheet.absoluteFill, { backgroundColor: mesh.top }]}>
     <Image source={{ uri: mesh.uri }} contentFit="fill" transition={0} accessible={false} style={StyleSheet.absoluteFill} />
   </View>;
-}
-
-/**
- * An artist's page is one even tint, which the picture's foot fades into: the mesh's ground, a
- * quiet surface in the picture's hue (a photo's colours at full chroma made a page one flat cyan or
- * violet slab; a collection's dark mesh runs vivid, so its top is not this).
- */
-function heroTint(mesh: PageMesh): string {
-  return mesh.ground;
 }
 
 /**

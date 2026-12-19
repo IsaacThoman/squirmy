@@ -41,6 +41,25 @@ beforeEach(() => {
   downloaded = [];
 });
 
+it('keeps results while refining a search but forgets them on returning to the landing page', () => {
+  offline = false;
+  const client = new QueryClient();
+  const song = track('winter', 'dawn');
+  const library = { artists: [], albums: [], tracks: [song], ranked: [{ type: 'track', id: song.id, score: 1 }] };
+  search.mockReturnValueOnce({ term: 'winter', query: { data: { library } } });
+  const { result, rerender } = renderHook((text: string) => useSearchList(text, 'all', { acrossScopes: true }), {
+    initialProps: 'winter',
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  expect(result.current.items).toHaveLength(1);
+  rerender('wintertime');
+  expect(result.current.stale).toBe(true);
+  expect(result.current.items).toHaveLength(1);
+  rerender('');
+  rerender('dawn');
+  expect(result.current).toMatchObject({ items: null, pending: true, stale: false });
+});
+
 it('checks Recently Viewed against standalone downloads, then against the hydrated index', () => {
   const { index } = store!;
   const old = track('feed', 'abc');

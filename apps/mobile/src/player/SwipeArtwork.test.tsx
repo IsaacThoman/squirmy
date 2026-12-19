@@ -13,7 +13,7 @@ const a = { id: 'a', trackId: 'a' };
 const b = { id: 'b', trackId: 'b' };
 let current = a;
 let pan: Pan;
-let finish: () => void;
+let finish: (finished?: boolean) => void;
 const actions = { next: vi.fn(), previousTrack: vi.fn() };
 const feedback = vi.fn();
 let reduced = false;
@@ -28,7 +28,7 @@ vi.mock('react-native-reanimated', () => ({
   Easing: { out: vi.fn() },
   cancelAnimation: vi.fn(),
   withSpring: (value: number) => value,
-  withTiming: (value: number, _config: unknown, done: () => void) => { finish = done; return value; },
+  withTiming: (value: number, _config: unknown, done: typeof finish) => { finish = done; return value; },
 }));
 vi.mock('react-native-worklets', () => ({
   scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
@@ -47,7 +47,16 @@ vi.mock('../data/artwork', () => ({ useArtworkImage: (art: { id: string }) => ({
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: string }) => <span>{source}</span> }));
 
 const { SwipeArtwork } = await import('./SwipeArtwork');
-const { useSkipSwipe } = await import('./SwipeStrip');
+const { useSkipSwipe, useSwipePage } = await import('./SwipeStrip');
+const { cancelAnimation } = await import('react-native-reanimated');
+
+function MiniTitles() {
+  const motion = { active: { value: false } } as Motion;
+  const swipe = useSkipSwipe(motion, { kind: 'mini', onActivate: vi.fn() });
+  useSwipePage(swipe, current.id, 200, current === b, current === a);
+  useLayoutEffect(() => { scroll = swipe.scroll; }, [swipe.scroll]);
+  return null;
+}
 
 function Player() {
   const { id } = current;
@@ -63,7 +72,7 @@ function drag(translationX: number, canceled = false) {
   pan.onDeactivate({ translationX, velocityX: 0, canceled });
 }
 
-describe('Now Playing covers', () => {
+describe('Now Playing covers and mini-player titles', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
@@ -105,14 +114,58 @@ describe('Now Playing covers', () => {
     expect(actions.previousTrack).not.toHaveBeenCalled();
   });
 
-  it('does not skip a second time if playback advances while settling', () => {
+  it('catches a settling skip where it is and cancels only the new gesture', () => {
     const view = render(<Player />);
     drag(-120);
+    // Reanimated cancels the committed slide at its current position and calls its callback.
+    scroll.value = -180;
+    vi.mocked(cancelAnimation).mockImplementationOnce(() => finish(false));
+    pan.onActivate();
+    pan.onUpdate({ translationX: -20 });
+    expect(scroll.value).toBe(-200);
+    expect(actions.next).toHaveBeenCalledOnce();
     current = b;
     view.rerender(<Player />);
+    pan.onUpdate({ translationX: 90 });
+    expect(scroll.value).toBe(-90);
+    pan.onDeactivate({ translationX: 90, velocityX: 0, canceled: true });
+    expect(scroll.value).toBe(-400);
+    expect(actions.previousTrack).not.toHaveBeenCalled();
+    expect(feedback).toHaveBeenCalledOnce();
+  });
+
+  it('resumes an interrupted return without counting its remaining travel toward a skip', () => {
+    render(<Player />);
+    drag(-120, true);
+    scroll.value = -75;
+    pan.onActivate();
+    pan.onUpdate({ translationX: -20 });
+    expect(scroll.value).toBe(-95);
+    pan.onDeactivate({ translationX: -20, velocityX: 0, canceled: false });
+    expect(scroll.value).toBeCloseTo(0);
+    expect(feedback).not.toHaveBeenCalled();
+  });
+
+  it.each([{ Strip: Player }, { Strip: MiniTitles }])('does not skip twice if playback advances while $Strip.name settles', ({ Strip }) => {
+    const view = render(<Strip />);
+    drag(-120);
+    current = b;
+    view.rerender(<Strip />);
     finish();
     expect(actions.next).not.toHaveBeenCalled();
     expect(scroll.value).toBeCloseTo(0);
+  });
+
+  it('commits a mini-player swipe once when the same song is still playing', () => {
+    const view = render(<MiniTitles />);
+    drag(-120);
+    view.rerender(<MiniTitles />);
+    finish();
+    expect(actions.next).toHaveBeenCalledOnce();
+    current = b;
+    view.rerender(<MiniTitles />);
+    vi.runAllTimers();
+    expect(scroll.value).toBe(-200);
   });
 
   it('skips without dragging the image with Reduce Motion and recovers an unconfirmed skip', () => {

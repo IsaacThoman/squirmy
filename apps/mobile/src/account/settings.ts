@@ -313,7 +313,7 @@ export function useSettingsScreen() {
     /** Asks first, as plays still waiting to be sent are dropped with the connection. */
     disconnect: (target: ScrobbleService['target']) => {
       const { title, message } = disconnectConfirmation(target);
-      void Haptics.selectionAsync();
+      if (!Platform.isTV) void Promise.resolve(Haptics.selectionAsync()).catch(() => undefined);
       showAlert(title, message, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Disconnect', style: 'destructive', onPress: () => disconnect.mutate(target) },

@@ -1,4 +1,5 @@
-import { queryKeys, type User } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { User } from '@squirmy/contracts'
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { album, home, summary } from '@/fixtures/catalog'

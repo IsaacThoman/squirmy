@@ -22,7 +22,7 @@ describe('Tooltip', () => {
     renderWithApp(<Scene />)
     // Hovered, not focused: the pointer stays on the heart as the layer opens over it.
     fireEvent.pointerMove(screen.getByRole('button', { name: 'Heart' }), { pointerType: 'mouse' })
-    expect(await screen.findByRole('tooltip', {}, { timeout: 3000 })).toHaveTextContent('Save to library')
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Save to library')
     act(() => { screen.getByTestId('open').click() })
     await screen.findByRole('dialog', { name: 'Now Playing' })
     // `hidden`: the modal hides the rest of the page from role queries, so look past that.

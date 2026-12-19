@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id, IsoDateTime } from './common.js'
+export { HISTORY_IMPORT_MAX_BYTES } from './runtime.js'
 
 export const HistoryExportQuery = z.object({ format: z.enum(['json', 'csv']).default('json') })
 export type HistoryExportFormat = z.infer<typeof HistoryExportQuery>['format']
@@ -26,7 +27,6 @@ export type HistoryExportEntry = z.infer<typeof HistoryExportEntry>
 export const HistoryImportSource = z.enum(['listenbrainz', 'lastfm', 'spotify'])
 export type HistoryImportSource = z.infer<typeof HistoryImportSource>
 export const HistoryImportQuery = z.object({ source: HistoryImportSource })
-export const HISTORY_IMPORT_MAX_BYTES = 128 * 1024 ** 2
 export const HistoryImport = z.object({
   id: Id,
   source: HistoryImportSource,

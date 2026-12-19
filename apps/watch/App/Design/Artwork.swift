@@ -1,6 +1,13 @@
+import Observation
 import SwiftUI
 import UIKit
 import WatchKit
+
+/// Transient per-key signal so only views waiting on this uncached ThumbHash re-evaluate when it lands.
+@MainActor @Observable
+private final class PendingPalette {
+  var ready = false
+}
 
 /**
  * The colours a cover lends the page drawn over it: the backdrop's mesh (SquirmyKit's
@@ -9,7 +16,7 @@ import WatchKit
  * at 4.5:1 over the brightest part of the backdrop, and a tint for glass buttons. Covers
  * without a ThumbHash use their colour; no cover uses Squirmy's violet. Made once per cover and kept.
  */
-struct ArtworkPalette: Equatable {
+struct ArtworkPalette: Equatable, Sendable {
   /// `3 × 3`, row-major, for `MeshGradient`.
   var mesh: [Color]
   var average: Color
@@ -38,21 +45,55 @@ struct ArtworkPalette: Equatable {
     cache.countLimit = 160
     return cache
   }()
+  @MainActor private static var pending: [String: PendingPalette] = [:]
 
   @MainActor static func of(_ artwork: Artwork?) -> ArtworkPalette {
     guard let artwork else { return .brand }
-    let key = "\(artwork.thumbhash ?? "")|\(artwork.color ?? "")" as NSString
+    let keyString = "\(artwork.thumbhash ?? "")|\(artwork.color ?? "")"
+    let key = keyString as NSString
     if let entry = cache.object(forKey: key) { return entry.palette }
+    if let hash = artwork.thumbhash {
+      if let decoded = ArtworkLoader.shared.memoryThumbHash(for: hash) {
+        let made = make(from: decoded.pixels, fallbackColor: artwork.color)
+        cache.setObject(Entry(made), forKey: key)
+        return made
+      }
+      let slot: PendingPalette
+      if let existing = pending[keyString] {
+        slot = existing
+      } else {
+        slot = PendingPalette()
+        pending[keyString] = slot
+        let color = artwork.color
+        Task {
+          let decoded = await ArtworkLoader.shared.thumbHash(hash)
+          let made = await Task.detached(priority: .userInitiated) {
+            Self.make(from: decoded.pixels, fallbackColor: color)
+          }.value
+          cache.setObject(Entry(made), forKey: key)
+          pending[keyString] = nil
+          slot.ready = true
+        }
+      }
+      _ = slot.ready
+      let base = artwork.color.flatMap(RGB.init(hex:)) ?? ThumbHash.averageColor(base64: hash)
+      let solid = base.map { backdropPixel($0, .dark) } ?? backdropColor(nil, .dark)
+      return make(.solid(solid))
+    }
+    let made = make(.solid(backdropColor(artwork.color, .dark)))
+    cache.setObject(Entry(made), forKey: key)
+    return made
+  }
+
+  private static func make(from pixels: RGBAImage?, fallbackColor: String?) -> ArtworkPalette {
     let backdrop: Backdrop
-    if let hash = artwork.thumbhash, var image = CoverBlur.of(hash).pixels {
+    if var image = pixels {
       backdropPixels(&image, .dark)
       backdrop = Backdrop(image: image, rows: 3, columns: 3)
     } else {
-      backdrop = .solid(backdropColor(artwork.color, .dark))
+      backdrop = .solid(backdropColor(fallbackColor, .dark))
     }
-    let made = make(backdrop)
-    cache.setObject(Entry(made), forKey: key)
-    return made
+    return make(backdrop)
   }
 
   private static func make(_ backdrop: Backdrop, tint fixed: RGB? = nil) -> ArtworkPalette {
@@ -61,28 +102,6 @@ struct ArtworkPalette: Equatable {
       mesh: palette.mesh.map { Color($0) }, average: Color(palette.average), tint: Color(palette.tint), glass: Color(palette.glass),
       secondary: .white.opacity(palette.secondaryOpacity), isLight: palette.average.luminance > 0.35
     )
-  }
-}
-
-/// A palette needs the original pixels; only a visible placeholder needs the UIKit image.
-@MainActor
-private final class CoverBlur {
-  let pixels: RGBAImage?
-  lazy var placeholder = pixels?.uiImage
-
-  private init(_ hash: String) { pixels = ThumbHash.decode(base64: hash) }
-
-  private static let cache: NSCache<NSString, CoverBlur> = {
-    let cache = NSCache<NSString, CoverBlur>()
-    cache.countLimit = 160
-    return cache
-  }()
-
-  static func of(_ hash: String) -> CoverBlur {
-    if let hit = cache.object(forKey: hash as NSString) { return hit }
-    let blur = CoverBlur(hash)
-    cache.setObject(blur, forKey: hash as NSString)
-    return blur
   }
 }
 
@@ -124,6 +143,7 @@ struct CoverView: View {
   }
 
   @State private var loaded: Loaded?
+  @State private var decodedBlur: (hash: String, image: UIImage)?
 
   private struct TaskKey: Equatable {
     var cover: URL?
@@ -135,22 +155,32 @@ struct CoverView: View {
     let base = app.account?.serverURL
     let key = base.flatMap { makeArtworkURL(base: $0, artwork, pixels: pixels) }
     let offline = app.isOffline
-    let image = key.flatMap { ArtworkLoader.shared.memoryImage(for: $0) } ?? (loaded?.key == key ? loaded?.image : nil)
+    let loader = ArtworkLoader.shared
+    let image = key.flatMap { loader.memoryImage(for: $0) } ?? (loaded?.key == key ? loaded?.image : nil)
+    let thumbHash = artwork?.thumbhash
+    let blur = image == nil
+      ? (thumbHash.flatMap { loader.memoryThumbHash(for: $0)?.image } ?? (decodedBlur?.hash == thumbHash ? decodedBlur?.image : nil))
+      : nil
     ZStack {
       if let image {
         Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
       } else {
-        placeholder
+        placeholder(blur: blur)
       }
     }
     .aspectRatio(1, contentMode: .fit)
     .clipShape(shape)
     .opacity(faded ? Theme.fadedOpacity : 1)
     .saturation(faded ? 0 : 1)
+    .task(id: image == nil ? thumbHash : nil) {
+      guard let thumbHash, loader.memoryThumbHash(for: thumbHash) == nil else { return }
+      let decoded = await loader.thumbHash(thumbHash)
+      guard !Task.isCancelled, let placeholder = decoded.image else { return }
+      decodedBlur = (thumbHash, placeholder)
+    }
     .task(id: TaskKey(cover: key, offline: offline)) {
       guard !Task.isCancelled, let base, let key else { return }
       if loaded?.key == key, loaded?.fallback == false || offline { return }
-      let loader = ArtworkLoader.shared
       let preferred: UIImage?
       if let hit = loader.memoryImage(for: key) { preferred = hit }
       else if offline {
@@ -191,10 +221,10 @@ struct CoverView: View {
     circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
   }
 
-  @ViewBuilder private var placeholder: some View {
-    if let hash = artwork?.thumbhash, let blur = CoverBlur.of(hash).placeholder {
+  @ViewBuilder private func placeholder(blur: UIImage?) -> some View {
+    if let blur {
       Image(uiImage: blur).resizable().scaledToFill()
-    } else if let color = artwork?.color.flatMap(RGB.init(hex:)) {
+    } else if let color = artwork?.color.flatMap(RGB.init(hex:)) ?? artwork?.thumbhash.flatMap(ThumbHash.averageColor(base64:)) {
       Color(color)
     } else {
       EmptyCoverTile(symbol: symbol)
@@ -233,7 +263,7 @@ struct ArtworkBackdrop: View {
     let moving = animated && !reduceMotion && !dimmed && scenePhase == .active
     Group {
       if moving {
-        TimelineView(.animation(minimumInterval: 1 / 20)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 8)) { context in
           mesh(at: context.date.timeIntervalSinceReferenceDate)
         }
       } else {

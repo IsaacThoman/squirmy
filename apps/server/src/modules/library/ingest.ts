@@ -12,7 +12,7 @@ import { creditKey, matchKey } from '../../lib/text.js'
 import { albumArtFromFiles, artistImageFromFolder } from '../artwork/index.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
 import { albumFolder, creditText, planGroup, type Credit, type GroupPlan, type TrackPlan } from './grouping.js'
-import { readFileLyrics, storeLyrics } from './lyrics.js'
+import { readFileLyrics, readLyricsFolder, storeLyrics } from './lyrics.js'
 import { invalidateSoon } from './progress.js'
 import { heldFiles } from '../catalog/availability.js'
 
@@ -113,6 +113,13 @@ async function attachFileExtras(rootPath: string, albumId: string, files: File[]
     await artistImageFromFolder(album.primaryArtistId, path.join(rootPath, path.posix.dirname(albumDir)))
   }
 
+  // List each folder once so tracks without sidecar lyrics skip failed open() calls.
+  const folderListings = new Map<string, ReadonlySet<string> | null>()
+  const trackDirs = new Set(files.map((file) => path.join(rootPath, path.posix.dirname(file.relPath))))
+  await Promise.all([...trackDirs].map(async (dir) => {
+    folderListings.set(dir, await readLyricsFolder(dir))
+  }))
+
   // Each file can open three sidecars at once. Read a few files at a time and
   // choose the last copy with lyrics in path order, regardless of read timing.
   const lyricsBatchSize = 6
@@ -121,7 +128,8 @@ async function attachFileExtras(rootPath: string, albumId: string, files: File[]
     const results = await Promise.all(batch.map(async (file) => {
       const recordingId = recordingIds.get(file.id)
       if (!recordingId) return null
-      const found = await readFileLyrics(path.join(rootPath, file.relPath), Boolean(file.tags.hasLyrics))
+      const dir = path.join(rootPath, path.posix.dirname(file.relPath))
+      const found = await readFileLyrics(path.join(rootPath, file.relPath), Boolean(file.tags.hasLyrics), folderListings.get(dir))
       return found ? { recordingId, found } : null
     }))
     for (const result of results) if (result) winners.set(result.recordingId, result.found)

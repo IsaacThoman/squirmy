@@ -33,7 +33,7 @@ struct RemoteView: View {
         }
       } else if let live = client.live {
         JamShell(live: live, close: close)
-          .environmentObject(client)
+          .jamEnvironment(client)
           .task(id: client.summaryRequest(live.state.current)) {
             if let current = live.state.current { client.request(current) }
           }
@@ -77,6 +77,15 @@ struct RemoteView: View {
     .task(id: confirmed && !suspended ? restart : -1) {
       if confirmed && !suspended { await client.follow() }
     }
+  }
+}
+
+extension View {
+  func jamEnvironment(_ client: JamClient) -> some View {
+    environmentObject(client)
+      .environmentObject(client.trackStore)
+      .environmentObject(client.heartStore)
+      .environment(\.jamArtworkAPI, client.artworkAPI)
   }
 }
 

@@ -1,8 +1,6 @@
 import { cachedInLibrary, entityIds, heartFields, heartRollback } from '@squirmy/client-core'
-import {
-  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type ChangedEntity, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
-  type PlaylistSummary, type TrackSummary, type User, type WantItem,
-} from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { ArtistDetail, CachePinEntityType, CachePinsResponse, ChangedEntity, CreatePlaylistRequest, EntityFields, MixDetail, MixSummary, Page, PlaylistSummary, TrackSummary, User, WantItem } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { lazy, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
@@ -21,7 +19,8 @@ import type { MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { downloadExternalTrackFile, downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
-import { LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
+import { useAfterPaint } from '@/lib/use-after-paint'
+import { LibraryCommandsContext, LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryCommands, type LibraryTarget, type WantTarget } from './library-context'
 
 // Rarely opened modal dialogs: loaded on first open and kept mounted so closing animations stay intact.
 const AlreadyInPlaylistDialog = lazy(() => import('@/components/layout/AlreadyInPlaylistDialog').then(module => ({ default: module.AlreadyInPlaylistDialog })))
@@ -100,8 +99,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const fileDownloads = useFileDownloads()
   const canDownloadFiles = fileDownloads === 'all' || (fileDownloads === 'admins' && user.role === 'admin')
   const [sharing, setSharing] = useState<ShareTarget | null>(null)
-  const wants = useWants(wantlistEnabled).data
-  const cachePins = useCachePins(cachePinsEnabled).data
+  const afterPaint = useAfterPaint()
+  const wants = useWants(query => wantlistEnabled && afterPaint && query.state.status !== 'error', { retryOnMount: false }).data
+  const cachePins = useCachePins(cachePinsEnabled && afterPaint).data
   const allPlaylists = usePlaylists().data
   const userShowRatings = useUserSettings().data?.showRatings ?? false
   const showRatings = userShowRatings && (!external || !!external.api.external.userdata.rate)
@@ -110,7 +110,6 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [draft, setDraft] = useState<{ tracks: TrackSummary[] } | null>(null)
   const [mixDraft, setMixDraft] = useState<MixBuilderTarget | null>(null)
   const [deleting, setDeleting] = useState<Pick<MixSummary, 'id' | 'name'> | null>(null)
-  const location = useLocation()
   const mixes = useCustomMixMutations()
   const [repeatedAdd, setRepeatedAdd] = useState<RepeatedAdd | null>(null)
   const [failures] = useState(() => new LibraryFailures())
@@ -296,8 +295,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setMixDraft({ kind: 'edit', mix: detail })
   }, [api, queryClient])
   // Its page, when open, goes back to the mixes before the mix is gone, so it never says "Nothing here".
-  const pathname = location.pathname
-  const deleteMix = async (mix: Pick<MixSummary, 'id' | 'name'>) => {
+  const deleteMix = useCallback(async (mix: Pick<MixSummary, 'id' | 'name'>, pathname = window.location.pathname) => {
     await mixes.remove.mutateAsync(mix, {
       onSuccess: () => {
         if (matchPath('/mix/:id', pathname)?.params.id === mix.id) void navigate('/library?filter=mixes', { replace: true })
@@ -305,7 +303,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         queryClient.removeQueries({ queryKey: queryKeys.mix(mix.id) })
       },
     })
-  }
+  }, [mixes.remove, navigate, queryClient])
   const openDraft = useCallback((tracks: TrackSummary[]) => {
     made.current = null
     setDraft({ tracks })
@@ -376,91 +374,109 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     }
   }, [external, queryClient])
 
-  const actions = useMemo<LibraryActions>(() => ({
-    wantlistEnabled,
-    isWanted: (id, fromServer = false) => fromServer || wantedIds.has(id),
-    cachePinsEnabled,
-    isCachePinned,
+  const commands = useMemo<LibraryCommands>(() => ({
     setCachePinned: (target, pinned) => handled(setCachePinned({ target, pinned }).then(() => {})),
     setSaved: (target, saved) => handled(setSaved({ target, saved }).then(() => {})),
     setWanted: (target, wanted) => handled(setWanted({ target, wanted }).then(() => {})),
-    playlists,
-    ownPlaylists,
     addToPlaylist: (playlist, tracks) => handled(addToPlaylist(playlist, tracks)),
     newPlaylist: (tracks = []) => openDraft(tracks),
-    sharingEnabled,
     share: setSharing,
-    canDownloadFiles,
     downloadTrackFile: track => handled(downloadTrackFile(track)),
     newMix: initial => setMixDraft({ kind: 'create', initial }),
     editMix: mix => handled(editMix(mix)),
     deleteMix: setDeleting,
-    showRatings,
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
-    canBlock,
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
     setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, setCachePinned, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, canDownloadFiles, downloadTrackFile, editMix, showRatings, setRating, canBlock, setArtistBlocked, setTrackBlocked])
+  }), [setCachePinned, setSaved, setWanted, addToPlaylist, openDraft, downloadTrackFile, editMix, setRating, setArtistBlocked, setTrackBlocked])
+
+  const actions = useMemo<LibraryActions>(() => ({
+    ...commands,
+    wantlistEnabled,
+    isWanted: (id, fromServer = false) => fromServer || wantedIds.has(id),
+    cachePinsEnabled,
+    isCachePinned,
+    playlists,
+    ownPlaylists,
+    sharingEnabled,
+    canDownloadFiles,
+    showRatings,
+    canBlock,
+  }), [commands, wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, playlists, ownPlaylists, sharingEnabled, canDownloadFiles, showRatings, canBlock])
 
   return (
-    <LibraryContext value={actions}>
-      <LibraryFailuresContext value={failures}>
-        {children}
-        {/* The heart that was refused says so beside itself; this tells screen readers which item it was. */}
-        <p role="status" className="sr-only">{announced}</p>
-      </LibraryFailuresContext>
-      <LazyDialog open={repeatedAdd !== null} onClose={() => setRepeatedAdd(null)} title="Add to playlist">
-        <AlreadyInPlaylistDialog
-          add={repeatedAdd}
-          onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
-          onAddAnyway={() => addTo({ playlist: repeatedAdd!.playlist, tracks: repeatedAdd!.tracks })}
-          onSkip={async () => {
-            const fresh = repeatedAdd!.tracks.filter(track => !repeatedAdd!.repeated.includes(track))
-            // The server leaves out anything added meanwhile, too.
-            if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
-          }}
-        />
-      </LazyDialog>
-      <LazyDialog open={draft !== null} onClose={() => setDraft(null)} title="New playlist">
-        <PlaylistDialog
-          open={draft !== null}
-          onOpenChange={open => { if (!open) setDraft(null) }}
-          description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
-          onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
-        />
-      </LazyDialog>
-      <LazyDialog open={sharing !== null} onClose={() => setSharing(null)} title="Share">
-        <ShareDialog
-          target={sharing}
-          onOpenChange={open => { if (!open) setSharing(null) }}
-          onCreate={async request => {
-            const link = await api.share.create(request)
-            // The server tells this user's other screens; this one need not wait for it.
-            void queryClient.invalidateQueries({ queryKey: queryKeys.shares() })
-            return link
-          }}
-        />
-      </LazyDialog>
-      <LazyDialog open={mixDraft !== null} onClose={() => setMixDraft(null)} title={mixDraft?.kind === 'edit' ? 'Edit mix' : 'New mix'}>
-        <MixBuilderDialog
-          target={mixDraft}
-          onOpenChange={open => { if (!open) setMixDraft(null) }}
-          showRatings={showRatings}
-          onCreate={async request => {
-            const mix = await mixes.create.mutateAsync(request)
-            void navigate(`/mix/${mix.id}`)
-          }}
-          onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
-        />
-      </LazyDialog>
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={open => { if (!open) setDeleting(null) }}
-        title={`Delete “${deleting?.name ?? ''}”?`}
-        description="Playlists you saved from it stay."
-        confirmLabel="Delete mix"
-        onConfirm={() => deleteMix(deleting!)}
-      />
-    </LibraryContext>
+    <LibraryCommandsContext value={commands}>
+      <LibraryContext value={actions}>
+        <LibraryFailuresContext value={failures}>
+          {children}
+          {/* The heart that was refused says so beside itself; this tells screen readers which item it was. */}
+          <p role="status" className="sr-only">{announced}</p>
+        </LibraryFailuresContext>
+        <LazyDialog open={repeatedAdd !== null} onClose={() => setRepeatedAdd(null)} title="Add to playlist">
+          <AlreadyInPlaylistDialog
+            add={repeatedAdd}
+            onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
+            onAddAnyway={() => addTo({ playlist: repeatedAdd!.playlist, tracks: repeatedAdd!.tracks })}
+            onSkip={async () => {
+              const fresh = repeatedAdd!.tracks.filter(track => !repeatedAdd!.repeated.includes(track))
+              // The server leaves out anything added meanwhile, too.
+              if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
+            }}
+          />
+        </LazyDialog>
+        <LazyDialog open={draft !== null} onClose={() => setDraft(null)} title="New playlist">
+          <PlaylistDialog
+            open={draft !== null}
+            onOpenChange={open => { if (!open) setDraft(null) }}
+            description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
+            onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
+          />
+        </LazyDialog>
+        <LazyDialog open={sharing !== null} onClose={() => setSharing(null)} title="Share">
+          <ShareDialog
+            target={sharing}
+            onOpenChange={open => { if (!open) setSharing(null) }}
+            onCreate={async request => {
+              const link = await api.share.create(request)
+              // The server tells this user's other screens; this one need not wait for it.
+              void queryClient.invalidateQueries({ queryKey: queryKeys.shares() })
+              return link
+            }}
+          />
+        </LazyDialog>
+        <LazyDialog open={mixDraft !== null} onClose={() => setMixDraft(null)} title={mixDraft?.kind === 'edit' ? 'Edit mix' : 'New mix'}>
+          <MixBuilderDialog
+            target={mixDraft}
+            onOpenChange={open => { if (!open) setMixDraft(null) }}
+            showRatings={showRatings}
+            onCreate={async request => {
+              const mix = await mixes.create.mutateAsync(request)
+              void navigate(`/mix/${mix.id}`)
+            }}
+            onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
+          />
+        </LazyDialog>
+        {deleting && <DeleteMixConfirm mix={deleting} onClose={() => setDeleting(null)} onConfirm={deleteMix} />}
+      </LibraryContext>
+    </LibraryCommandsContext>
+  )
+}
+
+/** Mounted only while confirming a mix deletion, keeping `useLocation` out of `LibraryProvider`. */
+function DeleteMixConfirm({ mix, onClose, onConfirm }: {
+  mix: Pick<MixSummary, 'id' | 'name'>
+  onClose: () => void
+  onConfirm: (mix: Pick<MixSummary, 'id' | 'name'>, pathname: string) => Promise<void>
+}) {
+  const { pathname } = useLocation()
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={open => { if (!open) onClose() }}
+      title={`Delete “${mix.name}”?`}
+      description="Playlists you saved from it stay."
+      confirmLabel="Delete mix"
+      onConfirm={() => onConfirm(mix, pathname)}
+    />
   )
 }

@@ -20,9 +20,9 @@ import { entityKey, entityTable, resolveEntity, storedType } from './entities.js
 /**
  * Marks wants fulfilled whose album is now fully owned or whose track is now owned, for
  * one user or everyone, and refreshes the affected users' wantlists. The import pipeline
- * calls this after linking files; listing wants calls it too.
+ * calls this after linking files; listing wants calls it too. Returns the count fulfilled.
  */
-export async function refreshWants(userId?: string): Promise<void> {
+export async function refreshWants(userId?: string, options: { announce?: boolean } = {}): Promise<number> {
   // A covered holding counts like a file: its track plays for everyone (acquisition/holdings.ts).
   const providerIds = await collectionProviderIds()
   const owned = (recording: string) => sql`(${recordingOwned(recording)} or ${holdingCovers(recording, providerIds)})`
@@ -42,9 +42,12 @@ export async function refreshWants(userId?: string): Promise<void> {
         )
       end
     returning w.user_id as "userId"`)
-  for (const user of new Set(rows.map((row) => row.userId))) {
-    await invalidate({ user }, [queryKeys.wants(), queryKeys.home()])
+  if (options.announce !== false) {
+    for (const user of new Set(rows.map((row) => row.userId))) {
+      await invalidate({ user }, [queryKeys.wants(), queryKeys.home()])
+    }
   }
+  return rows.length
 }
 
 /** Adds an album or track to the wantlist (again, if it was fulfilled before). 404 when it does not exist. */

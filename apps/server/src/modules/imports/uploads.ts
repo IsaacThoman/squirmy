@@ -25,7 +25,7 @@ import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pa
 import { resolveMerged } from '../catalog/redirects.js'
 import { isoTime, uuidArray } from '../catalog/sql.js'
 import { albumSummaries, alignedTrackSummaries } from '../catalog/summaries.js'
-import { deleteLibraryFile, type DeletedFile } from '../library/delete.js'
+import { deleteLibraryFiles, type DeletedFile } from '../library/delete.js'
 import { recordCollectionAdd } from '../sessions/collection-plays.js'
 import { announceUserChange } from '../userdata/changes.js'
 
@@ -157,29 +157,24 @@ async function deleteFiles(files: readonly FileRow[], scope: UploadScope): Promi
   const albums = new Set<string>()
   const owners = new Set<string>()
   const dropped = new Map<string, Set<string>>()
-  for (const file of files) {
-    if (!file.managed) {
-      result.keptFiles += 1
-      continue
-    }
-    const gone = await deleteLibraryFile(file.id, {
-      // The file must still be an upload in the scope when its row is locked.
-      where: sql`exists (select 1 from imports i where i.id = ${mediaFiles.importId} and ${inScope(scope)})`,
-      beforeOrphans: (tx, deleted) => dropUploaderSave(tx, deleted, dropped),
-      tidy: 'anywhere',
-    }).catch((error: unknown) => {
-      console.error('[imports]', error)
-      return null
-    })
-    if (!gone) {
-      result.keptFiles += 1
-      continue
-    }
+  const managed = files.filter((file) => file.managed)
+  result.keptFiles = files.length - managed.length
+  const uploaderByFile = new Map(managed.map((file) => [file.id, file.uploaderId]))
+  const removed = await deleteLibraryFiles(managed.map((file) => file.id), {
+    // The file must still be an upload in the scope when its row is locked.
+    where: sql`exists (select 1 from imports i where i.id = ${mediaFiles.importId} and ${inScope(scope)})`,
+    beforeOrphans: (tx, deleted) => dropUploaderSave(tx, deleted, dropped),
+    tidy: 'anywhere',
+    onError: (_file, error) => console.error('[imports]', error),
+  })
+  result.keptFiles += managed.length - removed.length
+  for (const gone of removed) {
     result.deletedFiles += 1
     result.deletedBytes += gone.size
     if (gone.recordingId) recordings.add(gone.recordingId)
     if (gone.albumId) albums.add(gone.albumId)
-    if (file.uploaderId) owners.add(file.uploaderId)
+    const uploaderId = uploaderByFile.get(gone.id)
+    if (uploaderId) owners.add(uploaderId)
   }
   if (result.deletedFiles > 0) await announceDeleted([...recordings], [...albums], [...owners], dropped)
   return result

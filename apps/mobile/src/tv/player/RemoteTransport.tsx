@@ -1,5 +1,5 @@
-import { useRef } from 'react';
-import { useTVEventHandler } from 'react-native';
+import { useCallback, useRef } from 'react';
+import { useTVEventHandler, type TVRemoteEvent } from 'react-native';
 import { usePlaybackActions } from '../../playback';
 
 /** A press can arrive as its down and its up; one toggle per press. */
@@ -14,12 +14,12 @@ export function RemoteTransport() {
   const latest = useRef(actions);
   latest.current = actions;
   const last = useRef(0);
-  useTVEventHandler(event => {
+  useTVEventHandler(useCallback((event: TVRemoteEvent) => {
     if (event.eventType !== 'playPause') return;
     const now = Date.now();
     if (now - last.current < pressGapMs) return;
     last.current = now;
     latest.current.playPause();
-  });
+  }, []));
   return null;
 }

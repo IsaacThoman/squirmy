@@ -1,3 +1,5 @@
+import { srgbLinearLut } from './cover-art.js'
+
 /**
  * The colours behind a page drawn over a cover (an album page, Now Playing), made from the
  * cover: its colours twice as saturated and blurred past recognition, as Apple Music's pages
@@ -37,13 +39,33 @@ export const vibrantBackdropBand = 0.085
  */
 export type BackdropOptions = { vibrant?: boolean }
 
-const toLinear = (value: number) => {
-  const c = value / 255
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+// Indexed by sqrt(linear) so the steep dark-end sRGB curve keeps sub-0.0002-byte interpolation accuracy.
+const LINEAR_TO_SRGB_STEPS = 1024
+const linearToSrgbLut = new Float32Array(LINEAR_TO_SRGB_STEPS + 1)
+for (let i = 0; i <= LINEAR_TO_SRGB_STEPS; i++) {
+  const u = i / LINEAR_TO_SRGB_STEPS
+  const c = u * u
+  linearToSrgbLut[i] = 255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055)
 }
+
+const toLinear = (value: number) => {
+  if (value <= 0) return 0
+  if (value >= 255) return 1
+  const i = value | 0
+  const base = srgbLinearLut[i]!
+  const frac = value - i
+  return frac === 0 ? base : base + (srgbLinearLut[i + 1]! - base) * frac
+}
+
 const toByte = (linear: number) => {
-  const c = Math.min(1, Math.max(0, linear))
-  return Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055))
+  if (linear <= 0) return 0
+  if (linear >= 1) return 255
+  if (linear <= 0.0031308) return Math.round(linear * 3294.6)
+  const pos = Math.sqrt(linear) * LINEAR_TO_SRGB_STEPS
+  const i = pos | 0
+  if (i >= LINEAR_TO_SRGB_STEPS) return 255
+  const base = linearToSrgbLut[i]!
+  return Math.round(base + (linearToSrgbLut[i + 1]! - base) * (pos - i))
 }
 
 /**

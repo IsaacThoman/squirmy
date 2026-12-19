@@ -1,4 +1,5 @@
-import { queryKeys, type UserSettings } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { UserSettings } from '@squirmy/contracts'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { errorMessage } from '@/api/errors'

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ApiError, type AbortSignalLike, type FetchLike } from '../api/client.js'
+import { ApiError, type AbortSignalLike, type FetchLike } from '../api/unvalidated.js'
 import { plexHeaders, plexJson, plexRequest } from './plex-api.js'
 import { loginPlex } from './plex.js'
 import type { ExternalAuth } from './types.js'

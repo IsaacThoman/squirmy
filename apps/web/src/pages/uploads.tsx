@@ -2,7 +2,8 @@
  * Managing uploaded music: Your uploads for everyone who may upload, and the admin's Uploads
  * with everyone's. A separate download, like the import pages.
  */
-import { queryKeys, type UploadAlbum, type UploaderFilter, type UploadFile } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { UploadAlbum, UploaderFilter, UploadFile } from '@squirmy/contracts'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'

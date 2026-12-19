@@ -1,6 +1,6 @@
 import type { Artwork } from '@squirmy/contracts';
 import { useRef, type ComponentRef, type ReactNode } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View, type ScrollViewProps } from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View, type FlatListProps, type ScrollViewProps } from 'react-native';
 import { loadFailureMessage } from '../data/errors';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { Button } from './Button';
@@ -34,7 +34,8 @@ type PageProps = {
  */
 export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
-  const reportScroll = useTabScroll(list);
+  const isTabRoot = top === tv.top;
+  const reportScroll = useTabScroll(list, isTabRoot);
   const onArtwork = backdrop !== undefined;
   return <View style={styles.page}>
     {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop />}
@@ -45,9 +46,49 @@ export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll,
         onScroll?.(event);
       }}>
       {/* A tab's first page carries the sidebar's pill at its top, and it scrolls away with it. */}
-      {top === tv.top && <SidebarPill />}
+      {isTabRoot && <SidebarPill />}
       {onArtwork ? <ArtworkSurface>{children}</ArtworkSurface> : children}
     </ScrollView>
+    {onArtwork ? <ArtworkSurface><OfflineMark /></ArtworkSurface> : <OfflineMark />}
+    {isTabRoot && <SidebarPanel />}
+  </View>;
+}
+
+type ListPageProps<T> = {
+  backdrop?: Artwork | null;
+  top?: number;
+  contentStyle?: FlatListProps<T>['contentContainerStyle'];
+} & Omit<FlatListProps<T>, 'style' | 'contentContainerStyle'>;
+
+/**
+ * A virtualized page backed by a vertical `FlatList` (such as Home's shelves) with the same
+ * backdrop, sidebar pill, scroll-to-top handling, and offline indicator as `Page`.
+ */
+export function ListPage<T>({ backdrop, top = tv.top, contentStyle, ListHeaderComponent, onScroll, ...props }: ListPageProps<T>) {
+  const list = useRef<FlatList<T>>(null);
+  const reportScroll = useTabScroll(list);
+  const onArtwork = backdrop !== undefined;
+  const header = <View style={[styles.listHeader, { paddingTop: top }]}>
+    {top === tv.top && <SidebarPill />}
+    {typeof ListHeaderComponent === 'function' ? <ListHeaderComponent /> : ListHeaderComponent}
+  </View>;
+  const content = <FlatList
+    {...props}
+    ref={list}
+    style={styles.scroll}
+    contentContainerStyle={[styles.content, contentStyle]}
+    ListHeaderComponent={header}
+    showsVerticalScrollIndicator={false}
+    scrollEventThrottle={100}
+    removeClippedSubviews={false}
+    onScroll={event => {
+      reportScroll(event);
+      onScroll?.(event);
+    }}
+  />;
+  return <View style={styles.page}>
+    {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop />}
+    {onArtwork ? <ArtworkSurface>{content}</ArtworkSurface> : content}
     {onArtwork ? <ArtworkSurface><OfflineMark /></ArtworkSurface> : <OfflineMark />}
     {top === tv.top && <SidebarPanel />}
   </View>;
@@ -104,6 +145,7 @@ const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   flat: { backgroundColor: colors.background },
   scroll: { flex: 1, overflow: 'visible' },
+  listHeader: { zIndex: 1, overflow: 'visible' },
   content: { paddingBottom: 120 },
   state: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 36, backgroundColor: colors.background },
   words: { alignItems: 'center', gap: 14 },

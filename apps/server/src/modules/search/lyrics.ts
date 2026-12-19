@@ -150,13 +150,22 @@ export function lyricCandidates(userId: string, query: string, { scope, facets }
       from lyrics l join recordings t on t.id = l.recording_id
       where not l.instrumental and t.merged_into_id is null and l.search_vector @@ ${terms} and ${eligible}
         and ${searchFacetConditions('track', 't', userId, facets)}
+    ),
+    top as materialized (
+      select c.id, c.document, ts_rank_cd(c.document, ${terms}) as density,
+        c.document @@ phraseto_tsquery('simple', ${query}) as exact_phrase
+      from candidates c
+      order by exact_phrase desc, density desc, c.id
+      limit ${candidateLimit}
+    ),
+    query_lexemes as materialized (
+      select q.lexeme from unnest(to_tsvector('simple', ${query})) q
     )
-    select c.id, ts_rank_cd(c.document, ${terms}) as density,
+    select c.id, c.density,
       (select jsonb_object_agg(u.lexeme, u.positions) from unnest(c.document) u
-        where u.lexeme in (select q.lexeme from unnest(to_tsvector('simple', ${query})) q)) as positions
-    from candidates c
-    order by c.document @@ phraseto_tsquery('simple', ${query}) desc, density desc, c.id
-    limit ${candidateLimit}`
+        where u.lexeme in (select lexeme from query_lexemes)) as positions
+    from top c
+    order by c.exact_phrase desc, c.density desc, c.id`
 }
 
 /**

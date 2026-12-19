@@ -8,6 +8,7 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -220,6 +221,15 @@ internal class Fft(private val size: Int) {
  */
 internal object Spectrum {
   val meters = CopyOnWriteArraySet<SpectrumMeter>()
+  val activeObservers = AtomicInteger(0)
+
+  fun addObserver() {
+    activeObservers.incrementAndGet()
+  }
+
+  fun removeObserver() {
+    activeObservers.updateAndGet { current -> if (current > 0) current - 1 else 0 }
+  }
 
   /** Each band's level in dB, as heard at `nanos` (`System.nanoTime`); null when nothing plays here. */
   fun levels(nanos: Long): FloatArray? {
@@ -263,7 +273,9 @@ internal class MeteredAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
     // A buffer the sink could not take whole comes back with the rest of it, at the same time.
     if (presentationTimeUs != lastBufferUs) {
       lastBufferUs = presentationTimeUs
-      measure(buffer, presentationTimeUs)
+      if (Spectrum.activeObservers.get() > 0) {
+        measure(buffer, presentationTimeUs)
+      }
     }
     return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
   }

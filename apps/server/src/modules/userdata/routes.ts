@@ -44,10 +44,13 @@ async function requireWantlist() {
   if (!(await getServerSettings()).wantlistEnabled) throw notFound('The wantlist is switched off on this server', 'wantlist_disabled')
 }
 
-// What the cached playlist reads depend on (lib/read-cache.ts). Covers and durations come
+// What the cached userdata reads depend on (lib/read-cache.ts). Covers and durations come
 // from the albums and recordings; items carry track summaries.
 const playlistList: CacheTag[] = ['playlists', 'album', 'track']
 const playlistPage: CacheTag[] = ['playlists', 'album', 'artist', 'track', 'library', 'search', 'likes']
+const likeList: CacheTag[] = ['likes', 'library', 'album', 'artist', 'track', 'blocked-artists']
+const mixLikeList: CacheTag[] = [...likeList, 'mixes', 'home', 'history']
+const historyList: CacheTag[] = ['history', 'library', 'likes', 'album', 'artist', 'track', 'blocked-artists']
 
 export async function userdataRoutes(app: FastifyInstance) {
   app.addHook('onRequest', async (request) => {
@@ -64,8 +67,13 @@ export async function userdataRoutes(app: FastifyInstance) {
     const savedAt = await unlikeEntity(requireUser(request).id, type, id)
     return { ok: true, savedAt: savedAt?.toISOString() ?? null }
   })
-  app.get('/me/likes/:type', async (request): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary | MixSummary>> =>
-    listLikes(requireUser(request).id, LikeTypeParams.parse(request.params).type, PageQuery.parse(request.query)))
+  app.get('/me/likes/:type', async (request, reply) => {
+    const userId = requireUser(request).id
+    const type = LikeTypeParams.parse(request.params).type
+    const query = PageQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: type === 'mix' ? mixLikeList : likeList },
+      (): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary | MixSummary>> => listLikes(userId, type, query))
+  })
 
   app.put('/me/ratings/:type/:id', async (request): Promise<Ok> => {
     const { type, id } = RatingParams.parse(request.params)
@@ -176,7 +184,11 @@ export async function userdataRoutes(app: FastifyInstance) {
     return dedupePlaylist(requireUser(request).id, IdParams.parse(request.params).id, editions ?? false)
   })
 
-  app.get('/me/history', async (request): Promise<HistoryPage> => listHistory(requireUser(request).id, PageQuery.parse(request.query)))
+  app.get('/me/history', async (request, reply) => {
+    const userId = requireUser(request).id
+    const query = PageQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: historyList }, (): Promise<HistoryPage> => listHistory(userId, query))
+  })
 
   app.get('/me/history/export', async (request, reply) => {
     const { format } = HistoryExportQuery.parse(request.query)

@@ -67,6 +67,9 @@ type TrackRow = ArtworkColumns & {
   hasLyrics: boolean
   /** A lyrics row exists: the file had lyrics, or a lookup ran (`none` when it found none). */
   lyricsKnown: boolean
+  liked: boolean
+  rating: number | null
+  blocked: boolean
   albumId: string | null
   albumTitle: string | null
   disc: number | null
@@ -122,7 +125,7 @@ const candidateOrder = sql`candidate.rank, candidate.own, candidate.kind, candid
 
 /** The native album choice for a requested recording (lateral to `req` and `r`). */
 export const albumForTrack = sql`select candidate.album_id from ${albumCandidates} order by ${candidateOrder} limit 1`
-const albumForTrackNoContext = sql`select candidate.album_id from ${albumCandidatesNoContext} order by ${candidateOrder} limit 1`
+export const albumForTrackNoContext = sql`select candidate.album_id from ${albumCandidatesNoContext} order by ${candidateOrder} limit 1`
 
 /** `trackSummaries`, but with null in place of each id that does not exist, so results line up with `refs`. */
 export async function alignedTrackSummaries(userId: string, refs: readonly TrackRef[]): Promise<(TrackSummary | null)[]> {
@@ -141,18 +144,24 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
   const pairs = [...new Map(known.map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref])).values()]
   const ids = [...new Set(pairs.map((pair) => pair.id))]
   const idArray = uuidArray(ids)
-  const [rows, artists, liked, availability, inLibrary, contributors, works, rated, blocked, lookups] = await Promise.all([
+  const [rows, artists, availability, inLibrary, contributors, works, lookups] = await Promise.all([
     db.execute<TrackRow>(sql`
       select req.id, req.album_id as "albumContext", r.mbid, r.title, r.artist_credit as "artistCredit",
         r.primary_artist_id as "primaryArtistId", coalesce(r.duration_ms, place.duration_ms, 0) as "durationMs",
         ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)} as explicit,
         exists (select 1 from lyrics l where l.recording_id = r.id and (l.synced is not null or l.plain is not null)) as "hasLyrics",
         exists (select 1 from lyrics l where l.recording_id = r.id) as "lyricsKnown",
+        (lk.entity_id is not null) as liked,
+        rt_user.rating as rating,
+        (bt.recording_id is not null) as blocked,
         al.id as "albumId", al.title as "albumTitle", place.disc, place.position,
         coalesce(own.id, other.id) as "artworkId", coalesce(own.color, other.color) as "artworkColor",
         coalesce(own.thumbhash, other.thumbhash) as "artworkThumbhash"
       from unnest(${uuidArray(pairs.map((pair) => pair.id))}, ${uuidArray(pairs.map((pair) => pair.albumId))}) as req(id, album_id)
       join recordings r on r.id = req.id
+      left join likes lk on lk.user_id = ${userId} and lk.entity_type = 'recording' and lk.entity_id = r.id
+      left join ratings rt_user on rt_user.user_id = ${userId} and rt_user.entity_type = 'recording' and rt_user.entity_id = r.id
+      left join blocked_tracks bt on bt.user_id = ${userId} and bt.recording_id = r.id
       left join albums context on context.id = req.album_id
       left join lateral (${albumForTrackNoContext}) chosen on context.id is null
       left join albums al on al.id = coalesce(context.id, chosen.album_id)
@@ -172,9 +181,6 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       ) place on true
       where r.id = any(${idArray})`),
     credits('recording_artists', ids),
-    db.execute<{ id: string }>(sql`
-      select entity_id as id from likes
-      where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${idArray})`),
     trackAvailability(ids),
     // Set-based union over the requested ids so Postgres probes each membership index
     // instead of planning an OR of EXISTS as a hashed subplan over every media file.
@@ -190,18 +196,9 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       where p.recording_id = any(${idArray}) and (p.missing_since is null or p.remote)`),
     trackCredits(ids),
     trackWorks(ids),
-    db.execute<{ id: string; rating: number }>(sql`
-      select entity_id as id, rating from ratings
-      where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${idArray})`),
-    db.execute<{ id: string }>(sql`
-      select recording_id as id from blocked_tracks
-      where user_id = ${userId} and recording_id = any(${idArray})`),
     getServerSettings().then((settings) => settings.lrclibEnabled),
   ])
-  const blockedIds = new Set(blocked.map((row) => row.id))
-  const ratingOf = new Map(rated.map((row) => [row.id, row.rating]))
 
-  const likedIds = new Set(liked.map((row) => row.id))
   const inLibraryIds = new Set(inLibrary.map((row) => row.id))
   const byPair = new Map(rows.map((row) => [`${row.id}|${row.albumContext ?? ''}`, row]))
   return resolved.map((ref): TrackSummary | null => {
@@ -218,15 +215,15 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       disc: row.disc,
       position: row.position,
       availability: availability.get(row.id) ?? 'none',
-      liked: likedIds.has(row.id),
+      liked: row.liked,
       inLibrary: inLibraryIds.has(row.id),
       explicit: row.explicit,
       credits: contributors.get(row.id),
       works: works.get(row.id),
       // Not looked up yet: the lyrics route looks, unless lookups are off.
       hasLyrics: row.hasLyrics || (row.lyricsKnown || !lookups ? false : null),
-      rating: ratingOf.get(row.id) ?? null,
-      blocked: blockedIds.has(row.id),
+      rating: row.rating ?? null,
+      blocked: row.blocked,
     }
   })
 }
@@ -277,14 +274,12 @@ export async function albumSummaries(albumIds: readonly string[]): Promise<Album
 }
 
 /**
- * Summaries of artists, in input order. `inLibrary` is true when `userId` hearted the artist,
- * or the collection counts for them and credits it (`inLibraryArtist`; without a user, credited
- * on a collection album). A saved album or liked song does not bring its artists in.
+ * Summaries of artists keyed by each requested input id (following merge redirects).
  */
-export async function artistSummaries(artistIds: readonly string[], userId: string | null = null): Promise<ArtistSummary[]> {
+export async function artistSummaryMap(artistIds: readonly string[], userId: string | null = null): Promise<Map<string, ArtistSummary>> {
   const resolved = await resolveMerged('artists', artistIds)
   const ids = [...new Set(resolved.values())]
-  if (ids.length === 0) return []
+  if (ids.length === 0) return new Map()
   const idArray = uuidArray(ids)
   const [rows, memberRows] = await Promise.all([
     db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; blocked: boolean }>(sql`
@@ -306,10 +301,24 @@ export async function artistSummaries(artistIds: readonly string[], userId: stri
   ])
   const inLibraryIds = new Set(memberRows.map((row) => row.id))
   const byId = new Map(rows.map((row) => [row.id, row]))
-  return artistIds.flatMap((input) => {
+  const result = new Map<string, ArtistSummary>()
+  for (const input of artistIds) {
     const row = byId.get(resolved.get(input) ?? '')
-    return row ? [{
-      id: row.id, mbid: row.mbid, name: row.name, image: artwork(row), inLibrary: inLibraryIds.has(row.id), blocked: row.blocked,
-    }] : []
-  })
+    if (row) {
+      result.set(input, {
+        id: row.id, mbid: row.mbid, name: row.name, image: artwork(row), inLibrary: inLibraryIds.has(row.id), blocked: row.blocked,
+      })
+    }
+  }
+  return result
+}
+
+/**
+ * Summaries of artists, in input order. `inLibrary` is true when `userId` hearted the artist,
+ * or the collection counts for them and credits it (`inLibraryArtist`; without a user, credited
+ * on a collection album). A saved album or liked song does not bring its artists in.
+ */
+export async function artistSummaries(artistIds: readonly string[], userId: string | null = null): Promise<ArtistSummary[]> {
+  const byInput = await artistSummaryMap(artistIds, userId)
+  return artistIds.flatMap((input) => byInput.get(input) ?? [])
 }

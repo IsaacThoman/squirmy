@@ -87,7 +87,6 @@ vi.mock('@expo/ui/swift-ui', () => {
     Divider: () => <hr />,
     ContentUnavailableView: ({ title, description, actions }: Props) => <div>{title as string}{description as string}{actions as ReactNode}</div>,
     HStack: ({ children }: Props) => <div data-stack="horizontal">{children}</div>,
-    NavigationLink: ({ value, children }: Props) => <button type="button" onClick={() => harness.push(value)}>{children}</button>,
     List: Object.assign(Pass, { ForEach: () => null }),
     ProgressView: () => <span role="progressbar" />,
     Section: ({ title, children, footer }: Props) => <section aria-label={title as string | undefined}>{children}{footer as ReactNode}</section>,
@@ -168,8 +167,8 @@ vi.mock('../SheetUI', () => ({
     <button type="button" disabled={disabled} onClick={onPress}>{title}</button>,
 }));
 vi.mock('../SheetStack', () => ({
-  SheetLink: ({ title, subtitle, value }: { title: string; subtitle?: string; value?: string }) =>
-    <button type="button">{title}{subtitle ? ` ${subtitle}` : ''}{value ? ` ${value}` : ''}</button>,
+  SheetLink: ({ page, title, subtitle, value, cover }: Props) =>
+    <button type="button" onClick={() => harness.push(page)}>{cover as ReactNode}{title as string}{subtitle ? ` ${subtitle}` : ''}{value ? ` ${value}` : ''}</button>,
   SheetPage: ({ title, header, centered, children }: Props) =>
     <div role="region" aria-label={title as string} data-centered={centered as boolean}>{header as ReactNode}{children}</div>,
   SheetRowLabel: ({ title, subtitle, cover, value }: Props) => <span>{cover as ReactNode}<span>{title as string}</span>
@@ -312,7 +311,8 @@ describe('iOS equalizer', () => {
     expect(route).toMatch(/^eq-autoeq-entry\/.*%3A.*HD%20650/);
     browser.unmount();
     const review = wrap(accountPage(route));
-    await screen.findByDisplayValue('Sennheiser HD 650');
+    // The list already has the catalog. Its detail page must be ready on the first frame.
+    expect(screen.getByDisplayValue('Sennheiser HD 650')).toBeTruthy();
     await waitFor(() => expect(playingEqualizer().parametric?.source).toMatch(/^AutoEq · oratory1990/));
     const audition = playingEqualizer();
     expect(audition.parametric?.filters).toHaveLength(10);

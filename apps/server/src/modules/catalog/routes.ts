@@ -23,7 +23,7 @@ const PickParams = z.object({ type: VersionPickType, id: Id })
 
 // What each cached read depends on (lib/read-cache.ts): an invalidation of any of these
 // key roots drops it. Track and album summaries carry availability, artwork and likes.
-const everything: CacheTag[] = ['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants']
+const everything: CacheTag[] = ['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants', 'mixes', 'blocked-artists']
 const lists: CacheTag[] = ['library', 'album', 'artist', 'track', 'search', 'likes']
 // Recommended albums leave out the library's and blocked artists', and change with them; not with each play, as Home does.
 const recommended: CacheTag[] = ['library', 'likes', 'blocked-artists']
@@ -32,6 +32,7 @@ const items: CacheTag[] = [...lists, 'playlists']
 const albumPage: CacheTag[] = ['album', 'artist', 'track', 'library', 'search', 'likes', 'wants']
 // Top tracks are ranked by plays.
 const artistPage: CacheTag[] = ['artist', 'album', 'track', 'library', 'search', 'likes', 'history']
+const artistSongsPage: CacheTag[] = ['home', 'mixes', 'artist', 'album', 'track', 'library', 'likes', 'history', 'blocked-artists']
 
 /** Whether a detail page may be cached: not while it is still being filled in. */
 const finished = (page: unknown) => !(page as { detailPending?: true }).detailPending
@@ -114,11 +115,11 @@ export async function catalogRoutes(app: FastifyInstance) {
     return cachedRead(request, reply, { userId, tags: artistPage, url: withoutWait(request.url), keep: finished },
       () => artistDetail(userId, id, { waitMs: wait }))
   })
-  app.get('/artists/:id/songs', async (request) => {
+  app.get('/artists/:id/songs', async (request, reply) => {
     const userId = requireUser(request).id
     const { id } = IdParams.parse(request.params)
     const { kind } = ArtistSongsQuery.parse(request.query)
-    return openArtistMix(userId, id, kind)
+    return cachedRead(request, reply, { userId, tags: artistSongsPage }, () => openArtistMix(userId, id, kind))
   })
   app.get('/artists/:id/releases', async (request, reply) => {
     const userId = requireUser(request).id

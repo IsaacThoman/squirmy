@@ -2,7 +2,8 @@ import MaskedViewClass from '@react-native-masked-view/masked-view';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from 'react';
 import { Alert, Platform, StyleSheet, useWindowDimensions, View, type ViewProps } from 'react-native';
-import Animated, { useAnimatedProps } from 'react-native-reanimated';
+import Animated, { useAnimatedProps, useAnimatedReaction } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { Lists, NativeList, type ListItem, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
@@ -38,6 +39,7 @@ import type { QueueProps } from './QueuePage';
 import { queuedEntryActions, queuePlacement, queuePlacementEntries, runQueuedEntry, type QueuePosition } from './session';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { useStatusLines } from './usePlaybackStatus';
+import { usePlayerTransition } from './transition';
 import { usePlayerShown } from './visibility';
 import type { HeartButton } from '../library/heart';
 
@@ -136,6 +138,19 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
 
   // Opened again, the page is back on the song playing, as Apple Music's queue is. Left, the
   // player's own artwork and lines start from where the page has them: read once, now.
+  const readShift = useCallback(() => {
+    const shift = Lists?.homeShift(listId);
+    if (shift != null) nowPlayingShift?.set(shift);
+  }, [listId, nowPlayingShift]);
+  // Collapsing the whole player leaves Queue selected. Read once as the gesture
+  // starts in case the list is still coasting and hasn't sent onRest yet.
+  const { motion } = usePlayerTransition();
+  useAnimatedReaction(
+    () => selected && nowPlaying && motion.active.value && (motion.dragging.value || !motion.expanding.value),
+    (leaving, before) => {
+      if (leaving && !before) scheduleOnRN(readShift);
+    },
+  );
   const wasSelected = useRef(selected);
   useLayoutEffect(() => {
     if (selected === wasSelected.current) return;
@@ -144,10 +159,9 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       setHomeRequest(count => count + 1);
       nowPlayingShift?.set(0);
     } else {
-      const shift = Lists?.homeShift(listId);
-      if (shift != null) nowPlayingShift?.set(shift);
+      readShift();
     }
-  }, [listId, nowPlayingShift, selected]);
+  }, [nowPlayingShift, readShift, selected]);
 
   // A song moved into another part of what plays next can be taken back with Undo on the player.
   const moveTo = useCallback((item: string, entry: { part: QueuePart; entryId: string }, target: QueueTarget) => {
@@ -325,8 +339,10 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   }, [store]);
 
   const onRest = useCallback<NativeListProps['onRest']>(({ nativeEvent }) => {
-    nowPlayingShift?.set(nativeEvent.shift);
-  }, [nowPlayingShift]);
+    // A fling may finish after we picked up the cover. Keep its departure
+    // point fixed while it travels, even if the list settles underneath it.
+    if (selected && nowPlayingArtwork?.value) nowPlayingShift?.set(nativeEvent.shift);
+  }, [nowPlayingArtwork, nowPlayingShift, selected]);
 
   const theme = useMemo(() => JSON.stringify({
     text: colors.text, muted: colors.muted, quiet: colors.quiet, accent: colors.accent, onAccent: colors.onAccent, danger: colors.danger,

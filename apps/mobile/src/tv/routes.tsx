@@ -11,6 +11,7 @@ import { GenrePage } from './pages/Genre';
 import { PlaylistPage } from './pages/Playlist';
 import { ReleasesPage } from './pages/Releases';
 import { SongsPage } from './pages/Songs';
+import { PageState } from './Page';
 import { IdleReturn } from './ReturnToNowPlaying';
 import { SidebarProvider, sidebarTabs } from './Sidebar';
 import { colors } from './theme';
@@ -58,9 +59,11 @@ export function TvTabIndex({ tab }: { tab: Tab }) {
 const pages = { album: AlbumPage, artist: ArtistPage, playlist: PlaylistPage, genre: GenrePage, releases: ReleasesPage, songs: SongsPage } as const;
 
 export function TvPageRoute({ page }: { page: Page }) {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id } = useLocalSearchParams<{ id?: string | string[] }>();
+  const value = Array.isArray(id) ? id[0] : id;
+  if (!value) return <PageState title="Not available" message="Go back to browse your library." />;
   const Screen = pages[page];
-  return <Screen key={id} id={id} />;
+  return <Screen key={value} id={value} />;
 }
 
 const noTabBar = () => null;

@@ -33,7 +33,7 @@ export function DevicesScreen() {
   const [failure, setFailure] = useState<string | null>(null);
   const router = useRouter();
   // Menu closes the panel, back to Now Playing.
-  useMenuKey(useIsFocused(), () => router.back());
+  useMenuKey(useIsFocused(), () => { if (router.canGoBack()) router.back(); });
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
@@ -88,7 +88,7 @@ export function DevicesScreen() {
           <View style={styles.airplayRows}>
             <Row title="AirPlay and Bluetooth" icon={route?.icon ?? 'airplay.audio'}
               subtitle={route ? `Playing through ${route.name}` : 'Choose speakers or headphones for this Apple TV’s sound'}
-              onPress={() => void NowPlaying?.showRoutePicker()} />
+              onPress={() => void Promise.resolve(NowPlaying?.showRoutePicker()).catch(() => undefined)} />
           </View>
         </View>}
         {remoteVolume && <View style={styles.volume}>

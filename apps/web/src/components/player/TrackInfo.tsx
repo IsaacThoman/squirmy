@@ -1,5 +1,6 @@
 import { signalSections, versionQuality, versionTitle } from '@squirmy/client-core'
-import { queryKeys, type TrackVersion } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { TrackVersion } from '@squirmy/contracts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, CircleAlert } from 'lucide-react'
 import { useState } from 'react'

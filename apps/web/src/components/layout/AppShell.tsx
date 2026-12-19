@@ -5,17 +5,18 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { createPortal } from 'react-dom'
 import { NavLink, Outlet, useLocation } from 'react-router'
 import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
-import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
+import type { NowPlayingPane } from '@/components/player/NowPlaying'
 import { ListenTogetherProvider } from '@/components/player/ListenTogether'
 import { MiniPlayer, PlayerBar } from '@/components/player/PlayerBar'
 import { canPopOut, usePopOut } from '@/components/player/pop-out'
 import { toggleMute } from '@/components/player/mute'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
 import { SettingsDialogContext, type SettingsOpenOptions, type SettingsSection } from '@/components/settings/settings-dialog'
+import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { useAppearance } from '@/lib/appearance'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
-import { useLibrary } from '@/player/library-context'
+import { useLibraryCommands } from '@/player/library-context'
 import { PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { BackBreadcrumb } from './BackBreadcrumb'
@@ -31,6 +32,7 @@ import {
   applySidebarWidth, clampSidebarWidth, MOBILE_QUERY, readSidebarCollapsed, readSidebarWidth, SIDEBAR_MIN_WIDTH, sidebarMaxWidth, writeSidebarCollapsed, writeSidebarWidth,
 } from './sidebar-state'
 
+const NowPlaying = lazy(() => import('@/components/player/NowPlaying').then(module => ({ default: module.NowPlaying })))
 const PopOutPlayer = lazy(() => import('@/components/player/PopOutPlayer').then(module => ({ default: module.PopOutPlayer })))
 const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(module => ({ default: module.ShortcutsDialog })))
 
@@ -503,7 +505,7 @@ function PopOutMount({ target }: { target: Window }) {
 /** The heart for the track playing now. */
 function useCurrentLike() {
   const { state } = usePlayer()
-  const library = useLibrary()
+  const library = useLibraryCommands()
   const track = state.current?.track
   const liked = track?.liked ?? false
   const toggleLike = () => { if (track) library.setSaved({ type: 'track', id: track.id, title: track.title }, !liked) }
@@ -518,7 +520,7 @@ function useCurrentLike() {
  */
 function ShellShortcuts({ commands, onSearch }: { commands: ShellCommands; onSearch: () => void }) {
   const { state, controls } = usePlayer()
-  const library = useLibrary()
+  const library = useLibraryCommands()
   const latest = useRef({ state, commands, onSearch })
   useEffect(() => { latest.current = { state, commands, onSearch } })
   useEffect(() => {
@@ -584,13 +586,27 @@ function ShellPlayer({ mobile, nowPlaying, setNowPlaying, onTogglePopOut, popped
 }
 
 function ShellNowPlaying({ nowPlaying, setNowPlaying }: Pick<ShellPlayerProps, 'nowPlaying' | 'setNowPlaying'>) {
+  const [mounted, setMounted] = useState(nowPlaying.open)
+  if (nowPlaying.open && !mounted) setMounted(true)
+  if (!mounted) return null
   return (
-    <NowPlaying
-      open={nowPlaying.open}
-      onOpenChange={open => setNowPlaying(now => ({ ...now, open }))}
-      pane={nowPlaying.pane}
-      onPaneChange={pane => setNowPlaying(now => ({ ...now, pane }))}
-    />
+    <ErrorBoundary
+      resetKey={nowPlaying.open}
+      fallback={({ error, retry }) => (
+        <Dialog open={nowPlaying.open} onOpenChange={open => setNowPlaying(now => ({ ...now, open }))}>
+          <DialogContent title="Now Playing"><ErrorMessage error={error} onRetry={retry} className="py-6" /></DialogContent>
+        </Dialog>
+      )}
+    >
+      <Suspense fallback={null}>
+        <NowPlaying
+          open={nowPlaying.open}
+          onOpenChange={open => setNowPlaying(now => ({ ...now, open }))}
+          pane={nowPlaying.pane}
+          onPaneChange={pane => setNowPlaying(now => ({ ...now, pane }))}
+        />
+      </Suspense>
+    </ErrorBoundary>
   )
 }
 

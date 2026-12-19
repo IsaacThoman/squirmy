@@ -149,24 +149,30 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
 
 export type { HomeListProps } from './homeRails';
 
+const sectionKey = (section: HomeSection) => section.id;
+
 /**
  * Home on Android: the large title (`header`), Jump back in's cards, then each section's rail or
- * songs, in one scroll view whose position the top app bar follows on the UI thread
- * (`scrollY`). On iOS a native list draws them (`HomeList.ios.tsx`).
+ * songs, in a virtualized list whose position the top app bar follows on the UI thread
+ * (`scrollY`), mounting below-the-fold rails lazily after the first frame. On iOS a native list
+ * draws them (`HomeList.ios.tsx`).
  */
 export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset, scrollY }: HomeListProps) {
-  const list = useAnimatedRef<Animated.ScrollView>();
+  const list = useAnimatedRef<Animated.FlatList<HomeSection>>();
   const onScroll = useAnimatedScrollHandler(event => {
     if (scrollY) scrollY.value = event.contentOffset.y;
   });
-  useImperativeHandle(handle, () => ({ scrollToTop: animated => list.current?.scrollTo({ y: 0, animated }) }), [list]);
-  return <Animated.ScrollView ref={list} onScroll={onScroll} scrollEventThrottle={16} contentInsetAdjustmentBehavior="never"
-    contentContainerStyle={{ paddingTop: top + contentGap, paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
-    {header}
-    {sections.map(section => homeSectionTitled(section)
-      ? <HomeRail key={section.id} section={section} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} />
-      : <QuickGrid key={section.id} section={section} link={link} />)}
-  </Animated.ScrollView>;
+  useImperativeHandle(handle, () => ({ scrollToTop: animated => list.current?.scrollToOffset({ offset: 0, animated }) }), [list]);
+  const renderSection = useCallback(({ item: section }: { item: HomeSection }) => (
+    homeSectionTitled(section)
+      ? <HomeRail section={section} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} />
+      : <QuickGrid section={section} link={link} />
+  ), [link, onOpen, onTrackMenu]);
+  const contentStyle = useMemo(() => ({ paddingTop: top + contentGap, paddingBottom: bottomInset }), [bottomInset, contentGap, top]);
+  return <Animated.FlatList ref={list} data={sections} renderItem={renderSection} keyExtractor={sectionKey} strictMode
+    ListHeaderComponent={header} initialNumToRender={3} windowSize={5} maxToRenderPerBatch={3}
+    onScroll={onScroll} scrollEventThrottle={16} contentInsetAdjustmentBehavior="never"
+    contentContainerStyle={contentStyle} showsVerticalScrollIndicator={false} />;
 }
 
 const styles = StyleSheet.create({

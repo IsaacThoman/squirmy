@@ -14,6 +14,30 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
+const proxyBufferSize = 32 * 1024
+
+type syncBufferPool struct {
+	pool sync.Pool
+}
+
+var proxyBufferPool = &syncBufferPool{
+	pool: sync.Pool{
+		New: func() any {
+			return new([proxyBufferSize]byte)
+		},
+	},
+}
+
+func (p *syncBufferPool) Get() []byte {
+	return p.pool.Get().(*[proxyBufferSize]byte)[:]
+}
+
+func (p *syncBufferPool) Put(b []byte) {
+	if cap(b) == proxyBufferSize {
+		p.pool.Put((*[proxyBufferSize]byte)(b[:proxyBufferSize]))
+	}
+}
+
 var (
 	errTooManyStreams = errors.New("tunnel concurrent stream limit reached")
 	errTunnelClosed   = errors.New("tunnel session closed")
@@ -25,13 +49,14 @@ type activeTunnel struct {
 	publicURL   string
 	connectedAt time.Time
 
-	session    *yamux.Session
-	cancel     context.CancelFunc
-	ctx        context.Context
-	sem        chan struct{}
-	bandwidth  *limits.BandwidthLimiter
-	proxy      *httputil.ReverseProxy
-	closeOnce  sync.Once
+	session   *yamux.Session
+	cancel    context.CancelFunc
+	ctx       context.Context
+	sem       chan struct{}
+	bandwidth *limits.BandwidthLimiter
+	transport *http.Transport
+	proxy     *httputil.ReverseProxy
+	closeOnce sync.Once
 
 	activeStreams atomic.Int64
 	bytesIn       atomic.Int64 // bytes sent from relay -> tunnel (client upload/request)
@@ -77,14 +102,18 @@ func newActiveTunnel(
 			return t.openStream(dialCtx)
 		},
 		DisableCompression:    true,
-		DisableKeepAlives:     true,
 		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       30 * time.Second,
 		ResponseHeaderTimeout: 5 * time.Minute,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 
+	t.transport = transport
 	t.proxy = &httputil.ReverseProxy{
 		Transport:     transport,
+		BufferPool:    proxyBufferPool,
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
@@ -176,5 +205,6 @@ func (t *activeTunnel) Close() {
 	t.closeOnce.Do(func() {
 		t.cancel()
 		_ = t.session.Close()
+		t.transport.CloseIdleConnections()
 	})
 }

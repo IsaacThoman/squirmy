@@ -6,7 +6,8 @@ import { track } from '../library-store/testRows';
 import { SongRow } from './songListRows';
 
 type Pan = {
-  onBegin: () => void;
+  onBegin?: () => void;
+  onActivate: () => void;
   onUpdate: (event: { translationX: number }) => void;
   onDeactivate: (event: { canceled: boolean }) => void;
 };
@@ -49,7 +50,7 @@ vi.mock('react-native-reanimated', () => ({
   useAnimatedStyle: (style: () => unknown) => style,
   withSpring: mocks.spring,
 }));
-vi.mock('react-native-worklets', () => ({ scheduleOnRN: (job: () => void) => { mocks.jobs.push(job); } }));
+vi.mock('react-native-worklets', () => ({ scheduleOnRN: (job: (...args: unknown[]) => void, ...args: unknown[]) => { mocks.jobs.push(() => job(...args)); } }));
 vi.mock('../data/library', () => ({ useLiked: () => mocks.liked, useLikeFailure: () => undefined }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: mocks.offline }) }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useCanPlay: () => mocks.playable, useTrackDownload: () => mocks.downloaded ? { state: 'done' } : undefined, useViewer: () => null }));
@@ -101,31 +102,47 @@ it.each([
   }
 });
 
-it('mounts swipe feedback before the first gesture and keeps it mounted when a spring finishes during the next touch', async () => {
+it('lazily mounts swipe feedback on horizontal drag, keeps it mounted across overlapping swipes, and unmounts on settle', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
   const song = track('1', null);
   const handlers = { play: vi.fn(), unavailable: vi.fn(), menu: vi.fn(), remove: vi.fn(), continueFrom: vi.fn() };
   const run = vi.fn();
+  mocks.jobs.length = 0;
   try {
     await act(async () => root.render(<SongRow item={{ key: song.id, track: song, index: 0, showArtist: true }} handlers={handlers} run={run} />));
     const pan = mocks.pan.mock.lastCall![0];
 
+    // Idle rows keep swipe tracks unmounted and avoid any onBegin JS round-trip.
+    expect(pan.onBegin).toBeUndefined();
+    expect(container.textContent).not.toContain('Add to queue');
+    expect(container.textContent).not.toContain('Play next');
+
+    // First horizontal swipe mounts the tracks.
+    pan.onActivate();
+    act(() => { for (const job of mocks.jobs.splice(0)) job(); });
     expect(container.textContent).toContain('Add to queue');
-    pan.onBegin();
     pan.onUpdate({ translationX: 130 });
-    expect(container.textContent).toContain('Add to queue');
     pan.onDeactivate({ canceled: false });
     const finishFirstSpring = mocks.spring.mock.lastCall?.[2];
 
-    pan.onBegin();
+    // Starting a second swipe before the first spring settles keeps the tracks mounted.
+    pan.onActivate();
     finishFirstSpring?.(true);
     act(() => { for (const job of mocks.jobs.splice(0)) job(); });
     pan.onUpdate({ translationX: -130 });
     expect(container.textContent).toContain('Play next');
     pan.onDeactivate({ canceled: false });
+    const finishSecondSpring = mocks.spring.mock.lastCall?.[2];
     act(() => { for (const job of mocks.jobs.splice(0)) job(); });
+
+    // Once the latest spring finishes, swipe tracks unmount cleanly.
+    finishSecondSpring?.(true);
+    act(() => { for (const job of mocks.jobs.splice(0)) job(); });
+    expect(container.textContent).not.toContain('Add to queue');
+    expect(container.textContent).not.toContain('Play next');
+
     // Only the action runner knows whether the queue accepted a swipe.
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(run.mock.calls.map(([, action]) => action.id)).toEqual(['last', 'next']);

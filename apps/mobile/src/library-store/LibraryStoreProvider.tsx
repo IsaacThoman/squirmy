@@ -7,7 +7,7 @@ import { accountKey } from '../account/accounts';
 import { useRealtime } from '../data/realtime';
 import { libraryStorage } from './database';
 import { LibraryStoreContext } from './hooks';
-import { forgetSavedPages } from '../data/cache';
+import { forgetSavedPageKeys } from '../data/cache';
 import { attachLibraryStore } from './registry';
 import { LibraryStore } from './store';
 
@@ -109,7 +109,18 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
       const mix = index.mix(id);
       if (mix) queryClient.setQueryData<MixDetail>(key, current => current && mix);
     }
-    forgetSavedPages(key => key[0] !== 'album' && store.covers(key));
+    if (playlists.length || mixes.length) {
+      const covered: (readonly unknown[])[] = [];
+      for (const id of playlists) {
+        const key = queryKeys.playlist(id);
+        if (store.covers(key)) covered.push(key);
+      }
+      for (const id of mixes) {
+        const key = queryKeys.mix(id);
+        if (store.covers(key)) covered.push(key);
+      }
+      if (covered.length) forgetSavedPageKeys(covered);
+    }
   }), [queryClient, store]);
 
   useEffect(() => {

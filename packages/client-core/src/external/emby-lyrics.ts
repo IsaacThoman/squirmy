@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ApiError, type ApiClient } from '../api/client.js'
+import { ApiError, type ApiClient } from '../api/unvalidated.js'
 import { parseLrc } from '../lyrics.js'
 import { ticksMs, type JellyfinClient } from './jellyfin-client.js'
 

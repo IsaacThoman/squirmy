@@ -1175,4 +1175,49 @@ describe('StreamingCache with the native engine', () => {
     expect(streams.cleared).toEqual(['https://a|u1:', 'https://b|u2:']);
     cache.dispose();
   });
+
+  it('coalesces markPlayed persistence writes across rapid track switches and flushes on dispose', async () => {
+    const files = new FakeFiles();
+    const index = new MemoryIndex();
+    const seed = [row(1), row(2), row(3)];
+    index.put(seed);
+    for (const item of seed) files.disk.set(item.file, item.bytes);
+    const putSpy = vi.spyOn(index, 'put');
+    const cache = new StreamingCache({
+      index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
+      markPlayedDelayMs: 500,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    await cache.start();
+    putSpy.mockClear();
+
+    cache.setOutlook(outlook('active', 1, 2));
+    vi.advanceTimersByTime(200);
+    cache.setOutlook(outlook('active', 2, 3));
+    expect(putSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(500);
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(putSpy.mock.calls[0]![0].map(item => item.trackId).sort()).toEqual([id(1), id(2)].sort());
+
+    putSpy.mockClear();
+    cache.setOutlook(outlook('active', 3));
+    expect(putSpy).not.toHaveBeenCalled();
+    cache.dispose();
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(putSpy.mock.calls[0]![0].map(item => item.trackId)).toEqual([id(3)]);
+  });
+
+  it('yields between file deletions during large evictions', async () => {
+    const seed = Array.from({ length: 40 }, (_, i) => row(i + 1, { playedAt: i + 1 }));
+    const { cache, files } = await setup({ seed, online: false });
+    cache.clear();
+    // First chunk of 16 deleted synchronously; remaining 24 yielded across subsequent turns.
+    expect(files.disk.size).toBe(24);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(files.disk.size).toBe(8);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(files.disk.size).toBe(0);
+    cache.dispose();
+  });
 });

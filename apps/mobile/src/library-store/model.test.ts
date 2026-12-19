@@ -1,6 +1,6 @@
 import { planChanges } from '@squirmy/client-core';
-import { syncTrackKey } from '@squirmy/contracts';
-import { describe, expect, it } from 'vitest';
+import { syncTrackKey } from '@squirmy/contracts/runtime';
+import { describe, expect, it, vi } from 'vitest';
 import { LibraryIndex } from './model';
 import { album, artist, changes, id, library, LIKED_SONGS_ID, mix, page, playlist, track } from './testRows';
 
@@ -292,5 +292,66 @@ describe('LibraryIndex', () => {
     index.artistSummary(fillers.at(-1)!.id);
     expect(index[getter](id('hot'))).toBe(hot);
     expect(index.artistSummary(fillers[0]!.id)).not.toBe(oldest);
+  });
+
+  it('invalidates only affected compositions when patching a track and updates likedOrder incrementally', () => {
+    const t1 = track('t1', 'al1');
+    const t2 = track('t2', 'al2');
+    const t3 = track('t3', 'al3');
+    const al1 = album('al1', [t1]);
+    const al2 = album('al2', [t2]);
+    const pl1 = playlist('pl1', [t1]);
+    const pl2 = playlist('pl2', [t2]);
+    const m1 = mix('m1', [t1]);
+    const m2 = mix('m2', [t2]);
+    const index = new LibraryIndex();
+    index.addSnapshotPage(page({
+      library: library([al1.id, al2.id, pl1.id, pl2.id, m1.id, m2.id, LIKED_SONGS_ID]),
+      albums: [al1, al2],
+      playlists: [pl1, pl2],
+      mixes: [m1, m2],
+      likes: [
+        { id: t2.id, key: syncTrackKey(t2), likedAt: '2026-11-01T00:00:00.000Z' },
+        { id: t3.id, key: syncTrackKey(t3), likedAt: '2026-11-03T00:00:00.000Z' },
+      ],
+      tracks: [t1, t2, t3],
+    }));
+    index.loaded = true;
+
+    const album1 = index.album(al1.id)!;
+    const album2 = index.album(al2.id)!;
+    const playlist1 = index.playlist(pl1.id)!;
+    const playlist2 = index.playlist(pl2.id)!;
+    const mix1 = index.mix(m1.id)!;
+    const mix2 = index.mix(m2.id)!;
+    const likedBefore = index.likedTracks()!;
+    expect(likedBefore.map(song => song.id)).toEqual([t3.id, t2.id]);
+
+    // Patching rating on t1 must not touch al2, pl2, m2, or likedTracks (t1 isn't liked).
+    index.patch(planChanges([{ kind: 'patch', entity: 'track', id: t1.id, fields: { rating: 5 } }]));
+    const readTrack = vi.spyOn(index.tracks, 'get');
+    expect(index.album(al2.id)).toBe(album2);
+    expect(index.playlist(pl2.id)).toBe(playlist2);
+    expect(index.mix(m2.id)).toBe(mix2);
+    expect(index.likedTracks()).toBe(likedBefore);
+    expect(readTrack).not.toHaveBeenCalled();
+
+    // Affected compositions recompose cleanly.
+    expect(index.album(al1.id)).not.toBe(album1);
+    expect(index.playlist(pl1.id)).not.toBe(playlist1);
+    expect(index.mix(m1.id)).not.toBe(mix1);
+    expect(index.album(al1.id)!.discs[0]!.tracks[0]!.rating).toBe(5);
+
+    // Liking and unliking updates likedOrder incrementally without sorting all likes again.
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    index.putLike({ id: t1.id, key: syncTrackKey(t1), likedAt: '2026-11-02T00:00:00.000Z' });
+    expect(index.likedTracks()!.map(song => song.id)).toEqual([t3.id, t1.id, t2.id]);
+    index.dropLike(t1.id);
+    expect(index.likedTracks()!.map(song => song.id)).toEqual([t3.id, t2.id]);
+    index.patch(planChanges([{ kind: 'patch', entity: 'track', id: t1.id, fields: { liked: true } }]));
+    expect(index.likedTracks()!.map(song => song.id)).toEqual([t1.id, t3.id, t2.id]);
+    expect(sortSpy).not.toHaveBeenCalled();
+    sortSpy.mockRestore();
+    readTrack.mockRestore();
   });
 });

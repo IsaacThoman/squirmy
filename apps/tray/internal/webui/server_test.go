@@ -640,3 +640,44 @@ func TestLogsRedactedAndRelayNeedsURL(t *testing.T) {
 		t.Fatalf("relay config changed without a relay URL: %+v", sup.Config().Relay)
 	}
 }
+
+func TestStatusEndpointRefreshQuery(t *testing.T) {
+	srv, sup := newTestServer(t)
+
+	if err := os.WriteFile(filepath.Join(sup.Paths().BackupsDir, "sample.tar.gz"), make([]byte, 256), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	getStatus := func(path string) supervisor.Snapshot {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.BaseURL()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Tray-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, resp.StatusCode)
+		}
+		var snap supervisor.Snapshot
+		if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return snap
+	}
+
+	// Trigger background disk refresh via ?refresh=1 and wait for cached /api/status to reflect it.
+	_ = getStatus("/api/status?refresh=1")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap := getStatus("/api/status"); snap.DiskUsage.BackupsBytes == 256 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("/api/status did not reflect refreshed backup size; got %+v", getStatus("/api/status").DiskUsage)
+}

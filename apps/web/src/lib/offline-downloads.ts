@@ -1,7 +1,8 @@
-import { streamUrl, type ApiClient, type ExternalStorage } from '@squirmy/client-core'
-import { AlbumSummary, PlaylistSummary, TrackSummary, type Lyrics, type PlaybackDescriptor, type PlaybackQuery } from '@squirmy/contracts'
+import { streamUrl, type ApiClient } from '@squirmy/client-core/api-unvalidated'
+import type { ExternalStorage } from '@squirmy/client-core/external'
+import type { AlbumSummary, Lyrics, PlaybackDescriptor, PlaybackQuery, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { ActionError } from '@/api/errors'
-import { restoreIds, savedIds, type SavedIds } from '@/auth/external-storage'
+import { restoreIds, savedIds, type SavedIds } from '@/auth/external-ids'
 
 export const OFFLINE_AUDIO_CACHE = 'squirmy-offline-audio-v1'
 export const OFFLINE_META_DATABASE = 'squirmy-offline-meta-v1'
@@ -234,6 +235,8 @@ export class OfflineDownloadStore {
         if (!unique.length) throw new ActionError('There are no songs available to download.')
         await this.refresh()
         const cache = await this.storage.openCache()
+        await import('@/zod-config')
+        const { AlbumSummary, PlaylistSummary, TrackSummary } = await import('@squirmy/contracts')
         const summary = target.kind === 'album' ? { ...target, summary: AlbumSummary.parse(target.summary) }
           : target.kind === 'playlist' ? { ...target, summary: PlaylistSummary.parse(target.summary) }
             : { ...target, summary: TrackSummary.parse(target.summary) }

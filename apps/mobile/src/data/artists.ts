@@ -1,4 +1,5 @@
-import { ARTIST_SECTION_KEYS, type AlbumSummary, type ArtistDetail, type ArtistSectionKey, type ArtistSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts';
+import { ARTIST_SECTION_KEYS } from '@squirmy/contracts/runtime';
 import { findCached } from './albums';
 
 /** How long an artist page the server is still filling in (`detailPending`) keeps asking for more (`useFollowPending`). */

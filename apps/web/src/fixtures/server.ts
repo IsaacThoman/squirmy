@@ -1,7 +1,5 @@
-import {
-  defaultAudioFormats,
-  type AccountSecurity, type AppPassword, type AuthSession, type DeviceInfo, type HistoryImport, type JobQueueStats, type PublicShare, type ServerSettings, type ShareLink, type User, type UserSettings,
-} from '@squirmy/contracts'
+import { defaultAudioFormats } from '@squirmy/contracts/runtime'
+import type { AccountSecurity, AppPassword, AuthSession, DeviceInfo, HistoryImport, JobQueueStats, PublicShare, ServerSettings, ShareLink, User, UserSettings } from '@squirmy/contracts'
 
 const at = (iso: string) => `2026-11-${iso}:00.000Z`
 

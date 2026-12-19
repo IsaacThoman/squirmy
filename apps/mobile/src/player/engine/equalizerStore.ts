@@ -1,5 +1,5 @@
-import { EqualizerProfile } from '@squirmy/contracts';
-import { isParametricEqualizerProfile } from '@squirmy/contracts/runtime';
+import type { EqualizerProfile, ParametricFilter, ParametricFilterType } from '@squirmy/contracts';
+import { isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS } from '@squirmy/contracts/runtime';
 import { useSyncExternalStore } from 'react';
 import { accountItem } from '../../data/accountStorage';
 import { defaultEqualizer, readEqualizer, type EqualizerSetting } from './equalizer';
@@ -14,6 +14,84 @@ const listeners = new Set<() => void>();
 let state: State | undefined;
 let preview: EqualizerSetting | null = null;
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const labelPattern = /^[^\p{Cc}\p{Cs}]+$/u;
+const filterTypes = new Set<string>(['peaking', 'lowshelf', 'highshelf']);
+
+function inRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function parseLabel(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length >= 1 && trimmed.length <= maxLength && labelPattern.test(trimmed) ? trimmed : null;
+}
+
+function parseParametricFilter(raw: unknown): ParametricFilter | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { type, frequencyHz, gainDb, q, enabled } = raw as Record<string, unknown>;
+  if (typeof type !== 'string' || !filterTypes.has(type)) return null;
+  if (!inRange(frequencyHz, 10, 24_000) || !inRange(gainDb, -24, 24) || !inRange(q, 0.1, 20)) return null;
+  if (enabled !== undefined && typeof enabled !== 'boolean') return null;
+  return {
+    type: type as ParametricFilterType,
+    frequencyHz,
+    gainDb,
+    q,
+    ...(typeof enabled === 'boolean' ? { enabled } : {}),
+  };
+}
+
+function parseEqualizerProfile(raw: unknown): EqualizerProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.id !== 'string' || !uuidPattern.test(record.id)) return null;
+  const name = parseLabel(record.name, 60);
+  if (name === null) return null;
+  if (record.mode === 'parametric') {
+    if (!Array.isArray(record.filters) || record.filters.length > MAX_PARAMETRIC_FILTERS) return null;
+    const filters: ParametricFilter[] = [];
+    for (const item of record.filters) {
+      const filter = parseParametricFilter(item);
+      if (!filter) return null;
+      filters.push(filter);
+    }
+    const preampDb = record.preampDb;
+    if (preampDb !== null && !inRange(preampDb, -24, 12)) return null;
+    let source: string | null | undefined;
+    if (record.source === null) {
+      source = null;
+    } else if (record.source !== undefined) {
+      const parsedSource = parseLabel(record.source, 80);
+      if (parsedSource === null) return null;
+      source = parsedSource;
+    }
+    return {
+      id: record.id,
+      name,
+      mode: 'parametric',
+      filters,
+      preampDb,
+      ...(source !== undefined ? { source } : {}),
+    };
+  }
+  if (!Array.isArray(record.bandsDb) || record.bandsDb.length !== 10 || !record.bandsDb.every(gain => inRange(gain, -12, 12))) return null;
+  const preampDb = record.preampDb;
+  if (preampDb !== null && !inRange(preampDb, -12, 6)) return null;
+  return { id: record.id, name, bandsDb: [...record.bandsDb], preampDb };
+}
+
+function parseEqualizerProfiles(raw: unknown[]): EqualizerProfile[] {
+  const parsed: EqualizerProfile[] = [];
+  for (const item of raw) {
+    const profile = parseEqualizerProfile(item);
+    if (!profile) return [];
+    parsed.push(profile);
+  }
+  return parsed;
+}
+
 function read(account: string | null): State {
   const saved = account && accountItem<Preferences>('equalizerOutputs', account).read();
   const devices = saved && Array.isArray(saved.devices) ? saved.devices.filter(device =>
@@ -21,9 +99,8 @@ function read(account: string | null): State {
     && typeof device.color === 'string' && /^#[0-9a-f]{6}$/i.test(device.color),
   ).map(device => ({ ...device, setting: readEqualizer(device.setting) })) : [];
   const rawProfiles = saved && Array.isArray(saved.profiles) && saved.profiles.length > 0 ? saved.profiles : null;
-  const profiles = rawProfiles ? EqualizerProfile.array().safeParse(rawProfiles) : null;
   return {
-    account, port: null, devices, profiles: profiles?.success ? profiles.data : [],
+    account, port: null, devices, profiles: rawProfiles ? parseEqualizerProfiles(rawProfiles) : [],
     fallback: readEqualizer(saved ? saved.fallback : legacy.read()),
   };
 }

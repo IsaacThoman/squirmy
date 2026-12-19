@@ -38,7 +38,8 @@ export function TrackInfoScreen() {
   });
   const router = useRouter();
   const analysis = analysisLine(useTrackSonic(track?.id).data);
-  useMenuKey(useIsFocused(), () => router.back());
+  const close = () => { if (router.canGoBack()) router.back(); };
+  useMenuKey(useIsFocused(), close);
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
@@ -68,7 +69,7 @@ export function TrackInfoScreen() {
           </View>}
         </TVFocusGuideView>
         {note && <Text style={styles.note}>{note}</Text>}
-        <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={() => router.back()} /></View>
+        <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={close} /></View>
       </View>
     </Animated.View>
   </View>;
@@ -84,8 +85,11 @@ function Versions({ trackId, rows }: { trackId: string; rows: readonly VersionRo
   const pickVersion = useVersionPick();
   const [picking, setPicking] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const choose = (row: VersionRow) => {
     if (picking || row.picked) return;
     setPicking(row.key);

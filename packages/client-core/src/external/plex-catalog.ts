@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import {
-  ARTIST_SECTION_PREVIEW, MixSeed, PLAYLIST_NAME_MAX_LENGTH,
+  MixSeed,
   type AlbumDisc, type HomeSection, type LibraryQuery, type MixDetail, type TrackSummary,
 } from '@squirmy/contracts'
-import { ApiError, type ApiClient, type CallOptions } from '../api/client.js'
+import { ARTIST_SECTION_PREVIEW, PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
+import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { collectionArt, searchResults } from './helpers.js'
 import type { PlexApi } from './plex-api.js'
 import { genresOf, liked, plexDate, plexMetadata, ratingKey, type PlexItem } from './plex-metadata.js'

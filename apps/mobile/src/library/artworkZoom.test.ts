@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampZoom, contact, dismissesArtwork, fit, maxZoom, moveArtwork, originTransform, remainingTouches, startsDismissal, viewerLayout } from './artworkZoom';
+import { clampZoom, contact, dismissesArtwork, fit, maxZoom, moveArtwork, originTransform, remainingTouches, restingArtwork, startsDismissal, viewerLayout } from './artworkZoom';
 
 describe('viewerLayout', () => {
   it('fills a phone between its sides, above the caption', () => {
@@ -79,7 +79,23 @@ describe('moving artwork', () => {
     const zoomed = moveArtwork(fit, pinch(80, 475, 48), pinch(80, 475, 96), layout);
     const moved = moveArtwork(zoomed, finger(80, 475), finger(230, 310), layout);
     expect(moved).toEqual({ scale: 2, x: 270, y: -290 });
+    expect(restingArtwork(moved, layout.size)).toBe(moved);
     expect(moveArtwork(moved, finger(230, 310), finger(80, 475), layout)).toEqual(zoomed);
+  });
+
+  it('keeps a touched detail under the finger and settles the nearest edge on release', () => {
+    const start = { scale: 2.5, x: -180, y: 40 };
+    const moved = moveArtwork(start, finger(360, 350), finger(30, 350), layout);
+    expect(moved.x).toBe(-510);
+    expect(restingArtwork(moved, layout.size)).toEqual({ scale: 2.5, x: -375, y: 40 });
+    expect(restingArtwork({ scale: 2, x: 700, y: -800 }, layout.size)).toEqual({ scale: 2, x: 300, y: -300 });
+  });
+
+  it('lets another drag on the backdrop bring the picture back but never push it off screen', () => {
+    const corner = { scale: 2, x: -300, y: 300 };
+    const outside = finger(360, 100);
+    expect(moveArtwork(corner, outside, finger(20, 700), layout)).toEqual(corner);
+    expect(moveArtwork(corner, outside, finger(382, 80), layout)).toEqual({ ...corner, x: -278, y: 280 });
   });
 
   it('reverses immediately at maximum zoom', () => {
@@ -92,6 +108,7 @@ describe('moving artwork', () => {
     const offset = { scale: 2, x: 160, y: -100 };
     const last = moveArtwork(offset, pinch(160, 450, 160), pinch(160, 450, 80), layout);
     expect(last).toEqual({ scale: 1, x: 60, y: 0 });
+    expect(restingArtwork(last, layout.size)).toEqual(fit);
     expect(moveArtwork(fit, finger(100, 400), finger(150, 395), layout)).toEqual(fit);
   });
 });

@@ -1,5 +1,6 @@
 import { listedDevices, reconnectingText, type SessionMoveResult } from '@squirmy/client-core'
-import { queryKeys, type DeviceInfo } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { DeviceInfo } from '@squirmy/contracts'
 import { useQuery } from '@tanstack/react-query'
 import { AppWindow, Laptop, ListPlus, MonitorSpeaker, Smartphone, Speaker, Split, Tablet, Tv, Unlink2, Users, Watch } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { Id, IsoDateTime, page } from './common.js'
 import { FileDownloads } from './playback.js'
+export { APP_PASSWORD_LIMIT, DEFAULT_PENDING_MESSAGE, PASSKEY_LIMIT, RECOVERY_CODE_COUNT, pairingAlphabet } from './runtime.js'
 
 /**
  * `pending`: an account made by sign-up (or single sign-on) while the server's `newAccounts`
@@ -21,9 +22,6 @@ export type AssignableRole = z.infer<typeof AssignableRole>
  */
 export const NewAccounts = z.enum(['approval', 'open', 'off'])
 export type NewAccounts = z.infer<typeof NewAccounts>
-
-/** What a waiting account is told until the admin writes their own `pendingMessage`. */
-export const DEFAULT_PENDING_MESSAGE = 'An admin needs to approve your account before you can listen. This page opens the app as soon as they do.'
 
 export const Username = z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9._-]+$/, 'Letters, numbers, dots, dashes and underscores only')
 export const Password = z.string().min(8).max(200)
@@ -123,8 +121,6 @@ export type SignupRequest = z.infer<typeof SignupRequest>
 export const AuthResponse = z.object({ user: User, token: z.string() })
 export type AuthResponse = z.infer<typeof AuthResponse>
 
-/** Eight characters with ambiguous glyphs removed, with an optional dash when entered. */
-export const pairingAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 export const PairingUserCode = z.string().trim().toUpperCase()
   .regex(/^[2-9A-HJ-NP-Z]{4}-?[2-9A-HJ-NP-Z]{4}$/, 'Enter the eight characters shown on the TV.')
   .transform(code => code.replace('-', ''))
@@ -226,9 +222,6 @@ export type AppPassword = z.infer<typeof AppPassword>
 export const AppPasswordList = page(AppPassword)
 export type AppPasswordList = z.infer<typeof AppPasswordList>
 
-/** Most app passwords one account may hold. */
-export const APP_PASSWORD_LIMIT = 50
-
 /**
  * `currentPassword` is the account password: a borrowed session alone must not be able to
  * mint a credential that outlives it: leaving it out for an account with a password is
@@ -274,9 +267,6 @@ export type AuthSession = z.infer<typeof AuthSession>
 export const AuthSessionList = page(AuthSession)
 export type AuthSessionList = z.infer<typeof AuthSessionList>
 
-/** Recovery codes a new set holds. Each works once, in place of an authenticator code. */
-export const RECOVERY_CODE_COUNT = 10
-
 export const TwoFactorStatus = z.object({
   enabled: z.boolean(),
   enabledAt: IsoDateTime.nullable(),
@@ -293,9 +283,6 @@ export const SsoIdentity = z.object({
   lastUsedAt: IsoDateTime.nullable(),
 })
 export type SsoIdentity = z.infer<typeof SsoIdentity>
-
-/** Most passkeys one account may hold. */
-export const PASSKEY_LIMIT = 20
 
 /** A passkey of the account. The key itself stays on the device; the server keeps its public half. */
 export const Passkey = z.object({

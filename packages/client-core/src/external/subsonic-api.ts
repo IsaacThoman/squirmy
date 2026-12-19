@@ -1,7 +1,7 @@
 import { md5 } from '@noble/hashes/legacy.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { z } from 'zod'
-import { ApiError, type CallOptions, type FetchLike } from '../api/client.js'
+import { ApiError, type CallOptions, type FetchLike } from '../api/unvalidated.js'
 import type { ExternalAuth, ExternalLogin, ExternalOptions } from './types.js'
 
 type Parameter = string | number | boolean

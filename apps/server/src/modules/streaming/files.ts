@@ -26,6 +26,24 @@ export function streamSignal(response: ServerResponse): AbortSignal {
   return controller.signal
 }
 
+const REAL_BASE_TTL_MS = 30_000
+const REAL_BASE_MAX = 256
+const realBaseCache = new Map<string, { value: string; expiresAt: number }>()
+
+async function realBaseOf(base: string, fresh = false): Promise<{ value: string; fromCache: boolean }> {
+  const now = Date.now()
+  if (!fresh) {
+    const cached = realBaseCache.get(base)
+    if (cached && cached.expiresAt > now) return { value: cached.value, fromCache: true }
+  }
+  const value = await realpath(base)
+  if (!realBaseCache.has(base) && realBaseCache.size >= REAL_BASE_MAX) {
+    realBaseCache.delete(realBaseCache.keys().next().value!)
+  }
+  realBaseCache.set(base, { value, expiresAt: now + REAL_BASE_TTL_MS })
+  return { value, fromCache: false }
+}
+
 async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, rootPath?: string | null): Promise<string> {
   let rootLocation = rootPath
   if (rootLocation === undefined) {
@@ -43,8 +61,12 @@ async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, r
     throw error
   })
   if (real === null) return full
-  const realBase = await realpath(base)
-  if (!real.startsWith(realBase + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
+  let { value: realBase, fromCache } = await realBaseOf(base)
+  if (!real.startsWith(realBase + path.sep)) {
+    // Re-verify once if the cached root realpath may have gone stale after a symlink change.
+    if (fromCache) ({ value: realBase } = await realBaseOf(base, true))
+    if (!real.startsWith(realBase + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
+  }
   return real
 }
 

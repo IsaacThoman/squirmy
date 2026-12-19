@@ -1,5 +1,7 @@
-import { AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
-import { z } from 'zod'
+import type {
+  AlbumAvailability, AlbumRef, AlbumSummary, AlbumType, ArtistRef, ArtistSummary,
+  Artwork, PlaylistSummary, TrackAvailability, TrackSummary,
+} from '@squirmy/contracts'
 import { searchItemKey } from './search.js'
 
 /**
@@ -12,18 +14,110 @@ export type RecentSearch =
   | { type: 'track'; track: TrackSummary }
   | { type: 'playlist'; playlist: PlaylistSummary }
 
-let recentSearchSchema: z.ZodType<RecentSearch> | undefined
-function getRecentSearchSchema(): z.ZodType<RecentSearch> {
-  return recentSearchSchema ??= z.discriminatedUnion('type', [
-    z.object({ type: z.literal('artist'), artist: ArtistSummary }),
-    z.object({ type: z.literal('album'), album: AlbumSummary }),
-    z.object({ type: z.literal('track'), track: TrackSummary }),
-    z.object({ type: z.literal('playlist'), playlist: PlaylistSummary }),
-  ])
-}
-
 /** How many recently viewed results are kept. */
 export const RECENT_SEARCH_LIMIT = 20
+
+const UUID_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i
+const ALBUM_TYPES = new Set<string>(['album', 'ep', 'single', 'compilation', 'live', 'soundtrack', 'other'])
+const ALBUM_AVAILABILITIES = new Set<string>(['none', 'on_demand', 'partial', 'full'])
+const TRACK_AVAILABILITIES = new Set<string>(['none', 'on_demand', 'remote', 'server'])
+const COLLABORATOR_ROLES = new Set<string>(['add', 'edit'])
+
+type Obj = Record<string, unknown>
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
+const isNullableStr = (v: unknown): v is string | null => v === null || typeof v === 'string'
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
+const isNullableInt = (v: unknown): v is number | null => v === null || isInt(v)
+const isOptBool = (v: unknown): v is boolean | undefined => v === undefined || typeof v === 'boolean'
+
+function isArtwork(v: unknown): v is Artwork {
+  return isObj(v) && isUuid(v.id) && isNullableStr(v.color) && isNullableStr(v.thumbhash)
+}
+
+function isArtistRef(v: unknown): v is ArtistRef {
+  return isObj(v) && isUuid(v.id) && typeof v.name === 'string'
+}
+
+function isAlbumRef(v: unknown): v is AlbumRef {
+  return isObj(v) && isUuid(v.id) && typeof v.title === 'string' && (v.artwork === null || isArtwork(v.artwork))
+}
+
+function isArtistSummary(v: unknown): v is ArtistSummary {
+  return isObj(v)
+    && isUuid(v.id)
+    && isNullableStr(v.mbid)
+    && typeof v.name === 'string'
+    && (v.image === null || isArtwork(v.image))
+    && typeof v.inLibrary === 'boolean'
+    && isOptBool(v.liked)
+    && typeof v.blocked === 'boolean'
+}
+
+function isAlbumSummary(v: unknown): v is AlbumSummary {
+  return isObj(v)
+    && isUuid(v.id)
+    && isNullableStr(v.mbid)
+    && typeof v.title === 'string'
+    && typeof v.artistCredit === 'string'
+    && Array.isArray(v.artists) && v.artists.every(isArtistRef)
+    && isNullableInt(v.year)
+    && typeof v.type === 'string' && ALBUM_TYPES.has(v.type as AlbumType)
+    && (v.artwork === null || isArtwork(v.artwork))
+    && typeof v.availability === 'string' && ALBUM_AVAILABILITIES.has(v.availability as AlbumAvailability)
+    && isInt(v.trackCount)
+    && isInt(v.ownedTrackCount)
+    && isOptBool(v.liked)
+}
+
+function isTrackSummary(v: unknown): v is TrackSummary {
+  return isObj(v)
+    && isUuid(v.id)
+    && isNullableStr(v.mbid)
+    && typeof v.title === 'string'
+    && typeof v.artistCredit === 'string'
+    && Array.isArray(v.artists) && v.artists.every(isArtistRef)
+    && isInt(v.durationMs) && v.durationMs >= 0
+    && (v.album === null || isAlbumRef(v.album))
+    && isNullableInt(v.disc)
+    && isNullableInt(v.position)
+    && typeof v.availability === 'string' && TRACK_AVAILABILITIES.has(v.availability as TrackAvailability)
+    && typeof v.liked === 'boolean'
+    && (v.explicit === null || typeof v.explicit === 'boolean')
+    && (v.hasLyrics === null || typeof v.hasLyrics === 'boolean')
+    && typeof v.inLibrary === 'boolean'
+    && (v.rating === null || (isInt(v.rating) && v.rating >= 1 && v.rating <= 5))
+    && typeof v.blocked === 'boolean'
+}
+
+function isPlaylistSummary(v: unknown): v is PlaylistSummary {
+  return isObj(v)
+    && isUuid(v.id)
+    && typeof v.name === 'string'
+    && isNullableStr(v.description)
+    && isUuid(v.ownerId)
+    && typeof v.ownerName === 'string'
+    && typeof v.isPublic === 'boolean'
+    && isInt(v.trackCount)
+    && isInt(v.durationMs)
+    && Array.isArray(v.artworks) && v.artworks.every(isArtwork)
+    && typeof v.updatedAt === 'string'
+    && (v.folderId === undefined || v.folderId === null || isUuid(v.folderId))
+    && isOptBool(v.customCover)
+    && (v.collaboratorRole === undefined || v.collaboratorRole === null || (typeof v.collaboratorRole === 'string' && COLLABORATOR_ROLES.has(v.collaboratorRole)))
+}
+
+function isRecentSearch(v: unknown): v is RecentSearch {
+  if (!isObj(v)) return false
+  switch (v.type) {
+    case 'artist': return isArtistSummary(v.artist)
+    case 'album': return isAlbumSummary(v.album)
+    case 'track': return isTrackSummary(v.track)
+    case 'playlist': return isPlaylistSummary(v.playlist)
+    default: return false
+  }
+}
 
 /** `entry` first, without an earlier copy of it, at most `RECENT_SEARCH_LIMIT` long. */
 export function addRecentSearch(list: readonly RecentSearch[], entry: RecentSearch): RecentSearch[] {
@@ -45,11 +139,14 @@ export function parseRecentSearches(json: string | null | undefined): RecentSear
     return []
   }
   if (!Array.isArray(value) || value.length === 0) return []
-  const schema = getRecentSearchSchema()
-  return value.flatMap(entry => {
-    const parsed = schema.safeParse(entry)
-    return parsed.success ? [parsed.data] : []
-  }).slice(0, RECENT_SEARCH_LIMIT)
+  const result: RecentSearch[] = []
+  for (const entry of value) {
+    if (isRecentSearch(entry)) {
+      result.push(entry)
+      if (result.length >= RECENT_SEARCH_LIMIT) break
+    }
+  }
+  return result
 }
 
 /** Where an app keeps the list for one account. */

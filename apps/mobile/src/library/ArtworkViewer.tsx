@@ -14,7 +14,7 @@ import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { ArtworkSurface, createThemedStyles, radii } from '../theme';
 import { AlbumNavButton } from './AlbumButtons';
 import {
-  contact, dismissesArtwork, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, startsDismissal, viewerLayout,
+  contact, dismissesArtwork, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, restingArtwork, startsDismissal, viewerLayout,
   type Contact, type Rect,
 } from './artworkZoom';
 import { mosaicCovers } from './mosaic';
@@ -141,9 +141,11 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
       previous.value = null;
       if (dismissStart.value && !closing.value) pull.value = withTiming(0, zoomMotion);
       dismissStart.value = null;
-      // A pinch can reach 1× away from the center. Wait for release before returning to fit.
-      if (dragging.value && !closing.value && transform.value.scale <= 1.01) {
-        transform.value = withTiming(fit, zoomMotion);
+      // Keep the detail under the fingers throughout the drag, even if it moves past the center.
+      if (dragging.value && !closing.value) {
+        const current = transform.value;
+        const target = restingArtwork(current, size);
+        if (target !== current) transform.value = withTiming(target, zoomMotion);
       }
       dragging.value = false;
     },
@@ -227,8 +229,8 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
               style={[styles.art, { left: layout.left, top: layout.top, width: size, height: size }, artStyle]}>
               {mosaic
                 ? <CollectionCover item={item} size={size} radius={0} />
-                : image && <Image source={image.source} placeholder={loaded?.source ?? image.placeholder} placeholderContentFit="cover"
-                  contentFit="cover" cachePolicy="memory-disk" recyclingKey={artwork?.id} transition={180} accessible={false}
+                : image && <Image source={!shown && loaded ? loaded.source : image.source} placeholder={image.placeholder} placeholderContentFit="cover"
+                  contentFit="cover" cachePolicy="memory-disk" recyclingKey={artwork?.id} transition={shown ? 180 : 0} accessible={false}
                   style={StyleSheet.absoluteFill} />}
             </Animated.View>
             <Animated.View pointerEvents="none" style={[styles.caption, { top: layout.top + size + 18 }, chromeStyle]}>
@@ -252,7 +254,8 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   root: { flex: 1 },
-  art: { position: 'absolute', overflow: 'hidden', backgroundColor: colors.surface },
+  // Until the viewer draws its first image, leave the page's cover visible underneath.
+  art: { position: 'absolute', overflow: 'hidden' },
   caption: { position: 'absolute', left: gutter, right: gutter },
   captionText: { alignItems: 'center', gap: 3 },
   title: { color: colors.text, fontSize: 18, fontWeight: '700', letterSpacing: -0.3, textAlign: 'center' },

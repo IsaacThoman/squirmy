@@ -1,5 +1,6 @@
 import { streamUrl, type ApiClient, type ExternalBackend } from '@squirmy/client-core'
-import { API_PREFIX, type TrackSummary } from '@squirmy/contracts'
+import { API_PREFIX } from '@squirmy/contracts/runtime'
+import type { TrackSummary } from '@squirmy/contracts'
 import { ActionError } from '@/api/errors'
 
 const EXTENSIONS: Record<string, string> = {

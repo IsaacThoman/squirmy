@@ -427,10 +427,14 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       // While this phone is actively playing, keep its audio session held across
       // preparing -> ready -> resolvePlayback -> load and retry gaps so iOS does not
       // deactivate AVAudioSession or suspend the backgrounded app (e.g. in CarPlay).
+      let holdingAudioSession = false;
       let holdingBackgroundTime = false;
       const holdWhilePlaying = () => {
         const hold = backgroundHoldState(client.getSnapshot(), engine.getStatus());
-        engine.holdAudioSession(hold.audioSession);
+        if (hold.audioSession !== holdingAudioSession) {
+          holdingAudioSession = hold.audioSession;
+          engine.holdAudioSession(hold.audioSession);
+        }
         nowPlaying.hold(hold.entryId);
         if (hold.backgroundTime !== holdingBackgroundTime) {
           holdingBackgroundTime = hold.backgroundTime;
@@ -607,7 +611,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopHolding();
         stopHoldingEngine();
         stopRefreshing();
-        engine.holdAudioSession(false);
+        if (holdingAudioSession) {
+          holdingAudioSession = false;
+          engine.holdAudioSession(false);
+        }
         if (holdingBackgroundTime) {
           holdingBackgroundTime = false;
           void NowPlaying?.holdBackgroundTime(false);

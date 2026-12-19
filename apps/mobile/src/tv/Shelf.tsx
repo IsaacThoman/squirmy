@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { useCallback, type ReactElement } from 'react';
 import { FlatList, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { createInkStyles } from './ink';
 import { tv, type } from './theme';
@@ -6,7 +6,7 @@ import { tv, type } from './theme';
 type Props<T> = {
   title?: string;
   items: readonly T[];
-  keyOf: (item: T) => string;
+  keyOf: (item: T, index: number) => string;
   render: (item: T, index: number) => ReactElement;
   /** Room the focus lift needs above and below the tiles. */
   lift?: number;
@@ -19,6 +19,7 @@ type Props<T> = {
  */
 export function Shelf<T>({ title, items, keyOf, render, lift = 40, gap = tv.tileGap }: Props<T>) {
   const styles = useStyles();
+  const renderItem = useCallback(({ item, index }: { item: T; index: number }) => render(item, index), [render]);
   if (!items.length) return null;
   return <View style={styles.shelf}>
     {title ? <Text accessibilityRole="header" style={styles.title}>{title}</Text> : null}
@@ -27,7 +28,7 @@ export function Shelf<T>({ title, items, keyOf, render, lift = 40, gap = tv.tile
         horizontal
         data={items as T[]}
         keyExtractor={keyOf}
-        renderItem={({ item, index }) => render(item, index)}
+        renderItem={renderItem}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ paddingHorizontal: tv.gutter, paddingVertical: lift, gap }}
         style={styles.list}

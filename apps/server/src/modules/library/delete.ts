@@ -15,7 +15,7 @@
 import { readdir, rmdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { FETCHED_FOLDER, INCOMING_FOLDER } from '@squirmy/contracts'
-import { and, eq, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db, type Transaction } from '../../database/client.js'
 import { libraryRoots, mediaFiles } from '../../database/schema.js'
@@ -37,8 +37,108 @@ export type DeleteOptions = {
   tidy?: 'staging' | 'anywhere' | false
 }
 
+export type DeleteBatchOptions = DeleteOptions & {
+  /** Called when one file fails to unlink or validate; when provided, other files in the batch still proceed. */
+  onError?: (file: DeletedFile, error: unknown) => void
+}
+
 function report(error: unknown) {
   if (getConfig().LOG_LEVEL !== 'silent') console.error('[library]', error)
+}
+
+type RemovedRow = { file: DeletedFile; rootPath: string }
+
+/**
+ * Runs one catalog-locked deletion pass for `fileIds`. Any `ENOENT` on a root not in
+ * `verifiedRoots` is deferred so `openLibraryRoot()` runs outside `lockCatalog`.
+ */
+async function deletePass(
+  fileIds: readonly string[],
+  options: DeleteBatchOptions,
+  verifiedRoots: ReadonlySet<string>,
+): Promise<{ removed: RemovedRow[]; deferred: { fileId: string; rootPath: string }[] }> {
+  return db.transaction(async (tx) => {
+    // Ingest, matching and the purge relink and delete the same rows; take their lock first.
+    await lockCatalog(tx)
+    const rows = await tx.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles)
+      .innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
+      .where(and(inArray(mediaFiles.id, fileIds), sql`${mediaFiles.missingSince} is null`, eq(libraryRoots.mode, 'managed'), options.where))
+      .for('update', { of: mediaFiles })
+    if (rows.length === 0) return { removed: [], deferred: [] }
+
+    const removed: RemovedRow[] = []
+    const deferred: { fileId: string; rootPath: string }[] = []
+    for (const row of rows) {
+      try {
+        await options.beforeUnlink?.(tx, row.file)
+        try {
+          await unlink(path.join(row.rootPath, row.file.relPath))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          if (!verifiedRoots.has(row.rootPath)) {
+            deferred.push({ fileId: row.file.id, rootPath: row.rootPath })
+            continue
+          }
+        }
+        removed.push(row)
+      } catch (error) {
+        if (!options.onError) throw error
+        options.onError(row.file, error)
+      }
+    }
+
+    if (removed.length > 0) {
+      await tx.delete(mediaFiles).where(inArray(mediaFiles.id, removed.map((row) => row.file.id)))
+      for (const row of removed) await options.beforeOrphans?.(tx, row.file)
+      await removeOrphans(tx, {
+        albumIds: removed.map((row) => row.file.albumId),
+        releaseIds: removed.map((row) => row.file.releaseId),
+        recordingIds: removed.map((row) => row.file.recordingId),
+      })
+    }
+    return { removed, deferred }
+  })
+}
+
+async function finishRemovals(removed: readonly RemovedRow[], tidy: DeleteOptions['tidy']) {
+  if (removed.length === 0) return
+  if (removed.some((row) => !row.file.cached)) invalidateLibraryMedianGain()
+  if (tidy === false) return
+  const seen = new Set<string>()
+  for (const row of removed) {
+    const key = `${row.file.rootId}\0${path.posix.dirname(row.file.relPath)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    await tidyFolder(row.file.rootId, row.rootPath, row.file.relPath, tidy ?? 'staging').catch(report)
+  }
+}
+
+/**
+ * Deletes present files in managed roots from disk and the database in a single catalog-locked
+ * batch (plus a second pass outside the lock only for any `ENOENT` whose root availability
+ * needs verification).
+ */
+export async function deleteLibraryFiles(fileIds: readonly string[], options: DeleteBatchOptions = {}): Promise<DeletedFile[]> {
+  const uniqueIds = [...new Set(fileIds)]
+  if (uniqueIds.length === 0) return []
+  const verifiedRoots = new Set<string>()
+  const first = await deletePass(uniqueIds, options, verifiedRoots)
+  const removed = [...first.removed]
+
+  if (first.deferred.length > 0) {
+    const roots = [...new Set(first.deferred.map((item) => item.rootPath))]
+    await Promise.all(roots.map(async (rootPath) => {
+      if (await openLibraryRoot(rootPath, true)) verifiedRoots.add(rootPath)
+    }))
+    const retryIds = first.deferred.filter((item) => verifiedRoots.has(item.rootPath)).map((item) => item.fileId)
+    if (retryIds.length > 0) {
+      const second = await deletePass(retryIds, options, verifiedRoots)
+      removed.push(...second.removed)
+    }
+  }
+
+  await finishRemovals(removed, options.tidy)
+  return removed.map((row) => row.file)
 }
 
 /**
@@ -47,30 +147,8 @@ function report(error: unknown) {
  * and throws.
  */
 export async function deleteLibraryFile(fileId: string, options: DeleteOptions = {}): Promise<DeletedFile | null> {
-  const removed = await db.transaction(async (tx) => {
-    // Ingest, matching and the purge relink and delete the same rows; take their lock first.
-    await lockCatalog(tx)
-    const [row] = await tx.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles)
-      .innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
-      .where(and(eq(mediaFiles.id, fileId), sql`${mediaFiles.missingSince} is null`, eq(libraryRoots.mode, 'managed'), options.where))
-      .for('update', { of: mediaFiles })
-    if (!row) return null
-    await options.beforeUnlink?.(tx, row.file)
-    try {
-      await unlink(path.join(row.rootPath, row.file.relPath))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      if (!await openLibraryRoot(row.rootPath, true)) return null
-    }
-    await tx.delete(mediaFiles).where(eq(mediaFiles.id, fileId))
-    await options.beforeOrphans?.(tx, row.file)
-    await removeOrphans(tx, { albumIds: [row.file.albumId], releaseIds: [row.file.releaseId], recordingIds: [row.file.recordingId] })
-    return row
-  })
-  if (!removed) return null
-  if (!removed.file.cached) invalidateLibraryMedianGain()
-  if (options.tidy !== false) await tidyFolder(removed.file.rootId, removed.rootPath, removed.file.relPath, options.tidy ?? 'staging').catch(report)
-  return removed.file
+  const [deleted] = await deleteLibraryFiles([fileId], options)
+  return deleted ?? null
 }
 
 /**

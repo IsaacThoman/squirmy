@@ -58,6 +58,8 @@ export function MiniPlayer({ compact = false, native = false, card }: Pick<MiniP
     maxPointers: 1,
     onBegin: () => {
       'worklet';
+      // Start building the iOS overlay on touch down, before a tap releases or a pull activates.
+      if (motion.layout.value === 'idle') motion.layout.value = 'mounting';
       scheduleOnRN(resetMoved);
     },
     onActivate: (event) => {
@@ -81,6 +83,10 @@ export function MiniPlayer({ compact = false, native = false, card }: Pick<MiniP
       'worklet';
       const frame = motion.bubble.value;
       if (!pulling.value || !frame) return;
+      if (motion.layout.value !== 'ready') {
+        pullStart.value = event.translationY;
+        return;
+      }
       const moved = (pullStart.value - event.translationY) / travel(frame);
       motion.lead.value = Math.min(1, Math.max(0, startLead.value + moved));
       motion.follow.value = Math.min(1, Math.max(0, startFollow.value + moved));

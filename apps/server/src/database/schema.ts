@@ -751,6 +751,9 @@ export const mediaFiles = pgTable('media_files', {
   // Holdings only: which recordings a provider's collection covers.
   index('media_files_remote_recording').on(t.recordingId).where(sql`${t.remote}`),
   index('media_files_import').on(t.importId),
+  index('media_files_embedded_art').on(t.embeddedArtAssetId).where(sql`${t.embeddedArtAssetId} is not null`),
+  index('media_files_loudness_due').on(t.addedAt)
+    .where(sql`(${t.loudnessLufs} is null or ${t.decodedFrames} is null or ${t.decodedRate} is null) and ${t.probeError} is null and ${t.missingSince} is null and ${t.probeStage} >= 1`),
   check('media_files_remote_not_present', sql`${t.source} not like 'holding:%' or ${t.missingSince} is not null`),
 ])
 
@@ -1106,6 +1109,7 @@ export const plays = pgTable('plays', {
   index('plays_recording').on(t.recordingId),
   index('plays_album').on(t.albumId).where(sql`${t.albumId} is not null`),
   index('plays_user_album').on(t.userId, t.albumId, t.startedAt).where(sql`not skipped and ${t.albumId} is not null`),
+  index('plays_user_recording').on(t.userId, t.recordingId, t.startedAt.desc()).where(sql`not skipped`),
   // Most played and the daily picks read months of a user's completed taste plays: from the index alone.
   index('plays_user_completed').on(t.userId, t.startedAt, t.recordingId, t.albumId).where(sql`completed and not skipped and not exclude_from_taste`),
 ])

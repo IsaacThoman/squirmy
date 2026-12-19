@@ -24,16 +24,47 @@ private final class DecodedCovers: @unchecked Sendable {
   func clear() { cache.removeAllObjects() }
 }
 
+/// Decoded ThumbHash pixels and opaque UIImage placeholder, built off the main actor.
+final class DecodedThumbHash: Sendable {
+  let pixels: RGBAImage?
+  let image: UIImage?
+
+  init(pixels: RGBAImage?, image: UIImage?) {
+    self.pixels = pixels
+    self.image = image
+  }
+}
+
+/// NSCache synchronizes access. Views can read an already decoded ThumbHash without an actor hop.
+private final class DecodedThumbHashes: @unchecked Sendable {
+  private let cache: NSCache<NSString, DecodedThumbHash>
+
+  init() {
+    cache = NSCache()
+    cache.countLimit = 160
+  }
+
+  func entry(_ hash: String) -> DecodedThumbHash? { cache.object(forKey: hash as NSString) }
+
+  func insert(_ entry: DecodedThumbHash, for hash: String) {
+    cache.setObject(entry, forKey: hash as NSString)
+  }
+
+  func clear() { cache.removeAllObjects() }
+}
+
 /// Artwork's URL identifies the server (including its base path), asset, and served pixel size.
 /// Downloaded covers keep their original names inside the account-specific downloads directory.
 actor ArtworkLoader {
   static let shared = ArtworkLoader()
   private nonisolated let memory = DecodedCovers()
+  private nonisolated let thumbHashes = DecodedThumbHashes()
   private let cacheDirectory = URL.cachesDirectory.appendingPathComponent("artwork", isDirectory: true)
   private var keptDirectory: URL?
   private var keptBase: URL?
   private let session: URLSession
   private var fetching: [URL: Task<Data?, Never>] = [:]
+  private var decodingThumbHashes: [String: Task<DecodedThumbHash, Never>] = [:]
   private var generation: UInt64 = 0
   private var hasPruned = false
   private var writesSincePruning = 0
@@ -64,6 +95,23 @@ actor ArtworkLoader {
   }
 
   nonisolated func memoryImage(for url: URL) -> UIImage? { memory.image(url) }
+
+  nonisolated func memoryThumbHash(for hash: String) -> DecodedThumbHash? { thumbHashes.entry(hash) }
+
+  /// Decodes a ThumbHash off the main actor, coalescing concurrent callers for the same hash.
+  func thumbHash(_ hash: String) async -> DecodedThumbHash {
+    if let hit = thumbHashes.entry(hash) { return hit }
+    if let existing = decodingThumbHashes[hash] { return await existing.value }
+    let task = Task.detached(priority: .userInitiated) {
+      let pixels = ThumbHash.decode(base64: hash)
+      return DecodedThumbHash(pixels: pixels, image: pixels?.uiImage)
+    }
+    decodingThumbHashes[hash] = task
+    let decoded = await task.value
+    decodingThumbHashes[hash] = nil
+    thumbHashes.insert(decoded, for: hash)
+    return decoded
+  }
 
   private func keptFile(_ url: URL, base: URL) -> URL? {
     guard keptBase == nil || keptBase == base else { return nil }
@@ -206,6 +254,7 @@ actor ArtworkLoader {
     for task in fetching.values { task.cancel() }
     fetching.removeAll()
     memory.clear()
+    thumbHashes.clear()
   }
 
   func clear() {

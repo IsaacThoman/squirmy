@@ -322,7 +322,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.sup.SnapshotWithDisk())
+	if r.URL.Query().Get("refresh") == "1" {
+		writeJSON(w, http.StatusOK, s.sup.SnapshotWithDisk())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.sup.Snapshot())
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -852,6 +856,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
+	s.sup.Logs().Flush()
 	cfg := s.sup.Config()
 	if cfg.DatabaseURL != "" {
 		cfg.DatabaseURL = supervisor.Redact(cfg.DatabaseURL)
@@ -934,6 +939,7 @@ func (s *Server) handleOpenLogs(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
+	s.sup.Logs().Flush()
 	if err := s.OpenFolder(s.sup.Paths().LogsDir); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "open_failed", err.Error())
 		return

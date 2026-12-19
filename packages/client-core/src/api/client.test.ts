@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts'
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError, artworkUrl, createApiClient, type FetchLike, type FormDataLike, hostBackupDownloadUrl, hostDiagnosticsUrl, providerSettingErrors, streamUrl, type XhrLike } from './client.js'
+import { ApiError, artworkUrl, createApiClient, createUnvalidatedApiClient, type FetchLike, type FormDataLike, hostBackupDownloadUrl, hostDiagnosticsUrl, providerSettingErrors, streamUrl, type XhrLike } from './client.js'
 import { apiRoutes } from './routes.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
@@ -383,5 +383,30 @@ describe('streamUrl and host download URLs', () => {
     expect(hostBackupDownloadUrl('', 'backup 1.tar.gz')).toBe('/api/v1/admin/host/backups/backup%201.tar.gz')
     expect(hostDiagnosticsUrl('https://music.test/')).toBe('https://music.test/api/v1/admin/host/diagnostics')
     expect(hostDiagnosticsUrl('')).toBe('/api/v1/admin/host/diagnostics')
+  })
+})
+
+describe('createUnvalidatedApiClient', () => {
+  it('calls native routes, returns parsed JSON without Zod validation, and reports ApiError on failures', async () => {
+    const fetch = respond(200, { tracks: [{ id: 'unvalidated-id' }], requestedIds: [] })
+    const api = createUnvalidatedApiClient({ baseUrl: 'https://music.test/', fetch, getToken: () => 'tok', client: 'speaker' })
+    const result = await api.catalog.trackSummaries({ tracks: [{ id, albumId: null }] })
+    expect(result).toEqual({ tracks: [{ id: 'unvalidated-id' }], requestedIds: [] })
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe('https://music.test/api/v1/tracks/summaries')
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer tok', 'X-Squirmy-Client': 'speaker', 'X-Squirmy-Request': '1' })
+
+    const onUnauthorized = vi.fn()
+    const failing = createUnvalidatedApiClient({
+      baseUrl: '',
+      fetch: respond(401, { error: { code: 'unauthenticated', message: 'Sign in' } }),
+      onUnauthorized,
+    })
+    await expect(failing.auth.me()).rejects.toMatchObject({ status: 401, code: 'unauthenticated', message: 'Sign in' })
+    expect(onUnauthorized).toHaveBeenCalledOnce()
+
+    // Exposes the exact same route manifest as createApiClient.
+    const names = Object.entries(api).flatMap(([group, methods]) => Object.keys(methods).map(name => `${group}.${name}`))
+    expect(names.sort()).toEqual(Object.keys(apiRoutes).sort())
   })
 })

@@ -45,7 +45,7 @@ const material: Record<string, AndroidSymbol> = {
   'arrow.counterclockwise': 'undo', 'arrow.triangle.2.circlepath': 'autorenew',
   'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
   'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'calendar': 'calendar_month', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle',
-  'chevron.backward': 'chevron_left', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
+  'chevron.backward': 'chevron_left', 'chevron.forward': 'chevron_right', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
   'exclamationmark.triangle': 'warning', 'eye': 'visibility', 'eye.slash': 'visibility_off', 'folder': 'folder',
   'hand.raised': 'privacy_tip', 'paintbrush': 'palette',
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',

@@ -1,4 +1,4 @@
-import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { ArrowDownUp, CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
 import { useCallback } from 'react'
 import { Link } from 'react-router'
@@ -276,9 +276,11 @@ function PlaylistsFailed({ error, onRetry }: Failure) {
   )
 }
 
+const songsContext: PlaybackContext = { type: 'other', id: null, title: 'Songs' }
+
 /** Under All, the songs a search matched: what is played is these matches, from the one chosen. */
 function SongMatches({ tracks }: { tracks: TrackSummary[] }) {
-  const actions = useTrackActions(tracks, { type: 'other', id: null, title: 'Songs' })
+  const actions = useTrackActions(tracks, songsContext)
   return (
     <section aria-labelledby="library-songs" className="mt-8">
       <SectionHeader id="library-songs" title="Songs" className="mb-1" />
@@ -288,7 +290,7 @@ function SongMatches({ tracks }: { tracks: TrackSummary[] }) {
 }
 
 function Songs({ tracks, onPlay, onEndReached }: { tracks: TrackSummary[]; onPlay: (index: number) => void; onEndReached?: () => void }) {
-  const actions = useTrackActions(tracks, { type: 'other', id: null, title: 'Songs' }, { onPlay })
+  const actions = useTrackActions(tracks, songsContext, { onPlay })
   return <div className="-mx-2"><VirtualTrackList label="Songs" tracks={tracks} variant="compact" onEndReached={onEndReached} {...actions} /></div>
 }
 

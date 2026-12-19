@@ -1,4 +1,5 @@
-import { isParametricEqualizerProfile, type EqualizerProfile } from '@squirmy/contracts'
+import { isParametricEqualizerProfile } from '@squirmy/contracts/runtime'
+import type { EqualizerProfile } from '@squirmy/contracts'
 import { useSyncExternalStore } from 'react'
 import { CROSSFADE_SECONDS } from './engine/crossfade-engine'
 import { DEFAULT_EQUALIZER, FLAT, parseEqualizer, type Equalizer, type EqualizerCurve } from './engine/equalizer'

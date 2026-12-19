@@ -17,7 +17,7 @@ import { colors } from './theme';
 // Sheets and the devices panel opened from a restored route still get the tabs beneath them.
 export const unstable_settings = { anchor: '(tabs)' };
 
-void SplashScreen.preventAutoHideAsync();
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 const theme = { ...DarkTheme, colors: { ...DarkTheme.colors, background: colors.background, card: colors.background } };
 

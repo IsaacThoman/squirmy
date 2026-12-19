@@ -21,7 +21,7 @@ struct JamNowPlaying: View {
   @State private var showTranslation = true
   @State private var hasTranslation = false
 
-  private var track: TrackSummary? { client.summary(live.state.current) }
+  private var track: TrackSummary? { client.currentSummary }
   private var playing: Bool { live.state.playing && !live.state.stalled }
 
   var body: some View {

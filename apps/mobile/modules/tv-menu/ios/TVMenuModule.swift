@@ -1,9 +1,74 @@
 import ExpoModulesCore
 import UIKit
 
+/** Tracks open system context and button menus so JavaScript (such as idle return) knows when one is on screen. */
+private final class MenuVisibilityTracker {
+  static let shared = MenuVisibilityTracker()
+  private var openCount = 0
+  private var listeners: [UUID: (Bool) -> Void] = [:]
+
+  var isOpen: Bool { openCount > 0 }
+
+  func addListener(_ listener: @escaping (Bool) -> Void) -> UUID {
+    let id = UUID()
+    listeners[id] = listener
+    return id
+  }
+
+  func removeListener(_ id: UUID) {
+    listeners.removeValue(forKey: id)
+  }
+
+  func opened() {
+    let wasOpen = openCount > 0
+    openCount += 1
+    if !wasOpen { notify(true) }
+  }
+
+  func closed() {
+    let run = {
+      guard self.openCount > 0 else { return }
+      self.openCount -= 1
+      if self.openCount == 0 { self.notify(false) }
+    }
+    if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+  }
+
+  private func notify(_ open: Bool) {
+    for listener in listeners.values { listener(open) }
+  }
+}
+
 public class TVMenuModule: Module {
+  private var visibilityListener: UUID?
+
   public func definition() -> ModuleDefinition {
     Name("SquirmyTVMenu")
+    Events("menuOpenChanged")
+
+    OnCreate { [weak self] in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.visibilityListener = MenuVisibilityTracker.shared.addListener { [weak self] open in
+          self?.sendEvent("menuOpenChanged", ["open": open])
+        }
+      }
+    }
+
+    OnDestroy {
+      let id = self.visibilityListener
+      self.visibilityListener = nil
+      if let id {
+        DispatchQueue.main.async {
+          MenuVisibilityTracker.shared.removeListener(id)
+        }
+      }
+    }
+
+    Function("isMenuOpen") { () -> Bool in
+      if Thread.isMainThread { return MenuVisibilityTracker.shared.isOpen }
+      return DispatchQueue.main.sync { MenuVisibilityTracker.shared.isOpen }
+    }
 
     View(TVMenuView.self) {
       Events("onAction")
@@ -39,6 +104,9 @@ public class TVMenuModule: Module {
       Prop("enabled") { (view: TVButtonView, enabled: Bool?) in
         view.button.isEnabled = enabled ?? true
       }
+      OnViewDidUpdateProps { (view: TVButtonView) in
+        view.configure()
+      }
     }
   }
 }
@@ -65,10 +133,12 @@ struct MenuAction: Record {
  * a menu choice comes back as `onAction` with the action's id.
  */
 /** A menu entry, its submenus and inline groups included; `choose` gets the id of what was picked. */
-func menuElement(_ action: MenuAction, choose: @escaping (String) -> Void) -> UIMenuElement {
+func menuElement(_ action: MenuAction, choose: @escaping (String) -> Void) -> UIMenuElement? {
   let image = action.image.flatMap { UIImage(systemName: $0) }
-  if let children = action.children, !children.isEmpty || !action.inline {
-    return UIMenu(title: action.title, image: image, options: action.inline ? .displayInline : [], children: children.map { menuElement($0, choose: choose) })
+  if let children = action.children {
+    let elements = children.compactMap { menuElement($0, choose: choose) }
+    if action.inline && elements.isEmpty { return nil }
+    return UIMenu(title: action.title, image: image, options: action.inline ? .displayInline : [], children: elements)
   }
   let item = UIAction(title: action.title, image: image) { _ in choose(action.id) }
   if let subtitle = action.subtitle { item.subtitle = subtitle }
@@ -86,6 +156,7 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
   var actions: [MenuAction] = [] { didSet { attach() } }
   private lazy var interaction = UIContextMenuInteraction(delegate: self)
   private weak var host: UIView?
+  private var menuOpen = false
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -100,10 +171,18 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
   }
 
   deinit {
+    endMenu()
     host?.removeInteraction(interaction)
   }
 
+  private func endMenu() {
+    guard menuOpen else { return }
+    menuOpen = false
+    MenuVisibilityTracker.shared.closed()
+  }
+
   private func detach() {
+    endMenu()
     host?.removeInteraction(interaction)
     host = nil
   }
@@ -122,6 +201,7 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
   private func attach() {
     let target = actions.isEmpty || window == nil ? nil : focusable(in: self)
     if target === host, target != nil { return }
+    endMenu()
     host?.removeInteraction(interaction)
     host = target
     target?.addInteraction(interaction)
@@ -135,16 +215,62 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
     return nil
   }
 
-  private func element(_ action: MenuAction) -> UIMenuElement {
+  private func element(_ action: MenuAction) -> UIMenuElement? {
     menuElement(action) { [weak self] id in self?.onAction(["id": id]) }
   }
 
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-    guard !actions.isEmpty else { return nil }
+    let items = actions.compactMap(element)
+    guard !items.isEmpty else { return nil }
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       guard let self else { return nil }
-      return UIMenu(title: self.title, children: self.actions.map(self.element))
+      return UIMenu(title: self.title, children: self.actions.compactMap(self.element))
     }
+  }
+
+  func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+    guard !menuOpen else { return }
+    menuOpen = true
+    MenuVisibilityTracker.shared.opened()
+  }
+
+  func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+    endMenu()
+  }
+}
+
+private final class TrackedMenuButton: UIButton {
+  private var menuOpen = false
+
+  deinit {
+    endMenu()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { endMenu() }
+  }
+
+  func resetMenuState() {
+    endMenu()
+  }
+
+  private func endMenu() {
+    guard menuOpen else { return }
+    menuOpen = false
+    MenuVisibilityTracker.shared.closed()
+  }
+
+  override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+    super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+    guard !menuOpen else { return }
+    menuOpen = true
+    MenuVisibilityTracker.shared.opened()
+  }
+
+  override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+    super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+    endMenu()
   }
 }
 
@@ -155,17 +281,22 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
 final class TVButtonView: ExpoView {
   let onButtonPress = EventDispatcher()
   let onAction = EventDispatcher()
-  let button = UIButton(type: .system)
-  var title: String? { didSet { configure() } }
-  var systemImage: String? { didSet { configure() } }
-  var prominent = false { didSet { configure() } }
-  var selected = false { didSet { configure() } }
-  var tint: UIColor? { didSet { configure() } }
-  var actions: [MenuAction] = [] { didSet { configure() } }
+  let button: UIButton = TrackedMenuButton(type: .system)
+  var title: String?
+  var systemImage: String?
+  var prominent = false
+  var selected = false
+  var tint: UIColor?
+  var actions: [MenuAction] = []
+
+  override var accessibilityLabel: String? {
+    didSet { button.accessibilityLabel = accessibilityLabel ?? title }
+  }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = false
+    button.preferredMenuElementOrder = .fixed
     button.addAction(UIAction { [weak self] _ in self?.onButtonPress([:]) }, for: .primaryActionTriggered)
     addSubview(button)
     configure()
@@ -176,7 +307,7 @@ final class TVButtonView: ExpoView {
     button.frame = bounds
   }
 
-  private func configure() {
+  func configure() {
     var configuration = prominent || selected ? UIButton.Configuration.borderedProminent() : UIButton.Configuration.bordered()
     configuration.cornerStyle = .capsule
     configuration.title = title
@@ -191,19 +322,32 @@ final class TVButtonView: ExpoView {
     button.configuration = configuration
     // A toggle that is on: a lighter platter than a resting button's, with dark ink, as the
     // system's music app shows Autoplay on. Focused, it turns white like any other button.
-    button.configurationUpdateHandler = selected ? { button in
-      guard var configuration = button.configuration else { return }
-      configuration.baseBackgroundColor = button.isFocused ? .white : UIColor(white: 1, alpha: 0.62)
-      configuration.baseForegroundColor = UIColor(white: 0.07, alpha: 1)
-      button.configuration = configuration
-    } : nil
+    if selected {
+      button.configurationUpdateHandler = { button in
+        guard var configuration = button.configuration else { return }
+        configuration.baseBackgroundColor = button.isFocused ? .white : UIColor(white: 1, alpha: 0.62)
+        configuration.baseForegroundColor = UIColor(white: 0.07, alpha: 1)
+        button.configuration = configuration
+      }
+    } else if let tint {
+      button.configurationUpdateHandler = { button in
+        guard var configuration = button.configuration else { return }
+        // Keep resting tinted icons legible against the white focused platter on tvOS.
+        configuration.baseForegroundColor = button.isFocused ? UIColor(white: 0.07, alpha: 1) : tint
+        button.configuration = configuration
+      }
+    } else {
+      button.configurationUpdateHandler = nil
+    }
     button.setNeedsUpdateConfiguration()
     button.accessibilityLabel = accessibilityLabel ?? title
-    if actions.isEmpty {
+    let elements = actions.compactMap { menuElement($0) { [weak self] id in self?.onAction(["id": id]) } }
+    if elements.isEmpty {
+      (button as? TrackedMenuButton)?.resetMenuState()
       button.menu = nil
       button.showsMenuAsPrimaryAction = false
     } else {
-      button.menu = UIMenu(children: actions.map { menuElement($0) { [weak self] id in self?.onAction(["id": id]) } })
+      button.menu = UIMenu(children: elements)
       button.showsMenuAsPrimaryAction = true
     }
   }

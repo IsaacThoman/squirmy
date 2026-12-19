@@ -1,4 +1,4 @@
-import { dehydrate, type Query, type QueryClient, type QueryCacheNotifyEvent } from '@tanstack/react-query';
+import { dehydrate, hashKey, type Query, type QueryClient, type QueryCacheNotifyEvent } from '@tanstack/react-query';
 import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
 import { libraryStoreOf } from '../library-store/registry';
@@ -54,6 +54,16 @@ let pagesPending = false;
 /** Counts removals and switches, so an index still being read for an account that left is dropped. */
 let removals = 0;
 let stopOnDemand: (() => void) | null = null;
+/** Serializes cache persistence batches so saves, forgets and removals do not contend with reads. */
+let writeQueue: Promise<void> = Promise.resolve();
+/** Max kv-store writes/deletes in flight together per chunk. */
+const ioBatchSize = 8;
+
+function enqueueWrite(task: () => Promise<void>): Promise<void> {
+  const next = writeQueue.then(task, task);
+  writeQueue = next.catch(() => undefined);
+  return next;
+}
 
 /** The saved lists for `buster`; a value for another account, or too old, is removed. */
 async function readLists(buster: string): Promise<string[]> {
@@ -187,19 +197,25 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
     const saving = (query: Query) => shouldDehydrateQuery(query) && query.state.dataUpdatedAt > 0
       && !(query.queryKey[0] !== 'album' && store?.covers(query.queryKey));
     const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
-    const writes: Promise<unknown>[] = [];
     const listsPayload = lists.join('\n');
-    if (listsPayload !== lastListsWrite?.payload || timestamp - lastListsWrite.timestamp >= cacheMaxAgeMs) {
-      const writing = { payload: listsPayload, timestamp };
-      lastListsWrite = writing;
-      writes.push(Storage.setItemAsync(listsKey(buster), encodeSaved({ buster, timestamp }, lists)).catch(error => {
-        if (lastListsWrite === writing) lastListsWrite = undefined;
-        throw error;
-      }));
-    }
-    const account = saved;
-    if (withPages && account?.buster === buster) writes.push(writePages(account, pages, emptiedPages(queryClient), timestamp));
-    return Promise.all(writes);
+    const listsChanged = listsPayload !== lastListsWrite?.payload || timestamp - lastListsWrite.timestamp >= cacheMaxAgeMs;
+    const writingLists = listsChanged ? { payload: listsPayload, timestamp } : undefined;
+    const encodedLists = writingLists ? encodeSaved({ buster, timestamp }, lists) : undefined;
+    if (writingLists) lastListsWrite = writingLists;
+    const account = withPages && saved?.buster === buster ? saved : null;
+    const plan = account ? planPageWrite(account, pages, emptiedPages(queryClient), timestamp) : null;
+    if (!encodedLists && !plan) return Promise.resolve();
+    return enqueueWrite(async () => {
+      if (encodedLists) {
+        try {
+          await Storage.setItemAsync(listsKey(buster), encodedLists);
+        } catch (error) {
+          if (lastListsWrite === writingLists) lastListsWrite = undefined;
+          throw error;
+        }
+      }
+      if (account && plan) await commitPageWrite(account, plan);
+    });
   };
   const save = () => {
     clearTimeout(timer);
@@ -240,12 +256,20 @@ function emptiedPages(queryClient: QueryClient): Set<string> {
     .map(query => query.queryHash));
 }
 
+type PageWritePlan = {
+  changed: { hash: string; json: string }[];
+  dropped: string[];
+};
+
+function serializeIndex(account: SavedPages): string {
+  return JSON.stringify({ buster: account.buster, pages: [...account.index.values()].map(page => [page.hash, page.updatedAt, page.length]) });
+}
+
 /**
- * Writes the pages in memory whose data changed since they were written, and the index: the
- * pages in memory and those saved but not in memory (not opened this session, or let go of),
- * within the budget. One past the budget, or `emptied`, is removed.
+ * Updates the in-memory page index within the budget and returns what needs to be written or
+ * removed on disk, or null when nothing changed.
  */
-function writePages(account: SavedPages, pages: SavedQueries['pages'], emptied: ReadonlySet<string>, now: number): Promise<unknown> {
+function planPageWrite(account: SavedPages, pages: SavedQueries['pages'], emptied: ReadonlySet<string>, now: number): PageWritePlan | null {
   const inMemory = new Map(pages.map(page => [page.hash, page]));
   const candidates: SavedPage[] = [
     ...pages.map(page => ({ hash: page.hash, updatedAt: page.updatedAt, length: page.json.length })),
@@ -262,27 +286,61 @@ function writePages(account: SavedPages, pages: SavedQueries['pages'], emptied: 
   for (const page of changed) account.written.set(page.hash, page.updatedAt);
   for (const hash of dropped) account.written.delete(hash);
   account.index = new Map(kept.map(page => [page.hash, page]));
-  if (!indexChanged) return Promise.resolve();
-  const index = JSON.stringify({ buster: account.buster, pages: kept.map(page => [page.hash, page.updatedAt, page.length]) });
-  return Promise.all([
-    setAll(changed.map(page => [pageKey(account.buster, page.hash), page.json])),
-    removeAll(dropped.map(hash => pageKey(account.buster, hash))),
-  ]).then(() => Storage.setItemAsync(indexKey(account.buster), index));
+  if (!indexChanged) return null;
+  return { changed, dropped };
+}
+
+async function commitPageWrite(account: SavedPages, plan: PageWritePlan): Promise<void> {
+  if (plan.changed.length) await setAll(plan.changed.map(page => [pageKey(account.buster, page.hash), page.json]));
+  if (plan.dropped.length) await removeAll(plan.dropped.map(hash => pageKey(account.buster, hash)));
+  if (saved === account) await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
 }
 
 /**
- * Writes the pairs, a statement each, on the store's own connection. The store's `multiSet` and
+ * Writes pairs in bounded chunks on the store's own connection. The store's `multiSet` and
  * `multiRemove` take an exclusive transaction on a second connection, which fails with "database
- * is locked" whenever the first is writing too, as it is at every save (the lists): no page was
- * ever saved through them.
+ * is locked" whenever the first is writing too; bounded sequential chunks avoid unbatched storms
+ * that contend with `restorePages` and synchronous on-demand reads.
  */
-function setAll(pairs: readonly (readonly [string, string])[]): Promise<unknown> {
-  return Promise.all(pairs.map(([key, value]) => Storage.setItemAsync(key, value)));
+async function setAll(pairs: readonly (readonly [string, string])[]): Promise<void> {
+  for (let i = 0; i < pairs.length; i += ioBatchSize) {
+    await Promise.all(pairs.slice(i, i + ioBatchSize).map(([key, value]) => Storage.setItemAsync(key, value)));
+  }
 }
 
-/** Removes the keys a statement each, as `setAll` writes. */
-function removeAll(keys: readonly string[]): Promise<unknown> {
-  return Promise.all(keys.map(key => Storage.removeItemAsync(key)));
+/** Removes keys in bounded chunks, matching `setAll`. */
+async function removeAll(keys: readonly string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += ioBatchSize) {
+    await Promise.all(keys.slice(i, i + ioBatchSize).map(key => Storage.removeItemAsync(key)));
+  }
+}
+
+function dropSavedHashes(account: SavedPages, gone: readonly string[]): void {
+  if (!gone.length) return;
+  for (const hash of gone) {
+    account.index.delete(hash);
+    account.written.delete(hash);
+  }
+  const keys = gone.map(hash => pageKey(account.buster, hash));
+  void enqueueWrite(async () => {
+    await removeAll(keys);
+    if (saved === account) await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
+  }).catch(() => undefined);
+}
+
+/**
+ * Forgets the saved pages for these exact query keys without scanning or JSON-parsing every
+ * cached key hash.
+ */
+export function forgetSavedPageKeys(keys: readonly (readonly unknown[])[]): void {
+  const account = saved;
+  if (!account || !keys.length) return;
+  const gone: string[] = [];
+  for (const key of keys) {
+    const hash = hashKey(key);
+    if (account.index.has(hash)) gone.push(hash);
+  }
+  dropSavedHashes(account, gone);
 }
 
 /**
@@ -299,14 +357,7 @@ export function forgetSavedPages(matches: (queryKey: readonly unknown[]) => bool
       return false;
     }
   });
-  if (!gone.length) return;
-  for (const hash of gone) {
-    account.index.delete(hash);
-    account.written.delete(hash);
-  }
-  const index = JSON.stringify({ buster: account.buster, pages: [...account.index.values()].map(page => [page.hash, page.updatedAt, page.length]) });
-  void removeAll(gone.map(hash => pageKey(account.buster, hash)))
-    .then(() => Storage.setItemAsync(indexKey(account.buster), index)).catch(() => undefined);
+  dropSavedHashes(account, gone);
 }
 
 /** Pages still being read are dropped: the queries are about to be cleared for another account. */
@@ -320,8 +371,9 @@ export function stopRestoring(): void {
 
 /** Removes the library saved for `buster`, when the account is removed from the device. */
 export function removeCache(buster: string): void {
-  for (const key of [listsKey(buster), oldPagesKey(buster), indexKey(buster)]) void Storage.removeItemAsync(key).catch(() => undefined);
-  void Storage.getAllKeysAsync()
-    .then(keys => removeAll(keys.filter(key => key.startsWith(pagePrefix(buster)))))
-    .catch(() => undefined);
+  void enqueueWrite(async () => {
+    await removeAll([listsKey(buster), oldPagesKey(buster), indexKey(buster)]);
+    const keys = await Storage.getAllKeysAsync();
+    await removeAll(keys.filter(key => key.startsWith(pagePrefix(buster))));
+  }).catch(() => undefined);
 }

@@ -1,8 +1,8 @@
-import { hasSearchFacets, type SearchFacets, type SearchKind } from '@squirmy/contracts'
 import { ApiError, type ApiClient, type ArtistSongKind } from '@squirmy/client-core'
-import {
-  Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type CreateCustomMixRequest, type HomeResponse, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixDetail, type MixSeed,
-  type MixSnapshotRequest, type MixSummary, type Page, type TrackSummary, type UpdateCustomMixRequest, type UploaderFilter,
+import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
+import type {
+  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixSeed,
+  MixSnapshotRequest, MixSummary, Page, SearchFacets, SearchKind, TrackSummary, UpdateCustomMixRequest, UploaderFilter,
 } from '@squirmy/contracts'
 import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
@@ -24,8 +24,10 @@ export const isNotFound = (error: unknown) => error instanceof ApiError && error
  * does: it gets the same "Nothing here" without asking the server, which would refuse it as
  * an invalid request.
  */
+const UUID_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i
+
 function byId<T>(id: string, load: () => Promise<T>): Promise<T> {
-  return Id.safeParse(id).success ? load() : Promise.reject(new ApiError(404, 'not_found', 'Nothing has this id.'))
+  return UUID_RE.test(id) ? load() : Promise.reject(new ApiError(404, 'not_found', 'Nothing has this id.'))
 }
 
 /** Follows every cursor of a short list (playlists, wants) and returns all of it. */
@@ -273,9 +275,17 @@ export function useLikedMixes(enabled = true) {
   })
 }
 
-export function useWants(enabled = true) {
+export function useWants(
+  enabled: boolean | ((query: { state: { status: string } }) => boolean) = true,
+  options?: { retryOnMount?: boolean },
+) {
   const api = useApi()
-  return useQuery({ queryKey: queryKeys.wants(), queryFn: () => everything(cursor => api.userdata.wants({ cursor, limit: 200 })), enabled })
+  return useQuery({
+    queryKey: queryKeys.wants(),
+    queryFn: () => everything(cursor => api.userdata.wants({ cursor, limit: 200 })),
+    enabled,
+    retryOnMount: options?.retryOnMount,
+  })
 }
 
 export function useCachePins(enabled = true) {

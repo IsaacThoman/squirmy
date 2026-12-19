@@ -1,7 +1,7 @@
 import { albumPresentation, canFetch, headingTitle, searchContext, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { dismissKeyboard } from './keyboard';
@@ -716,7 +716,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     {!inBackRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
   </TitleRow>;
 
-  return <View style={styles.page}>
+  const nextList = (
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} groups={groups} songs={songList} showSongHeading={!showSongs}
       columns={columns} tileSize={tileSize} gap={gap} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
       top={top} contentTop={materialTabs ? 0 : contentTop} titleRow={inline ? inline.top + navButtonHeight : undefined} bottomInset={bottomInset} onOpen={onOpen}
@@ -758,6 +758,20 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           <Text style={styles.matchNote}>Open a mix and tap the heart to save it.</Text>}
         {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
+  );
+
+  // On a category or sort change a quick first page can arrive while the menu is still
+  // closing. Keep the old list visible and inert for that interval instead of flashing an
+  // empty snapshot and spinner. A slow response, an error or a real empty list shows as usual.
+  const previous = useRef<ReactElement | null>(null);
+  const waiting = !materialTabs && !showSearch && !offline && empty && active.isPending;
+  const waited = useAfter(waiting, 180);
+  const hold = waiting && !waited && previous.current !== null;
+  useLayoutEffect(() => {
+    if (!hold) previous.current = empty || materialTabs || showSearch ? null : nextList;
+  });
+  return <View style={styles.page} pointerEvents={hold ? 'none' : 'auto'} accessibilityElementsHidden={hold}>
+    {hold ? previous.current : nextList}
     {inline && titleRowView}
     {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
@@ -844,7 +858,11 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const searchSections = useMemo(() => visibleSearchSections(capabilities), [capabilities]);
   const searchScopes = useMemo(() => visibleSearchSections(capabilities, { titleCase: true }), [capabilities]);
   const searchInput = useRef<SearchHandle>(null);
-  const list = useSearchList(query, activeFilter, { acrossScopes: !materialTabs });
+  // The server returns no matches under two characters. Keeping that empty answer as the
+  // previous result would blank the landing page while the first real search is debounced.
+  const term = query.trim();
+  const active = [...term].length >= 2;
+  const list = useSearchList(active ? query : '', activeFilter, { acrossScopes: !materialTabs });
   const recents = useRecentSearches();
   const trackStore = useTrackStore();
   const genres = useGenres(fetchGenres);
@@ -875,9 +893,6 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   }, [navigation]);
   const scrollY = useTabScroll();
 
-  // The server answers nothing under two characters; keep what was searched before until a search can find something.
-  const term = query.trim();
-  const active = [...term].length >= 2;
   // iOS: the field has the keyboard.
   const [focused, setFocused] = useState(false);
   // iOS: the title row, where Home's and the Library's are.
@@ -897,6 +912,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const listItems = loading ? noItems : shown;
 
   const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
+  const searchTerm = useRef('');
+  searchTerm.current = listActive ? term : '';
+  const addRecent = recents.add;
   const songs = useMemo((): SongListProps => ({
     tracks, kind: 'Song', onTrackMenu: track => { dismissKeyboard(); onTrackMenu(track); },
     onRestart: dismissKeyboard,
@@ -905,19 +923,19 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       dismissKeyboard();
       const track = tracks[index]!;
       if (!track.album) return;
-      recents.add({ type: 'track', track });
+      addRecent({ type: 'track', track });
       onOpen(link('album', track.album.id));
     },
     onPlay: index => {
       dismissKeyboard();
       const track = tracks[index]!;
-      recents.add({ type: 'track', track });
+      addRecent({ type: 'track', track });
       // The song on its own: when it ends, autoplay goes on with music like it, not the rest of what was found.
       // A recent one played while a first search is awaited was not found by it.
       if (offline) trackStore.prime([track]);
-      actions.playTracks([track], { start: 0, context: searchContext(listActive ? term : '') });
+      actions.playTracks([track], { start: 0, context: searchContext(searchTerm.current) });
     },
-  }), [actions, link, listActive, offline, onOpen, onTrackMenu, recents, term, tracks, trackStore]);
+  }), [actions, addRecent, link, offline, onOpen, onTrackMenu, tracks, trackStore]);
 
   // What a row's menu does, reached through here so the menus need not change with every render.
   const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });

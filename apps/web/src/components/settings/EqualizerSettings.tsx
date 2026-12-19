@@ -1,5 +1,6 @@
 import { automaticParametricPreamp, profileResponsePoints } from '@squirmy/client-core'
-import { isParametricEqualizerProfile, queryKeys, type EqualizerProfileChange, type UserSettings } from '@squirmy/contracts'
+import { isParametricEqualizerProfile, queryKeys } from '@squirmy/contracts/runtime'
+import type { EqualizerProfileChange, UserSettings } from '@squirmy/contracts'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, FileUp, Headphones, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useId, useState } from 'react'
