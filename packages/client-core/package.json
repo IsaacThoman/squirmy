@@ -3,21 +3,35 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "license": "GPL-3.0-or-later",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./api-unvalidated": {
+      "types": "./dist/api/unvalidated.d.ts",
+      "import": "./dist/api/unvalidated.js",
+      "default": "./dist/api/unvalidated.js"
+    },
+    "./external": {
+      "types": "./dist/external/index.d.ts",
+      "import": "./dist/external/index.js",
+      "default": "./dist/external/index.js"
     },
     "./socket": {
       "types": "./dist/socket.d.ts",
-      "import": "./dist/socket.js"
+      "import": "./dist/socket.js",
+      "default": "./dist/socket.js"
     },
     "./autoeq": {
       "types": "./dist/autoeq/index.d.ts",
-      "import": "./dist/autoeq/index.js"
+      "import": "./dist/autoeq/index.js",
+      "default": "./dist/autoeq/index.js"
     }
   },
   "scripts": {

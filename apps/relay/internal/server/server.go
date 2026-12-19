@@ -110,12 +110,25 @@ func (s *Server) ReapIdleNow() ([]string, error) {
 	for slug := range s.tunnels {
 		active[slug] = true
 	}
-	reaped, err := s.store.ReapIdle(cutoff, active)
 	s.mu.RUnlock()
+
+	reaped, err := s.store.ReapIdle(cutoff, active)
 	if err != nil {
 		return nil, err
 	}
 	if len(reaped) > 0 {
+		var closeTunnels []*activeTunnel
+		s.mu.Lock()
+		for _, slug := range reaped {
+			if tun, ok := s.tunnels[slug]; ok {
+				delete(s.tunnels, slug)
+				closeTunnels = append(closeTunnels, tun)
+			}
+		}
+		s.mu.Unlock()
+		for _, tun := range closeTunnels {
+			tun.Close()
+		}
 		s.cfg.Logger.Info("reaped idle relay slugs", "count", len(reaped))
 	}
 	return reaped, nil

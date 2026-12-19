@@ -1,4 +1,4 @@
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import { applyChanges, queryMayContainEntities } from './apply-changes'

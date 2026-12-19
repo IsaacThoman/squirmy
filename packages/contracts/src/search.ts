@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, TrackCredit, TrackSummary } from './catalog.js'
 import { Id } from './common.js'
 import { PlaylistSummary } from './userdata.js'
+export { hasSearchFacets, isCatalogSearchKind } from './runtime.js'
 
 /** The kinds of result a search lists. */
 export const SearchKind = z.enum(['artist', 'album', 'track'])
@@ -9,7 +10,6 @@ export type SearchKind = z.infer<typeof SearchKind>
 
 export const SearchResultKind = z.enum([...SearchKind.options, 'playlist', 'lyrics', 'credits'])
 export type SearchResultKind = z.infer<typeof SearchResultKind>
-export const isCatalogSearchKind = (kind: SearchResultKind): kind is SearchKind => SearchKind.options.some((one) => one === kind)
 
 export const SearchFacets = z.object({
   /** Match a present source file. Hi-res means lossless with depth above 16 bits or rate above 48 kHz. */
@@ -19,8 +19,6 @@ export const SearchFacets = z.object({
   liked: z.stringbool().optional(),
 })
 export type SearchFacets = z.infer<typeof SearchFacets>
-
-export const hasSearchFacets = ({ quality, decade, liked }: SearchFacets) => Boolean(quality || decade || liked)
 
 export const SearchQuery = SearchFacets.extend({
   q: z.string().trim().min(1).max(200),

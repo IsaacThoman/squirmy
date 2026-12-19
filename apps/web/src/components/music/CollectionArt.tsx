@@ -1,6 +1,7 @@
 import { artTone, likedCoverTone, madeCoverCount, mixCoverName, mosaicCovers } from '@squirmy/client-core'
 import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { Heart } from 'lucide-react'
+import { halfSize } from '@/lib/artwork'
 import { cn } from '@/lib/utils'
 import { Cover } from './Cover'
 
@@ -20,10 +21,11 @@ const edge = 'pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring
 export function PlaylistCover({ artworks, name, size = 300, className }: { artworks: Artwork[]; name: string; size?: ArtSize; className?: string }) {
   const covers = mosaicCovers(artworks)
   if (covers.length >= 4) {
+    const tileSize = halfSize(size)
     return (
       // One hairline around the mosaic instead of one around each of its covers.
       <div className={cn('relative grid aspect-square shrink-0 grid-cols-2 overflow-hidden rounded-cover [&>*>[data-edge]]:hidden', className)}>
-        {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={size} className="rounded-none" />)}
+        {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={tileSize} className="rounded-none" />)}
         <span aria-hidden className={edge} />
       </div>
     )

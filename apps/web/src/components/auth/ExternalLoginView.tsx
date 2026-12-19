@@ -1,6 +1,7 @@
-import { ApiError, createExternalClient, loginExternal, startPlexLink, type ExternalAuth, type ExternalKind } from '@squirmy/client-core'
+import { ApiError } from '@squirmy/client-core/api-unvalidated'
+import type { ExternalAuth, ExternalKind, startPlexLink } from '@squirmy/client-core/external'
 import { ArrowLeft, Folder, KeyRound, Library, Link2, Server } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { errorMessage, type FormErrors } from '@/api/errors'
 import { createExternalFetch, externalServerLabel, normalizeExternalUrl } from '@/auth/external-url'
 import { Button } from '@/components/ui/button'
@@ -9,6 +10,24 @@ import { claimTabDevice, randomDeviceId } from '@/lib/device'
 import { cn } from '@/lib/utils'
 import { AuthFrame } from './AuthShell'
 import { PlexLinkView } from './PlexLinkView'
+
+type ExternalModule = typeof import('@squirmy/client-core/external')
+let cachedExternal: ExternalModule | null = null
+let pendingExternal: Promise<ExternalModule> | null = null
+
+function loadExternal(): Promise<ExternalModule> {
+  if (cachedExternal) return Promise.resolve(cachedExternal)
+  pendingExternal ??= (async () => {
+    await import('@/zod-config')
+    const mod = await import('@squirmy/client-core/external')
+    cachedExternal = mod
+    return mod
+  })().catch(error => {
+    pendingExternal = null
+    throw error
+  })
+  return pendingExternal
+}
 
 const quietLinkClass = 'rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring'
 
@@ -37,6 +56,10 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
   const [libraryStep, setLibraryStep] = useState<PendingLibrary | null>(null)
   const [link, setLink] = useState<Awaited<ReturnType<typeof startPlexLink>> | null>(null)
   const [linking, setLinking] = useState(false)
+  useEffect(() => {
+    // Warm the external adapter chunk while the user fills in their server details.
+    void loadExternal().catch(() => {})
+  }, [])
   const busy = pending || linking
   const usingApiKey = kind === 'subsonic' && authMode === 'apiKey'
   const usingToken = usingApiKey || kind === 'plex'
@@ -62,6 +85,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
     setErrors({})
     setLinking(true)
     try {
+      const { startPlexLink } = await loadExternal()
       setLink(await startPlexLink({ deviceId: (await claimTabDevice()).device.id, fetch: createExternalFetch('https://plex.tv') }))
     } catch (error) {
       setErrors({ form: error instanceof ApiError && error.status
@@ -84,11 +108,15 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
     setLibraryStep(null)
     if (current && (current.auth.account.kind === 'jellyfin' || current.auth.account.kind === 'emby')) {
       // Revoke the temporary session using the server's own authentication headers.
-      const api = createExternalClient({
-        ...current.auth, baseUrl: current.baseUrl, fetch: createExternalFetch(current.baseUrl),
-        randomUUID: randomDeviceId, storage: { get: () => null, set: () => {} },
-      })
-      void api.auth.logout().catch(() => {})
+      const revoke = (external: ExternalModule) => {
+        const api = external.createExternalClient({
+          ...current.auth, baseUrl: current.baseUrl, fetch: createExternalFetch(current.baseUrl),
+          randomUUID: randomDeviceId, storage: { get: () => null, set: () => {} },
+        })
+        void api.auth.logout().catch(() => {})
+      }
+      if (cachedExternal) revoke(cachedExternal)
+      else void loadExternal().then(revoke, () => {})
     }
   }
 
@@ -113,6 +141,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
     setErrors({})
     setPending(true)
     try {
+      const { loginExternal } = await loadExternal()
       const auth = await loginExternal(kind, {
         baseUrl: normalized.url,
         username: usingToken ? '' : username.trim(),

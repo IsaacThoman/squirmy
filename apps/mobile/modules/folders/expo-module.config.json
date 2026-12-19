@@ -1,10 +1,16 @@
 {
   "platforms": [
-    "apple"
+    "apple",
+    "android"
   ],
   "apple": {
     "modules": [
       "FoldersModule"
+    ]
+  },
+  "android": {
+    "modules": [
+      "com.squirmy.folders.FoldersModule"
     ]
   }
 }

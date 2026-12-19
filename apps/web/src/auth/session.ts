@@ -1,5 +1,6 @@
 import { ApiError, type ApiClient } from '@squirmy/client-core'
-import { queryKeys, type SetupStatus, type User } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { SetupStatus, User } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { createContext, useContext } from 'react'
 import { useApi } from '@/api/services'
@@ -9,10 +10,13 @@ export const setupStatusKey = queryKeys.setupStatus()
 export const externalSetupStatusKey = [...setupStatusKey, 'external'] as const
 const isAuthKey = (key: readonly unknown[]) => key.length === 1 && (key[0] === setupStatusKey[0] || key[0] === queryKeys.me()[0])
 
+export const setupStatusQuery = (api: ApiClient, external = false) => ({
+  queryKey: external ? externalSetupStatusKey : setupStatusKey,
+  queryFn: () => api.auth.setupStatus(),
+})
+
 export function useSetupStatus() {
-  const api = useApi()
-  const queryKey = useIsExternal() ? externalSetupStatusKey : setupStatusKey
-  return useQuery({ queryKey, queryFn: () => api.auth.setupStatus() })
+  return useQuery(setupStatusQuery(useApi(), useIsExternal()))
 }
 
 /** Whether the server has the wantlist on. Off (the default), the app shows no trace of it. */
@@ -65,29 +69,28 @@ export function setSigningOut(value: boolean) {
   signingOut = value
 }
 
+export const meQuery = (api: ApiClient, client: QueryClient, external = false) => ({
+  queryKey: queryKeys.me(),
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    // Only the Squirmy API can revoke a pending native session cookie.
+    if (!external && signOutPending()) {
+      await finishSignOut(api)
+      return null
+    }
+    return api.auth.me().catch((error: unknown) => {
+      if (!(error instanceof ApiError && error.status === 401)) throw error
+      // Signed in until now, so the server ended the session (signed out elsewhere, the
+      // password changed, the account disabled; the socket closing is what asks): sign-in says so.
+      // A cancelled account check can still finish after switching servers.
+      if (!signingOut && !signal.aborted) signedOut(client)
+      return null
+    })
+  },
+})
+
 /** The signed-in user, or null when signed out. */
 export function useMe() {
-  const api = useApi()
-  const client = useQueryClient()
-  const external = useIsExternal()
-  return useQuery({
-    queryKey: queryKeys.me(),
-    queryFn: async ({ signal }) => {
-      // Only the Squirmy API can revoke a pending native session cookie.
-      if (!external && signOutPending()) {
-        await finishSignOut(api)
-        return null
-      }
-      return api.auth.me().catch((error: unknown) => {
-        if (!(error instanceof ApiError && error.status === 401)) throw error
-        // Signed in until now, so the server ended the session (signed out elsewhere, the
-        // password changed, the account disabled; the socket closing is what asks): sign-in says so.
-        // A cancelled account check can still finish after switching servers.
-        if (!signingOut && !signal.aborted) signedOut(client)
-        return null
-      })
-    },
-  })
+  return useQuery(meQuery(useApi(), useQueryClient(), useIsExternal()))
 }
 
 /** Why sign-in is showing, when it is not the visitor's own doing. */

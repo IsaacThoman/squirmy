@@ -105,9 +105,13 @@ export function claimTabDevice(): Promise<TabDevice> {
     const base = webDevice()
     const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
     if (!locks) return { device: base, slot: 1 }
+    const nav = typeof performance === 'undefined'
+      ? undefined
+      : (performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)
+    const waitMs = nav?.type === 'reload' ? RELOAD_WAIT_MS : 0
     for (let slot = 1; ; slot += 1) {
       const id = slot === 1 ? base.id : `${base.id}-${slot}`
-      if (await hold(locks, `squirmy.device.${id}`, slot === 1 ? RELOAD_WAIT_MS : 0)) {
+      if (await hold(locks, `squirmy.device.${id}`, slot === 1 ? waitMs : 0)) {
         return { device: { ...base, id }, slot }
       }
     }

@@ -32,16 +32,40 @@ public class TVArtworkModule: Module {
  * follows the nearest focusable ancestor: a React Native `Pressable` around this view.
  */
 final class TVArtworkView: ExpoView {
+  private static let clippedCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 80
+    cache.totalCostLimit = 64 * 1024 * 1024
+    return cache
+  }()
+
   private let imageView = UIImageView()
   private var source: UIImage?
   private var loaded: String?
+  private var fetchingUri: String?
   private var operation: SDWebImageCombinedOperation?
   private var renderedSize: CGSize = .zero
+  private var renderedKey: NSString?
+  private var needsRender = false
+  /** Each render's number; a render that finishes after a newer one started is dropped. */
+  private var generation = 0
 
-  var uri: String? { didSet { if uri != oldValue { load() } } }
-  var cornerRadius: CGFloat = 0 { didSet { if cornerRadius != oldValue { render() } } }
-  var circle = false { didSet { if circle != oldValue { render() } } }
-  var placeholderColor = UIColor(white: 0.18, alpha: 1) { didSet { if placeholderColor != oldValue { render() } } }
+  var uri: String? {
+    didSet {
+      guard uri != oldValue else { return }
+      cancelLoad()
+      source = nil
+      loaded = nil
+      renderedKey = nil
+      generation += 1
+      imageView.image = nil
+      needsRender = true
+      setNeedsLayout()
+    }
+  }
+  var cornerRadius: CGFloat = 0 { didSet { if cornerRadius != oldValue { invalidateRender() } } }
+  var circle = false { didSet { if circle != oldValue { invalidateRender() } } }
+  var placeholderColor = UIColor(white: 0.18, alpha: 1) { didSet { if placeholderColor != oldValue { invalidateRender() } } }
   var liftsWithFocus = true {
     didSet {
 #if os(tvOS)
@@ -61,83 +85,169 @@ final class TVArtworkView: ExpoView {
     addSubview(imageView)
   }
 
+  deinit {
+    operation?.cancel()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      cancelLoad()
+      generation += 1
+      source = nil
+      loaded = nil
+      renderedKey = nil
+      imageView.image = nil
+      needsRender = true
+    } else if needsRender || imageView.image == nil {
+      needsRender = true
+      setNeedsLayout()
+    }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     imageView.frame = bounds
-    if bounds.size != renderedSize { render() }
+    if bounds.size != renderedSize {
+      renderedSize = bounds.size
+      renderedKey = nil
+      needsRender = true
+    }
+    guard needsRender, window != nil, bounds.width > 0, bounds.height > 0 else { return }
+    needsRender = false
+    updateArtwork()
   }
 
-  private func load() {
+  private func invalidateRender() {
+    renderedKey = nil
+    needsRender = true
+    setNeedsLayout()
+  }
+
+  private func cancelLoad() {
     operation?.cancel()
     operation = nil
-    guard let uri, let url = URL(string: uri) else {
-      source = nil
-      loaded = nil
-      render()
-      return
-    }
-    if loaded == uri, source != nil { return }
-    source = nil
-    render()
-    operation = SDWebImageManager.shared.loadImage(with: url, options: [.retryFailed], progress: nil) { [weak self] image, _, _, cacheType, _, _ in
-      guard let self, self.uri == uri, let image else { return }
-      self.source = image
-      self.loaded = uri
-      // A cover from memory appears at once; one from the network fades in over its color.
-      self.render(animated: cacheType != .memory)
+    fetchingUri = nil
+  }
+
+  private func showPlaceholder(radius: CGFloat) {
+    imageView.image = nil
+    imageView.backgroundColor = placeholderColor
+    imageView.layer.cornerRadius = radius
+    imageView.layer.cornerCurve = .circular
+  }
+
+  private func showImage(_ image: UIImage, key: NSString, animated: Bool) {
+    renderedKey = key
+    if animated {
+      UIView.transition(with: imageView, duration: 0.25, options: .transitionCrossDissolve) {
+        self.imageView.image = image
+        self.imageView.backgroundColor = nil
+        self.imageView.layer.cornerRadius = 0
+      }
+    } else {
+      imageView.backgroundColor = nil
+      imageView.layer.cornerRadius = 0
+      imageView.image = image
     }
   }
 
-  /** Each render's number; a render that finishes after a newer one started is dropped. */
-  private var generation = 0
+  private static func cacheKey(uri: String, size: CGSize, radius: CGFloat, circle: Bool, scale: CGFloat) -> NSString {
+    let width = Int((size.width * scale).rounded())
+    let height = Int((size.height * scale).rounded())
+    let corner = Int((radius * scale).rounded())
+    return "\(uri)|\(width)x\(height)|r\(corner)|\(circle ? 1 : 0)" as NSString
+  }
+
+  private func updateArtwork() {
+    let size = bounds.size
+    guard window != nil, size.width > 0, size.height > 0 else { return }
+    let radius = circle ? min(size.width, size.height) / 2 : cornerRadius
+    guard let uri, let url = URL(string: uri) else {
+      cancelLoad()
+      source = nil
+      loaded = nil
+      renderedKey = nil
+      generation += 1
+      showPlaceholder(radius: radius)
+      return
+    }
+    let scale = window?.screen.scale ?? UIScreen.main.scale
+    let key = Self.cacheKey(uri: uri, size: size, radius: radius, circle: circle, scale: scale)
+    if renderedKey == key, imageView.image != nil { return }
+    if let cached = Self.clippedCache.object(forKey: key) {
+      cancelLoad()
+      source = nil
+      loaded = uri
+      generation += 1
+      showImage(cached, key: key, animated: false)
+      return
+    }
+    if imageView.image == nil {
+      showPlaceholder(radius: radius)
+    }
+    if let source, loaded == uri {
+      renderClipped(source, uri: uri, size: size, radius: radius, circle: circle, scale: scale, key: key, animated: false)
+      return
+    }
+    guard operation == nil || fetchingUri != uri else { return }
+    cancelLoad()
+    fetchingUri = uri
+    operation = SDWebImageManager.shared.loadImage(with: url, options: [.retryFailed], progress: nil) { [weak self] image, _, _, cacheType, finished, _ in
+      guard let self, self.uri == uri, self.window != nil else { return }
+      if finished {
+        self.operation = nil
+        self.fetchingUri = nil
+      }
+      guard let image else { return }
+      self.source = image
+      self.loaded = uri
+      let currentSize = self.bounds.size
+      guard currentSize.width > 0, currentSize.height > 0 else {
+        self.needsRender = true
+        self.setNeedsLayout()
+        return
+      }
+      let currentRadius = self.circle ? min(currentSize.width, currentSize.height) / 2 : self.cornerRadius
+      let currentScale = self.window?.screen.scale ?? UIScreen.main.scale
+      let currentKey = Self.cacheKey(uri: uri, size: currentSize, radius: currentRadius, circle: self.circle, scale: currentScale)
+      // A cover from memory appears at once; one from the network fades in over its color.
+      self.renderClipped(image, uri: uri, size: currentSize, radius: currentRadius, circle: self.circle, scale: currentScale, key: currentKey, animated: cacheType != .memory)
+    }
+  }
 
   /**
    * Draws the cover into its shape off the main thread, as many covers load at once while a
-   * shelf scrolls, then shows it. `animated` fades a cover from the network in over its color.
+   * shelf scrolls, caches the clipped bitmap, releases `source`, and shows it.
    */
-  private func render(animated: Bool = false) {
-    let size = bounds.size
-    renderedSize = size
-    guard size.width > 0, size.height > 0 else { return }
+  private func renderClipped(_ source: UIImage, uri: String, size: CGSize, radius: CGFloat, circle: Bool,
+                             scale: CGFloat, key: NSString, animated: Bool) {
     generation += 1
     let current = generation
-    let source = self.source
     let color = placeholderColor
-    let radius = circle ? min(size.width, size.height) / 2 : cornerRadius
-    let round = circle
-    let scale = window?.screen.scale ?? UIScreen.main.scale
-    let draw = {
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let format = UIGraphicsImageRendererFormat.preferred()
       format.opaque = false
       format.scale = scale
       let rect = CGRect(origin: .zero, size: size)
-      return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-        let path = round ? UIBezierPath(ovalIn: rect) : UIBezierPath(roundedRect: rect, cornerRadius: radius)
+      let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        let path = circle ? UIBezierPath(ovalIn: rect) : UIBezierPath(roundedRect: rect, cornerRadius: radius)
         path.addClip()
         color.setFill()
         UIRectFill(rect)
-        if let source {
+        if source.size.width > 0, source.size.height > 0 {
           // Aspect fill, centred.
           let fill = max(size.width / source.size.width, size.height / source.size.height)
           let drawn = CGSize(width: source.size.width * fill, height: source.size.height * fill)
           source.draw(in: CGRect(x: (size.width - drawn.width) / 2, y: (size.height - drawn.height) / 2, width: drawn.width, height: drawn.height))
         }
       }
-    }
-    // The placeholder alone is cheap and shows at once; a cover is drawn in the background.
-    guard source != nil else {
-      imageView.image = draw()
-      return
-    }
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let image = draw()
+      let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? Int(size.width * scale * size.height * scale * 4)
+      Self.clippedCache.setObject(image, forKey: key, cost: cost)
       DispatchQueue.main.async {
-        guard let self, self.generation == current else { return }
-        if animated {
-          UIView.transition(with: self.imageView, duration: 0.25, options: .transitionCrossDissolve, animations: { self.imageView.image = image })
-        } else {
-          self.imageView.image = image
-        }
+        guard let self, self.generation == current, self.window != nil, self.uri == uri else { return }
+        self.source = nil
+        self.showImage(image, key: key, animated: animated)
       }
     }
   }

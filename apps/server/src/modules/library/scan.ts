@@ -164,11 +164,22 @@ class ScanWriter {
   }
 }
 
+const absentStatConcurrency = 24
+
 /** Of rows the walk did not see, those with nothing at their path now. */
 async function absent<T extends { relPath: string }>(rootPath: string, rows: readonly T[]): Promise<T[]> {
-  const gone = await Promise.all(rows.map((row) => stat(path.join(rootPath, row.relPath)).then(
-    () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR',
-  )))
+  if (rows.length === 0) return []
+  const gone = new Array<boolean>(rows.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(absentStatConcurrency, rows.length) }, async () => {
+    while (next < rows.length) {
+      const index = next++
+      const row = rows[index]!
+      gone[index] = await stat(path.join(rootPath, row.relPath)).then(
+        () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR',
+      )
+    }
+  }))
   return rows.filter((_, index) => gone[index])
 }
 

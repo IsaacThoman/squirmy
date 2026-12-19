@@ -1,4 +1,5 @@
-import { queryKeys, type AlbumDetail, type VersionPickRequest, type VersionPickType } from '@squirmy/contracts';
+import type { AlbumDetail, VersionPickRequest, VersionPickType } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { useSignedInApi } from '../account/AccountProvider';

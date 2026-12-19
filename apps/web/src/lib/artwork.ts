@@ -1,5 +1,6 @@
 import { artworkUrl } from '@squirmy/client-core'
-import { ART_SIZES, type ArtSize, type Artwork } from '@squirmy/contracts'
+import { ART_SIZES } from '@squirmy/contracts/runtime'
+import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { createContext, useContext } from 'react'
 import { thumbHashToDataURL } from 'thumbhash'
 
@@ -97,9 +98,16 @@ export function thumbhashUrl(hash: string): string | undefined {
   return url || undefined
 }
 
-/** The smallest size at least twice as large, for high-density screens; the largest when none is. */
+/** The next larger rendition for high-density screens; the largest when already at the top. */
 export function doubleSize(size: ArtSize): ArtSize {
-  return ART_SIZES.find(candidate => candidate >= size * 2) ?? ART_SIZES[ART_SIZES.length - 1]!
+  const index = ART_SIZES.indexOf(size)
+  return ART_SIZES[index >= 0 && index + 1 < ART_SIZES.length ? index + 1 : ART_SIZES.length - 1]!
+}
+
+/** One step smaller rendition (e.g. for a 2×2 mosaic quadrant); the smallest when already at the bottom. */
+export function halfSize(size: ArtSize): ArtSize {
+  const index = ART_SIZES.indexOf(size)
+  return ART_SIZES[index > 0 ? index - 1 : 0]!
 }
 
 type LoadedArtwork = {

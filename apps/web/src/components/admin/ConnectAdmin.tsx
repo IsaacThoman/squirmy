@@ -1,5 +1,6 @@
 import { formatBytes } from '@squirmy/client-core'
-import { queryKeys, type ConnectEndpoint, type ConnectInfo, type RelayState } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { ConnectEndpoint, ConnectInfo, RelayState } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Globe, KeyRound, Laptop, QrCode, RefreshCw, RotateCw, Wifi } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'

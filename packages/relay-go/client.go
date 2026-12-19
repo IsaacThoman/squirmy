@@ -23,6 +23,14 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
+const streamCopyBufferSize = 32 * 1024
+
+var streamCopyBufPool = sync.Pool{
+	New: func() any {
+		return new([streamCopyBufferSize]byte)
+	},
+}
+
 // State represents the connection lifecycle state of a relay client.
 type State string
 
@@ -536,19 +544,21 @@ func (c *Client) handleStream(ctx context.Context, stream *yamux.Stream) {
 	// Relay -> Local target (bytes in)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		_, _ = io.CopyBuffer(&countingWriter{w: localConn, counter: &c.bytesIn}, stream, buf)
-		// The relay only closes the yamux stream when the HTTP request or
-		// WebSocket session is completely finished or aborted; closing localConn
-		// ensures streaming responses (e.g. live transcodes) abort immediately.
+		buf := streamCopyBufPool.Get().(*[streamCopyBufferSize]byte)
+		defer streamCopyBufPool.Put(buf)
+		_, _ = io.CopyBuffer(&countingWriter{w: localConn, counter: &c.bytesIn}, stream, buf[:])
+		// The relay closes the yamux stream when the connection or WebSocket
+		// session finishes or aborts; closing localConn ensures streaming
+		// responses (e.g. live transcodes) abort immediately.
 		_ = localConn.Close()
 	}()
 
 	// Local target -> Relay (bytes out)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		_, _ = io.CopyBuffer(&countingWriter{w: stream, counter: &c.bytesOut}, localConn, buf)
+		buf := streamCopyBufPool.Get().(*[streamCopyBufferSize]byte)
+		defer streamCopyBufPool.Put(buf)
+		_, _ = io.CopyBuffer(&countingWriter{w: stream, counter: &c.bytesOut}, localConn, buf[:])
 		// Signal FIN on the yamux stream so the relay finishes reading cleanly.
 		_ = stream.Close()
 	}()

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { Lyrics } from '@squirmy/contracts'
-import { ApiError, type ApiClient } from '../api/client.js'
+import { ApiError, type ApiClient } from '../api/unvalidated.js'
 import { parseLrc } from '../lyrics.js'
 import { embyLyrics } from './emby-lyrics.js'
 import { externalPlayback } from './helpers.js'

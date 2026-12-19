@@ -32,6 +32,10 @@ const titles: Record<HomeMixSlug, string> = {
   rediscover: 'Rediscover',
 }
 
+export function homeMixTitle(slug: HomeMixSlug): string {
+  return titles[slug]
+}
+
 const fallbackDescriptions: Record<HomeMixSlug, string> = {
   'most-played': 'Your most played songs',
   rediscover: 'Songs you haven’t played in a while',
@@ -76,25 +80,16 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
 
 /** The user's most played tracks over the last 90 days, with when the most recent play occurred. */
 export const homeMostPlayedQuery = (userId: string) => sql`
-  with top as (
-    select p.recording_id as id, count(*) as plays, max(p.started_at) as "lastPlayed"
-    from plays p
-    join recordings r on r.id = p.recording_id
-    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
-      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
-    group by p.recording_id
-    order by count(*) desc, max(p.started_at) desc
-    limit ${HOME_MIX_LIMIT}
-  )
-  select top.id, latest.album_id as "albumId", top."lastPlayed"
-  from top
-  left join lateral (
-    select p.album_id from plays p
-    where p.user_id = ${userId} and ${tastePlay('p')} and p.recording_id = top.id
-      and p.started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
-    order by p.started_at desc limit 1
-  ) latest on true
-  order by top.plays desc, top."lastPlayed" desc`
+  select p.recording_id as id,
+    (array_agg(p.album_id order by p.started_at desc))[1] as "albumId",
+    max(p.started_at) as "lastPlayed"
+  from plays p
+  join recordings r on r.id = p.recording_id
+  where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
+    and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+  group by p.recording_id
+  order by count(*) desc, max(p.started_at) desc
+  limit ${HOME_MIX_LIMIT}`
 
 /** Up to four distinct covers from playable, unblocked tracks in play order. */
 export function mosaicArtworks(tracks: readonly TrackSummary[], blockedArtists: ReadonlySet<string>): Artwork[] {
@@ -152,7 +147,7 @@ async function resolveTracks(userId: string, slug: HomeMixSlug, requester: boole
   if (slug === 'most-played') {
     const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(homeMostPlayedQuery(userId))
     const tracks = rows.length ? await trackSummaries(userId, rows) : []
-    const blocked = await blockedRecordingsFor(userId, tracks.map((track) => track.id))
+    const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
     const latest = rows.reduce((max, row) => {
       const time = new Date(row.lastPlayed).getTime()
       return time > max ? time : max
@@ -165,7 +160,7 @@ async function resolveTracks(userId: string, slug: HomeMixSlug, requester: boole
   const [picks] = await db.select().from(homePicks).where(eq(homePicks.userId, userId))
   const refs = picks?.rediscover ?? []
   const tracks = refs.length ? await trackSummaries(userId, refs) : []
-  const blocked = await blockedRecordingsFor(userId, tracks.map((track) => track.id))
+  const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
   return {
     tracks: tracks.filter((track) => !track.blocked && !blocked.has(track.id) && !track.artists.some((artist) => blockedArtists.has(artist.id)) && playable(track, requester, allowsExplicit)).slice(0, HOME_MIX_LIMIT),
     generatedAt: picks?.generatedAt ?? EPOCH,

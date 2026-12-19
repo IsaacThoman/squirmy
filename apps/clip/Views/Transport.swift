@@ -16,11 +16,15 @@ struct JamTransport: View {
     let primary: CGFloat = layout.large ? 80 : layout.compact ? 56 : 66
     let skip: CGFloat = layout.large ? 34 : 27
     VStack(spacing: 0) {
-      TimelineView(.animation(minimumInterval: 1 / 8, paused: !running)) { tick in
-        JamSlider(value: client.position(at: tick.date), maximum: Double(entry?.durationMs ?? 0),
-                  label: "Playback Position", times: true, large: layout.large) { time in
-          if let entry { client.seek(time, ifEntryId: entry.id) }
-        }
+      JamProgressSlider(
+        version: live.version,
+        running: running,
+        rate: live.state.rate,
+        maximum: Double(entry?.durationMs ?? 0),
+        large: layout.large,
+        position: { client.position(at: $0) }
+      ) { time in
+        if let entry { client.seek(time, ifEntryId: entry.id) }
       }
       .id(entry?.id)
       .disabled(!client.connected || entry == nil)
@@ -140,15 +144,172 @@ struct JamPlayButton: View {
   }
 }
 
+/// Isolates the 8 Hz progress fill from the 1 Hz time labels so elapsed/remaining
+/// text does not format and re-layout at the bar's animation cadence.
+private struct JamProgressSlider: View {
+  let version: Int
+  let running: Bool
+  let rate: Double
+  let maximum: Double
+  let large: Bool
+  let position: (Date) -> Double
+  let commit: (Double) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @Environment(\.layoutDirection) private var direction
+  @GestureState private var active = false
+  @State private var start: Double?
+  @State private var point: JamScrub?
+  @State private var landing: Double?
+
+  private var overrideMs: Double? {
+    point.map { $0.fraction * maximum } ?? landing
+  }
+
+  private func clamped(_ ms: Double) -> Double {
+    min(max(0, ms), max(0, maximum))
+  }
+
+  private func liveFraction(at date: Date) -> Double {
+    guard maximum > 0 else { return 0 }
+    return clamped(overrideMs ?? position(date)) / maximum
+  }
+
+  var body: some View {
+    let rtl = direction == .rightToLeft
+    let stretch = (point?.stretch ?? 0) * (rtl ? -1 : 1)
+    let tickRunning = running && overrideMs == nil
+    let labelInterval = 1.0 / max(0.5, rate)
+    VStack(spacing: -1) {
+      GeometryReader { geometry in
+        let width = geometry.size.width
+        let length = width + abs(stretch)
+        Group {
+          if tickRunning {
+            TimelineView(.animation(minimumInterval: 1 / 8)) { tick in
+              track(length: length, fraction: liveFraction(at: tick.date))
+            }
+          } else {
+            track(length: length, fraction: liveFraction(at: Date()))
+          }
+        }
+        .frame(width: length, height: active ? 10 : 6)
+        .offset(x: rtl ? max(0, -stretch) : min(0, stretch))
+        .frame(width: width, height: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+          .updating($active) { _, state, _ in state = true }
+          .onChanged { gesture in
+            guard maximum > 0 else { return }
+            let current = liveFraction(at: Date())
+            let origin = start ?? current
+            start = origin
+            let next = JamScrub(start: origin, translation: gesture.translation.width, width: width, rtl: rtl)
+            if (next.fraction == 0 && current > 0) || (next.fraction == 1 && current < 1) {
+              UISelectionFeedbackGenerator().selectionChanged()
+            }
+            point = next
+          }
+          .onEnded { _ in
+            if let point { submit(point.fraction * maximum) }
+            release()
+          })
+      }
+      .frame(height: 44)
+      .padding(.vertical, -8)
+      Group {
+        if tickRunning {
+          TimelineView(.periodic(from: .now, by: labelInterval)) { tick in
+            timeLabels(shown: clamped(position(tick.date)))
+          }
+        } else {
+          timeLabels(shown: clamped(overrideMs ?? position(Date())))
+        }
+      }
+      .font((large ? Font.subheadline : .caption).monospacedDigit().weight(.semibold))
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      .lineLimit(1)
+      .foregroundStyle(.white.opacity(active ? 1 : 0.58))
+      .padding(.horizontal, 1)
+      .allowsHitTesting(false)
+    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
+    .onChange(of: active) { dragging in if !dragging { release() } }
+    .onChange(of: version) { _ in
+      if let landing, abs(position(Date()) - landing) < 1_500 { self.landing = nil }
+    }
+    .task(id: landing) {
+      guard landing != nil else { return }
+      try? await Task.sleep(for: .milliseconds(2500))
+      if !Task.isCancelled { landing = nil }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Playback Position")
+    .modifier(JamAccessibilityTime(active: voiceOver && tickRunning, interval: labelInterval) { date in
+      formatDuration(clamped(overrideMs ?? position(date)))
+    })
+    .accessibilityAdjustableAction { adjustment in
+      let current = clamped(overrideMs ?? position(Date()))
+      submit(min(max(0, current + (adjustment == .increment ? 10_000 : -10_000)), maximum))
+    }
+    .disabled(maximum <= 0)
+  }
+
+  private func track(length: CGFloat, fraction: Double) -> some View {
+    Capsule()
+      .fill(Color.white.opacity(0.36))
+      .overlay(alignment: .leading) {
+        Rectangle().fill(Color.white).frame(width: length * fraction)
+      }
+      .clipShape(Capsule())
+  }
+
+  private func timeLabels(shown: Double) -> some View {
+    HStack {
+      Text(formatDuration(shown))
+        .scaleEffect(active && !reduceMotion ? 1.12 : 1, anchor: .topLeading)
+      Spacer()
+      if maximum > 0 {
+        Text(formatRemaining(positionMs: shown, durationMs: maximum))
+          .scaleEffect(active && !reduceMotion ? 1.12 : 1, anchor: .topTrailing)
+      }
+    }
+  }
+
+  private func submit(_ next: Double) {
+    landing = next
+    commit(next)
+  }
+
+  private func release() {
+    start = nil
+    point = nil
+  }
+}
+
+private struct JamAccessibilityTime: ViewModifier {
+  let active: Bool
+  let interval: Double
+  let text: (Date) -> String
+
+  func body(content: Content) -> some View {
+    if active {
+      TimelineView(.periodic(from: .now, by: interval)) { tick in
+        content.accessibilityValue(text(tick.date))
+      }
+    } else {
+      content.accessibilityValue(text(Date()))
+    }
+  }
+}
+
 /// The 44pt interaction target takes 28pt in the layout, like TransportSlider.
 /// A drag sends one command on release, with a short optimistic hold until
-/// the host acknowledges the new time or volume.
+/// the host acknowledges the new volume.
 private struct JamSlider: View {
   let value: Double
   let maximum: Double
   let label: String
-  var times = false
-  var large = false
   let commit: (Double) -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.layoutDirection) private var direction
@@ -163,61 +324,42 @@ private struct JamSlider: View {
     let fraction = maximum > 0 ? shown / maximum : 0
     let rtl = direction == .rightToLeft
     let stretch = (point?.stretch ?? 0) * (rtl ? -1 : 1)
-    VStack(spacing: -1) {
-      GeometryReader { geometry in
-        let width = geometry.size.width
-        let length = width + abs(stretch)
-        Capsule()
-          .fill(Color.white.opacity(0.36))
-          .overlay(alignment: .leading) {
-            Rectangle().fill(Color.white).frame(width: length * fraction)
-          }
-          .clipShape(Capsule())
-          .frame(width: length, height: active ? 10 : 6)
-          .offset(x: rtl ? max(0, -stretch) : min(0, stretch))
-          .frame(width: width, height: 44, alignment: .leading)
-          .contentShape(Rectangle())
-          .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-            .updating($active) { _, state, _ in state = true }
-            .onChanged { gesture in
-              guard maximum > 0 else { return }
-              let origin = start ?? fraction
-              start = origin
-              let next = JamScrub(start: origin, translation: gesture.translation.width, width: width, rtl: rtl)
-              if (next.fraction == 0 && fraction > 0) || (next.fraction == 1 && fraction < 1) {
-                UISelectionFeedbackGenerator().selectionChanged()
-              }
-              point = next
-            }
-            .onEnded { _ in
-              if let point { submit(point.fraction * maximum) }
-              release()
-            })
-      }
-      .frame(height: 44)
-      .padding(.vertical, -8)
-      if times {
-        HStack {
-          Text(formatDuration(shown))
-            .scaleEffect(active && !reduceMotion ? 1.12 : 1, anchor: .topLeading)
-          Spacer()
-          if maximum > 0 {
-            Text(formatRemaining(positionMs: shown, durationMs: maximum))
-              .scaleEffect(active && !reduceMotion ? 1.12 : 1, anchor: .topTrailing)
-          }
+    GeometryReader { geometry in
+      let width = geometry.size.width
+      let length = width + abs(stretch)
+      Capsule()
+        .fill(Color.white.opacity(0.36))
+        .overlay(alignment: .leading) {
+          Rectangle().fill(Color.white).frame(width: length * fraction)
         }
-        .font((large ? Font.subheadline : .caption).monospacedDigit().weight(.semibold))
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .lineLimit(1)
-        .foregroundStyle(.white.opacity(active ? 1 : 0.58))
-        .padding(.horizontal, 1)
-        .allowsHitTesting(false)
-      }
+        .clipShape(Capsule())
+        .frame(width: length, height: active ? 10 : 6)
+        .offset(x: rtl ? max(0, -stretch) : min(0, stretch))
+        .frame(width: width, height: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+          .updating($active) { _, state, _ in state = true }
+          .onChanged { gesture in
+            guard maximum > 0 else { return }
+            let origin = start ?? fraction
+            start = origin
+            let next = JamScrub(start: origin, translation: gesture.translation.width, width: width, rtl: rtl)
+            if (next.fraction == 0 && fraction > 0) || (next.fraction == 1 && fraction < 1) {
+              UISelectionFeedbackGenerator().selectionChanged()
+            }
+            point = next
+          }
+          .onEnded { _ in
+            if let point { submit(point.fraction * maximum) }
+            release()
+          })
     }
+    .frame(height: 44)
+    .padding(.vertical, -8)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
     .onChange(of: active) { dragging in if !dragging { release() } }
     .onChange(of: value) { next in
-      if let landing, abs(next - landing) < (times ? 1_500 : 0.01) { self.landing = nil }
+      if let landing, abs(next - landing) < 0.01 { self.landing = nil }
     }
     .task(id: landing) {
       guard landing != nil else { return }
@@ -226,10 +368,9 @@ private struct JamSlider: View {
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(label)
-    .accessibilityValue(times ? formatDuration(shown) : shown.formatted(.percent.precision(.fractionLength(0))))
+    .accessibilityValue(shown.formatted(.percent.precision(.fractionLength(0))))
     .accessibilityAdjustableAction { adjustment in
-      let step: Double = times ? 10_000 : 0.1
-      submit(min(max(0, shown + (adjustment == .increment ? step : -step)), maximum))
+      submit(min(max(0, shown + (adjustment == .increment ? 0.1 : -0.1)), maximum))
     }
     .disabled(maximum <= 0)
   }

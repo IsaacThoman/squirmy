@@ -16,7 +16,7 @@ final class SharedEngine {
   static let clockNotification = Notification.Name("SquirmyAudioClockDidChange")
 
   /// What the playing bars hear (`PlayingBarsView`). Made with the process, so reading it never starts the engine.
-  let spectrum = SpectrumMeter()
+  let spectrum = SpectrumMeter(requireObserver: true)
 
   private let lock = NSLock()
   private var listeners: [UUID: (EngineEvent) -> Void] = [:]

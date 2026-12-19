@@ -897,6 +897,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const listItems = loading ? noItems : shown;
 
   const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
+  const searchTerm = useRef('');
+  searchTerm.current = listActive ? term : '';
+  const addRecent = recents.add;
   const songs = useMemo((): SongListProps => ({
     tracks, kind: 'Song', onTrackMenu: track => { dismissKeyboard(); onTrackMenu(track); },
     onRestart: dismissKeyboard,
@@ -905,19 +908,19 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       dismissKeyboard();
       const track = tracks[index]!;
       if (!track.album) return;
-      recents.add({ type: 'track', track });
+      addRecent({ type: 'track', track });
       onOpen(link('album', track.album.id));
     },
     onPlay: index => {
       dismissKeyboard();
       const track = tracks[index]!;
-      recents.add({ type: 'track', track });
+      addRecent({ type: 'track', track });
       // The song on its own: when it ends, autoplay goes on with music like it, not the rest of what was found.
       // A recent one played while a first search is awaited was not found by it.
       if (offline) trackStore.prime([track]);
-      actions.playTracks([track], { start: 0, context: searchContext(listActive ? term : '') });
+      actions.playTracks([track], { start: 0, context: searchContext(searchTerm.current) });
     },
-  }), [actions, link, listActive, offline, onOpen, onTrackMenu, recents, term, tracks, trackStore]);
+  }), [actions, addRecent, link, offline, onOpen, onTrackMenu, tracks, trackStore]);
 
   // What a row's menu does, reached through here so the menus need not change with every render.
   const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });

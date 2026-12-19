@@ -42,6 +42,31 @@ describe('applyGain', () => {
     const chunk = Buffer.concat([Buffer.from([0xff]), s32(400, -400), Buffer.from([0xff])]).subarray(1, -1)
     expect(read32(applyGain(chunk, wide, 0.5))).toEqual([200, -200])
   })
+
+  it('matches the unaligned DataView fallback bit-for-bit on aligned s32le and s16le chunks', () => {
+    const values32 = [0, 1, -1, 3, -3, 1234567, -1234567, 2_147_483_647, -2_147_483_648, 1_500_000_000]
+    const aligned32 = s32(...values32)
+    const unaligned32 = Buffer.concat([Buffer.from([0xaa]), aligned32, Buffer.from([0xbb])]).subarray(1, -1)
+    for (const gain of [0, 0.3333, 0.5, 1.5, 2.25]) {
+      expect(applyGain(aligned32, wide, gain).equals(applyGain(unaligned32, wide, gain))).toBe(true)
+      const f1 = { done: 1, frames: 4 }
+      const f2 = { done: 1, frames: 4 }
+      expect(applyGain(aligned32, wide, gain, f1).equals(applyGain(unaligned32, wide, gain, f2))).toBe(true)
+      expect(f1.done).toBe(f2.done)
+    }
+
+    const values16 = [0, 1, -1, 7, -7, 12345, -12345, 32_767, -32_768, 25_000]
+    const aligned16 = Buffer.alloc(values16.length * 2)
+    values16.forEach((v, i) => aligned16.writeInt16LE(v, i * 2))
+    const unaligned16 = Buffer.concat([Buffer.from([0xaa]), aligned16, Buffer.from([0xbb])]).subarray(1, -1)
+    for (const gain of [0, 0.3333, 0.5, 1.5, 2.25]) {
+      expect(applyGain(aligned16, narrow, gain).equals(applyGain(unaligned16, narrow, gain))).toBe(true)
+      const f1 = { done: 0, frames: 3 }
+      const f2 = { done: 0, frames: 3 }
+      expect(applyGain(aligned16, narrow, gain, f1).equals(applyGain(unaligned16, narrow, gain, f2))).toBe(true)
+      expect(f1.done).toBe(f2.done)
+    }
+  })
 })
 
 describe('planDecode', () => {

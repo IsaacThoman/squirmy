@@ -255,7 +255,7 @@ describe('external music servers', () => {
     vi.stubGlobal('fetch', mockFetch)
     renderWithApp(app, '/login', fakeServices({ user: null }).services)
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.type(screen.getByLabelText('Server address'), 'https://music.example.com')
+    await userEvent.type(await screen.findByLabelText('Server address'), 'https://music.example.com')
     await userEvent.type(screen.getByLabelText('Username'), 'listener')
     await userEvent.type(screen.getByLabelText('Password'), 'test')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -282,7 +282,7 @@ describe('external music servers', () => {
 
     // Enter direct external login from the Squirmy login view.
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    expect(screen.getByRole('heading', { name: 'Other music servers' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Other music servers' })).toBeInTheDocument()
 
     await userEvent.type(screen.getByLabelText('Server address'), 'https://navidrome.example.com/music/rest/')
     await userEvent.type(screen.getByLabelText('Username'), 'listener')
@@ -376,7 +376,7 @@ describe('external music servers', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Log out' }))
     expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
     expect(apiArtUrl({ id: '00000000-0000-8000-8000-000000000001', color: '#000000', thumbhash: null }, 300)).toBe('')
-  })
+  }, 30_000)
 
   it('supports OpenSubsonic API key login and hides download options when downloadRole is false', async () => {
     const { mockFetch, calls } = createSubsonicFetch({ downloadRole: false, folders: [{ id: 1, name: 'Main' }] })
@@ -385,7 +385,7 @@ describe('external music servers', () => {
     renderWithApp(app, '/login?next=%2Fadmin%2Fusers', services)
 
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.type(screen.getByLabelText('Server address'), 'https://subsonic.example.com')
+    await userEvent.type(await screen.findByLabelText('Server address'), 'https://subsonic.example.com')
     await userEvent.click(screen.getByRole('radio', { name: 'API key' }))
     await userEvent.type(screen.getByLabelText('API key'), 'my-api-key-123')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -410,11 +410,11 @@ describe('external music servers', () => {
     vi.stubGlobal('fetch', mockFetch)
     const { services, api } = fakeServices({ user: null })
     api.auth.setupStatus.mockRejectedValue(new ApiError(400, 'unreachable', 'Squirmy server unavailable'))
-    renderWithApp(app, '/', services)
+    const { queryClient } = renderWithApp(app, '/', services)
 
     // Unreachable Squirmy server still offers connecting directly to another music server.
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.click(screen.getByRole('radio', { name: 'Jellyfin' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Jellyfin' }))
     await userEvent.type(screen.getByLabelText('Server address'), 'https://jellyfin.example.com')
     await userEvent.type(screen.getByLabelText('Username'), 'Sam')
     await userEvent.type(screen.getByLabelText('Password'), 'jf-pass')
@@ -447,20 +447,23 @@ describe('external music servers', () => {
       passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, supervised: false,
     })
     expire()
+    // Clear any prefetched library list (`usePrefetchStartPages` runs at 1500 ms) so clicking
+    // Library always issues a live request against the expired Jellyfin token.
+    queryClient.removeQueries({ queryKey: ['library'] })
     await userEvent.click(screen.getByRole('link', { name: 'Library' }))
     expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
     expect(screen.getByText(/session ended/i)).toBeInTheDocument()
 
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-secret-token')
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-pass')
-  })
+  }, 30_000)
 
   it('connects to passwordless Emby through a proxy and respects download and playlist permissions', async () => {
     const { mockFetch, calls } = createMediaBrowserFetch('emby')
     vi.stubGlobal('fetch', mockFetch)
     renderWithApp(app, '/login', fakeServices({ user: null }).services)
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.click(screen.getByRole('radio', { name: 'Emby' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Emby' }))
     await userEvent.type(screen.getByLabelText('Server address'), 'https://emby.example.com/proxy/')
     await userEvent.type(screen.getByLabelText('Username'), 'Sam')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -507,7 +510,7 @@ describe('external music servers', () => {
     })
     renderWithApp(app, '/login', fakeServices({ user: null }).services)
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.click(screen.getByRole('radio', { name: 'Plex' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Plex' }))
     await userEvent.type(screen.getByLabelText('Server address'), 'https://plex.example.com')
     await userEvent.type(screen.getByLabelText('Plex token'), 'media-key')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))

@@ -178,6 +178,7 @@ describe('managed providers and provider settings', () => {
   afterAll(async () => {
     await acquisitionModule.stop!()
     await stopJobs()
+    await libraryModule.stop!()
     await supervisor.close()
     await app.close()
     await rm(libraryDir, { recursive: true, force: true })

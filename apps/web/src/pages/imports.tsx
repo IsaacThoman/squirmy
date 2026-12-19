@@ -3,7 +3,8 @@
  * admin pages; most visits never open them.
  */
 import { ApiError } from '@squirmy/client-core'
-import { queryKeys, type Import } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { Import } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, FolderUp, Upload as UploadIcon } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'

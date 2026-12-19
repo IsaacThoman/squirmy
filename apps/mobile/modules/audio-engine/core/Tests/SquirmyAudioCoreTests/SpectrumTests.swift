@@ -108,4 +108,77 @@ final class SpectrumTests: XCTestCase {
     XCTAssertEqual(levels.count, 6)
     XCTAssertTrue(levels.allSatisfy { (0...1).contains($0) })
   }
+
+  func testRingBufferWrapsCleanlyPastCapacityAndTruncatesOnFlush() {
+    let meter = SpectrumMeter()
+    // Feed 1,200 hops (> 1,024 capacity): first 1,100 hops of bass, then 100 hops of treble.
+    let bassChunk = tone(70, rate: rate, seconds: Double(SpectrumMeter.hop) / rate)
+    let trebleChunk = tone(8_000, rate: rate, seconds: Double(SpectrumMeter.hop) / rate)
+    var frame: Int64 = 0
+    for step in 0..<1_200 {
+      let chunk = step < 1_100 ? bassChunk : trebleChunk
+      meter.analyze(chunk[...], at: frame, sampleRate: rate)
+      frame += Int64(SpectrumMeter.hop)
+    }
+    // Oldest frames were overwritten by the circular ring buffer.
+    meter.setClock(frame: Double(SpectrumMeter.hop * 50), rate: 1, sampleRate: rate, at: 0)
+    XCTAssertNil(meter.levels(at: 0))
+    // Retained bass region before treble starts.
+    meter.setClock(frame: Double(SpectrumMeter.hop * 1_050), rate: 1, sampleRate: rate, at: 0)
+    XCTAssertEqual(meter.levels(at: 0).map { $0[0] > $0[5] }, true)
+    // Latest treble region after wraparound.
+    meter.setClock(frame: Double(SpectrumMeter.hop * 1_180), rate: 1, sampleRate: rate, at: 0)
+    XCTAssertEqual(meter.levels(at: 0).map { $0[5] > $0[0] }, true)
+
+    // Flush truncation while wrapped: replace from hop 1,100 onward with bass again.
+    let cut = Int64(SpectrumMeter.hop * 1_100)
+    var replaceFrame = cut
+    for _ in 0..<10 {
+      meter.analyze(bassChunk[...], at: replaceFrame, sampleRate: rate)
+      replaceFrame += Int64(SpectrumMeter.hop)
+    }
+    meter.setClock(frame: Double(cut + Int64(SpectrumMeter.hop * 6)), rate: 1, sampleRate: rate, at: 0)
+    XCTAssertEqual(meter.levels(at: 0).map { $0[0] > $0[5] }, true)
+    // Future frames past the replaced region were dropped by the flush.
+    meter.setClock(frame: Double(SpectrumMeter.hop * 1_180), rate: 1, sampleRate: rate, at: 0)
+    XCTAssertNil(meter.levels(at: 0))
+  }
+
+  func testObserverGatingSkipsAnalysisWithoutObserversAndResumesWhenObserved() {
+    let meter = SpectrumMeter(requireObserver: true)
+    let bass = tone(70, rate: rate, seconds: 1)
+    let treble = tone(8_000, rate: rate, seconds: 1)
+
+    // No observers: analysis is skipped and levels stay nil.
+    meter.analyze(bass[...], at: 0, sampleRate: rate)
+    meter.setClock(frame: 24_000, rate: 1, sampleRate: rate, at: 100)
+    XCTAssertNil(meter.levels(at: 100))
+
+    // First observer attaches: subsequent analysis populates levels.
+    meter.beginObserving()
+    meter.analyze(bass[...], at: 48_000, sampleRate: rate)
+    meter.setClock(frame: 72_000, rate: 1, sampleRate: rate, at: 100)
+    XCTAssertEqual(meter.levels(at: 100).map { $0[0] > $0[5] }, true)
+
+    // Multiple observers: detaching one leaves analysis active.
+    meter.beginObserving()
+    meter.endObserving()
+    meter.analyze(treble[...], at: 96_000, sampleRate: rate)
+    meter.setClock(frame: 120_000, rate: 1, sampleRate: rate, at: 100)
+    XCTAssertEqual(meter.levels(at: 100).map { $0[5] > $0[0] }, true)
+
+    // Last observer detaches (plus a defensive extra decrement): clears buffered levels and skips analysis.
+    meter.endObserving()
+    meter.endObserving()
+    XCTAssertNil(meter.levels(at: 100))
+    meter.analyze(bass[...], at: 144_000, sampleRate: rate)
+    meter.setClock(frame: 168_000, rate: 1, sampleRate: rate, at: 100)
+    XCTAssertNil(meter.levels(at: 100))
+
+    // Re-attaching resumes cleanly without stale pending samples.
+    meter.beginObserving()
+    meter.analyze(bass[...], at: 192_000, sampleRate: rate)
+    meter.setClock(frame: 216_000, rate: 1, sampleRate: rate, at: 100)
+    XCTAssertEqual(meter.levels(at: 100).map { $0[0] > $0[5] }, true)
+  }
 }

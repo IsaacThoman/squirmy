@@ -1,7 +1,6 @@
 import { JUMP_BACK_IN } from '@squirmy/client-core'
-import {
-  queryKeys, type AlbumDetail, type AlbumSummary, type HomeResponse, type LibraryItem, type Page, type PlaylistSummary,
-} from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { AlbumDetail, AlbumSummary, HomeResponse, LibraryItem, Page, PlaylistSummary } from '@squirmy/contracts'
 import { QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { installPlayedOrdering, markPlayedOptimistically } from './played'

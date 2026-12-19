@@ -23,6 +23,27 @@ const schema = `
 
 let database: SQLiteDatabase | undefined;
 let opening: Promise<SQLiteDatabase> | undefined;
+/** Serializes async SQLite mutations so writes land in exact call order off the JS hot path. */
+let writeQueue: Promise<void> = Promise.resolve();
+
+/** Target JS time budget per JSON parsing slice during launch load. */
+const parseBudgetMs = 6;
+const parseCheckStride = 32;
+const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+
+async function parseAll<T, R>(rows: readonly T[], parse: (row: T) => R): Promise<R[]> {
+  const out = new Array<R>(rows.length);
+  let started = nowMs();
+  for (let i = 0; i < rows.length; i++) {
+    if (i > 0 && i % parseCheckStride === 0 && nowMs() - started >= parseBudgetMs) {
+      await nextTask();
+      started = nowMs();
+    }
+    out[i] = parse(rows[i]!);
+  }
+  return out;
+}
 
 /**
  * The streaming cache's index, in a database of its own so it never mixes with downloads.
@@ -39,7 +60,7 @@ function open(): SQLiteDatabase {
 }
 
 /**
- * The same database, opened off the JavaScript thread for the reads at launch. expo-sqlite
+ * The same database, opened off the JavaScript thread for async reads and writes. expo-sqlite
  * shares one connection between the two ways of opening it.
  */
 function openAsync(): Promise<SQLiteDatabase> {
@@ -53,6 +74,13 @@ function openAsync(): Promise<SQLiteDatabase> {
     throw error;
   });
   return opening;
+}
+
+function enqueueWrite(work: (db: SQLiteDatabase) => Promise<void>): void {
+  writeQueue = writeQueue.then(async () => {
+    const db = await openAsync();
+    await work(db);
+  }).catch(() => undefined);
 }
 
 function namesOf(rows: readonly { file: string; art: string | null }[]): Set<string> {
@@ -95,43 +123,57 @@ type ForeignColumns = {
 };
 
 /**
- * The index of `account` (a server and user). What the cache reads at launch is read off the
- * JavaScript thread; writes stay synchronous, so a row and its file change together.
+ * The index of `account` (a server and user). Reads and writes run asynchronously off the
+ * JavaScript thread, serialized in call order so rows stay consistent across mutations and relaunches.
  */
 export function cacheIndex(account: string): CacheIndex {
   return {
-    load: async () => (await (await openAsync()).getAllAsync<{ data: string }>('SELECT data FROM cached_tracks WHERE account = ?', account))
-      .map(row => JSON.parse(row.data) as CacheRow),
+    load: async () => {
+      await writeQueue;
+      const rows = await (await openAsync()).getAllAsync<{ data: string }>('SELECT data FROM cached_tracks WHERE account = ?', account);
+      return parseAll(rows, row => JSON.parse(row.data) as CacheRow);
+    },
     put: rows => {
-      const db = open();
-      db.withTransactionSync(() => {
-        for (const row of rows) {
-          db.runSync(`INSERT OR REPLACE INTO cached_tracks (account, track_id, quality, file, file_id, art, bytes, added_at, played_at, data)
+      if (!rows.length) return;
+      const batch = [...rows];
+      enqueueWrite(db => db.withExclusiveTransactionAsync(async txn => {
+        for (const row of batch) {
+          await txn.runAsync(`INSERT OR REPLACE INTO cached_tracks (account, track_id, quality, file, file_id, art, bytes, added_at, played_at, data)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          account, row.trackId, row.quality, row.file, row.fileId, row.art, row.bytes, row.addedAt, row.playedAt, JSON.stringify(row));
+          [account, row.trackId, row.quality, row.file, row.fileId, row.art, row.bytes, row.addedAt, row.playedAt, JSON.stringify(row)]);
         }
-      });
+      }));
     },
     remove: rows => {
-      const db = open();
-      db.withTransactionSync(() => {
-        for (const row of rows) db.runSync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', account, row.trackId, row.quality);
-      });
-    },
-    others: async () => (await (await openAsync()).getAllAsync<ForeignColumns>(
-      'SELECT account, track_id, quality, file, art, bytes, added_at, played_at FROM cached_tracks WHERE account != ?', account,
-    )).map(row => ({
-      account: row.account, trackId: row.track_id, quality: row.quality, file: row.file, art: row.art, bytes: row.bytes,
-      addedAt: row.added_at, playedAt: row.played_at,
-    })),
-    removeOthers: rows => {
-      const db = open();
-      db.withTransactionSync(() => {
-        for (const row of rows) {
-          db.runSync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', row.account, row.trackId, row.quality);
+      if (!rows.length) return;
+      const batch = [...rows];
+      enqueueWrite(db => db.withExclusiveTransactionAsync(async txn => {
+        for (const row of batch) {
+          await txn.runAsync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', [account, row.trackId, row.quality]);
         }
-      });
+      }));
     },
-    referencedFiles: async () => namesOf(await (await openAsync()).getAllAsync<{ file: string; art: string | null }>('SELECT file, art FROM cached_tracks')),
+    others: async () => {
+      await writeQueue;
+      return (await (await openAsync()).getAllAsync<ForeignColumns>(
+        'SELECT account, track_id, quality, file, art, bytes, added_at, played_at FROM cached_tracks WHERE account != ?', account,
+      )).map(row => ({
+        account: row.account, trackId: row.track_id, quality: row.quality, file: row.file, art: row.art, bytes: row.bytes,
+        addedAt: row.added_at, playedAt: row.played_at,
+      }));
+    },
+    removeOthers: rows => {
+      if (!rows.length) return;
+      const batch = [...rows];
+      enqueueWrite(db => db.withExclusiveTransactionAsync(async txn => {
+        for (const row of batch) {
+          await txn.runAsync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', [row.account, row.trackId, row.quality]);
+        }
+      }));
+    },
+    referencedFiles: async () => {
+      await writeQueue;
+      return namesOf(await (await openAsync()).getAllAsync<{ file: string; art: string | null }>('SELECT file, art FROM cached_tracks'));
+    },
   };
 }

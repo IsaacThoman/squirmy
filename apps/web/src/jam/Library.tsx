@@ -1,4 +1,5 @@
-import { LIKED_SONGS_ID, type JamLibraryItem, type JamLibraryItemPage, type LibraryItemsSort } from '@squirmy/contracts'
+import { LIKED_SONGS_ID } from '@squirmy/contracts/runtime'
+import type { JamLibraryItem, JamLibraryItemPage, LibraryItemsSort } from '@squirmy/contracts'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ArrowUpDown, Disc3, Eye, LayoutGrid, List, Pencil, Pin, PinOff, Plus } from 'lucide-react'
 import { useState } from 'react'

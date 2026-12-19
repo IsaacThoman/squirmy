@@ -6,11 +6,12 @@ import type { ExternalPlay } from '../external/types.js'
 import { clearTimer, setTimer } from '../timers.js'
 import type { SavedSession } from './client.js'
 import {
-  createInitialSession, joinSession, positionAt, queueChanged, reduceParsedSession, reduceSession, splitSession,
+  createInitialSession, joinSession, positionAt, queueChanged, reduceParsedSession, splitSession,
   type Session, withoutSleepTimer,
-} from './reducer.js'
+} from './core.js'
 import type { AckCallback, AckEvent, AckPayload, AckReply, SessionTransport } from './transport.js'
 import { applyUndo, fresh, pushUndo, undoStepFor, type UndoStep } from './undo.js'
+import { parseSessionCommand } from './validate.js'
 
 export type LocalSessionOptions = {
   /** Pass the previous save here instead of SessionClient.restore. There is no remote state to reconcile. */
@@ -81,7 +82,8 @@ export class LocalSessionTransport implements SessionTransport {
       if (saved) {
         let session = joinSession(saved.state, saved.queue)
         for (const { command, commandId, at } of saved.pending) {
-          session = reduceSession(session, { command, commandId, now: at, deviceId: device.id })
+          const parsed = parseSessionCommand(command)
+          if (parsed) session = reduceParsedSession(session, { command: parsed, commandId, now: at, deviceId: device.id })
         }
         this.session = {
           ...withoutSleepTimer(session), playing: false, stalled: false, anchorAt: now,
@@ -183,7 +185,7 @@ export class LocalSessionTransport implements SessionTransport {
         return true
       })
       if (!tracks.length) return
-      this.commit(reduceSession(latest, { command: { type: 'setAutoplayQueue', tracks }, commandId: 'radio-' + this.version, now: this.now() }))
+      this.commit(reduceParsedSession(latest, { command: { type: 'setAutoplayQueue', tracks }, commandId: 'radio-' + this.version, now: this.now() }))
     }).catch(() => { /* Recommendations are optional and must never interrupt playback. */ })
   }
 

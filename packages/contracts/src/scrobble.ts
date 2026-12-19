@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { IsoDateTime } from './common.js'
+import { isLastFmReturn, lastFmReturnSchemes } from './runtime.js'
+export { isLastFmReturn, lastFmReturnSchemes }
 
 /** A service plays are scrobbled to. */
 export const ScrobbleTarget = z.enum(['listenbrainz', 'lastfm'])
@@ -40,12 +42,6 @@ export const ConnectListenBrainzRequest = z.object({
 export type ConnectListenBrainzRequest = z.infer<typeof ConnectListenBrainzRequest>
 
 /**
- * The app schemes a Last.fm approval may return to (`LastFmConnectRequest.returnTo`): the iOS
- * app's, and its development build's. Anything else returns to the web app.
- */
-export const lastFmReturnSchemes = ['squirmy', 'squirmy-dev'] as const
-
-/**
  * `POST /api/v1/me/scrobbling/lastfm/start`, optionally with where the browser goes once Last.fm
  * answers: a URL in one of `lastFmReturnSchemes`, such as `squirmy://settings`, for an app that
  * opened the approval in its own browser session. Without one, it goes to the web app.
@@ -54,12 +50,6 @@ export const LastFmConnectRequest = z.object({
   returnTo: z.string().max(200).refine(isLastFmReturn, 'Not a return address this server allows').optional(),
 })
 export type LastFmConnectRequest = z.infer<typeof LastFmConnectRequest>
-
-/** Whether `url` is a return address `LastFmConnectRequest` allows: one of the app schemes, no spaces. */
-export function isLastFmReturn(url: string): boolean {
-  const scheme = /^([a-z][a-z0-9+.-]*):\/\/\S*$/i.exec(url)?.[1]
-  return Boolean(scheme && (lastFmReturnSchemes as readonly string[]).includes(scheme))
-}
 
 /**
  * The answer to `POST /api/v1/me/scrobbling/lastfm/start`: open `url` in a browser. After the user

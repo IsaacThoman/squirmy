@@ -7,7 +7,12 @@ import { invalidate, publish } from '../../realtime/index.js'
 type QueryKey = readonly unknown[]
 
 export function warn(message: string, error?: unknown) {
-  if (getConfig().LOG_LEVEL === 'silent') return
+  if (process.env.LOG_LEVEL === 'silent') return
+  try {
+    if (getConfig().LOG_LEVEL === 'silent') return
+  } catch {
+    return
+  }
   if (error === undefined) console.warn(`[library] ${message}`)
   else console.warn(`[library] ${message}`, error)
 }

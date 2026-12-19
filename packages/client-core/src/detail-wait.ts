@@ -4,7 +4,7 @@
  * instead of the page polling every few seconds. Phone, TV and web share this loop; each
  * wraps it in its own hook.
  */
-import type { AbortSignalLike } from './api/client.js'
+import type { AbortSignalLike } from './api/unvalidated.js'
 import { setTimer } from './timers.js'
 
 /** An abort signal one can listen to, as the platforms' `AbortSignal` is. */

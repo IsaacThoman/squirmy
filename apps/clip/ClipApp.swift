@@ -25,7 +25,8 @@ struct SquirmyClipApp: App {
       }
       .task {
         // The app switcher can launch a Clip without delivering another user activity.
-        try? await Task.sleep(for: .milliseconds(350))
+        // Connection-option user activities arrive on the first runloop turns; keep a short grace window.
+        try? await Task.sleep(for: .milliseconds(120))
         guard !Task.isCancelled, !received else { return }
         var url = JamMemory().lastURL
         #if targetEnvironment(simulator)

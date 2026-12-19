@@ -1,4 +1,4 @@
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { useApi } from './services'

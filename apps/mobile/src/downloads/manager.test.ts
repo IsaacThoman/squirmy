@@ -1298,6 +1298,46 @@ describe('DownloadManager lyrics', () => {
     stops.forEach(stop => stop());
   });
 
+  it('notifies only affected collections on progress ticks and only marks when a quantized step changes', async () => {
+    const { manager, files, settle, addAlbum } = await setup();
+    const otherMix = playlistCollectionId(id(501));
+    manager.addCollection({ id: otherMix, kind: 'playlist', title: 'Other', subtitle: '', artworks: [] }, [track(20)]);
+    await settle();
+    files.transfers.find(t => t.url.includes(id(20)))!.complete();
+    await settle();
+
+    addAlbum(10);
+    await settle();
+    const albumKey = albumCollectionId(albumId);
+    const albumSub = vi.fn();
+    const otherSub = vi.fn();
+    const marksSub = vi.fn();
+    const stops = [
+      manager.subscribeCollection(albumKey, albumSub),
+      manager.subscribeCollection(otherMix, otherSub),
+      manager.subscribeMarks(marksSub),
+    ];
+    const initialMarks = manager.collectionMarks();
+
+    // Small progress tick on album track 1: 10% of 1/10 = 1% overall (< 5% mark step).
+    const albumTransfer = files.transfers.find(t => t.url.includes(id(1)))!;
+    albumTransfer.progress(100, 1000);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(albumSub).toHaveBeenCalledTimes(1);
+    expect(otherSub).not.toHaveBeenCalled();
+    expect(marksSub).not.toHaveBeenCalled();
+    expect(manager.collectionMarks()).toBe(initialMarks);
+
+    // Crossing 5% overall (500/1000 of 1/10 = 0.05) triggers the quantized marks channel once.
+    albumTransfer.progress(500, 1000);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(albumSub).toHaveBeenCalledTimes(2);
+    expect(otherSub).not.toHaveBeenCalled();
+    expect(marksSub).toHaveBeenCalledTimes(1);
+    expect(manager.collectionMarks().get(albumKey)?.progress).toBe(0.05);
+    stops.forEach(stop => stop());
+  });
+
   it('resumes a download if Wi-Fi returns while its pause is still settling', async () => {
     const { manager, files, network, settle } = await setup();
     manager.setOptions({ wifiOnly: true });

@@ -19,7 +19,7 @@ vi.mock('expo-sqlite/kv-store', () => ({
 }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) } }));
 
-const { cacheMaxAgeMs, forgetSavedPages, restoreCache, restorePages, saveCache, stopRestoring } = await import('./cache');
+const { cacheMaxAgeMs, forgetSavedPageKeys, forgetSavedPages, restoreCache, restorePages, saveCache, stopRestoring } = await import('./cache');
 
 const buster = 'server|user';
 const album = (id: string, title: string) => ({ id, title, discs: [], versions: [] }) as unknown as AlbumDetail;
@@ -106,6 +106,17 @@ describe('the persisted page cache and the library store', () => {
     await restorePages(queryClient, buster);
     forgetSavedPages(key => key[0] === 'album' && key[1] === 'kept');
     await vi.waitFor(() => expect(kept.has(savedKey)).toBe(false));
+  });
+
+  it('forgets exact saved page keys without JSON-parsing every cached hash', async () => {
+    const queryClient = new QueryClient();
+    saveAnswer();
+    await restorePages(queryClient, buster);
+    const parse = vi.spyOn(JSON, 'parse');
+    forgetSavedPageKeys([queryKeys.playlist('missing'), keptAlbum]);
+    expect(parse).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(kept.has(savedKey)).toBe(false));
+    parse.mockRestore();
   });
 
   it('skips list writes on detail-only saves, keeps hydration state, and renews the list cache at expiry', async () => {

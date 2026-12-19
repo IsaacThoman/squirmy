@@ -689,4 +689,29 @@ describe('libraryStorage', () => {
     expect(outdatedDb.userVersion).toBe(2);
     expect(outdatedDb.execCalls.some(sql => sql.includes('DROP TABLE IF EXISTS sync_state'))).toBe(true);
   });
+
+  it('yields cooperatively during large replace() serialization when the frame budget is exceeded', async () => {
+    const { libraryStorage } = await importDatabase();
+    const storage = libraryStorage('acct:yield-write');
+    const source = new LibraryIndex();
+    for (let i = 0; i < 120; i++) source.putTrack(track(`yw${i}`, null));
+    source.setLibrary(library([LIKED_SONGS_ID]));
+    source.setSeq('20');
+
+    let fakeNow = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      fakeNow += 10;
+      return fakeNow;
+    });
+    const realSetTimeout = globalThis.setTimeout;
+    let yields = 0;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 0) yields += 1;
+      return realSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+
+    await storage.replace(source);
+    expect(yields).toBeGreaterThanOrEqual(3);
+    expect(fakeDb.state.tracks.get('acct:yield-write')?.size).toBe(120);
+  });
 });

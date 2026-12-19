@@ -1,7 +1,6 @@
-import { createApiClient, type ApiClient } from '@squirmy/client-core'
+import { createUnvalidatedApiClient, type ApiClient } from '@squirmy/client-core/api-unvalidated'
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import { createContext, useContext } from 'react'
-import { io } from 'socket.io-client'
 
 /** What the app talks to. Tests swap in fakes. */
 export type Services = {
@@ -10,10 +9,30 @@ export type Services = {
   createSocket: () => SquirmySocket
 }
 
-/** Same origin: the page and the API share a host, so the session cookie authenticates both. */
-export function createServices(): Services {
+async function createApi(): Promise<ApiClient> {
+  if (import.meta.env.DEV) {
+    await import('@/zod-config')
+    const { createApiClient } = await import('@squirmy/client-core')
+    return createApiClient({ baseUrl: '', client: 'web', validate: true })
+  }
+  return createUnvalidatedApiClient({ baseUrl: '', client: 'web' })
+}
+
+/** Public pages that only read from the API and never open a realtime socket. */
+export async function createPublicServices(): Promise<Services> {
   return {
-    api: createApiClient({ baseUrl: '', client: 'web', validate: import.meta.env.DEV }),
+    api: await createApi(),
+    createSocket: () => { throw new Error('Public views do not use a Squirmy socket') },
+  }
+}
+
+/** Same origin: the page and the API share a host, so the session cookie authenticates both. */
+export async function createServices(createSocket?: () => SquirmySocket): Promise<Services> {
+  const api = await createApi()
+  if (createSocket) return { api, createSocket }
+  const { io } = await import('socket.io-client')
+  return {
+    api,
     createSocket: () => io({ path: '/socket.io', withCredentials: true, autoConnect: false }),
   }
 }

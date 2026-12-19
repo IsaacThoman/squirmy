@@ -77,15 +77,25 @@ self.addEventListener('fetch', event => {
   } else if (shellPaths.has(path)) {
     event.respondWith(caches.open(shellCache).then(async cache => await cache.match(path) ?? fetch(request)))
   } else if (path.startsWith('/assets/')) {
-    event.respondWith((async () => {
+    const asset = (async () => {
+      const cache = await caches.open(shellCache)
+      const current = await cache.match(path)
+      if (current) return { response: current }
       // A network navigation can load a newer page while its worker waits to activate.
       // Fingerprinted assets can be served by any installed shell that has that exact URL.
       for (const name of await caches.keys()) {
         if (!name.startsWith('squirmy-shell-') || name === shellCache) continue
         const cached = await caches.match(path, { cacheName: name })
-        if (cached) return cached
+        if (cached) return { response: cached }
       }
-      return fetch(request)
-    })())
+      const response = await fetch(request)
+      if (response.ok) {
+        const copy = response.clone()
+        return { response, save: cache.put(path, copy) }
+      }
+      return { response }
+    })()
+    event.respondWith(asset.then(({ response }) => response))
+    event.waitUntil(asset.then(({ save }) => save).catch(() => {}))
   }
 })

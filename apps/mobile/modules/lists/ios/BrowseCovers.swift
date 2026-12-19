@@ -34,6 +34,7 @@ final class CoverImageView: UIView {
   private let iconView = UIImageView()
   private var cover: CoverSpec?
   private var operation: SDWebImageCombinedOperation?
+  private var loadToken: UInt64 = 0
   private var icon: (name: String, size: CGFloat, color: UIColor)?
 
   /**
@@ -90,6 +91,7 @@ final class CoverImageView: UIView {
     guard next != cover || (next == nil && iconView.isHidden) else { return }
     operation?.cancel()
     operation = nil
+    loadToken &+= 1
     cover = next
     guard let next else {
       showIcon()
@@ -100,9 +102,18 @@ final class CoverImageView: UIView {
       imageView.image = image
       return
     }
-    imageView.image = next.thumbhash.flatMap(Artwork.placeholder)
+    let token = loadToken
+    let cached = next.thumbhash.flatMap(Artwork.cachedPlaceholder)
+    imageView.image = cached
+    if cached == nil, let hash = next.thumbhash {
+      Artwork.decodePlaceholder(hash) { [weak self] image in
+        guard let self, self.loadToken == token, let image else { return }
+        self.imageView.image = image
+      }
+    }
     operation = Artwork.load(next) { [weak self] image, fromMemory in
-      guard let self, self.cover == next else { return }
+      guard let self, self.loadToken == token else { return }
+      self.loadToken &+= 1
       self.operation = nil
       guard let image else {
         self.showIcon()
@@ -123,6 +134,7 @@ final class CoverImageView: UIView {
   func clear(surface: UIColor) {
     operation?.cancel()
     operation = nil
+    loadToken &+= 1
     cover = nil
     backgroundColor = surface
     imageView.image = nil

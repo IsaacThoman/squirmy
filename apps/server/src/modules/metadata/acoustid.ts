@@ -57,6 +57,13 @@ function finished(child: ChildProcess, name: string, { readStdout = true } = {})
   })
 }
 
+/** Known technical details from a prior probe, allowing `fingerprint` to skip `ffprobe`. */
+export type FingerprintSourceInfo = {
+  sampleRate?: number | null
+  channels?: number | null
+  durationSec?: number | null
+}
+
 /**
  * Fingerprints an audio file with fpcalc (FPCALC_PATH). Null when fpcalc is not
  * installed; throws when the file cannot be decoded.
@@ -64,14 +71,20 @@ function finished(child: ChildProcess, name: string, { readStdout = true } = {})
  * fpcalc cannot be told which demuxers it may open a file with, so it never opens the
  * file: ffmpeg decodes it under the input guard and fpcalc reads the samples from a pipe,
  * which gives the fingerprint fpcalc computes from the file itself. A pipe carries no
- * duration, so that comes from the (guarded) probe.
+ * duration, so that comes from `known` when supplied or from the (guarded) probe.
  */
-export async function fingerprint(filePath: string): Promise<Fingerprint | null> {
-  const probe = await runFfprobe(filePath, 'format=duration:stream=codec_type,sample_rate,channels') as Probe
-  const stream = probe.streams?.find((candidate) => candidate.codec_type === 'audio')
-  const rate = Number(stream?.sample_rate)
-  const durationSec = Number(probe.format?.duration)
-  if (!stream?.channels || !(rate > 0) || !Number.isFinite(durationSec)) throw new Error(`No audio to fingerprint in ${filePath}`)
+export async function fingerprint(filePath: string, known?: FingerprintSourceInfo): Promise<Fingerprint | null> {
+  let rate = Number(known?.sampleRate)
+  let channels = Number(known?.channels)
+  let durationSec = Number(known?.durationSec)
+  if (!(channels > 0) || !(rate > 0) || !Number.isFinite(durationSec) || !(durationSec > 0)) {
+    const probe = await runFfprobe(filePath, 'format=duration:stream=codec_type,sample_rate,channels') as Probe
+    const stream = probe.streams?.find((candidate) => candidate.codec_type === 'audio')
+    rate = Number(stream?.sample_rate)
+    channels = Number(stream?.channels)
+    durationSec = Number(probe.format?.duration)
+    if (!(channels > 0) || !(rate > 0) || !Number.isFinite(durationSec)) throw new Error(`No audio to fingerprint in ${filePath}`)
+  }
 
   const config = getConfig()
   const decoder = spawn(config.FFMPEG_PATH, [
@@ -79,7 +92,7 @@ export async function fingerprint(filePath: string): Promise<Fingerprint | null>
     '-map', '0:a:0', '-t', String(FINGERPRINT_SECONDS), '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1',
   ], { stdio: ['ignore', 'pipe', 'pipe'] })
   const calculator = spawn(config.FPCALC_PATH, [
-    '-json', '-format', 's16le', '-rate', String(rate), '-channels', String(stream.channels), '-length', String(FINGERPRINT_SECONDS), '-',
+    '-json', '-format', 's16le', '-rate', String(rate), '-channels', String(channels), '-length', String(FINGERPRINT_SECONDS), '-',
   ], { stdio: ['pipe', 'pipe', 'pipe'] })
   // A calculator that is missing or done early closes the pipe; the decoder's exit reports it.
   calculator.stdin!.on('error', () => {})

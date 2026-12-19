@@ -253,7 +253,7 @@ export function ArtistHeader({ artist, blocked = false, line, actions }: { artis
       kind={blocked ? 'Artist · Blocked' : artist.inLibrary ? 'Artist · In your library' : 'Artist'}
       title={artist.name}
       tint={tint}
-      art={artist.image ? <Cover artwork={artist.image} round dimmed={blocked} size={600} alt={artist.name} /> : <Monogram name={artist.name} className={cn('text-6xl', blocked && 'opacity-55')} />}
+      art={artist.image ? <Cover artwork={artist.image} round dimmed={blocked} size={300} alt={artist.name} /> : <Monogram name={artist.name} className={cn('text-6xl', blocked && 'opacity-55')} />}
       meta={[artist.disambiguation, line]}
       actions={actions}
     />

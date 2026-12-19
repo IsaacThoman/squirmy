@@ -32,7 +32,7 @@ export function getSql(): postgres.Sql {
     const config = getConfig()
     client = postgres(config.DATABASE_URL, {
       max: poolSize(),
-      prepare: false,
+      prepare: process.env.SQUIRMY_DB_PREPARE !== 'false',
       onnotice: () => {},
     })
   }

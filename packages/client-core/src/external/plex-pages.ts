@@ -1,5 +1,6 @@
 import type { Page, PageQuery } from '@squirmy/contracts'
-import { ApiError, type CallOptions } from '../api/client.js'
+import { ApiError, type CallOptions } from '../api/unvalidated.js'
+import { mapWithConcurrency } from './helpers.js'
 import type { PlexApi } from './plex-api.js'
 import { ratingKey, type PlexItem } from './plex-metadata.js'
 
@@ -14,19 +15,23 @@ export function optional(error: unknown) {
 
 export function plexPages({ call }: PlexApi) {
   async function metadata(keys: string[], opts?: CallOptions) {
-    const rows: PlexItem[] = []
     const unique = [...new Set(keys)]
+    if (unique.length === 0) return []
+    const batches: string[] = []
     for (let i = 0; i < unique.length; i += 80) {
-      const batch = unique.slice(i, i + 80).map(encodeURIComponent).join(',')
+      batches.push(unique.slice(i, i + 80).map(encodeURIComponent).join(','))
+    }
+    const pages = await mapWithConcurrency(batches, 4, async batch => {
       try {
         const page = await call('/library/metadata/' + batch, {}, opts)
-        rows.push(...page.Metadata ?? [])
+        return page.Metadata ?? []
       } catch (error) {
         // A batch containing only deleted items can return 404.
-        if (!(error instanceof ApiError && error.status === 404)) throw error
+        if (error instanceof ApiError && error.status === 404) return []
+        throw error
       }
-    }
-    return rows
+    })
+    return pages.flat()
   }
 
   async function page<T>(path: string, filters: Filters, map: (row: PlexItem) => T, query: Partial<PageQuery> = {}, opts?: CallOptions): Promise<Page<T> & { total: number }> {
