@@ -151,7 +151,8 @@ function Routes() {
         </Stack.Protected>
         <Stack.Screen name="account" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="pair" options={sheet} />
-        <Stack.Screen name="settings" options={tall} />
+        <Stack.Screen name="settings/index" options={tall} />
+        <Stack.Screen name="settings/[section]" options={tall} />
         <Stack.Screen name="audio-format" options={tall} />
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
