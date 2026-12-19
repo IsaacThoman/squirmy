@@ -27,7 +27,7 @@ export function useMixCommands() {
     return work().finally(() => setBusy(current => (current === mix.id ? null : current)));
   }, []);
   const done = (message: string, detail: string, action?: { label: string; run: () => void }) => {
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    if (!Platform.isTV) void Promise.resolve(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)).catch(() => undefined);
     playbackStatus.report({ message, detail, ...action && { action } });
   };
 

@@ -64,7 +64,7 @@ export function railTileSize(size: number, width: number, fontScale: number, wid
 }
 
 export function tapFeedback() {
-  void Haptics.selectionAsync();
+  if (!Platform.isTV) void Promise.resolve(Haptics.selectionAsync()).catch(() => undefined);
 }
 
 export {
