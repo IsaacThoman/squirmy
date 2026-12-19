@@ -22,7 +22,6 @@ import { supportedCodecs } from '../player/engine';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
-import { queueHeaderNote, queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
 import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
@@ -299,7 +298,6 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
   const backdropStyle = useBackdropStyle();
   const showTransportModes = useShowTransportModes();
-  const queueHeaders = useQueueHeaderMode();
   const tabBarMinimizes = useTabBarMinimizes();
   const mediaSuggestions = useMediaSuggestions();
   const toggle = [tint(colors.accent)];
@@ -317,10 +315,6 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
       <Toggle isOn={showTransportModes} onIsOnChange={setShowTransportModes} modifiers={toggle}>
         <Text>{transportModesLabel}</Text>
       </Toggle>
-    </Section>
-    {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
-    <Section title="Queue" footer={<Footer>{queueHeaderNote}</Footer>}>
-      <SheetPickerRow label="Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
     </Section>
     {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
       <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>

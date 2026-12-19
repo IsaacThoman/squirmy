@@ -152,9 +152,6 @@ vi.mock('../player/engine/output', () => ({
   useEqualizerSetting: () => [{ preset: 'flat', custom: { bandsDb: [], preampDb: null } }, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
-vi.mock('../player/queueHeaders', () => ({
-  queueHeaderNote: 'Queue header note.', queueHeaderOptions: [], setQueueHeaderMode: vi.fn(), useQueueHeaderMode: () => 'clip',
-}));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
 }));
@@ -615,7 +612,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     const iface = wrap(<InterfaceSettingsPage />);
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
-    expect(screen.getByText('Headers')).toBeTruthy();
+    expect(screen.queryByText('Headers')).toBeNull();
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
     expect(screen.getByText('Media Suggestions')).toBeTruthy();
     iface.unmount();

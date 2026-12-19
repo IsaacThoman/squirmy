@@ -13,7 +13,7 @@ import { normalizationSummary, privacySummary, scrobblingSummary, streamingQuali
 /**
  * Settings on Android: a concise hub of grouped sections (Playback, Now Playing, General, Account
  * and Delete account), each row showing a live summary and pushing a focused page under its own
- * top app bar. Queue Headers is an iOS setting (it tries iOS 26's scroll edge), so it is not offered here.
+ * top app bar.
  */
 export function SettingsScreen() {
   const router = useRouter();
