@@ -1,88 +1,78 @@
-# Users and access
+# Users and permissions
 
-Everyone can play the server’s collection. Each person’s library holds their saved music, their uploads and their playlists. They can include the whole collection under **Settings → Library**. Listening history, wantlists and playback sessions belong to each account. This page covers the first admin, new accounts and approving them, roles and permissions, deleting accounts, and app passwords.
+Manage accounts, roles, sign-up approvals, explicit content restrictions, and Subsonic app passwords. Everyone can play the server's collection while keeping their own saved library, uploads, playlists, history, and sessions.
 
 ## The first admin
 
-The first account, created in the setup wizard on first start, is an admin with every permission. Until it exists, every page of the web app shows the setup wizard, so do the setup before exposing a new server to the internet.
+> Complete first-time setup before exposing a new server to the internet. Until the first account exists, every web page opens the setup wizard.
 
-The server always keeps at least one active admin: the last one cannot be demoted, disabled or deleted.
+The first account is an admin with every permission. Squirmy always keeps at least one active admin: the last active admin cannot be demoted, disabled, or deleted.
 
 ## Roles and permissions
 
-| | Member | Admin |
-|---|---|---|
-| Browse, search, play, like, make playlists | yes | yes |
-| Library folders, review queue, organize, users, server settings, jobs | no | yes |
-| **Can upload music** ([uploads](./adding-music.md#uploading)) | if granted | always |
-| **Can fetch missing music** (through an [acquisition provider](./acquisition.md)) | if granted | always |
+| Capability | Member | Admin |
+| --- | --- | --- |
+| Browse, search, play, save, create playlists | Yes | Yes |
+| Library folders, review queue, organize, users, settings, jobs | No | Yes |
+| **Can upload music** ([Adding music](./adding-music.md)) | If granted | Always |
+| **Can fetch missing music** ([Music providers](./acquisition.md)) | If granted | Always |
 
-Shown as the **Upload** and **Fetch** badges next to a user in **Admin → Users**.
+Granted permissions appear as **Upload** and **Fetch** badges in **Admin → Users**.
 
 ## Explicit content
 
-Each person can turn explicit songs off for themselves in **Settings → Library → Allow explicit content** (see [Explicit content](../use/web.md#explicit-content)). For an account that should never hear them, such as a child's, an admin turns on **Turn off explicit content** in the user's **Edit…** dialog (or when adding the user). The account then has explicit content off on every device and in Subsonic apps, its own switch shows off and can't be turned back on, and the user is marked **No explicit** in the list. Turning the admin's switch off again leaves the person's own choice.
+Users can turn explicit songs off in **Settings → Library → Allow explicit content** ([Web app](../use/web.md)).
 
-With explicit content off, explicit songs are gray and never play: the server leaves them out of the queue, mixes and Autoplay, search, Home's **Most played** and **Rediscover**, and Subsonic answers, and refuses to stream them (`explicit_not_allowed`), whatever an app asks. In someone else's [listening session](playback.md#listening-together) their device sits out the host's explicit songs and plays along again from the next one. A known clean version of a song (same artist and title, marked clean) is shown and played in its place. What counts as explicit is the file's advisory tag (`ITUNESADVISORY`, MP4 `rtng`, `EXPLICIT`), else Deezer's flag for the song; songs neither marks play for everyone. MusicBrainz has no such flag, so music identified only through MusicBrainz and untagged counts as clean.
+To enforce it for an account—such as a child's—an admin enables **Turn off explicit content** in **Admin → Users → Manage → Edit…** (or when adding the user). Explicit content is locked off across every device and Subsonic app (**No explicit**). Turning it off restores the user's own choice.
+
+When off, explicit songs appear gray, cannot play or stream, and are omitted from search, queues, mixes, Autoplay, and Subsonic apps. A known clean version plays instead when available, and in listening sessions that device sits out explicit tracks. Status comes from file tags (`ITUNESADVISORY`, MP4 `rtng`, `EXPLICIT`) or Deezer; untagged MusicBrainz-only songs count as clean.
 
 ## New accounts
 
-Anyone who can reach the server can sign up with a username and a password, from **Create an account** on the web app's sign-in page or the iOS or Android sign-in screen. No email address is needed. Apple TV only signs in; make the account on a phone or in a browser first.
+Anyone who can reach the server can sign up with a username and password from **Create an account** on web, iOS, or Android (no email required; Apple TV only signs in).
 
-**Admin → Server settings → Accounts → New accounts** decides what happens next:
+Choose the sign-up mode under **Admin → Server settings → Accounts → New accounts**:
 
-| Choice | What a new account gets |
-|---|---|
-| **Need approval** (the default) | It is signed in but waits. It sees your **Message while waiting**, and can sign out or delete itself, until you approve it. |
-| **Open** | A member account, without upload or fetch permissions, that can listen at once. |
-| **Off** | Nobody can sign up; the sign-in pages offer no sign-up. Add people yourself. |
+| Mode | What happens |
+| --- | --- |
+| **Need approval** (default) | Account signs in to a waiting screen showing your **Message while waiting** until approved. |
+| **Open** | Creates a Member account immediately (without upload or fetch permissions). |
+| **Off** | Hides sign-up; admins add users manually. |
 
-[Single sign-on](./authentication.md#who-gets-in-and-as-whom) follows the same choice for someone the provider lets in who has no account here yet. While [password sign-in is off](./authentication.md#turning-password-sign-in-off), signing up with a password is off too.
+[Single sign-on](./authentication.md) follows the same rule for new users, and disabling password sign-in also disables password sign-up.
 
-Write the **Message while waiting** for people you don't know yet: how to reach you, or what you need from them before you let them in. It shows on their waiting screen, and changes there as you save it.
+### Approving sign-ups
 
-### Approving people
+Pending users appear under **Admin → Users → Waiting for approval** (oldest first) and cannot access the library, playback, or apps until approved:
 
-People waiting are listed first in **Admin → Users**, under **Waiting for approval**, oldest first, with when they signed up.
+- **Approve…**: Assign role and upload/fetch permissions. On web and iOS, their waiting screen opens the app automatically.
+- **Deny**: Deletes the pending account.
 
-- **Approve…** asks for their role and whether they **Can upload music** and **Can fetch missing music**. Their waiting screen opens the app on its own as soon as you approve, on the web and in the iOS app.
-- **Deny** deletes the account. While new accounts are open or need approval, they can sign up again.
+### Adding users manually
 
-Until it is approved, an account can read only its own account and the server's name and settings for sign-in. Everything else answers `pending_approval`: the library, playback and streaming, settings, app passwords and API tokens, [Subsonic apps](./subsonic.md) (error 50), and hosting a [Listen Together session](./playback.md#listening-together). Guest links work independently of accounts.
+Choose **Add user** in **Admin → Users** to create an account immediately (username, optional display name and email, password of at least 8 characters, role, and permissions). Only admins can set email addresses, which [single sign-on](./authentication.md) uses for matching.
 
-### Adding people yourself
+## Managing and deleting accounts
 
-**Add user** makes an account at once: set a username, an optional display name and email, a password (at least 8 characters), the role and permissions, and pass the password on. They can change it in **Settings → Account**.
+From a user's **Manage** menu in **Admin → Users**:
 
-## Managing accounts
+- **Edit…**: Update display name, email, role, permissions, and explicit content restriction.
+- **Reset password…**: Sets a new password, signs the user out everywhere, and deletes their app passwords.
+- **Disable account…**: Signs the user out everywhere, deletes app passwords, and blocks sign-in until **Enable account**.
+- **Delete account…**: Permanently removes the account.
 
-Each user's **Manage** menu in **Admin → Users** has:
+> Deleting an account cannot be undone. It signs the user out everywhere and removes their sessions, app passwords, API tokens, passkeys, 2FA, SSO links, shares, likes, ratings, playlists, history, wantlist, settings, and devices. Uploaded music stays in the shared library (listed without an uploader in **Admin → Uploads**).
 
-- **Edit…**: display name, email, role, permissions and [explicit content](#explicit-content). The email address lets [single sign-on](./authentication.md#who-gets-in-and-as-whom) find the account; only admins set it.
-- **Reset password…**: sets a new password, signs them out everywhere and deletes their app passwords, so whoever had the account keeps nothing that still works.
-- **Disable account…**: signs them out everywhere, deletes their app passwords and blocks sign-in until **Enable account**.
-- **Delete account…**: deletes the account and everything only it had (see [Deleting accounts](#deleting-accounts)). The shared library stays.
+Users can delete their own accounts under **Settings → Account → Delete account** (or the waiting screen) unless **Admin → Server settings → Accounts → Let people delete their accounts** is off. Self-deletion requires confirming with their password (or username for passwordless SSO accounts) plus a 2FA code if enabled, and clears local iOS downloads and cache. The last active admin must promote another admin first.
 
-## Deleting accounts
-
-People can delete their own accounts from **Settings → Account → Delete account** on the web and in the iOS app, and from the waiting screen. They confirm with their password, or, for an account made by single sign-on without one, by typing their username; with [two-factor authentication](./authentication.md#two-factor-authentication) on, also with a code from their authenticator app or a recovery code. The iOS app also removes the account's downloads and streaming cache from that phone.
-
-Deleting an account, by its owner or by an admin, signs it out everywhere and removes its sessions, app passwords and API tokens, passkeys, two-factor settings, single sign-on links, share links, likes, ratings, playlists (with their collaborators), listening history, wantlist, settings and devices. Music the person uploaded stays in the library, and **Admin → Uploads** lists it without an uploader. Nothing brings a deleted account back.
-
-The last active admin cannot delete their account; make someone else an admin first. **Admin → Server settings → Accounts → Let people delete their accounts** is on by default. Turned off, only admins can delete accounts, and the delete screens say to ask one.
-
-## Signing in and sessions
-
-Sessions last 180 days and renew while in use. **Settings → Security** lists where you are signed in and signs any of them out, and turns on [two-factor authentication](./authentication.md#two-factor-authentication); admins see and end anyone's sessions from **Manage → Sign-ins and security…**. See [Signing in and security](./authentication.md). Changing your own password (**Settings → Account → Change password**) signs out your other browsers and apps and deletes your app passwords; make new ones for your Subsonic apps afterwards. (API clients can send `keepAppPasswords: true` to keep them.)
-
-Sign-in allows 20 attempts a minute per address. Wrong passwords are also counted per username: 5 a minute from one address (IPv6: one /64), 10 from one IPv6 /48, and 30 from all addresses together. Past one of these, that username waits out the minute from there, while the account can still sign in from elsewhere. The 30-a-minute ceiling does not apply to addresses the account signed in from in the last 30 days (since the server last started). Correct sign-ins never count. At most two password checks run at once; when many are waiting, sign-in answers `busy` for a moment. Subsonic apps have no lockout: app passwords cannot be guessed, so a valid one is always accepted. Behind a reverse proxy, set [`TRUST_PROXY`](./reverse-proxy.md#what-trust-proxy-does) so the limits apply to the real client address.
+Changing your password signs out other devices and deletes app passwords. For sessions, 2FA, passkeys, and SSO, see [Sign-in and security](./authentication.md). Behind a proxy, set `TRUST_PROXY` for per-client sign-in rate limits ([Reverse proxy](./reverse-proxy.md)).
 
 ## App passwords
 
-App passwords are for [Subsonic apps](./subsonic.md), which need a password of their own. They work only on the Subsonic API under `/rest`; they cannot sign in to the web app or the iOS app, and your account password does not work in Subsonic apps.
+[Subsonic apps](./subsonic.md) use dedicated app passwords under `/rest`—account passwords do not work there, and app passwords cannot sign in to Squirmy's apps.
 
-1. In the web app, open **Settings → App passwords** and choose **Create**.
-2. Name it after the app that will use it ("Symfonium on my phone"), confirm with your account password, and choose **Create**. If your account has no password, use a session opened in the last ten minutes.
-3. Copy it. This is the only time it is shown.
+1. In the web app, open **Settings → App passwords → Create**.
+2. Name it after the app and confirm with your password (or a sign-in from the last 10 minutes if passwordless).
+3. Copy the password—it is shown once.
 
-The list shows when each was created and last used. **Revoke** signs that one app out without touching anything else. An account can hold 50 app passwords; revoke unused ones to make more. Squirmy also remembers the 100 most recently used devices per account and forgets older ones. App passwords are stored encrypted with the server secret, because Subsonic's login scheme needs the original text.
+Revoke any password to sign out that single app (up to 50 per account).
