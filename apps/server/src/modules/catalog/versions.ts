@@ -489,27 +489,51 @@ export async function setVersionPick(userId: string, type: VersionPickType, id: 
   }
 }
 
-export type FilePreference = { songPick: boolean; albumPick: boolean; albumTierPick: boolean; versionId: string | null }
+export type FilePreference = {
+  songPick: boolean
+  albumPick: boolean
+  albumTierPick: boolean
+  requestedAlbumTierPick: boolean
+  versionId: string | null
+}
 
 /**
- * For each of a recording's files: whether it is in the user's pick for the song or for
- * the file's album (exact edition+tier, or matching tier on that album), and its version id.
+ * For each of a recording's files: whether it is in the user's pick for the song, for
+ * the file's own album (exact edition+tier, or matching tier on that album), or matching
+ * the tier picked for `albumId` even when the file lives on another album, plus its version id.
  * One query; none for a single file without a user.
  */
-export async function filePreferences(userId: string | undefined, recordingId: string, fileIds: readonly string[]): Promise<Map<string, FilePreference>> {
+export async function filePreferences(
+  userId: string | undefined,
+  recordingId: string,
+  fileIds: readonly string[],
+  albumId?: string,
+): Promise<Map<string, FilePreference>> {
   if (fileIds.length === 0 || (!userId && fileIds.length === 1)) return new Map()
   const picks = userId
     ? sql`${pickedBy(userId, 'recording', 'f', sql`${recordingId}::uuid`)} as "songPick",
       ${pickedBy(userId, 'album', 'f')} as "albumPick",
-      exists (select 1 from version_picks pick where pick.user_id = ${userId} and pick.entity_type = 'album' and pick.entity_id = f.album_id and pick.tier = ${tierOf('f')}) as "albumTierPick"`
-    : sql`false as "songPick", false as "albumPick", false as "albumTierPick"`
-  const rows = await db.execute<{ id: string; edition: string | null; tier: AudioTier; songPick: boolean; albumPick: boolean; albumTierPick: boolean }>(sql`
+      exists (select 1 from version_picks pick where pick.user_id = ${userId} and pick.entity_type = 'album' and pick.entity_id = f.album_id and pick.tier = ${tierOf('f')}) as "albumTierPick",
+      ${albumId
+        ? sql`exists (select 1 from version_picks pick where pick.user_id = ${userId} and pick.entity_type = 'album' and pick.entity_id = ${albumId}::uuid and pick.tier = ${tierOf('f')})`
+        : sql`false`} as "requestedAlbumTierPick"`
+    : sql`false as "songPick", false as "albumPick", false as "albumTierPick", false as "requestedAlbumTierPick"`
+  const rows = await db.execute<{
+    id: string
+    edition: string | null
+    tier: AudioTier
+    songPick: boolean
+    albumPick: boolean
+    albumTierPick: boolean
+    requestedAlbumTierPick: boolean
+  }>(sql`
     select f.id, ${editionOf('f')} as edition, ${tierOf('f')} as tier, ${picks}
     from media_files f where f.id = any(${uuidArray(fileIds)})`)
   return new Map(rows.map((row) => [row.id, {
     songPick: row.songPick,
     albumPick: row.albumPick,
     albumTierPick: row.albumTierPick,
+    requestedAlbumTierPick: row.requestedAlbumTierPick,
     versionId: row.edition ? versionId(row.edition, row.tier) : null,
   }]))
 }
