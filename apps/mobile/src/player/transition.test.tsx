@@ -27,7 +27,7 @@ vi.mock('react-native-worklets', () => ({
 vi.mock('../keyboard', () => ({ dismissKeyboard }));
 
 const {
-  grab, playerPresenting, PlayerTransitionProvider, present, settle, usePlayerTransition,
+  grab, playerPresenting, playerReady, PlayerTransitionProvider, present, settle, usePlayerTransition,
 } = await import('./transition');
 
 function flushReactions() {
@@ -38,10 +38,58 @@ function flushReactions() {
   }
 }
 
-describe('Now Playing keyboard dismissal', () => {
+function renderTransition() {
+  let transition!: ReturnType<typeof usePlayerTransition>;
+  function Capture() {
+    transition = usePlayerTransition();
+    return null;
+  }
+  render(<PlayerTransitionProvider><Capture /></PlayerTransitionProvider>);
+  flushReactions();
+  return transition.motion;
+}
+
+describe('Now Playing transition', () => {
   beforeEach(() => {
     reactions.length = 0;
     dismissKeyboard.mockClear();
+  });
+
+  it('waits for the first iOS layout, then opens immediately on later taps', () => {
+    const motion = renderTransition();
+    const bubble = { x: 20, y: 800, width: 360, height: 52, coverInset: 12, coverSize: 36, compact: false };
+    present(motion, bubble);
+    settle(motion, true);
+    flushReactions();
+    expect(motion.active.value).toBe(true);
+    expect([motion.lead.value, motion.follow.value]).toEqual([0, 0]);
+    playerReady(motion);
+    expect([motion.lead.value, motion.follow.value]).toEqual([1, 1]);
+    settle(motion, false);
+    flushReactions();
+    expect(motion.active.value).toBe(false);
+    present(motion, bubble);
+    settle(motion, true);
+    expect([motion.lead.value, motion.follow.value]).toEqual([1, 1]);
+  });
+
+  it('does not reopen after a first pull is canceled or take a drag away from the finger', () => {
+    const motion = renderTransition();
+    present(motion, null);
+    grab(motion);
+    settle(motion, false);
+    flushReactions();
+    playerReady(motion);
+    expect(motion.active.value).toBe(false);
+    expect(motion.lead.value).toBe(0);
+
+    const dragging = renderTransition();
+    present(dragging, null);
+    settle(dragging, true);
+    grab(dragging);
+    playerReady(dragging);
+    expect(dragging.dragging.value).toBe(true);
+    expect(dragging.lead.value).toBe(0);
   });
 
   it('reports presenting only while active and expanding or dragging', () => {
@@ -61,47 +109,40 @@ describe('Now Playing keyboard dismissal', () => {
   });
 
   it('dismisses the keyboard when Now Playing opens by tap, drag, or reopening mid-collapse', () => {
-    let transition!: ReturnType<typeof usePlayerTransition>;
-    function Capture() {
-      transition = usePlayerTransition();
-      return null;
-    }
-
-    render(<PlayerTransitionProvider><Capture /></PlayerTransitionProvider>);
-    flushReactions();
+    const motion = renderTransition();
     expect(dismissKeyboard).not.toHaveBeenCalled();
 
     // Tap mini-player (or deep link) to expand Now Playing.
-    present(transition.motion, null);
-    settle(transition.motion, true);
+    present(motion, null);
+    settle(motion, true);
     flushReactions();
     expect(dismissKeyboard).toHaveBeenCalledTimes(1);
 
     // Dragging down while already open does not fire again.
-    grab(transition.motion);
+    grab(motion);
     flushReactions();
     expect(dismissKeyboard).toHaveBeenCalledTimes(1);
 
     // Settling closed does not fire.
-    settle(transition.motion, false);
+    settle(motion, false);
     flushReactions();
     expect(dismissKeyboard).toHaveBeenCalledTimes(1);
 
     // Pulling up from collapsed fires immediately on grab.
-    present(transition.motion, null);
-    grab(transition.motion);
+    present(motion, null);
+    grab(motion);
     flushReactions();
     expect(dismissKeyboard).toHaveBeenCalledTimes(2);
 
     // Reopening mid-collapse (active is still true, expanding switches false -> true) fires again.
-    settle(transition.motion, false);
-    transition.motion.lead.value = 0.5;
-    transition.motion.follow.value = 0.5;
+    settle(motion, false);
+    motion.lead.value = 0.5;
+    motion.follow.value = 0.5;
     flushReactions();
-    expect(transition.motion.active.value).toBe(true);
+    expect(motion.active.value).toBe(true);
     expect(dismissKeyboard).toHaveBeenCalledTimes(2);
 
-    settle(transition.motion, true);
+    settle(motion, true);
     flushReactions();
     expect(dismissKeyboard).toHaveBeenCalledTimes(3);
   });
