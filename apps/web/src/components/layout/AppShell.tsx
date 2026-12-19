@@ -10,7 +10,6 @@ import { ListenTogetherProvider } from '@/components/player/ListenTogether'
 import { MiniPlayer, PlayerBar } from '@/components/player/PlayerBar'
 import { canPopOut, usePopOut } from '@/components/player/pop-out'
 import { toggleMute } from '@/components/player/mute'
-import { QueuePanel } from '@/components/player/Queue'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
 import { SettingsDialogContext, type SettingsOpenOptions, type SettingsSection } from '@/components/settings/settings-dialog'
 import { useAppearance } from '@/lib/appearance'
@@ -39,7 +38,7 @@ const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(module => ({
 export type SettingsDialogState = { open: boolean; section: SettingsSection; lastFm?: string; sso?: string; onOpenChange: (open: boolean) => void; onSectionChange: (section: SettingsSection) => void }
 /** What the command palette can do to the shell itself, beside what the player does. */
 export type ShellCommands = {
-  /** The queue panel, or Now Playing's queue on a phone. */
+  /** Now Playing's queue pane. */
   toggleQueue: () => void
   queueOpen: boolean
   toggleLyrics: () => void
@@ -97,9 +96,6 @@ function keepTabIn(panel: HTMLElement, event: KeyboardEvent) {
   }
 }
 
-/** Where the queue floats over the page as a modal panel; from 1280px it is docked beside it. */
-const FLOATING_QUEUE_QUERY = '(min-width: 768px) and (max-width: 1279.98px)'
-
 // ⌘B is bold in rich text, so it stays there; plain fields have no use for it.
 const isEditable = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'))
 
@@ -118,11 +114,11 @@ function letterOf(event: KeyboardEvent): string {
 }
 
 /**
- * The signed-in app: the sidebar, the page, the queue beside it and the player along the bottom.
+ * The signed-in app: the sidebar, the page and the player along the bottom.
  * Below 768px the sidebar is a drawer and the player a small bar.
  *
  * Memoized, and it reads no playback state itself: the session changes many times a second while
- * something plays, and only the parts that show it (`ShellPlayer`, `ShellQueue`, `ShellNowPlaying`,
+ * something plays, and only the parts that show it (`ShellPlayer`, `ShellNowPlaying`,
  * the sidebar's playing marker) render again for it.
  */
 export const AppShell = memo(function AppShell({ user, playlists, folders, likedCount, onPlayPlaylist, onPlayLiked, onLogout, renderSearch, renderSettings }: AppShellProps) {
@@ -158,7 +154,6 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [settings, setSettings] = useState<{ open: boolean; section: SettingsSection; lastFm?: string; sso?: string }>({ open: false, section: 'playback' })
-  const [queueOpen, setQueueOpen] = useState(false)
   const [nowPlaying, setNowPlaying] = useState<NowPlayingView>({ open: false, pane: 'art' })
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const popOut = usePopOut()
@@ -277,12 +272,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [openSettings, openSearch])
 
-  // The queue's own panel from 768px; below that, and while Now Playing covers the panel, it is a
-  // pane of Now Playing.
-  const toggleQueue = useCallback(() => {
-    if (!mobile && !nowPlaying.open) return setQueueOpen(open => !open)
-    setNowPlaying(now => (now.open && now.pane === 'queue' ? { ...now, open: false } : { open: true, pane: 'queue' }))
-  }, [mobile, nowPlaying.open])
+  const toggleQueue = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'queue'), pane: 'queue' })), [])
   const toggleLyrics = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' })), [])
   const openNowPlaying = useCallback(() => setNowPlaying(now => ({ ...now, open: true })), [])
   const showShortcuts = useCallback(() => {
@@ -292,7 +282,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const popOutSupported = canPopOut()
   const commands = useMemo<ShellCommands>(() => ({
     toggleQueue,
-    queueOpen: mobile || nowPlaying.open ? nowPlaying.open && nowPlaying.pane === 'queue' : queueOpen,
+    queueOpen: nowPlaying.open && nowPlaying.pane === 'queue',
     toggleLyrics,
     lyricsOpen: nowPlaying.open && nowPlaying.pane === 'lyrics',
     openNowPlaying,
@@ -301,7 +291,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
     showShortcuts,
     togglePopOut: popOutSupported ? popOut.toggle : undefined,
     poppedOut: popOut.popped !== null,
-  }), [toggleQueue, mobile, nowPlaying, queueOpen, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
+  }), [toggleQueue, nowPlaying, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
 
   // The open drawer is modal: it takes focus, keeps Tab inside it, closes on Escape and gives focus back.
   const drawerShown = mobile && drawerOpen
@@ -338,7 +328,6 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const onSidebarToggle = useCallback(() => (mobile ? setDrawerOpen(false) : setSidebarCollapsed(!collapsed)), [mobile, collapsed, setSidebarCollapsed])
   const onOpenSettings = useCallback(() => openSettings(), [openSettings])
-  const closeQueue = useCallback(() => setQueueOpen(false), [])
   const onSearchOpenChange = useCallback((open: boolean) => setSearchOpen(open), [])
   // Last.fm's answer is for the visit it came back to: closing the dialog lets it go.
   const onSettingsOpenChange = useCallback((open: boolean) => setSettings(current => ({ ...current, open, lastFm: open ? current.lastFm : undefined, sso: open ? current.sso : undefined })), [])
@@ -438,7 +427,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                 tabIndex={-1}
                 style={onArtwork}
                 data-on-artwork={backdrop ? '' : undefined}
-                // Its own layer: a sticky page header stays under the floating queue's backdrop.
+                // Its own layer: a sticky page header stays under the phone's top bar and drawer button.
                 // The scroll padding keeps what takes focus clear of a sticky header or the bar above.
                 // It scrolls only up and down: rows that page sideways (rails) scroll inside themselves.
                 className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto overflow-x-hidden text-foreground outline-none [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:1.5rem]"
@@ -453,13 +442,11 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                   </PageBackdropContext>
                 </ScrollContainerContext>
               </main>
-
-              <QueueDock open={queueOpen} onClose={closeQueue} />
             </div>
 
             <div ref={bottom} className="shrink-0">
               <OfflineIndicator />
-              <ShellPlayer mobile={mobile} queueOpen={queueOpen} setQueueOpen={setQueueOpen} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
+              <ShellPlayer mobile={mobile} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
               {mobile && <PhoneNavigation />}
             </div>
           </div>
@@ -567,8 +554,6 @@ function ShellShortcuts({ commands, onSearch }: { commands: ShellCommands; onSea
 
 type ShellPlayerProps = {
   mobile: boolean
-  queueOpen: boolean
-  setQueueOpen: Dispatch<SetStateAction<boolean>>
   nowPlaying: NowPlayingView
   setNowPlaying: Dispatch<SetStateAction<NowPlayingView>>
   onTogglePopOut?: () => void
@@ -576,7 +561,7 @@ type ShellPlayerProps = {
 }
 
 /** The player along the bottom: the full bar on a desktop, the small one on a phone. */
-function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlaying, onTogglePopOut, poppedOut = false }: ShellPlayerProps) {
+function ShellPlayer({ mobile, nowPlaying, setNowPlaying, onTogglePopOut, poppedOut = false }: ShellPlayerProps) {
   const player = usePlayer()
   const { liked, toggleLike } = useCurrentLike()
   const openNowPlaying = () => setNowPlaying(now => ({ ...now, open: true }))
@@ -587,8 +572,8 @@ function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlayin
       player={player}
       liked={liked}
       onToggleLike={toggleLike}
-      queueOpen={queueOpen}
-      onToggleQueue={() => setQueueOpen(open => !open)}
+      queueOpen={nowPlaying.open && nowPlaying.pane === 'queue'}
+      onToggleQueue={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'queue'), pane: 'queue' }))}
       lyricsOpen={nowPlaying.open && nowPlaying.pane === 'lyrics'}
       onToggleLyrics={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' }))}
       onOpenNowPlaying={openNowPlaying}
@@ -596,117 +581,6 @@ function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlayin
       poppedOut={poppedOut}
     />
   )
-}
-
-/**
- * The queue beside the page: docked from 1280px, floating over the page's edge below that,
- * where it animates out as it animated in.
- *
- * Floating, it is modal: the rest of the shell dims and is inert, focus moves into the queue and
- * Tab stays there, and Escape or a press on the dimmed shell closes it. Docked, the page stays
- * live beside it. Either way, closing it gives focus back to the player's Queue button when focus
- * was in the queue.
- */
-function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [present, setPresent] = useState(open)
-  if (open && !present) setPresent(true)
-  const panel = useRef<HTMLElement>(null)
-  const [floating, setFloating] = useState(() => window.matchMedia(FLOATING_QUEUE_QUERY).matches)
-  useEffect(() => {
-    const query = window.matchMedia(FLOATING_QUEUE_QUERY)
-    const update = () => setFloating(query.matches)
-    query.addEventListener('change', update)
-    return () => query.removeEventListener('change', update)
-  }, [])
-  const modal = open && floating
-  useEffect(() => {
-    const element = panel.current
-    if (open || !element) return
-    // Docked or hidden there is no exit animation to wait for.
-    const animation = getComputedStyle(element).animationName
-    if (animation && animation !== 'none') return
-    const frame = requestAnimationFrame(() => setPresent(false))
-    return () => cancelAnimationFrame(frame)
-  }, [open])
-
-  // Closing gives focus back to the Queue button when it was in the queue (or was dropped as the queue went inert).
-  useEffect(() => {
-    const element = panel.current
-    if (!open) return
-    return () => {
-      requestAnimationFrame(() => {
-        const active = document.activeElement
-        if (active && active !== document.body && !element?.contains(active)) return
-        document.querySelector<HTMLElement>('[data-queue-toggle]')?.focus()
-      })
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!modal) return
-    const element = panel.current
-    const shell = element?.closest<HTMLElement>('[data-shell-frame]')
-    if (!element || !shell) return
-    // Everything in the shell but the queue and its backdrop is out of reach while it floats.
-    const made: HTMLElement[] = []
-    for (let node: HTMLElement | null = element; node && node !== shell; node = node.parentElement) {
-      for (const sibling of node.parentElement?.children ?? []) {
-        if (sibling === node || !(sibling instanceof HTMLElement) || sibling.hasAttribute('data-queue-backdrop') || sibling.hasAttribute('inert')) continue
-        sibling.setAttribute('inert', '')
-        made.push(sibling)
-      }
-    }
-    const focusFirst = requestAnimationFrame(() => {
-      if (!element.contains(document.activeElement)) tabbables(element)[0]?.focus()
-    })
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      if (event.key === 'Escape') onClose()
-      else if (event.key === 'Tab') keepTabIn(element, event)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      cancelAnimationFrame(focusFirst)
-      document.removeEventListener('keydown', onKeyDown)
-      for (const sibling of made) sibling.removeAttribute('inert')
-    }
-  }, [modal, onClose])
-
-  if (!present) return null
-  return (
-    <>
-    <button
-      type="button"
-      // A pointer target only, as the drawer's: Escape and the queue's own Close button close it from the keyboard.
-      aria-hidden
-      tabIndex={-1}
-      data-queue-backdrop=""
-      onClick={onClose}
-      className={cn('fixed inset-0 z-30 hidden bg-black/30 transition-opacity duration-200 md:block xl:hidden', open ? 'opacity-100' : 'pointer-events-none opacity-0')}
-    />
-    <aside
-      ref={panel}
-      aria-label="Queue"
-      // Floating, it is a modal dialog; docked, a part of the page.
-      role={floating ? 'dialog' : undefined}
-      aria-modal={floating && open ? true : undefined}
-      // Space and the arrows still reach the player from here, as from Now Playing.
-      data-player-keys=""
-      aria-hidden={!open || undefined}
-      inert={!open}
-      data-state={open ? 'open' : 'closed'}
-      onAnimationEnd={event => { if (!open && event.target === event.currentTarget) setPresent(false) }}
-      className="absolute inset-y-2 right-2 z-40 hidden w-[22rem] animate-enter overflow-hidden rounded-lg border bg-background shadow-lg data-[state=closed]:animate-exit md:block xl:static xl:z-auto xl:w-[21rem] xl:animate-none xl:rounded-none xl:border-y-0 xl:border-r-0 xl:shadow-none xl:data-[state=closed]:animate-none"
-    >
-      <ShellQueue shown={open} onClose={onClose} />
-    </aside>
-    </>
-  )
-}
-
-/** Reads the session only while the queue shows. */
-function ShellQueue({ shown, onClose }: { shown: boolean; onClose: () => void }) {
-  return <QueuePanel player={usePlayer()} shown={shown} onClose={onClose} />
 }
 
 function ShellNowPlaying({ nowPlaying, setNowPlaying }: Pick<ShellPlayerProps, 'nowPlaying' | 'setNowPlaying'>) {

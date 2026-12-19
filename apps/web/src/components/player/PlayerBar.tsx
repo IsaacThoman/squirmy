@@ -227,7 +227,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
         <div className={cn('flex min-w-0 items-center justify-end gap-1', stacked && 'col-start-2 row-start-1')}>
           <div data-active-controls="" className="flex shrink-0 items-center gap-1 empty:hidden">{inlineChips && chips}</div>
           {lyricsFit && <IconButton label={lyricsOpen ? 'Hide lyrics' : 'Lyrics'} size="sm" pressed={lyricsOpen} disabled={!item} onClick={onToggleLyrics} className={touchTarget}><MessageSquareQuote /></IconButton>}
-          <IconButton label={queueOpen ? 'Hide queue' : 'Queue'} size="sm" pressed={queueOpen} onClick={onToggleQueue} aria-expanded={queueOpen} data-queue-toggle="" className={touchTarget}><ListMusic /></IconButton>
+          <IconButton label={queueOpen ? 'Hide queue' : 'Queue'} size="sm" pressed={queueOpen} onClick={onToggleQueue} className={touchTarget}><ListMusic /></IconButton>
           {!state.singleDevice && (
             <DevicesPopover
               player={player}
