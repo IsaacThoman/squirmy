@@ -1,5 +1,6 @@
 import { albumFormatChoices, canChooseAlbumFormat, canFetch, type AlbumFormatChoice } from '@squirmy/client-core'
-import { queryKeys, type AlbumDetail } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { AlbumDetail } from '@squirmy/contracts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AudioLines, RefreshCw } from 'lucide-react'
 import { useUserSettings } from '@/api/queries'

@@ -1,5 +1,6 @@
 import { hostDiagnosticsUrl } from '@squirmy/client-core'
-import { queryKeys, type HostLogSource } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { HostLogSource } from '@squirmy/contracts'
 import { useQuery } from '@tanstack/react-query'
 import { Download, RefreshCw, ScrollText } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'

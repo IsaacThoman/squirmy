@@ -1,4 +1,4 @@
-import { DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS } from '@squirmy/contracts'
+import { DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS } from '@squirmy/contracts/runtime'
 import { describe, expect, it } from 'vitest'
 import { templateExample } from './template'
 

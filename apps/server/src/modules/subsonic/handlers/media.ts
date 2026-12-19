@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
 import { AppError } from '../../../lib/errors.js'
 import { matchKey } from '../../../lib/text.js'
-import { readOriginal } from '../../artwork/recover.js'
+import { openOriginal } from '../../artwork/recover.js'
 import { rendition } from '../../artwork/renditions.js'
 import { albumByBlockedArtist, recordingBlockedFor, recordingNotBlocked } from '../../catalog/blocked.js'
 import { trackExplicit } from '../../catalog/credits.js'
@@ -176,8 +176,8 @@ async function getCoverArt({ params, reply, request, user }: Context): Promise<t
     : value.startsWith('ca-') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600'
   try {
     if (size === 0) {
-      const { asset, bytes } = await readOriginal(assetId)
-      await reply.header('cache-control', cacheControl).type(asset.mime ?? 'application/octet-stream').send(bytes)
+      const { asset, body, size: length } = await openOriginal(assetId)
+      await reply.header('cache-control', cacheControl).header('content-length', String(length)).type(asset.mime ?? 'application/octet-stream').send(body)
     } else {
       const rendered: ArtSize = ART_SIZES.find((candidate) => candidate >= size) ?? ART_SIZES.at(-1)!
       const format = acceptsWebp(request.headers.accept) ? 'webp' : 'jpeg'

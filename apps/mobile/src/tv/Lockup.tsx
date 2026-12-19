@@ -30,6 +30,7 @@ export type LockupProps = {
   onLongPress?: () => void;
   hasTVPreferredFocus?: boolean;
   onFocus?: () => void;
+  onFocusChange?: (focused: boolean) => void;
 };
 
 /**
@@ -37,7 +38,7 @@ export type LockupProps = {
  * system's focus effect and moves the words down out of its way, as the system's lockups do.
  */
 export const Lockup = memo(function Lockup({
-  artwork, title, subtitle, circle, size = tv.tile, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus,
+  artwork, title, subtitle, circle, size = tv.tile, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus, onFocusChange,
 }: LockupProps) {
   const styles = useStyles();
   const ink = useInk();
@@ -54,6 +55,7 @@ export const Lockup = memo(function Lockup({
     shadow={false}
     onFocusChange={focused => {
       move(focused);
+      onFocusChange?.(focused);
       if (focused) onFocus?.();
     }}
     style={{ width: size }}
@@ -78,7 +80,12 @@ const drawnLift = 1.1;
 /** A drawn cover, lifted on a shadow while focused, as `Artwork`'s native image is by the system. */
 function DrawnCover({ focused, size, dim, children }: { focused: boolean; size: number; dim?: boolean; children: ReactNode }) {
   const scale = useRef(new Animated.Value(1)).current;
+  const didMount = useRef(false);
   useEffect(() => {
+    if (!didMount.current) {
+      didMount.current = true;
+      if (!focused) return;
+    }
     Animated.spring(scale, { toValue: focused ? drawnLift : 1, speed: 18, bounciness: 3, useNativeDriver: true }).start();
   }, [focused, scale]);
   useEffect(() => () => scale.stopAnimation(), [scale]);

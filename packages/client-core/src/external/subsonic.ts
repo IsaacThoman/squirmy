@@ -1,9 +1,10 @@
-import {
-  ARTIST_SECTION_PREVIEW, type AlbumDetail, type AlbumSummary, type ArtistSection, type ArtistSummary,
-  type HomeSection, type MixSummary, type Page, type PageQuery, type TrackSummary,
+import type {
+  AlbumDetail, AlbumSummary, ArtistSection, ArtistSummary,
+  HomeSection, MixSummary, Page, PageQuery, TrackSummary,
 } from '@squirmy/contracts'
+import { ARTIST_SECTION_PREVIEW } from '@squirmy/contracts/runtime'
 import { z } from 'zod'
-import { ApiError, type ApiClient, type CallOptions } from '../api/client.js'
+import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { pageOf, searchResults } from './helpers.js'
 import { optional, read, subsonicApi } from './subsonic-api.js'
 import { subsonicLibrary } from './subsonic-library.js'

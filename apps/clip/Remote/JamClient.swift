@@ -72,9 +72,73 @@ extension TrackSummary {
   var playableInJam: Bool { availability != .none && !blocked }
 }
 
+/// Focused observable store for hydrated queue track summaries so background
+/// hydration batches do not invalidate unrelated playback or browser views.
+@MainActor
+final class JamTrackStore: ObservableObject {
+  @Published private(set) var tracks = [JamTrackKey: TrackSummary]()
+
+  func summary(_ entry: QueueEntry?) -> TrackSummary? {
+    entry.flatMap { tracks[JamTrackKey($0)] }
+  }
+
+  func contains(_ key: JamTrackKey) -> Bool {
+    tracks[key] != nil
+  }
+
+  var count: Int { tracks.count }
+  var keys: Dictionary<JamTrackKey, TrackSummary>.Keys { tracks.keys }
+
+  func merge(_ updates: [JamTrackKey: TrackSummary]) {
+    guard !updates.isEmpty else { return }
+    tracks.merge(updates) { _, latest in latest }
+  }
+
+  func prune(keeping keep: Set<JamTrackKey>) {
+    let filtered = tracks.filter { keep.contains($0.key) }
+    if filtered.count != tracks.count { tracks = filtered }
+  }
+
+  func clear() {
+    if !tracks.isEmpty { tracks.removeAll() }
+  }
+}
+
+/// Focused observable store for optimistic heart overrides so tapping a heart
+/// only invalidates heart controls rather than the entire view hierarchy.
+@MainActor
+final class JamHeartStore: ObservableObject {
+  @Published private(set) var hearts: [String: Bool] = [:]
+
+  func liked(_ item: JamSave) -> Bool { hearts[item.key] ?? item.liked }
+
+  func value(for key: String) -> Bool? { hearts[key] }
+
+  func set(_ key: String, liked: Bool) {
+    if hearts[key] != liked { hearts[key] = liked }
+  }
+
+  func remove(_ key: String) {
+    if hearts[key] != nil { hearts[key] = nil }
+  }
+
+  func retain(keys: Set<String>) {
+    let filtered = hearts.filter { keys.contains($0.key) }
+    if filtered.count != hearts.count { hearts = filtered }
+  }
+
+  func clear() {
+    if !hearts.isEmpty { hearts.removeAll() }
+  }
+}
+
 @MainActor
 final class JamClient: ObservableObject {
   let invitation: JamInvitation
+  /// Tokenless artwork API isolated from `JamClient` observation updates.
+  let artworkAPI: JamAPI
+  let trackStore = JamTrackStore()
+  let heartStore = JamHeartStore()
   private let memory: JamMemory
   private(set) var api: JamAPI
   private(set) var participant: String?
@@ -86,14 +150,13 @@ final class JamClient: ObservableObject {
   private var heartWrites = Set<String>()
 
   @Published private(set) var live: JamSnapshot?
+  @Published private(set) var currentSummary: TrackSummary?
   @Published private(set) var disconnected = false
   @Published private(set) var ended: JamFailure?
   @Published private(set) var undoID: String?
   @Published private(set) var confirmation: String?
-  @Published private var hearts: [String: Bool] = [:]
   @Published private(set) var libraryRevision = 0
   @Published var playlistPicker: JamPlaylistPicker?
-  @Published private var tracks = [JamTrackKey: TrackSummary]()
   @Published var notice: String?
   private var dismiss: Task<Void, Never>?
 
@@ -101,6 +164,7 @@ final class JamClient: ObservableObject {
     self.invitation = invitation
     self.memory = memory
     api = JamAPI(invitation, session: session)
+    artworkAPI = JamAPI(invitation, session: session)
   }
 
   var name: String? { live?.members.first { $0.userId == participant }?.name }
@@ -165,16 +229,22 @@ final class JamClient: ObservableObject {
     if let entry = update.state.current, live?.state.current?.state == .preparing && entry.state == .ready {
       request(entry, refresh: true)
     }
-    if tracks.count > 2_500, update.queueVersion != live?.queueVersion, let queue = update.queue {
+    if trackStore.count > 2_500, update.queueVersion != live?.queueVersion, let queue = update.queue {
       var keep = Set(UpcomingList.allCases.flatMap { $0.entries(in: queue).map(JamTrackKey.init) })
       if let current = update.state.current { keep.insert(JamTrackKey(current)) }
-      tracks = tracks.filter { keep.contains($0.key) }
+      trackStore.prune(keeping: keep)
     }
     if let live, update.libraryVersion != live.libraryVersion || update.allowLibraryEdits != live.allowLibraryEdits {
       refreshLibrary()
     }
     live = complete
+    syncCurrentSummary()
     if complete.allowLibraryEdits != true { playlistPicker = nil }
+  }
+
+  private func syncCurrentSummary() {
+    let next = trackStore.summary(live?.state.current)
+    if currentSummary != next { currentSummary = next }
   }
 
   func summaryRequest(_ entry: QueueEntry?) -> JamSummaryRequest {
@@ -182,13 +252,13 @@ final class JamClient: ObservableObject {
   }
 
   func summary(_ entry: QueueEntry?) -> TrackSummary? {
-    entry.flatMap { tracks[JamTrackKey($0)] }
+    trackStore.summary(entry)
   }
 
   /// Rows request only what is visible, including after a jump deep into a long queue.
   func request(_ entry: QueueEntry, refresh: Bool = false) {
     let key = JamTrackKey(entry)
-    guard (refresh || tracks[key] == nil || stale.contains(key)) && api.token != nil else { return }
+    guard (refresh || !trackStore.contains(key) || stale.contains(key)) && api.token != nil else { return }
     pending.insert(key)
     scheduleHydration()
   }
@@ -227,7 +297,8 @@ final class JamClient: ObservableObject {
           updates[item] = TrackSummary(id: item.id, title: "Song Unavailable", artistCredit: "", availability: .none)
         }
         stale.subtract(batch)
-        tracks.merge(updates) { _, latest in latest }
+        trackStore.merge(updates)
+        syncCurrentSummary()
       } catch {
         if Task.isCancelled || ended != nil { return }
         if let failure = error as? JamFailure, failure.terminal {
@@ -245,32 +316,32 @@ final class JamClient: ObservableObject {
   }
 
   private func refreshLibrary() {
-    stale = Set(tracks.keys)
-    hearts = hearts.filter { heartWrites.contains($0.key) }
+    stale = Set(trackStore.keys)
+    heartStore.retain(keys: heartWrites)
     libraryRevision += 1
   }
 
-  func liked(_ item: JamSave) -> Bool { hearts[item.key] ?? item.liked }
+  func liked(_ item: JamSave) -> Bool { heartStore.liked(item) }
 
   /// Show a save on every copy together. Serialize repeated taps on the same
   /// heart. A refused edit restores the host's value and leaves playback alone.
   func toggle(_ item: JamSave) {
     guard canEditLibrary else { return }
     let previous = liked(item)
-    hearts[item.key] = !previous
+    heartStore.set(item.key, liked: !previous)
     guard heartWrites.insert(item.key).inserted else { return }
     Task { [weak self] in
       guard let self else { return }
       var saved = previous
       defer {
         self.heartWrites.remove(item.key)
-        if !self.canEditLibrary { self.hearts[item.key] = nil }
+        if !self.canEditLibrary { self.heartStore.remove(item.key) }
       }
       // A second tap may arrive before the first reaches the host.
-      while let desired = self.hearts[item.key], desired != saved {
+      while let desired = self.heartStore.value(for: item.key), desired != saved {
         let success: Void? = await self.editLibrary { try await $0.like(item, liked: desired) }
         if success == nil {
-          if self.ended == nil { self.hearts[item.key] = saved }
+          if self.ended == nil { self.heartStore.set(item.key, liked: saved) }
           return
         }
         saved = desired
@@ -398,12 +469,13 @@ final class JamClient: ObservableObject {
     hydration?.cancel()
     pending.removeAll()
     stale.removeAll()
-    tracks.removeAll()
-    hearts.removeAll()
+    trackStore.clear()
+    heartStore.clear()
     heartWrites.removeAll()
     playlistPicker = nil
     api.token = nil
     live = nil
+    currentSummary = nil
     participant = nil
     notice = nil
     dismiss?.cancel()

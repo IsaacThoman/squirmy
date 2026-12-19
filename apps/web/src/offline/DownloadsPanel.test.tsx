@@ -335,7 +335,7 @@ describe('DownloadsPanel', () => {
     const { services, api } = fakeServices()
     api.search.find.mockRejectedValue(new Error('Unreachable'))
     renderWithApp(<OfflineDownloadsContext value={local(index)}><AppRoutes /></OfflineDownloadsContext>, '/search?q=amber', services)
-    await userEvent.click(await screen.findByRole('link', { name: 'Search downloads' }, { timeout: 4000 }))
+    await userEvent.click(await screen.findByRole('link', { name: 'Search downloads' }))
     expect(await screen.findByRole('searchbox', { name: 'Find in downloads' })).toHaveValue('amber')
     expect(screen.getByRole('button', { name: 'Play Amber' })).toBeEnabled()
   })

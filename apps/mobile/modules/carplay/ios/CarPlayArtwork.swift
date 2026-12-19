@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 final class CarPlayArtwork {
+  private static var placeholders: [String: UIImage] = [:]
   private let cache = NSCache<NSString, UIImage>()
   private let session: URLSession
   private var pending: [String: [(UIImage) -> Void]] = [:]
@@ -72,10 +73,13 @@ final class CarPlayArtwork {
 
   /** A cover still loading, or a place that has none: the app's colors and a symbol (a note unless it says). */
   static func placeholder(size: CGFloat, scale: CGFloat, dark: Bool, symbol name: String = "music.note") -> UIImage {
+    let pixels = Int((size * scale).rounded())
+    let key = "\(pixels):\(scale):\(dark):\(name)"
+    if let cached = placeholders[key] { return cached }
     let size = CGSize(width: size, height: size)
     let format = UIGraphicsImageRendererFormat()
     format.scale = scale
-    return UIGraphicsImageRenderer(size: size, format: format).image { context in
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
       let rect = CGRect(origin: .zero, size: size)
       let fill = dark ? UIColor(red: 0.16, green: 0.13, blue: 0.23, alpha: 1)
         : UIColor(red: 0.94, green: 0.92, blue: 0.97, alpha: 1)
@@ -89,5 +93,8 @@ final class CarPlayArtwork {
         symbol.draw(at: origin)
       }
     }
+    if placeholders.count >= 64 { placeholders.removeAll(keepingCapacity: true) }
+    placeholders[key] = image
+    return image
   }
 }

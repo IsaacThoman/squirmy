@@ -21,6 +21,8 @@ enum Artwork {
     return cache
   }()
 
+  private static let placeholderQueue = DispatchQueue(label: "squirmy.lists.thumbhash", qos: .utility)
+
   static func key(_ cover: CoverSpec) -> String {
     cover.key ?? cover.uri
   }
@@ -30,9 +32,26 @@ enum Artwork {
     return SDImageCache.shared.imageFromMemoryCache(forKey: key(cover))
   }
 
+  /** A ThumbHash already decoded and cached in memory. */
+  static func cachedPlaceholder(_ hash: String) -> UIImage? {
+    placeholders.object(forKey: hash as NSString)
+  }
+
+  /** Decodes an uncached ThumbHash off the main thread; `done` runs on the main thread. */
+  static func decodePlaceholder(_ hash: String, done: @escaping (UIImage?) -> Void) {
+    placeholderQueue.async {
+      let key = hash as NSString
+      let image = placeholders.object(forKey: key) ?? ThumbHash.image(fromBase64: hash).map {
+        placeholders.setObject($0, forKey: key)
+        return $0
+      }
+      DispatchQueue.main.async { done(image) }
+    }
+  }
+
   /** The ThumbHash shown until the cover loads, decoded once per hash (a 32 px image). */
   static func placeholder(_ hash: String) -> UIImage? {
-    if let image = placeholders.object(forKey: hash as NSString) { return image }
+    if let image = cachedPlaceholder(hash) { return image }
     guard let image = ThumbHash.image(fromBase64: hash) else { return nil }
     placeholders.setObject(image, forKey: hash as NSString)
     return image
@@ -77,6 +96,7 @@ final class ArtworkView: UIView {
   private let iconView = UIImageView()
   private var cover: CoverSpec?
   private var operation: SDWebImageCombinedOperation?
+  private var loadToken: UInt64 = 0
   private var iconPoints: CGFloat
   private var iconColor: UIColor?
 
@@ -124,6 +144,7 @@ final class ArtworkView: UIView {
     guard next != cover || (next == nil && iconView.isHidden) else { return }
     operation?.cancel()
     operation = nil
+    loadToken &+= 1
     cover = next
     guard let next else {
       showIcon()
@@ -134,9 +155,18 @@ final class ArtworkView: UIView {
       imageView.image = image
       return
     }
-    imageView.image = next.thumbhash.flatMap(Artwork.placeholder)
+    let token = loadToken
+    let cached = next.thumbhash.flatMap(Artwork.cachedPlaceholder)
+    imageView.image = cached
+    if cached == nil, let hash = next.thumbhash {
+      Artwork.decodePlaceholder(hash) { [weak self] image in
+        guard let self, self.loadToken == token, let image else { return }
+        self.imageView.image = image
+      }
+    }
     operation = Artwork.load(next) { [weak self] image, fromMemory in
-      guard let self, self.cover == next else { return }
+      guard let self, self.loadToken == token else { return }
+      self.loadToken &+= 1
       self.operation = nil
       guard let image else {
         self.showIcon()

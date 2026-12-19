@@ -7,9 +7,10 @@ import { db } from '../../database/client.js'
 import { plays } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
-import { recordingBlockedFor } from '../catalog/blocked.js'
-import { explicitAllowed } from '../catalog/explicit.js'
-import { alignedTrackSummaries } from '../catalog/summaries.js'
+import { recordingBlocked } from '../catalog/blocked.js'
+import { trackExplicit } from '../catalog/credits.js'
+import { resolveOne } from '../catalog/redirects.js'
+import { albumForTrackNoContext } from '../catalog/summaries.js'
 import { homeMixId, isCustomMixTasteExcluded, savedArtistMixIds } from '../radio/index.js'
 
 /**
@@ -119,6 +120,38 @@ export function isCompleted(msPlayed: number, durationMs: number): boolean {
   return msPlayed >= Math.min(durationMs > 0 ? durationMs / 2 : COMPLETE_CAP_MS, COMPLETE_CAP_MS)
 }
 
+const uuidSchema = z.uuid()
+
+type PlayTrackRow = {
+  id: string
+  mergedIntoId: string | null
+  albumId: string | null
+  explicit: boolean | null
+  allowsExplicit: boolean
+  blocked: boolean
+  excludeFromTaste: boolean
+}
+
+async function readPlayTrack(userId: string, recordingId: string, mixId: string | null): Promise<PlayTrackRow | undefined> {
+  const [row] = await db.execute<PlayTrackRow>(sql`
+    select r.id, r.merged_into_id as "mergedIntoId", al.id as "albumId",
+      ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)} as explicit,
+      coalesce((
+        select not u.explicit_restricted and coalesce((u.settings ->> 'allowExplicit')::boolean, true)
+        from users u where u.id = ${userId}
+      ), true) as "allowsExplicit",
+      ${recordingBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)} as blocked,
+      ${mixId ? sql`coalesce((
+        select (cm.config->>'excludeFromTaste')::boolean from custom_mixes cm
+        where cm.id = ${mixId} and cm.user_id = ${userId}
+      ), false)` : sql`false`} as "excludeFromTaste"
+    from recordings r
+    left join lateral (${albumForTrackNoContext}) chosen on r.merged_into_id is null
+    left join albums al on al.id = chosen.album_id
+    where r.id = ${recordingId}`)
+  return row
+}
+
 /**
  * Writes a closed play, or saves progress at shutdown. A still-open play below the
  * history threshold may resume after restart, so it is too soon to record a skip.
@@ -134,17 +167,22 @@ export async function savePlay(userId: string, play: OpenPlay, { closed = true }
   const skipped = isSkipped(play.msPlayed)
   if (skipped && !closed) return
   const msPlayed = Math.round(play.msPlayed)
-  const [track] = await alignedTrackSummaries(userId, [{ id: play.recordingId }])
-  if (track?.explicit === true && !(await explicitAllowed(userId))) return
-  if (await recordingBlockedFor(userId, track?.id ?? play.recordingId)) return
-  const excludeFromTaste = play.context?.type === 'mix' && play.context.id
-    ? await isCustomMixTasteExcluded(userId, play.context.id)
-    : false
+  const mixId = play.context?.type === 'mix' && play.context.id && uuidSchema.safeParse(play.context.id).success
+    ? play.context.id
+    : null
+  let track = await readPlayTrack(userId, play.recordingId, mixId)
+  if (track?.mergedIntoId) {
+    const resolvedId = await resolveOne('recordings', track.mergedIntoId)
+    track = resolvedId ? await readPlayTrack(userId, resolvedId, mixId) : undefined
+  }
+  if (track?.explicit === true && !track.allowsExplicit) return
+  if (track?.blocked) return
+  const excludeFromTaste = track ? track.excludeFromTaste : (mixId ? await isCustomMixTasteExcluded(userId, mixId) : false)
   await insertPlay({
     id: play.id,
     userId,
     recordingId: track?.id ?? play.recordingId,
-    albumId: track ? track.album?.id ?? null : play.albumId,
+    albumId: track ? track.albumId : play.albumId,
     contextType: play.context?.type ?? null,
     contextId: play.context?.id ?? null,
     deviceId: play.deviceId,

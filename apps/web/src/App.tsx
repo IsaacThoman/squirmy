@@ -1,17 +1,33 @@
 import { lazy, Suspense, type ReactNode } from 'react'
-import { Navigate, Route, Routes, useSearchParams } from 'react-router'
+import { Navigate, Route, Routes } from 'react-router'
 import { AdminOnly, Bootstrap, NativeOnly, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
 import { SplashView } from '@/components/auth/AuthShell'
-import { Page, PageTitle } from '@/components/layout/Page'
+import { Page } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
-import { useUrlDraft } from '@/lib/use-url-draft'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
-import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { HomePage, LibraryRedirect, NotFoundPage } from '@/pages/home'
-import {
-  AlbumPage, ArtistPage, ArtistReleasesPage, ArtistSongsPage, CollectionPage, GenrePage, HomeSongsPage, LibraryPage, LikedPage, MixPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
-} from '@/pages/music'
 import { SettingsRoute, ShellPage } from '@/pages/shell'
+
+// Route pages are split into separate downloads so initial Home boot stays small.
+const AlbumPage = lazy(() => import('@/pages/music/album').then(module => ({ default: module.AlbumPage })))
+const artist = <K extends keyof typeof import('@/pages/music/artist')>(name: K) => lazy(() => import('@/pages/music/artist').then(module => ({ default: module[name] })))
+const ArtistPage = artist('ArtistPage')
+const ArtistReleasesPage = artist('ArtistReleasesPage')
+const ArtistSongsPage = artist('ArtistSongsPage')
+const mix = <K extends keyof typeof import('@/pages/music/mix')>(name: K) => lazy(() => import('@/pages/music/mix').then(module => ({ default: module[name] })))
+const MixPage = mix('MixPage')
+const SimilarMixPage = mix('SimilarMixPage')
+const HomeSongsPage = mix('HomeSongsPage')
+const playlist = <K extends keyof typeof import('@/pages/music/playlist')>(name: K) => lazy(() => import('@/pages/music/playlist').then(module => ({ default: module[name] })))
+const PlaylistPage = playlist('PlaylistPage')
+const LikedPage = playlist('LikedPage')
+const library = <K extends keyof typeof import('@/pages/music/library')>(name: K) => lazy(() => import('@/pages/music/library').then(module => ({ default: module[name] })))
+const LibraryPage = library('LibraryPage')
+const CollectionPage = library('CollectionPage')
+const SearchPage = lazy(() => import('@/pages/music/search').then(module => ({ default: module.SearchPage })))
+const GenrePage = lazy(() => import('@/pages/music/genre').then(module => ({ default: module.GenrePage })))
+const WantlistPage = lazy(() => import('@/pages/music/wantlist').then(module => ({ default: module.WantlistPage })))
+const DownloadsPage = lazy(() => import('@/pages/downloads').then(module => ({ default: module.DownloadsPage })))
 
 // Sign-in, setup, pairing and jam pages are separate downloads so the first Home paint stays small.
 const account = <K extends keyof typeof import('@/pages/account')>(name: K) => lazy(() => import('@/pages/account').then(module => ({ default: module[name] })))
@@ -69,24 +85,6 @@ function HomeRoute() {
   return offline && downloads ? <Navigate to="/downloads" replace /> : <HomePage />
 }
 
-function DownloadsPage() {
-  const [params, setParams] = useSearchParams()
-  const [query, setDraft] = useUrlDraft(params.get('q') ?? '')
-  const onQueryChange = (value: string) => {
-    setDraft(value)
-    const next = new URLSearchParams(params)
-    if (value) next.set('q', value)
-    else next.delete('q')
-    setParams(next, { replace: true })
-  }
-  return (
-    <Page className="max-w-3xl space-y-4 pt-14 md:pt-8">
-      <PageTitle>Downloads</PageTitle>
-      <DownloadsPanel search={{ query, onQueryChange }} />
-    </Page>
-  )
-}
-
 export const JAM_PATH = '/jam/:id'
 
 export function AppRoutes() {
@@ -108,28 +106,28 @@ export function AppRoutes() {
           <Route element={<SignedInOnly pending={<FullScreenLoading><PendingPage /></FullScreenLoading>} />}>
             <Route element={<ShellPage />}>
               <Route index element={<HomeRoute />} />
-              <Route path="downloads" element={<DownloadsPage />} />
-              <Route path="search" element={<SearchPage />} />
-              <Route path="search/genre/:genre" element={<GenrePage />} />
-              <Route path="library" element={<LibraryPage />} />
+              <Route path="downloads" element={<Loading><DownloadsPage /></Loading>} />
+              <Route path="search" element={<Loading><SearchPage /></Loading>} />
+              <Route path="search/genre/:genre" element={<Loading><GenrePage /></Loading>} />
+              <Route path="library" element={<Loading><LibraryPage /></Loading>} />
               {/* The list pages from before the combined Library, kept for links and bookmarks. */}
               <Route path="library/albums" element={<LibraryRedirect filter="albums" />} />
               <Route path="library/artists" element={<LibraryRedirect filter="artists" />} />
               <Route path="library/songs" element={<LibraryRedirect filter="songs" />} />
               <Route path="library/playlists" element={<LibraryRedirect filter="playlists" />} />
-              <Route path="collection" element={<CollectionPage />} />
-              <Route path="liked" element={<LikedPage />} />
-              <Route path="home/:section" element={<HomeSongsPage />} />
-              <Route path="wantlist" element={<NativeOnly><WantlistPage /></NativeOnly>} />
-              <Route path="album/:id" element={<AlbumPage />} />
-              <Route path="artist/:id" element={<ArtistPage />} />
-              <Route path="artist/:id/songs/:kind" element={<ArtistSongsPage />} />
-              <Route path="artist/:id/releases/:section" element={<ArtistReleasesPage />} />
-              <Route path="playlist/:id" element={<PlaylistPage />} />
-              <Route path="mix/:id" element={<NativeOnly><MixPage /></NativeOnly>} />
-              <Route path="similar/track/:id" element={<SimilarMixPage type="track" />} />
-              <Route path="similar/album/:id" element={<SimilarMixPage type="album" />} />
-              <Route path="similar/artist/:id" element={<SimilarMixPage type="artist" />} />
+              <Route path="collection" element={<Loading><CollectionPage /></Loading>} />
+              <Route path="liked" element={<Loading><LikedPage /></Loading>} />
+              <Route path="home/:section" element={<Loading><HomeSongsPage /></Loading>} />
+              <Route path="wantlist" element={<NativeOnly><Loading><WantlistPage /></Loading></NativeOnly>} />
+              <Route path="album/:id" element={<Loading><AlbumPage /></Loading>} />
+              <Route path="artist/:id" element={<Loading><ArtistPage /></Loading>} />
+              <Route path="artist/:id/songs/:kind" element={<Loading><ArtistSongsPage /></Loading>} />
+              <Route path="artist/:id/releases/:section" element={<Loading><ArtistReleasesPage /></Loading>} />
+              <Route path="playlist/:id" element={<Loading><PlaylistPage /></Loading>} />
+              <Route path="mix/:id" element={<NativeOnly><Loading><MixPage /></Loading></NativeOnly>} />
+              <Route path="similar/track/:id" element={<Loading><SimilarMixPage type="track" /></Loading>} />
+              <Route path="similar/album/:id" element={<Loading><SimilarMixPage type="album" /></Loading>} />
+              <Route path="similar/artist/:id" element={<Loading><SimilarMixPage type="artist" /></Loading>} />
               <Route path="settings" element={<SettingsRoute />} />
               <Route path="settings/:section" element={<SettingsRoute />} />
               <Route path="imports" element={<NativeOnly><Loading><ImportsPage /></Loading></NativeOnly>} />

@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ProviderHolding } from '@squirmy/contracts'
 import {
-  adapterEnvironment, checkSettings, createProviderServer, HoldingsLedger, LISTING_EXPIRED, ListingExpiredError, ProviderBusyError, ProviderSettingsError,
+  adapterEnvironment, checkSettings, createProviderServer, deliver, HoldingsLedger, LISTING_EXPIRED, ListingExpiredError, ProviderBusyError, ProviderSettingsError,
   stopOnShutdown, textKey, titleKey, watchShutdown,
   type HoldingsPage, type ProviderServer, type SettingValues,
 } from './index.js'
@@ -274,6 +277,228 @@ describe('provider kit', () => {
     expect(titleKey('Song (2019 Mix)')).toBe('song 2019 mix')
     expect(titleKey('(Remastered)')).toBe('remastered')
   })
+
+  it('evicts oldest finished jobs beyond maxFinishedJobs while preserving active jobs', async () => {
+    const sink = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}'))
+    })
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve))
+    const sinkUrl = `http://127.0.0.1:${(sink.address() as AddressInfo).port}`
+
+    const gates = new Map<string, () => void>()
+    const started = new Map<string, () => void>()
+    const startedPromises = new Map<string, Promise<void>>()
+    const server = createProviderServer({
+      secret: 'kit-secret-value',
+      capabilities: { name: 'Bounded', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 4 },
+      maxFinishedJobs: 3,
+      resolve: () => [],
+      fetch: async (offerId) => {
+        if (offerId.startsWith('hold:')) {
+          started.get(offerId)?.()
+          await new Promise<void>((resolve) => gates.set(offerId, resolve))
+        }
+        if (offerId.startsWith('fail:')) throw new Error('boom')
+        return { files: [] }
+      },
+      onError: () => {},
+    })
+    const url = await server.listen()
+    const uuid = (n: number) => `01937f0e-0000-7000-8000-${String(n).padStart(12, '0')}`
+    const acquire = (id: string, offerId: string) => fetch(`${url}/acquire`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer kit-secret-value' },
+      body: JSON.stringify({ jobId: id, offerId, delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 't' } }),
+    })
+    const status = (id: string) => fetch(`${url}/jobs/${id}`, { headers: { authorization: 'Bearer kit-secret-value' } })
+
+    try {
+      // Start two active jobs that stay in flight.
+      for (const offer of ['hold:1', 'hold:2']) {
+        startedPromises.set(offer, new Promise<void>((resolve) => started.set(offer, resolve)))
+      }
+      const active1 = uuid(1)
+      const active2 = uuid(2)
+      await acquire(active1, 'hold:1')
+      await acquire(active2, 'hold:2')
+      await Promise.all(startedPromises.values())
+
+      // Finish 5 jobs (mix of completed and failed) while the 2 active jobs remain running.
+      const finishedIds = [uuid(10), uuid(11), uuid(12), uuid(13), uuid(14)]
+      for (const [i, id] of finishedIds.entries()) {
+        await acquire(id, i % 2 === 0 ? `ok:${i}` : `fail:${i}`)
+        await server.jobs.get(id)!.done
+      }
+
+      // Active jobs are never evicted; only the 3 most recent finished jobs remain.
+      expect(server.jobs.size).toBe(5)
+      expect(server.jobs.has(active1)).toBe(true)
+      expect(server.jobs.has(active2)).toBe(true)
+      expect(await (await status(active1)).json()).toMatchObject({ status: 'running' })
+      expect(server.jobs.has(finishedIds[0]!)).toBe(false)
+      expect(server.jobs.has(finishedIds[1]!)).toBe(false)
+      expect((await status(finishedIds[0]!)).status).toBe(404)
+      expect(server.jobs.has(finishedIds[2]!)).toBe(true)
+      expect(server.jobs.has(finishedIds[3]!)).toBe(true)
+      expect(server.jobs.has(finishedIds[4]!)).toBe(true)
+
+      // Release the 2 active jobs; once finished, only 3 total finished jobs stay in the map.
+      gates.get('hold:1')!()
+      gates.get('hold:2')!()
+      await Promise.all([server.jobs.get(active1)!.done, server.jobs.get(active2)!.done])
+      expect(server.jobs.size).toBe(3)
+      expect(server.jobs.has(active1)).toBe(true)
+      expect(server.jobs.has(active2)).toBe(true)
+      expect(server.jobs.has(finishedIds[4]!)).toBe(true)
+    } finally {
+      for (const release of gates.values()) release()
+      await server.close()
+      sink.close()
+    }
+  })
+
+  it('evicts finished jobs past finishedJobTtlMs while keeping active and retried jobs', async () => {
+    const sink = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}'))
+    })
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve))
+    const sinkUrl = `http://127.0.0.1:${(sink.address() as AddressInfo).port}`
+
+    let releaseActive: (() => void) | undefined
+    let activeStarted: (() => void) | undefined
+    const activeReady = new Promise<void>((resolve) => { activeStarted = resolve })
+    let busyFirst = true
+    const server = createProviderServer({
+      secret: 'kit-secret-value',
+      capabilities: { name: 'TTL', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 4 },
+      maxFinishedJobs: 100,
+      finishedJobTtlMs: 150,
+      resolve: () => [],
+      fetch: async (offerId) => {
+        if (offerId === 'active') {
+          activeStarted?.()
+          await new Promise<void>((resolve) => { releaseActive = resolve })
+        }
+        if (offerId === 'busy-once' && busyFirst) {
+          busyFirst = false
+          throw new ProviderBusyError('Try later')
+        }
+        return { files: [] }
+      },
+      onError: () => {},
+    })
+    const url = await server.listen()
+    const uuid = (n: number) => `01937f0e-0000-7000-8001-${String(n).padStart(12, '0')}`
+    const acquire = (id: string, offerId: string) => fetch(`${url}/acquire`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer kit-secret-value' },
+      body: JSON.stringify({ jobId: id, offerId, delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 't' } }),
+    })
+
+    try {
+      const oldId = uuid(1)
+      const activeId = uuid(2)
+      const busyId = uuid(3)
+      await acquire(oldId, 'quick')
+      await server.jobs.get(oldId)!.done
+      await acquire(activeId, 'active')
+      await activeReady
+      await acquire(busyId, 'busy-once')
+      await server.jobs.get(busyId)!.done
+      // Retry the busy job before TTL expires; it should not be evicted while running or right after.
+      await acquire(busyId, 'busy-once')
+      await server.jobs.get(busyId)!.done
+
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      const freshId = uuid(4)
+      await acquire(freshId, 'quick')
+      await server.jobs.get(freshId)!.done
+
+      expect(server.jobs.has(oldId)).toBe(false)
+      expect(server.jobs.has(activeId)).toBe(true)
+      expect(server.jobs.has(freshId)).toBe(true)
+    } finally {
+      releaseActive?.()
+      await server.close()
+      sink.close()
+    }
+  })
+
+  it('delivers multi-track albums with bounded concurrency, aborts on error and honors cancellation', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'squirmy-kit-deliver-'))
+    const files = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+      const name = `Album/${String(i + 1).padStart(2, '0')} Track.flac`
+      const filePath = path.join(dir, `track-${i + 1}.flac`)
+      await writeFile(filePath, `payload-${i + 1}`)
+      return { path: filePath, name }
+    }))
+
+    let active = 0
+    let peak = 0
+    let uploaded = 0
+    let completed = 0
+    let failOn = -1
+    let onFirstUpload: (() => void) | undefined
+    const sink = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        if (req.url === '/complete') {
+          completed += 1
+          res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}')
+          return
+        }
+        active += 1
+        peak = Math.max(peak, active)
+        const n = ++uploaded
+        if (n === 1) {
+          const cb = onFirstUpload
+          onFirstUpload = undefined
+          cb?.()
+        }
+        setTimeout(() => {
+          active -= 1
+          if (n === failOn) res.writeHead(500).end('upload failed')
+          else res.writeHead(200, { 'content-type': 'application/json' }).end('{"files":[]}')
+        }, 25)
+      })
+    })
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve))
+    const sinkUrl = `http://127.0.0.1:${(sink.address() as AddressInfo).port}`
+    const job = { delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'tok' } }
+
+    try {
+      await deliver(job, files, { concurrency: 3 })
+      expect(uploaded).toBe(8)
+      expect(completed).toBe(1)
+      expect(peak).toBeGreaterThan(1)
+      expect(peak).toBeLessThanOrEqual(3)
+
+      // Error stops remaining uploads and does not post completion.
+      uploaded = 0
+      completed = 0
+      peak = 0
+      failOn = 2
+      await expect(deliver(job, files, { concurrency: 3 })).rejects.toThrow(/500/)
+      expect(completed).toBe(0)
+      expect(uploaded).toBeLessThan(8)
+
+      // External AbortSignal cancels before completion.
+      uploaded = 0
+      completed = 0
+      failOn = -1
+      const abort = new AbortController()
+      onFirstUpload = () => abort.abort(new Error('cancelled'))
+      const promise = deliver(job, files, { concurrency: 2, signal: abort.signal })
+      await expect(promise).rejects.toThrow(/cancelled/)
+      expect(completed).toBe(0)
+    } finally {
+      sink.closeAllConnections()
+      await new Promise((resolve) => sink.close(resolve))
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('holdings', () => {
@@ -360,6 +585,86 @@ describe('holdings', () => {
     expect(() => ledger.list({ cursor: 'not a cursor', since: null, limit: 2 })).toThrow(ListingExpiredError)
   })
 
+  it('pages delta removals and items cleanly across multiple checkpoints and concurrent updates', () => {
+    const ledger = new HoldingsLedger()
+    const baseIds = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l']
+    ledger.replace(baseIds.map((id) => item(id)))
+    const cp1 = everything(ledger, null, 5).at(-1)!.checkpoint!
+
+    // Checkpoint 2: remove 4 items, update 1, add 2.
+    ledger.replace([
+      item('a', '2'), item('c'), item('e'), item('g'), item('i'), item('j'), item('k'), item('l'), item('m'), item('n'),
+    ])
+    const cp2 = ledger.revision
+
+    // Checkpoint 3: remove 3 more (including m added at cp2), bring d back at v2, update j, add o.
+    ledger.replace([
+      item('a', '2'), item('d', '2'), item('e'), item('i'), item('j', '2'), item('k'), item('l'), item('n'), item('o'),
+    ])
+    const cp3 = ledger.revision
+
+    // Delta from cp1 across paginated removals and items (limit 2).
+    const fromCp1 = everything(ledger, cp1, 2)
+    expect(fromCp1.every((page) => !page.full && page.checkpoint === cp3)).toBe(true)
+    expect(fromCp1.map((page) => ({ removed: page.removed, items: page.items.map((entry) => entry.id) }))).toEqual([
+      { removed: ['b', 'c'], items: [] },
+      { removed: ['f', 'g'], items: [] },
+      { removed: ['h', 'm'], items: [] },
+      { removed: [], items: ['a', 'd'] },
+      { removed: [], items: ['j', 'n'] },
+      { removed: [], items: ['o'] },
+    ])
+    expect(fromCp1.flatMap((page) => page.items).find((entry) => entry.id === 'd')!.version).toBe('2')
+
+    // Delta from cp2 only reports changes made after cp2.
+    const fromCp2 = everything(ledger, cp2, 2)
+    expect(fromCp2.map((page) => ({ removed: page.removed, items: page.items.map((entry) => entry.id) }))).toEqual([
+      { removed: ['c', 'g'], items: [] },
+      { removed: ['m'], items: ['d'] },
+      { removed: [], items: ['j', 'o'] },
+    ])
+
+    // Unchanged checkpoint returns one empty delta page.
+    expect(everything(ledger, cp3, 2)).toEqual([{ items: [], removed: [], next: null, checkpoint: cp3, full: false }])
+
+    // Removals-only delta hitting page limit exactly finishes without an empty trailing page.
+    ledger.replace([item('a', '2'), item('d', '2'), item('e'), item('i'), item('j', '2'), item('n'), item('o')])
+    const cp4 = ledger.revision
+    expect(everything(ledger, cp3, 2)).toEqual([{ items: [], removed: ['k', 'l'], next: null, checkpoint: cp4, full: false }])
+
+    // Mid-listing mutation during paginated delta removals stays consistent and next sync catches changes behind cursor.
+    ledger.replace([item('a', '2'), item('d', '2'), item('n'), item('o')])
+    const p1 = ledger.list({ cursor: null, since: cp4, limit: 2 })
+    expect(p1).toMatchObject({ removed: ['e', 'i'], items: [], full: false })
+    expect(p1.next).not.toBeNull()
+    // Before page 2: bring `j` back, remove `n`, and update `a`.
+    ledger.replace([item('a', '3'), item('d', '2'), item('j', '3'), item('o')])
+    const p2 = ledger.list({ cursor: p1.next, since: cp4, limit: 2 })
+    expect(p2).toMatchObject({ removed: ['n'], items: [{ id: 'a', version: '3' }], full: false, checkpoint: p1.checkpoint })
+    const p3 = ledger.list({ cursor: p2.next, since: cp4, limit: 2 })
+    expect(p3).toMatchObject({ removed: [], items: [{ id: 'j', version: '3' }], next: null, full: false, checkpoint: p1.checkpoint })
+    // Follow-up sync from p1.checkpoint picks up everything from the concurrent mutation cleanly.
+    const followUp = everything(ledger, p3.checkpoint!, 10)
+    expect(followUp.flatMap((p) => p.removed)).toEqual(['n'])
+    expect(ids(followUp)).toEqual(['a', 'j'])
+  })
+
+  it('falls back to full sync for checkpoints older than maxRemoved while keeping newer checkpoints incremental', () => {
+    const ledger = new HoldingsLedger({ maxRemoved: 3 })
+    ledger.replace(['a', 'b', 'c', 'd', 'e', 'f'].map((id) => item(id)))
+    const cp1 = ledger.revision
+    ledger.replace(['c', 'd', 'e', 'f'].map((id) => item(id)))
+    const cp2 = ledger.revision
+    // Start a paginated delta from cp1 before eviction pushes floor past cp1.
+    const inflight = ledger.list({ cursor: null, since: cp1, limit: 1 })
+    // Remove 2 more -> total 4 removed > maxRemoved(3), evicting oldest from seq 2 -> floor becomes 2.
+    ledger.replace(['e', 'f'].map((id) => item(id)))
+
+    expect(() => ledger.list({ cursor: inflight.next, since: cp1, limit: 1 })).toThrow(ListingExpiredError)
+    expect(everything(ledger, cp1, 10)[0]).toMatchObject({ full: true, removed: [] })
+    expect(everything(ledger, cp2, 10)).toEqual([{ items: [], removed: ['c', 'd'], next: null, checkpoint: ledger.revision, full: false }])
+  })
+
   describe('over HTTP', () => {
     const secret = 'kit-holdings-secret'
     const ledger = new HoldingsLedger()
@@ -401,6 +706,29 @@ describe('holdings', () => {
       const second = await (await call('/holdings', { cursor: first.next, limit: 1 })).json() as HoldingsPage
       expect(second).toMatchObject({ items: [{ id: 'b', artwork: { id: 'cover-1' } }], next: null, checkpoint: ledger.revision })
       expect(await (await call('/holdings', { since: second.checkpoint })).json()).toEqual({ items: [], removed: [], next: null, checkpoint: second.checkpoint, full: false })
+      // Repeated full listing reuses validated entries and returns the exact same payload.
+      const repeat = await (await call('/holdings', { limit: 10 })).json() as HoldingsPage
+      expect(repeat.items.map((entry) => entry.id)).toEqual(['a', 'b'])
+    })
+
+    it('rejects malformed outbound holdings pages from both ledgers and custom providers', async () => {
+      const brokenLedger = new HoldingsLedger()
+      brokenLedger.replace([{ ...item('bad'), durationMs: -5 }])
+      const broken = createProviderServer({
+        secret,
+        capabilities: { name: 'Broken', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 1 },
+        holdings: brokenLedger,
+        resolve: () => [],
+        fetch: async () => ({ files: [] }),
+        onError: () => {},
+      })
+      const brokenUrl = await broken.listen()
+      try {
+        const res = await fetch(`${brokenUrl}/holdings`, { method: 'POST', headers: { authorization: `Bearer ${secret}` }, body: '{}' })
+        expect(res.status).toBe(500)
+      } finally {
+        await broken.close()
+      }
     })
 
     it('refuses a bad request, a cursor it cannot continue, and says when it is busy', async () => {

@@ -117,12 +117,42 @@ describe('OutputChain', () => {
     expect(chain.analyser).toBe(analyser)
     expect(analyser.smoothingTimeConstant).toBe(0)
     expect(analyser.outputs.size).toBe(0)
+    const [input] = context.gains
+    expect(reach(input!).has(analyser)).toBe(true)
     const filters = context.filters.at(-1)!
+    // Graphic filters stay disconnected while dry, and feed the analyser once enabled.
+    expect(reach(filters).has(analyser)).toBe(false)
+    chain.setEqualizer(eqGains({ preset: 'bassBoost', custom: [] }))
     expect(reach(filters).has(analyser)).toBe(true)
     const output = new EngineOutput()
     expect(output.analyser()).toBeNull()
     output.attach(context as unknown as BaseAudioContext, context.destination as unknown as AudioNode, { createLimiter: null })
     expect(output.analyser()).toBe(context.analyser)
+  })
+
+  it('connects the graphic EQ filters lazily and disconnects them after fading back to dry', () => {
+    vi.useFakeTimers()
+    try {
+      const context = new FakeContext()
+      const chain = chainOn(context)
+      const [input, , , , preamp] = context.gains
+      const lastFilter = context.filters.at(-1)!
+      expect(input!.outputs.has(preamp!)).toBe(false)
+      expect(lastFilter.outputs.size).toBe(0)
+
+      chain.setEqualizer(eqGains({ preset: 'bassBoost', custom: [] }))
+      expect(input!.outputs.has(preamp!)).toBe(true)
+      expect(reach(preamp!).has(context.analyser!)).toBe(true)
+
+      chain.setEqualizer(null)
+      // Still connected while the crossfade finishes.
+      expect(input!.outputs.has(preamp!)).toBe(true)
+      vi.advanceTimersByTime(50)
+      expect(input!.outputs.has(preamp!)).toBe(false)
+      expect(lastFilter.outputs.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('runs ten peaking filters an octave apart, out of what plays while the equalizer is flat', () => {

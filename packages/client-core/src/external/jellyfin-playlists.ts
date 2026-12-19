@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { CreatePlaylistRequest, PageQuery, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts'
-import { ApiError, type ApiClient, type CallOptions } from '../api/client.js'
+import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { collectionArt } from './helpers.js'
 import { itemResult, jellyfinItem, ticksMs, type JellyfinClient, type JellyfinItem } from './jellyfin-client.js'
 

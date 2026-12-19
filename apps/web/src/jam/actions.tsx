@@ -1,4 +1,5 @@
-import { COMMAND_TRACK_LIMIT, type ArtistSectionKey, type TrackSummary } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT } from '@squirmy/contracts/runtime'
+import type { ArtistSectionKey, TrackSummary } from '@squirmy/contracts'
 import { ArrowDownToLine, ArrowUpToLine, Disc3, ListEnd, ListPlus, ListStart, Mic2, Play, Trash2 } from 'lucide-react'
 import { librarySaveEntry } from '@/components/music/library-save-entry'
 import type { MenuEntry } from '@/components/ui/menu'

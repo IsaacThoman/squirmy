@@ -35,6 +35,75 @@ struct CompressedChunk {
   let end: Int64
 }
 
+/// One contiguous decoded stereo PCM block at `[start, end)`.
+private struct PCMBlock {
+  let start: Int64
+  let samples: [Float]
+  var end: Int64 { start + Int64(samples.count / 2) }
+}
+
+/// Circular ring buffer of immutable PCM blocks: O(1) append and front-drop without shifting.
+private struct PCMBlockRing {
+  private var storage: [PCMBlock?] = []
+  private var head = 0
+  private(set) var count = 0
+
+  var first: PCMBlock? { count > 0 ? storage[head] : nil }
+
+  subscript(index: Int) -> PCMBlock {
+    precondition(index >= 0 && index < count)
+    return storage[(head + index) & (storage.count - 1)]!
+  }
+
+  mutating func append(_ block: PCMBlock) {
+    if count == storage.count { grow() }
+    storage[(head + count) & (storage.count - 1)] = block
+    count += 1
+  }
+
+  mutating func removeFirst() {
+    guard count > 0 else { return }
+    storage[head] = nil
+    head = (head + 1) & (storage.count - 1)
+    count -= 1
+    if count == 0 { head = 0 }
+  }
+
+  mutating func removeAll() {
+    let mask = storage.count - 1
+    for i in 0..<count {
+      storage[(head + i) & mask] = nil
+    }
+    head = 0
+    count = 0
+  }
+
+  func index(containing frame: Int64) -> Int {
+    var low = 0
+    var high = count
+    while low < high {
+      let mid = (low + high) / 2
+      if self[mid].end <= frame {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    return low
+  }
+
+  private mutating func grow() {
+    let newCapacity = max(16, storage.count * 2)
+    var next = [PCMBlock?](repeating: nil, count: newCapacity)
+    let mask = storage.count - 1
+    for i in 0..<count {
+      next[i] = storage[(head + i) & mask]
+    }
+    storage = next
+    head = 0
+  }
+}
+
 /**
  * One item's decoding: its bytes and its PCM or compressed packets, read on
  * the item's own serial queue so that a stream that is slow to arrive holds up nothing else
@@ -50,6 +119,7 @@ final class Pipeline {
   private let queue: DispatchQueue
   private let lock = NSLock()
   private let log: (String) -> Void
+  private let onDecoded: ((Pipeline) -> Void)?
   private let chunkFrames = 4096
 
   // Owned by `queue`.
@@ -61,7 +131,7 @@ final class Pipeline {
   private var decodedTo: Int64 = 0
 
   // Shared, under `lock`.
-  private var samples: [Float] = []
+  private var pcmBlocks = PCMBlockRing()
   private var compressedChunks: [CompressedChunk] = []
   private var format: CMAudioFormatDescription?
   private var base: Int64 = 0
@@ -69,6 +139,7 @@ final class Pipeline {
   private var ended = false
   private var failure: EngineError?
   private var wanted: Int64 = 0
+  private var notifyOnDecode = false
   private var generation = 0
   private var pumping = false
   private var released = false
@@ -77,11 +148,13 @@ final class Pipeline {
   /// The source, for `release` to cancel from another thread.
   private var cancellable: ByteSource?
 
-  init(item: EngineItem, factory: SourceFactory, engineRate: Double, log: @escaping (String) -> Void) {
+  init(item: EngineItem, factory: SourceFactory, engineRate: Double,
+       log: @escaping (String) -> Void, onDecoded: ((Pipeline) -> Void)? = nil) {
     self.item = item
     self.factory = factory
     self.engineRate = engineRate
     self.log = log
+    self.onDecoded = onDecoded
     queue = DispatchQueue(label: "squirmy.audio.decode.\(item.entryId)", qos: .userInitiated)
   }
 
@@ -127,13 +200,44 @@ final class Pipeline {
   }
 
   /// Up to `count` frames from `frame`, if decoded and kept; empty otherwise.
-  func copy(from frame: Int64, count: Int) -> ArraySlice<Float> {
+  func copy(from frame: Int64, count: Int) -> [Float] {
+    guard count > 0 else { return [] }
     lock.lock()
-    defer { lock.unlock() }
-    guard format == nil, frame >= base, frame < end else { return [] }
-    let start = Int(frame - base) * 2
-    let stop = start + min(count, Int(end - frame)) * 2
-    return samples[start..<stop]
+    guard format == nil, frame >= base, frame < end else {
+      lock.unlock()
+      return []
+    }
+    var remaining = min(count, Int(end - frame))
+    var cursor = frame
+    var index = pcmBlocks.index(containing: frame)
+    if index < pcmBlocks.count {
+      let block = pcmBlocks[index]
+      let offset = Int(cursor - block.start)
+      let take = min(remaining, Int(block.end - cursor))
+      if take == remaining {
+        lock.unlock()
+        let lower = offset * 2
+        return Array(block.samples[lower..<(lower + take * 2)])
+      }
+    }
+    var slices: [(samples: [Float], lower: Int, upper: Int)] = []
+    while remaining > 0, index < pcmBlocks.count {
+      let block = pcmBlocks[index]
+      let offset = Int(cursor - block.start)
+      let take = min(remaining, Int(block.end - cursor))
+      let lower = offset * 2
+      slices.append((block.samples, lower, lower + take * 2))
+      cursor += Int64(take)
+      remaining -= take
+      index += 1
+    }
+    lock.unlock()
+    var result: [Float] = []
+    result.reserveCapacity(slices.reduce(0) { $0 + ($1.upper - $1.lower) })
+    for slice in slices {
+      result.append(contentsOf: slice.samples[slice.lower..<slice.upper])
+    }
+    return result
   }
 
   /// Whether `frame` can be read without a seek: kept, or about to be decoded.
@@ -143,10 +247,12 @@ final class Pipeline {
     return frame >= base && frame <= end
   }
 
-  /// Decodes up to `frame` (or the end), in the background.
-  func want(_ frame: Int64) {
+  /// Decodes up to `frame` (or the end), in the background. When `notify` is true, invokes
+  /// `onDecoded` once the next decoded chunk, end-of-stream, or failure arrives.
+  func want(_ frame: Int64, notify: Bool = false) {
     lock.lock()
     wanted = frame
+    if notify { notifyOnDecode = true }
     let start = !pumping && !released && !ended && failure == nil && end < wanted
     let serial = generation
     if start { pumping = true }
@@ -165,11 +271,10 @@ final class Pipeline {
       }
       return
     }
-    let drop = Int(min(max(0, frame - base), end - base))
-    // In large steps only: removing from the front copies what is left.
-    guard drop >= chunkFrames * 4 else { return }
-    samples.removeFirst(drop * 2)
-    base += Int64(drop)
+    while let first = pcmBlocks.first, first.end <= frame {
+      base = first.end
+      pcmBlocks.removeFirst()
+    }
   }
 
   /// Starts decoding again from `frame`, dropping what is kept. Reads see nothing until
@@ -178,12 +283,13 @@ final class Pipeline {
     lock.lock()
     generation += 1
     let serial = generation
-    samples.removeAll()
+    pcmBlocks.removeAll()
     compressedChunks.removeAll()
     base = frame
     end = frame
     ended = false
     wanted = frame
+    notifyOnDecode = false
     pumping = true
     if rate != nil { estimated = nil }
     lock.unlock()
@@ -307,16 +413,23 @@ final class Pipeline {
   private func readCompressed(_ decoder: CompressedDecoder, serial: Int) throws {
     let packets = try decoder.readPackets(maxPackets: max(1, chunkFrames / Int(decoder.framesPerPacket)))
     let finished = decoder.position == decoder.lengthFrames
+    var wake = false
     lock.lock()
-    defer { lock.unlock() }
-    guard serial == generation else { return }
-    if let packets {
-      let endFrame = engineFrame(packets.end, sourceRate: decoder.sampleRate)
-      compressedChunks.append(CompressedChunk(packets: packets, start: decodedTo, end: endFrame))
-      decodedTo = endFrame
-      end = endFrame
+    if serial == generation {
+      if let packets {
+        let endFrame = engineFrame(packets.end, sourceRate: decoder.sampleRate)
+        compressedChunks.append(CompressedChunk(packets: packets, start: decodedTo, end: endFrame))
+        decodedTo = endFrame
+        end = endFrame
+      }
+      ended = finished
+      if notifyOnDecode && (packets != nil || finished) {
+        notifyOnDecode = false
+        wake = true
+      }
     }
-    ended = finished
+    lock.unlock()
+    if wake { onDecoded?(self) }
   }
 
   /// A transcode from the server, which can send it again from a time.
@@ -364,23 +477,38 @@ final class Pipeline {
   }
 
   private func fail(_ error: EngineError, _ serial: Int) {
+    var wake = false
     lock.lock()
     if serial == generation, !released {
       failure = error
       pumping = false
+      if notifyOnDecode {
+        notifyOnDecode = false
+        wake = true
+      }
       log("\(item.entryId) failed: \(error.message)")
     }
     lock.unlock()
+    if wake { onDecoded?(self) }
   }
 
   private func pump(_ serial: Int) {
     do {
       try open(serial)
       while true {
+        var stop = false
+        var notify = false
         lock.lock()
-        let stop = serial != generation || released || ended || end >= wanted
-        if stop, serial == generation { pumping = false }
+        stop = serial != generation || released || ended || end >= wanted
+        if stop, serial == generation {
+          pumping = false
+          if ended && notifyOnDecode {
+            notifyOnDecode = false
+            notify = true
+          }
+        }
         lock.unlock()
+        if notify { onDecoded?(self) }
         if stop { return }
         if let compressedDecoder {
           try readCompressed(compressedDecoder, serial: serial)
@@ -390,14 +518,22 @@ final class Pipeline {
         var chunk = try decoder.read(maxFrames: chunkFrames)
         let atEnd = chunk.isEmpty
         if let resampler { chunk = atEnd ? resampler.finish() : resampler.process(chunk) }
+        var wake = false
         lock.lock()
         if serial == generation {
-          samples += chunk
-          end += Int64(chunk.count / 2)
-          decodedTo = end
+          if !chunk.isEmpty {
+            pcmBlocks.append(PCMBlock(start: end, samples: chunk))
+            end += Int64(chunk.count / 2)
+            decodedTo = end
+          }
           if atEnd { ended = true }
+          if notifyOnDecode && (!chunk.isEmpty || atEnd) {
+            notifyOnDecode = false
+            wake = true
+          }
         }
         lock.unlock()
+        if wake { onDecoded?(self) }
       }
     } catch {
       fail(EngineError.wrapping(error), serial)

@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { Id, page, PageQuery } from './common.js'
+import { ART_SIZES, ARTIST_SECTION_KEYS, ARTIST_SECTION_PREVIEW, MAX_DETAIL_WAIT_MS } from './runtime.js'
+export { ART_SIZES, ARTIST_SECTION_KEYS, ARTIST_SECTION_PREVIEW, MAX_DETAIL_WAIT_MS }
 
 /**
  * Where a track's audio can come from, and so how a client presents it. A *requester* is
@@ -32,11 +34,6 @@ export type TrackAvailability = z.infer<typeof TrackAvailability>
 export const AlbumAvailability = z.enum(['none', 'on_demand', 'partial', 'full'])
 export type AlbumAvailability = z.infer<typeof AlbumAvailability>
 
-/**
- * Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. 160 is for list
- * rows: a cover of up to 53 points at 3x, a third of the bytes of 300.
- */
-export const ART_SIZES = [96, 160, 300, 600, 1200] as const
 export type ArtSize = (typeof ART_SIZES)[number]
 
 export const Artwork = z.object({
@@ -357,19 +354,8 @@ export const AlbumDetail = AlbumSummary.extend({
 })
 export type AlbumDetail = z.infer<typeof AlbumDetail>
 
-/**
- * The sections of an artist page, in the order clients show them. `album` holds studio
- * albums, and soundtracks too for an artist whose albums are mostly not soundtracks (The
- * Beatles' Help!); `mixtape` holds mixtapes and street albums, which keep `type: 'album'`
- * (MusicBrainz has no type for them); `appears_on` holds releases led by other artists that
- * credit this one, on the release or on one of its tracks.
- */
-export const ARTIST_SECTION_KEYS = ['album', 'mixtape', 'ep', 'single', 'live', 'compilation', 'soundtrack', 'other', 'appears_on'] as const
 export const ArtistSectionKey = z.enum(ARTIST_SECTION_KEYS)
 export type ArtistSectionKey = z.infer<typeof ArtistSectionKey>
-
-/** How many releases each section of `ArtistDetail` carries; `GET /artists/:id/releases` pages the rest. */
-export const ARTIST_SECTION_PREVIEW = 12
 
 /**
  * One section of an artist page: its first `ARTIST_SECTION_PREVIEW` releases, newest first,
@@ -384,9 +370,6 @@ export const ArtistSection = z.object({
   items: z.array(AlbumSummary),
 })
 export type ArtistSection = z.infer<typeof ArtistSection>
-
-/** The longest `wait` of `DetailQuery`, in milliseconds. */
-export const MAX_DETAIL_WAIT_MS = 20_000
 
 /**
  * Query of `GET /albums/:id`, `GET /artists/:id` and `GET /tracks/:id/lyrics`. `wait`: the

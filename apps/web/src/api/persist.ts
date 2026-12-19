@@ -1,4 +1,5 @@
-import { queryKeys, type SetupStatus, type User } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { SetupStatus, User } from '@squirmy/contracts'
 import { defaultShouldDehydrateQuery, dehydrate, hydrate, onlineManager, type DehydratedState, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { setupStatusKey, signOutPending } from '@/auth/session'
 import { hasOfflineAudio } from '@/lib/offline-downloads'
@@ -115,11 +116,16 @@ async function restore(client: QueryClient): Promise<Stored> {
   const stored = await Promise.race([readStored().catch((): Stored => ({})), timeout])
   const { record } = stored
   if (!record) return stored
+  // If an overlapped session check already resolved signed-out, never restore the previous user's cache.
+  const meState = client.getQueryState(queryKeys.me())
+  if (meState?.status === 'success' && meState.data === null) return stored
   hydrate(client, record.state)
   // Refetch everything restored as soon as a screen shows it: a stored page is a placeholder, not an answer.
   void client.invalidateQueries({ predicate: query => isPersisted(query.queryKey), refetchType: 'none' })
-  client.setQueryData(queryKeys.me(), record.user, { updatedAt: 0 })
-  if (record.setup && !record.setup.needsSetup) client.setQueryData(setupStatusKey, record.setup, { updatedAt: 0 })
+  if (!meState?.dataUpdatedAt) client.setQueryData(queryKeys.me(), record.user, { updatedAt: 0 })
+  if (record.setup && !record.setup.needsSetup && !client.getQueryState(setupStatusKey)?.dataUpdatedAt) {
+    client.setQueryData(setupStatusKey, record.setup, { updatedAt: 0 })
+  }
   return stored
 }
 

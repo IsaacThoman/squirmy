@@ -22,6 +22,7 @@ import { textKey, titleKey } from '@squirmy/provider-kit'
 import { parseFile, type ICommonTagsResult } from 'music-metadata'
 
 export const DURATION_TOLERANCE_MS = 3000
+const SCAN_CONCURRENCY = 8
 const audioExtensions = new Set(['.flac', '.mp3', '.m4a', '.mp4', '.aac', '.ogg', '.oga', '.opus', '.wav', '.aif', '.aiff', '.wv', '.ape', '.alac'])
 
 export type ColdFile = {
@@ -69,6 +70,9 @@ export function albumId(file: Pick<ColdFile, 'releaseGroupMbid' | 'albumArtist' 
   const key = albumKey(file)
   return key ? hash(key) : null
 }
+
+/** Stable artwork id for a folder inside the root (forward slashes). */
+export const artworkId = (relDir: string) => `folder:${hash(relDir)}`
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const text = (value: string | null | undefined, max: number) => value?.trim().slice(0, max) || undefined
@@ -183,6 +187,9 @@ function lookups(files: Iterable<ColdFile>) {
   const albums = new Map<string, ColdFile[]>()
   const albumIds = new Map<string, ColdFile[]>()
   const ids = new Map<string, string>()
+  const byFolder = new Map<string, ColdFile[]>()
+  const artworkDirs = new Map<string, string>()
+  const formatSet = new Set<string>()
   let order = 0
   for (const file of files) {
     const album = file.album ? titleKey(file.album) : null
@@ -204,8 +211,20 @@ function lookups(files: Iterable<ColdFile>) {
       }
       addToIndex(albumIds, id, file)
     }
+
+    const relDir = path.posix.dirname(file.relPath)
+    let folder = byFolder.get(relDir)
+    if (!folder) {
+      folder = []
+      byFolder.set(relDir, folder)
+      artworkDirs.set(artworkId(relDir), relDir)
+    }
+    folder.push(file)
+    formatSet.add(file.format)
   }
-  return { recordings, isrcs, titles, albums, albumIds }
+  for (const folder of byFolder.values()) folder.sort(compareAlbumOrder)
+  const formats: readonly string[] = [...formatSet].sort()
+  return { recordings, isrcs, titles, albums, albumIds, byFolder, artworkDirs, formats }
 }
 
 export class ColdIndex {
@@ -214,8 +233,11 @@ export class ColdIndex {
   private scanning: Promise<ScanResult> | null = null
   private changes = 0
   private rootReadable = true
+  private readonly scanConcurrency: number
 
-  constructor(readonly root: string) {}
+  constructor(readonly root: string, options: { concurrency?: number } = {}) {
+    this.scanConcurrency = Math.max(1, Math.floor(options.concurrency ?? SCAN_CONCURRENCY))
+  }
 
   /** Every indexed file. */
   all(): ColdFile[] {
@@ -236,9 +258,19 @@ export class ColdIndex {
     return this.rootReadable
   }
 
+  /** Sorted unique formats of the indexed files. */
+  get formats(): readonly string[] {
+    return this.lookup.formats
+  }
+
+  /** The folder inside the root (forward slashes) whose artwork id this is, or undefined. */
+  artworkDir(id: string): string | undefined {
+    return this.lookup.artworkDirs.get(id)
+  }
+
   /** The indexed files directly in one folder (a path inside the root, forward slashes), in track order. */
   inFolder(relDir: string): ColdFile[] {
-    return albumOrder(this.all().filter((file) => path.posix.dirname(file.relPath) === relDir))
+    return this.lookup.byFolder.get(relDir) ?? []
   }
 
   /**
@@ -257,24 +289,31 @@ export class ColdIndex {
     const seen = new Set<string>()
     const unreadable: string[] = []
     let read = 0
-    for await (const { absolute, relPath } of walk(this.root, unreadable)) {
-      const id = hash(relPath)
-      let info: Awaited<ReturnType<typeof stat>>
-      try {
-        info = await stat(absolute)
-      } catch (error) {
-        // Not there any more is gone; cannot be read now keeps what the last scan read.
-        if (!isGone(error)) seen.add(id)
-        continue
+    const iterator = walk(this.root, unreadable)
+    const worker = async () => {
+      for (;;) {
+        const next = await iterator.next()
+        if (next.done) return
+        const { absolute, relPath } = next.value
+        const id = hash(relPath)
+        let info: Awaited<ReturnType<typeof stat>>
+        try {
+          info = await stat(absolute)
+        } catch (error) {
+          // Not there any more is gone; cannot be read now keeps what the last scan read.
+          if (!isGone(error)) seen.add(id)
+          continue
+        }
+        seen.add(id)
+        const known = files.get(id)
+        if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) continue
+        const file = await readFile(absolute, relPath, info.size, info.mtimeMs)
+        read += 1
+        if (file) files.set(id, file)
+        else files.delete(id)
       }
-      seen.add(id)
-      const known = files.get(id)
-      if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) continue
-      const file = await readFile(absolute, relPath, info.size, info.mtimeMs)
-      read += 1
-      if (file) files.set(id, file)
-      else files.delete(id)
     }
+    await Promise.all(Array.from({ length: this.scanConcurrency }, worker))
     // A disk ejected or a share dropped partway makes every folder after it read as missing:
     // nothing this walk found or did not find can be trusted then, so the last scan stands.
     if (identity !== null && await rootIdentity(this.root) !== identity) {
@@ -284,9 +323,13 @@ export class ColdIndex {
     const kept = (relPath: string) => unreadable.some((dir) => dir === '' || relPath.startsWith(`${dir}/`))
     for (const [id, file] of files) if (!seen.has(id) && !kept(file.relPath)) files.delete(id)
     if (read > 0 || files.size !== this.files.size) {
+      // Deterministic path order regardless of worker completion timing.
+      const ordered = [...files.values()].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
+      const next = new Map<string, ColdFile>()
+      for (const file of ordered) next.set(file.id, file)
       // While I/O is in flight, resolve and fetch keep using the last complete scan.
-      const lookup = lookups(files.values())
-      this.files = files
+      const lookup = lookups(next.values())
+      this.files = next
       this.lookup = lookup
       this.changes += 1
     }
@@ -332,8 +375,10 @@ export class ColdIndex {
   }
 }
 
+const compareAlbumOrder = (a: ColdFile, b: ColdFile) => a.disc - b.disc || (a.track ?? 0) - (b.track ?? 0) || a.relPath.localeCompare(b.relPath)
+
 function albumOrder(files: readonly ColdFile[] = []): ColdFile[] {
-  return [...files].sort((a, b) => a.disc - b.disc || (a.track ?? 0) - (b.track ?? 0) || a.relPath.localeCompare(b.relPath))
+  return [...files].sort(compareAlbumOrder)
 }
 
 /** Closest length first, then lossless, then the higher bitrate. */

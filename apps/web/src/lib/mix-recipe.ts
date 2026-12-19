@@ -1,5 +1,6 @@
 import { defaultCustomMixConfig, defaultMixSchedule, defaultMixSource } from '@squirmy/client-core'
-import { CUSTOM_MIX_NAME_MAX_LENGTH, type CreateCustomMixRequest, type MixDetail, type MixSource, type MixSourceKind } from '@squirmy/contracts'
+import { CUSTOM_MIX_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
+import type { CreateCustomMixRequest, MixDetail, MixSource, MixSourceKind } from '@squirmy/contracts'
 import type { SelectOption } from '@/components/ui/select'
 import { CalendarPlus, Compass, History, Library, Radar, Sprout, TrendingUp, type LucideIcon } from 'lucide-react'
 

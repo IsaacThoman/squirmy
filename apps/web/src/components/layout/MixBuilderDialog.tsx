@@ -1,13 +1,12 @@
+import '@/zod-config'
 import {
   activeMixVibes, defaultCustomMixConfig, defaultMixSchedule, defaultMixSource, discoveryBalanceOf, isSeedSimpleSources, MIX_CADENCE_OPTIONS, MIX_ERA_DECADES,
   MIX_ORDER_OPTIONS, MIX_SOURCE_INFO, MIX_SOURCE_KINDS, MIX_TEMPLATES, MIX_VIBE_OPTIONS, requestFromSeeds, requestFromTemplate, selectedEraDecades,
   sourcePercentages, sourcesForDiscoveryBalance, toggleEraDecade, toggleMixVibe, WEEKDAY_SHORT,
   type MixDiscoveryBalance, type MixTemplate, type MixVibeId,
 } from '@squirmy/client-core'
-import {
-  CreateCustomMixRequest, CUSTOM_MIX_MAX_SOURCES, CUSTOM_MIX_NAME_MAX_LENGTH,
-  type Artwork, type CustomMixConfig, type MixDetail, type MixFilters, type MixSchedule, type MixSource, type TrackSummary, type UpdateCustomMixRequest,
-} from '@squirmy/contracts'
+import { CUSTOM_MIX_MAX_SOURCES, CUSTOM_MIX_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
+import { CreateCustomMixRequest, type Artwork, type CustomMixConfig, type MixDetail, type MixFilters, type MixSchedule, type MixSource, type TrackSummary, type UpdateCustomMixRequest } from '@squirmy/contracts'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ChevronDown, Plus, RefreshCw } from 'lucide-react'
 import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'

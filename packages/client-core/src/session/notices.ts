@@ -114,55 +114,108 @@ export class PlaybackNoticeWatcher {
     }
     if (this.stopped) return quiet()
 
-    const entries = entriesOf(snapshot)
-    const find = (id: string) => entries.find(entry => entry.id === id)
+    const current = before.session.current
+    const reached = session.current
+    const wasPreparing = current?.state === 'preparing'
+    const trackChanged = Boolean(reached && current?.id !== reached.id)
+    if (!wasPreparing && !trackChanged) return quiet()
+
+    let entryMap: Map<string, QueueEntry> | null = null
+    const find = (id: string): QueueEntry | undefined => {
+      if (session.current?.id === id) return session.current
+      if (!entryMap) entryMap = indexEntries(snapshot)
+      return entryMap.get(id)
+    }
+
     const failed: QueueEntry[] = []
     /** The current entry, failed, that playback stayed on. */
     let held: QueueEntry | null = null
     /** Failed entries the session passed over to its new current one: songs skipped, but no one was waiting on them. */
     const passed: QueueEntry[] = []
-    const current = before.session.current
-    if (current?.state === 'preparing') {
+
+    if (wasPreparing && current) {
       // The session skips a current entry that failed and keeps no trace of it (one skipped
       // by hand or replaced goes to the history), nor of the failed entries it passed over
       // to its new current one. One still current, failed, ended the queue.
       const now = find(current.id)
       if (!now) {
         failed.push(current)
-        const ahead = [...before.queue.manual, ...before.queue.queue, ...before.queue.autoplayQueue]
-        const to = ahead.findIndex(entry => entry.id === session.current?.id)
-        passed.push(...ahead.slice(0, Math.max(0, to)).filter(entry => entry.state === 'failed' && !find(entry.id)))
-      } else if (now.state === 'failed' && session.current?.id === now.id) held = now
+        if (reached) {
+          const between = collectFailedBefore(before.queue, reached.id, false)
+          if (between) {
+            for (const entry of between) {
+              if (!find(entry.id)) passed.push(entry)
+            }
+          }
+        }
+      } else if (now.state === 'failed' && reached?.id === now.id) {
+        held = now
+      }
     }
+
     // A song further on that failed is told at its turn, when the session passes over it,
     // not when it fails: until then it is still in Up next, where its row is gray. Only a
     // move that passed nothing but failed songs counts: one that jumped past songs that
     // could play was the listener's choice.
-    const reached = session.current
-    if (!failed.length && !held && reached && current?.id !== reached.id) {
-      const ahead = [...before.queue.manual, ...before.queue.queue, ...before.queue.autoplayQueue]
-      const over = ahead.slice(0, Math.max(0, ahead.findIndex(entry => entry.id === reached.id)))
-      if (over.every(entry => entry.state === 'failed' && !find(entry.id))) failed.push(...over)
+    if (!failed.length && !held && trackChanged && reached) {
+      const over = collectFailedBefore(before.queue, reached.id, true)
+      if (over && over.length > 0 && over.every(entry => !find(entry.id))) {
+        failed.push(...over)
+      }
     }
+
+    if (!held && !failed.length && !passed.length) return quiet()
 
     const skipped: SkippedSong[] = held ? [{ entry: held, failure: this.failureOf(held.trackId), held: true }] : []
     let grew = false
-    for (const entry of [...failed, ...passed]) {
+    const record = (entry: QueueEntry, direct: boolean) => {
       const failure = this.failureOf(entry.trackId)
       if (failure !== 'unavailable') {
-        if (failed.includes(entry)) skipped.push({ entry, failure })
-        continue
+        if (direct) skipped.push({ entry, failure })
+        return
       }
       this.run ??= { tracks: new Set(), entry }
-      if (this.run.tracks.has(entry.trackId)) continue
+      if (this.run.tracks.has(entry.trackId)) return
       this.run.tracks.add(entry.trackId)
       grew = true
     }
+    for (const entry of failed) record(entry, true)
+    for (const entry of passed) record(entry, false)
     const unavailable = grew && this.run ? { count: this.run.tracks.size, entry: this.run.entry } : null
     return { skipped, unavailable, stopped: null }
   }
 }
 
-function entriesOf({ session, queue }: Pick<Watched, 'session' | 'queue'>): QueueEntry[] {
-  return [session.current, ...queue.manual, ...queue.queue, ...queue.autoplayQueue, ...queue.history].filter((entry): entry is QueueEntry => entry !== null)
+function indexEntries({ session, queue }: Pick<Watched, 'session' | 'queue'>): Map<string, QueueEntry> {
+  const map = new Map<string, QueueEntry>()
+  if (session.current) map.set(session.current.id, session.current)
+  for (const list of [queue.manual, queue.queue, queue.autoplayQueue, queue.history]) {
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i]!
+      if (!map.has(entry.id)) map.set(entry.id, entry)
+    }
+  }
+  return map
+}
+
+/**
+ * Walks `manual`, `queue`, `autoplayQueue` until `targetId`, returning failed entries seen
+ * before it (or null when `targetId` is not found, or when `requireAllFailed` is true and a
+ * non-failed entry appears before `targetId`).
+ */
+function collectFailedBefore(
+  queue: Watched['queue'],
+  targetId: string,
+  requireAllFailed: boolean,
+): QueueEntry[] | null {
+  const failed: QueueEntry[] = []
+  for (const list of [queue.manual, queue.queue, queue.autoplayQueue]) {
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i]!
+      if (entry.id === targetId) return failed
+      if (entry.state === 'failed') failed.push(entry)
+      else if (requireAllFailed) return null
+    }
+  }
+  return null
 }

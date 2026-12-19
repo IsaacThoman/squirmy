@@ -25,6 +25,7 @@ import { isSettingsSection, useSettingsDialog } from '@/components/settings/sett
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { canUploadMusic } from '@/lib/catalog'
 import { plural } from '@/lib/format'
+import { useAfterPaint } from '@/lib/use-after-paint'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useLibrary } from '@/player/library-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -50,8 +51,9 @@ export function ShellPage() {
   const logout = useLogout()
   const controls = usePlayerControls()
   const { playPlaylist, playLoaded } = usePlayCollections()
+  const afterPaint = useAfterPaint()
   const playlists = usePlaylists().data?.items ?? noPlaylists
-  const folders = usePlaylistFolders(!isExternal).data
+  const folders = usePlaylistFolders(!isExternal && afterPaint).data
   const moveFolder = useMovePlaylistToFolder()
   const [playlistDialog, setPlaylistDialog] = useState<'folder' | 'import' | null>(null)
   const liked = useLikedTracks()

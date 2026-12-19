@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { AlbumSummary, ArtistSummary, Artwork, Page, PageQuery, TrackSummary } from '@squirmy/contracts'
-import { ApiError, type CallOptions, type FetchLike } from '../api/client.js'
+import { ApiError, type CallOptions, type FetchLike } from '../api/unvalidated.js'
 import { trackAlbums } from './helpers.js'
 import type { ExternalAuth, ExternalLogin, ExternalOptions } from './types.js'
 

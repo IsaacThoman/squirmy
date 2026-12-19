@@ -126,7 +126,8 @@ export class PcmEngine implements PlayerEngine {
     this.loaded = item
     this.autoplay = request.autoplay
     this.setState('loading', true)
-    this.ensureTimer()
+    if (this.autoplay) this.ensureTimer()
+    else this.stopTimer()
     this.fill(item)
     this.checkReady()
   }
@@ -151,11 +152,13 @@ export class PcmEngine implements PlayerEngine {
     if (!this.loaded || this.state === 'playing' || this.state === 'buffering') return
     if (this.state === 'loading') {
       this.autoplay = true
+      this.ensureTimer()
       this.checkReady()
       return
     }
     if (this.state !== 'paused') return
     this.loaded.fade = this.fadeIn(this.loaded.format)
+    this.ensureTimer()
     this.waitFor()
   }
 
@@ -164,10 +167,12 @@ export class PcmEngine implements PlayerEngine {
     if (!item) return
     if (this.state === 'loading') {
       this.autoplay = false
+      this.stopTimer()
       return
     }
     if (this.state !== 'playing' && this.state !== 'buffering') return
     this.flush()
+    this.stopTimer()
     this.setState('paused')
   }
 
@@ -182,10 +187,13 @@ export class PcmEngine implements PlayerEngine {
     item.fade = this.fadeIn(item.format)
     this.fill(item)
     if (this.state === 'playing' || this.state === 'buffering') {
+      this.ensureTimer()
       this.waitFor()
     } else if (this.state === 'loading') {
+      if (this.autoplay) this.ensureTimer()
       this.emit({ type: 'status', status: this.getStatus() })
     } else {
+      this.stopTimer()
       this.setState('paused', true)
     }
   }
@@ -314,6 +322,7 @@ export class PcmEngine implements PlayerEngine {
       return
     }
     this.flush()
+    this.stopTimer()
     this.setState('error')
     this.emit({ type: 'error', entryId: item.entryId, message: error instanceof Error ? error.message : String(error) })
     this.emit({ type: 'status', status: this.getStatus() })
@@ -331,7 +340,11 @@ export class PcmEngine implements PlayerEngine {
     if (!item) return
     if (this.state === 'loading') {
       if (!item.done && item.frames < START_SECONDS * item.format.sampleRate) return
-      if (!this.autoplay) return this.setState('paused')
+      if (!this.autoplay) {
+        this.stopTimer()
+        this.setState('paused')
+        return
+      }
       this.setState('playing')
       this.startOutput()
       return
@@ -362,6 +375,7 @@ export class PcmEngine implements PlayerEngine {
   private startOutput() {
     const item = this.loaded
     if (!item) return
+    this.ensureTimer()
     // The sound card failed a moment ago; `tick` opens it again when the wait is over.
     if (this.sinkRetryAt !== null && this.now() < this.sinkRetryAt) return
     if (!this.sinkFormat || !sameFormat(this.sinkFormat, item.format)) this.openSink(item.format)
@@ -523,6 +537,7 @@ export class PcmEngine implements PlayerEngine {
     }
     item.playhead = item.writeFrame
     this.closeSink()
+    this.stopTimer()
     this.state = 'ended'
     this.emit({ type: 'ended', entryId: item.entryId })
     this.emit({ type: 'status', status: this.getStatus() })
@@ -554,6 +569,7 @@ export class PcmEngine implements PlayerEngine {
    * when it has to wait, so a resume with its PCM at hand reports `playing` alone.
    */
   private waitFor() {
+    this.ensureTimer()
     this.state = 'buffering'
     this.frozen = null
     this.needed = START_SECONDS

@@ -40,8 +40,14 @@ final class AudioEngine: PlayerEngine {
   /// A seek asked for before the item could take it.
   private var pendingSeekMs: Double?
   private var endedAtMs: Double = 0
+  private enum Activation {
+    case idle
+    case activating
+    case ready
+  }
+
   private var rate: Double = 1
-  private var activating = false
+  private var activation: Activation = .idle
   private var activationAttempt = 0
   private var observations: [NSKeyValueObservation] = []
   private var notificationTokens: [NSObjectProtocol] = []
@@ -149,6 +155,7 @@ final class AudioEngine: PlayerEngine {
     player.actionAtItemEnd = .pause
     applyGain()
     set(.loading)
+    if wantsPlay { activateSession() }
     if current?.item.status == .readyToPlay { itemReady() }
   }
 
@@ -174,18 +181,20 @@ final class AudioEngine: PlayerEngine {
   func play() {
     wantsPlay = true
     guard current != nil, state != .playing else { return }
-    if state == .loading, !itemPrepared { return }
+    if state == .loading, !itemPrepared {
+      activateSession()
+      return
+    }
     start()
   }
 
   func pause() {
     // An activation can be in flight while the prepared item still reports paused.
     wantsPlay = false
-    let wasActivating = activating
-    if wasActivating { invalidateActivation() }
+    if activation != .idle { invalidateActivation() }
     guard current != nil, state != .paused || player.timeControlStatus != .paused else { return }
     player.pause()
-    if state != .error && (state != .loading || itemPrepared || wasActivating) { set(.paused) }
+    if state != .error && (state != .loading || itemPrepared) { set(.paused) }
   }
 
   func seek(_ positionMs: Double) {
@@ -277,33 +286,54 @@ final class AudioEngine: PlayerEngine {
 
   private func invalidateActivation() {
     activationAttempt += 1
-    activating = false
+    activation = .idle
   }
 
-  private func start() {
-    guard !activating else { return }
-    guard let prepareToPlay else { return beginPlaying() }
-    activating = true
+  private func activateSession() {
+    guard activation == .idle, let prepareToPlay else { return }
+    activation = .activating
     activationAttempt += 1
     let attempt = activationAttempt
     Task { @MainActor [weak self] in
       guard self?.activationAttempt == attempt else { return }
       let activated = await prepareToPlay()
       guard let self, self.activationAttempt == attempt else { return }
-      self.activating = false
-      guard self.current != nil else { return }
+      guard self.current != nil else {
+        self.activation = .idle
+        return
+      }
       guard self.wantsPlay else {
+        self.activation = .idle
         if self.itemPrepared, self.state == .loading || self.state == .buffering { self.set(.paused) }
         return
       }
       if activated {
-        self.beginPlaying()
+        if self.itemPrepared {
+          self.activation = .idle
+          self.beginPlaying()
+        } else {
+          self.activation = .ready
+        }
       } else {
+        self.activation = .idle
         self.wantsPlay = false
         self.player.pause()
-        if self.state == .loading || self.state == .buffering { self.set(.paused) }
+        if self.itemPrepared, self.state == .loading || self.state == .buffering { self.set(.paused) }
         self.onActivationFailed?()
       }
+    }
+  }
+
+  private func start() {
+    switch activation {
+    case .activating:
+      return
+    case .ready:
+      activation = .idle
+      beginPlaying()
+    case .idle:
+      guard prepareToPlay != nil else { return beginPlaying() }
+      activateSession()
     }
   }
 
@@ -315,7 +345,7 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func followPlayer() {
-    guard current != nil, wantsPlay, state != .loading, state != .error, state != .ended, !activating else { return }
+    guard current != nil, wantsPlay, state != .loading, state != .error, state != .ended, activation != .activating else { return }
     switch player.timeControlStatus {
     case .playing: set(.playing)
     case .waitingToPlayAtSpecifiedRate: set(.buffering)

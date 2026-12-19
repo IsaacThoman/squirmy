@@ -1,5 +1,6 @@
 import { continuesQuery, keepOrder, mergeSearch, searchItemKey, searchItemsOfKind, searchPageItems, searchPollMs, type MergedSearch, type SearchItem } from '@squirmy/client-core'
-import { hasSearchFacets, queryKeys, type PlaylistSummary, type SearchFacets, type SearchResultKind, type SearchResponse } from '@squirmy/contracts'
+import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
+import type { PlaylistSummary, SearchFacets, SearchResultKind, SearchResponse } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { useDebounced } from '@/lib/use-debounced'

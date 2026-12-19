@@ -51,7 +51,7 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
   const viewer = useViewer();
   const { offline } = useRealtime();
   const term = text.trim();
-  const local = useLocalSearch(text, 'all', offline && !needsSearchServer(filter));
+  const local = useLocalSearch(offline ? text : '', 'all', offline && !needsSearchServer(filter));
   // The server may be down even when the phone has a network. Don't send a request for
   // every edit while searching the device. Reconnecting restores the same text and scope.
   const onlineText = offline ? '' : text;
@@ -161,11 +161,12 @@ export function useRecentSearches() {
   // A recent result remembers where the song was found, not whether it can still
   // play. A newer block can live in the library or just on a standalone file.
   const stored = useMemo(() => parseRecentSearches(json), [json]);
+  const hasTrack = useMemo(() => stored.some(entry => entry.type === 'track'), [stored]);
   const library = useLibraryStore();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
-  const availability = useAvailability();
-  const store = stored.some(entry => entry.type === 'track') ? library : null;
+  const availability = useAvailability(hasTrack);
+  const store = hasTrack ? library : null;
   const version = useSyncExternalStore(useShownSubscription(store?.subscribe ?? noSubscription), store?.getVersion ?? noVersion);
   const list = useMemo(() => {
     if (availability.offline && store && !store.index.loaded) return stored.filter(entry => entry.type !== 'track');
@@ -181,9 +182,7 @@ export function useRecentSearches() {
   const write = useCallback((next: (list: RecentSearch[]) => RecentSearch[] | null) => {
     if (account) saveRecentSearches(account, next(parseRecentSearches(recentSearchesJson(account))));
   }, [account]);
-  return {
-    list,
-    add: useCallback((entry: RecentSearch) => write(current => addRecentSearch(current, entry)), [write]),
-    clear: useCallback(() => write(() => null), [write]),
-  };
+  const add = useCallback((entry: RecentSearch) => write(current => addRecentSearch(current, entry)), [write]);
+  const clear = useCallback(() => write(() => null), [write]);
+  return useMemo(() => ({ list, add, clear }), [add, clear, list]);
 }

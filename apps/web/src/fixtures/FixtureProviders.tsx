@@ -1,6 +1,6 @@
 import type { QueueEntry, QueueMoveList, TrackSummary } from '@squirmy/contracts'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
-import { LibraryContext, type LibraryActions } from '@/player/library-context'
+import { LibraryCommandsContext, LibraryContext, type LibraryActions } from '@/player/library-context'
 import { OnDemandContext, type OnDemand } from '@/player/on-demand-context'
 import { NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type Player, type PlayerControls, type PlayerState, type QueueItem, type StatusMessage } from '@/player/player-context'
 import { ArtUrlContext } from '@/lib/artwork'
@@ -122,17 +122,19 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
 
   return (
     <ArtUrlContext value={fixtureArtUrl}>
-      <LibraryContext value={library}>
-        <OnDemandContext value={onDemand}>
-          <PlayerControlsContext value={controls}>
-            <PlayerContext value={player}>
-              <NowPlayingContext value={nowPlaying}>
-                <PositionContext value={positionClock.shown}>{children}</PositionContext>
-              </NowPlayingContext>
-            </PlayerContext>
-          </PlayerControlsContext>
-        </OnDemandContext>
-      </LibraryContext>
+      <LibraryCommandsContext value={library}>
+        <LibraryContext value={library}>
+          <OnDemandContext value={onDemand}>
+            <PlayerControlsContext value={controls}>
+              <PlayerContext value={player}>
+                <NowPlayingContext value={nowPlaying}>
+                  <PositionContext value={positionClock.shown}>{children}</PositionContext>
+                </NowPlayingContext>
+              </PlayerContext>
+            </PlayerControlsContext>
+          </OnDemandContext>
+        </LibraryContext>
+      </LibraryCommandsContext>
     </ArtUrlContext>
   )
 }

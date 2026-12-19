@@ -25,7 +25,7 @@ import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db, type Transaction } from '../../database/client.js'
 import { withSessionLock } from '../../database/locks.js'
 import { imports, libraryRoots, mediaFiles } from '../../database/schema.js'
-import { enqueue } from '../../jobs/index.js'
+import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate } from '../../realtime/index.js'
@@ -57,7 +57,7 @@ export type ProcessOptions = {
   ops?: FileOps
 }
 
-const defaults = { identifyTimeoutMs: 60 * 60_000, pollMs: 1000, organizeWaitMs: 30 * 60_000 }
+const defaults = { identifyTimeoutMs: 60 * 60_000, pollMs: 250, organizeWaitMs: 30 * 60_000 }
 /** Archives with more entries than this are refused outright. */
 const maxArchiveEntries = 10_000
 
@@ -298,18 +298,42 @@ async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWo
   let decided = row.duplicatesDecidedAt !== null
   // A run that died after deciding may not have removed every file yet.
   if (decided) await removeDuplicateFiles(row, root, work.duplicates ?? [])
+  const maxPollMs = Math.max(options.pollMs, Math.min(2000, options.pollMs * 8))
+  let pollDelay = options.pollMs
+  let lastRows: number | undefined
+  let lastPending: number | undefined
   for (;;) {
     const timeUp = Date.now() >= deadline
-    const paths = await db.transaction(async (tx) => {
-      // Ingest and matching update these rows too, under the catalog lock.
-      await lockCatalog(tx)
-      await tx.update(mediaFiles).set({ source: row.source, importId: row.id, updatedAt: new Date() }).where(and(
-        eq(mediaFiles.rootId, root.id),
-        sql`starts_with(${mediaFiles.relPath}, ${`${folder}/`})`,
-        sql`${mediaFiles.importId} is distinct from ${row.id}`,
-      ))
-      return decided ? null : decideDuplicates(tx, row, root, stats, work, timeUp)
-    })
+    // Only take lockCatalog when unclaimed files arrived or duplicate decision is ready.
+    const [ready] = await db.execute<{ unclaimed: boolean; canDecide: boolean }>(sql`
+      select
+        exists (
+          select 1 from media_files
+          where root_id = ${root.id}
+            and starts_with(rel_path, ${`${folder}/`})
+            and import_id is distinct from ${row.id}
+        ) as unclaimed,
+        ${decided ? sql`false` : sql`${timeUp} or (
+          (select count(*)::int from media_files where import_id = ${row.id} and missing_since is null) >= ${stats.audioFiles ?? 0}
+          and not exists (
+            select 1 from media_files
+            where import_id = ${row.id} and missing_since is null and probe_error is null and probe_stage < 2
+          )
+        )`} as "canDecide"`)
+    const paths = ready?.unclaimed || (!decided && ready?.canDecide)
+      ? await db.transaction(async (tx) => {
+          // Ingest and matching update these rows too, under the catalog lock.
+          await lockCatalog(tx)
+          if (ready?.unclaimed) {
+            await tx.update(mediaFiles).set({ source: row.source, importId: row.id, updatedAt: new Date() }).where(and(
+              eq(mediaFiles.rootId, root.id),
+              sql`starts_with(${mediaFiles.relPath}, ${`${folder}/`})`,
+              sql`${mediaFiles.importId} is distinct from ${row.id}`,
+            ))
+          }
+          return decided ? null : decideDuplicates(tx, row, root, stats, work, timeUp)
+        })
+      : null
     if (paths) decided = true
     // Owned by the acquisition module: a delivery is checked against its request, and what
     // fits is placed on the requested album, before matching is awaited and anything is
@@ -336,7 +360,12 @@ async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWo
       work.timedOut = true
       return
     }
-    await sleep(options.pollMs)
+    const progressed = Boolean(ready?.unclaimed) || Boolean(paths)
+      || state!.rows !== lastRows || state!.pending !== lastPending
+    lastRows = state!.rows
+    lastPending = state!.pending
+    pollDelay = progressed ? options.pollMs : Math.min(maxPollMs, pollDelay * 2)
+    await sleep(pollDelay)
   }
 }
 
@@ -358,7 +387,7 @@ async function queueMatches(row: ImportRow, root: Root) {
     where name = 'matching.match-album' and singleton_key in ${[...keys.keys()]} and state in ('created', 'retry', 'active', 'failed')`)
   for (const { key } of queued) keys.delete(key)
   // Owned by the matching module.
-  for (const [key, groupKey] of keys) await enqueue('matching.match-album', { rootId: root.id, groupKey }, { singletonKey: key })
+  await enqueueMany('matching.match-album', [...keys].map(([key, groupKey]) => ({ data: { rootId: root.id, groupKey }, singletonKey: key })))
 }
 
 async function scanQueued(rootId: string): Promise<boolean> {
@@ -534,6 +563,8 @@ export async function refileImport(importId: string, options: ProcessOptions = {
 /** Applies a batch, waiting while another batch holds the root. Gives up quietly after `organizeWaitMs`. */
 async function applyWhenFree(batchId: string, options: typeof defaults) {
   const deadline = Date.now() + options.organizeWaitMs
+  const maxPollMs = Math.max(options.pollMs, Math.min(2000, options.pollMs * 8))
+  let pollDelay = options.pollMs
   for (;;) {
     try {
       await applyBatch(batchId)
@@ -542,7 +573,8 @@ async function applyWhenFree(batchId: string, options: typeof defaults) {
       if (!(error instanceof AppError && error.code === 'organize_busy')) throw error
       if (Date.now() >= deadline) return
     }
-    await sleep(options.pollMs)
+    await sleep(pollDelay)
+    pollDelay = Math.min(maxPollMs, pollDelay * 2)
   }
 }
 

@@ -130,7 +130,13 @@ func maxDifference(_ x: ArraySlice<Float>, _ y: ArraySlice<Float>) -> Float {
 final class TestFactory: SourceFactory {
   var gates: [URL: GatedSource] = [:]
   var failing: Set<URL> = []
-  private(set) var discarded = 0
+  private let lock = NSLock()
+  private var discardedCount = 0
+  var discarded: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return discardedCount
+  }
 
   func source(for item: EngineItem) throws -> ByteSource {
     if failing.contains(item.url) { throw EngineError(message: "The server answered HTTP 404") }
@@ -138,7 +144,11 @@ final class TestFactory: SourceFactory {
     return try FileByteSource(url: item.url)
   }
 
-  func discard(_ source: ByteSource) { discarded += 1 }
+  func discard(_ source: ByteSource) {
+    lock.lock()
+    discardedCount += 1
+    lock.unlock()
+  }
 }
 
 /// A file whose bytes arrive only up to `allowed`: reads past it wait, as for a stalled network.

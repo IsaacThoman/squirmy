@@ -1,3 +1,4 @@
+import '@/zod-config'
 import { CreateShareRequest, type ShareExpiry, type ShareKind, type ShareLink } from '@squirmy/contracts'
 import { Link2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'

@@ -1,5 +1,5 @@
 import { ServerSettings, type UpdateServerSettings } from '@squirmy/contracts'
-import { eq, like } from 'drizzle-orm'
+import { eq, like, or, sql } from 'drizzle-orm'
 import { db } from '../database/client.js'
 import { serverSettings } from '../database/schema.js'
 import { getConfig } from '../config.js'
@@ -13,29 +13,51 @@ const settingsKey = 'settings'
 const cacheMs = 5_000
 
 let cache: { value: ServerSettings; at: number } | undefined
+let inFlight: Promise<ServerSettings> | undefined
+let cacheGeneration = 0
 
 /** Drop the cached copy. Call after a write, and in tests that change the database. */
 export function invalidateServerSettings() {
   cache = undefined
+  inFlight = undefined
+  cacheGeneration += 1
 }
 
 /** Current operator settings with defaults applied. Cached for a few seconds. */
 export async function getServerSettings(): Promise<ServerSettings> {
   if (cache && Date.now() - cache.at < cacheMs) return cache.value
-  const [row] = await db.select().from(serverSettings).where(eq(serverSettings.key, settingsKey))
-  const secrets = await db.select({ key: serverSettings.key }).from(serverSettings).where(like(serverSettings.key, 'secret:%'))
-  const present = new Set(secrets.map((secret) => secret.key.slice('secret:'.length)))
-  const value = ServerSettings.parse({
-    ...(row?.value as Record<string, unknown> | undefined),
-    listenBrainzTokenSet: present.has('listenBrainzToken'),
-    acoustIdKeySet: present.has('acoustIdKey'),
-    fanartKeySet: present.has('fanartKey'),
-    lastFmKeySet: present.has('lastFmKey') && present.has('lastFmSecret'),
-    ssoClientSecretSet: present.has('ssoClientSecret'),
-    ssoCallbackUrl: getConfig().PUBLIC_URL ? `${new URL(getConfig().PUBLIC_URL!).origin}/api/v1/auth/sso/callback` : null,
+  if (inFlight) return inFlight
+  const generation = cacheGeneration
+  const loading = (async () => {
+    const rows = await db
+      .select({
+        key: serverSettings.key,
+        value: sql<unknown>`case when ${serverSettings.key} = ${settingsKey} then ${serverSettings.value} end`,
+      })
+      .from(serverSettings)
+      .where(or(eq(serverSettings.key, settingsKey), like(serverSettings.key, 'secret:%')))
+    let settingsRow: Record<string, unknown> | undefined
+    const present = new Set<string>()
+    for (const row of rows) {
+      if (row.key === settingsKey) settingsRow = row.value as Record<string, unknown> | undefined
+      else if (row.key.startsWith('secret:')) present.add(row.key.slice('secret:'.length))
+    }
+    const value = ServerSettings.parse({
+      ...settingsRow,
+      listenBrainzTokenSet: present.has('listenBrainzToken'),
+      acoustIdKeySet: present.has('acoustIdKey'),
+      fanartKeySet: present.has('fanartKey'),
+      lastFmKeySet: present.has('lastFmKey') && present.has('lastFmSecret'),
+      ssoClientSecretSet: present.has('ssoClientSecret'),
+      ssoCallbackUrl: getConfig().PUBLIC_URL ? `${new URL(getConfig().PUBLIC_URL!).origin}/api/v1/auth/sso/callback` : null,
+    })
+    if (cacheGeneration === generation) cache = { value, at: Date.now() }
+    return value
+  })().finally(() => {
+    if (inFlight === loading) inFlight = undefined
   })
-  cache = { value, at: Date.now() }
-  return value
+  inFlight = loading
+  return loading
 }
 
 export async function getServerSecret(name: ServerSecretName): Promise<string | null> {

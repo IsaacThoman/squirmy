@@ -141,4 +141,19 @@ describe('PlaybackNoticeWatcher', () => {
     expect(update({ current: entry(1), queue: [entry(2)] })).toEqual(none)
     expect(update({ current: entry(2), connection: 'offline' })).toEqual(none)
   })
+
+  it('skips failed entries across manual and queue lists and ignores updates with no track change', () => {
+    const { watching } = watcher({ [track(2)]: 'error', [track(3)]: 'error', [track(4)]: 'unavailable' })
+    const make = (current: QueueEntry, manual: QueueEntry[], queue: QueueEntry[], history: QueueEntry[] = []) => {
+      const { state: session, queue: half } = splitSession({ ...createInitialSession(), current, manual, queue, history, playing: true })
+      return { session, queue: half, connection: 'online' as const, outage: null }
+    }
+    watching.update(make(entry(1, 'ready'), [entry(2, 'failed')], [entry(3, 'failed'), entry(4, 'failed'), entry(5, 'ready')]))
+    // Same current ready track (e.g. seek/volume update): returns quiet immediately.
+    expect(watching.update(make(entry(1, 'ready'), [entry(2, 'failed')], [entry(3, 'failed'), entry(4, 'failed'), entry(5, 'ready')]))).toEqual(none)
+    // Advances across failed manual and queue entries to entry 5.
+    const result = watching.update(make(entry(5, 'ready'), [], [], [entry(1, 'ready')]))
+    expect(result.skipped.map(s => s.entry.id)).toEqual(['e.2', 'e.3'])
+    expect(result.unavailable).toEqual({ count: 1, entry: entry(4, 'failed') })
+  })
 })

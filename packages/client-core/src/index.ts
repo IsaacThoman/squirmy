@@ -1,7 +1,8 @@
 import { startJellyfinConnect as _startJellyfinConnect } from './external/jellyfin.js'
 import { startPlexLink as _startPlexLink, type PlexServerChoice } from './external/plex-link.js'
 
-export * from './session/reducer.js'
+export * from './session/core.js'
+export { reduceSession } from './session/reducer.js'
 export { applyUndo, fresh as freshUndo, pushUndo, undoStepFor, type UndoStep } from './session/undo.js'
 export * from './session/queue-ops.js'
 export * from './session/scope.js'
@@ -16,7 +17,28 @@ export * from './abr.js'
 export * from './transition.js'
 export * from './normalization.js'
 export * from './equalizer.js'
-export * from './api/client.js'
+export {
+  ApiError,
+  artworkUrl,
+  createUnvalidatedApiClient,
+  hostBackupDownloadUrl,
+  hostDiagnosticsUrl,
+  providerSettingErrors,
+  publicArtworkUrl,
+  registerExternalArtwork,
+  streamUrl,
+  type AbortSignalLike,
+  type ApiClient,
+  type ApiClientOptions,
+  type BlobLike,
+  type CallOptions,
+  type FetchLike,
+  type FormDataLike,
+  type UploadFile,
+  type UploadOptions,
+  type XhrLike,
+} from './api/unvalidated.js'
+export { createApiClient } from './api/client.js'
 export * from './api/routes.js'
 export * from './artist-songs.js'
 export * from './tracks.js'

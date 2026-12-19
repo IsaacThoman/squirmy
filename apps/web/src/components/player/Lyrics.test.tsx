@@ -184,19 +184,28 @@ describe('LyricsPane', () => {
 const long: Lyrics = { ...synced, lines: Array.from({ length: 40 }, (_, index) => ({ startMs: 1000 * (index + 1), text: `Line ${index + 1}` })) }
 
 describe('LyricsPane in a tall window', () => {
-  it('blurs every line but the sung one, however far from it', () => {
+  it('blurs lines within the visible window around the sung line and defers far off-screen lines', () => {
     let at = 0
     const clock = new PositionClock(() => at)
     renderWithApp(<PositionContext value={clock}><LyricsPane lyrics={long} status="ready" onSeek={vi.fn()} /></PositionContext>)
     const options = screen.getAllByRole('option')
-    const sharp = () => options.filter(option => !option.className.includes('[filter:blur(var(--lyric-blur))]') || option.style.getPropertyValue('--lyric-blur') === '0px')
-    // Before the first line every line waits blurred, down to the last: a tall window shows many.
-    expect(sharp()).toEqual([])
-    expect(options[39]!.style.getPropertyValue('--lyric-blur')).toBe('5.5px')
+    const hasBlur = (option: HTMLElement) => option.className.includes('[filter:blur(var(--lyric-blur))]')
+    const hasContentVis = (option: HTMLElement) => option.className.includes('[content-visibility:auto]')
+    // Before the first line, the window around line 0 is blurred while distant lines skip blur and use content-visibility.
+    expect(hasBlur(options[0]!)).toBe(true)
+    expect(hasBlur(options[8]!)).toBe(true)
+    expect(hasBlur(options[9]!)).toBe(false)
+    expect(hasContentVis(options[8]!)).toBe(false)
+    expect(hasContentVis(options[39]!)).toBe(true)
     for (const sung of [0, 20, 39]) {
       at = long.lines[sung]!.startMs
       act(() => clock.sync())
-      expect(sharp()).toEqual([options[sung]])
+      expect(options[sung]!.style.getPropertyValue('--lyric-blur')).toBe('0px')
+      for (const [index, option] of options.entries()) {
+        const near = Math.abs(index - sung) <= 8
+        expect(hasBlur(option)).toBe(near && index !== sung)
+        expect(hasContentVis(option)).toBe(!near)
+      }
     }
   })
 })

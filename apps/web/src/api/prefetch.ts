@@ -59,8 +59,10 @@ export function usePrefetchStartPages() {
   const client = useQueryClient()
   useEffect(() => {
     // After the first screen has its data, so these do not compete with it.
-    const timer = setTimeout(() => void client.prefetchInfiniteQuery(libraryListQuery(api, 'items', { sort: 'played' })), 1500)
-    void client.prefetchQuery(homeQuery(api))
+    const timer = setTimeout(() => {
+      void client.prefetchQuery(homeQuery(api))
+      void client.prefetchInfiniteQuery(libraryListQuery(api, 'items', { sort: 'played' }))
+    }, 1500)
     return () => clearTimeout(timer)
   }, [api, client])
 }

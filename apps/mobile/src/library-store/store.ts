@@ -346,7 +346,7 @@ export class LibraryStore {
       this.likesResyncAt = this.now();
       return this.snapshot();
     }
-    const fetched = await this.fillMissing(index);
+    const filled = await this.fillMissing(index);
     if (this.stopped || index !== this.index) return false;
     if (confirmed.length) {
       for (const play of confirmed) this.localPlays.delete(play);
@@ -357,13 +357,13 @@ export class LibraryStore {
       this.applyLocalPins();
     }
     if (removes) index.dropUnlisted();
-    this.lastSync = { kind: 'changes', ms: this.now() - started, pages: 1, tracks: changes.tracks.length + fetched };
+    this.lastSync = { kind: 'changes', ms: this.now() - started, pages: 1, tracks: changes.tracks.length + filled.tracks };
     index.changed();
     this.scheduleSave();
     this.tellPulled({
-      albums: changes.albums.map(album => album.id),
-      playlists: changes.playlists.map(playlist => playlist.id),
-      mixes: changes.mixes.map(mix => mix.id),
+      albums: filled.albums.length ? [...new Set([...changes.albums.map(album => album.id), ...filled.albums])] : changes.albums.map(album => album.id),
+      playlists: filled.playlists.length ? [...new Set([...changes.playlists.map(playlist => playlist.id), ...filled.playlists])] : changes.playlists.map(playlist => playlist.id),
+      mixes: filled.mixes.length ? [...new Set([...changes.mixes.map(mix => mix.id), ...filled.mixes])] : changes.mixes.map(mix => mix.id),
       askedAt: started,
     });
     return true;
@@ -376,17 +376,29 @@ export class LibraryStore {
    * as all four; the server answers the one it is. What the server does not answer is not asked
    * for again until the next snapshot.
    */
-  private async fillMissing(index: LibraryIndex): Promise<number> {
+  private async fillMissing(index: LibraryIndex): Promise<{ tracks: number; albums: string[]; playlists: string[]; mixes: string[] }> {
     const ids = index.missingRows().filter(id => !this.unanswered.has(id));
+    const albums: string[] = [];
+    const playlists: string[] = [];
+    const mixes: string[] = [];
     for (let start = 0; start < ids.length; start += SYNC_ROWS_LIMIT) {
       const slice = ids.slice(start, start + SYNC_ROWS_LIMIT);
       const rows = await this.api.rows({ albums: slice, artists: slice, playlists: slice, mixes: slice });
-      if (this.stopped || index !== this.index) return 0;
+      if (this.stopped || index !== this.index) return { tracks: 0, albums, playlists, mixes };
       for (const track of rows.tracks) index.putTrack(track);
-      for (const album of rows.albums) index.putAlbum(album);
+      for (const album of rows.albums) {
+        index.putAlbum(album);
+        albums.push(album.id);
+      }
       for (const artist of rows.artists) index.putArtist(artist);
-      for (const playlist of rows.playlists) index.putPlaylist(playlist);
-      for (const mix of rows.mixes) index.putMix(mix);
+      for (const playlist of rows.playlists) {
+        index.putPlaylist(playlist);
+        playlists.push(playlist.id);
+      }
+      for (const mix of rows.mixes) {
+        index.putMix(mix);
+        mixes.push(mix.id);
+      }
       for (const id of slice) if (!index.albums.has(id) && !index.artists.has(id) && !index.playlists.has(id) && !index.mixes.has(id)) this.unanswered.add(id);
     }
     const keys = index.missingKeys().filter(key => !this.unanswered.has(key));
@@ -394,12 +406,12 @@ export class LibraryStore {
     for (let start = 0; start < keys.length; start += SYNC_TRACKS_LIMIT) {
       const slice = keys.slice(start, start + SYNC_TRACKS_LIMIT);
       const { tracks } = await this.api.tracks({ keys: slice });
-      if (this.stopped || index !== this.index) return fetched;
+      if (this.stopped || index !== this.index) return { tracks: fetched, albums, playlists, mixes };
       for (const track of tracks) index.putTrack(track);
       for (const key of slice) if (!index.tracks.has(key)) this.unanswered.add(key);
       fetched += tracks.length;
     }
-    return fetched;
+    return { tracks: fetched, albums, playlists, mixes };
   }
 
   /** Whether the page under `key` is an album, playlist or mix the store keeps current. */

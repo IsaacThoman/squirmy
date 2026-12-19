@@ -14,29 +14,66 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal data class StatusSnapshot(
+  val entryId: String? = null,
+  val state: String = "idle",
+  val positionMs: Long = 0L,
+  val anchorElapsedMs: Long = 0L,
+  val rate: Double = 1.0,
+  val durationMs: Long = C.TIME_UNSET,
+  val bufferedMs: Long = 0L,
+  val playing: Boolean = false,
+  val error: String? = null,
+  val generation: Long = 0L,
+) {
+  fun currentPositionMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+    if (entryId == null) return 0L
+    if (state != "playing" || anchorElapsedMs <= 0L) return positionMs.coerceAtLeast(0L)
+    val elapsed = (nowElapsedMs - anchorElapsedMs).coerceAtLeast(0L)
+    val extrapolated = positionMs + (elapsed * rate).toLong()
+    val bounded = if (durationMs > 0L) extrapolated.coerceAtMost(durationMs) else extrapolated
+    return bounded.coerceAtLeast(0L)
+  }
+
+  fun toMap(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Map<String, Any?> = mapOf(
+    "entryId" to entryId,
+    "state" to state,
+    "positionMs" to currentPositionMs(nowElapsedMs),
+    "playing" to playing,
+  )
+}
+
 @UnstableApi
 internal class AndroidAudioEngine private constructor(private val context: Context) {
   companion object {
-    private var instance: AndroidAudioEngine? = null
+    @Volatile private var instance: AndroidAudioEngine? = null
     fun existing(): AndroidAudioEngine? = instance
     fun get(context: Context): AndroidAudioEngine =
-      instance ?: AndroidAudioEngine(context.applicationContext).also { instance = it }
+      instance ?: synchronized(this) {
+        instance ?: AndroidAudioEngine(context.applicationContext).also { instance = it }
+      }
   }
 
-  val listeners = mutableSetOf<AudioEventSink>()
+  val listeners = CopyOnWriteArraySet<AudioEventSink>()
   private val main = Handler(Looper.getMainLooper())
   private val cache = PlaybackCache(context, ::emit)
   private val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
   private val gains = ConcurrentHashMap<String, TrackGain>()
+  private val snapshotLock = Any()
+  private var commandGen = 0L
+  private var appliedGen = 0L
+  @Volatile private var snapshot = StatusSnapshot()
   private var tag = 0L
   private var curve: EqualizerCurve? = null
   private var fadeSeconds = 0.0
@@ -53,8 +90,9 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private var focusInterrupted = false
   private var tickScheduled = false
   private var lastStatus: Map<String, Any?>? = null
-  private var deck = Deck(true)
-  val player: ExoPlayer get() = deck.player
+  // Created lazily on first playback, preload, or audio-session hold so cold launch stays off ExoPlayer init.
+  private var deck: Deck? = null
+  internal val existingPlayer: ExoPlayer? get() = deck?.player
   private var standby: Deck? = null
   private var fade: Fade? = null
   private var missedFade = false
@@ -63,17 +101,158 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private var previousRemoved = false
   private var deliveredEnd = false
   private var serviceRequested = false
-  var service: SquirmyMediaService? = null
+  @Volatile var service: SquirmyMediaService? = null
     set(value) {
       field = value
       if (value == null) serviceRequested = false
     }
 
   val recent = RecentSession(context)
-  var activityResume: Map<String, String>? = null
-  var resuming = false
+  @Volatile var activityResume: Map<String, String>? = null
+  @Volatile var resuming = false
   var sessionAttached = false
     private set
+
+  fun hasPendingActivityResume(): Boolean =
+    activityResume != null || service?.hasResumeRoot == true
+
+  fun currentStatus(): Map<String, Any?> = snapshot.toMap()
+
+  private fun nextOptimistic(transform: (StatusSnapshot, Long) -> StatusSnapshot): Long =
+    synchronized(snapshotLock) {
+      val gen = ++commandGen
+      snapshot = transform(snapshot, gen)
+      gen
+    }
+
+  private fun publishSnapshot(next: StatusSnapshot) {
+    synchronized(snapshotLock) {
+      if (next.generation >= snapshot.generation) {
+        snapshot = next
+      }
+    }
+  }
+
+  private fun ensureDeck(): Deck =
+    deck ?: Deck(true).also {
+      deck = it
+      service?.refreshPlayer()
+    }
+
+  private fun buildLoadControl(): DefaultLoadControl =
+    DefaultLoadControl.Builder()
+      .setBufferDurationsMs(15_000, 50_000, 500, 1_500)
+      .build()
+
+  fun enqueueLoad(item: AudioItem) {
+    val startMs = item.startMs.toLong().coerceAtLeast(0L)
+    val now = SystemClock.elapsedRealtime()
+    val gen = nextOptimistic { prev, generation ->
+      StatusSnapshot(
+        entryId = item.entryId,
+        state = "loading",
+        positionMs = startMs,
+        anchorElapsedMs = now,
+        rate = prev.rate,
+        playing = item.autoplay,
+        generation = generation,
+      )
+    }
+    main.post {
+      appliedGen = gen
+      load(item)
+    }
+  }
+
+  fun enqueuePlay() {
+    val now = SystemClock.elapsedRealtime()
+    val gen = nextOptimistic { prev, generation ->
+      if (prev.entryId == null) prev.copy(generation = generation)
+      else prev.copy(
+        positionMs = if (prev.state == "ended") 0L else prev.currentPositionMs(now),
+        anchorElapsedMs = now,
+        playing = true,
+        generation = generation,
+      )
+    }
+    main.post {
+      appliedGen = gen
+      play()
+    }
+  }
+
+  fun enqueuePause() {
+    val now = SystemClock.elapsedRealtime()
+    val gen = nextOptimistic { prev, generation ->
+      if (prev.entryId == null) prev.copy(generation = generation)
+      else prev.copy(
+        state = if (prev.state == "playing" || prev.state == "buffering") "paused" else prev.state,
+        positionMs = prev.currentPositionMs(now),
+        anchorElapsedMs = now,
+        playing = false,
+        generation = generation,
+      )
+    }
+    main.post {
+      appliedGen = gen
+      pause()
+    }
+  }
+
+  fun enqueueSeek(positionMs: Long) {
+    val now = SystemClock.elapsedRealtime()
+    val gen = nextOptimistic { prev, generation ->
+      if (prev.entryId == null) prev.copy(generation = generation)
+      else {
+        val clamped = positionMs.coerceAtLeast(0L)
+          .let { if (prev.durationMs > 0L) it.coerceAtMost(prev.durationMs) else it }
+        prev.copy(
+          positionMs = clamped,
+          anchorElapsedMs = now,
+          generation = generation,
+        )
+      }
+    }
+    main.post {
+      appliedGen = gen
+      seek(positionMs)
+    }
+  }
+
+  fun enqueueSetRate(rate: Double) {
+    if (rate !in 0.5..2.0) return
+    val now = SystemClock.elapsedRealtime()
+    val gen = nextOptimistic { prev, generation ->
+      prev.copy(
+        positionMs = prev.currentPositionMs(now),
+        anchorElapsedMs = now,
+        rate = rate,
+        generation = generation,
+      )
+    }
+    main.post {
+      appliedGen = gen
+      setRate(rate)
+    }
+  }
+
+  fun enqueueStop() {
+    val gen = nextOptimistic { prev, generation ->
+      StatusSnapshot(
+        entryId = null,
+        state = "idle",
+        positionMs = 0L,
+        anchorElapsedMs = 0L,
+        rate = prev.rate,
+        playing = false,
+        generation = generation,
+      )
+    }
+    main.post {
+      appliedGen = gen
+      stop()
+    }
+  }
 
   fun attachSession(account: String) {
     recent.select(account)
@@ -103,6 +282,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private inner class Deck(focus: Boolean) {
     val dsp = PlaybackDsp().apply { this.curve = this@AndroidAudioEngine.curve }
     val player = ExoPlayer.Builder(context, PlaybackRenderers(context, dsp, gains).setEnableDecoderFallback(true))
+      .setLoadControl(buildLoadControl())
       .setTrackSelector(DefaultTrackSelector(context).apply {
         parameters = buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
       })
@@ -113,6 +293,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
     init {
       player.playbackParameters = PlaybackParameters(playbackRate.toFloat())
+      if (focus) player.volume = sleepLevel
       player.addListener(object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
           if (this@Deck !== deck) return
@@ -192,6 +373,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   fun load(item: AudioItem) {
     if (item.autoplay) resuming = false
     cancelOverlap()
+    val player = ensureDeck().player
     player.stop()
     gains.clear()
     current = source(item)
@@ -219,6 +401,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   fun preload(item: AudioItem?) {
     if (current == null || item?.entryId == current?.item?.entryId) return
+    val player = ensureDeck().player
     cancelOverlap()
     missedFade = false
     removePrevious()
@@ -233,21 +416,25 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     resuming = false
     if (current == null && !held) return
     ensureService()
+    val player = ensureDeck().player
     if (player.playbackState == Player.STATE_IDLE) {
       recoveringEntryId = null
       player.prepare()
     }
     if (player.playbackState == Player.STATE_ENDED) seek(0)
     player.play()
+    updateStatus()
   }
 
   fun pause() {
-    if (!focusInterrupted) player.pause()
+    if (!focusInterrupted) deck?.player?.pause()
     standby?.player?.pause()
+    updateStatus()
   }
 
   fun seek(positionMs: Long) {
     if (current == null) return
+    val player = deck?.player ?: return
     cancelOverlap()
     missedFade = false
     val bound = player.duration.takeIf { it >= 0 } ?: Long.MAX_VALUE
@@ -260,8 +447,9 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     if (rate !in 0.5..2.0 || rate == playbackRate) return
     playbackRate = rate
     val parameters = PlaybackParameters(rate.toFloat())
-    deck.player.playbackParameters = parameters
+    deck?.player?.playbackParameters = parameters
     standby?.player?.playbackParameters = parameters
+    updateStatus()
   }
 
   fun setGain(gain: Double) {
@@ -292,7 +480,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
           .toList(),
       )
     }
-    deck.dsp.curve = this.curve
+    deck?.dsp?.curve = this.curve
     standby?.dsp?.curve = this.curve
   }
 
@@ -309,7 +497,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   fun setFade(level: Double) {
     sleepLevel = if (level.isFinite()) level.coerceIn(0.0, 1.0).toFloat() else 1f
     val overlap = fade
-    if (overlap == null) player.volume = sleepLevel
+    if (overlap == null) deck?.player?.volume = sleepLevel
     else setMix(fadeProgress(overlap))
   }
 
@@ -320,8 +508,10 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     recoveringEntryId = null
     gains.clear()
     focusInterrupted = false
-    player.stop()
-    player.clearMediaItems()
+    deck?.player?.let {
+      it.stop()
+      it.clearMediaItems()
+    }
     updateCache()
     if (held) startSilence()
     service?.refreshLibrary()
@@ -336,25 +526,29 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     else {
       heldEntryId = null
       heldMetadata = null
-      player.stop()
-      player.clearMediaItems()
+      deck?.player?.let {
+        it.stop()
+        it.clearMediaItems()
+      }
       service?.refreshLibrary()
     }
   }
 
   private fun startSilence() {
     ensureService()
+    val player = ensureDeck().player
     player.repeatMode = Player.REPEAT_MODE_ONE
     player.setMediaSource(SilenceMediaSource.Factory().setDurationUs(30_000_000).createMediaSource())
     player.prepare()
     player.play()
   }
 
-  fun status(): Map<String, Any?> {
+  private fun buildSnapshot(): StatusSnapshot {
+    val player = deck?.player
     val id = current?.item?.entryId
     val recovering = id != null && recoveringEntryId == id
     val state = when {
-      id == null -> "idle"
+      id == null || player == null -> "idle"
       recovering -> if (wasReady) "buffering" else "loading"
       player.playerError != null -> "error"
       player.playbackState == Player.STATE_ENDED -> "ended"
@@ -363,10 +557,26 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       player.isPlaying -> "playing"
       else -> "paused"
     }
-    return mapOf("entryId" to id, "state" to state,
-      "positionMs" to if (id == null) 0L else player.currentPosition.coerceAtLeast(0),
-      "playing" to (id != null && player.playWhenReady && !focusInterrupted))
+    val now = SystemClock.elapsedRealtime()
+    val positionMs = if (id == null || player == null) 0L else player.currentPosition.coerceAtLeast(0L)
+    val durationMs = player?.duration?.takeIf { it > 0L } ?: C.TIME_UNSET
+    val bufferedMs = if (id == null || player == null) 0L else player.bufferedPosition.coerceAtLeast(0L)
+    val error = if (id != null && !recovering) player?.playerError?.errorCodeName else null
+    return StatusSnapshot(
+      entryId = id,
+      state = state,
+      positionMs = positionMs,
+      anchorElapsedMs = now,
+      rate = playbackRate,
+      durationMs = durationMs,
+      bufferedMs = bufferedMs,
+      playing = id != null && player != null && player.playWhenReady && !focusInterrupted,
+      error = error,
+      generation = appliedGen,
+    )
   }
+
+  fun status(): Map<String, Any?> = buildSnapshot().toMap()
 
   fun setMetadata(entryId: String, item: NowPlayingItem) {
     val playing = current
@@ -378,7 +588,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     val metadata = builder.build()
     if (playing != null) {
       playing.mediaItem = playing.mediaItem.buildUpon().setMediaMetadata(metadata).build()
-      player.replaceMediaItem(player.currentMediaItemIndex, playing.mediaItem)
+      deck?.player?.let { it.replaceMediaItem(it.currentMediaItemIndex, playing.mediaItem) }
     } else {
       heldEntryId = entryId
       heldMetadata = metadata
@@ -452,7 +662,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun emit(event: String, payload: Map<String, Any?>) {
-    for (listener in listeners.toList()) listener(event, payload)
+    for (listener in listeners) listener(event, payload)
   }
 
   private fun endCurrent() {
@@ -463,6 +673,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun promote(promoted: PlaybackSource) {
+    val player = deck?.player ?: return
     val ended = current
     current = promoted
     next = null
@@ -482,6 +693,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun removePrevious() {
+    val player = deck?.player ?: return
     if (!previousRemoved && player.currentMediaItemIndex > 0) {
       player.removeMediaItems(0, player.currentMediaItemIndex)
       previousRemoved = true
@@ -489,9 +701,14 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun updateStatus(force: Boolean = false) {
-    val state = status()
-    current?.item?.entryId?.takeIf { player.currentMediaItem?.mediaId == it }?.let {
-      recent.position(it, player.currentPosition)
+    val snap = buildSnapshot()
+    publishSnapshot(snap)
+    val state = snap.toMap(snap.anchorElapsedMs)
+    val player = deck?.player
+    if (player != null) {
+      current?.item?.entryId?.takeIf { player.currentMediaItem?.mediaId == it }?.let {
+        recent.position(it, player.currentPosition)
+      }
     }
     if (force || state["entryId"] != lastStatus?.get("entryId") || state["state"] != lastStatus?.get("state") ||
       state["playing"] != lastStatus?.get("playing")) {
@@ -502,6 +719,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun scheduleTick() {
+    val player = deck?.player ?: return
     if (!tickScheduled && current != null && player.playWhenReady &&
       player.playbackState != Player.STATE_ENDED && player.playerError == null) {
       tickScheduled = true
@@ -511,12 +729,14 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   private val tick = Runnable {
     tickScheduled = false
-    if (current != null && player.playWhenReady && player.playbackState != Player.STATE_ENDED &&
-      player.playerError == null) {
+    val player = deck?.player
+    if (player != null && current != null && player.playWhenReady &&
+      player.playbackState != Player.STATE_ENDED && player.playerError == null) {
       advanceOverlap()
       val id = current?.item?.entryId
       if (id != null && player.currentMediaItem?.mediaId == id &&
         kotlin.math.abs(player.currentPosition - recent.positionMs) >= 5000) recent.position(id, player.currentPosition)
+      publishSnapshot(buildSnapshot())
     }
     scheduleTick()
   }
@@ -524,7 +744,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private data class Plan(val start: Long, val end: Long, val incomingStart: Long)
 
   private fun transitionPlan(outgoing: PlaybackSource, incoming: PlaybackSource): Plan? {
-    val length = player.duration.takeIf { it > 0 }
+    val length = deck?.player?.duration?.takeIf { it > 0 }
       ?: outgoing.mediaItem.mediaMetadata.durationMs ?: return null
     val timing = outgoing.item.timing
     val upcoming = incoming.item.timing
@@ -570,6 +790,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun advanceOverlap() {
+    val player = deck?.player ?: return
     val outgoing = current ?: return
     val incoming = next ?: return
     if (fadeSeconds == 0.0 || incoming.item.albumRun || missedFade) return
@@ -610,12 +831,14 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     }
   }
 
-  private fun fadeProgress(overlap: Fade): Double =
-    ((player.currentPosition - overlap.start).toDouble() / overlap.duration).coerceIn(0.0, 1.0)
+  private fun fadeProgress(overlap: Fade): Double {
+    val position = deck?.player?.currentPosition ?: overlap.start
+    return ((position - overlap.start).toDouble() / overlap.duration).coerceIn(0.0, 1.0)
+  }
 
   private fun setMix(progress: Double) {
     val angle = progress * PI / 2
-    player.volume = (cos(angle) * sleepLevel).toFloat()
+    deck?.player?.volume = (cos(angle) * sleepLevel).toFloat()
     standby?.player?.volume = (sin(angle) * sleepLevel).toFloat()
   }
 
@@ -625,10 +848,10 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     standby = null
     fade = null
     service?.refreshPlayer()
-    outgoing.player.release()
-    player.setAudioAttributes(attributes, true)
-    player.setHandleAudioBecomingNoisy(true)
-    player.volume = sleepLevel
+    outgoing?.player?.release()
+    prepared.player.setAudioAttributes(attributes, true)
+    prepared.player.setHandleAudioBecomingNoisy(true)
+    prepared.player.volume = sleepLevel
     promote(incoming)
   }
 
@@ -637,6 +860,6 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     standby = null
     fade = null
     old?.player?.release()
-    player.volume = sleepLevel
+    deck?.player?.volume = sleepLevel
   }
 }

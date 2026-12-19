@@ -1,5 +1,5 @@
 import { ApiError, LocalSessionTransport, type ExternalAuth, type ExternalPlay } from '@squirmy/client-core'
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
@@ -49,8 +49,9 @@ function Session({ logout }: { logout: () => Promise<{ ok: true }> }) {
         </CurrentUserContext>
       ) : (
         <button onClick={() => {
-          const session = connect('https://music.example.com', credentials, { fetch: ping })
-          vi.spyOn(session.api.auth, 'logout').mockImplementation(logout)
+          void connect('https://music.example.com', credentials, { fetch: ping }).then(session => {
+            vi.spyOn(session.api.auth, 'logout').mockImplementation(logout)
+          })
         }}>Connect</button>
       )}
     </>

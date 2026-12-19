@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { safeNext } from '@/auth/session'
 import { keyIsTaken, letterIsTaken } from '@/player/shortcuts'
+import { doubleSize, halfSize } from './artwork'
 import { awaitsTrackList } from './catalog'
 import { codecsFor } from './codecs'
 import { claimTabDevice, deviceName } from './device'
@@ -117,6 +118,65 @@ describe('tab devices', () => {
     const tab = await claim
     await Promise.resolve()
     expect(claim).toMatchObject({ status: 'fulfilled', value: tab })
+  })
+
+  it('claims slot 2 immediately without waiting on new tabs, and only waits on reloads', async () => {
+    const navSpy = vi.spyOn(performance, 'getEntriesByType')
+    const seen: { name: string; options: LockOptions }[] = []
+    const held = new Set<string>()
+    const locks = {
+      request: async (name: string, options: LockOptions, callback: (lock: Lock | null) => unknown) => {
+        seen.push({ name, options })
+        if (held.has(name)) {
+          if (options.ifAvailable) return callback(null)
+          throw new DOMException('Timed out', 'TimeoutError')
+        }
+        held.add(name)
+        return callback({ name, mode: 'exclusive' })
+      },
+    }
+    const prevLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { value: locks, configurable: true })
+    try {
+      // Simulate slot 1 already held by another tab.
+      vi.resetModules()
+      const { webDevice, claimTabDevice: freshClaim } = await import('./device')
+      held.add(`squirmy.device.${webDevice().id}`)
+      navSpy.mockReturnValue([{ type: 'navigate' }] as unknown as PerformanceEntryList)
+      const secondTab = await freshClaim()
+      expect(secondTab.slot).toBe(2)
+      expect(seen[0]!.options).toEqual({ ifAvailable: true })
+
+      // On reload, slot 1 requests with an abort signal instead of ifAvailable.
+      seen.length = 0
+      held.clear()
+      held.add(`squirmy.device.${webDevice().id}`)
+      vi.resetModules()
+      const { claimTabDevice: reloadClaim } = await import('./device')
+      navSpy.mockReturnValue([{ type: 'reload' }] as unknown as PerformanceEntryList)
+      const reloaded = await reloadClaim()
+      expect(reloaded.slot).toBe(2)
+      expect(seen[0]!.options).toHaveProperty('signal')
+    } finally {
+      navSpy.mockRestore()
+      if (prevLocks) Object.defineProperty(navigator, 'locks', prevLocks)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+})
+
+describe('artwork sizing', () => {
+  it('steps up and down one bucket without skipping sizes', () => {
+    expect(doubleSize(96)).toBe(160)
+    expect(doubleSize(160)).toBe(300)
+    expect(doubleSize(300)).toBe(600)
+    expect(doubleSize(600)).toBe(1200)
+    expect(doubleSize(1200)).toBe(1200)
+    expect(halfSize(96)).toBe(96)
+    expect(halfSize(160)).toBe(96)
+    expect(halfSize(300)).toBe(160)
+    expect(halfSize(600)).toBe(300)
+    expect(halfSize(1200)).toBe(600)
   })
 })
 

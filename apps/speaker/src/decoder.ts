@@ -76,13 +76,14 @@ export function ffmpegDecoder(options: FfmpegOptions = {}): DecoderFactory {
 }
 
 const pcmCodec = (format: PcmFormat) => (format.encoding === 's16le' ? 'pcm_s16le' : 'pcm_s32le')
+const EMPTY_BUFFER = Buffer.alloc(0)
 
 class FfmpegDecoder implements Decoder {
   private readonly frameBytes: number
   private readonly highWater: number
   private readonly chunks: Buffer[] = []
   private bytes = 0
-  private remainder = Buffer.alloc(0)
+  private remainder = EMPTY_BUFFER
   private ended = false
   private failure: Error | null = null
   private waiting: (() => void) | null = null
@@ -166,7 +167,7 @@ class FfmpegDecoder implements Decoder {
   private take(data: Buffer) {
     const joined = this.remainder.length ? Buffer.concat([this.remainder, data]) : data
     const whole = joined.length - (joined.length % this.frameBytes)
-    this.remainder = Buffer.from(joined.subarray(whole))
+    this.remainder = whole === joined.length ? EMPTY_BUFFER : Buffer.from(joined.subarray(whole))
     let chunk = joined.subarray(0, whole)
     if (this.drop > 0) {
       const dropped = Math.min(this.drop, chunk.length / this.frameBytes)

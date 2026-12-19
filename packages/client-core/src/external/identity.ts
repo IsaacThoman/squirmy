@@ -1,8 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import type { User } from '@squirmy/contracts'
-import { ApiError } from '../api/client.js'
+import { ApiError } from '../api/unvalidated.js'
 import type { ExternalAccount } from './types.js'
+
+const ID_CACHE_LIMIT = 4096
 
 /** Values stored by the platform, scoped to this account and retained alongside its queue. */
 export type ExternalStorage = {
@@ -27,31 +29,46 @@ export function externalUser(baseUrl: string, account: ExternalAccount): User {
   }
 }
 
+function lruSet(map: Map<string, string>, key: string, value: string) {
+  if (map.has(key)) {
+    map.delete(key)
+  } else if (map.size >= ID_CACHE_LIMIT) {
+    map.delete(map.keys().next().value!)
+  }
+  map.set(key, value)
+}
+
 export function externalIds(userId: string, storage: ExternalStorage) {
   const known = new Map<string, string>()
   const byRemote = new Map<string, string>()
-  function keep(key: string, value: string) {
-    if (known.size >= 4096) {
-      known.clear()
-      byRemote.clear()
-    }
-    known.set(key, value)
-  }
+
   return {
     id(kind: string, remoteId: string): string {
       const lookup = kind + ':' + remoteId
       const previous = byRemote.get(lookup)
-      if (previous) return previous
+      if (previous !== undefined) {
+        lruSet(byRemote, lookup, previous)
+        lruSet(known, previous, remoteId)
+        return previous
+      }
       const key = localId(userId, kind, remoteId)
-      storage.set('id.' + key, remoteId)
-      keep(key, remoteId)
-      byRemote.set(lookup, key)
+      const storageKey = 'id.' + key
+      if (known.get(key) !== remoteId && storage.get(storageKey) !== remoteId) {
+        storage.set(storageKey, remoteId)
+      }
+      lruSet(known, key, remoteId)
+      lruSet(byRemote, lookup, key)
       return key
     },
     remote(id: string): string {
-      const value = known.get(id) ?? storage.get('id.' + id)
+      const cached = known.get(id)
+      if (cached !== undefined) {
+        lruSet(known, id, cached)
+        return cached
+      }
+      const value = storage.get('id.' + id)
       if (value === null) throw new ApiError(404, 'unknown_id', 'Open the item again to refresh it.')
-      keep(id, value)
+      lruSet(known, id, value)
       return value
     },
   }

@@ -1,3 +1,4 @@
+import '@/zod-config'
 import { CreatePlaylistRequest, type PlaylistSummary } from '@squirmy/contracts'
 import { useState, type FormEvent } from 'react'
 import { useFormSubmit } from '@/api/errors'

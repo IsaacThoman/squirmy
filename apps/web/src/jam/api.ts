@@ -1,10 +1,7 @@
+import '@/zod-config'
 import { ApiError, createApiClient } from '@squirmy/client-core'
-import {
-  API_PREFIX, AlbumPage, ApiErrorBody, ArtistPage, Id, JamCommandResponse, JamJoined, JamLibraryItemPage, JamMixDetail, JamMixPage,
-  JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, Ok, TrackPage,
-  type AddPlaylistItemsRequest, type JamCommandRequest, type JamJoinRequest, type LibraryItemsSort, type LibraryPinKind,
-  type LibrarySort, type LikeEntityType, type MovePlaylistItemRequest,
-} from '@squirmy/contracts'
+import { API_PREFIX } from '@squirmy/contracts/runtime'
+import { AlbumPage, ApiErrorBody, ArtistPage, Id, JamCommandResponse, JamJoined, JamLibraryItemPage, JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, Ok, TrackPage, type AddPlaylistItemsRequest, type JamCommandRequest, type JamJoinRequest, type LibraryItemsSort, type LibraryPinKind, type LibrarySort, type LikeEntityType, type MovePlaylistItemRequest } from '@squirmy/contracts'
 import type { z } from 'zod'
 import type { Services } from '@/api/services'
 

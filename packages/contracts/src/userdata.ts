@@ -2,6 +2,14 @@ import { z } from 'zod'
 import { AlbumSummary, ArtistSongsQuery, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
 import { CustomMixConfig, MixSchedule } from './mixes.js'
+import {
+  BLOCKED_ARTIST_LIMIT, BLOCKED_TRACK_LIMIT, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID,
+  PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PLAYLIST_NAME_MAX_LENGTH,
+} from './runtime.js'
+export {
+  BLOCKED_ARTIST_LIMIT, BLOCKED_TRACK_LIMIT, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID,
+  PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PLAYLIST_NAME_MAX_LENGTH,
+}
 
 /** One live listener who has opted in to sharing with signed-in users on the server. */
 export const FriendActivity = z.object({
@@ -53,12 +61,6 @@ export type UnlikeResponse = z.infer<typeof UnlikeResponse>
  */
 export const RatingRequest = z.object({ rating: z.number().int().min(0).max(5) })
 export type RatingRequest = z.infer<typeof RatingRequest>
-
-/**
- * Most items one playlist holds. Adding past it fails with `playlist_full` (409), and the
- * playlist is left as it was.
- */
-export const PLAYLIST_ITEM_LIMIT = 10_000
 
 export const PlaylistCollaboratorRole = z.enum(['add', 'edit'])
 export type PlaylistCollaboratorRole = z.infer<typeof PlaylistCollaboratorRole>
@@ -201,9 +203,6 @@ export const LibraryItem = z.discriminatedUnion('kind', [
 ])
 export type LibraryItem = z.infer<typeof LibraryItem>
 
-/** Liked Songs has no row of its own; this id stands for it where an id is needed, as in `PUT /me/pins/liked/:id`. */
-export const LIKED_SONGS_ID = '00000000-0000-0000-0000-000000000000'
-
 /**
  * `PUT/DELETE /me/pins/:kind/:id`, both idempotent and answering `Ok`: pins an item of the
  * Library's All to its top, or unpins it. The first page of `GET /library/items` (no cursor)
@@ -218,23 +217,8 @@ export const LIKED_SONGS_ID = '00000000-0000-0000-0000-000000000000'
 export const LibraryPinKind = z.enum(['album', 'artist', 'playlist', 'liked', 'mix'])
 export type LibraryPinKind = z.infer<typeof LibraryPinKind>
 
-/** Most items one user pins. */
-export const LIBRARY_PIN_LIMIT = 50
-
-/** Most artists one user blocks. Blocking past it fails with `too_many_blocked_artists` (409). */
-export const BLOCKED_ARTIST_LIMIT = 1000
-
-/** Most songs one user blocks. Blocking past it fails with `too_many_blocked_tracks` (409). */
-export const BLOCKED_TRACK_LIMIT = 5000
-
 export const LibraryItemPage = page(LibraryItem)
 export type LibraryItemPage = z.infer<typeof LibraryItemPage>
-
-/** Most playlists one user owns. Creating another fails with `too_many_playlists` (409). */
-export const PLAYLIST_LIMIT = 1000
-
-/** Longest playlist name, counted after trimming. */
-export const PLAYLIST_NAME_MAX_LENGTH = 120
 
 export const CreatePlaylistRequest = z.object({
   name: z.string().trim().min(1).max(PLAYLIST_NAME_MAX_LENGTH),

@@ -1,4 +1,5 @@
-import { queryKeys, type AlbumSummary, type TrackSummary } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { AlbumSummary, TrackSummary } from '@squirmy/contracts'
 import { ChevronLeft } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
 import { useArtistReleases } from '@/api/queries'

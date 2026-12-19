@@ -16,7 +16,7 @@ import { useAppearance } from '@/lib/appearance'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
-import { useLibrary } from '@/player/library-context'
+import { useLibraryCommands } from '@/player/library-context'
 import { nowPlayingOutput, PlaybackVisibilityContext, usePlayer, type Player } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
@@ -179,7 +179,7 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
     ...playbackSpeedMenuEntries(player),
     { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) },
   ]
-  const library = useLibrary()
+  const library = useLibraryCommands()
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const label = playingFromLabel(state.context, item?.entry)

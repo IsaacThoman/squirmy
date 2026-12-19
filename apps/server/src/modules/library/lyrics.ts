@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parseLrc, stripWordStamps, withLyricAlternates } from '@squirmy/client-core'
 import type { Lyrics as ServedLyrics } from '@squirmy/contracts'
@@ -147,13 +147,40 @@ export function lyricsFromTags(tags: readonly ILyricsTag[] | undefined): Lyrics 
   return best
 }
 
+/** Lists a directory's filenames once for sidecar existence checks; returns an empty set if missing or null on other errors. */
+export async function readLyricsFolder(dir: string): Promise<ReadonlySet<string> | null> {
+  try {
+    return new Set(await readdir(dir))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? new Set() : null
+  }
+}
+
 /**
  * Lyrics for an audio file: a same-named `.lrc` (or timed `.ttml`) next to it, or lyrics embedded in its
  * tags (read only when the probe saw some). Synced beats plain; on a tie the sidecar wins.
+ * Pass `folderEntries` (from `readLyricsFolder`) to avoid probing non-existent sidecars on disk.
  */
-export async function readFileLyrics(file: string, embedded: boolean): Promise<(Lyrics & { source: 'sidecar' | 'embedded' }) | null> {
-  const stem = file.slice(0, file.length - path.extname(file).length)
-  const read = (suffix: string) => readFile(stem + suffix, 'utf8').catch(() => readFile(stem + suffix.toUpperCase(), 'utf8')).catch(() => null)
+export async function readFileLyrics(
+  file: string,
+  embedded: boolean,
+  folderEntries?: ReadonlySet<string> | null,
+): Promise<(Lyrics & { source: 'sidecar' | 'embedded' }) | null> {
+  const dir = path.dirname(file)
+  const base = path.basename(file)
+  const baseStem = base.slice(0, base.length - path.extname(base).length)
+  const entries = folderEntries === undefined ? await readLyricsFolder(dir) : folderEntries
+  const read = (suffix: string): Promise<string | null> => {
+    const lower = baseStem + suffix
+    const upper = baseStem + suffix.toUpperCase()
+    if (entries) {
+      if (entries.has(lower)) return readFile(path.join(dir, lower), 'utf8').catch(() => null)
+      if (entries.has(upper)) return readFile(path.join(dir, upper), 'utf8').catch(() => null)
+      return Promise.resolve(null)
+    }
+    return readFile(path.join(dir, lower), 'utf8').catch(() => readFile(path.join(dir, upper), 'utf8')).catch(() => null)
+  }
   const [primary, translation, romanized] = await Promise.all([read('.lrc'), read('.trans.lrc'), read('.rom.lrc')])
   const parse = (text: string | null) => text === null ? null : parseLyricsText(text.replace(/^\uFEFF/, ''))
   let sidecar = parse(primary)

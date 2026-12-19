@@ -76,6 +76,7 @@ public final class PlayingBarsLayerView: UIView {
   private var settling = false
   private var scale: CGFloat = 1
   private var visible = true
+  private var observing = false
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -92,6 +93,7 @@ public final class PlayingBarsLayerView: UIView {
 
   deinit {
     link?.invalidate()
+    if observing { SharedEngine.shared.spectrum.endObserving() }
   }
 
   /** The size the bars are drawn at, at `scale` (1 in a phone's list). */
@@ -144,6 +146,18 @@ public final class PlayingBarsLayerView: UIView {
       // Picked up again from where they stood, not from when they stopped.
       last = nil
     }
+    updateObserving()
+  }
+
+  private func updateObserving() {
+    let active = link != nil && moving && visible
+    guard active != observing else { return }
+    observing = active
+    if active {
+      SharedEngine.shared.spectrum.beginObserving()
+    } else {
+      SharedEngine.shared.spectrum.endObserving()
+    }
   }
 
   fileprivate func tick(_ link: CADisplayLink) {
@@ -151,6 +165,7 @@ public final class PlayingBarsLayerView: UIView {
     if seen != visible {
       visible = seen
       link.preferredFrameRateRange = seen ? .default : CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
+      updateObserving()
     }
     guard seen else {
       last = nil

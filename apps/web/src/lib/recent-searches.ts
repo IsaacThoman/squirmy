@@ -3,7 +3,7 @@ import {
 } from '@squirmy/client-core'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useExternalSession } from '@/auth/external-context'
-import { restoreRecents, savedRecents } from '@/auth/external-storage'
+import { restoreRecents, savedRecents } from '@/auth/external-ids'
 
 /**
  * Results opened or played from Search, kept in this browser per user

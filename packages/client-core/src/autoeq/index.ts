@@ -26,6 +26,7 @@ export type AutoEqSearchOptions = {
 }
 
 type IndexedRow = {
+  id: string
   index: number
   name: string
   searchName: string
@@ -38,6 +39,13 @@ type IndexedRow = {
   rigRank: number
   preampDb: number
   rawFilters: string
+}
+
+type AutoEqIndex = {
+  rows: IndexedRow[]
+  byId: Map<string, IndexedRow>
+  rigDetails: (string | null)[]
+  featuredByForm: Map<AutoEqForm | 'all', IndexedRow[]>
 }
 
 /** Lower score = higher priority when multiple rigs measured the same headphone. */
@@ -89,12 +97,37 @@ function compact(value: string): string {
   return value.replace(/\s+/g, '')
 }
 
-let cachedIndex: IndexedRow[] | null = null
+const FEATURED_MODELS = [
+  'Apple AirPods Pro 2',
+  'Apple AirPods Max',
+  'Sony WH-1000XM5',
+  'Sony WH-1000XM4',
+  'Sennheiser HD 650',
+  'Sennheiser HD 600',
+  'Bose QuietComfort Ultra Headphones',
+  'Beyerdynamic DT 770 Pro 250 Ohm',
+  'Audio-Technica ATH-M50x',
+  'Moondrop Chu II',
+  'Truthear x Crinacle ZERO:RED',
+  'Samsung Galaxy Buds2 Pro',
+]
 
-function ensureIndex(): IndexedRow[] {
+const MAX_SEARCH_LIMIT = 200
+
+let cachedIndex: AutoEqIndex | null = null
+
+function ensureIndex(): AutoEqIndex {
   if (cachedIndex) return cachedIndex
+  const sourceNorm = AUTOEQ_SOURCES.map(normalize)
+  const sourceRanks = AUTOEQ_SOURCES.map(source => SOURCE_PRIORITY[source] ?? 20)
+  const rigNorm = AUTOEQ_RIGS.map(normalize)
+  const rigForms = AUTOEQ_RIGS.map(parseForm)
+  const rigRanks = AUTOEQ_RIGS.map(rigPriority)
+  const rigDetails = AUTOEQ_RIGS.map(rigDetail)
+
   const lines = AUTOEQ_ROWS ? AUTOEQ_ROWS.split('\n') : []
-  const indexed: IndexedRow[] = []
+  const rows: IndexedRow[] = []
+  const byId = new Map<string, IndexedRow>()
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const parts = line.split('\t')
@@ -104,12 +137,12 @@ function ensureIndex(): IndexedRow[] {
     const rigIdx = Number(parts[2])
     const preampDb = Number(parts[3])
     const rawFilters = parts[4]!
-    const source = AUTOEQ_SOURCES[sourceIdx] ?? ''
-    const rig = AUTOEQ_RIGS[rigIdx] ?? 'over-ear'
     const searchName = normalize(name)
     const compactName = compact(searchName)
-    const searchAll = `${searchName} ${normalize(source)} ${normalize(rig)}`
-    indexed.push({
+    const searchAll = `${searchName} ${sourceNorm[sourceIdx] ?? ''} ${rigNorm[rigIdx] ?? 'over ear'}`
+    const id = `${sourceIdx}:${rigIdx}:${name}`
+    const row: IndexedRow = {
+      id,
       index: i,
       name,
       searchName,
@@ -117,15 +150,54 @@ function ensureIndex(): IndexedRow[] {
       searchAll,
       sourceIdx,
       rigIdx,
-      form: parseForm(rig),
-      sourceRank: SOURCE_PRIORITY[source] ?? 20,
-      rigRank: rigPriority(rig),
+      form: rigForms[rigIdx] ?? 'over-ear',
+      sourceRank: sourceRanks[sourceIdx] ?? 20,
+      rigRank: rigRanks[rigIdx] ?? 2,
       preampDb: Number.isFinite(preampDb) ? preampDb : 0,
       rawFilters,
-    })
+    }
+    rows.push(row)
+    if (!byId.has(id)) byId.set(id, row)
   }
-  cachedIndex = indexed
-  return indexed
+  cachedIndex = { rows, byId, rigDetails, featuredByForm: new Map() }
+  return cachedIndex
+}
+
+function featuredRows(index: AutoEqIndex, form: AutoEqForm | 'all'): IndexedRow[] {
+  const cached = index.featuredByForm.get(form)
+  if (cached) return cached
+  const { rows } = index
+  const picks: IndexedRow[] = []
+  const seen = new Set<string>()
+  for (const model of FEATURED_MODELS) {
+    const target = normalize(model)
+    let best: IndexedRow | undefined
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      if (form !== 'all' && row.form !== form) continue
+      if (row.searchName !== target && !row.searchName.startsWith(`${target} `)) continue
+      if (!best || row.sourceRank < best.sourceRank || (row.sourceRank === best.sourceRank && row.rigRank < best.rigRank)) {
+        best = row
+      }
+    }
+    if (best && !seen.has(best.name)) {
+      seen.add(best.name)
+      picks.push(best)
+    }
+    if (picks.length >= MAX_SEARCH_LIMIT) break
+  }
+  if (picks.length < MAX_SEARCH_LIMIT) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      if (form !== 'all' && row.form !== form) continue
+      if (row.sourceRank > 1 || seen.has(row.name)) continue
+      seen.add(row.name)
+      picks.push(row)
+      if (picks.length >= MAX_SEARCH_LIMIT) break
+    }
+  }
+  index.featuredByForm.set(form, picks)
+  return picks
 }
 
 const CODE_TO_TYPE: Record<string, ParametricFilterType> = {
@@ -152,12 +224,11 @@ function decodeFilters(raw: string): ParametricFilter[] {
   return filters
 }
 
-function materialize(row: IndexedRow): AutoEqEntry {
+function materialize(row: IndexedRow, rigDetails: readonly (string | null)[]): AutoEqEntry {
   const source = AUTOEQ_SOURCES[row.sourceIdx] ?? 'AutoEq'
-  const rigRaw = AUTOEQ_RIGS[row.rigIdx] ?? 'over-ear'
-  const rig = rigDetail(rigRaw)
+  const rig = rigDetails[row.rigIdx] ?? null
   return {
-    id: `${row.sourceIdx}:${row.rigIdx}:${row.name}`,
+    id: row.id,
     name: row.name,
     source,
     rig,
@@ -169,19 +240,14 @@ function materialize(row: IndexedRow): AutoEqEntry {
 
 /** Total number of headphone presets in the bundled AutoEq catalog. */
 export function autoEqCount(): number {
-  return ensureIndex().length
+  return ensureIndex().rows.length
 }
 
 /** Look up one entry by its `AutoEqEntry.id`. */
 export function getAutoEqEntry(id: string): AutoEqEntry | null {
-  const rows = ensureIndex()
-  const parts = id.split(':')
-  if (parts.length < 3) return null
-  const sourceIdx = Number(parts[0])
-  const rigIdx = Number(parts[1])
-  const name = parts.slice(2).join(':')
-  const row = rows.find(candidate => candidate.sourceIdx === sourceIdx && candidate.rigIdx === rigIdx && candidate.name === name)
-  return row ? materialize(row) : null
+  const index = ensureIndex()
+  const row = index.byId.get(id)
+  return row ? materialize(row, index.rigDetails) : null
 }
 
 /**
@@ -189,54 +255,13 @@ export function getAutoEqEntry(id: string): AutoEqEntry | null {
  * "airpods pro") and ranks exact/prefix matches and higher-confidence rigs first.
  */
 export function searchAutoEq(query: string, options: AutoEqSearchOptions = {}): AutoEqEntry[] {
-  const rows = ensureIndex()
+  const index = ensureIndex()
+  const { rows, rigDetails } = index
   const form = options.form ?? 'all'
-  const limit = Math.max(1, Math.min(200, options.limit ?? 40))
+  const limit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, options.limit ?? 40))
   const normalized = normalize(query)
   if (!normalized) {
-    // Popular, well-known reference headphones when search is empty.
-    const featured = [
-      'Apple AirPods Pro 2',
-      'Apple AirPods Max',
-      'Sony WH-1000XM5',
-      'Sony WH-1000XM4',
-      'Sennheiser HD 650',
-      'Sennheiser HD 600',
-      'Bose QuietComfort Ultra Headphones',
-      'Beyerdynamic DT 770 Pro 250 Ohm',
-      'Audio-Technica ATH-M50x',
-      'Moondrop Chu II',
-      'Truthear x Crinacle ZERO:RED',
-      'Samsung Galaxy Buds2 Pro',
-    ]
-    const picks: AutoEqEntry[] = []
-    const seen = new Set<string>()
-    for (const model of featured) {
-      const target = normalize(model)
-      let best: IndexedRow | undefined
-      for (const row of rows) {
-        if (form !== 'all' && row.form !== form) continue
-        if (row.searchName !== target && !row.searchName.startsWith(`${target} `)) continue
-        if (!best || row.sourceRank < best.sourceRank || (row.sourceRank === best.sourceRank && row.rigRank < best.rigRank)) {
-          best = row
-        }
-      }
-      if (best && !seen.has(best.name)) {
-        seen.add(best.name)
-        picks.push(materialize(best))
-      }
-      if (picks.length >= limit) break
-    }
-    if (picks.length < limit) {
-      for (const row of rows) {
-        if (form !== 'all' && row.form !== form) continue
-        if (row.sourceRank > 1 || seen.has(row.name)) continue
-        seen.add(row.name)
-        picks.push(materialize(row))
-        if (picks.length >= limit) break
-      }
-    }
-    return picks
+    return featuredRows(index, form).slice(0, limit).map(row => materialize(row, rigDetails))
   }
 
   const tokens = normalized.split(' ').filter(Boolean)
@@ -282,7 +307,7 @@ export function searchAutoEq(query: string, options: AutoEqSearchOptions = {}): 
   }
 
   scored.sort((a, b) => a.score - b.score || a.row.name.localeCompare(b.row.name))
-  return scored.slice(0, limit).map(item => materialize(item.row))
+  return scored.slice(0, limit).map(item => materialize(item.row, rigDetails))
 }
 
 const GENERIC_OUTPUT_WORDS = new Set([

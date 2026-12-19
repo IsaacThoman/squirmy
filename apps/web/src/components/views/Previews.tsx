@@ -19,7 +19,7 @@ export function AlbumPreview({ album }: { album: AlbumSummary }) {
       <CollectionHeader
         title={album.title}
         backdrop={album.artwork}
-        art={<Cover artwork={album.artwork} size={600} alt={`${album.title} cover`} dimmed={album.availability === 'none'} />}
+        art={<Cover artwork={album.artwork} size={300} alt={`${album.title} cover`} dimmed={album.availability === 'none'} />}
         byline={<ArtistLinks credit={album} />}
         // A summary that knows no songs yet often has them on the page itself: "0 songs" would be wrong a moment later.
         meta={[album.type !== 'album' && albumTypeLabel(album.type), album.year ? String(album.year) : null]}

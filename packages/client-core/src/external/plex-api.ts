@@ -1,4 +1,4 @@
-import { ApiError, type CallOptions, type FetchLike } from '../api/client.js'
+import { ApiError, type CallOptions, type FetchLike } from '../api/unvalidated.js'
 import { PlexContainer } from './plex-metadata.js'
 
 type Query = Record<string, string | number | boolean | undefined>

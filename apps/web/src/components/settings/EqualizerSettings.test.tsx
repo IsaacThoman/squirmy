@@ -1,5 +1,6 @@
 import { ApiError, formatEqualizerApo } from '@squirmy/client-core'
-import { MAX_PARAMETRIC_FILTERS, queryKeys, type ParametricEqualizerProfile, type EqualizerProfile, type EqualizerProfileInput, type UserSettings } from '@squirmy/contracts'
+import { MAX_PARAMETRIC_FILTERS, queryKeys } from '@squirmy/contracts/runtime'
+import type { ParametricEqualizerProfile, EqualizerProfile, EqualizerProfileInput, UserSettings } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'

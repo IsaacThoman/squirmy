@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { artworkUrl, publicArtworkUrl, registerExternalArtwork, type FetchLike } from '../api/client.js'
 import { createExternalClient, externalUser } from './client.js'
+import { mapWithConcurrency } from './helpers.js'
 import { externalIds } from './identity.js'
 import type { ExternalAccount } from './types.js'
 
@@ -126,5 +127,55 @@ describe('external account isolation', () => {
     expect(artworkUrl(baseUrl, cover, 300)).toBe('private-two')
     next()
     expect(artworkUrl(baseUrl, cover, 300)).toBeNull()
+  })
+
+  it('evicts externalIds with LRU instead of wiping hot keys at 4,096 and skips redundant storage writes', () => {
+    const saved = new Map<string, string>()
+    const get = vi.fn((key: string) => saved.get(key) ?? null)
+    const set = vi.fn((key: string, value: string) => { saved.set(key, value) })
+    const ids = externalIds('user-lru', { get, set })
+
+    const hotKey = ids.id('track', 'hot-0')
+    const coldKey = ids.id('track', 'cold-1')
+    // Fill past the 4,096 capacity while keeping hot-0 recently accessed.
+    for (let i = 2; i < 4200; i += 1) {
+      ids.id('track', `item-${i}`)
+      if (i % 500 === 0) expect(ids.id('track', 'hot-0')).toBe(hotKey)
+    }
+
+    get.mockClear()
+    set.mockClear()
+    // Hot key stayed in the LRU cache: both id() and remote() hit memory without touching storage.
+    expect(ids.id('track', 'hot-0')).toBe(hotKey)
+    expect(ids.remote(hotKey)).toBe('hot-0')
+    expect(get).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
+
+    // Cold key was evicted from memory, but storage still has it and re-resolving does not re-write storage.
+    expect(ids.id('track', 'cold-1')).toBe(coldKey)
+    expect(get).toHaveBeenCalledWith(`id.${coldKey}`)
+    expect(set).not.toHaveBeenCalled()
+
+    // A fresh instance backed by the same storage skips redundant set() for already-persisted keys.
+    set.mockClear()
+    const fresh = externalIds('user-lru', { get, set })
+    expect(fresh.id('track', 'hot-0')).toBe(hotKey)
+    expect(set).not.toHaveBeenCalled()
+  })
+
+  it('bounds chunk concurrency and preserves order in mapWithConcurrency', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const inputs = Array.from({ length: 10 }, (_, i) => i)
+    const results = await mapWithConcurrency(inputs, 4, async (value) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      // Resolve later items faster to verify output order matches input order.
+      await new Promise(resolve => setTimeout(resolve, (10 - value) * 2))
+      inFlight -= 1
+      return `chunk-${value}`
+    })
+    expect(maxInFlight).toBe(4)
+    expect(results).toEqual(inputs.map(i => `chunk-${i}`))
   })
 })

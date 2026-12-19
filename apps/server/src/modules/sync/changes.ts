@@ -155,22 +155,27 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
     syncArtists(userId, artistMembers.ids),
     syncPlaylists(userId, [...playlistIds]),
   ])
-  const trackRows = await changedTracks(userId, entries, albumRows.albums.map(({ id }) => id))
-  response.albums = albumRows.albums
-  response.artists = artistRows
-  response.tracks = uniqueTracks([...albumRows.tracks, ...mixRows.tracks, ...trackRows.albums, ...trackRows.other])
-  response.likes = trackRows.likes
-
   for (const id of playlistIds) {
     const row = playlistRows.get(id)
     if (row) response.playlists.push(row.playlist)
     else response.removedPlaylists.push(id)
   }
 
-  if (entries.some(({ entity }) => entity === 'library')
-    || response.removedAlbums.length || response.removedArtists.length || response.removedPlaylists.length || response.removedMixes.length) {
-    response.library = libraryChange(await syncLibrary(userId), query.library)
-  }
-  if (entries.some(({ entity }) => entity === 'likes')) response.liked = await likedSummary(userId)
+  const needsLibrary = entries.some(({ entity }) => entity === 'library')
+    || response.removedAlbums.length > 0 || response.removedArtists.length > 0
+    || response.removedPlaylists.length > 0 || response.removedMixes.length > 0
+  const needsLikes = entries.some(({ entity }) => entity === 'likes')
+
+  const [trackRows, library, liked] = await Promise.all([
+    changedTracks(userId, entries, albumRows.albums.map(({ id }) => id)),
+    needsLibrary ? syncLibrary(userId) : null,
+    needsLikes ? likedSummary(userId) : null,
+  ])
+  response.albums = albumRows.albums
+  response.artists = artistRows
+  response.tracks = uniqueTracks([...albumRows.tracks, ...mixRows.tracks, ...trackRows.albums, ...trackRows.other])
+  response.likes = trackRows.likes
+  if (library) response.library = libraryChange(library, query.library)
+  if (liked) response.liked = liked
   return response
 }

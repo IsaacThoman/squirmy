@@ -16,6 +16,7 @@ import { canUploadMusic } from '@/lib/catalog'
 import { draggedMusic, endTrackDrag, startCollectionDrag, type CollectionDrag, type MusicDrag } from '@/lib/drag'
 import { modKey } from '@/lib/platform'
 import { useOfflineDownloads } from '@/offline/context'
+import { useAfterPaint } from '@/lib/use-after-paint'
 import { cn } from '@/lib/utils'
 import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { usePlayer } from '@/player/player-context'
@@ -26,11 +27,13 @@ import { LogoMark } from './Logo'
 
 function ListeningNow({ user }: { user: User }) {
   const api = useApi()
+  const afterPaint = useAfterPaint()
   const settings = useUserSettings()
   const allowExplicit = !user.explicitRestricted && settings.data?.allowExplicit !== false
   const activity = useQuery({
     queryKey: ['me', 'activity', user.id],
     queryFn: () => api.userdata.activity(),
+    enabled: afterPaint,
     gcTime: 0,
     retry: false,
     refetchInterval: 15_000,
