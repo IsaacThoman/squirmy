@@ -1,9 +1,16 @@
 import { z } from 'zod'
-import type { ArtistSongsQuery } from './catalog.js'
 import { ClientDevice } from './auth.js'
 import { Id } from './common.js'
 import { NormalizationMode, PlaybackSource, StreamProfile, TranscodeReason } from './playback.js'
 import type { EntityChanges } from './realtime.js'
+import {
+  COMMAND_TRACK_LIMIT, DEVICE_GRACE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS,
+  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, queryKeys,
+} from './runtime.js'
+export {
+  COMMAND_TRACK_LIMIT, DEVICE_GRACE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS,
+  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, queryKeys,
+}
 
 /**
  * Playback session protocol.
@@ -132,11 +139,6 @@ export const SleepTimer = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('queue') }),
 ])
 export type SleepTimer = z.infer<typeof SleepTimer>
-
-/** Longest `time` sleep timer `setSleepTimer` takes. */
-export const SLEEP_TIMER_MAX_MS = 24 * 60 * 60_000
-/** How long before a sleep timer stops playback the playing device starts fading out. */
-export const SLEEP_FADE_MS = 10_000
 
 /** What `setSleepTimer` asks for: a length of time from now, or the end of the song or of the queue. */
 export const SleepTimerRequest = z.discriminatedUnion('kind', [
@@ -340,17 +342,6 @@ export const SessionSyncAck = z.union([
 ])
 export type SessionSyncAck = z.infer<typeof SessionSyncAck>
 
-/** Most tracks one `playTracks`, `continueFrom` or `enqueue` carries. */
-export const COMMAND_TRACK_LIMIT = 5000
-
-/**
- * Most entries `manual` and `queue` hold together. The session lives in the server's memory
- * and is sent whole on large queue changes, so it has to stay small enough to copy and send
- * often. `enqueue` past it is refused (`queue_full`); `previous` may still put an entry back
- * in front of a full queue.
- */
-export const QUEUE_LIMIT = 10_000
-
 const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
 
 // Only playback and queue edits are shared with the guest transport. Device control,
@@ -530,9 +521,6 @@ export type JamCommand = z.infer<typeof JamCommand>
  * `bringQueue` empty the stack. Errors: `nothing_to_undo` (the edit is not kept, or nothing of it is
  * left to undo), `queue_full`.
  */
-export const UNDO_LIMIT = 20
-export const UNDO_KEEP_MS = 15 * 60_000
-
 /** Commands only the server issues. They go through the same reducer. */
 export const ServerSessionCommand = z.discriminatedUnion('type', [
   /**
@@ -662,13 +650,6 @@ export type SignalPath = z.infer<typeof SignalPath>
  * playback on the device that went away. When it does not return, the server applies
  * `deviceLost`; when it does, it is listed again.
  */
-
-/** How often the server pings each socket. */
-export const HEARTBEAT_INTERVAL_MS = 5_000
-/** How long the server waits for the answer to a ping before closing the socket: two pings' worth. */
-export const HEARTBEAT_TIMEOUT_MS = 10_000
-/** How long the session waits for an active device that went away before `deviceLost`. */
-export const DEVICE_GRACE_MS = 20_000
 
 /**
  * One of the user's live devices (see "Presence"). Every client of the user gets the same
@@ -1008,75 +989,3 @@ export interface ServerToClientEvents {
   changes: (update: EntityChanges) => void
   event: (event: ServerEvent) => void
 }
-
-/**
- * Query keys shared by the clients and by server-side invalidations. Keys are prefix
- * matched, so invalidating `queryKeys.playlists()` also refreshes each playlist.
- */
-export const queryKeys = {
-  me: () => ['me'] as const,
-  /** `GET /setup/status`. Clients may add the server's URL after it. */
-  setupStatus: () => ['setup-status'] as const,
-  home: () => ['home'] as const,
-  /** A mix made for the user (`GET /mixes/:id`). Under `home()`: mixes are made again with Home's rails. */
-  mix: (id: string) => ['home', 'mix', id] as const,
-  /** Past runs of a custom mix (`GET /mixes/:id/runs`). Under `mix(id)`. */
-  mixRuns: (id: string) => ['home', 'mix', id, 'runs'] as const,
-  /** The user's custom mixes (`GET /mixes`). */
-  customMixes: () => ['mixes'] as const,
-  /** A song's, album's or artist's Similar songs (`GET /mixes/track/:id`, `GET /mixes/album/:id`, `GET /mixes/artist/:id`), by the seed. Under `home()` too. */
-  similarMix: (type: 'track' | 'album' | 'artist', id: string) => ['home', 'similar', type, id] as const,
-  libraryAlbums: () => ['library', 'albums'] as const,
-  libraryArtists: () => ['library', 'artists'] as const,
-  libraryTracks: () => ['library', 'tracks'] as const,
-  /** The Library's All (`GET /library/items`), which also moves when a collection is played or a playlist changes. */
-  libraryItems: () => ['library', 'items'] as const,
-  library: () => ['library'] as const,
-  /**
-   * The server's music (`GET /collection/albums`, `/collection/artists`, `/collection/tracks`).
-   * Under `library()`, so whatever changes the collection, which every library may include,
-   * reaches these lists too.
-   */
-  collectionAlbums: () => ['library', 'collection', 'albums'] as const,
-  collectionArtists: () => ['library', 'collection', 'artists'] as const,
-  collectionTracks: () => ['library', 'collection', 'tracks'] as const,
-  collection: () => ['library', 'collection'] as const,
-  /** The user's uploads (`GET /me/uploads` and an album's songs under it). */
-  uploads: () => ['uploads'] as const,
-  album: (id: string) => ['album', id] as const,
-  /** Formats enabled providers can supply for an album (`GET /albums/:id/acquire/formats`). Under `album(id)`, so its invalidation covers it. */
-  albumFormats: (id: string) => ['album', id, 'formats'] as const,
-  artist: (id: string) => ['artist', id] as const,
-  /** One section of an artist page, paged (`GET /artists/:id/releases`). Under `artist(id)`, so its invalidation covers it. */
-  artistReleases: (id: string, section: string) => ['artist', id, 'releases', section] as const,
-  track: (id: string) => ['track', id] as const,
-  lyrics: (id: string) => ['lyrics', id] as const,
-  /** Refresh the selected artist list with the listener's hearts or plays. */
-  artistSongs: (id: string, kind: ArtistSongsQuery['kind']) => ['home', 'artist-songs', id, kind] as const,
-  likes: () => ['likes'] as const,
-  playlists: () => ['playlists'] as const,
-  playlist: (id: string) => ['playlists', id] as const,
-  playlistFolders: () => ['playlists', 'folders'] as const,
-  history: () => ['history'] as const,
-  wants: () => ['wants'] as const,
-  /** The user's cache pins (`GET /me/cache-pins`). */
-  cachePins: () => ['cache-pins'] as const,
-  /** The user's blocked artists (`GET /me/blocked-artists`). */
-  blockedArtists: () => ['blocked-artists'] as const,
-  search: () => ['search'] as const,
-  settings: () => ['settings'] as const,
-  scrobbling: () => ['scrobbling'] as const,
-  jamLink: (id: string) => ['jams', 'link', id] as const,
-  admin: () => ['admin'] as const,
-  adminRoots: () => ['admin', 'roots'] as const,
-  adminJobs: () => ['admin', 'jobs'] as const,
-  adminReviews: () => ['admin', 'reviews'] as const,
-  adminUsers: () => ['admin', 'users'] as const,
-  adminOrganize: () => ['admin', 'organize'] as const,
-  /** Everyone's uploads (`GET /admin/uploads`). */
-  adminUploads: () => ['admin', 'uploads'] as const,
-  /** The user's share links (`GET /me/shares`). */
-  shares: () => ['shares'] as const,
-  /** Everyone's share links (`GET /admin/shares`). */
-  adminShares: () => ['admin', 'shares'] as const,
-} as const

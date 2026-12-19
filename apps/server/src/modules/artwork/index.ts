@@ -4,7 +4,7 @@ import { recoverAsset, sweepArtwork, type RecoverJob } from './recover.js'
 import { artworkRoutes, prerender, type RenderJob } from './renditions.js'
 
 export { albumArtFromFiles, artistImageFromFolder, pickEmbeddedPicture, storeEmbeddedPicture, type EmbeddedPicture } from './files.js'
-export { readOriginal } from './recover.js'
+export { openOriginal, readOriginal } from './recover.js'
 export { assignAlbumArtwork, remoteImage, retryFailedAfterMs, storeImage } from './store.js'
 
 export const artworkModule: ServerModule = {

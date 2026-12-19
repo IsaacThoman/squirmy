@@ -1,4 +1,5 @@
-import { queryKeys, type DuplicateGroup, type HealthStatus, type HygieneFile } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { DuplicateGroup, HealthStatus, HygieneFile } from '@squirmy/contracts'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'

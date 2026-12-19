@@ -17,10 +17,11 @@ import { measureLoudness } from '../loudness/measure.js'
 import { sampleDurations } from './mp4.js'
 import { cacheRoot, isTranscoding, setTranscodeSlotLimit } from './transcode.js'
 
-const encoder = vi.hoisted(() => ({ throttle: false }))
+const encoder = vi.hoisted(() => ({ throttle: false, spawns: 0 }))
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
   const spawn = ((...args: Parameters<typeof actual.spawn>) => {
+    encoder.spawns++
     const command = args[1]
     if (!encoder.throttle || !Array.isArray(command) || !command.includes('-progress') || command.includes('-ss')) return actual.spawn(...args)
     const input = command.indexOf('-i')
@@ -307,13 +308,16 @@ describe('fragmented MP4 delivery', () => {
     expect((await app.inject({ url: `${playback.url}&start=99999` })).json().error.code).toBe('invalid_start')
   })
 
-  it.each(['aac', 'mp3'] as const)('reports the actual preroll packet for a %s remux seek', async (codec) => {
+  it.each(['aac', 'mp3'] as const)('reports the actual preroll packet for an uncached %s remux seek', async (codec) => {
     const { tracks, fixture } = codec === 'aac' ? aac : mp3
     const query = codec === 'aac' ? 'codecs=aac' : 'codecs=aac,mp3_mp4'
+    await db.delete(transcodes).where(and(eq(transcodes.fileId, tracks[0]!.fileId!), eq(transcodes.profile, 'copy_mp4')))
     const playback = await descriptor(tracks[0]!.recordingId, query)
     const requested = 1234.5
+    const before = encoder.spawns
     const seek = await app.inject({ url: `${playback.url}&start=${requested}` })
     expect(seek.statusCode).toBe(200)
+    expect(encoder.spawns).toBe(before + 1)
     const actual = Number(seek.headers['x-squirmy-start-frame'])
     expect(actual).toBeGreaterThan((requested - 250) * fixture.rate / 1000)
     expect(actual).toBeLessThanOrEqual((requested - 100) * fixture.rate / 1000)
@@ -324,18 +328,93 @@ describe('fragmented MP4 delivery', () => {
     expect(lag(decoded, 4096, reference, actual + 4096)).toBe(0)
   })
 
-  it('seeks at the requested position in the delivered clock after resampling', async () => {
+  it('seeks at the requested position in the delivered clock after resampling when uncached', async () => {
     const { tracks, fixture } = flac
+    await db.delete(transcodes).where(and(eq(transcodes.fileId, tracks[0]!.fileId!), eq(transcodes.profile, 'opus_mp4_192')))
     const playback = await descriptor(tracks[0]!.recordingId, 'quality=high&codecs=opus')
     const requested = 1234.4
     const frame = Math.round(requested * 48)
+    const before = encoder.spawns
     const seek = await app.inject({ url: `${playback.url}&start=${requested}` })
     expect(seek.statusCode).toBe(200)
+    expect(encoder.spawns).toBe(before + 1)
     expect(seek.headers['x-squirmy-start-frame']).toBe(String(frame))
     const file = path.join(root, 'seek-opus.mp4')
     await writeFile(file, seek.rawPayload)
     const decoded = await decode(file, 48_000)
     const reference = await decode(fixture.whole, 48_000)
     expect(lag(decoded, 960, reference, frame + 960)).toBe(0)
+  })
+
+  it.each([
+    { profile: 'flac_mp4', query: 'codecs=aac,flac&engine=native', input: 'alac', rate: 44100, delay: 0, checkAt: 512 },
+    { profile: 'opus_mp4_192', query: 'quality=high&codecs=opus,flac', input: 'flac', rate: 48000, delay: 0, checkAt: 4096 },
+    { profile: 'aac_mp4_256', query: 'quality=high&codecs=aac,flac', input: 'flac', rate: 44100, delay: 1024, checkAt: 4096 },
+    { profile: 'copy_mp4', query: 'codecs=aac,flac', input: 'flac', rate: 44100, delay: 0, checkAt: 512 },
+    { profile: 'copy_mp4', query: 'codecs=aac', input: 'm4a', rate: 44100, delay: 0, checkAt: 4096 },
+    { profile: 'copy_mp4', query: 'codecs=aac,mp3_mp4', input: 'mp3', rate: 44100, delay: 0, checkAt: 4096 },
+  ])('serves cached fMP4 ?start seeks for $input/$profile with zero FFmpeg spawn', async ({ profile, query, input, rate, delay, checkAt }) => {
+    const { tracks, fixture } = input === 'm4a' ? aac : input === 'mp3' ? mp3 : input === 'alac' ? alac : flac
+    const track = tracks[0]!
+    const playback = await descriptor(track.recordingId, query)
+    expect(playback.profile).toBe(profile)
+    // Ensure a ready cached transcode exists on disk.
+    if (playback.bytes === null) {
+      const prime = await app.inject({ url: playback.url })
+      expect(prime.statusCode).toBe(200)
+    }
+    const requested = 1234.5
+    const targetFrame = Math.round(requested * rate / 1000)
+    const spawnsBefore = encoder.spawns
+    const head = await app.inject({ method: 'HEAD', url: `${playback.url}&start=${requested}` })
+    const seek = await app.inject({ url: `${playback.url}&start=${requested}` })
+    const early = await app.inject({ url: `${playback.url}&start=50` })
+    expect(encoder.spawns).toBe(spawnsBefore)
+
+    expect(head.statusCode).toBe(200)
+    expect(head.rawPayload.length).toBe(0)
+    expect(seek.statusCode).toBe(200)
+    expect(seek.headers).toMatchObject({
+      'content-type': 'audio/mp4',
+      'accept-ranges': 'none',
+      'cache-control': 'no-store',
+      'access-control-expose-headers': 'X-Squirmy-Start-Frame',
+    })
+    expect(head.headers['x-squirmy-start-frame']).toBe(seek.headers['x-squirmy-start-frame'])
+    const startFrame = Number(seek.headers['x-squirmy-start-frame'])
+    expect(startFrame).toBeGreaterThan(0)
+    expect(startFrame).toBeLessThanOrEqual(targetFrame)
+    expect(early.statusCode).toBe(200)
+    expect(early.headers['x-squirmy-start-frame']).toBe('0')
+
+    const file = path.join(root, `cached-seek-${input}-${profile}.mp4`)
+    await writeFile(file, seek.rawPayload)
+    const decoded = await decode(file, rate)
+    const reference = await decode(fixture.halves[0], rate)
+    const tolerance = rate === fixture.rate ? 0 : 1
+    expect(Math.abs(lag(decoded, delay + checkAt, reference, startFrame + checkAt))).toBeLessThanOrEqual(tolerance)
+  })
+
+  it('falls back to live FFmpeg seek when a cached fMP4 cannot be parsed', async () => {
+    const { tracks, fixture } = await source('alac', 'corrupt-cached-seek')
+    const track = tracks[0]!
+    const playback = await descriptor(track.recordingId, 'codecs=aac,flac&engine=native')
+    expect(playback.profile).toBe('flac_mp4')
+    expect((await app.inject({ url: playback.url })).statusCode).toBe(200)
+    const [cached] = await db.select().from(transcodes).where(and(eq(transcodes.fileId, track.fileId!), eq(transcodes.profile, 'flac_mp4')))
+    await writeFile(path.join(cacheRoot(), cached!.storagePath), Buffer.from('not an mp4 file'))
+
+    const requested = 1234.5
+    const frame = Math.round(requested * fixture.rate / 1000)
+    const spawnsBefore = encoder.spawns
+    const seek = await app.inject({ url: `${playback.url}&start=${requested}` })
+    expect(seek.statusCode).toBe(200)
+    expect(encoder.spawns).toBe(spawnsBefore + 1)
+    expect(seek.headers['x-squirmy-start-frame']).toBe(String(frame))
+    const file = path.join(root, 'corrupt-fallback.mp4')
+    await writeFile(file, seek.rawPayload)
+    const decoded = await decode(file, fixture.rate)
+    const reference = await decode(fixture.halves[0], fixture.rate)
+    expect(lag(decoded, 0, reference, frame)).toBe(0)
   })
 })

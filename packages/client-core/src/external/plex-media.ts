@@ -1,5 +1,5 @@
 import type { Lyrics } from '@squirmy/contracts'
-import { ApiError, type ApiClient, type CallOptions } from '../api/client.js'
+import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { parseLrc } from '../lyrics.js'
 import { externalPlayback } from './helpers.js'
 import type { PlexApi } from './plex-api.js'

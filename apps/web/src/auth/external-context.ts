@@ -13,7 +13,7 @@ export type ExternalSession = {
 
 export type ExternalController = {
   session: ExternalSession | null
-  connect: (baseUrl: string, auth: ExternalAuth, options?: { fetch?: typeof fetch }) => ExternalSession
+  connect: (baseUrl: string, auth: ExternalAuth, options?: { fetch?: typeof fetch }) => Promise<ExternalSession>
   disconnect: (notice?: SignInNotice) => Promise<void>
 }
 

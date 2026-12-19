@@ -1,5 +1,6 @@
 import { ApiError, LYRICS_FOLLOW_MS } from '@squirmy/client-core'
-import { queryKeys, type TrackSummary } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { TrackSummary } from '@squirmy/contracts'
 import { AudioLines, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
 import { useEffect, useMemo, useReducer, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router'

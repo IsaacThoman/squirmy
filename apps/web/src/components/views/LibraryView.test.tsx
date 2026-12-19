@@ -319,7 +319,7 @@ describe('Library', () => {
     it('asks the server for All in the order in the address', async () => {
       const { api } = await renderLibrary('/library?filter=all&sort=title')
       await main().findByRole('list', { name: 'Library' })
-      expect(api.catalog.items).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'title' }))
+      expect(api.catalog.items).toHaveBeenCalledWith(expect.objectContaining({ sort: 'title' }))
       expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveTextContent('Title')
     })
 

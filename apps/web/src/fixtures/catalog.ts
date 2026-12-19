@@ -3,7 +3,8 @@ import { parseLrc, stripWordStamps } from '@squirmy/client-core'
  * A fictional catalog, ported from the iOS prototype, shaped like the API's responses.
  * Pages read from here until they are wired to the server.
  */
-import { ARTIST_SECTION_KEYS, CustomMixConfig } from '@squirmy/contracts'
+import { ARTIST_SECTION_KEYS } from '@squirmy/contracts/runtime'
+import { CustomMixConfig } from '@squirmy/contracts'
 import type {
   AlbumDetail, AlbumSummary, AlbumType, ArtistDetail, ArtistSection, ArtistSummary, Artwork, ArtSize, HomeResponse, Lyrics, MixDetail, MixSeed,
   PlaylistDetail, PlaylistSummary, SearchKind, SearchRanked, SearchResultKind, SearchResults, TrackAvailability, TrackSummary,

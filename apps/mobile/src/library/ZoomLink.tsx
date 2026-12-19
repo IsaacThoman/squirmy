@@ -30,7 +30,7 @@ export function ZoomLink({ href, preview, children }: { href: Href; preview?: Pa
   latest.current = preview;
   const touchStart = useMemo(() => kind && id ? () => {
     prefetchPage(kind, id);
-    if (latest.current) prepareContentScheme(previewBackdrop(latest.current));
+    if (latest.current) prepareContentScheme(previewBackdrop(latest.current), { mesh: latest.current.kind !== 'artist' });
   } : undefined, [kind, id]);
   const onPress = useCallback(() => {
     if (preview) handOff(preview);

@@ -61,9 +61,19 @@ describe('artworkSeed', () => {
 describe('fromSystem', () => {
   it('shortens opaque #RRGGBBAA roles and fills the ones the system leaves out', () => {
     const colors = fromSystem({ primary: '#6750A4FF', scrim: '#00000080' }, false);
+    const expected = schemeFromSeed('#6750A4', false);
     expect(colors.primary).toBe('#6750A4');
     expect(colors.scrim).toBe('#00000080');
-    expect(colors.shadow).toMatch(/^#[0-9A-F]{6}$/);
+    expect(colors.shadow).toBe(expected.shadow);
+    expect(colors.surfaceContainer).toBe(expected.surfaceContainer);
+  });
+
+  it('uses every role supplied by the system without needing a fallback', () => {
+    const full = Object.fromEntries(roles.map((role, index) => [role, `#${index.toString(16).padStart(6, '0')}FF`]));
+    const colors = fromSystem(full, true);
+    for (const [index, role] of roles.entries()) {
+      expect(colors[role]).toBe(`#${index.toString(16).padStart(6, '0').toUpperCase()}`);
+    }
   });
 });
 

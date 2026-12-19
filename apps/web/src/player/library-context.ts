@@ -78,7 +78,32 @@ export type LibraryActions = {
   setTrackBlocked: (track: { id: string; title: string }, blocked: boolean) => Promise<void>
 }
 
+/** Stable action callbacks that never change when playlists, wants, or feature flags update. */
+export type LibraryCommands = Pick<
+  LibraryActions,
+  | 'setCachePinned'
+  | 'setSaved'
+  | 'setWanted'
+  | 'addToPlaylist'
+  | 'newPlaylist'
+  | 'share'
+  | 'downloadTrackFile'
+  | 'newMix'
+  | 'editMix'
+  | 'deleteMix'
+  | 'setRating'
+  | 'setArtistBlocked'
+  | 'setTrackBlocked'
+>
+
+export const LibraryCommandsContext = createContext<LibraryCommands | null>(null)
 export const LibraryContext = createContext<LibraryActions | null>(null)
+
+export function useLibraryCommands(): LibraryCommands {
+  const commands = useContext(LibraryCommandsContext)
+  if (!commands) throw new Error('useLibraryCommands needs a library provider')
+  return commands
+}
 
 export function useLibrary() {
   const library = useContext(LibraryContext)

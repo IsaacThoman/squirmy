@@ -8,6 +8,7 @@ import { users } from '../../database/schema.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate } from '../../realtime/index.js'
+import { invalidateAuthUser } from '../auth/service.js'
 
 const libraryRoots = [['library'], ['home'], ['album'], ['artist'], ['track'], ['search'], ['likes'], ['playlists']] as const
 
@@ -39,6 +40,7 @@ export async function editEqualizerProfile(userId: string, change: EqualizerProf
       .where(eq(users.id, userId))
     return { ...current, ...result }
   })
+  invalidateAuthUser(userId)
   await invalidate({ user: userId }, [queryKeys.settings()])
   return settings
 }
@@ -69,6 +71,7 @@ export async function updateUserSettings(userId: string, patch: UpdateUserSettin
     .where(eq(users.id, userId))
     .returning({ settings: users.settings })
   if (!row) throw notFound('No such user')
+  invalidateAuthUser(userId)
   // The scrobbling status reports each service's switch.
   const scrobbling = patch.scrobbleListenBrainz !== undefined || patch.scrobbleLastFm !== undefined
   await invalidate({ user: userId }, [

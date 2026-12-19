@@ -119,6 +119,50 @@ export function setRateLimitsEnabled(enabled: boolean) {
  */
 const backgroundRecheckMs = 1000
 
+/** Batch size for `pruneHttpCache` deletes so cleanup never holds long locks. */
+const HTTP_CACHE_PRUNE_BATCH = 5000
+
+type BackgroundWaiter = { wake: () => void }
+/** Per-key in-process background queues so only one waiter per key polls Postgres at a time. */
+const backgroundQueues = new Map<string, BackgroundWaiter[]>()
+
+type InFlightEntry = { promise: Promise<HttpResult>; promoted: boolean }
+/** Single-flight deduplication for concurrent `default`-mode `cachedFetch` calls. */
+const inFlight = new Map<string, InFlightEntry>()
+
+/** Deletes expired `http_cache` rows in batches. Returns how many rows were removed. */
+export async function pruneHttpCache(batchSize = HTTP_CACHE_PRUNE_BATCH): Promise<number> {
+  let total = 0
+  for (;;) {
+    const deleted = await db.execute<{ key: string }>(sql`
+      delete from http_cache
+      where key in (
+        select key from http_cache
+        where expires_at <= now()
+        limit ${batchSize}
+      )
+      returning key`)
+    total += deleted.length
+    if (deleted.length < batchSize) return total
+  }
+}
+
+function waitForBackgroundTurn(queue: BackgroundWaiter[], waiter: BackgroundWaiter): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      waiter.wake = () => {}
+      resolve()
+    }
+    waiter.wake = finish
+    const timer = setTimeout(finish, backgroundRecheckMs).unref()
+    if (queue[0] === waiter) finish()
+  })
+}
+
 /**
  * Waits for a request slot on `key`, spaced at least `intervalMs` from every other request
  * on it, in any process: `rate_limits` holds the earliest time the next one may start.
@@ -127,13 +171,14 @@ const backgroundRecheckMs = 1000
  * Two lanes share the spacing (`lib/lane.ts`). An interactive request reserves the next
  * slot at once, so interactive callers queue in the order the database sees them. A
  * background request never reserves ahead: it takes a slot only when one is free now, and
- * otherwise sleeps until the next one and asks again. So whatever background work is
- * queued, a request a person waits on is at most one slot behind a background request
- * already on its way, and the provider sees no more than one request per interval.
+ * otherwise sleeps until the next one and asks again. In-process background waiters share
+ * one queue per key so only the head waiter polls Postgres.
  */
-export async function rateLimit(key: string, intervalMs: number, lane: Lane = currentLane()): Promise<number> {
+export async function rateLimit(key: string, intervalMs: number, lane: Lane | (() => Lane) = currentLane): Promise<number> {
+  const initialLane = typeof lane === 'function' ? lane() : lane
+  const isPromoted = () => (typeof lane === 'function' ? lane() : lane) === 'interactive'
   const interval = sql`(${intervalMs}::double precision * interval '1 millisecond')`
-  if (lane === 'interactive') {
+  if (initialLane === 'interactive') {
     const rows = await db.execute<{ wait_ms: number }>(sql`
       with clock as (select clock_timestamp() as now)
       insert into rate_limits as r (key, next_at)
@@ -147,30 +192,64 @@ export async function rateLimit(key: string, intervalMs: number, lane: Lane = cu
     return wait
   }
   const started = Date.now()
-  for (;;) {
-    // Claims the slot when it is free now; else reads when it frees. The update re-checks its
-    // condition after waiting on a concurrent claim's row lock, so one of two callers wins.
-    const [row] = await db.execute<{ claimed: boolean; wait_ms: number | null }>(sql`
-      with claimed as (
-        update rate_limits set next_at = clock_timestamp() + ${interval}
-        where key = ${key} and next_at <= clock_timestamp()
-        returning 1
-      ), inserted as (
-        insert into rate_limits (key, next_at)
-        select ${key}, clock_timestamp() + ${interval} where not exists (select 1 from claimed)
-        on conflict (key) do nothing
-        returning 1
-      )
-      select exists (select 1 from claimed) or exists (select 1 from inserted) as claimed,
-        (select extract(epoch from next_at - clock_timestamp()) * 1000 from rate_limits where key = ${key})::double precision as wait_ms
-    `)
-    if (row?.claimed) return Date.now() - started
-    // A page may start waiting on this run meanwhile: it then reserves like one.
-    const wait = Math.min(Math.max(Number(row?.wait_ms ?? 0), 1), backgroundRecheckMs)
-    // A little jitter, so background callers waiting on one slot do not all ask at once.
-    await sleep(wait + Math.random() * 20)
-    if (currentLane() === 'interactive') return (Date.now() - started) + await rateLimit(key, intervalMs, 'interactive')
+  let queue = backgroundQueues.get(key)
+  if (!queue) {
+    queue = []
+    backgroundQueues.set(key, queue)
   }
+  const waiter: BackgroundWaiter = { wake: () => {} }
+  queue.push(waiter)
+  const leave = () => {
+    const index = queue.indexOf(waiter)
+    if (index === -1) return
+    queue.splice(index, 1)
+    if (queue.length === 0) {
+      if (backgroundQueues.get(key) === queue) backgroundQueues.delete(key)
+    } else if (index === 0) {
+      queue[0]!.wake()
+    }
+  }
+  let promoted = false
+  try {
+    for (;;) {
+      while (queue[0] !== waiter) {
+        await waitForBackgroundTurn(queue, waiter)
+        if (isPromoted()) {
+          promoted = true
+          break
+        }
+      }
+      if (promoted) break
+      // Claims the slot when it is free now; else reads when it frees. The update re-checks its
+      // condition after waiting on a concurrent claim's row lock, so one of two callers wins.
+      const [row] = await db.execute<{ claimed: boolean; wait_ms: number | null }>(sql`
+        with claimed as (
+          update rate_limits set next_at = clock_timestamp() + ${interval}
+          where key = ${key} and next_at <= clock_timestamp()
+          returning 1
+        ), inserted as (
+          insert into rate_limits (key, next_at)
+          select ${key}, clock_timestamp() + ${interval} where not exists (select 1 from claimed)
+          on conflict (key) do nothing
+          returning 1
+        )
+        select exists (select 1 from claimed) or exists (select 1 from inserted) as claimed,
+          (select extract(epoch from next_at - clock_timestamp()) * 1000 from rate_limits where key = ${key})::double precision as wait_ms
+      `)
+      if (row?.claimed) return Date.now() - started
+      // A page may start waiting on this run meanwhile: it then reserves like one.
+      const wait = Math.min(Math.max(Number(row?.wait_ms ?? 0), 1), backgroundRecheckMs)
+      // A little jitter, so background callers waiting on one slot do not all ask at once.
+      await sleep(wait + Math.random() * 20)
+      if (isPromoted()) {
+        promoted = true
+        break
+      }
+    }
+  } finally {
+    leave()
+  }
+  return (Date.now() - started) + await rateLimit(key, intervalMs, 'interactive')
 }
 
 /**
@@ -309,29 +388,18 @@ async function readBody(provider: string, response: Response): Promise<string> {
   return new TextDecoder().decode(Buffer.concat(chunks))
 }
 
-/**
- * GETs (or POSTs) a provider URL through the shared response cache.
- *
- * A fresh `http_cache` row is served without a request. Otherwise the call waits for its
- * rate-limit slot, fetches, retries 429/503 with backoff (honoring Retry-After), and
- * stores the result: successes for `ttlSeconds`, 404/410 for at most six hours, 5xx
- * never. Network failures, timeouts and bodies over 8 MiB throw ProviderError; HTTP
- * errors are returned.
- */
-export async function cachedFetch(provider: string, url: string, options: CachedFetchOptions): Promise<HttpResult> {
-  const method = options.method ?? 'GET'
-  const mode = options.cache ?? 'default'
-  const key = createHash('sha256').update(`${provider}\n${method}\n${url}\n${options.body ?? ''}`).digest('hex')
-
-  if (mode === 'default') {
-    const [row] = await db.select({ status: httpCache.status, body: httpCache.body }).from(httpCache)
-      .where(and(eq(httpCache.key, key), gt(httpCache.expiresAt, new Date())))
-    if (row) return { ...parse(row.status, row.body), cached: true }
-  }
-
+async function executeFetch(
+  provider: string,
+  url: string,
+  method: 'GET' | 'POST',
+  mode: 'default' | 'reload' | 'no-store',
+  key: string,
+  options: CachedFetchOptions,
+  lane: () => Lane = currentLane,
+): Promise<HttpResult> {
   const retries = options.retries ?? 3
   for (let attempt = 0; ; attempt++) {
-    if (options.rateLimitKey && options.rateLimitMs && rateLimitsEnabled) await rateLimit(options.rateLimitKey, options.rateLimitMs)
+    if (options.rateLimitKey && options.rateLimitMs && rateLimitsEnabled) await rateLimit(options.rateLimitKey, options.rateLimitMs, lane)
     const init = {
       method,
       headers: options.headers,
@@ -354,6 +422,47 @@ export async function cachedFetch(provider: string, url: string, options: Cached
     }
     return result
   }
+}
+
+/**
+ * GETs (or POSTs) a provider URL through the shared response cache.
+ *
+ * A fresh `http_cache` row is served without a request. Concurrent `default`-mode callers
+ * for the same key share one in-flight request. Otherwise the call waits for its
+ * rate-limit slot, fetches, retries 429/503 with backoff (honoring Retry-After), and
+ * stores the result: successes for `ttlSeconds`, 404/410 for at most six hours, 5xx
+ * never. Network failures, timeouts and bodies over 8 MiB throw ProviderError; HTTP
+ * errors are returned.
+ */
+export async function cachedFetch(provider: string, url: string, options: CachedFetchOptions): Promise<HttpResult> {
+  const method = options.method ?? 'GET'
+  const mode = options.cache ?? 'default'
+  const key = createHash('sha256').update(`${provider}\n${method}\n${url}\n${options.body ?? ''}`).digest('hex')
+
+  if (mode !== 'default') return executeFetch(provider, url, method, mode, key, options)
+
+  const existing = inFlight.get(key)
+  if (existing) {
+    if (currentLane() === 'interactive') existing.promoted = true
+    return existing.promise
+  }
+
+  // Register synchronously before the cache lookup so concurrent cache-miss callers share
+  // both the DB check and any resulting upstream fetch with no race window.
+  const entry: InFlightEntry = { promoted: currentLane() === 'interactive', promise: undefined! }
+  entry.promise = (async () => {
+    const [row] = await db.select({ status: httpCache.status, body: httpCache.body }).from(httpCache)
+      .where(and(eq(httpCache.key, key), gt(httpCache.expiresAt, new Date())))
+    if (row) return { ...parse(row.status, row.body), cached: true }
+    return executeFetch(
+      provider, url, method, mode, key, options,
+      () => (entry.promoted ? 'interactive' : currentLane()),
+    )
+  })().finally(() => {
+    if (inFlight.get(key) === entry) inFlight.delete(key)
+  })
+  inFlight.set(key, entry)
+  return entry.promise
 }
 
 function classifyStatus(status: number, cacheErrors = false): ResponseKind {

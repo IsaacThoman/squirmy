@@ -6,7 +6,8 @@
  *   Equalizer APO curves) with manual or automatic preamp.
  */
 import { activeParametricFilters, automaticParametricPreamp } from '@squirmy/client-core'
-import { MAX_PARAMETRIC_FILTERS, ParametricFilter } from '@squirmy/contracts'
+import { MAX_PARAMETRIC_FILTERS } from '@squirmy/contracts/runtime'
+import type { ParametricFilter } from '@squirmy/contracts'
 
 /** Centre frequencies, in Hz. */
 export const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16_000] as const
@@ -94,6 +95,17 @@ export function equalizerCurve(equalizer: Equalizer): EqualizerCurve | null {
   return { mode: 'graphic', bandsDb, preampDb: preamp }
 }
 
+function parseParametricFilter(value: unknown): ParametricFilter | null {
+  if (!value || typeof value !== 'object') return null
+  const { type, frequencyHz, gainDb, q, enabled } = value as Record<string, unknown>
+  if (type !== 'peaking' && type !== 'lowshelf' && type !== 'highshelf') return null
+  if (typeof frequencyHz !== 'number' || !Number.isFinite(frequencyHz) || frequencyHz < 10 || frequencyHz > 24_000) return null
+  if (typeof gainDb !== 'number' || !Number.isFinite(gainDb) || gainDb < -24 || gainDb > 24) return null
+  if (typeof q !== 'number' || !Number.isFinite(q) || q < 0.1 || q > 20) return null
+  if (enabled !== undefined && typeof enabled !== 'boolean') return null
+  return enabled === undefined ? { type, frequencyHz, gainDb, q } : { type, frequencyHz, gainDb, q, enabled }
+}
+
 /** A stored value made safe: ten finite gains within range, a known preset, and optional parametric filters. */
 export function parseEqualizer(value: unknown): Equalizer {
   if (!value || typeof value !== 'object') return DEFAULT_EQUALIZER
@@ -109,8 +121,8 @@ export function parseEqualizer(value: unknown): Equalizer {
     if (Array.isArray(rawFilters)) {
       for (const item of rawFilters) {
         if (parsedFilters.length >= MAX_PARAMETRIC_FILTERS) break
-        const parsed = ParametricFilter.safeParse(item)
-        if (parsed.success) parsedFilters.push(parsed.data)
+        const parsed = parseParametricFilter(item)
+        if (parsed) parsedFilters.push(parsed)
       }
     }
     const source = rawSource === null

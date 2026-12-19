@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { queryKeys } from '@squirmy/contracts'
 import { and, eq, isNull } from 'drizzle-orm'
@@ -34,8 +34,13 @@ export function dataPath(...parts: string[]) {
 export async function writeAtomic(file: string, data: Uint8Array) {
   await mkdir(path.dirname(file), { recursive: true })
   const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  await writeFile(temporary, data)
-  await rename(temporary, file)
+  try {
+    await writeFile(temporary, data)
+    await rename(temporary, file)
+  } catch (error) {
+    await unlink(temporary).catch(() => {})
+    throw error
+  }
 }
 
 const invalidImage = (message: string) => new AppError(422, 'invalid_image', message)
@@ -52,9 +57,9 @@ type Inspected = {
 }
 
 /** Validates and measures an image and writes the original under the data directory. */
-async function inspectAndWrite(bytes: Uint8Array): Promise<Inspected> {
+async function inspectAndWrite(bytes: Uint8Array, precomputedSha256?: string): Promise<Inspected> {
   if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) throw invalidImage('The image is empty or too large')
-  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const sha256 = precomputedSha256 ?? createHash('sha256').update(bytes).digest('hex')
   let metadata: Metadata
   let analysis: { color: string; thumbhash: string }
   try {
@@ -83,6 +88,9 @@ async function inspectAndWrite(bytes: Uint8Array): Promise<Inspected> {
 
 const localBySha = (sha256: string) => and(eq(assets.sha256, sha256), isNull(assets.remoteUrl))
 
+/** In-flight local image writes by SHA-256, so parallel probes of the same album share one decode and write. */
+const storingBySha = new Map<string, Promise<Asset>>()
+
 /**
  * Stores an image and returns its `assets` row. The same bytes always give the same row:
  * images are de-duplicated by SHA-256 before anything is decoded.
@@ -93,10 +101,20 @@ const localBySha = (sha256: string) => and(eq(assets.sha256, sha256), isNull(ass
 export async function storeImage(bytes: Uint8Array, { kind, source }: { kind: AssetKind; source: string }): Promise<Asset> {
   if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) throw invalidImage('The image is empty or too large')
   const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const pending = storingBySha.get(sha256)
+  if (pending) return pending
+  const work = storeImageBySha(sha256, bytes, { kind, source }).finally(() => {
+    if (storingBySha.get(sha256) === work) storingBySha.delete(sha256)
+  })
+  storingBySha.set(sha256, work)
+  return work
+}
+
+async function storeImageBySha(sha256: string, bytes: Uint8Array, { kind, source }: { kind: AssetKind; source: string }): Promise<Asset> {
   const [existing] = await db.select().from(assets).where(localBySha(sha256))
   if (existing) return existing
 
-  const inspected = await inspectAndWrite(bytes)
+  const inspected = await inspectAndWrite(bytes, sha256)
   const [inserted] = await db.insert(assets).values({ id: newPublicId(), kind, source, ...inspected })
     .onConflictDoNothing({ target: assets.sha256, where: isNull(assets.remoteUrl) })
     .returning()

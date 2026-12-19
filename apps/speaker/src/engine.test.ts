@@ -235,4 +235,28 @@ describe('PcmEngine', () => {
     expect(engine.getStatus().state).toBe('playing')
     expect(states()).toEqual(['a:loading', 'a:playing'])
   })
+
+  it('stops the interval timer while paused or ended and restarts it on play, seek and load', async () => {
+    expect(vi.getTimerCount()).toBe(0)
+    await play('c')
+    expect(vi.getTimerCount()).toBe(1)
+
+    engine.pause()
+    expect(vi.getTimerCount()).toBe(0)
+
+    engine.play()
+    expect(vi.getTimerCount()).toBe(1)
+    await advance(1200)
+    expect(engine.getStatus().state).toBe('ended')
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Seeking while ended moves to paused without restarting the timer; play() restarts it.
+    engine.seek(0)
+    expect(engine.getStatus().state).toBe('paused')
+    expect(vi.getTimerCount()).toBe(0)
+    engine.play()
+    expect(vi.getTimerCount()).toBe(1)
+    await advance(200)
+    expect(engine.getStatus().positionMs).toBeGreaterThan(0)
+  })
 })

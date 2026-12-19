@@ -1,13 +1,14 @@
 package com.squirmy.nowplaying
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.Build
 import android.provider.Settings
 import android.view.Choreographer
-import android.view.View
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 import kotlin.math.PI
@@ -84,6 +85,7 @@ class WavyBarView(context: Context, appContext: AppContext) : ExpoView(context, 
   private var phase = 0.0
   private var lastNanos = 0L
   private var scheduled = false
+  private var animatorsOffLegacy = false
   private val frame = Choreographer.FrameCallback { nanos -> onFrame(nanos) }
 
   init {
@@ -92,16 +94,18 @@ class WavyBarView(context: Context, appContext: AppContext) : ExpoView(context, 
   }
 
   private fun stillMotion(): Boolean =
-    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) !ValueAnimator.areAnimatorsEnabled()
+    else animatorsOffLegacy
 
   private fun waves() = playing && running && held < 0 && !stillMotion()
   private fun ticking() = running && held < 0 && (clock?.rate ?: 0.0) > 0.0
 
   /** Moving on every frame: the wave, or the handle or wave easing between looks. */
   private fun needsFrames(): Boolean {
-    val targetAmplitude = if (waves()) 1f else 0f
+    val isWaving = waves()
+    val targetAmplitude = if (isWaving) 1f else 0f
     val targetGrip = if (active) 1f else 0f
-    return waves() || abs(amplitude - targetAmplitude) > 0.001f || abs(grip - targetGrip) > 0.001f
+    return isWaving || abs(amplitude - targetAmplitude) > 0.001f || abs(grip - targetGrip) > 0.001f
   }
 
   /** A flat bar only needs drawing again when the clock has moved it a pixel. */
@@ -133,13 +137,16 @@ class WavyBarView(context: Context, appContext: AppContext) : ExpoView(context, 
     if (!isAttachedToWindow || !isShown) return
     val seconds = if (lastNanos == 0L) 0.016 else min(0.05, (nanos - lastNanos) / 1e9)
     lastNanos = nanos
+    val isWaving = waves()
     // Critically damped approach, about 250 ms for the wave to rise or settle.
     val ease = (1 - Math.exp(-seconds * 14)).toFloat()
-    amplitude += ((if (waves()) 1f else 0f) - amplitude) * ease
+    amplitude += ((if (isWaving) 1f else 0f) - amplitude) * ease
     grip += ((if (active) 1f else 0f) - grip) * (1 - Math.exp(-seconds * 24)).toFloat()
-    if (waves()) phase = (phase + seconds / WAVE_PERIOD_S) % 1.0
+    if (isWaving) phase = (phase + seconds / WAVE_PERIOD_S) % 1.0
     invalidate()
-    if (needsFrames()) {
+    val targetAmplitude = if (isWaving) 1f else 0f
+    val targetGrip = if (active) 1f else 0f
+    if (isWaving || abs(amplitude - targetAmplitude) > 0.001f || abs(grip - targetGrip) > 0.001f) {
       scheduled = true
       Choreographer.getInstance().postFrameCallback(frame)
     } else {
@@ -159,6 +166,10 @@ class WavyBarView(context: Context, appContext: AppContext) : ExpoView(context, 
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      animatorsOffLegacy =
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
     schedule()
   }
 

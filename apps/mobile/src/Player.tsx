@@ -147,10 +147,20 @@ function fill(lead: number) {
 /**
  * Android's Now Playing: a full-screen page in the colours of the song's cover (Material's
  * content-based colour), growing out of the docked mini-player and going back into it. It stays
- * mounted, collapsed and invisible, so it can grow the moment the mini-player is touched.
- * iOS's is `Player.ios.tsx`.
+ * unmounted on cold launch until the user first touches or opens the mini-player, avoiding Compose
+ * views, backdrop generation and gesture setup during the first frame. Once mounted it stays
+ * mounted so every subsequent expand/collapse is instantaneous. iOS's is `Player.ios.tsx`.
  */
 export default function Player() {
+  const { motion } = usePlayerTransition();
+  const [mounted, setMounted] = useState(false);
+  useAnimatedReaction(
+    () => motion.active.value,
+    (active) => {
+      if (active) scheduleOnRN(setMounted, true);
+    },
+  );
+  if (!mounted) return null;
   return <NowPlaying />;
 }
 
@@ -187,10 +197,13 @@ function NowPlaying() {
   const { dark } = useM3Scheme();
   const backdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark), [artwork, pageColors, dark]);
   // The queue sits on a quieter field, faded to as it opens, so its covers carry the colour: no
-  // glows (its pinned heading takes the gradient's colour), and in dark less chroma.
-  const queueBackdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark, { chroma: dark ? queueChroma : 1, glows: false }), [artwork, pageColors, dark]);
-  // The lyrics fade into the gradient's colour under the transport: light's glow behind it gives way there.
-  const lyricsBackdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark, { glows: 'art' }), [artwork, pageColors, dark]);
+  // glows (its pinned heading takes the gradient's colour), and in dark less chroma. The lyrics
+  // fade into the gradient's colour under the transport, so light's glow behind it gives way there.
+  const shownBackdrop = useMemo(() => {
+    if (page === 'queue') return coverBackdrop(artwork, pageColors, dark, { chroma: dark ? queueChroma : 1, glows: false });
+    if (page === 'lyrics') return coverBackdrop(artwork, pageColors, dark, { glows: 'art' });
+    return backdrop;
+  }, [artwork, backdrop, dark, page, pageColors]);
   const detail = useSharedValue(0);
   // Where the title and artist sit on the page (with the artwork, and compact with the lyrics or
   // queue), for the one title and artist that fly between the mini-player and the page.
@@ -383,7 +396,6 @@ function NowPlaying() {
       (motion.bubble.value ? interpolate(progress(motion).lead, topBarFade, [0, 1], clamp) : 1),
   }));
   const controlsHidden = page === 'lyrics' && lyricsHideControls;
-  const shownBackdrop = page === 'queue' ? queueBackdrop : page === 'lyrics' ? lyricsBackdrop : backdrop;
   // The lyrics and the queue swap with the artwork by Material's fade through: the page going
   // fades out quickly, then the one coming fades in as it grows from 92 %.
   const lyricsStyle = useAnimatedStyle(() => fadeThrough(page === 'lyrics'));
@@ -714,7 +726,8 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   const visible = props.selected && shown;
   const entryId = useCurrentEntryId();
   const track = useCurrentTrack();
-  useTrackLyrics(track);
+  // Fetch lyrics only once Now Playing is shown or lyrics are selected, not while collapsed.
+  useTrackLyrics(shown || props.selected ? track : undefined);
   const current = useMemo<HeldLyrics>(() => ({ entryId, track }), [entryId, track]);
   const [held, setHeld] = useState<HeldLyrics | null>(() => (visible ? current : null));
   const plan = planLyricsPrepare(held, current, { visible, selected: props.selected, settled, shown });
@@ -764,7 +777,7 @@ function Overlay({ onPageBack, children }: PropsWithChildren<{
   const pathname = usePathname();
   const { motion, close } = usePlayerTransition();
   const [expanded, setExpanded] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => motion.active.get() && motion.expanding.get());
   const sheetOpen = sheetRoutes.includes(pathname);
   const backFrom = useSharedValue<{ lead: number; follow: number } | null>(null);
 

@@ -35,6 +35,7 @@ internal class PlaybackDsp : BaseAudioProcessor() {
   private var eqMix = 1.0
   private var gain = 1.0
   private var limiter = PeakLimiter(48000, 2)
+  private var work = DoubleArray(0)
 
   override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
     return if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) inputAudioFormat
@@ -51,10 +52,15 @@ internal class PlaybackDsp : BaseAudioProcessor() {
     limiter = PeakLimiter(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
   }
 
+  override fun onReset() {
+    work = DoubleArray(0)
+  }
+
   override fun queueInput(inputBuffer: ByteBuffer) {
-    val output = replaceOutputBuffer(inputBuffer.remaining())
+    val bytesPerFrame = inputAudioFormat.bytesPerFrame
+    val frames = inputBuffer.remaining() / bytesPerFrame
+    if (frames <= 0) return
     val channels = inputAudioFormat.channelCount
-    val samples = limiter.frame
     val rate = inputAudioFormat.sampleRate
     val targetGain = trackGain?.level ?: 1.0
     val targetCurve = curve
@@ -64,20 +70,43 @@ internal class PlaybackDsp : BaseAudioProcessor() {
       eq = Equalizer(targetCurve, rate, channels)
       eqMix = 0.0
     }
+    val byteCount = frames * bytesPerFrame
+    if (gain == 1.0 && targetGain == 1.0 && appliedCurve == null && targetCurve == null &&
+      previousEq == null && limiter.isAtRest) {
+      val pendingBytes = limiter.pendingFrames * bytesPerFrame
+      val output = replaceOutputBuffer(pendingBytes + byteCount)
+      if (pendingBytes > 0) limiter.drainAtUnityTo(output)
+      val oldLimit = inputBuffer.limit()
+      inputBuffer.limit(inputBuffer.position() + byteCount)
+      output.put(inputBuffer)
+      inputBuffer.limit(oldLimit)
+      output.flip()
+      return
+    }
+    val output = replaceOutputBuffer(byteCount)
+    val totalSamples = frames * channels
+    if (work.size < totalSamples) work = DoubleArray(totalSamples)
     val mixStep = 100.0 / rate
-    while (inputBuffer.remaining() >= inputAudioFormat.bytesPerFrame) {
+    var chunkMax = 0.0
+    var pos = 0
+    for (frameIndex in 0 until frames) {
       gain += (targetGain - gain).coerceIn(-mixStep, mixStep)
+      val old = previousEq
       for (channel in 0 until channels) {
         val sample = inputBuffer.short / 32768.0 * gain
         val filtered = eq.process(sample, channel)
-        val old = previousEq
-        samples[channel] = if (old == null) filtered
-        else old.process(sample, channel) * (1 - eqMix) + filtered * eqMix
+        val value = if (old == null) filtered
+        else old.process(sample, channel) * (1.0 - eqMix) + filtered * eqMix
+        work[pos++] = value
+        val magnitude = abs(value)
+        if (magnitude > chunkMax) chunkMax = magnitude
       }
-      eqMix = (eqMix + mixStep).coerceAtMost(1.0)
-      if (eqMix == 1.0) previousEq = null
-      limiter.push(output)
+      if (old != null) {
+        eqMix = (eqMix + mixStep).coerceAtMost(1.0)
+        if (eqMix == 1.0) previousEq = null
+      }
     }
+    limiter.processChunk(work, frames, chunkMax, output)
     output.flip()
   }
 
@@ -243,6 +272,8 @@ internal class PeakLimiter(rate: Int, private val channels: Int) {
     val sum = coefficients.sum()
     coefficients.map { it / sum }.toDoubleArray()
   }
+  /** Upper bound on interpolated magnitude relative to the largest sample in the 16-tap window. */
+  private val overshoot = maxOf(1.0, kernels.maxOf { kernel -> kernel.sumOf { abs(it) } })
   private val ring = Array(delay + 1) { DoubleArray(channels) }
   private var index = 0
   private var seen = 0L
@@ -253,6 +284,69 @@ internal class PeakLimiter(rate: Int, private val channels: Int) {
 
   val frame = DoubleArray(channels)
   val pendingFrames: Int get() = seen.coerceAtMost(delay.toLong()).toInt()
+  val isAtRest: Boolean get() = level == 1.0 && hold == 0 && attackLeft == 0
+
+  /**
+   * Processes a chunk of interleaved samples. When the limiter is at rest and neither the chunk
+   * nor the preceding interpolator history can exceed the knee after 4× sinc overshoot, skips
+   * the sinc convolution while preserving the lookahead ring.
+   */
+  fun processChunk(samples: DoubleArray, frames: Int, chunkMax: Double, output: ByteBuffer) {
+    if (frames <= 0) return
+    if (isAtRest && maxOf(chunkMax, historyPeak()) * overshoot <= knee) {
+      var offset = 0
+      for (f in 0 until frames) {
+        val dst = ring[index]
+        for (c in 0 until channels) dst[c] = samples[offset++]
+        if (++index == ring.size) index = 0
+        if (seen++ >= delay) {
+          val outFrame = ring[index]
+          for (c in 0 until channels) {
+            output.putShort((outFrame[c] * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+          }
+        }
+      }
+      return
+    }
+    var offset = 0
+    for (f in 0 until frames) {
+      for (c in 0 until channels) frame[c] = samples[offset++]
+      push(output)
+    }
+  }
+
+  private fun historyPeak(): Double {
+    val historyFrames = seen.coerceAtMost((reach * 2 - 1).toLong()).toInt()
+    if (historyFrames == 0) return 0.0
+    var peak = 0.0
+    var slot = (index - historyFrames + ring.size) % ring.size
+    repeat(historyFrames) {
+      val row = ring[slot]
+      for (c in 0 until channels) {
+        val mag = abs(row[c])
+        if (mag > peak) peak = mag
+      }
+      if (++slot == ring.size) slot = 0
+    }
+    return peak
+  }
+
+  /** Emits any buffered lookahead frames in order when returning to unity pass-through. */
+  fun drainAtUnityTo(output: ByteBuffer) {
+    val count = pendingFrames
+    if (count == 0) return
+    var slot = (index - count + ring.size) % ring.size
+    repeat(count) {
+      val row = ring[slot]
+      for (c in 0 until channels) {
+        output.putShort((row[c] * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+      }
+      if (++slot == ring.size) slot = 0
+    }
+    for (row in ring) row.fill(0.0)
+    index = 0
+    seen = 0L
+  }
 
   fun push(output: ByteBuffer) {
     frame.copyInto(ring[index])
@@ -285,8 +379,9 @@ internal class PeakLimiter(rate: Int, private val channels: Int) {
       level += (target - level) / attackLeft--
     } else if (hold > 0) {
       hold--
-    } else {
+    } else if (level < 1.0) {
       level = 1 - (1 - level) * release
+      if (level > 1.0 - 1e-6) level = 1.0
       target = level
     }
     index = (index + 1) % ring.size

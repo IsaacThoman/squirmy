@@ -1,6 +1,8 @@
-import { createApiClient, SessionClient } from '@squirmy/client-core'
+import { SessionClient } from '@squirmy/client-core'
+import { createUnvalidatedApiClient } from '@squirmy/client-core/api-unvalidated'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { type ClientDevice, queryKeys, type StreamQuality, type TrackSummary, type UserSettings } from '@squirmy/contracts'
+import type { ClientDevice, StreamQuality, TrackSummary, UserSettings } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { io } from 'socket.io-client'
 import type { DiscordPresence } from './discord.js'
 import type { PcmEngine } from './engine.js'
@@ -54,7 +56,7 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
     signedOut = true
     options.onSignedOut()
   }
-  const api = createApiClient({ baseUrl: server, getToken: () => token, client: 'speaker', onUnauthorized: signOut })
+  const api = createUnvalidatedApiClient({ baseUrl: server, getToken: () => token, client: 'speaker', onUnauthorized: signOut })
   const socket: SquirmySocket = options.socket?.(server, token) ?? io(server, {
     path: '/socket.io', transports: ['websocket'], auth: { token }, autoConnect: false,
     reconnectionDelay: 1000, reconnectionDelayMax: 15_000,

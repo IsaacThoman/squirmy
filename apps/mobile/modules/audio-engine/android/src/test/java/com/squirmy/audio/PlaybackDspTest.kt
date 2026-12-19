@@ -217,4 +217,106 @@ class PlaybackDspTest {
     }
     assertTrue("max step $maxDelta exceeded smooth crossfade bound", maxDelta < (maxSlope + levelStep) * 1.2)
   }
+
+  @Test fun unityBypassPassesSamplesBitForBitWithZeroDelay() {
+    val dsp = PlaybackDsp()
+    dsp.configure(AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+    dsp.flush(StreamMetadata.DEFAULT)
+
+    val samples = ShortArray(256 * 2) { ((it * 97) % 1000 - 500).toShort() }
+    val input = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
+    for (s in samples) input.putShort(s)
+    input.flip()
+
+    dsp.queueInput(input)
+    val output = dsp.output
+    assertEquals(samples.size * 2, output.remaining())
+    for (s in samples) assertEquals(s, output.short)
+
+    dsp.queueEndOfStream()
+    assertEquals(0, dsp.output.remaining())
+  }
+
+  @Test fun eqOnThenOffReturnsToBypassWithExactFrameCount() {
+    val rate = 48000
+    val dsp = PlaybackDsp()
+    dsp.configure(AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+    dsp.flush(StreamMetadata.DEFAULT)
+
+    val chunkFrames = 1024
+    val totalChunks = 24
+    val totalFrames = chunkFrames * totalChunks
+    var outFrames = 0
+    for (chunk in 0 until totalChunks) {
+      if (chunk == 4) {
+        dsp.curve = EqualizerCurve(List(10) { if (it == 3) 4.0 else 0.0 }, 0.0)
+      } else if (chunk == 12) {
+        dsp.curve = null
+      }
+      val input = ByteBuffer.allocateDirect(chunkFrames * 4).order(ByteOrder.nativeOrder())
+      repeat(chunkFrames) { i ->
+        val sample = (0.1 * sin(2 * PI * 440.0 * (chunk * chunkFrames + i) / rate) * 32768.0).toInt().toShort()
+        input.putShort(sample)
+        input.putShort(sample)
+      }
+      input.flip()
+      dsp.queueInput(input)
+      val output = dsp.output
+      outFrames += output.remaining() / 4
+      output.position(output.limit())
+    }
+    dsp.queueEndOfStream()
+    val tail = dsp.output
+    outFrames += tail.remaining() / 4
+    tail.position(tail.limit())
+    assertEquals(totalFrames, outFrames)
+  }
+
+  @Test fun chunkLimiterMatchesPerFramePushAcrossQuietAndLoudBoundaries() {
+    val rate = 48000
+    val channels = 2
+    val reference = PeakLimiter(rate, channels)
+    val chunked = PeakLimiter(rate, channels)
+
+    // Quiet chunk, then loud intersample-peak chunk, then quiet chunk spanning boundary, then quiet release (> 1.3 s).
+    val chunkSpecs = listOf(
+      Pair(512, 0.25),
+      Pair(1024, 1.10),
+      Pair(512, 0.30),
+      Pair(72000, 0.15),
+      Pair(512, 0.20),
+    )
+    val totalFrames = chunkSpecs.sumOf { it.first }
+    val refOut = ByteBuffer.allocate(totalFrames * 4).order(ByteOrder.nativeOrder())
+    val chunkOut = ByteBuffer.allocate(totalFrames * 4).order(ByteOrder.nativeOrder())
+
+    var globalFrame = 0
+    for ((count, amp) in chunkSpecs) {
+      val work = DoubleArray(count * channels)
+      var chunkMax = 0.0
+      for (i in 0 until count) {
+        val left = amp * sin(PI / 4 + (globalFrame + i) * PI / 2)
+        val right = left * 0.5
+        work[i * 2] = left
+        work[i * 2 + 1] = right
+        chunkMax = maxOf(chunkMax, abs(left), abs(right))
+
+        reference.frame[0] = left
+        reference.frame[1] = right
+        reference.push(refOut)
+      }
+      chunked.processChunk(work, count, chunkMax, chunkOut)
+      globalFrame += count
+    }
+    assertTrue("limiter should return to rest after release", chunked.isAtRest)
+
+    reference.flushTo(refOut)
+    chunked.flushTo(chunkOut)
+    assertEquals(refOut.position(), chunkOut.position())
+    refOut.flip()
+    chunkOut.flip()
+    while (refOut.hasRemaining()) {
+      assertEquals(refOut.short, chunkOut.short)
+    }
+  }
 }

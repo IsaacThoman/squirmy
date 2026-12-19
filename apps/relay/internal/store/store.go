@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -41,7 +42,9 @@ type TunnelRecord struct {
 
 // Store persists registered tunnels in a pure-Go bbolt database.
 type Store struct {
-	db *bolt.DB
+	db          *bolt.DB
+	liveMu      sync.Mutex
+	liveTunnels int
 }
 
 // Open initializes or opens the bbolt database inside dataDir.
@@ -54,14 +57,19 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open registry db: %w", err)
 	}
+	var live int
 	if err := db.Update(func(tx *bolt.Tx) error {
-		_, err := tx.CreateBucketIfNotExists(tunnelsBucket)
+		b, err := tx.CreateBucketIfNotExists(tunnelsBucket)
+		if err != nil {
+			return err
+		}
+		live, err = liveCount(b)
 		return err
 	}); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize registry bucket: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, liveTunnels: live}, nil
 }
 
 // Close closes the underlying database.
@@ -140,7 +148,11 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 	var (
 		rec     *TunnelRecord
 		created bool
+		delta   int
 	)
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(tunnelsBucket)
 		key := []byte(slug)
@@ -156,12 +168,13 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 				return ErrSlugTaken
 			}
 			if r.Expired {
-				if err := checkCapacity(b, maxTunnels); err != nil {
+				if err := s.checkCapacityLocked(maxTunnels); err != nil {
 					return err
 				}
 				r.Expired = false
 				r.ExpiredAt = time.Time{}
 				created = true
+				delta = 1
 			}
 			r.LastSeenAt = now
 			if requestedDomain != "" {
@@ -178,7 +191,7 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 			return nil
 		}
 
-		if err := checkCapacity(b, maxTunnels); err != nil {
+		if err := s.checkCapacityLocked(maxTunnels); err != nil {
 			return err
 		}
 
@@ -198,23 +211,21 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 		}
 		rec = &r
 		created = true
+		delta = 1
 		return nil
 	})
 	if err != nil {
 		return nil, false, err
 	}
+	s.liveTunnels += delta
 	return rec, created, nil
 }
 
-func checkCapacity(b *bolt.Bucket, maxTunnels int) error {
+func (s *Store) checkCapacityLocked(maxTunnels int) error {
 	if maxTunnels <= 0 {
 		return nil
 	}
-	n, err := liveCount(b)
-	if err != nil {
-		return err
-	}
-	if n >= maxTunnels {
+	if s.liveTunnels >= maxTunnels {
 		return ErrMaxTunnelsReached
 	}
 	return nil
@@ -224,9 +235,12 @@ func checkCapacity(b *bolt.Bucket, maxTunnels int) error {
 func (s *Store) RegisterAuto(publicKey, requestedDomain string, maxTunnels int, now time.Time, gen func() string) (*TunnelRecord, error) {
 	now = now.UTC()
 	var rec *TunnelRecord
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(tunnelsBucket)
-		if err := checkCapacity(b, maxTunnels); err != nil {
+		if err := s.checkCapacityLocked(maxTunnels); err != nil {
 			return err
 		}
 
@@ -262,6 +276,7 @@ func (s *Store) RegisterAuto(publicKey, requestedDomain string, maxTunnels int, 
 	if err != nil {
 		return nil, err
 	}
+	s.liveTunnels++
 	return rec, nil
 }
 
@@ -357,20 +372,40 @@ func (s *Store) SetBanned(slug string, banned bool, reason string, now time.Time
 
 // Delete removes a registered slug from the store.
 func (s *Store) Delete(slug string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+
+	var wasLive bool
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(tunnelsBucket)
 		key := []byte(slug)
-		if b.Get(key) == nil {
+		raw := b.Get(key)
+		if raw == nil {
 			return ErrNotFound
 		}
+		var r TunnelRecord
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		wasLive = !r.Expired
 		return b.Delete(key)
 	})
+	if err != nil {
+		return err
+	}
+	if wasLive {
+		s.liveTunnels--
+	}
+	return nil
 }
 
 // ReapIdle expires non-banned, non-active slugs whose last activity is older than
 // cutoff and returns them. An expired slug stops counting toward capacity and stops
 // routing, but keeps its key: only that key can register it again.
 func (s *Store) ReapIdle(cutoff time.Time, active map[string]bool) ([]string, error) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+
 	var reaped []string
 	now := time.Now().UTC()
 	err := s.db.Update(func(tx *bolt.Tx) error {
@@ -412,5 +447,6 @@ func (s *Store) ReapIdle(cutoff time.Time, active map[string]bool) ([]string, er
 	if err != nil {
 		return nil, err
 	}
+	s.liveTunnels -= len(reaped)
 	return reaped, nil
 }

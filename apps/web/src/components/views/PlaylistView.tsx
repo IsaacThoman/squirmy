@@ -187,6 +187,7 @@ function updatedPhrase(iso: string, now = Date.now()): string {
 export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
   const failure = custom?.refreshFailure ?? mix.lastRunError
   const byline = mix.custom && mix.config ? describeMixSources(mix.config.sources) : mix.description
+  const context = useMemo<PlaybackContext>(() => ({ type: 'mix', id: mix.id, title: mix.name }), [mix.id, mix.name])
   return (
     <TrackCollection
       kind="Mix"
@@ -197,7 +198,7 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
       meta={mix.custom ? [custom?.refreshing ? 'Refreshing…' : updatedPhrase(mix.generatedAt), mixRefreshPhrase(mix.schedule)] : undefined}
       tracks={mix.tracks}
       durationMs={mix.durationMs}
-      context={{ type: 'mix', id: mix.id, title: mix.name }}
+      context={context}
       likeId={mix.custom ? undefined : mix.id}
       liked={mix.liked}
       onLike={mix.custom ? undefined : onToggleSaved}
@@ -238,6 +239,12 @@ type SongsViewProps = {
 /** See all for a song row, with the same playback context as the preview. */
 export function SongsView({ section, menu, artist, emptyMessage }: SongsViewProps) {
   const artworks = useMemo(() => section.tracks.flatMap(track => track.album?.artwork ?? []), [section.tracks])
+  const artistId = artist?.id
+  const artistName = artist?.name
+  const context = useMemo<PlaybackContext>(
+    () => (artistId !== undefined && artistName !== undefined ? { type: 'artist', id: artistId, title: artistName } : { type: 'other', id: section.id, title: section.title }),
+    [artistId, artistName, section.id, section.title],
+  )
   return (
     <TrackCollection
       kind="Playlist"
@@ -248,7 +255,7 @@ export function SongsView({ section, menu, artist, emptyMessage }: SongsViewProp
       byline={artist ? <Link to={`/artist/${artist.id}`} className="hover:underline">{artist.name}</Link> : <span className="text-muted-foreground">From Home</span>}
       tracks={section.tracks}
       durationMs={section.tracks.reduce((sum, track) => sum + track.durationMs, 0)}
-      context={artist ? { type: 'artist', id: artist.id, title: artist.name } : { type: 'other', id: section.id, title: section.title }}
+      context={context}
       menuEntries={menu}
       empty={<EmptyState icon={<ListMusic />} title="Nothing here yet" description={emptyMessage ?? 'Play some music and it shows up here.'} />}
     />
@@ -266,6 +273,8 @@ type LikedViewProps = {
   onPlay: (index: number, options?: PlayOptions) => void
 }
 
+const likedContext: PlaybackContext = { type: 'liked', id: null, title: 'Liked Songs' }
+
 export function LikedView({ tracks, complete, onEndReached, moreFailure, onPlay }: LikedViewProps) {
   return (
     <TrackCollection
@@ -277,7 +286,7 @@ export function LikedView({ tracks, complete, onEndReached, moreFailure, onPlay 
       tracks={tracks}
       count={complete ? undefined : `${tracks.length.toLocaleString()}+ songs`}
       durationMs={complete ? tracks.reduce((sum, track) => sum + track.durationMs, 0) : null}
-      context={{ type: 'liked', id: null, title: 'Liked Songs' }}
+      context={likedContext}
       onPlay={onPlay}
       onEndReached={onEndReached}
       moreFailure={moreFailure}

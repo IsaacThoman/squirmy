@@ -645,4 +645,239 @@ final class EngineTests: XCTestCase {
     harness.settle()
     XCTAssertEqual(harness.status.rate, 1.5)
   }
+
+  func testLocalLoadAndSeekFlushPureSilenceLeadAheadOfRealAudio() throws {
+    let url = Fixtures.pair("flac", "flac").a
+    let whole = decodeFile(url)
+
+    // Local load (with Bluetooth latency): loading silence plays for 100 ms, then real PCM arrives
+    // and flushes the queued 260 ms silence lead instead of appending the song behind it.
+    let harness = Harness()
+    let latency = 0.2
+    harness.output.latency = Int(Fixtures.rate * latency)
+    harness.engine.routeChanged(airPlay: false, sampleRate: Fixtures.rate, latency: latency)
+    let gate = try GatedSource(url: url, allowed: 0)
+    harness.factory.gates[url] = gate
+    harness.engine.load(harness.item("a", url), autoplay: true)
+    harness.run(seconds: 0.1, decoders: false)
+    let playheadAtRelease = harness.engine.queue.sync { Int64(harness.output.currentFrame()) }
+    let queuedBeforeRelease = harness.engine.queue.sync { harness.output.queuedEnd }
+    XCTAssertGreaterThan(queuedBeforeRelease - playheadAtRelease, Int64(Fixtures.rate * 0.2),
+                         "expected loading silence lead to be queued ahead of playhead")
+
+    gate.allow(Int64.max)
+    harness.settle()
+    harness.run(seconds: 0.5)
+    let first = try XCTUnwrap(start(of: whole, in: harness.output.heard))
+    XCTAssertEqual(Int64(first), playheadAtRelease, "real PCM should start at playhead, not behind loading silence")
+
+    // Local load where silence was queued before the output started (or paused before bytes
+    // arrived): flushing pure silence still applies when `output.rate == 0`.
+    let pausedHarness = Harness()
+    let pausedGate = try GatedSource(url: url, allowed: 0)
+    pausedHarness.factory.gates[url] = pausedGate
+    pausedHarness.engine.load(pausedHarness.item("a", url), autoplay: true)
+    pausedHarness.engine.tickNow()
+    pausedHarness.engine.pause()
+    pausedHarness.engine.tickNow()
+    XCTAssertEqual(pausedHarness.engine.queue.sync { pausedHarness.output.rate }, 0)
+    XCTAssertGreaterThan(pausedHarness.engine.queue.sync { pausedHarness.output.queuedEnd }, 0)
+    pausedGate.allow(Int64.max)
+    pausedHarness.settle()
+    pausedHarness.engine.play()
+    pausedHarness.run(seconds: 0.2)
+    let pausedFirst = try XCTUnwrap(start(of: whole, in: pausedHarness.output.heard))
+    XCTAssertEqual(pausedFirst, 0, "real PCM should flush loading silence even while output.rate == 0")
+
+    // Seek while playing when the target is not decoded yet: queued silence after the 10 ms
+    // fade-out tail is flushed when decoded frames arrive, so the seek target begins immediately
+    // after the fade-out tail instead of behind loading silence.
+    let seekRate = 8_000.0
+    let seekUrl = FileManager.default.temporaryDirectory.appendingPathComponent("seek-flush-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: seekUrl) }
+    let format = AVAudioFormat(standardFormatWithSampleRate: seekRate, channels: 2)!
+    let settings = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: seekRate, channels: 2, interleaved: true)!.settings
+    let file = try AVAudioFile(forWriting: seekUrl, settings: settings)
+    let frameCount = AVAudioFrameCount(seekRate * 4)
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
+    buffer.frameLength = frameCount
+    let sweepSamples = sweep(rate: seekRate, seconds: 4)
+    for i in 0..<Int(frameCount) {
+      buffer.floatChannelData![0][i] = sweepSamples[i * 2] * 0.001
+      buffer.floatChannelData![1][i] = sweepSamples[i * 2 + 1] * 0.001
+    }
+    try file.write(from: buffer)
+
+    let seekHarness = Harness(rate: seekRate, fadeIn: 0)
+    let seekWhole = decodeFile(seekUrl)
+    let seekSize = try FileByteSource(url: seekUrl).length()
+    let header = seekSize - Int64(4 * seekRate) * 8
+    // Allow only the first 1 s initially so seeking to 2.5 s blocks on the gate.
+    let seekGate = try GatedSource(url: seekUrl, allowed: header + Int64(1 * seekRate) * 8)
+    seekHarness.factory.gates[seekUrl] = seekGate
+    seekHarness.engine.load(seekHarness.item("b", seekUrl), autoplay: true)
+    let waitDecode = Date().addingTimeInterval(5)
+    while (seekHarness.status.state != .playing || !seekGate.isWaiting) && Date() < waitDecode {
+      seekHarness.engine.tickNow()
+      usleep(1_000)
+    }
+    XCTAssertEqual(seekHarness.status.state, .playing)
+    seekHarness.run(seconds: 0.1, decoders: false)
+    let cutFrame = seekHarness.engine.queue.sync { Int64(seekHarness.output.currentFrame()) }
+    seekHarness.engine.seek(toMs: 2_500)
+    // Run one tick while the seek target is still gated so silence queues after the fade-out tail.
+    seekHarness.engine.tickNow()
+    let queuedDuringSeek = seekHarness.engine.queue.sync { seekHarness.output.queuedEnd }
+    let fadeOutFrames = Int64((0.01 * seekRate).rounded())
+    XCTAssertGreaterThan(queuedDuringSeek, cutFrame + fadeOutFrames + 200,
+                         "expected loading silence to be queued after fade-out tail while seeking")
+    seekGate.allow(seekSize)
+    seekHarness.settle()
+    seekHarness.run(seconds: 0.2)
+    let targetSample = Int(seekRate * 2.5) * 2
+    let probe = Array(seekWhole[targetSample..<(targetSample + 512)])
+    let heard = seekHarness.output.heard
+    let found = (Int(cutFrame)..<(heard.count / 2 - 256)).first { frame in
+      heard[frame * 2..<(frame * 2 + 512)].elementsEqual(probe)
+    }
+    let seekStart = try XCTUnwrap(found, "sought audio never heard")
+    XCTAssertEqual(Int64(seekStart), cutFrame + fadeOutFrames,
+                   "sought audio should begin immediately after the outgoing fade-out tail, not behind silence")
+  }
+
+  func testDecodeWakeupStartsPlaybackWithoutWaitingForTimer() throws {
+    let url = Fixtures.pair("flac", "flac").a
+    let output = FakeOutput(sampleRate: Fixtures.rate)
+    let factory = TestFactory()
+    let gate = try GatedSource(url: url, allowed: 0)
+    factory.gates[url] = gate
+    var config = EngineConfig()
+    config.manualTicks = false
+    config.tick = 10.0 // Far longer than the test timeout: only `onDecoded` can wake the engine.
+    let engine = Engine(output: output, factory: factory, config: config)
+    let playing = expectation(description: "playing woken by onDecoded")
+    let gateLock = NSLock()
+    var fulfilled = false
+    engine.listener = { event in
+      guard case .status(let status) = event, status.state == .playing else { return }
+      gateLock.lock()
+      let shouldFulfill = !fulfilled
+      fulfilled = true
+      gateLock.unlock()
+      if shouldFulfill { playing.fulfill() }
+    }
+
+    engine.load(EngineItem(entryId: "a", url: url, startMs: 0, gain: 1, decoder: .file), autoplay: true)
+    engine.queue.sync {}
+    XCTAssertEqual(engine.status().state, .loading)
+
+    gate.allow(Int64.max)
+    wait(for: [playing], timeout: 3.0)
+    XCTAssertEqual(engine.status().state, .playing)
+    engine.listener = nil
+    engine.stop()
+    engine.queue.sync {}
+  }
+
+  func testFeedTimerStopsWhenPausedOrEndedAndRestartsOnPlayOrSeek() {
+    let url = Fixtures.pair("flac", "flac").a
+    let missing = Fixtures.url("missing.flac")
+    let output = FakeOutput(sampleRate: Fixtures.rate)
+    let factory = TestFactory()
+    factory.failing = [missing]
+    var config = EngineConfig()
+    config.manualTicks = false
+    config.tick = 0.02
+    let engine = Engine(output: output, factory: factory, config: config)
+
+    XCTAssertFalse(engine.isTicking)
+
+    // Loading paused settles to `.paused` and stops the periodic timer.
+    engine.load(EngineItem(entryId: "a", url: url, startMs: 0, gain: 1, decoder: .file), autoplay: false)
+    let deadline1 = Date().addingTimeInterval(5)
+    while (engine.status().state != .paused || engine.isTicking) && Date() < deadline1 { usleep(2_000) }
+    XCTAssertEqual(engine.status().state, .paused)
+    XCTAssertFalse(engine.isTicking, "timer should stop when settled paused")
+
+    // Seeking while paused wakes, lands the seek, and stops the timer again.
+    engine.seek(toMs: 500)
+    let deadline2 = Date().addingTimeInterval(5)
+    while (abs(engine.status().positionMs - 500) > 1 || engine.isTicking) && Date() < deadline2 { usleep(2_000) }
+    XCTAssertEqual(engine.status().positionMs, 500, accuracy: 1)
+    XCTAssertFalse(engine.isTicking, "timer should stop once a paused seek lands")
+
+    // Playing restarts the timer.
+    engine.play()
+    engine.queue.sync {}
+    XCTAssertEqual(engine.status().state, .playing)
+    XCTAssertTrue(engine.isTicking, "timer should run while playing")
+
+    // Pausing stops the timer immediately.
+    engine.pause()
+    engine.queue.sync {}
+    XCTAssertEqual(engine.status().state, .paused)
+    XCTAssertFalse(engine.isTicking, "timer should stop when paused")
+
+    // Playing to natural end stops the timer once `.ended`.
+    engine.play()
+    engine.settle()
+    engine.queue.sync { output.advance(Int(Fixtures.rate * 3)) }
+    let deadline3 = Date().addingTimeInterval(5)
+    while (engine.status().state != .ended || engine.isTicking) && Date() < deadline3 { usleep(2_000) }
+    XCTAssertEqual(engine.status().state, .ended)
+    XCTAssertFalse(engine.isTicking, "timer should stop once ended")
+
+    // Playing from `.ended` restarts playback and the timer.
+    engine.play()
+    engine.queue.sync {}
+    XCTAssertTrue(engine.isTicking, "timer should restart when playing from ended")
+
+    // Pause before loading a failing track so no outgoing fade-out tail blocks on FakeOutput's manual clock.
+    // Wait for the seek-to-0 kicked off by `play()` from `.ended` to land before asserting the timer stops.
+    engine.pause()
+    let deadlinePause = Date().addingTimeInterval(5)
+    while engine.isTicking && Date() < deadlinePause { usleep(2_000) }
+    XCTAssertFalse(engine.isTicking)
+
+    // Failing stops the timer once `.error`.
+    engine.load(EngineItem(entryId: "missing", url: missing, startMs: 0, gain: 1, decoder: .file), autoplay: true)
+    let deadline4 = Date().addingTimeInterval(5)
+    while (engine.status().state != .error || engine.isTicking) && Date() < deadline4 { usleep(2_000) }
+    XCTAssertEqual(engine.status().state, .error)
+    XCTAssertFalse(engine.isTicking, "timer should stop on error")
+
+    engine.stop()
+    engine.queue.sync {}
+    XCTAssertFalse(engine.isTicking)
+  }
+
+  func testPipelineRingBufferHandlesWraparoundAndCrossBlockCopies() throws {
+    let url = Fixtures.pair("flac", "flac").a
+    let whole = decodeFile(url)
+    let totalFrames = Int64(whole.count / 2)
+    let pipeline = Pipeline(
+      item: EngineItem(entryId: "ring", url: url, startMs: 0, gain: 1, decoder: .file),
+      factory: TestFactory(),
+      engineRate: Fixtures.rate,
+      log: { _ in }
+    )
+    // Decode whole file in 4096-frame blocks (~14 blocks), then read across block boundaries while forgetting front blocks.
+    pipeline.want(totalFrames + 4096)
+    pipeline.settle()
+    XCTAssertTrue(pipeline.decoded.ended)
+    XCTAssertEqual(pipeline.decoded.end, totalFrames)
+
+    var cursor: Int64 = 0
+    var collected: [Float] = []
+    let step = 1500 // Non-power-of-two stride guarantees frequent cross-block copies.
+    while cursor < totalFrames {
+      let chunk = pipeline.copy(from: cursor, count: step)
+      XCTAssertFalse(chunk.isEmpty)
+      collected += chunk
+      cursor += Int64(chunk.count / 2)
+      if cursor > 8192 { pipeline.forget(before: cursor - 8192) }
+    }
+    XCTAssertEqual(collected, whole)
+    pipeline.release()
+  }
 }

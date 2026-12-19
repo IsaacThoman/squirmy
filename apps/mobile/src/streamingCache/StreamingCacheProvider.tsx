@@ -1,5 +1,6 @@
 import { artworkUrl, streamUrl } from '@squirmy/client-core';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
+import { AppState } from 'react-native';
 import { useAccountKey, useServerUrl, useSignedInApi } from '../account/AccountProvider';
 import { audioFormatsChanged, audioFormatsKey } from '../audioFormats';
 import { accountItem } from '../data/accountStorage';
@@ -104,7 +105,11 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     // playback waits for it (`ready`).
     next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
     const stopBlocks = tracks.onBlock((id, blocked) => next.setBlocked(id, blocked));
+    const appState = AppState?.addEventListener?.('change', status => {
+      if (status !== 'active') next.flush();
+    });
     return () => {
+      appState?.remove();
       stopBlocks();
       next.dispose();
       network.dispose();

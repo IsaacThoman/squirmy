@@ -362,12 +362,17 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   const details = extra
   const hasCompleteAtmos = shown.versions.some((version) => version.quality.tier === 'dolby_atmos'
     && version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
-  const dolbyAtmosAvailable = canAcquireFormats && !hasCompleteAtmos && await albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
   // Its other versions are a tap away.
   if (online) void warmAlbums(related.versions.map((version) => version.id))
 
+  const [dolbyAtmosAvailable, rawTrackRows] = await Promise.all([
+    canAcquireFormats && !hasCompleteAtmos
+      ? albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
+      : false,
+    alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))),
+  ])
   // Clean versions stand in for explicit songs for a user who has explicit content off.
-  const trackRows = await cleanTrackList(userId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
+  const trackRows = await cleanTrackList(userId, rawTrackRows, albumId)
   if (online) await queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
   const discs: AlbumDisc[] = []
   for (const [index, track] of tracks.entries()) {
@@ -420,20 +425,84 @@ async function artistSections(rows: readonly DiscographyRow[], section: (row: Di
   }))
 }
 
+const VARIOUS_ARTISTS_MBID = '89ad4ac3-39f7-470e-963a-56509c546377'
+const albumSummaryTypes = new Set<AlbumSummary['type']>(['album', 'ep', 'single', 'compilation', 'live', 'soundtrack', 'other'])
+
+/**
+ * Only the releases an artist leads (skipping `appears_on` and track feature joins), for
+ * album-page "More by" and related-version selection.
+ */
+async function ledDiscography(artistId: string, mbid: string | null): Promise<{ rows: DiscographyRow[]; section: (row: DiscographyRow) => ArtistSectionKey }> {
+  const rows = await db.execute<DiscographyRow>(sql`
+    select a.id, a.title, (select g.title from albums g where g.id = a.edition_of_id) as "releaseTitle",
+      a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes", a.mbid is not null as "hasMbid",
+      a.detail_level as "detailLevel", a.year, a.artwork_asset_id is not null as "hasArtwork",
+      exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) as owned,
+      true as led,
+      not exists (select 1 from album_artists other where other.album_id = a.id and other.artist_id <> ${artistId}) as "soleCredit"
+    from albums a
+    where a.merged_into_id is null
+      and a.id in (
+        select aa.album_id from album_artists aa where aa.artist_id = ${artistId} and aa.position = 0
+        union select led.id from albums led where led.primary_artist_id = ${artistId}
+      )
+    order by coalesce(a.release_date, a.year::text) desc nulls last, a.year desc nulls last, a.title_key, a.id`)
+  const standing = standingRows(rows, { fromMusicBrainz: Boolean(mbid) })
+  return { rows: standing, section: sectionOf(standing, { placeholder: Boolean(mbid && specialPurposeArtists.has(mbid)) }) }
+}
+
 /**
  * What an album page shows after its songs (client-core's `relatedAlbums`): its other versions,
- * and more by its lead artist, from that artist's page as it stands (not filled in first), so
- * the album page needs no second request.
+ * and more by its lead artist, from that artist's led releases only, hydrating summaries only
+ * for the small candidate set actually returned.
  */
 async function relatedTo(album: AlbumSummary, named: AlbumSummary[]): Promise<Pick<AlbumDetail, 'versions' | 'moreBy'>> {
   const lead = album.artists[0]
   if (!lead) return { versions: named, moreBy: null }
-  const [[artist], { rows, section }] = await Promise.all([
-    db.execute<{ name: string; mbid: string | null }>(sql`select name, mbid::text as mbid from artists where id = ${lead.id}`),
-    discography(lead.id),
-  ])
+  const [artist] = await db.execute<{ name: string; mbid: string | null }>(sql`select name, mbid::text as mbid from artists where id = ${lead.id}`)
   if (!artist) return { versions: named, moreBy: null }
-  const { versions, more } = relatedAlbums({ ...album, versions: named }, { mbid: artist.mbid, sections: await artistSections(rows, section) })
+  if (artist.mbid === VARIOUS_ARTISTS_MBID) {
+    return { versions: named.filter((other) => other.id !== album.id), moreBy: null }
+  }
+  const { rows, section } = await ledDiscography(lead.id, artist.mbid)
+  const bySection = new Map<ArtistSectionKey, DiscographyRow[]>()
+  for (const row of rows) {
+    const key = section(row)
+    const list = bySection.get(key)
+    if (list) list.push(row)
+    else bySection.set(key, [row])
+  }
+  const stub = (row: DiscographyRow): AlbumSummary => ({
+    id: row.id,
+    mbid: null,
+    title: row.title,
+    artistCredit: artist.name,
+    artists: [],
+    year: row.year,
+    type: albumSummaryTypes.has(row.type as AlbumSummary['type']) ? row.type as AlbumSummary['type'] : 'other',
+    artwork: null,
+    availability: 'none',
+    trackCount: 0,
+    ownedTrackCount: 0,
+  })
+  const sections: ArtistSection[] = ARTIST_SECTION_KEYS
+    .filter((key) => bySection.has(key))
+    .map((key) => ({
+      key,
+      title: sectionTitles[key],
+      total: bySection.get(key)!.length,
+      items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).map(stub),
+    }))
+  const { versions: pickedVersions, more: pickedMore } = relatedAlbums({ ...album, versions: named }, { mbid: artist.mbid, sections })
+  const namedById = new Map(named.map((other) => [other.id, other]))
+  const neededIds = [...new Set([
+    ...pickedVersions.filter((other) => !namedById.has(other.id)).map((other) => other.id),
+    ...pickedMore.map((other) => other.id),
+  ])]
+  const hydrated = neededIds.length ? await albumSummaries(neededIds) : []
+  const byId = new Map([...namedById, ...hydrated.map((other) => [other.id, other] as const)])
+  const versions = pickedVersions.flatMap((other) => byId.get(other.id) ?? [])
+  const more = pickedMore.flatMap((other) => byId.get(other.id) ?? [])
   return { versions, moreBy: more.length ? { artist: { id: lead.id, name: artist.name }, albums: more } : null }
 }
 
@@ -477,8 +546,10 @@ export function sectionOf(rows: readonly DiscographyRow[], { placeholder = false
  * of one of its editions ("Appears on"), newest first, each release once (`standingRows`),
  * with the section of each.
  */
-export async function discography(artistId: string): Promise<{ rows: DiscographyRow[]; section: (row: DiscographyRow) => ArtistSectionKey }> {
-  const [artist] = await db.execute<{ mbid: string | null }>(sql`select mbid from artists where id = ${artistId}`)
+export async function discography(artistId: string, knownMbid?: string | null): Promise<{ rows: DiscographyRow[]; section: (row: DiscographyRow) => ArtistSectionKey }> {
+  const mbid = knownMbid !== undefined
+    ? knownMbid
+    : (await db.execute<{ mbid: string | null }>(sql`select mbid::text as mbid from artists where id = ${artistId}`))[0]?.mbid ?? null
   const rows = await db.execute<DiscographyRow>(sql`
     select a.id, a.title, (select g.title from albums g where g.id = a.edition_of_id) as "releaseTitle",
       a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes", a.mbid is not null as "hasMbid",
@@ -502,8 +573,8 @@ export async function discography(artistId: string): Promise<{ rows: Discography
     -- Many rows know only a year (catalog stubs, tags with a year). A full date and a
     -- bare year compare as text, so '2020' still sorts above '2001-05-01'.
     order by coalesce(a.release_date, a.year::text) desc nulls last, a.year desc nulls last, a.title_key, a.id`)
-  const standing = standingRows(rows, { fromMusicBrainz: Boolean(artist?.mbid) })
-  return { rows: standing, section: sectionOf(standing, { placeholder: Boolean(artist?.mbid && specialPurposeArtists.has(artist.mbid)) }) }
+  const standing = standingRows(rows, { fromMusicBrainz: Boolean(mbid) })
+  return { rows: standing, section: sectionOf(standing, { placeholder: Boolean(mbid && specialPurposeArtists.has(mbid)) }) }
 }
 
 /**
@@ -528,7 +599,7 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
       select a.sort_name as "sortName", a.disambiguation, a.bio, a.bio_url as "bioUrl", a.genres,
         exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'artist' and l.entity_id = a.id) as liked
       from artists a where a.id = ${artistId}`),
-    discography(artistId),
+    discography(artistId, artist?.mbid ?? null),
     placeholder ? [] : topTrackIds(artistId),
     placeholder ? [] : similarArtists(artistId, { limit: SIMILAR }).then((found) => artistSummaries(found.map((row) => row.artistId), userId)),
     placeholder ? [] : composedOrProducedIds(artistId),

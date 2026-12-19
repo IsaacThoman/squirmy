@@ -1,5 +1,6 @@
 import { ApiError, createInitialSession, newlyReady, positionAt, randomSeed, reduceParsedSession, TrackStore } from '@squirmy/client-core'
-import { COMMAND_TRACK_LIMIT, type JamCommand, type JamCommandRequest, type JamJoined, type JamSnapshot, type QueueEntry, type QueueMoveList, type SleepTimerRequest, type TrackSummary } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT } from '@squirmy/contracts/runtime'
+import type { JamCommand, JamCommandRequest, JamJoined, JamSnapshot, QueueEntry, QueueMoveList, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { QueryClient } from '@tanstack/react-query'
 import { ActionError, errorMessage } from '@/api/errors'
 import { patchEntity } from '@/api/patch'

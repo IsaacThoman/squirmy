@@ -1,25 +1,14 @@
 import { z } from 'zod'
 import { TrackSummary } from './catalog.js'
 import { Id, IsoDateTime } from './common.js'
-
-/** Most custom mixes one user may own. */
-export const CUSTOM_MIX_LIMIT = 100
-
-/** Longest custom mix name, after trimming. */
-export const CUSTOM_MIX_NAME_MAX_LENGTH = 120
-
-/** Longest custom mix description. */
-export const CUSTOM_MIX_DESCRIPTION_MAX_LENGTH = 500
-
-/** Track count bounds for a custom mix. */
-export const CUSTOM_MIX_MIN_TRACKS = 5
-export const CUSTOM_MIX_MAX_TRACKS = 200
-
-/** Most mix sources blended in one custom mix recipe. */
-export const CUSTOM_MIX_MAX_SOURCES = 6
-
-/** Most past runs kept per custom mix (for repeat cooldown and restore). */
-export const CUSTOM_MIX_RUN_HISTORY = 10
+import {
+  CUSTOM_MIX_DESCRIPTION_MAX_LENGTH, CUSTOM_MIX_LIMIT, CUSTOM_MIX_MAX_SOURCES,
+  CUSTOM_MIX_MAX_TRACKS, CUSTOM_MIX_MIN_TRACKS, CUSTOM_MIX_NAME_MAX_LENGTH, CUSTOM_MIX_RUN_HISTORY,
+} from './runtime.js'
+export {
+  CUSTOM_MIX_DESCRIPTION_MAX_LENGTH, CUSTOM_MIX_LIMIT, CUSTOM_MIX_MAX_SOURCES,
+  CUSTOM_MIX_MAX_TRACKS, CUSTOM_MIX_MIN_TRACKS, CUSTOM_MIX_NAME_MAX_LENGTH, CUSTOM_MIX_RUN_HISTORY,
+}
 
 // ---------------------------------------------------------------------------
 // Mix sources (the weighted ingredients blended into a custom mix)

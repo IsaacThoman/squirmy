@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client.js'
+import { ApiError } from '../api/unvalidated.js'
 import { localId } from './identity.js'
 import { plexApi } from './plex-api.js'
 import { createPlexCatalog } from './plex-catalog.js'

@@ -1,5 +1,5 @@
 import type { CatalogIndexStatus, MatchCandidate, MatchFile, MatchReviewDetail, OrganizeBatch, OrganizeBatchSummary, User } from '@squirmy/contracts'
-import { DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TAGS_NOT_REVERTED } from '@squirmy/contracts'
+import { DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TAGS_NOT_REVERTED } from '@squirmy/contracts/runtime'
 import { ApiError } from '@squirmy/client-core'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'

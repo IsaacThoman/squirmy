@@ -5,9 +5,11 @@ import type { FastifyInstance } from 'fastify'
 import { io as connect, type Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../app.js'
+import { resetConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { authSessions } from '../database/schema.js'
+import { albums, authSessions } from '../database/schema.js'
 import { hashToken } from '../lib/crypto.js'
+import { clearReadCache, readCacheStats } from '../lib/read-cache.js'
 import { changes as syncChanges } from '../modules/sync/changes.js'
 import { currentSeq } from '../modules/sync/log.js'
 import { likeEntity } from '../modules/userdata/likes.js'
@@ -206,9 +208,13 @@ describe('realtime', () => {
   it('names the cached reads a change makes stale', () => {
     expect(changeKeys([{ kind: 'deleted', entity: 'playlist', ids: ['p1'] }])).toEqual([queryKeys.playlist('p1'), queryKeys.playlists()])
     expect(changeKeys([{ kind: 'updated', entity: 'album', ids: ['a1'] }])).toEqual([queryKeys.album('a1')])
-    const availability = changeKeys([{ kind: 'availability', tracks: [], albums: [] }]).map((key) => key[0])
-    expect(availability).toEqual(expect.arrayContaining(['album', 'artist', 'library', 'home', 'playlists']))
-    expect(availability).not.toContain('search')
+    expect(changeKeys([{ kind: 'patch', entity: 'track', id: 't1', fields: { liked: true } }])).toEqual([queryKeys.track('t1')])
+    expect(changeKeys([{
+      kind: 'availability',
+      tracks: [{ id: 't1', availability: 'server' }],
+      albums: [{ id: 'a1', availability: 'full', trackCount: 1, ownedTrackCount: 1 }],
+    }])).toEqual([queryKeys.track('t1'), queryKeys.album('a1')])
+    expect(changeKeys([{ kind: 'availability', tracks: [], albums: [] }])).toEqual([])
   })
 
   it('answers time:sync with the server clock', async () => {
@@ -232,5 +238,44 @@ describe('realtime', () => {
     const all = new Promise((resolve) => other.once('disconnect', resolve))
     await disconnectSockets(member.id)
     await all
+  })
+
+  it('scopes patch and availability cache drops to affected entities and invalidates cached likes, history, mixes and artist songs', async () => {
+    process.env.SQUIRMY_READ_CACHE_MB = '8'
+    resetConfig()
+    clearReadCache()
+    try {
+      const headers = { authorization: `Bearer ${member.token}` }
+      const first = await createAlbum({ title: 'First Album', owned: true })
+      const second = await createAlbum({ title: 'Second Album', owned: true })
+
+      // Populate cache for both albums and the newly cached routes.
+      expect((await app.inject({ url: `/api/v1/albums/${first.albumId}`, headers })).statusCode).toBe(200)
+      expect((await app.inject({ url: `/api/v1/albums/${second.albumId}`, headers })).statusCode).toBe(200)
+      expect((await app.inject({ url: '/api/v1/me/likes/track', headers })).statusCode).toBe(200)
+      expect((await app.inject({ url: '/api/v1/me/history', headers })).statusCode).toBe(200)
+      expect((await app.inject({ url: '/api/v1/mixes', headers })).statusCode).toBe(200)
+      expect((await app.inject({ url: `/api/v1/artists/${first.artist.id}/songs?kind=liked`, headers })).statusCode).toBe(200)
+      expect(readCacheStats().entries).toBe(6)
+
+      // Quietly rename both in DB so we can observe which cache entry stayed warm vs dropped.
+      await db.update(albums).set({ title: 'First Renamed' }).where(eq(albums.id, first.albumId))
+      await db.update(albums).set({ title: 'Second Renamed' }).where(eq(albums.id, second.albumId))
+
+      // A patch on first's track drops first's album page while leaving second's cached page warm.
+      await publishChanges({ user: member.id }, [{ kind: 'patch', entity: 'track', id: first.tracks[0]!.recordingId, fields: { rating: 5 } }])
+      expect((await app.inject({ url: `/api/v1/albums/${first.albumId}`, headers })).json().title).toBe('First Renamed')
+      expect((await app.inject({ url: `/api/v1/albums/${second.albumId}`, headers })).json().title).toBe('Second Album')
+
+      // Liking first's track invalidates cached likes and artist liked-songs mix.
+      await likeEntity(member.id, 'track', first.tracks[0]!.recordingId)
+      expect((await app.inject({ url: '/api/v1/me/likes/track', headers })).json().items.map((t: { id: string }) => t.id)).toContain(first.tracks[0]!.recordingId)
+      expect((await app.inject({ url: `/api/v1/artists/${first.artist.id}/songs?kind=liked`, headers })).json().tracks.map((t: { id: string }) => t.id))
+        .toContain(first.tracks[0]!.recordingId)
+    } finally {
+      delete process.env.SQUIRMY_READ_CACHE_MB
+      resetConfig()
+      clearReadCache()
+    }
   })
 })

@@ -1,9 +1,19 @@
 import { z } from 'zod'
-import { DEFAULT_PENDING_MESSAGE, NewAccounts } from './auth.js'
+import { NewAccounts } from './auth.js'
 import { AudioTier } from './catalog.js'
 import { Id } from './common.js'
 import { FileDownloads, NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
+import {
+  DEFAULT_AUDIO_FORMATS, DEFAULT_PENDING_MESSAGE, MAX_PARAMETRIC_FILTERS,
+  applyDolbyAtmosMode, changeEqualizerProfiles, defaultAudioFormats, dolbyAtmosFromFormats,
+  isDefaultStereoFormats, isParametricEqualizerProfile, normalizeAudioFormats, type EqualizerProfileChange,
+} from './runtime.js'
 import { SharePlayback } from './share.js'
+export {
+  DEFAULT_AUDIO_FORMATS, MAX_PARAMETRIC_FILTERS, applyDolbyAtmosMode, changeEqualizerProfiles,
+  defaultAudioFormats, dolbyAtmosFromFormats, isDefaultStereoFormats, isParametricEqualizerProfile,
+  normalizeAudioFormats, type EqualizerProfileChange,
+}
 
 /** Whether Dolby Atmos copies play automatically on devices that decode them natively. */
 export const DolbyAtmosMode = z.enum(['auto', 'off'])
@@ -15,76 +25,6 @@ export const AudioFormatRule = z.object({
   acquireOnDemand: z.boolean(),
 })
 export type AudioFormatRule = z.infer<typeof AudioFormatRule>
-
-/**
- * Default audio format priority: Lossy and Dolby Atmos first (both acquired on demand),
- * falling back to owned Lossless and Hi-Res Lossless without acquiring them on demand.
- */
-export const DEFAULT_AUDIO_FORMATS: readonly AudioFormatRule[] = [
-  { tier: 'lossy', acquireOnDemand: true },
-  { tier: 'dolby_atmos', acquireOnDemand: true },
-  { tier: 'lossless', acquireOnDemand: false },
-  { tier: 'hi_res_lossless', acquireOnDemand: false },
-]
-
-/** Fresh copy of the default audio format priority, optionally ranking Dolby Atmos first. */
-export function defaultAudioFormats(preferAtmos = false): AudioFormatRule[] {
-  const base = DEFAULT_AUDIO_FORMATS.map((rule) => ({ ...rule }))
-  if (!preferAtmos) return base
-  const atmos = base.find((rule) => rule.tier === 'dolby_atmos')!
-  return [atmos, ...base.filter((rule) => rule.tier !== 'dolby_atmos')]
-}
-
-/**
- * Normalizes a stored or partial format priority list so every `AudioTier` appears
- * exactly once, keeping valid user order and appending any missing tiers from the defaults.
- */
-export function normalizeAudioFormats(raw: unknown, fallbackPreferAtmos = false): AudioFormatRule[] {
-  const defaults = defaultAudioFormats(fallbackPreferAtmos)
-  if (!Array.isArray(raw)) return defaults
-  const seen = new Set<AudioTier>()
-  const result: AudioFormatRule[] = []
-  for (const item of raw) {
-    const parsed = AudioFormatRule.safeParse(item)
-    if (!parsed.success || seen.has(parsed.data.tier)) continue
-    seen.add(parsed.data.tier)
-    result.push(parsed.data)
-  }
-  if (result.length === 0) return defaults
-  for (const fallback of defaults) {
-    if (!seen.has(fallback.tier)) result.push({ ...fallback })
-  }
-  return result
-}
-
-/** Derives the legacy `dolbyAtmos` mode from an ordered `audioFormats` list. */
-export function dolbyAtmosFromFormats(formats: readonly AudioFormatRule[]): DolbyAtmosMode {
-  const index = formats.findIndex((rule) => rule.tier === 'dolby_atmos')
-  return index >= 0 && index < formats.length - 1 ? 'auto' : 'off'
-}
-
-/** Moves `dolby_atmos` to the front (`auto`) or back (`off`) of an ordered `audioFormats` list. */
-export function applyDolbyAtmosMode(formats: readonly AudioFormatRule[], mode: DolbyAtmosMode): AudioFormatRule[] {
-  const normalized = normalizeAudioFormats(formats)
-  const atmos = normalized.find((rule) => rule.tier === 'dolby_atmos')!
-  const stereo = normalized.filter((rule) => rule.tier !== 'dolby_atmos')
-  return mode === 'auto' ? [{ ...atmos }, ...stereo] : [...stereo, { ...atmos }]
-}
-
-/**
- * True when `formats` uses the best-stereo-first acquisition order (`hi_res_lossless`, `lossless`,
- * `lossy` all on-demand) and does not acquire `dolby_atmos` on demand.
- */
-export function isDefaultStereoFormats(formats: readonly AudioFormatRule[]): boolean {
-  const normalized = normalizeAudioFormats(formats)
-  const atmos = normalized.find((rule) => rule.tier === 'dolby_atmos')
-  if (atmos?.acquireOnDemand) return false
-  const stereo = normalized.filter((rule) => rule.tier !== 'dolby_atmos')
-  return stereo.length === 3
-    && stereo[0]!.tier === 'hi_res_lossless' && stereo[0]!.acquireOnDemand
-    && stereo[1]!.tier === 'lossless' && stereo[1]!.acquireOnDemand
-    && stereo[2]!.tier === 'lossy' && stereo[2]!.acquireOnDemand
-}
 
 const ALL_AUDIO_TIERS = AudioTier.options
 
@@ -116,9 +56,6 @@ export const ParametricFilter = z.object({
   enabled: z.boolean().optional(),
 })
 export type ParametricFilter = z.infer<typeof ParametricFilter>
-
-/** Most filters in one parametric equalizer profile. */
-export const MAX_PARAMETRIC_FILTERS = 20
 
 const EqualizerProfileName = z.string().trim().min(1).max(60).regex(/^[^\p{Cc}\p{Cs}]+$/u)
 const EqualizerProfileSource = z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cs}]+$/u)
@@ -153,42 +90,6 @@ export type ParametricEqualizerProfile = z.infer<typeof ParametricEqualizerProfi
 
 export const EqualizerProfile = z.union([GraphicEqualizerProfile, ParametricEqualizerProfile])
 export type EqualizerProfile = z.infer<typeof EqualizerProfile>
-
-/** True when `profile` is a parametric equalizer profile rather than a ten-band graphic curve. */
-export function isParametricEqualizerProfile<T extends EqualizerProfile | EqualizerProfileInput>(
-  profile: T,
-): profile is Extract<T, { mode: 'parametric' }> {
-  return 'mode' in profile && profile.mode === 'parametric'
-}
-
-export type EqualizerProfileChange =
-  | { kind: 'create'; input: EqualizerProfileInput }
-  | { kind: 'update'; id: string; input: EqualizerProfileInput }
-  | { kind: 'delete'; id: string }
-
-/** Squirmy stores these on the server. Other servers use the same rules in local storage. */
-export function changeEqualizerProfiles(
-  profiles: readonly EqualizerProfile[],
-  change: EqualizerProfileChange,
-  newId: () => string,
-): { equalizerProfiles: EqualizerProfile[] } | { status: number; code: string; message: string } {
-  if (change.kind !== 'create' && !profiles.some(profile => profile.id === change.id)) {
-    return { status: 404, code: 'equalizer_profile_not_found', message: 'This profile no longer exists.' }
-  }
-  if (change.kind === 'delete') return { equalizerProfiles: profiles.filter(profile => profile.id !== change.id) }
-  const name = change.input.name.toLowerCase()
-  if (profiles.some(profile => (change.kind === 'create' || profile.id !== change.id) && profile.name.toLowerCase() === name)) {
-    return { status: 409, code: 'equalizer_profile_name_taken', message: 'You already have a profile with this name.' }
-  }
-  if (change.kind === 'update') {
-    return { equalizerProfiles: profiles.map(profile => profile.id === change.id ? { ...change.input, id: change.id } : profile) }
-  }
-  // Keep the settings document bounded. Each copy accompanies ordinary settings reads.
-  if (profiles.length >= 100) {
-    return { status: 409, code: 'too_many_equalizer_profiles', message: 'You can save up to 100 profiles. Delete one to make room.' }
-  }
-  return { equalizerProfiles: [...profiles, { ...change.input, id: newId() }] }
-}
 
 /** Per-user preferences, stored on the user row. */
 export const UserSettings = z.object({

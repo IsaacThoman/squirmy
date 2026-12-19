@@ -1,4 +1,5 @@
-import { JamCreatePlaylistRequest, PLAYLIST_NAME_MAX_LENGTH, type JamPlaylist, type TrackSummary } from '@squirmy/contracts'
+import { PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
+import { JamCreatePlaylistRequest, type JamPlaylist, type TrackSummary } from '@squirmy/contracts'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ChevronLeft, Plus } from 'lucide-react'
 import { useState } from 'react'

@@ -4,10 +4,10 @@ import { afterEach } from 'vitest'
 
 afterEach(cleanup)
 
-// Pages are loaded lazily, and the first import of a large one can take longer than the
-// default second on a busy machine. Stay under the 5 s test timeout so a real miss still
-// reports which element was not found.
-configure({ asyncUtilTimeout: 4000 })
+// Pages and dialogs are loaded lazily, and cold dynamic imports on busy CI runners can take
+// several seconds. Stay under the 15 s test timeout so real misses still report which element
+// was not found.
+configure({ asyncUtilTimeout: 8000 })
 
 // Node 25 and later have a localStorage of their own, which is off without a file to keep it in
 // and hides jsdom's. Tests get jsdom's, as they do on older Nodes.

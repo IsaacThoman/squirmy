@@ -14,18 +14,29 @@ import Foundation
 final class SpectrumMeter {
   static let window = 2048
   static let hop = 1024
-  /// About 20 seconds of steps at 48 kHz: more than AirPlay renders ahead.
+  /// About 20 seconds of steps at 48 kHz: more than AirPlay renders ahead. Power of two for ring masking.
   private static let capacity = 1024
 
   private let lock = NSLock()
-  // The feed queue's alone.
+  private let requireObserver: Bool
+  // The feed queue's alone (allocated once on first active analysis).
   private var pending: [Float] = []
+  private var pendingWrite = 0
+  private var pendingCount = 0
   private var nextFrame: Int64?
+  private var windowed: [Float] = []
+  private var real: [Float] = []
+  private var imaginary: [Float] = []
+  private var power: [Float] = []
+  private var bandScratch: [Float] = []
   private lazy var fft = vDSP.FFT(log2n: vDSP_Length(log2(Double(SpectrumMeter.window))), radix: .radix2, ofType: DSPSplitComplex.self)
   private lazy var hann = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: SpectrumMeter.window, isHalfWindow: false)
-  // Under the lock: steps by the frame each ends at, oldest first, and the clock.
+  // Under the lock: circular ring buffer of steps by the frame each ends at, oldest first, and the clock.
+  private var observerCount = 0
   private var frames: [Int64] = []
-  private var bands: [[Float]] = []
+  private var bands: [Float] = []
+  private var ringHead = 0
+  private var ringCount = 0
   private var clock = Clock(frame: 0, rate: 0, sampleRate: 48_000, time: 0)
 
   private struct Clock {
@@ -35,29 +46,86 @@ final class SpectrumMeter {
     var time: TimeInterval
   }
 
+  /// When `requireObserver` is true, `analyze` skips FFT work unless at least one observer is registered.
+  init(requireObserver: Bool = false) {
+    self.requireObserver = requireObserver
+  }
+
+  /// Registers an active observer (e.g., a visible `PlayingBarsLayerView` display link).
+  func beginObserving() {
+    lock.lock()
+    observerCount += 1
+    lock.unlock()
+  }
+
+  /// Unregisters an observer. When the last observer leaves, clears stale buffered spectrum frames.
+  func endObserving() {
+    lock.lock()
+    if observerCount > 0 { observerCount -= 1 }
+    if requireObserver && observerCount == 0 {
+      ringHead = 0
+      ringCount = 0
+    }
+    lock.unlock()
+  }
+
+  private var isObserving: Bool {
+    guard requireObserver else { return true }
+    lock.lock()
+    let active = observerCount > 0
+    lock.unlock()
+    return active
+  }
+
   /// Interleaved stereo frames queued to play from `frame`. A frame other than the one after
   /// the last means the output was flushed: what was measured from there on is dropped.
   func analyze(_ samples: ArraySlice<Float>, at frame: Int64, sampleRate: Double) {
+    guard isObserving else {
+      pendingWrite = 0
+      pendingCount = 0
+      nextFrame = nil
+      return
+    }
+    if pending.isEmpty {
+      pending = [Float](repeating: 0, count: Self.window)
+      windowed = [Float](repeating: 0, count: Self.window)
+      real = [Float](repeating: 0, count: Self.window / 2)
+      imaginary = [Float](repeating: 0, count: Self.window / 2)
+      power = [Float](repeating: 0, count: Self.window / 2)
+      bandScratch = [Float](repeating: 0, count: PlayingBarsMotion.bars)
+    }
     if frame != nextFrame {
-      pending.removeAll(keepingCapacity: true)
+      pendingWrite = 0
+      pendingCount = 0
       lock.lock()
-      if let first = frames.firstIndex(where: { $0 > frame }) {
-        frames.removeSubrange(first...)
-        bands.removeSubrange(first...)
+      var low = 0
+      var high = ringCount
+      while low < high {
+        let middle = (low + high) / 2
+        if frames[(ringHead + middle) & (Self.capacity - 1)] > frame {
+          high = middle
+        } else {
+          low = middle + 1
+        }
       }
+      ringCount = low
       lock.unlock()
     }
     let count = samples.count / 2
     nextFrame = frame + Int64(count)
     var index = samples.startIndex
     var end = frame
+    let mask = Self.window - 1
     while index + 1 < samples.endIndex {
-      pending.append((samples[index] + samples[index + 1]) * 0.5)
+      pending[pendingWrite] = (samples[index] + samples[index + 1]) * 0.5
+      pendingWrite = (pendingWrite + 1) & mask
+      pendingCount += 1
       index += 2
       end += 1
-      if pending.count == Self.window {
-        store(measure(sampleRate: sampleRate), endingAt: end)
-        pending.removeFirst(Self.hop)
+      if pendingCount == Self.window {
+        measure(sampleRate: sampleRate)
+        store(endingAt: end)
+        pendingCount -= Self.hop
       }
     }
   }
@@ -71,11 +139,12 @@ final class SpectrumMeter {
 
   /// Forgets everything, when the output starts over.
   func reset() {
-    pending.removeAll(keepingCapacity: true)
+    pendingWrite = 0
+    pendingCount = 0
     nextFrame = nil
     lock.lock()
-    frames.removeAll()
-    bands.removeAll()
+    ringHead = 0
+    ringCount = 0
     clock.rate = 0
     lock.unlock()
   }
@@ -84,25 +153,47 @@ final class SpectrumMeter {
   func levels(at time: TimeInterval) -> [Float]? {
     lock.lock()
     defer { lock.unlock() }
-    guard clock.rate > 0 else { return nil }
+    guard clock.rate > 0, ringCount > 0 else { return nil }
     let heard = Int64(clock.frame + (time - clock.time) * clock.rate * clock.sampleRate)
     // The last step to end by the frame heard, if it ended no more than two steps before it.
+    let mask = Self.capacity - 1
     var low = 0
-    var high = frames.count
+    var high = ringCount
     while low < high {
       let middle = (low + high) / 2
-      if frames[middle] <= heard { low = middle + 1 } else { high = middle }
+      if frames[(ringHead + middle) & mask] <= heard { low = middle + 1 } else { high = middle }
     }
-    guard low > 0, heard - frames[low - 1] <= Int64(Self.hop * 2) else { return nil }
-    return bands[low - 1]
+    guard low > 0 else { return nil }
+    let slot = (ringHead + low - 1) & mask
+    guard heard - frames[slot] <= Int64(Self.hop * 2) else { return nil }
+    let base = slot * PlayingBarsMotion.bars
+    return Array(bands[base..<(base + PlayingBarsMotion.bars)])
   }
 
-  private func measure(sampleRate: Double) -> [Float] {
+  private func measure(sampleRate: Double) {
     let half = Self.window / 2
-    var windowed = vDSP.multiply(pending, hann)
-    var real = [Float](repeating: 0, count: half)
-    var imaginary = [Float](repeating: 0, count: half)
-    var power = [Float](repeating: 0, count: half)
+    let firstCount = Self.window - pendingWrite
+    let secondCount = pendingWrite
+    pending.withUnsafeBufferPointer { pendingPointer in
+      hann.withUnsafeBufferPointer { hannPointer in
+        windowed.withUnsafeMutableBufferPointer { windowedPointer in
+          vDSP_vmul(
+            pendingPointer.baseAddress! + pendingWrite, 1,
+            hannPointer.baseAddress!, 1,
+            windowedPointer.baseAddress!, 1,
+            vDSP_Length(firstCount)
+          )
+          if secondCount > 0 {
+            vDSP_vmul(
+              pendingPointer.baseAddress!, 1,
+              hannPointer.baseAddress! + firstCount, 1,
+              windowedPointer.baseAddress! + firstCount, 1,
+              vDSP_Length(secondCount)
+            )
+          }
+        }
+      }
+    }
     real.withUnsafeMutableBufferPointer { realPointer in
       imaginary.withUnsafeMutableBufferPointer { imaginaryPointer in
         var split = DSPSplitComplex(realp: realPointer.baseAddress!, imagp: imaginaryPointer.baseAddress!)
@@ -116,22 +207,38 @@ final class SpectrumMeter {
     // vDSP's real FFT is twice the DFT; the web's analyser divides that by the window's length.
     let scale = 1 / Float(4 * Self.window * Self.window)
     let binHz = sampleRate / Double(Self.window)
-    return (0..<PlayingBarsMotion.bars).map { band in
+    for band in 0..<PlayingBarsMotion.bars {
       let from = max(1, Int(PlayingBarsMotion.edgesHz[band] / binHz))
       let to = min(half, Int((PlayingBarsMotion.edgesHz[band + 1] / binHz).rounded(.up)))
-      let sum = from < to ? power[from..<to].reduce(0, +) * scale : 0
-      return 10 * log10(sum + 1e-12)
+      var sum: Float = 0
+      if from < to {
+        for bin in from..<to { sum += power[bin] }
+        sum *= scale
+      }
+      bandScratch[band] = 10 * log10(sum + 1e-12)
     }
   }
 
-  private func store(_ levels: [Float], endingAt frame: Int64) {
+  private func store(endingAt frame: Int64) {
     lock.lock()
-    frames.append(frame)
-    bands.append(levels)
-    if frames.count > Self.capacity {
-      frames.removeFirst(frames.count - Self.capacity)
-      bands.removeFirst(bands.count - Self.capacity)
+    defer { lock.unlock() }
+    guard !requireObserver || observerCount > 0 else { return }
+    if frames.isEmpty {
+      frames = [Int64](repeating: 0, count: Self.capacity)
+      bands = [Float](repeating: 0, count: Self.capacity * PlayingBarsMotion.bars)
     }
-    lock.unlock()
+    let slot: Int
+    if ringCount < Self.capacity {
+      slot = (ringHead + ringCount) & (Self.capacity - 1)
+      ringCount += 1
+    } else {
+      slot = ringHead
+      ringHead = (ringHead + 1) & (Self.capacity - 1)
+    }
+    frames[slot] = frame
+    let base = slot * PlayingBarsMotion.bars
+    for band in 0..<PlayingBarsMotion.bars {
+      bands[base + band] = bandScratch[band]
+    }
   }
 }

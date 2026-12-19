@@ -1,4 +1,4 @@
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useSetupStatus } from '@/auth/session'
 import { useApi } from './services'

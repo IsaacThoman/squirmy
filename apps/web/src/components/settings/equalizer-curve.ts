@@ -1,4 +1,5 @@
-import { isParametricEqualizerProfile, type EqualizerProfile, type GraphicEqualizerProfileInput, type ParametricEqualizerProfileInput } from '@squirmy/contracts'
+import { isParametricEqualizerProfile } from '@squirmy/contracts/runtime'
+import type { EqualizerProfile, GraphicEqualizerProfileInput, ParametricEqualizerProfileInput } from '@squirmy/contracts'
 
 export const formatGain = (gain: number) => `${gain > 0 ? '+' : gain < 0 ? '−' : ''}${Number(Math.abs(gain).toFixed(1))}`
 export const formatBand = (frequency: number) => (frequency >= 1000 ? `${frequency / 1000}k` : String(frequency))

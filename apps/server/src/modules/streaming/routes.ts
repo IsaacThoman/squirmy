@@ -1,4 +1,4 @@
-import { Id, PlaybackQuery, StreamIntent, StreamProfile, type PlaybackDescriptor } from '@squirmy/contracts'
+import { Id, parseUserSettings, PlaybackQuery, StreamIntent, StreamProfile, type PlaybackDescriptor } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
@@ -135,7 +135,7 @@ async function downloadTrack(request: FastifyRequest, reply: FastifyReply) {
     resolveOne('recordings', id).then((resolved) => resolved ?? id),
     query.albumId ? resolveOne('albums', query.albumId).then((resolved) => resolved ?? query.albumId) : undefined,
   ])
-  const selection = await selectFile(target, { albumId, quality: 'original', originalOnly: true, userId: user.id })
+  const selection = await selectFile(target, { albumId, quality: 'original', originalOnly: true, userId: user.id, userSettings: parseUserSettings(user.settings) })
   if (!selection) throw notFound('No file of this track is available', 'not_available')
   await assertFileAllowed(user.id, selection.file)
   const response = await openStream(selection.file, 'original', {
@@ -154,7 +154,7 @@ export async function streamingRoutes(app: FastifyInstance) {
   app.get('/tracks/:id/playback', async (request): Promise<PlaybackDescriptor> => {
     const user = requireUser(request)
     const { id } = TrackParams.parse(request.params)
-    return buildPlaybackDescriptor(user.id, id, PlaybackQuery.parse(request.query))
+    return buildPlaybackDescriptor(user.id, id, PlaybackQuery.parse(request.query), user)
   })
 
   app.route({ method: ['GET', 'HEAD'], url: '/tracks/:id/download', handler: downloadTrack })

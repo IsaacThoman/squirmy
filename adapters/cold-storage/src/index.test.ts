@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { access, chmod, mkdir, mkdtemp, rename, rm, unlink } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { ProviderHoldingsResponse, type ProviderRecordingQuery } from '@squirmy/contracts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
+import { artworkId, ColdIndex } from './catalog.js'
 import { createColdStorage, readManifest, type ColdStorageProvider } from './index.js'
 
 const run = promisify(execFile)
@@ -161,10 +162,12 @@ describe('cold storage', () => {
 
     expect(received.map((request) => request.url)).toEqual(['/files', '/files', '/complete'])
     expect(received.at(-1)!.authorization).toBe('Bearer second-token')
-    expect(received[0]!.body).toContain('Still/01 Dawn.flac')
-    expect(received[0]!.body).toContain('filename="01 Dawn.flac"')
-    expect(received[0]!.body).toContain('fLaC')
-    expect(received[1]!.body).toContain('Still/02 Dusk.flac')
+    const uploads = received.slice(0, 2)
+    const dawnUpload = uploads.find((request) => request.body.includes('Still/01 Dawn.flac'))
+    const duskUpload = uploads.find((request) => request.body.includes('Still/02 Dusk.flac'))
+    expect(dawnUpload?.body).toContain('filename="01 Dawn.flac"')
+    expect(dawnUpload?.body).toContain('fLaC')
+    expect(duskUpload?.body).toContain('filename="02 Dusk.flac"')
     expect(received[2]!.body).toBe('{"status":"completed"}')
 
     received.length = 0
@@ -461,5 +464,109 @@ describe('cold storage holdings', () => {
     const back = await list({ since: before.checkpoint })
     expect(back).toMatchObject({ full: false, removed: [] })
     expect((await list()).items.map((item) => item.id).sort()).toEqual(before.items.map((item) => item.id).sort())
+  })
+})
+
+describe('ColdIndex lookups and concurrent scanning', () => {
+  let root = ''
+
+  beforeAll(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'squirmy-cold-index-'))
+    await tone(root, 'RootTrack.mp3', 2, { title: 'Root Track', artist: 'Solo' })
+    await tone(root, 'Band/Album A/02 Second.flac', 3, { title: 'Second', artist: 'Band', album_artist: 'Band', album: 'Album A', disc: '1', track: '2' })
+    await tone(root, 'Band/Album A/01 First.flac', 2, { title: 'First', artist: 'Band', album_artist: 'Band', album: 'Album A', disc: '1', track: '1' })
+    await tone(root, 'Band/Album A/2-01 Encore.flac', 4, { title: 'Encore', artist: 'Band', album_artist: 'Band', album: 'Album A', disc: '2', track: '1' })
+    await tone(root, 'Band/Album B/01 Drift.flac', 3, { title: 'Drift', artist: 'Band', album_artist: 'Band', album: 'Album B', track: '1' })
+    await tone(root, 'Band/Album B/02 Glow.flac', 3, { title: 'Glow', artist: 'Band', album_artist: 'Band', album: 'Album B', track: '2' })
+    await tone(root, 'Other/Set/01 Pulse.mp3', 2, { title: 'Pulse', artist: 'Other', album: 'Set', track: '1' })
+    await tone(root, 'Other/Set/02 Wave.flac', 2, { title: 'Wave', artist: 'Other', album: 'Set', track: '2' })
+    // Corrupt audio file should be skipped identically by serial and concurrent scans.
+    await writeFile(path.join(root, 'Other/Set/03 Broken.flac'), 'not valid flac audio')
+  }, 60_000)
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('precomputes artworkDir, inFolder and formats and keeps them in sync across rescans', async () => {
+    const index = new ColdIndex(root)
+    expect(index.formats).toEqual([])
+    expect(index.inFolder('Band/Album A')).toEqual([])
+    expect(index.artworkDir(artworkId('Band/Album A'))).toBeUndefined()
+
+    await index.scan()
+    expect(index.formats).toEqual(['flac', 'mp3'])
+    // Cached references remain stable while nothing changes.
+    expect(index.formats).toBe(index.formats)
+    expect(index.inFolder('Band/Album A')).toBe(index.inFolder('Band/Album A'))
+    expect(index.inFolder('Band/Album A').map((file) => file.title)).toEqual(['First', 'Second', 'Encore'])
+    expect(index.inFolder('.').map((file) => file.title)).toEqual(['Root Track'])
+    expect(index.inFolder('No/Such/Folder')).toEqual([])
+    expect(index.artworkDir(artworkId('Band/Album A'))).toBe('Band/Album A')
+    expect(index.artworkDir(artworkId('Band/Album B'))).toBe('Band/Album B')
+    expect(index.artworkDir(artworkId('.'))).toBe('.')
+    expect(index.artworkDir('folder:unknown')).toBeUndefined()
+
+    // Removing the only mp3 files updates formats, inFolder and artworkDir.
+    const removable = await mkdtemp(path.join(tmpdir(), 'squirmy-cold-cache-'))
+    try {
+      await tone(removable, 'Mix/01 Track.mp3', 2, { title: 'Track', artist: 'A' })
+      await tone(removable, 'Keep/01 Stay.flac', 2, { title: 'Stay', artist: 'A' })
+      const local = new ColdIndex(removable)
+      await local.scan()
+      expect(local.formats).toEqual(['flac', 'mp3'])
+      expect(local.artworkDir(artworkId('Mix'))).toBe('Mix')
+      expect(local.inFolder('Mix')).toHaveLength(1)
+
+      await rm(path.join(removable, 'Mix'), { recursive: true })
+      await local.scan()
+      expect(local.formats).toEqual(['flac'])
+      expect(local.artworkDir(artworkId('Mix'))).toBeUndefined()
+      expect(local.inFolder('Mix')).toEqual([])
+      expect(local.artworkDir(artworkId('Keep'))).toBe('Keep')
+    } finally {
+      await rm(removable, { recursive: true, force: true })
+    }
+  })
+
+  it('produces identical deterministic results for concurrent and serial scans, reusing unchanged files', async () => {
+    const serial = new ColdIndex(root, { concurrency: 1 })
+    const concurrent = new ColdIndex(root, { concurrency: 8 })
+    const [serialFirst, concurrentFirst] = await Promise.all([serial.scan(), concurrent.scan()])
+
+    // 8 valid files indexed; 9 files read including the corrupt flac that returned null.
+    expect(concurrentFirst).toEqual(serialFirst)
+    expect(concurrentFirst).toEqual({ files: 8, read: 9 })
+    expect(concurrent.all()).toEqual(serial.all())
+    expect(concurrent.formats).toEqual(serial.formats)
+    for (const dir of ['.', 'Band/Album A', 'Band/Album B', 'Other/Set']) {
+      expect(concurrent.inFolder(dir)).toEqual(serial.inFolder(dir))
+      expect(concurrent.artworkDir(artworkId(dir))).toBe(serial.artworkDir(artworkId(dir)))
+    }
+    const albumQuery = { mbid: null, title: 'Album A', artist: 'Band', year: null, barcode: null, tracks: [] }
+    expect(concurrent.matchAlbum(albumQuery)).toEqual(serial.matchAlbum(albumQuery))
+    expect(concurrent.matchRecording(query({ title: 'Encore', artist: 'Band', durationMs: 4000 }))).toEqual(
+      serial.matchRecording(query({ title: 'Encore', artist: 'Band', durationMs: 4000 })),
+    )
+
+    // Unchanged files reuse cached entries; only the broken file (not cached) is attempted again.
+    await unlink(path.join(root, 'Other/Set/03 Broken.flac'))
+    const serialGen = serial.generation
+    const concurrentGen = concurrent.generation
+    expect(await serial.scan()).toEqual({ files: 8, read: 0 })
+    expect(await concurrent.scan()).toEqual({ files: 8, read: 0 })
+    expect(serial.generation).toBe(serialGen)
+    expect(concurrent.generation).toBe(concurrentGen)
+
+    // After adding, modifying, and removing files, both converge to the exact same state.
+    await tone(root, 'Band/Album C/01 Fresh.flac', 2, { title: 'Fresh', artist: 'Band', album: 'Album C', track: '1' })
+    await tone(root, 'Band/Album B/02 Glow.flac', 4, { title: 'Glow (Long)', artist: 'Band', album_artist: 'Band', album: 'Album B', track: '2' })
+    await unlink(path.join(root, 'Other/Set/01 Pulse.mp3'))
+    expect(await concurrent.scan()).toEqual({ files: 8, read: 2 })
+    expect(await serial.scan()).toEqual({ files: 8, read: 2 })
+    expect(concurrent.all()).toEqual(serial.all())
+    expect(concurrent.formats).toEqual(serial.formats)
+    expect(concurrent.inFolder('Band/Album C')).toEqual(serial.inFolder('Band/Album C'))
+    expect(concurrent.artworkDir(artworkId('Band/Album C'))).toBe('Band/Album C')
   })
 })

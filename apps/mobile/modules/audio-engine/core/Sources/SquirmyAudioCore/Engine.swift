@@ -358,6 +358,10 @@ final class Engine {
     output.onEvent = { [weak self] event in self?.outputEvent(event) }
   }
 
+  deinit {
+    timer?.cancel()
+  }
+
   // MARK: - Commands, from any thread
 
   func load(_ item: EngineItem, autoplay: Bool) {
@@ -515,6 +519,11 @@ final class Engine {
     queue.sync { current.map { $0.pipeline.decoded.end - $0.nextFrame } ?? 0 }
   }
 
+  /// For tests: whether the periodic feed timer is currently running.
+  var isTicking: Bool {
+    queue.sync { timer != nil }
+  }
+
   // MARK: - Command handling, on the queue
 
   private func doLoad(_ item: EngineItem, autoplay: Bool) {
@@ -549,8 +558,8 @@ final class Engine {
     seeking = false
     log("\(item.entryId) load at \(Int(item.startMs)) ms (\(item.decoder.rawValue))\(autoplay ? ", playing" : "")")
     state = .loading
+    requestDecoding()
     emitStatus(finishingReplacement: true)
-    resumeTicking()
     tick()
   }
 
@@ -601,7 +610,6 @@ final class Engine {
       let changed = !wantsPlay
       wantsPlay = true
       if changed { emitStatus() }
-      resumeTicking()
       tick()
       return
     }
@@ -615,10 +623,10 @@ final class Engine {
       restart()
       startAt(0)
       seeking = true
+      requestDecoding()
     }
     wantsPlay = true
     setState(airPlay && !output.hasSufficientMediaDataForReliablePlaybackStart ? .buffering : .playing)
-    resumeTicking()
     tick()
   }
 
@@ -643,6 +651,7 @@ final class Engine {
       // Still loading: start there instead. The status that ends loading reports it.
       restart(fadingOut: true)
       startAt(target)
+      requestDecoding()
       tick()
       return
     }
@@ -658,6 +667,7 @@ final class Engine {
     restart(fadingOut: true)
     startAt(target)
     seeking = true
+    requestDecoding()
     tick()
   }
 
@@ -686,7 +696,6 @@ final class Engine {
       restart()
       if !hold { session?.deactivate() }
     }
-    resumeTicking()
     tick()
   }
 
@@ -731,7 +740,10 @@ final class Engine {
   // MARK: - The feed loop
 
   private func tick() {
-    defer { publish() }
+    defer {
+      updateTimer()
+      publish()
+    }
     if let failure = output.failure {
       log("output failed: \(failure); rebuilding it")
       rebuilds += 1
@@ -748,13 +760,19 @@ final class Engine {
     checkFailures()
     checkUnderrun()
     noteDryOutput()
+    requestDecoding()
+    let currentFrameBefore = current?.nextFrame
+    let nextFrameBefore = next?.nextFrame
+    let bufferingBefore = buffering
+    let stateBefore = state
     fill()
     updateCompressedVolume()
     runClock()
     spectrum?.setClock(frame: output.currentFrame(), rate: Double(output.rate), sampleRate: output.sampleRate, at: now())
-    requestDecoding()
+    if current?.nextFrame != currentFrameBefore || next?.nextFrame != nextFrameBefore || buffering != bufferingBefore || state != stateBefore {
+      requestDecoding()
+    }
     forgetHistory()
-    if current == nil && next == nil && !holding && outgoing == nil { stopTicking() }
   }
 
   /// Crosses into the preloaded entry once its first frame plays, and ends an entry with
@@ -884,9 +902,9 @@ final class Engine {
     let playhead = Int64(output.currentFrame())
     // On AirPlay the rate is always 1.
     let lead = withLatency(airPlay ? config.airPlayLead : config.lead)
-    // The clock runs on through the silence into the first frames, which must land past what
-    // the route has taken. AirPlay stops the clock for them instead and waits for the
-    // renderer's preroll (`enqueue`), so more silence would only delay them.
+    // Keep enough silence ahead while loading so a latent local route does not run dry while
+    // waiting for bytes; `enqueue` flushes any pure-silence lead at the playhead once real PCM
+    // arrives so music starts immediately instead of behind it.
     let silenceLead = airPlay ? frames(seconds: config.silenceLead) : withLatency(config.silenceLead)
     while let frame = replayFrame {
       guard frame < playhead + lead, output.isReadyForMoreMediaData else { return }
@@ -1043,7 +1061,7 @@ final class Engine {
         guard outgoing == nil, let chunk = slot.pipeline.compressedChunk(at: slot.nextFrame) else { return false }
         return enqueueCompressed(chunk, format: format, slot: slot)
       }
-      let samples = Array(slot.pipeline.copy(from: slot.nextFrame, count: count))
+      let samples = slot.pipeline.copy(from: slot.nextFrame, count: count)
       guard !samples.isEmpty else { return false }
       // At unity gain (normalization off) and with no equalizer, an entry plays as the file
       // is; any other gain, a boost above all, goes through the limiter.
@@ -1061,8 +1079,8 @@ final class Engine {
   /// two songs can go over where neither does, so it always goes through the limiter.
   private func mix(_ fade: Crossfade, count: Int) -> Chunk {
     let offset = fade.from.nextFrame - fade.fromStart
-    var outgoing = Array(fade.from.pipeline.copy(from: fade.from.nextFrame, count: count))
-    var incoming = Array(fade.to.pipeline.copy(from: fade.to.nextFrame, count: count))
+    var outgoing = fade.from.pipeline.copy(from: fade.from.nextFrame, count: count)
+    var incoming = fade.to.pipeline.copy(from: fade.to.nextFrame, count: count)
     let heard = incoming.count / 2
     shape(&outgoing, fade.from)
     if heard > 0 { shape(&incoming, fade.to) }
@@ -1083,21 +1101,30 @@ final class Engine {
   }
 
   private func enqueue(_ chunk: Chunk) {
-    if airPlay, wantsPlay, state == .loading || seeking, output.rate > 0 {
-      // The clock may already be playing silence to keep the session active. Give the
-      // renderer a chance to buffer the music before letting it play that as well.
+    if state == .loading || seeking {
+      // The clock may already be playing (or have queued inside this tick) silence to keep the
+      // session active. Drop pure silence queued ahead of the playhead (or past any in-flight
+      // fade-out tail) so the music starts right away instead of waiting behind the loading
+      // silence lead, and on AirPlay pause a running clock so the renderer prerolls real audio
+      // before starting.
       let playhead = Int64(output.currentFrame())
-      output.setRate(0, at: playhead)
-      if outgoing.map({ playhead >= $0.end }) ?? true, !segments.contains(where: { $0.slot != nil && $0.end > playhead }) {
-        // Only silence is queued ahead, and AirPlay has taken seconds of it already: drop it,
-        // so the music starts at the playhead once the renderer has prerolled it, rather than
-        // after that silence or inside what the receivers took while it ran.
-        flushOutput()
-        enqueued = playhead
-        pcmHistory.discard(from: playhead)
-        segments.removeAll { $0.start >= playhead }
-        if let last = segments.last, last.end > playhead { segments[segments.count - 1].end = playhead }
-        marks.removeAll { $0.frame > playhead }
+      let silenceStart = outgoing.map { max(playhead, $0.end) } ?? playhead
+      let onlySilenceAhead = !segments.contains(where: { $0.slot != nil && $0.end > playhead })
+      let flushSilence = onlySilenceAhead && enqueued > silenceStart
+      if flushSilence || (airPlay && wantsPlay && output.rate > 0) {
+        if output.rate > 0 { output.setRate(0, at: playhead) }
+        if flushSilence {
+          flushOutput()
+          enqueued = playhead
+          pcmHistory.discard(from: playhead)
+          segments.removeAll { $0.start >= playhead }
+          if let last = segments.last, last.end > playhead { segments[segments.count - 1].end = playhead }
+          marks.removeAll { $0.frame > playhead }
+          if let outgoing, playhead < outgoing.end {
+            enqueuePCM(outgoing.slice(from: playhead, to: outgoing.end), at: playhead)
+            enqueued = outgoing.end
+          }
+        }
       }
     }
     var samples = chunk.samples
@@ -1272,9 +1299,9 @@ final class Engine {
 
   /// `samples` at the slot's gain, or at the one it ramps from when that is larger, so the
   /// limiter turns down at least as far as it will have to.
-  private func scaled(_ samples: ArraySlice<Float>, _ slot: Slot) -> [Float] {
+  private func scaled(_ samples: [Float], _ slot: Slot) -> [Float] {
     let gain = max(slot.gain, slot.heardGain)
-    return gain == 1 ? Array(samples) : samples.map { $0 * gain }
+    return gain == 1 ? samples : samples.map { $0 * gain }
   }
 
   private func append(_ segment: Segment) {
@@ -1360,7 +1387,8 @@ final class Engine {
     let fade = crossfadeSeconds > 0 ? frames(seconds: crossfadeSeconds * effectiveRate) : 0
     if let current {
       let mayCrossfade = current.pipeline.compressedFormat == nil && next?.pipeline.compressedFormat == nil
-      current.pipeline.want(current.nextFrame + ahead + (mayCrossfade ? fade : 0))
+      let urgent = state == .loading || seeking || buffering
+      current.pipeline.want(current.nextFrame + ahead + (mayCrossfade ? fade : 0), notify: urgent)
     }
     if let next { next.pipeline.want(max(next.nextFrame, plannedStart(next)) + ahead) }
   }
@@ -1530,6 +1558,7 @@ final class Engine {
     guard boundary < enqueued else { return }
     let id = UUID()
     editFlush = id
+    resumeTicking()
     output.flush(from: source) { [weak self] succeeded in
       guard let self else { return }
       defer { self.publish() }
@@ -1782,7 +1811,16 @@ final class Engine {
   // MARK: - Helpers
 
   private func makeSlot(_ item: EngineItem) -> Slot {
-    Slot(pipeline: Pipeline(item: item, factory: factory, engineRate: output.sampleRate) { [weak self] message in self?.log(message) }, gain: item.gain)
+    let onDecoded: ((Pipeline) -> Void)? = config.manualTicks ? nil : { [weak self] decoded in
+      self?.queue.async { [weak self, weak decoded] in
+        guard let self, let decoded, self.current?.pipeline === decoded,
+              self.state == .loading || self.seeking || self.buffering else { return }
+        self.tick()
+      }
+    }
+    return Slot(pipeline: Pipeline(item: item, factory: factory, engineRate: output.sampleRate, log: { [weak self] message in
+      self?.log(message)
+    }, onDecoded: onDecoded), gain: item.gain)
   }
 
   private func resetActivationRetry() {
@@ -1802,6 +1840,22 @@ final class Engine {
   }
   private func log(_ message: String) { listener?(.log(message)) }
 
+  private var shouldTick: Bool {
+    if !wantsPlay && outgoing == nil && !holding && output.rate == 0 && editFlush == nil && replayFrame == nil && !seeking &&
+       (state == .idle || state == .paused || state == .ended || state == .error) {
+      return false
+    }
+    return true
+  }
+
+  private func updateTimer() {
+    if shouldTick {
+      resumeTicking()
+    } else {
+      stopTicking()
+    }
+  }
+
   private func resumeTicking() {
     guard timer == nil, !config.manualTicks else { return }
     let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -1812,8 +1866,10 @@ final class Engine {
   }
 
   private func stopTicking() {
-    timer?.cancel()
-    timer = nil
+    guard let timer else { return }
+    timer.cancel()
+    self.timer = nil
+    lastTick = nil
     spectrum?.setClock(frame: output.currentFrame(), rate: 0, sampleRate: output.sampleRate, at: now())
   }
 }

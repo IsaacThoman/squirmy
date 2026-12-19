@@ -17,6 +17,7 @@ import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
 import { Button, SystemButton } from '../Button';
 import { Focusable } from '../Focusable';
+import { useEnsureOwnPlaylists } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop, InlineFailure } from '../Page';
 import { TabRoot } from '../Sidebar';
@@ -48,6 +49,7 @@ const selectDelayMs = 220;
  * it, and left comes back to the category it shows.
  */
 export function LibraryScreen() {
+  useEnsureOwnPlaylists();
   const [selected, setSelected] = useState<CategoryId>('all');
   const [chosen, setChosen] = useState<Partial<Record<CategoryId, SortName>>>({});
   const genres = useGenres();

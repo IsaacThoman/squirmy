@@ -160,7 +160,7 @@ function artistsByRecency(userId: string, cursor: string | undefined, limit: num
 type Collection = { kind: 'playlist' | 'liked' | 'mix'; id: string; title: string; creator: string; at: string | null }
 
 /** The playlists the user can see, their saved mixes and Liked Songs, with what each order needs. */
-async function collections(userId: string): Promise<Collection[]> {
+async function collections(userId: string, includeCreator = true): Promise<Collection[]> {
   const [playlists, liked, savedMixes] = await Promise.all([
     db.execute<{ id: string; name: string; owner: string; at: string }>(sql`
       select p.id, p.name, coalesce(u.display_name, u.username) as owner, ${isoTime('p.created_at')} as at
@@ -171,7 +171,7 @@ async function collections(userId: string): Promise<Collection[]> {
         select (s.created_at)::text from likes s where s.user_id = u.id and s.entity_type = 'recording' order by s.created_at desc limit 1
       ) as at
       from users u where u.id = ${userId}`),
-    savedMixCollectionRows(userId),
+    savedMixCollectionRows(userId, { includeDescription: includeCreator }),
   ])
   return [
     { kind: 'liked', id: LIKED_SONGS_ID, title: 'Liked Songs', creator: liked[0]?.owner ?? '', at: liked[0]?.at ?? null },
@@ -248,10 +248,15 @@ async function pins(userId: string, genre: string | undefined): Promise<Pin[]> {
  * many rows more, since that many of its rows may be left out. Exported for EXPLAIN in tests.
  */
 export async function libraryItemsQuery(userId: string, query: LibraryItemsQuery, pinCount = 0): Promise<SQL> {
-  return itemsQuery(userId, query, pinCount, query.genre ? [] : await collections(userId))
+  const needsShape = query.sort !== 'played' && query.sort !== 'recent'
+  const [list, shape] = await Promise.all([
+    query.genre ? [] : collections(userId, query.sort === 'artist'),
+    needsShape ? libraryShape(userId, 'albums') : 'large' as LibraryShape,
+  ])
+  return itemsQuery(userId, query, pinCount, list, shape)
 }
 
-async function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: number, list: Collection[]): Promise<SQL> {
+function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: number, list: Collection[], shape: LibraryShape): SQL {
   const { sort, genre } = query
   const limit = query.limit + 1 + pinCount
   const albumLimit = query.limit + pinCount
@@ -277,7 +282,6 @@ async function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: nu
       branches.push(collectionsBranch(userId, list, sort, query.cursor, limit))
     }
   } else {
-    const shape = await libraryShape(userId, 'albums')
     branches.push(typed(libraryAlbumsQuery(userId, { sort, limit: albumLimit, cursor: query.cursor, genre }, shape, { name: orders[sort].name }),
       orders[sort].keys, { kind: 'album' }))
     if (!genre) {
@@ -410,8 +414,13 @@ export async function libraryItemOrders(userId: string) {
 
 /** One page of the Library's All; the first starts with the pinned items. */
 export async function listLibraryItems(userId: string, query: LibraryItemsQuery): Promise<LibraryItemPage> {
-  const pinned = await pins(userId, query.genre)
-  const rows = await db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(await libraryItemsQuery(userId, query, pinned.length))
+  const needsShape = query.sort !== 'played' && query.sort !== 'recent'
+  const [pinned, list, shape] = await Promise.all([
+    pins(userId, query.genre),
+    query.genre ? [] : collections(userId, query.sort === 'artist'),
+    needsShape ? libraryShape(userId, 'albums') : 'large' as LibraryShape,
+  ])
+  const rows = await db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(itemsQuery(userId, query, pinned.length, list, shape))
   const pinnedKeys = new Set(pinned.map((pin) => `${pin.kind}:${pin.id}`))
   const shown = [...(query.cursor ? [] : pinned.filter((pin) => pin.shows)), ...rows.slice(0, query.limit)]
   const ids = (kind: Kind) => shown.filter((row) => row.kind === kind).map((row) => row.id)

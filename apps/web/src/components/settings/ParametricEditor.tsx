@@ -1,4 +1,5 @@
-import { MAX_PARAMETRIC_FILTERS, type ParametricFilter, type ParametricFilterType } from '@squirmy/contracts'
+import { MAX_PARAMETRIC_FILTERS } from '@squirmy/contracts/runtime'
+import type { ParametricFilter, ParametricFilterType } from '@squirmy/contracts'
 import { FileUp, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
