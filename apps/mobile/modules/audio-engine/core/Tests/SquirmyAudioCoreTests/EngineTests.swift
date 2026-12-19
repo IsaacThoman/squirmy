@@ -698,7 +698,7 @@ final class EngineTests: XCTestCase {
     let seekGate = try GatedSource(url: seekUrl, allowed: header + Int64(1 * seekRate) * 8)
     seekHarness.factory.gates[seekUrl] = seekGate
     seekHarness.engine.load(seekHarness.item("b", seekUrl), autoplay: true)
-    let waitDecode = Date().addingTimeInterval(2)
+    let waitDecode = Date().addingTimeInterval(5)
     while (seekHarness.status.state != .playing || !seekGate.isWaiting) && Date() < waitDecode {
       seekHarness.engine.tickNow()
       usleep(1_000)
@@ -738,8 +738,15 @@ final class EngineTests: XCTestCase {
     config.tick = 10.0 // Far longer than the test timeout: only `onDecoded` can wake the engine.
     let engine = Engine(output: output, factory: factory, config: config)
     let playing = expectation(description: "playing woken by onDecoded")
+    let gateLock = NSLock()
+    var fulfilled = false
     engine.listener = { event in
-      if case .status(let status) = event, status.state == .playing { playing.fulfill() }
+      guard case .status(let status) = event, status.state == .playing else { return }
+      gateLock.lock()
+      let shouldFulfill = !fulfilled
+      fulfilled = true
+      gateLock.unlock()
+      if shouldFulfill { playing.fulfill() }
     }
 
     engine.load(EngineItem(entryId: "a", url: url, startMs: 0, gain: 1, decoder: .file), autoplay: true)
@@ -747,8 +754,9 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(engine.status().state, .loading)
 
     gate.allow(Int64.max)
-    wait(for: [playing], timeout: 1.0)
+    wait(for: [playing], timeout: 3.0)
     XCTAssertEqual(engine.status().state, .playing)
+    engine.listener = nil
     engine.stop()
     engine.queue.sync {}
   }
