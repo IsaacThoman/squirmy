@@ -30,7 +30,6 @@ import { listHeart } from './liked';
 import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
-import { useQueueHeaderMode } from './queueHeaders';
 import {
   isUpcoming, queueAcross, queueDropTarget, queueHistoryPrompt, queueItemEntry, queueListSnapshot, queueMoveNotice, queuePartEntries, queuePosition, queueStep,
   upcomingLists, type QueuePart, type QueueSwipe, type QueueTarget,
@@ -83,7 +82,6 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const summaries = useSummariesVersion(active);
   const availability = useAvailability();
   const artworkSource = useArtworkSources();
-  const headerMode = useQueueHeaderMode();
   const listId = useListId('queue');
   const heart = useCurrentTrackHeart();
   const nowItem = useNowPlayingItem(nowPlaying, heart.heart);
@@ -354,7 +352,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     {/* The rows fade out over the last few points above the transport, rather than be cut through
         their text there. A mask on the list's content, not a scroll edge effect (those stay off). */}
     <MaskedView style={styles.page} maskElement={bottomFade}>
-      <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest} textStep={paneTextStep}
+      <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode="soft" homeRequest={homeRequest} textStep={paneTextStep}
         animatedProps={listProps}
         onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
     </MaskedView>

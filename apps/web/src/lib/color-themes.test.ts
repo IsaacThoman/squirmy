@@ -32,9 +32,9 @@ const defaultTheme = findColorTheme(DEFAULT_COLOR_THEME_ID)
 const otherThemes = COLOR_THEMES.filter(theme => theme !== defaultTheme)
 
 describe('the default theme', () => {
-  it('is Squirmy, the first in the list', () => {
+  it('is Pulpo, the first in the list', () => {
     expect(COLOR_THEMES[0]).toBe(defaultTheme)
-    expect(defaultTheme.name).toBe('Squirmy')
+    expect(defaultTheme.name).toBe('Pulpo')
   })
 
   it('has its light colors written out in the :root block of index.css', () => {
@@ -58,7 +58,7 @@ describe('the default theme', () => {
 
 describe('findColorTheme', () => {
   it('finds each theme by its id', () => {
-    expect(COLOR_THEMES.map(theme => theme.name)).toEqual(['Squirmy', 'Pulpo', 'Ocean', 'Forest', 'Ember'])
+    expect(COLOR_THEMES.map(theme => theme.name)).toEqual(['Pulpo', 'Squirmy', 'Ocean', 'Forest', 'Ember'])
     for (const theme of COLOR_THEMES) expect(findColorTheme(theme.id)).toBe(theme)
   })
 

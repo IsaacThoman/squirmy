@@ -5,13 +5,13 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
-import { useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 import { loadFailure } from '../data/errors';
 import { useScrobbling, useUpdateSettings, useUserSettings } from '../data/queries';
 import { announce } from '../inlineFeedback';
-import { useAccount, useSignedInApi } from './AccountProvider';
-import { disconnectConfirmation, lastFmReturnFailure } from './scrobbling';
+import { useAccount, useAccountKey, useSignedInApi } from './AccountProvider';
+import { disconnectConfirmation, lastFmReturnFailure, serviceNames } from './scrobbling';
 import { showAlert } from '../dialog';
 
 export { lastFmNote, scrobbleDetail, scrobbleFooter } from './scrobbling';
@@ -41,6 +41,50 @@ export const qualityOptions: readonly { value: StreamQuality; label: string }[] 
   { value: 'high', label: 'High' },
   { value: 'data_saver', label: 'Data Saver' },
 ];
+
+/** Summary of Wi-Fi and cellular streaming quality for a Settings row, naming networks when they differ. */
+export function streamingQualitySummary(
+  settings: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'>,
+  cellularLabel: 'Cellular' | 'Mobile' = 'Cellular',
+): string {
+  const wifi = qualityOptions.find(option => option.value === settings.qualityWifi)?.label ?? '';
+  const cellular = qualityOptions.find(option => option.value === settings.qualityCellular)?.label ?? '';
+  return wifi === cellular ? wifi : `Wi-Fi: ${wifi} · ${cellularLabel}: ${cellular}`;
+}
+
+/** Short summary of the user's normalization setting for a Settings row. */
+export function normalizationSummary(settings: Pick<UserSettings, 'normalization'>): string {
+  return normalizationOptions.find(option => option.value === settings.normalization)?.label ?? '';
+}
+
+/** Short summary of available scrobbling services for a Settings row. */
+export function scrobblingSummary(
+  services: readonly (ScrobbleService | undefined)[],
+  scrobbleEnabled: (service: ScrobbleService) => boolean,
+  failed: boolean,
+  loaded = true,
+): string | undefined {
+  const available = services.filter((service): service is ScrobbleService => Boolean(service?.available));
+  if (!available.length) {
+    if (failed) return 'Unavailable';
+    return loaded ? 'Off' : undefined;
+  }
+  if (available.some(service => service.connected && service.needsAttention)) return 'Needs Attention';
+  const active = available.filter(service => service.connected && scrobbleEnabled(service));
+  if (active.length) return active.map(service => serviceNames[service.target]).join(', ');
+  if (available.some(service => service.connected)) return 'Paused';
+  return 'Off';
+}
+
+/** Explicit sharing summary for the Privacy row (never "Privacy: Off"). */
+export function privacySummary(settings: Pick<UserSettings, 'shareActivity' | 'shareNowPlaying'>): string {
+  const activity = Boolean(settings.shareActivity);
+  const nowPlaying = Boolean(settings.shareNowPlaying);
+  if (activity && nowPlaying) return 'Sharing All';
+  if (activity) return 'Server Only';
+  if (nowPlaying) return 'Subsonic Apps';
+  return 'Not Sharing';
+}
 
 export const dolbyAtmosOptions: readonly { value: DolbyAtmosMode; label: string }[] = [
   { value: 'off', label: 'Off' },
@@ -128,6 +172,39 @@ export function saveFailure(error: unknown): string {
 /** Where a settings change's refusal appears. */
 export type SettingsSection = 'playback' | 'library' | 'privacy' | ScrobbleService['target'];
 
+type SectionErrors = Partial<Record<SettingsSection, string>>;
+const emptyErrors: SectionErrors = {};
+let errorAccount: string | null = null;
+let currentErrors: SectionErrors = emptyErrors;
+const errorListeners = new Set<() => void>();
+
+function subscribeErrors(listener: () => void) {
+  errorListeners.add(listener);
+  return () => { errorListeners.delete(listener); };
+}
+
+function errorsFor(account: string | null): SectionErrors {
+  return account === errorAccount ? currentErrors : emptyErrors;
+}
+
+function setSectionError(account: string | null, section: SettingsSection, message: string | null) {
+  const base = account === errorAccount ? currentErrors : {};
+  const next = { ...base };
+  if (message) next[section] = message;
+  else delete next[section];
+  errorAccount = account;
+  currentErrors = Object.keys(next).length ? next : emptyErrors;
+  for (const listener of errorListeners) listener();
+  if (message) announce(message);
+}
+
+/** Reset shared settings errors between tests. */
+export function resetSettingsErrorsForTest(): void {
+  errorAccount = null;
+  currentErrors = emptyErrors;
+  for (const listener of errorListeners) listener();
+}
+
 /** The scrobbling switch in `UserSettings` for each service. */
 const switchFor = { listenbrainz: 'scrobbleListenBrainz', lastfm: 'scrobbleLastFm' } as const satisfies Record<ScrobbleService['target'], keyof UpdateUserSettings>;
 
@@ -149,12 +226,10 @@ function failureOf(query: { data?: unknown; isError: boolean; isPending: boolean
 export function useSettingsScreen() {
   const api = useSignedInApi();
   const { state } = useAccount();
+  const accountKey = useAccountKey();
   const queryClient = useQueryClient();
-  const [errors, setErrors] = useState<Partial<Record<SettingsSection, string>>>({});
-  const setError = (section: SettingsSection, message: string | null) => {
-    setErrors(current => ({ ...current, [section]: message ?? undefined }));
-    if (message) announce(message);
-  };
+  const errors = useSyncExternalStore(subscribeErrors, () => errorsFor(accountKey));
+  const setError = (section: SettingsSection, message: string | null) => setSectionError(accountKey, section, message);
   const settings = useUserSettings();
   const scrobbling = useScrobbling();
   const update = useUpdateSettings();
@@ -195,10 +270,15 @@ export function useSettingsScreen() {
     onSettled: refreshStatus,
   });
 
-  /** Saves a change, shown at once; a refusal puts it back and says so under `section`'s controls. */
+  /**
+   * Saves a change, shown at once; a refusal puts it back and records the error in the shared
+   * store so navigating back from a subpage right after toggling never drops the refusal.
+   */
   const save = (section: SettingsSection, change: UpdateUserSettings, onSettled?: () => unknown) => {
     setError(section, null);
-    update.mutate(change, { onError: error => setError(section, saveFailure(error)), onSettled });
+    void update.mutateAsync(change)
+      .catch(error => setSectionError(accountKey, section, saveFailure(error)))
+      .finally(() => { void onSettled?.(); });
   };
 
   return {
@@ -206,6 +286,8 @@ export function useSettingsScreen() {
     settings: settings.data,
     /** Why the settings didn't load, with a way to try again. */
     settingsFailure: failureOf(settings),
+    /** Whether the scrobbling status response has arrived (distinguishes empty from loading). */
+    scrobblingLoaded: scrobbling.data !== undefined,
     /** Why the scrobbling connections didn't load, with a way to try again. */
     scrobblingFailure: failureOf(scrobbling),
     update: (change: UpdateUserSettings) => save('playback', change),

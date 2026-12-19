@@ -22,7 +22,6 @@ import { supportedCodecs } from '../player/engine';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
-import { queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
 import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
@@ -40,15 +39,16 @@ import { useAccount } from './AccountProvider';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
-  adaptiveQualityNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
-  openListenBrainzSettings, qualityOptions, scrobbleDetail, scrobbleFooter, targetNote, targetOptions, useSettingsScreen,
+  adaptiveQualityNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationSummary, normalizationTarget,
+  openListenBrainzSettings, privacySummary, qualityOptions, scrobbleDetail, scrobbleFooter, scrobblingSummary, shareActivityNote, shareNowPlayingNote,
+  streamingQualitySummary, targetNote, targetOptions, useSettingsScreen,
 } from './settings';
 
 /*
- * Settings on iOS, as Apple's Settings draw it: inset-grouped sections of switches and of value
- * rows that open a menu or push a page, title case labels, and a footer of one sentence at most.
- * What a setting needs explaining at length is said on its own page (Volume Normalization,
- * Crossfade, Equalizer). iOS only: the pages are pushed inside the sheet that shows them
+ * Settings on iOS, organized as a concise two-level hierarchy of inset-grouped sections:
+ * Playback, General, Account, and Delete Account. Each root row shows a monochrome symbol and
+ * live summary value where helpful, pushing a focused subpage where each setting has room for
+ * its own one-sentence footer. iOS only: the pages are pushed inside the sheet that shows them
  * (src/account/AccountPages.tsx).
  */
 
@@ -61,133 +61,76 @@ function Footer({ children }: { children: string }) {
 }
 
 export function SettingsPage({ onClose }: { onClose?: () => void }) {
-  const colors = useColors();
   const { state } = useAccount();
   const screen = useSettingsScreen();
-  const { settings, update } = screen;
+  const { settings } = screen;
   const external = state.status === 'signedIn' ? state.server.external : undefined;
   const isExternal = Boolean(external);
   const showRatings = !isExternal || external?.kind === 'subsonic' || external?.kind === 'plex';
   const passkeysAvailable = state.status === 'signedIn' && !isExternal && Boolean(state.server.passkeysAvailable && supportsPasskeys());
-  const lastFm = screen.lastFm;
   const equalizerAvailable = useEqualizerAvailable();
   const [equalizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
-  const queueHeaders = useQueueHeaderMode();
-  const showTransportModes = useShowTransportModes();
-  const tabBarMinimizes = useTabBarMinimizes();
-  const mediaSuggestions = useMediaSuggestions();
-  const backdropStyle = useBackdropStyle();
   const watch = useWatchSnapshot();
-  const toggle = [tint(colors.accent)];
+  const scrobblingValue = scrobblingSummary([screen.listenBrainz, screen.lastFm], screen.scrobbleEnabled, Boolean(screen.scrobblingFailure), screen.scrobblingLoaded);
+  const qualitySplit = Boolean(settings && settings.qualityWifi !== settings.qualityCellular);
+  const qualityText = settings ? streamingQualitySummary(settings, 'Cellular') : undefined;
+  const showPlayback = Boolean(settings || equalizerAvailable || crossfadeAvailable);
+  const accountError = screen.errors.privacy ?? screen.errors.listenbrainz ?? screen.errors.lastfm;
 
   return <SheetPage title="Settings" onClose={onClose}>
-    {settings ? <>
-      {/* Each footer sits under the one setting it explains, so a setting with one is last in its section or alone. */}
-      <Section title="Playback" footer={<Footer>{transportModesNote}</Footer>}>
-        {/* The account's order of formats, first one named, each fetched on demand or not: on its own page. */}
-        {!isExternal && <SheetLink page="settings/audio-format" title="Audio Format" value={audioFormatSummary(audioFormatRules(settings))} />}
-        <SheetLink page="settings/normalization" title="Volume Normalization"
-          value={normalizationOptions.find(option => option.value === settings.normalization)?.label} />
-        {/* The output choice stays local. Named curves follow the account. */}
-        {equalizerAvailable && <SheetLink page="settings/equalizer" title="Equalizer"
-          value={equalizerLabel(equalizer, settings.equalizerProfiles)} />}
-        {crossfadeAvailable && <SheetLink page="settings/crossfade" title="Crossfade"
-          value={crossfadeOptions.find(option => option.value === crossfade)?.label} />}
-        {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
-        <SheetPickerRow label="Queue Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
-        <Toggle isOn={showTransportModes} onIsOnChange={setShowTransportModes} modifiers={toggle}>
-          <Text>{transportModesLabel}</Text>
-        </Toggle>
-      </Section>
-      <Section title="Streaming Quality" footer={<Footer>Original plays each file as it is; High and Data Saver use less data.</Footer>}>
-        <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
-        <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
-          onChange={qualityCellular => update({ qualityCellular })} />
-      </Section>
-      <Section footer={<Footer>{adaptiveQualityNote}</Footer>}>
-        <Toggle isOn={settings.adaptiveQuality} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={toggle}>
-          <Text>Adaptive Quality</Text>
-        </Toggle>
-        {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
-      </Section>
-      {showRatings && <Section title="Library" footer={<Footer>{isExternal
-        ? external?.kind === 'plex' ? 'Plex treats four or five stars as a favorite. Removing the heart clears the rating.' : 'Rate songs from one to five stars in their menus.'
-        : 'All Server Music adds every album on this server, not only what you heart and upload.'}</Footer>}>
-        <Toggle isOn={settings.showRatings ?? false} onIsOnChange={screen.setShowRatings} modifiers={toggle}>
-          <Text>Star Ratings</Text>
-        </Toggle>
-        {!isExternal && <Toggle isOn={settings.libraryIncludesServerMusic} onIsOnChange={screen.setLibraryIncludesServerMusic} modifiers={toggle}>
-          <Text>All Server Music</Text>
-        </Toggle>}
-        {screen.errors.library && <ServiceError message={screen.errors.library} />}
-      </Section>}
-      {!isExternal && <Section footer={<Footer>{screen.explicitRestricted ? explicitRestrictedNote
-        : 'When this is off, songs marked explicit are grayed out and never play on their own.'}</Footer>}>
-        <Toggle isOn={screen.allowExplicit} onIsOnChange={screen.setAllowExplicit} modifiers={[...toggle, disabled(screen.explicitRestricted)]}>
-          <Text>Explicit Content</Text>
-        </Toggle>
-      </Section>}
-      {!isExternal && <Section title="Privacy" footer={<Footer>Others on this server see what you’re playing, here and in other music apps connected to it.</Footer>}>
-        <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={toggle}>
-          <Text>Listening Activity</Text>
-        </Toggle>
-        <Toggle isOn={settings.shareNowPlaying ?? false} onIsOnChange={screen.setShareNowPlaying} modifiers={toggle}>
-          <Text>Now Playing in Other Apps</Text>
-        </Toggle>
-        {screen.errors.privacy && <ServiceError message={screen.errors.privacy} />}
-      </Section>}
-    </> : screen.settingsFailure
+    {!settings && (screen.settingsFailure
       ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
-      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
-    {!isExternal && <>
-      {/* Settings' own failure says it already; the connections have one only when they fail alone. */}
-      {screen.scrobblingFailure && !screen.settingsFailure
-        && <LoadFailure title="Couldn’t load scrobbling" failure={screen.scrobblingFailure} />}
-      {screen.listenBrainz && <ListenBrainzSection service={screen.listenBrainz} enabled={screen.scrobbleEnabled(screen.listenBrainz)}
-        busy={screen.connectingListenBrainz} error={screen.errors.listenbrainz} onConnect={screen.connectListenBrainz}
-        onToggle={enabled => screen.setScrobbling('listenbrainz', enabled)} onDisconnect={() => screen.disconnect('listenbrainz')} />}
-      {/* Without the server's Last.fm key there is nothing to connect; only an admin can add one. */}
-      {lastFm?.available && <Section title="Last.fm" footer={<Footer>{scrobbleFooter(lastFm, screen.scrobbleEnabled(lastFm))}</Footer>}>
-        <ServiceStatus service={lastFm} enabled={screen.scrobbleEnabled(lastFm)} onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />
-        {lastFm.connected && !lastFm.needsAttention
-          ? <Button label="Disconnect" role="destructive" onPress={() => screen.disconnect('lastfm')} />
-          : <Button label={lastFm.connected ? 'Connect Again' : 'Connect'} onPress={screen.connectLastFm} />}
-        {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
-      </Section>}
-      {lastFm && !lastFm.available && screen.isAdmin && <Section title="Last.fm" footer={<Footer>{lastFmAdminNote}</Footer>}>
-        <Text modifiers={[foregroundStyle(colors.muted)]}>Not Configured</Text>
-      </Section>}
-    </>}
-    {/* This device's own, so they show without the account's settings. */}
-    {backdropStyleAvailable() && <Section title="Appearance" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
-      <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
-        <Text>{backdropBlurLabel}</Text>
-      </Toggle>
-      {/* Only the blurred colours have a brighter way to draw. */}
-      {backdropStyle.blur && <Toggle isOn={backdropStyle.vibrant} onIsOnChange={vibrant => setBackdropStyle({ vibrant })} modifiers={toggle}>
-        <Text>{backdropVibrantLabel}</Text>
-      </Toggle>}
+      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>)}
+
+    {showPlayback && <Section title="Playback">
+      {settings && !isExternal && <SheetLink page="settings/audio-format" title="Audio Format" icon="waveform"
+        value={audioFormatSummary(audioFormatRules(settings))} />}
+      {settings && <SheetLink page="settings/streaming-quality" title="Streaming Quality" icon="antenna.radiowaves.left.and.right"
+        value={qualitySplit ? undefined : qualityText} subtitle={qualitySplit ? qualityText : undefined} />}
+      {settings && <SheetLink page="settings/normalization" title="Normalization" icon="speaker.wave.2"
+        value={normalizationSummary(settings)} />}
+      {/* Equalizer and Crossfade are device-local, so they stay reachable while offline or loading. */}
+      {equalizerAvailable && <SheetLink page="settings/equalizer" title="Equalizer" icon="slider.horizontal.3"
+        value={equalizerLabel(equalizer, settings?.equalizerProfiles)} />}
+      {crossfadeAvailable && <SheetLink page="settings/crossfade" title="Crossfade" icon="arrow.triangle.merge"
+        value={crossfadeOptions.find(option => option.value === crossfade)?.label} />}
+      {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
     </Section>}
-    {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
-      <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>
-        <Text>{tabBarMinimizeLabel}</Text>
-      </Toggle>
-    </Section>}
-    {!isExternal && mediaSuggestionsAvailable() && <Section title="Lock Screen" footer={<Footer>{mediaSuggestionsNote}</Footer>}>
-      <Toggle isOn={mediaSuggestions} onIsOnChange={setMediaSuggestions} modifiers={toggle}>
-        <Text>{mediaSuggestionsLabel}</Text>
-      </Toggle>
-    </Section>}
-    <Section>
-      {passkeysAvailable && <SheetLink page="settings/passkeys" title="Passkeys" />}
-      <SheetLink page="settings/storage" title="Storage" />
-      {!isExternal && watch?.paired && <SheetLink page="settings/watch" title="Apple Watch" />}
+
+    {/* Device-local preferences stay available even while server settings are loading or offline. */}
+    <Section title="General">
+      {settings && showRatings && <SheetLink page="settings/library" title="Library" icon="music.note.list" />}
+      <SheetLink page="settings/interface" title="Interface" icon="paintbrush" />
+      <SheetLink page="settings/storage" title="Storage" icon="internaldrive" />
+      {!isExternal && watch?.paired && <SheetLink page="settings/watch" title="Apple Watch" icon="applewatch" />}
+      {screen.errors.library && <ServiceError message={screen.errors.library} />}
     </Section>
-    {!isExternal && <Section>
-      <SheetLink page="delete-account" title="Delete Account" />
+
+    {!isExternal && <Section title="Account">
+      <SheetLink page="settings/scrobbling" title="Scrobbling" icon="clock.arrow.circlepath" value={scrobblingValue} />
+      {settings && <SheetLink page="settings/privacy" title="Privacy" icon="hand.raised" value={privacySummary(settings)} />}
+      {passkeysAvailable && <SheetLink page="settings/passkeys" title="Passkeys" icon="person.badge.key" />}
+      {accountError && <ServiceError message={accountError} />}
     </Section>}
+
+    {!isExternal && <Section>
+      <SheetLink page="delete-account" title="Delete Account" icon="trash" destructive />
+    </Section>}
+  </SheetPage>;
+}
+
+/** Shown when a direct deep link opens a settings section not available for this account or device. */
+export function UnavailableSettingsPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
+  return <SheetPage title="Settings" onClose={onClose}>
+    <Section>
+      <VStack alignment="leading" spacing={4}>
+        <Text>Setting Unavailable</Text>
+        <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted)]}>This setting isn’t available for the current account or device.</Text>
+      </VStack>
+    </Section>
   </SheetPage>;
 }
 
@@ -210,11 +153,35 @@ function Choices<T extends string | number>({ title, options, value, footer, onC
   </Section>;
 }
 
+/** Streaming Quality, pushed from Settings: Wi-Fi, Cellular and Adaptive Quality. */
+export function StreamingQualityPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
+  const { settings, settingsFailure, update, errors } = useSettingsScreen();
+  const toggle = [tint(colors.accent)];
+  return <SheetPage title="Streaming Quality" onClose={onClose}>
+    {settings ? <>
+      <Section footer={<Footer>Original uses the source file when supported; High and Data Saver use less data.</Footer>}>
+        <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
+        <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
+          onChange={qualityCellular => update({ qualityCellular })} />
+      </Section>
+      <Section footer={<Footer>{adaptiveQualityNote}</Footer>}>
+        <Toggle isOn={settings.adaptiveQuality} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={toggle}>
+          <Text>Adaptive Quality</Text>
+        </Toggle>
+      </Section>
+      {errors.playback && <Section><ServiceError message={errors.playback} /></Section>}
+    </> : settingsFailure
+      ? <LoadFailure title="Couldn’t load your settings" failure={settingsFailure} />
+      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+  </SheetPage>;
+}
+
 /** Volume Normalization, pushed from Settings: how it works and the loudness it aims for, with the detail said here. */
-export function NormalizationPage() {
+export function NormalizationPage({ onClose }: { onClose?: () => void }) {
   const { settings, settingsFailure, update, errors } = useSettingsScreen();
   const boosts = useNormalizationBoosts();
-  return <SheetPage title="Volume Normalization">
+  return <SheetPage title="Volume Normalization" onClose={onClose}>
     {settings ? <>
       <Choices options={normalizationOptions} value={settings.normalization} footer={normalizationNote(boosts)}
         onChange={normalization => update({ normalization })} />
@@ -229,11 +196,11 @@ export function NormalizationPage() {
 }
 
 /** Crossfade, pushed from Settings: its length, and Smart Transitions while it is on. */
-export function CrossfadePage() {
+export function CrossfadePage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   const [smart, setSmart] = useSmartTransitionsSetting();
-  return <SheetPage title="Crossfade">
+  return <SheetPage title="Crossfade" onClose={onClose}>
     <Choices options={crossfadeOptions} value={crossfade} footer={crossfadeNote} onChange={setCrossfade} />
     {/* Beside a crossfade that is on, which they shape. */}
     {crossfade > 0 && <Section footer={<Footer>{smartTransitionsNote}</Footer>}>
@@ -286,20 +253,153 @@ export function AudioFormatPage({ onClose }: { onClose?: () => void }) {
   </SheetPage>;
 }
 
-export function PasskeysPage() {
+/** Library, pushed from Settings: server music membership, star ratings and explicit content. */
+export function LibrarySettingsPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
   const { state } = useAccount();
-  if (state.status === 'signedIn' && state.server.external) return null;
-  return <SheetPage title="Passkeys"><PasskeysSection /></SheetPage>;
+  const screen = useSettingsScreen();
+  const { settings } = screen;
+  const external = state.status === 'signedIn' ? state.server.external : undefined;
+  const isExternal = Boolean(external);
+  const showRatings = !isExternal || external?.kind === 'subsonic' || external?.kind === 'plex';
+  const toggle = [tint(colors.accent)];
+  if (!showRatings) return null;
+  return <SheetPage title="Library" onClose={onClose}>
+    {settings ? <>
+      {!isExternal && <Section footer={<Footer>Include every album on this server in your library, not only what you heart and upload.</Footer>}>
+        <Toggle isOn={settings.libraryIncludesServerMusic} onIsOnChange={screen.setLibraryIncludesServerMusic} modifiers={toggle}>
+          <Text>All Server Music</Text>
+        </Toggle>
+      </Section>}
+      <Section footer={<Footer>{external?.kind === 'plex'
+        ? 'Plex treats four or five stars as a favorite. Removing the heart clears the rating.'
+        : 'Rate songs from one to five stars in their menus.'}</Footer>}>
+        <Toggle isOn={settings.showRatings ?? false} onIsOnChange={screen.setShowRatings} modifiers={toggle}>
+          <Text>Star Ratings</Text>
+        </Toggle>
+      </Section>
+      {!isExternal && <Section footer={<Footer>{screen.explicitRestricted ? explicitRestrictedNote
+        : 'When this is off, songs marked explicit are grayed out and never play on their own.'}</Footer>}>
+        <Toggle isOn={screen.allowExplicit} onIsOnChange={screen.setAllowExplicit} modifiers={[...toggle, disabled(screen.explicitRestricted)]}>
+          <Text>Explicit Content</Text>
+        </Toggle>
+      </Section>}
+      {screen.errors.library && <Section><ServiceError message={screen.errors.library} /></Section>}
+    </> : screen.settingsFailure
+      ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
+      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+  </SheetPage>;
 }
 
-export function StoragePage() {
-  return <SheetPage title="Storage"><StorageSection /></SheetPage>;
+/** Interface, pushed from Settings: device-local appearance, player controls, tab bar and lock screen suggestions. */
+export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
+  const { state } = useAccount();
+  const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
+  const backdropStyle = useBackdropStyle();
+  const showTransportModes = useShowTransportModes();
+  const tabBarMinimizes = useTabBarMinimizes();
+  const mediaSuggestions = useMediaSuggestions();
+  const toggle = [tint(colors.accent)];
+  return <SheetPage title="Interface" onClose={onClose}>
+    {backdropStyleAvailable() && <Section title="Artwork Backdrop" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
+      <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
+        <Text>{backdropBlurLabel}</Text>
+      </Toggle>
+      {/* Only the blurred colours have a brighter way to draw. */}
+      {backdropStyle.blur && <Toggle isOn={backdropStyle.vibrant} onIsOnChange={vibrant => setBackdropStyle({ vibrant })} modifiers={toggle}>
+        <Text>{backdropVibrantLabel}</Text>
+      </Toggle>}
+    </Section>}
+    <Section title="Now Playing" footer={<Footer>{transportModesNote}</Footer>}>
+      <Toggle isOn={showTransportModes} onIsOnChange={setShowTransportModes} modifiers={toggle}>
+        <Text>{transportModesLabel}</Text>
+      </Toggle>
+    </Section>
+    {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
+      <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>
+        <Text>{tabBarMinimizeLabel}</Text>
+      </Toggle>
+    </Section>}
+    {!isExternal && mediaSuggestionsAvailable() && <Section title="Lock Screen" footer={<Footer>{mediaSuggestionsNote}</Footer>}>
+      <Toggle isOn={mediaSuggestions} onIsOnChange={setMediaSuggestions} modifiers={toggle}>
+        <Text>{mediaSuggestionsLabel}</Text>
+      </Toggle>
+    </Section>}
+  </SheetPage>;
 }
 
-export function WatchPage() {
+/** Scrobbling, pushed from Settings: ListenBrainz and Last.fm connections. */
+export function ScrobblingPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
+  const { state } = useAccount();
+  const screen = useSettingsScreen();
+  const lastFm = screen.lastFm;
+  if (state.status === 'signedIn' && state.server.external) return null;
+  const loaded = screen.scrobblingLoaded || Boolean(screen.listenBrainz || lastFm);
+  const anyVisible = Boolean(screen.listenBrainz || lastFm?.available || (lastFm && !lastFm.available && screen.isAdmin));
+  return <SheetPage title="Scrobbling" onClose={onClose}>
+    {screen.scrobblingFailure && !loaded && <LoadFailure title="Couldn’t load scrobbling" failure={screen.scrobblingFailure} />}
+    {!loaded && !screen.scrobblingFailure && <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+    {loaded && !anyVisible && <Section><Footer>No scrobbling services are set up on this server.</Footer></Section>}
+    {screen.listenBrainz && <ListenBrainzSection service={screen.listenBrainz} enabled={screen.scrobbleEnabled(screen.listenBrainz)}
+      busy={screen.connectingListenBrainz} error={screen.errors.listenbrainz} onConnect={screen.connectListenBrainz}
+      onToggle={enabled => screen.setScrobbling('listenbrainz', enabled)} onDisconnect={() => screen.disconnect('listenbrainz')} />}
+    {/* Without the server's Last.fm key there is nothing to connect; only an admin can add one. */}
+    {lastFm?.available && <Section title="Last.fm" footer={<Footer>{scrobbleFooter(lastFm, screen.scrobbleEnabled(lastFm))}</Footer>}>
+      <ServiceStatus service={lastFm} enabled={screen.scrobbleEnabled(lastFm)} onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />
+      {lastFm.connected && !lastFm.needsAttention
+        ? <Button label="Disconnect" role="destructive" onPress={() => screen.disconnect('lastfm')} />
+        : <Button label={lastFm.connected ? 'Connect Again' : 'Connect'} onPress={screen.connectLastFm} />}
+      {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
+    </Section>}
+    {lastFm && !lastFm.available && screen.isAdmin && <Section title="Last.fm" footer={<Footer>{lastFmAdminNote}</Footer>}>
+      <Text modifiers={[foregroundStyle(colors.muted)]}>Not Configured</Text>
+    </Section>}
+  </SheetPage>;
+}
+
+/** Privacy, pushed from Settings: listening activity and Subsonic now playing sharing. */
+export function PrivacyPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
+  const { state } = useAccount();
+  const screen = useSettingsScreen();
+  const { settings } = screen;
+  const toggle = [tint(colors.accent)];
+  if (state.status === 'signedIn' && state.server.external) return null;
+  return <SheetPage title="Privacy" onClose={onClose}>
+    {settings ? <>
+      <Section footer={<Footer>{shareActivityNote}</Footer>}>
+        <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={toggle}>
+          <Text>Listening Activity</Text>
+        </Toggle>
+      </Section>
+      <Section footer={<Footer>{shareNowPlayingNote}</Footer>}>
+        <Toggle isOn={settings.shareNowPlaying ?? false} onIsOnChange={screen.setShareNowPlaying} modifiers={toggle}>
+          <Text>Now Playing in Other Apps</Text>
+        </Toggle>
+      </Section>
+      {screen.errors.privacy && <Section><ServiceError message={screen.errors.privacy} /></Section>}
+    </> : screen.settingsFailure
+      ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
+      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+  </SheetPage>;
+}
+
+export function PasskeysPage({ onClose }: { onClose?: () => void }) {
   const { state } = useAccount();
   if (state.status === 'signedIn' && state.server.external) return null;
-  return <SheetPage title="Apple Watch"><WatchSection /></SheetPage>;
+  return <SheetPage title="Passkeys" onClose={onClose}><PasskeysSection /></SheetPage>;
+}
+
+export function StoragePage({ onClose }: { onClose?: () => void }) {
+  return <SheetPage title="Storage" onClose={onClose}><StorageSection /></SheetPage>;
+}
+
+export function WatchPage({ onClose }: { onClose?: () => void }) {
+  const { state } = useAccount();
+  if (state.status === 'signedIn' && state.server.external) return null;
+  return <SheetPage title="Apple Watch" onClose={onClose}><WatchSection /></SheetPage>;
 }
 
 /**
@@ -309,11 +409,10 @@ export function WatchPage() {
 function ServiceStatus({ service, enabled, onToggle }: { service: ScrobbleService; enabled: boolean; onToggle: (enabled: boolean) => void }) {
   const colors = useColors();
   const warning = service.needsAttention || Boolean(service.lastError);
-  const title = <Text>Scrobbling</Text>;
   const detail = <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(warning ? colors.danger : colors.muted)]}>{scrobbleDetail(service)}</Text>;
-  if (!service.connected) return <VStack alignment="leading" spacing={2}>{title}{detail}</VStack>;
+  if (!service.connected) return <VStack alignment="leading" spacing={2}><Text>Status</Text>{detail}</VStack>;
   return <Toggle isOn={enabled} onIsOnChange={onToggle} modifiers={[tint(colors.accent), accessibilityLabel(`Scrobble to ${serviceNames[service.target]}`)]}>
-    {title}
+    <Text>Scrobbling</Text>
     {detail}
   </Toggle>;
 }

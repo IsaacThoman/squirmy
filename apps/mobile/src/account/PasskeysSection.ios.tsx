@@ -56,7 +56,7 @@ export function PasskeysSection() {
 
   const failed = security.isError || (security.isPending && security.fetchStatus === 'paused');
 
-  return <Section title="Passkeys">
+  return <Section footer={<Text modifiers={[foregroundStyle(colors.muted)]}>Use Face ID, Touch ID or your device passcode to sign in without a password.</Text>}>
     {failed && <Button label="Couldn’t load passkeys. Try again" onPress={() => void security.refetch()} />}
     {!failed && security.isPending && <ProgressView />}
     {security.data?.passkeys.map(passkey => <VStack key={passkey.id} alignment="leading" spacing={6}>

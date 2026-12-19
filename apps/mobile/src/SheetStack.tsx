@@ -2,8 +2,8 @@ import {
   Button, Form, Group, Host, HStack, Image, NavigationDestination, NavigationLink, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, lineLimit, listRowBackground, listSectionSpacing, navigationTitle,
-  onGeometryChange, scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
+  accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, layoutPriority, lineLimit, listRowBackground,
+  listSectionSpacing, navigationTitle, onGeometryChange, scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
@@ -144,8 +144,8 @@ export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value
     {icon && <HStack modifiers={[frame({ width: 26 })]}>
       <Symbol name={icon} size={19} color={destructive ? colors.danger : colors.muted} />
     </HStack>}
-    <VStack alignment="leading" spacing={2}>
-      <Text modifiers={[font({ textStyle: 'body' }), foregroundStyle(destructive ? colors.danger : colors.text)]}>{title}</Text>
+    <VStack alignment="leading" spacing={2} modifiers={stacked ? [] : [layoutPriority(1)]}>
+      <Text modifiers={[font({ textStyle: 'body' }), foregroundStyle(destructive ? colors.danger : colors.text), ...(stacked ? [] : [lineLimit(1)])]}>{title}</Text>
       {subtitle && <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted)]}>{subtitle}</Text>}
       {stacked && valueText}
     </VStack>
@@ -156,9 +156,11 @@ export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value
 }
 
 /** A row that pushes `page` inside the sheet, with the system's chevron. */
-export function SheetLink({ page, title, icon, value }: { page: string; title: string; icon?: string; value?: string }) {
+export function SheetLink({ page, title, subtitle, icon, value, destructive }: {
+  page: string; title: string; subtitle?: string; icon?: string; value?: string; destructive?: boolean;
+}) {
   return <NavigationLink value={page}>
-    <SheetRowLabel title={title} icon={icon} value={value} />
+    <SheetRowLabel title={title} subtitle={subtitle} icon={icon} value={value} destructive={destructive} />
   </NavigationLink>;
 }
 

@@ -9,9 +9,9 @@ export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void; s
 // The words the shared labels capitalise in Apple's title case that are plain words, not names:
 // "Liked Songs", a playlist's or a sign-in provider's name keep theirs.
 const plainWords = new Set([
-  'Account', 'Activity', 'Add', 'Again', 'Album', 'All', 'Another', 'Anyway', 'Boost', 'Browser', 'Cache', 'Code', 'Content',
-  'Device', 'Download', 'Downloads', 'Edge', 'Equalizer', 'History', 'In', 'Limit', 'Listening', 'Loudness', 'Night', 'Out', 'Passkey',
-  'Playlist', 'Quality', 'Reducer', 'Repeat', 'Rules', 'Saver', 'Second', 'Seconds', 'Song', 'Speaker', 'Transitions', 'Up', 'Upload', 'Uploads',
+  'Account', 'Activity', 'Add', 'Again', 'Album', 'All', 'Another', 'Anyway', 'Apps', 'Attention', 'Boost', 'Browser', 'Cache', 'Code', 'Content',
+  'Device', 'Download', 'Downloads', 'Edge', 'Equalizer', 'Format', 'History', 'In', 'Limit', 'Listening', 'Loudness', 'Night', 'Normalization', 'Only', 'Out', 'Passkey',
+  'Playlist', 'Quality', 'Reducer', 'Repeat', 'Rules', 'Saver', 'Second', 'Seconds', 'Sharing', 'Song', 'Speaker', 'Streaming', 'Transitions', 'Up', 'Upload', 'Uploads',
 ]);
 
 /**

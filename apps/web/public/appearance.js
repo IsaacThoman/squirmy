@@ -10,7 +10,7 @@
   var dark = saved.mode === 'dark' || (saved.mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
   // The default theme's backgrounds, as in index.css; another theme's are in its saved stylesheet.
-  var background = dark ? '#1d1929' : '#fbf9ff'
+  var background = dark ? '#0d0d0f' : '#ffffff'
   if (typeof saved.css === 'string' && saved.css) {
     var style = document.createElement('style')
     style.id = 'squirmy-color-theme'

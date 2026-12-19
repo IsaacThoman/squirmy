@@ -97,7 +97,7 @@ const panelTitles = () => within(settings()).getAllByRole('heading', { level: 2 
 
 afterEach(() => {
   setAppearanceMode('system')
-  setColorTheme('squirmy')
+  setColorTheme('pulpo')
   localStorage.clear()
   reloadAudioSettings()
 })
@@ -436,12 +436,12 @@ describe('SettingsDialog', () => {
     const mode = (name: string) => within(screen.getByRole('group', { name: 'Theme' })).getByRole('button', { name })
     const theme = (name: string) => within(screen.getByRole('group', { name: 'Color theme' })).getByRole('button', { name })
 
-    it('starts on System and the Squirmy theme', () => {
+    it('starts on System and the Pulpo theme', () => {
       renderSettings({ section: 'appearance' })
       expect(within(screen.getByRole('group', { name: 'Theme' })).getAllByRole('button').map(button => button.textContent)).toEqual(['Light', 'Dark', 'System'])
       expect(mode('System')).toHaveAttribute('aria-pressed', 'true')
-      expect(within(screen.getByRole('group', { name: 'Color theme' })).getAllByRole('button').map(button => button.textContent)).toEqual(['Squirmy', 'Pulpo', 'Ocean', 'Forest', 'Ember'])
-      expect(theme('Squirmy')).toHaveAttribute('aria-pressed', 'true')
+      expect(within(screen.getByRole('group', { name: 'Color theme' })).getAllByRole('button').map(button => button.textContent)).toEqual(['Pulpo', 'Squirmy', 'Ocean', 'Forest', 'Ember'])
+      expect(theme('Pulpo')).toHaveAttribute('aria-pressed', 'true')
       expect(theme('Ocean')).toHaveAttribute('aria-pressed', 'false')
     })
 
@@ -451,13 +451,13 @@ describe('SettingsDialog', () => {
       expect(root).toHaveClass('dark')
       expect(mode('Dark')).toHaveAttribute('aria-pressed', 'true')
       expect(mode('System')).toHaveAttribute('aria-pressed', 'false')
-      expect(saved()).toMatchObject({ mode: 'dark', theme: 'squirmy' })
+      expect(saved()).toMatchObject({ mode: 'dark', theme: 'pulpo' })
 
       await userEvent.click(mode('Light'))
       expect(root).not.toHaveClass('dark')
       expect(mode('Light')).toHaveAttribute('aria-pressed', 'true')
       expect(mode('Dark')).toHaveAttribute('aria-pressed', 'false')
-      expect(saved()).toMatchObject({ mode: 'light', theme: 'squirmy' })
+      expect(saved()).toMatchObject({ mode: 'light', theme: 'pulpo' })
     })
 
     it('changes the color theme, and goes back to the default one', async () => {
@@ -465,12 +465,12 @@ describe('SettingsDialog', () => {
       await userEvent.click(theme('Ocean'))
       expect(themeStyle()).toHaveTextContent(colorThemeStylesheet(findColorTheme('ocean')), { normalizeWhitespace: false })
       expect(theme('Ocean')).toHaveAttribute('aria-pressed', 'true')
-      expect(theme('Squirmy')).toHaveAttribute('aria-pressed', 'false')
+      expect(theme('Pulpo')).toHaveAttribute('aria-pressed', 'false')
       expect(saved()).toMatchObject({ mode: 'system', theme: 'ocean' })
 
-      await userEvent.click(theme('Squirmy'))
+      await userEvent.click(theme('Pulpo'))
       expect(themeStyle()).not.toBeInTheDocument()
-      expect(theme('Squirmy')).toHaveAttribute('aria-pressed', 'true')
+      expect(theme('Pulpo')).toHaveAttribute('aria-pressed', 'true')
     })
 
     it('keeps the color theme when the mode changes', async () => {

@@ -3,7 +3,7 @@ import { StyleSheet, useWindowDimensions, View, type ScrollView, type StyleProp,
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  AppBarTitle, Button, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, MaterialShape, SectionHeader, Switch, Text, TopAppBar, gutter,
+  AppBarTitle, Button, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, MaterialShape, SectionHeader, Switch, Text, TopAppBar, gutter, haptics,
   useAppBarScroll, useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
 } from '../material';
 import { sentenceCase } from '../dialogButtons';
@@ -91,19 +91,70 @@ export function ChoiceItem<T extends string | number>({ headline: label, options
   </>;
 }
 
-/** An on/off setting: the whole row toggles it, as the switch at its end does. */
-export function SwitchItem({ headline: label, supporting, value, onChange, disabled, segment }: {
+/** A row that opens a subpage of Settings: its icon, name and current summary under it. */
+export function NavigationItem({ headline: label, supporting, preserveSupportingCase = false, icon, onPress, segment, accessibilityLabel }: {
   headline: string;
   supporting?: string | null;
+  /** Keep user-authored names (such as EQ profiles) exactly as written. */
+  preserveSupportingCase?: boolean;
+  icon?: string;
+  onPress: () => void;
+  accessibilityLabel?: string;
+} & Segment) {
+  const colors = useM3Colors();
+  const headline = sentenceCase(label);
+  const detail = supporting ? (preserveSupportingCase ? supporting : sentenceCase(supporting)) : undefined;
+  return <ListItem headline={headline} headlineLines={0} supporting={detail} supportingLines={0} segment={segment}
+    accessibilityLabel={accessibilityLabel ?? (detail ? `${headline}, ${detail}` : headline)}
+    leading={icon ? { icon, color: colors.onSurfaceVariant } : undefined} onPress={onPress} />;
+}
+
+/** An inline selectable choice row on a dedicated settings page, announced as a radio option. */
+export function RadioItem({ headline: label, supporting, selected, onPress, segment }: {
+  headline: string;
+  supporting?: string | null;
+  selected: boolean;
+  onPress: () => void;
+} & Segment) {
+  const colors = useM3Colors();
+  const headline = sentenceCase(label);
+  const detail = supporting ? sentenceCase(supporting) : undefined;
+  return <ListItem headline={headline} headlineLines={0} supporting={detail} supportingLines={0} segment={segment}
+    selected={selected} accessibilityRole="radio"
+    accessibilityLabel={detail ? `${headline}, ${detail}` : headline}
+    trailing={selected ? <Icon name="checkmark" size={22} color={colors.onSecondaryContainer} /> : undefined}
+    onPress={() => {
+      if (!selected) haptics.segmentTick();
+      onPress();
+    }} />;
+}
+
+/** An on/off setting: exposed as one logical switch to TalkBack, toggled from anywhere on the row. */
+export function SwitchItem({ headline: label, supporting, icon, value, onChange, disabled, segment }: {
+  headline: string;
+  supporting?: string | null;
+  icon?: string;
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
 } & Segment) {
+  const colors = useM3Colors();
   const headline = sentenceCase(label);
-  return <ListItem headline={headline} headlineLines={0} supporting={supporting && sentenceCase(supporting)} supportingLines={0} segment={segment} disabled={disabled}
-    accessibilityLabel={headline}
-    trailing={<Switch value={value} disabled={disabled} onValueChange={onChange} accessibilityLabel={headline} />}
-    onPress={disabled ? undefined : () => onChange(!value)} />;
+  const detail = supporting ? sentenceCase(supporting) : undefined;
+  const toggle = () => {
+    if (disabled) return;
+    const next = !value;
+    (next ? haptics.toggleOn : haptics.toggleOff)();
+    onChange(next);
+  };
+  return <ListItem headline={headline} headlineLines={0} supporting={detail} supportingLines={0} segment={segment} disabled={disabled}
+    leading={icon ? { icon, color: colors.onSurfaceVariant } : undefined}
+    accessibilityRole="switch" checked={value}
+    accessibilityLabel={detail ? `${headline}, ${detail}` : headline}
+    trailing={<View importantForAccessibility="no-hide-descendants" pointerEvents="none">
+      <Switch value={value} disabled={disabled} onValueChange={onChange} />
+    </View>}
+    onPress={disabled ? undefined : toggle} />;
 }
 
 /** A label and its value, read only (what is used, who is signed in). */
