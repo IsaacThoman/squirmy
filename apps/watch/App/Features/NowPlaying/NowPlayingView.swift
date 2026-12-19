@@ -368,7 +368,9 @@ struct NowPlayingView: View {
       }
     }
     .overlay {
-      if let current, current.durationMs > 0 { SeekElement(ticking: app.playingNow && !dimmed) }
+      if let current, current.durationMs > 0 {
+        SeekElement(duration: Double(current.durationMs), ticking: voiceOver && app.playingNow && !dimmed)
+      }
     }
     .scaleEffect(arrived || reduceMotion ? 1 : 0.78)
   }
@@ -1108,21 +1110,21 @@ private struct PlayRing: View {
 private struct SeekElement: View {
   @Environment(AppModel.self) private var app
 
+  let duration: Double
   let ticking: Bool
 
   var body: some View {
-    let duration = Double(app.snapshot.session.current?.durationMs ?? 0)
     Group {
       if ticking {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in element(position: app.positionMs(), duration: duration) }
+        TimelineView(.periodic(from: .now, by: 1)) { _ in element(position: app.positionMs()) }
       } else {
-        element(position: app.positionMs(), duration: duration)
+        element(position: app.positionMs())
       }
     }
     .allowsHitTesting(false)
   }
 
-  private func element(position: Double, duration: Double) -> some View {
+  private func element(position: Double) -> some View {
     Color.clear
       .accessibilityElement()
       .accessibilityLabel("Position")
@@ -1130,9 +1132,10 @@ private struct SeekElement: View {
       .accessibilityHint("Swipe up or down to move fifteen seconds")
       .accessibilityAddTraits(ticking ? .updatesFrequently : [])
       .accessibilityAdjustableAction { direction in
+        let current = app.positionMs()
         switch direction {
-        case .increment: app.seek(to: min(max(0, duration - 1000), position + 15_000))
-        case .decrement: app.seek(to: max(0, position - 15_000))
+        case .increment: app.seek(to: min(max(0, duration - 1000), current + 15_000))
+        case .decrement: app.seek(to: max(0, current - 15_000))
         @unknown default: break
         }
       }

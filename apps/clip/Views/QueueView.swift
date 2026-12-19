@@ -104,12 +104,13 @@ struct JamQueueRow: View {
   let list: UpcomingList
   let browse: (JamPage?) -> Void
   @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var trackStore: JamTrackStore
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    let track = client.summary(entry)
+    let track = trackStore.summary(entry)
     let available = entry.isPlayable && track?.playableInJam != false
-    let added = list == .manual ? client.live?.members.first { $0.userId == entry.addedBy }?.name : nil
+    let added = list == .manual ? live.members.first { $0.userId == entry.addedBy }?.name : nil
     let subtitle = !available ? "Unavailable" : entry.state == .preparing ? "Preparing song…" : track?.artistCredit
     HStack(spacing: 0) {
       Button { client.send(.playQueueEntry(entryId: entry.id)) } label: {
