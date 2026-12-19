@@ -1,12 +1,13 @@
 package com.squirmy.audio
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.provider.Settings
 import android.view.Choreographer
-import android.view.View
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 
@@ -30,6 +31,7 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
     set(value) {
       if (field == value) return
       field = value
+      if (scheduled) setObserving(moving())
       schedule()
     }
 
@@ -38,7 +40,7 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
     set(value) {
       if (field == value) return
       field = value
-      schedule()
+      if (value) stopLoop() else schedule()
     }
 
   var color = 0xFF000000.toInt()
@@ -59,6 +61,8 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
   private val motion = PlayingBarsMotion()
   private var lastNanos = 0L
   private var scheduled = false
+  private var observing = false
+  private var animatorsOffLegacy = false
   private val frame = Choreographer.FrameCallback { nanos -> onFrame(nanos) }
 
   init {
@@ -68,23 +72,43 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
 
   /** The system's animations are off (the closest Android has to Reduce Motion). */
   private fun stillMotion(): Boolean =
-    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) !ValueAnimator.areAnimatorsEnabled()
+    else animatorsOffLegacy
 
   private fun moving() = playing && !stillMotion()
+
+  private fun setObserving(active: Boolean) {
+    if (observing == active) return
+    observing = active
+    if (active) Spectrum.addObserver() else Spectrum.removeObserver()
+  }
+
+  private fun stopLoop() {
+    if (scheduled) {
+      Choreographer.getInstance().removeFrameCallback(frame)
+      scheduled = false
+    }
+    setObserving(false)
+  }
 
   private fun schedule() {
     if (scheduled || covered || !isAttachedToWindow || !isShown) return
     scheduled = true
+    setObserving(moving())
     lastNanos = 0L
     Choreographer.getInstance().postFrameCallback(frame)
   }
 
   private fun onFrame(nanos: Long) {
     scheduled = false
-    if (covered || !isAttachedToWindow || !isShown) return
+    if (covered || !isAttachedToWindow || !isShown) {
+      setObserving(false)
+      return
+    }
     val seconds = if (lastNanos == 0L) 0.0 else (nanos - lastNanos) / 1e9
     lastNanos = nanos
-    val input = if (!moving()) PlayingBarsMotion.Input.Rest else {
+    val isMoving = moving()
+    val input = if (!isMoving) PlayingBarsMotion.Input.Rest else {
       val now = System.nanoTime()
       Spectrum.levels(now)?.let { PlayingBarsMotion.Input.Audio(it) } ?: PlayingBarsMotion.Input.Synthetic(now / 1e9)
     }
@@ -92,24 +116,30 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
     invalidate()
     if (!still) {
       scheduled = true
+      setObserving(isMoving)
       Choreographer.getInstance().postFrameCallback(frame)
+    } else {
+      setObserving(false)
     }
   }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      animatorsOffLegacy =
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
     schedule()
   }
 
   override fun onDetachedFromWindow() {
-    Choreographer.getInstance().removeFrameCallback(frame)
-    scheduled = false
+    stopLoop()
     super.onDetachedFromWindow()
   }
 
   override fun onVisibilityAggregated(isVisible: Boolean) {
     super.onVisibilityAggregated(isVisible)
-    if (isVisible) schedule()
+    if (isVisible) schedule() else stopLoop()
   }
 
   override fun onDraw(canvas: Canvas) {

@@ -9,6 +9,7 @@ import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -36,6 +37,8 @@ class SquirmyMediaService : MediaLibraryService() {
   private lateinit var player: SessionPlayer
 
   private var resumeRoot: ReactSurface? = null
+  @Volatile internal var hasResumeRoot: Boolean = false
+    private set
 
   private val main = Handler(Looper.getMainLooper())
   private val cancelResume = Runnable { if (engine.resuming) stopResumeRoot() }
@@ -46,7 +49,7 @@ class SquirmyMediaService : MediaLibraryService() {
     if (resumeRoot == null) return
     val account = engine.recent.account
     val id = engine.shownEntryId()
-    if (account != null && id != null && (engine.resuming || engine.player.playWhenReady)) {
+    if (account != null && id != null && (engine.resuming || engine.existingPlayer?.playWhenReady == true)) {
       engine.activityResume = mapOf("account" to account, "entryId" to id)
     }
     stopResumeRoot()
@@ -55,6 +58,7 @@ class SquirmyMediaService : MediaLibraryService() {
   internal fun stopResumeRoot() {
     main.removeCallbacks(cancelResume)
     engine.resuming = false
+    hasResumeRoot = false
     resumeRoot?.stop()
     resumeRoot = null
     player.refresh()
@@ -153,6 +157,7 @@ class SquirmyMediaService : MediaLibraryService() {
           putString("entryId", item.mediaId)
         }
         engine.resuming = true
+        hasResumeRoot = true
         player.refresh()
         main.postDelayed(cancelResume, 30_000)
         resumeRoot = host.createSurface(this@SquirmyMediaService, "SquirmyMediaResume", request).also { it.start() }
@@ -176,11 +181,40 @@ class SquirmyMediaService : MediaLibraryService() {
   ).build()
 }
 
-/** A stable session player even when an overlap promotes the other ExoPlayer. */
+/** Lightweight placeholder until the engine creates its first ExoPlayer deck. */
 @UnstableApi
-private class SessionPlayer(private val engine: AndroidAudioEngine) : ForwardingSimpleBasePlayer(engine.player) {
+private class IdleSessionPlayer(looper: Looper = Looper.getMainLooper()) : SimpleBasePlayer(looper) {
+  private val idleCommands = Player.Commands.Builder()
+    .addAll(
+      Player.COMMAND_PLAY_PAUSE,
+      Player.COMMAND_PREPARE,
+      Player.COMMAND_STOP,
+      Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+      Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+      Player.COMMAND_SEEK_BACK,
+      Player.COMMAND_SEEK_FORWARD,
+      Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+      Player.COMMAND_GET_TIMELINE,
+      Player.COMMAND_GET_METADATA,
+      Player.COMMAND_GET_AUDIO_ATTRIBUTES,
+      Player.COMMAND_GET_TRACKS,
+      Player.COMMAND_RELEASE,
+    )
+    .build()
+
+  override fun getState(): State = State.Builder()
+    .setAvailableCommands(idleCommands)
+    .build()
+}
+
+/** A stable session player even before a deck exists or when an overlap promotes the other ExoPlayer. */
+@UnstableApi
+private class SessionPlayer(private val engine: AndroidAudioEngine) :
+  ForwardingSimpleBasePlayer(engine.existingPlayer ?: IdleSessionPlayer()) {
   fun refresh() {
-    setPlayer(engine.player)
+    engine.existingPlayer?.let { target ->
+      if (getPlayer() !== target) setPlayer(target)
+    }
     invalidateState()
   }
 
