@@ -1,41 +1,62 @@
 import { getMaterialColors, isDynamicColorAvailable } from '@expo/ui/jetpack-compose';
 import type { Artwork } from '@squirmy/contracts';
 import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { AppState } from 'react-native';
-import { PaletteOverride, useAppearance, type Palettes } from '../theme';
+import { Appearance, AppState } from 'react-native';
+import { PaletteOverride, useAppearance, type Palette, type Palettes } from '../theme';
 import { appPalette, artworkPalette } from './palette';
 import { chromeSurfaces } from './chromeColors';
+import { cachedPageMesh } from './coverPalette';
 import { chromeRecolour, RecolourContext, type ChromeChange } from './easedColor';
 import { artworkSeed, brandSeed, fromSystem, schemeFromSeed, type M3Colors } from './scheme';
 
 /** Where the scheme came from: the wallpaper (Material You), Squirmy's purple, or a cover. */
 export type SchemeSource = 'wallpaper' | 'brand' | 'artwork';
-type SchemePair = { light: M3Colors; dark: M3Colors; source: SchemeSource };
+type SchemePair = { readonly light: M3Colors; readonly dark: M3Colors; readonly source: SchemeSource };
 
 const SchemeContext = createContext<SchemePair | null>(null);
 
-function systemSchemes(): SchemePair {
-  if (!isDynamicColorAvailable) {
-    return { light: schemeFromSeed(brandSeed, false), dark: schemeFromSeed(brandSeed, true), source: 'brand' };
-  }
+function lazyPair(source: SchemeSource, getLight: () => M3Colors, getDark: () => M3Colors): SchemePair {
+  let light: M3Colors | undefined;
+  let dark: M3Colors | undefined;
   return {
-    light: fromSystem(getMaterialColors({ scheme: 'light' }), false),
-    dark: fromSystem(getMaterialColors({ scheme: 'dark' }), true),
-    source: 'wallpaper',
+    source,
+    get light() { return (light ??= getLight()); },
+    get dark() { return (dark ??= getDark()); },
   };
 }
 
-const samePair = (a: SchemePair, b: SchemePair) =>
-  a.source === b.source && a.light.primary === b.light.primary && a.light.surface === b.light.surface
-  && a.dark.primary === b.dark.primary && a.dark.tertiary === b.dark.tertiary;
+function systemSchemes(): SchemePair {
+  if (!isDynamicColorAvailable) {
+    return lazyPair('brand', () => schemeFromSeed(brandSeed, false), () => schemeFromSeed(brandSeed, true));
+  }
+  return lazyPair(
+    'wallpaper',
+    () => fromSystem(getMaterialColors({ scheme: 'light' }), false),
+    () => fromSystem(getMaterialColors({ scheme: 'dark' }), true),
+  );
+}
+
+function samePair(a: SchemePair, b: SchemePair, dark: boolean): boolean {
+  if (a.source !== b.source) return false;
+  if (a.source === 'brand') return true;
+  const x = dark ? a.dark : a.light;
+  const y = dark ? b.dark : b.light;
+  return x.primary === y.primary && x.surface === y.surface && x.tertiary === y.tertiary;
+}
 
 const palettesFor = new WeakMap<SchemePair, Palettes>();
 function palettes(pair: SchemePair): Palettes {
   let made = palettesFor.get(pair);
   if (!made) {
+    let light: Palette | undefined;
+    let dark: Palette | undefined;
+    let lightArtwork: Palette | undefined;
+    let darkArtwork: Palette | undefined;
     made = {
-      light: appPalette(pair.light, false), dark: appPalette(pair.dark, true),
-      lightArtwork: artworkPalette(pair.light, false), darkArtwork: artworkPalette(pair.dark, true),
+      get light() { return (light ??= appPalette(pair.light, false)); },
+      get dark() { return (dark ??= appPalette(pair.dark, true)); },
+      get lightArtwork() { return (lightArtwork ??= artworkPalette(pair.light, false)); },
+      get darkArtwork() { return (darkArtwork ??= artworkPalette(pair.dark, true)); },
     };
     palettesFor.set(pair, made);
   }
@@ -52,11 +73,14 @@ export function MaterialThemeProvider({ children }: { children: ReactNode }) {
   const [pair, setPair] = useState(systemSchemes);
   const [pages] = useState(createPageSchemes);
   const [chrome] = useState(createChrome);
+  const dark = useAppearance() === 'dark';
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
   useEffect(() => {
     const subscription = AppState.addEventListener('change', next => {
       if (next !== 'active') return;
       const fresh = systemSchemes();
-      setPair(current => samePair(current, fresh) ? current : fresh);
+      setPair(current => samePair(current, fresh, darkRef.current) ? current : fresh);
     });
     return () => subscription.remove();
   }, []);
@@ -154,7 +178,7 @@ export function useShownPageSeed(sheets = false): string | null {
  */
 export function ShownPageScheme({ sheet = false, children }: { sheet?: boolean; children: ReactNode }) {
   const seed = useShownPageSeed(sheet);
-  const parent = use(SchemeContext) ?? fallback;
+  const parent = use(SchemeContext) ?? getFallback();
   const pair = seed && parent.source !== 'artwork' ? contentPair(seed) : parent;
   return <SchemeLayer pair={pair}>{children}</SchemeLayer>;
 }
@@ -286,12 +310,17 @@ function chromePair(parent: SchemePair, page: ChromePage | null, dark: boolean):
   if (!page || (!page.seed && !page.ground)) return parent;
   const base = page.seed ? contentPair(page.seed) : parent;
   if (!page.ground) return base;
-  const key = `${page.seed ?? `app:${parent.light.primary}|${parent.dark.primary}`}|${page.ground}|${dark ? 'd' : 'l'}`;
+  const activeParent = dark ? parent.dark : parent.light;
+  const key = `${page.seed ?? `app:${activeParent.primary}`}|${page.ground}|${dark ? 'd' : 'l'}`;
   let pair = chromePairs.get(key);
   if (!pair) {
     const colors = dark ? base.dark : base.light;
     const tinted = { ...colors, ...chromeSurfaces(page.ground, colors, dark) };
-    pair = { ...base, light: dark ? base.light : tinted, dark: dark ? tinted : base.dark };
+    pair = lazyPair(
+      base.source,
+      dark ? () => base.light : () => tinted,
+      dark ? () => tinted : () => base.dark,
+    );
     if (chromePairs.size >= 48) chromePairs.delete(chromePairs.keys().next().value!);
     chromePairs.set(key, pair);
   }
@@ -305,7 +334,7 @@ function chromePair(parent: SchemePair, page: ChromePage | null, dark: boolean):
 export function ChromeScheme({ children }: { children: ReactNode }) {
   const page = useChromePageInFront();
   const change = useChromeChange();
-  const parent = use(SchemeContext) ?? fallback;
+  const parent = use(SchemeContext) ?? getFallback();
   const dark = useAppearance() === 'dark';
   return <RecolourContext value={chromeRecolour[change]}>
     <SchemeLayer pair={chromePair(parent, page, dark)}>{children}</SchemeLayer>
@@ -315,7 +344,7 @@ export function ChromeScheme({ children }: { children: ReactNode }) {
 /** The bottom chrome's colours, for Now Playing growing out of the mini-player. */
 export function useChromeColors(): M3Colors {
   const page = useChromePageInFront();
-  const parent = use(SchemeContext) ?? fallback;
+  const parent = use(SchemeContext) ?? getFallback();
   const dark = useAppearance() === 'dark';
   const pair = chromePair(parent, page, dark);
   return dark ? pair.dark : pair.light;
@@ -325,7 +354,11 @@ const contentPairs = new Map<string, SchemePair>();
 function contentPair(seed: string): SchemePair {
   let pair = contentPairs.get(seed);
   if (!pair) {
-    pair = { light: schemeFromSeed(seed, false, 'content'), dark: schemeFromSeed(seed, true, 'content'), source: 'artwork' };
+    pair = lazyPair(
+      'artwork',
+      () => schemeFromSeed(seed, false, 'content'),
+      () => schemeFromSeed(seed, true, 'content'),
+    );
     if (contentPairs.size >= 48) contentPairs.delete(contentPairs.keys().next().value!);
     contentPairs.set(seed, pair);
   }
@@ -333,13 +366,20 @@ function contentPair(seed: string): SchemePair {
 }
 
 /**
- * Works out a cover's scheme ahead of the page that will take it (a finger has landed on its tile),
- * so the page's first render finds it made: deriving the seed and both schemes of a cover not seen
- * yet takes 10–30 ms of JavaScript on an emulator, on the way to the push's first frame.
+ * Works out a cover's scheme (and optionally its backdrop mesh) ahead of the page that will take
+ * it (a finger has landed on its tile), so the page's first render finds the active appearance
+ * cached rather than solving it on the way to the push's first frame.
  */
-export function prepareContentScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined): void {
+export function prepareContentScheme(
+  artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined,
+  options?: { dark?: boolean; mesh?: boolean },
+): void {
   const seed = artworkSeed(artwork);
-  if (seed) contentPair(seed);
+  if (!seed) return;
+  const dark = options?.dark ?? Appearance?.getColorScheme?.() === 'dark';
+  const pair = contentPair(seed);
+  const colors = dark ? pair.dark : pair.light;
+  if (options?.mesh) cachedPageMesh(artwork?.thumbhash, colors, dark);
 }
 
 /**
@@ -349,22 +389,25 @@ export function prepareContentScheme(artwork: Pick<Artwork, 'thumbhash' | 'color
  */
 export function ContentScheme({ artwork, children }: { artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined; children: ReactNode }) {
   const seed = artworkSeed(artwork);
-  const parent = use(SchemeContext) ?? fallback;
+  const parent = use(SchemeContext) ?? getFallback();
   return <SchemeLayer pair={seed ? contentPair(seed) : parent}>{children}</SchemeLayer>;
 }
 
-const fallback: SchemePair = { light: schemeFromSeed(brandSeed, false), dark: schemeFromSeed(brandSeed, true), source: 'brand' };
+let fallbackPair: SchemePair | null = null;
+function getFallback(): SchemePair {
+  return (fallbackPair ??= lazyPair('brand', () => schemeFromSeed(brandSeed, false), () => schemeFromSeed(brandSeed, true)));
+}
 
 /** The scheme in effect here, for the current appearance. */
 export function useM3Scheme(): { colors: M3Colors; dark: boolean; source: SchemeSource } {
-  const pair = use(SchemeContext) ?? fallback;
+  const pair = use(SchemeContext) ?? getFallback();
   const dark = useAppearance() === 'dark';
   return useMemo(() => ({ colors: dark ? pair.dark : pair.light, dark, source: pair.source }), [dark, pair]);
 }
 
 /** Every Material 3 colour role in effect here (the app's scheme, or a cover's inside `ContentScheme`). */
 export function useM3Colors(): M3Colors {
-  const pair = use(SchemeContext) ?? fallback;
+  const pair = use(SchemeContext) ?? getFallback();
   return useAppearance() === 'dark' ? pair.dark : pair.light;
 }
 

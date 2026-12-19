@@ -58,12 +58,16 @@ export const brandSeed = '#5B439E';
  */
 export type SchemeVariant = 'tonalSpot' | 'content';
 
+const dynamicColors = MaterialDynamicColors as unknown as Record<M3Role, { getArgb(s: DynamicScheme): number } | undefined>;
+
+function resolveRole(scheme: DynamicScheme, role: M3Role): string {
+  const color = dynamicColors[role];
+  return color ? hexFromArgb(color.getArgb(scheme)).toUpperCase() : '#000000';
+}
+
 function resolve(scheme: DynamicScheme): M3Colors {
   const colors = {} as M3Colors;
-  for (const role of roles) {
-    const color = (MaterialDynamicColors as unknown as Record<string, { getArgb(s: DynamicScheme): number } | undefined>)[role];
-    colors[role] = color ? hexFromArgb(color.getArgb(scheme)).toUpperCase() : '#000000';
-  }
+  for (const role of roles) colors[role] = resolveRole(scheme, role);
   return colors;
 }
 
@@ -147,14 +151,20 @@ export function inkTone(color: string, dark: boolean, lightTone = 40, darkTone =
   return hexFromArgb(Hct.from(hct.hue, hct.chroma, tone).toInt()).toUpperCase();
 }
 
-/** The system's palette as `getMaterialColors()` returns it (`#RRGGBBAA`), with the two roles it leaves out. */
+/** The system's palette as `getMaterialColors()` returns it (`#RRGGBBAA`), with the roles it leaves out. */
 export function fromSystem(system: Record<string, string>, dark: boolean): M3Colors {
   const colors = {} as M3Colors;
-  const fallback = schemeFromSeed(system.primary?.slice(0, 7) ?? brandSeed, dark);
+  // Build the fallback DynamicScheme lazily and solve only roles missing from `system`.
+  let fallback: DynamicScheme | null = null;
   for (const role of roles) {
     const value = system[role];
-    // Opaque roles come as #RRGGBBFF; keep the short form so `withAlpha` and contrast checks read them alike.
-    colors[role] = value ? (value.length === 9 && value.endsWith('FF') ? value.slice(0, 7).toUpperCase() : value.toUpperCase()) : fallback[role];
+    if (value) {
+      // Opaque roles come as #RRGGBBFF; keep the short form so `withAlpha` and contrast checks read them alike.
+      colors[role] = value.length === 9 && value.endsWith('FF') ? value.slice(0, 7).toUpperCase() : value.toUpperCase();
+    } else {
+      fallback ??= new SchemeTonalSpot(Hct.fromInt(argbFromHex(system.primary?.slice(0, 7) ?? brandSeed)), dark, 0, '2025');
+      colors[role] = resolveRole(fallback, role);
+    }
   }
   return colors;
 }
