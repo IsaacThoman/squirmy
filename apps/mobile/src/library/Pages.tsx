@@ -1,4 +1,5 @@
-import { LIKED_SONGS_ID, queryKeys, type AlbumDetail, type ArtistDetail, type HistoryItem, type HomeSection, type MixSeed, type PlaybackContext, type TrackSummary, type VersionPickRequest } from '@squirmy/contracts';
+import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixSeed, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
+import { LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime';
 import { useQuery } from '@tanstack/react-query';
 import {
   albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, releaseSubtitle, songCountLabel,

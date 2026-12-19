@@ -1,6 +1,5 @@
-import {
-  CustomMixConfig, MixFilters, MixSchedule,
-  type CreateCustomMixRequest, type MixOrder, type MixScheduleCadence, type MixSource, type MixSourceKind,
+import type {
+  CreateCustomMixRequest, CustomMixConfig, MixFilters, MixOrder, MixSchedule, MixScheduleCadence, MixSource, MixSourceKind,
 } from '@squirmy/contracts'
 
 export type MixTemplateId =
@@ -22,11 +21,26 @@ export type MixTemplate = {
 }
 
 export function defaultMixFilters(): MixFilters {
-  return MixFilters.parse({})
+  return {
+    includeGenres: [],
+    excludeGenres: [],
+    likedOnly: false,
+    unplayedOnly: false,
+    excludeSkipped: true,
+    availability: 'playable',
+    losslessOnly: false,
+  }
 }
 
 export function defaultMixSchedule(timezone = 'UTC'): MixSchedule {
-  return MixSchedule.parse({ timezone })
+  return {
+    cadence: 'weekly',
+    daysOfWeek: [1],
+    dayOfMonth: 1,
+    hour: 6,
+    timezone,
+    paused: false,
+  }
 }
 
 export function defaultMixSource(kind: MixSourceKind, weight = 50): MixSource {
@@ -49,9 +63,16 @@ export function defaultMixSource(kind: MixSourceKind, weight = 50): MixSource {
 }
 
 export function defaultCustomMixConfig(): CustomMixConfig {
-  return CustomMixConfig.parse({
+  return {
     sources: [defaultMixSource('library', 100)],
-  })
+    filters: defaultMixFilters(),
+    trackCount: 30,
+    order: 'flow',
+    maxPerArtist: 2,
+    maxPerAlbum: 1,
+    cooldownRuns: 3,
+    excludeFromTaste: false,
+  }
 }
 
 export const MIX_SOURCE_INFO: Record<MixSourceKind, { label: string; description: string }> = {
@@ -92,18 +113,36 @@ export const MIX_CADENCE_OPTIONS: readonly { value: MixScheduleCadence; label: s
 
 export const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
 
+type PartialMixSource =
+  | { kind: 'discover'; weight: number; familiarity?: 'new' | 'balanced' | 'familiar' }
+  | { kind: 'library'; weight: number; scope?: 'library' | 'server'; focus?: 'all' | 'favorites' | 'deepCuts' | 'unheard' }
+  | { kind: 'releases'; weight: number; windowDays?: number; includeSingles?: boolean }
+  | { kind: 'trending'; weight: number; scope?: 'global' | 'genre'; genre?: string | null }
+  | { kind: 'history'; weight: number; mode?: 'rediscover' | 'mostPlayed' | 'recentFavorites'; lookbackDays?: number; notPlayedInDays?: number | null }
+  | { kind: 'seeds'; weight: number; artists?: string[]; albums?: string[]; tracks?: string[]; genres?: string[]; mode?: 'balanced' | 'sonic' | 'strict' }
+  | { kind: 'recentlyAdded'; weight: number; windowDays?: number }
+
+function normalizeSource(source: PartialMixSource): MixSource {
+  return { ...defaultMixSource(source.kind, source.weight), ...source } as MixSource
+}
+
 const makeTemplate = (
   id: MixTemplateId,
   name: string,
   description: string,
-  config: Parameters<typeof CustomMixConfig.parse>[0],
-  schedule: Parameters<typeof MixSchedule.parse>[0],
+  config: Omit<Partial<CustomMixConfig>, 'sources' | 'filters'> & { sources: readonly PartialMixSource[]; filters?: Partial<MixFilters> },
+  schedule: Partial<MixSchedule>,
 ): MixTemplate => ({
   id,
   name,
   description,
-  config: CustomMixConfig.parse(config),
-  schedule: MixSchedule.parse(schedule),
+  config: {
+    ...defaultCustomMixConfig(),
+    ...config,
+    sources: config.sources.map(normalizeSource),
+    filters: { ...defaultMixFilters(), ...config.filters },
+  },
+  schedule: { ...defaultMixSchedule(), ...schedule },
 })
 
 /** Built-in starter templates for creating a custom mix. */
@@ -449,7 +488,7 @@ export function requestFromSeeds(
       cooldownRuns: 3,
       excludeFromTaste: false,
     },
-    schedule: MixSchedule.parse({ cadence: 'weekly', daysOfWeek: [1], hour: 6, timezone }),
+    schedule: { ...defaultMixSchedule(timezone), cadence: 'weekly', daysOfWeek: [1], hour: 6 },
   }
 }
 

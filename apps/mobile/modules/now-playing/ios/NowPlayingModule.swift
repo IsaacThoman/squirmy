@@ -42,7 +42,14 @@ public class NowPlayingModule: Module {
   private var artwork: MPMediaItemArtwork?
   private var artworkTask: URLSessionDataTask?
   // External artwork URLs may contain a Subsonic API key. Keep them out of the shared disk cache.
-  private let artworkSession = URLSession(configuration: .ephemeral)
+  // Created lazily so cold launch does not allocate a URLSession until artwork is fetched.
+  private var _artworkSession: URLSession?
+  private var artworkSession: URLSession {
+    if let session = _artworkSession { return session }
+    let session = URLSession(configuration: .ephemeral)
+    _artworkSession = session
+    return session
+  }
   private var artworkRequestId = 0
   private var lastClockElapsed: Double?
   private var lastClockRate: Double?
@@ -60,12 +67,13 @@ public class NowPlayingModule: Module {
 
     OnCreate {
       let center = NotificationCenter.default
-      let session = AVAudioSession.sharedInstance()
+      // Observe with `object: nil` instead of calling `AVAudioSession.sharedInstance()` here:
+      // touching AVAudioSession synchronously during module registration stalls cold launch on CoreAudio XPC.
       self.observers = [
-        center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
           self?.interruption(note)
         },
-        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] note in
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
           self?.routeChange(note)
         },
         // The native audio engine's clock (modules/audio-engine), whenever it changes other than
@@ -213,6 +221,10 @@ public class NowPlayingModule: Module {
       AVAudioSession.sharedInstance().currentRoute.outputs.map { ["type": $0.portType.rawValue, "name": $0.portName, "uid": $0.uid] }
     }
 
+    AsyncFunction("currentOutputsAsync") { () -> [[String: String]] in
+      AVAudioSession.sharedInstance().currentRoute.outputs.map { ["type": $0.portType.rawValue, "name": $0.portName, "uid": $0.uid] }
+    }.runOnQueue(DispatchQueue.global(qos: .utility))
+
     // Whether this system has an SF Symbol: newer ones, such as `airpods.gen4`, draw nothing on an older iOS.
     Function("hasSymbol") { (name: String) -> Bool in
       UIImage(systemName: name) != nil
@@ -239,7 +251,8 @@ public class NowPlayingModule: Module {
     }.runOnQueue(.main)
 
     OnDestroy {
-      self.artworkSession.invalidateAndCancel()
+      self._artworkSession?.invalidateAndCancel()
+      self._artworkSession = nil
       self.observers.forEach { NotificationCenter.default.removeObserver($0) }
       self.observers.removeAll()
       DispatchQueue.main.async {

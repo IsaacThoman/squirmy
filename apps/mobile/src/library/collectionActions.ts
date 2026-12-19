@@ -1,4 +1,5 @@
-import { queryKeys, type PlaybackContext, type PlaylistDetail } from '@squirmy/contracts';
+import type { PlaybackContext, PlaylistDetail } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, type Href } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';

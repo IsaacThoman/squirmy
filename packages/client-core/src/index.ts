@@ -1,3 +1,6 @@
+import { startJellyfinConnect as _startJellyfinConnect } from './external/jellyfin.js'
+import { startPlexLink as _startPlexLink, type PlexServerChoice } from './external/plex-link.js'
+
 export * from './session/reducer.js'
 export { applyUndo, fresh as freshUndo, pushUndo, undoStepFor, type UndoStep } from './session/undo.js'
 export * from './session/queue-ops.js'
@@ -39,5 +42,7 @@ export * from './played.js'
 export * from './session/local.js'
 export type * from './external/types.js'
 export * from './external/client.js'
-export { startPlexLink, type PlexServerChoice } from './external/plex-link.js'
-export { startJellyfinConnect } from './external/jellyfin.js'
+export type { PlexServerChoice }
+// Thin wrappers so Metro's inlineRequires defers loading Plex/Jellyfin modules (and their Zod schemas) until actually called.
+export const startPlexLink: typeof _startPlexLink = (...args) => _startPlexLink(...args)
+export const startJellyfinConnect: typeof _startJellyfinConnect = (...args) => _startJellyfinConnect(...args)

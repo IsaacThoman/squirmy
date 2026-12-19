@@ -1,4 +1,5 @@
-import { queryKeys, type AlbumDetail, type MixDetail, type PlaylistDetail } from '@squirmy/contracts';
+import type { AlbumDetail, MixDetail, PlaylistDetail } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, type PropsWithChildren } from 'react';
 import { useAccount, type Api } from '../account/AccountProvider';

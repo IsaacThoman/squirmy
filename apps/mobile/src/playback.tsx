@@ -4,7 +4,7 @@ import {
   type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
-import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts';
+import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts/runtime';
 import type {
   ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, QueueSeed, SessionCommand, SleepTimer, SleepTimerRequest,
   TrackSummary,
@@ -142,16 +142,37 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const availability = useAvailabilityNow();
   const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));
   playable.current = availability;
-  const { type } = Network.useNetworkState();
-  const network: PlaybackNetwork = type === Network.NetworkStateType.CELLULAR ? 'cellular' : type === Network.NetworkStateType.WIFI ? 'wifi' : 'other';
+  const networkRef = useRef<PlaybackNetwork>('other');
   const qualityWifi = qualityFor(settings, 'wifi');
   const qualityCellular = qualityFor(settings, 'cellular');
   const adaptiveQuality = settings?.adaptiveQuality ?? true;
   // The format order picks which copy of an album plays, so a change resolves what is loaded again.
   const audioFormats = audioFormatsKey(settings?.audioFormats);
   const [runtime, setRuntime] = useState<Runtime | null>(null);
-  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network, audioFormats });
-  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network, audioFormats };
+  const runtimeRef = useRef<Runtime | null>(null);
+  runtimeRef.current = runtime;
+  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network: networkRef.current, audioFormats });
+  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network: networkRef.current, audioFormats };
+  // Follow network type without holding it in provider state, so initial resolution does not re-render the app tree.
+  useEffect(() => {
+    const mapType = (type: Network.NetworkStateType | undefined): PlaybackNetwork => (
+      type === Network.NetworkStateType.CELLULAR ? 'cellular' : type === Network.NetworkStateType.WIFI ? 'wifi' : 'other'
+    );
+    const apply = (type: Network.NetworkStateType | undefined) => {
+      const next = mapType(type);
+      if (next === networkRef.current) return;
+      networkRef.current = next;
+      stream.current.network = next;
+      runtimeRef.current?.updateStreamQuality();
+    };
+    let active = true;
+    void Network.getNetworkStateAsync().then(state => { if (active) apply(state.type); }, () => undefined);
+    const sub = Network.addNetworkStateListener(state => apply(state.type));
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, []);
   const normalization = settings?.normalization;
   const normalizationTarget = settings?.normalizationTarget;
   // Read through refs so the runtime outlives a new API client or store:
@@ -631,7 +652,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (runtime && cache) return followSession(cache, runtime.client);
   }, [cache, runtime]);
 
-  useEffect(() => runtime?.updateStreamQuality(), [runtime, network, qualityWifi, qualityCellular, adaptiveQuality, audioFormats]);
+  useEffect(() => runtime?.updateStreamQuality(), [runtime, qualityWifi, qualityCellular, adaptiveQuality, audioFormats]);
 
   useEffect(() => {
     if (runtime && normalization) runtime.client.setNormalization(normalization);

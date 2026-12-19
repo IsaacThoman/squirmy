@@ -1,4 +1,5 @@
-import { SLEEP_FADE_MS, type PlaybackContext, type QueueEntry, type SessionState, type SleepTimer, type SleepTimerRequest } from '@squirmy/contracts'
+import type { PlaybackContext, QueueEntry, SessionState, SleepTimer, SleepTimerRequest } from '@squirmy/contracts'
+import { SLEEP_FADE_MS } from '@squirmy/contracts/runtime'
 import { formatDuration, formatSpokenDuration } from '../format.js'
 import { positionAt } from './reducer.js'
 

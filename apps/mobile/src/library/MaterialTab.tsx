@@ -9,7 +9,7 @@ import { useAccount } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { displayFontScale } from '../fontScale';
 import {
-  AppBarTitle, Chip, Dialog, DropdownMenu, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, haptics, minTouchTarget, motion, state,
+  AppBarTitle, Chip, Dialog, DropdownMenu, IconButton, LinearProgress, LoadingIndicator, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, haptics, minTouchTarget, motion, state,
   useM3Colors, withAlpha, type MenuEntry,
 } from '../material';
 import { SystemBack } from '../systemBack';
@@ -23,6 +23,8 @@ import type { SearchHandle } from './BrowseControls';
 
 /** Whether the tabs draw Material's chrome (Android) rather than the iOS title rows. */
 export const materialTabs = true;
+
+export { LoadingIndicator as MaterialLoadingIndicator };
 
 /** The tabs' side margin: Material's 16 dp. */
 export const tabGutter = gutter;

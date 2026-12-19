@@ -21,8 +21,8 @@ final class SpectrumMeter {
   // The feed queue's alone.
   private var pending: [Float] = []
   private var nextFrame: Int64?
-  private let fft = vDSP.FFT(log2n: vDSP_Length(log2(Double(SpectrumMeter.window))), radix: .radix2, ofType: DSPSplitComplex.self)
-  private let hann = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: SpectrumMeter.window, isHalfWindow: false)
+  private lazy var fft = vDSP.FFT(log2n: vDSP_Length(log2(Double(SpectrumMeter.window))), radix: .radix2, ofType: DSPSplitComplex.self)
+  private lazy var hann = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: SpectrumMeter.window, isHalfWindow: false)
   // Under the lock: steps by the frame each ends at, oldest first, and the clock.
   private var frames: [Int64] = []
   private var bands: [[Float]] = []

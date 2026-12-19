@@ -1,5 +1,6 @@
 import { planChanges } from '@squirmy/client-core';
-import { queryKeys, type ShareExpiry, type TrackSummary } from '@squirmy/contracts';
+import type { ShareExpiry, TrackSummary } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';

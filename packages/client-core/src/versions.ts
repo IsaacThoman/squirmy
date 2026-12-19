@@ -1,7 +1,7 @@
-import {
-  dolbyAtmosFromFormats, isDefaultStereoFormats, normalizeAudioFormats,
-  type AcquirableFormat, type AlbumDetail, type AlbumVersion, type AudioFormatRule, type AudioTier, type TrackVersion, type VersionPickRequest, type VersionQuality,
+import type {
+  AcquirableFormat, AlbumDetail, AlbumVersion, AudioFormatRule, AudioTier, TrackVersion, VersionPickRequest, VersionQuality,
 } from '@squirmy/contracts'
+import { dolbyAtmosFromFormats, isDefaultStereoFormats, normalizeAudioFormats } from '@squirmy/contracts/runtime'
 import { canFetch, type Viewer } from './availability.js'
 import { plural } from './format.js'
 import { audioFormat, audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type AudioFormat } from './signal.js'

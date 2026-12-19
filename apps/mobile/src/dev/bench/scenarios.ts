@@ -1,4 +1,4 @@
-import { queryKeys } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { router, type Href } from 'expo-router';
 import { Lists } from '../../../modules/lists';
 import { pageHref } from '../../library/links';
