@@ -1,8 +1,8 @@
 // Checks in real Chromium, on phones (320 × 640, 390 × 844) and a tablet (768 × 1024) with touch input and
 // a coarse pointer, that every control a finger can press has at least 44 × 44 px to press. It
 // walks Home, Search with results, each Library filter, an album, an artist, a playlist, Liked
-// Songs, a track's menu, the sidebar drawer, Settings and its password dialog, Devices, Now
-// Playing with its queue and lyrics, and the tablet's queue panel. On each it finds every visible
+// Songs, a track's menu, the sidebar drawer, Settings and its password dialog, Devices, and Now
+// Playing with its queue and lyrics. On each it finds every visible
 // control (buttons, links, fields, and anything with a control's role or in the Tab order) and
 // presses 17 points of the 44 px circle centered on it with `elementFromPoint`: each must land on
 // the control (a pseudo-element counts, it is part of its element), so a control made larger than
@@ -358,12 +358,6 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
     await audited(page, 'Devices', viewport, '[role=dialog][aria-label="Playback devices"]')
     await page.keyboard.press('Escape')
     await picker.waitFor({ state: 'hidden' })
-    if (viewport === 'tablet') {
-      await tapButton('Queue')
-      await page.getByRole('heading', { name: 'Queue' }).first().waitFor()
-      await audited(page, 'queue panel', viewport, 'aside[aria-label="Queue"]')
-      await page.keyboard.press('Escape')
-    }
     if (!expanded) await expand()
     await page.getByRole('dialog', { name: /Now Playing/ }).waitFor()
     await audited(page, 'Now Playing', viewport)

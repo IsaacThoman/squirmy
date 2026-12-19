@@ -228,7 +228,7 @@ await step('transport', async () => {
 
 await step('queue', async () => {
   await transport(page, 'Queue').click()
-  const queue = page.getByRole('complementary', { name: 'Queue' })
+  const queue = page.getByRole('dialog', { name: 'Now Playing' })
   const next = queue.getByRole('region', { name: 'Next from: Blue Hour', exact: true })
   const order = () => next.getByRole('button', { name: /^Play / }).evaluateAll(rows => rows.map(row => row.getAttribute('aria-label').slice(5)))
   const initial = await until(order, value => value.length === 4)
@@ -243,12 +243,11 @@ await step('queue', async () => {
   const removed = await until(order, value => value.length === 3)
   const after = await until(serverOrder, ids => ids.length === 3)
   check('removing takes it out, here and on the server', removed.join(' / ') === 'Soft Signal / Underwater Light / Stay Until Morning' && after.join() === [soft, light, stay].join())
-  await queue.getByRole('button', { name: 'Close queue' }).click()
+  await queue.getByRole('button', { name: 'Close Now Playing' }).click()
 })
 
 await step('the Now Playing queue', async () => {
-  await page.getByRole('button', { name: 'Open Now Playing' }).first().click()
-  await page.getByRole('button', { name: 'Show queue' }).click()
+  await transport(page, 'Queue').click()
   const pane = page.locator('#now-playing-queue')
   await pane.getByRole('button', { name: /^Play / }).first().waitFor()
   // Narrow (the queue in place of the artwork), beside the artwork, and a large screen.

@@ -289,4 +289,99 @@ describe('file selection', () => {
     expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user!.id }))
       .toMatchObject({ file: { id: hiResId }, profile: 'original' })
   })
+
+  it('prefers a higher-priority stereo copy on another release when the requested album only holds Dolby Atmos', async () => {
+    const root = await createLibraryRoot()
+    const album = await createAlbum({ tracks: [{ title: 'Cannibalism' }] })
+    const single = await createAlbum({ tracks: [{ title: 'Cannibalism' }] })
+    const { recordingId } = album.tracks[0]!
+    const albumAtmosId = newId()
+    const singleAacId = newId()
+    await db.insert(mediaFiles).values([
+      {
+        ...atmos, id: albumAtmosId, rootId: root.id, relPath: 'album/03-atmos.m4a', size: 1, mtime: new Date(),
+        channels: 6, recordingId, albumId: album.albumId, releaseId: album.releaseId,
+      },
+      {
+        id: singleAacId, rootId: root.id, relPath: 'single/01.m4a', size: 1, mtime: new Date(),
+        container: 'mp4', codec: 'aac', lossless: false, bitrate: 320_000, channels: 2,
+        recordingId, albumId: single.albumId, releaseId: single.releaseId,
+      },
+    ])
+
+    const [atmosLast] = await db.insert(users).values({
+      id: newId(),
+      username: 'atmos-last-cross-album',
+      usernameKey: 'atmos-last-cross-album',
+      passwordHash: 'x',
+      settings: {
+        audioFormats: [
+          { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: false },
+          { tier: 'hi_res_lossless', acquireOnDemand: false },
+          { tier: 'dolby_atmos', acquireOnDemand: true },
+        ],
+      },
+    }).returning()
+
+    const [atmosFirst] = await db.insert(users).values({
+      id: newId(),
+      username: 'atmos-first-cross-album',
+      usernameKey: 'atmos-first-cross-album',
+      passwordHash: 'x',
+      settings: {
+        audioFormats: [
+          { tier: 'dolby_atmos', acquireOnDemand: true },
+          { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: false },
+          { tier: 'hi_res_lossless', acquireOnDemand: false },
+        ],
+      },
+    }).returning()
+
+    const atmosOptions = { albumId: album.albumId, quality: 'original', codecs: 'eac3,aac,flac' } as const
+
+    // Atmos ranked last: the single's stereo AAC beats the album's Dolby Atmos.
+    expect(await selectFile(recordingId, { ...atmosOptions, userId: atmosLast!.id }))
+      .toMatchObject({ file: { id: singleAacId }, profile: 'original' })
+
+    // Default order (lossy > dolby_atmos): the single's stereo AAC still beats the album's Atmos.
+    expect(await selectFile(recordingId, atmosOptions))
+      .toMatchObject({ file: { id: singleAacId }, profile: 'original' })
+
+    // Atmos ranked first on an Atmos-capable device at original quality: the album's Atmos wins.
+    expect(await selectFile(recordingId, { ...atmosOptions, userId: atmosFirst!.id }))
+      .toMatchObject({ file: { id: albumAtmosId }, profile: 'original' })
+
+    // Non-Atmos device or non-original quality: the single's stereo AAC beats the album's ineligible Atmos even when Atmos is ranked first.
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'aac,flac', userId: atmosFirst!.id }))
+      .toMatchObject({ file: { id: singleAacId }, profile: 'original' })
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'high', codecs: 'eac3,aac,flac', userId: atmosFirst!.id }))
+      .toMatchObject({ file: { id: singleAacId } })
+
+    // Explicit album pick for lossy honors the single's AAC even when global audioFormats ranks Atmos first.
+    await db.insert(versionPicks).values({
+      userId: atmosFirst!.id, entityType: 'album', entityId: album.albumId, releaseId: album.releaseId, tier: 'lossy',
+    })
+    expect(await selectFile(recordingId, { ...atmosOptions, userId: atmosFirst!.id }))
+      .toMatchObject({ file: { id: singleAacId }, profile: 'original' })
+
+    // Explicit album pick for Dolby Atmos honors the album's Atmos even when global audioFormats ranks Atmos last.
+    await db.insert(versionPicks).values({
+      userId: atmosLast!.id, entityType: 'album', entityId: album.albumId, releaseId: album.releaseId, tier: 'dolby_atmos',
+    })
+    expect(await selectFile(recordingId, { ...atmosOptions, userId: atmosLast!.id }))
+      .toMatchObject({ file: { id: albumAtmosId }, profile: 'original' })
+
+    // Once the album holds a stereo copy of its own, album match still beats another release's stereo quality.
+    const albumFlacId = newId()
+    await db.insert(mediaFiles).values({
+      id: albumFlacId, rootId: root.id, relPath: 'album/03.flac', size: 1, mtime: new Date(),
+      container: 'flac', codec: 'FLAC', lossless: true, sampleRate: 44_100, bitDepth: 16, bitrate: 900_000, channels: 2,
+      recordingId, albumId: album.albumId, releaseId: album.releaseId,
+    })
+    await db.delete(versionPicks).where(eq(versionPicks.userId, atmosLast!.id))
+    expect(await selectFile(recordingId, { ...atmosOptions, userId: atmosLast!.id }))
+      .toMatchObject({ file: { id: albumFlacId }, profile: 'original' })
+  })
 })

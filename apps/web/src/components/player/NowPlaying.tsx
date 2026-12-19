@@ -75,7 +75,7 @@ function useLeanBack(open: boolean) {
 }
 
 /** Mount details on first use, then keep their scroll positions when switching panes. */
-function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; pane: NowPlayingPane; artwork: Artwork | null; onClose: () => void }) {
+function NowPlayingStage({ player, open, pane, artwork, onClose }: { player: Player; open: boolean; pane: NowPlayingPane; artwork: Artwork | null; onClose: () => void }) {
   const [visited, setVisited] = useState(() => new Set([pane]))
   if (!visited.has(pane)) setVisited(new Set([...visited, pane]))
   return (
@@ -88,12 +88,12 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
       </div>
       <div className="now-playing-details relative min-h-0 min-w-0">
         <div data-now-playing-scroll id="now-playing-lyrics" inert={pane !== 'lyrics'} aria-hidden={pane !== 'lyrics'} className="now-playing-pane now-playing-lyrics overflow-clip">
-          {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={pane === 'lyrics'} />}
+          {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={open && pane === 'lyrics'} />}
         </div>
         <div data-now-playing-scroll id="now-playing-queue" inert={pane !== 'queue'} aria-hidden={pane !== 'queue'} className="now-playing-pane now-playing-queue flex flex-col overflow-hidden">
           {visited.has('queue') && (
-            <PlaybackVisibilityContext value={pane === 'queue'}>
-              <QueueContent player={player} modes={false} shown={pane === 'queue'} onNavigate={onClose} className="h-full" />
+            <PlaybackVisibilityContext value={open && pane === 'queue'}>
+              <QueueContent player={player} modes={false} shown={open && pane === 'queue'} onNavigate={onClose} className="h-full" />
             </PlaybackVisibilityContext>
           )}
         </div>
@@ -158,7 +158,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
           }}
           className="now-playing-slide fixed inset-0 z-40 flex flex-col overflow-clip bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-foreground outline-none"
         >
-          <NowPlayingContent pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.leanBack} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
+          <NowPlayingContent open={open} pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.leanBack} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </Dialog>
@@ -166,7 +166,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
 }
 
 /** Radix keeps this content through the exit animation, then drops its player subscriptions. */
-function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanBack, onLeaveLeanBack }: Omit<NowPlayingProps, 'open'> & {
+function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, onLeanBack, onLeaveLeanBack }: NowPlayingProps & {
   leanBack: boolean
   onLeanBack: () => void
   onLeaveLeanBack: () => void
@@ -275,7 +275,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                   <VolumeControl volume={state.volume} deviceId={state.activeDeviceId ?? state.thisDeviceId} onChange={controls.setVolume} fill className="order-3 hidden w-40 md:flex short-landscape:hidden!" />
                 </div>
               </div>
-              <NowPlayingStage player={player} pane={pane} artwork={artwork} onClose={close} />
+              <NowPlayingStage player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
 
             </div>
           </>

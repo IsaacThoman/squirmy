@@ -48,7 +48,7 @@ describe('PlayerProvider', () => {
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
 
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
     expect(await within(next).findByRole('button', { name: 'Play Soft Signal' })).toBeInTheDocument()
     await userEvent.click(within(panel).getByRole('button', { name: 'Remove Soft Signal from queue' }))
@@ -66,10 +66,10 @@ describe('PlayerProvider', () => {
       type: 'enqueue', placement: 'last', tracks: [{ trackId: song.id, albumId: song.album!.id, durationMs: song.durationMs }],
     }))
     await waitFor(() => expect(api.catalog.trackSummaries).toHaveBeenCalledTimes(1))
-    const panel = () => within(screen.getByRole('complementary', { name: 'Queue' }))
+    const panel = () => within(screen.getByRole('dialog', { name: 'Now Playing' }))
     expect(panel().queryByRole('button', { name: 'Play Soft Signal' })).toBeNull()
 
-    await userEvent.click(panel().getByRole('button', { name: 'Close queue' }))
+    await userEvent.click(panel().getByRole('button', { name: 'Close Now Playing' }))
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     expect(await panel().findByRole('button', { name: 'Play Soft Signal' })).toBeInTheDocument()
     expect(api.catalog.trackSummaries).toHaveBeenCalledTimes(2)
@@ -80,17 +80,16 @@ describe('PlayerProvider', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(within(panel).getByRole('button', { name: 'Remove Soft Signal from queue' })).toBeInTheDocument())
     const queued = socket.session.queue.map(entry => entry.id)
     await userEvent.click(within(panel).getByRole('button', { name: 'Remove Soft Signal from queue' }))
 
-    const player = screen.getByRole('region', { name: 'Player' })
-    expect(await within(player).findByText('Removed “Soft Signal”')).toBeInTheDocument()
-    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    expect(await within(panel).findByText('Removed “Soft Signal”')).toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(socket.session.queue.map(entry => entry.id)).toEqual(queued))
     expect(socket.commands.at(-1)).toEqual({ type: 'undo', commandId: expect.any(String) })
-    expect(within(player).queryByText('Removed “Soft Signal”')).toBeNull()
+    expect(within(panel).queryByText('Removed “Soft Signal”')).toBeNull()
     expect(await within(panel).findByRole('button', { name: 'Play Soft Signal' })).toBeInTheDocument()
   })
 
@@ -118,7 +117,7 @@ describe('PlayerProvider', () => {
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
     await waitFor(() => expect(socket.session.history).toHaveLength(2))
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     expect(within(panel).getByRole('heading', { name: 'Previous from: Blue Hour' })).toBeInTheDocument()
 
     // Cancel keeps it.
@@ -134,8 +133,7 @@ describe('PlayerProvider', () => {
     await waitFor(() => expect(socket.session.history).toEqual([]))
     expect(within(panel).queryByRole('heading', { name: 'History' })).toBeNull()
     expect(within(panel).getByRole('heading', { name: 'Previous from: Blue Hour' })).toBeInTheDocument()
-    const player = screen.getByRole('region', { name: 'Player' })
-    expect(within(player).getByText('History cleared')).toBeInTheDocument()
+    expect(within(panel).getByText('History cleared')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
@@ -149,7 +147,7 @@ describe('PlayerProvider', () => {
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
     await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[2]!.id))
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
 
     // Both played tracks are in Previous from: Blue Hour and not duplicated under History.
     expect(within(panel).queryByRole('heading', { name: 'History' })).toBeNull()
@@ -227,7 +225,7 @@ describe('song menus in the queue and Now Playing', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
 
     // A song of the album moves into Next in queue, as on iOS: it does not play twice.
@@ -262,7 +260,7 @@ describe('song menus in the queue and Now Playing', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
     await userEvent.click(await within(next).findByRole('button', { name: `More options for ${third!.title}` }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to queue' }))
@@ -275,10 +273,9 @@ describe('song menus in the queue and Now Playing', () => {
     fireEvent.keyDown(within(queued).getByRole('button', { name: `Play ${third!.title}` }), { key: 'ArrowDown' })
     await waitFor(() => expect(socket.session.manual).toEqual([]))
     expect(socket.session.queue[0]?.trackId).toBe(third!.id)
-    const player = screen.getByRole('region', { name: 'Player' })
-    expect(await within(player).findByText(`Moved “${third!.title}” to Next from: Blue Hour`)).toBeInTheDocument()
+    expect(await within(panel).findByText(`Moved “${third!.title}” to Next from: Blue Hour`)).toBeInTheDocument()
 
-    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(socket.session.manual.map(entry => entry.id)).toEqual(before.manual))
     expect(socket.session.queue.map(entry => entry.id)).toEqual(before.queue)
   }, 15_000)
@@ -371,10 +368,9 @@ describe('queue limits', () => {
     socket.session.autoplayQueue = entries('static-bloom')
     renderWithApp(<AppRoutes />, '/', services)
     await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
-    const panel = within(await screen.findByRole('complementary', { name: 'Queue' }))
-    const player = within(screen.getByRole('region', { name: 'Player' }))
+    const panel = within(await screen.findByRole('dialog', { name: 'Now Playing' }))
     await drop(await panel.findByRole('region', { name: 'Next in queue' }), [track('amber')], 60)
-    expect(await player.findByText(/Not enough room in the queue/)).toBeInTheDocument()
+    expect(await panel.findByText(/Not enough room in the queue/)).toBeInTheDocument()
     const autoplay = within(panel.getByRole('region', { name: 'Autoplay' }))
     await userEvent.click(autoplay.getByRole('button', { name: 'More options for Static Bloom' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Play next' }))
@@ -384,7 +380,7 @@ describe('queue limits', () => {
     await userEvent.click(panel.getByRole('button', { name: 'Play Night Swimming' }))
     expect(socket.session.current).toBeNull()
     expect(socket.commands).toEqual([])
-    expect(player.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(panel.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
   it('leaves a song in place when Autoplay is full', async () => {
@@ -394,9 +390,9 @@ describe('queue limits', () => {
     socket.session.autoplayQueue = entries('static-bloom', QUEUE_LIMIT)
     renderWithApp(<AppRoutes />, '/', services)
     await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
-    const panel = within(await screen.findByRole('complementary', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('dialog', { name: 'Now Playing' }))
     fireEvent.keyDown(await panel.findByRole('button', { name: 'Play Amber' }), { key: 'ArrowDown' })
-    expect(await screen.findByText(/Not enough room in Autoplay/)).toBeInTheDocument()
+    expect(await panel.findByText(/Not enough room in Autoplay/)).toBeInTheDocument()
     expect(panel.queryByText(/Amber moved/)).toBeNull()
     expect(socket.commands).toEqual([])
   })
@@ -407,7 +403,7 @@ describe('queue limits', () => {
     socket.session.manual = [...entries('riverside'), hidden, ...entries('soft-signal')]
     renderWithApp(<AppRoutes />, '/', services)
     await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
-    const panel = within(await screen.findByRole('complementary', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('dialog', { name: 'Now Playing' }))
     await drop(await panel.findByRole('region', { name: 'Next in queue' }), [track('amber')], 60)
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([
       track('riverside').id, hidden.trackId, track('amber').id, track('soft-signal').id,
@@ -424,7 +420,7 @@ describe('dragging music to the queue and the player', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
     const context = socket.session.queue.map(entry => entry.trackId)
     // Into an empty Next in queue, songs go at its top, ahead of the album.
@@ -440,9 +436,8 @@ describe('dragging music to the queue and the player', () => {
     expect(socket.session.queue.map(entry => entry.trackId)).toEqual(context)
 
     // One Undo takes the drop back, moves and all.
-    const player = screen.getByRole('region', { name: 'Player' })
-    expect(within(player).getByText(`Added “${amber.title}” to the queue`)).toBeInTheDocument()
-    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    expect(within(panel).getByText(`Added “${amber.title}” to the queue`)).toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(before))
     expect(socket.commands.filter(command => command.type === 'undo')).toHaveLength(1)
   })
@@ -452,7 +447,7 @@ describe('dragging music to the queue and the player', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
     await drop(within(panel).getByRole('region', { name: 'Next from: Blue Hour' }), [track('riverside'), track('static-bloom')], 60)
     await waitFor(() => expect(socket.session.manual).toHaveLength(2))
@@ -462,8 +457,7 @@ describe('dragging music to the queue and the player', () => {
     await drop(within(panel).getByRole('region', { name: 'Next in queue' }), songs, 60)
     await waitFor(() => expect(socket.session.manual).toHaveLength(before.length + UNDO_LIMIT))
 
-    const player = screen.getByRole('region', { name: 'Player' })
-    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(before))
     expect(socket.commands.some(command => command.type === 'undo')).toBe(false)
   })
@@ -473,7 +467,7 @@ describe('dragging music to the queue and the player', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
     const [first, second] = blueHour.discs[0].tracks.slice(1)
     fireEvent.click(await within(next).findByRole('button', { name: `Play ${first.title}` }), { ctrlKey: true })
@@ -486,9 +480,8 @@ describe('dragging music to the queue and the player', () => {
     await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(second.id))
     expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(first.id)
     // One Undo restores every removed song in order.
-    const player = screen.getByRole('region', { name: 'Player' })
-    expect(await within(player).findByText('Removed 2 songs')).toBeInTheDocument()
-    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    expect(await within(panel).findByText('Removed 2 songs')).toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(socket.session.queue.slice(0, 2).map(entry => entry.trackId)).toEqual([first.id, second.id]))
   })
 
@@ -497,7 +490,7 @@ describe('dragging music to the queue and the player', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(1))
     await drop(within(panel).getByRole('region', { name: 'Next from: Blue Hour' }), [track('amber'), track('riverside')], 60)
     await waitFor(() => expect(socket.session.manual).toHaveLength(2))
@@ -506,11 +499,17 @@ describe('dragging music to the queue and the player', () => {
     const nextFirst = blueHour.discs[0].tracks[1]!
     fireEvent.click(await within(manual).findByRole('button', { name: 'Play Amber' }), { ctrlKey: true })
     expect(within(panel).getAllByRole('toolbar', { name: 'Selected songs' })).toHaveLength(1)
+    // Escape clears the selection first without closing Now Playing.
+    await userEvent.keyboard('{Escape}')
+    expect(within(panel).queryByRole('toolbar', { name: 'Selected songs' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument()
+    fireEvent.click(within(manual).getByRole('button', { name: 'Play Amber' }), { ctrlKey: true })
+    expect(within(panel).getAllByRole('toolbar', { name: 'Selected songs' })).toHaveLength(1)
     // Selecting in another queue section replaces the selection rather than showing two bars.
     fireEvent.pointerDown(within(next).getByRole('button', { name: `Play ${nextFirst.title}` }))
     fireEvent.click(within(next).getByRole('button', { name: `Play ${nextFirst.title}` }), { ctrlKey: true })
     expect(within(panel).getAllByRole('toolbar', { name: 'Selected songs' })).toHaveLength(1)
-    // Clicking empty space inside the queue panel clears the selection.
+    // Clicking empty space inside the queue clears the selection.
     fireEvent.pointerDown(within(panel).getByRole('heading', { name: 'Next from: Blue Hour' }))
     expect(within(panel).queryByRole('toolbar', { name: 'Selected songs' })).toBeNull()
   })
