@@ -10,14 +10,19 @@ import type { SonicWorkerRequest, SonicWorkerResponse } from './worker.js'
 export const MAX_ANALYSIS_SECONDS = 30 * 60
 /** The lowest scheduling priority: decoding gives way to everything else on the machine. */
 const DECODER_NICENESS = 19
-const WORKER_START_TIMEOUT_MS = 5000
+const WORKER_START_TIMEOUT_MS = 10_000
+
+type AnalyzerWorker = {
+  worker: Worker
+  setErrorHandler: (handler: (error: Error) => void) => void
+}
 
 /**
  * Starts the DSP worker thread when its module can be loaded (compiled `.js` in production,
  * or `.ts` via `tsx` in dev/tests). Returns null to fall back to in-process DSP if the
  * worker environment is unavailable.
  */
-function startAnalyzerWorker(): Promise<Worker | null> {
+function startAnalyzerWorker(): Promise<AnalyzerWorker | null> {
   return new Promise((resolve) => {
     let worker: Worker
     try {
@@ -33,24 +38,33 @@ function startAnalyzerWorker(): Promise<Worker | null> {
       return
     }
     let settled = false
+    let runtimeError: ((error: Error) => void) | null = null
+    // Keep one persistent error listener attached for the worker's entire lifetime so errors
+    // emitted during startup timeout, abort, or termination never crash the process.
+    const onError = (error: Error) => {
+      if (!settled) done(null)
+      else runtimeError?.(error)
+    }
     const done = (ready: Worker | null) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       worker.off('message', onMessage)
-      worker.off('error', onError)
       worker.off('exit', onExit)
-      if (!ready) void worker.terminate().catch(() => {})
-      resolve(ready)
+      if (!ready) {
+        void worker.terminate().catch(() => {})
+        resolve(null)
+        return
+      }
+      resolve({ worker: ready, setErrorHandler: (handler) => { runtimeError = handler } })
     }
     const onMessage = (message: SonicWorkerResponse) => {
       if (message.type === 'ready') done(worker)
     }
-    const onError = () => done(null)
     const onExit = () => done(null)
     const timer = setTimeout(() => done(null), WORKER_START_TIMEOUT_MS).unref()
     worker.on('message', onMessage)
-    worker.once('error', onError)
+    worker.on('error', onError)
     worker.once('exit', onExit)
   })
 }
@@ -62,7 +76,8 @@ function startAnalyzerWorker(): Promise<Worker | null> {
  */
 export async function analyzeAudioFile(file: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<SonicFeatures | null> {
   options.signal?.throwIfAborted()
-  const worker = await startAnalyzerWorker()
+  const handle = await startAnalyzerWorker()
+  const worker = handle?.worker ?? null
   if (options.signal?.aborted) {
     void worker?.terminate().catch(() => {})
     options.signal.throwIfAborted()
@@ -95,7 +110,7 @@ export async function analyzeAudioFile(file: string, options: { timeoutMs?: numb
       finish(new Error('Audio analysis timed out'))
     }, options.timeoutMs ?? 10 * 60_000)
 
-    if (worker) {
+    if (worker && handle) {
       worker.on('message', (message: SonicWorkerResponse) => {
         if (message.type === 'result') finish(null, message.features)
         else if (message.type === 'error') {
@@ -103,7 +118,7 @@ export async function analyzeAudioFile(file: string, options: { timeoutMs?: numb
           finish(new Error(message.message))
         }
       })
-      worker.once('error', (error) => {
+      handle.setErrorHandler((error) => {
         child.kill('SIGKILL')
         finish(error)
       })

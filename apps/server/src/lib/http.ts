@@ -447,21 +447,18 @@ export async function cachedFetch(provider: string, url: string, options: Cached
     return existing.promise
   }
 
-  const [row] = await db.select({ status: httpCache.status, body: httpCache.body }).from(httpCache)
-    .where(and(eq(httpCache.key, key), gt(httpCache.expiresAt, new Date())))
-  if (row) return { ...parse(row.status, row.body), cached: true }
-
-  const raced = inFlight.get(key)
-  if (raced) {
-    if (currentLane() === 'interactive') raced.promoted = true
-    return raced.promise
-  }
-
+  // Register synchronously before the cache lookup so concurrent cache-miss callers share
+  // both the DB check and any resulting upstream fetch with no race window.
   const entry: InFlightEntry = { promoted: currentLane() === 'interactive', promise: undefined! }
-  entry.promise = executeFetch(
-    provider, url, method, mode, key, options,
-    () => (entry.promoted ? 'interactive' : currentLane()),
-  ).finally(() => {
+  entry.promise = (async () => {
+    const [row] = await db.select({ status: httpCache.status, body: httpCache.body }).from(httpCache)
+      .where(and(eq(httpCache.key, key), gt(httpCache.expiresAt, new Date())))
+    if (row) return { ...parse(row.status, row.body), cached: true }
+    return executeFetch(
+      provider, url, method, mode, key, options,
+      () => (entry.promoted ? 'interactive' : currentLane()),
+    )
+  })().finally(() => {
     if (inFlight.get(key) === entry) inFlight.delete(key)
   })
   inFlight.set(key, entry)

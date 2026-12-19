@@ -374,7 +374,7 @@ describe('provider kit', () => {
       secret: 'kit-secret-value',
       capabilities: { name: 'TTL', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 4 },
       maxFinishedJobs: 100,
-      finishedJobTtlMs: 30,
+      finishedJobTtlMs: 150,
       resolve: () => [],
       fetch: async (offerId) => {
         if (offerId === 'active') {
@@ -411,7 +411,7 @@ describe('provider kit', () => {
       await acquire(busyId, 'busy-once')
       await server.jobs.get(busyId)!.done
 
-      await new Promise((resolve) => setTimeout(resolve, 45))
+      await new Promise((resolve) => setTimeout(resolve, 200))
       const freshId = uuid(4)
       await acquire(freshId, 'quick')
       await server.jobs.get(freshId)!.done
@@ -440,6 +440,7 @@ describe('provider kit', () => {
     let uploaded = 0
     let completed = 0
     let failOn = -1
+    let onFirstUpload: (() => void) | undefined
     const sink = createServer((req, res) => {
       req.resume()
       req.on('end', () => {
@@ -451,6 +452,11 @@ describe('provider kit', () => {
         active += 1
         peak = Math.max(peak, active)
         const n = ++uploaded
+        if (n === 1) {
+          const cb = onFirstUpload
+          onFirstUpload = undefined
+          cb?.()
+        }
         setTimeout(() => {
           active -= 1
           if (n === failOn) res.writeHead(500).end('upload failed')
@@ -483,8 +489,8 @@ describe('provider kit', () => {
       completed = 0
       failOn = -1
       const abort = new AbortController()
+      onFirstUpload = () => abort.abort(new Error('cancelled'))
       const promise = deliver(job, files, { concurrency: 2, signal: abort.signal })
-      setTimeout(() => abort.abort(new Error('cancelled')), 10)
       await expect(promise).rejects.toThrow(/cancelled/)
       expect(completed).toBe(0)
     } finally {

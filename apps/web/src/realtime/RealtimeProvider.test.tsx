@@ -20,7 +20,7 @@ describe('realtime changes', () => {
   it('grays out a song a fetch failed for where it is, without running the search again or moving a row', async () => {
     const { services, socket, api } = fakeServices()
     const { queryClient } = renderWithApp(<AppRoutes />, '/search?q=night swimming', services)
-    await waitFor(() => expect(rowOf(demo.title)).toBeDefined(), { timeout: 3000 })
+    await waitFor(() => expect(rowOf(demo.title)).toBeDefined())
     expect(rowOf(demo.title)!).not.toHaveAttribute('title', 'Not available')
     const searches = api.search.find.mock.calls.length
     const before = rowOrder()
