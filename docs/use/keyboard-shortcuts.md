@@ -15,7 +15,7 @@ These work on every page once you are signed in. Use Cmd (⌘) on a Mac and Ctrl
 
 ## Player
 
-These work anywhere in the app, as long as the focused element does not use the key itself: a text field keeps its arrows and Space, a slider keeps its arrows, anything in a list (the queue and its history, a track list, the lyrics), a menu or a grid keeps its arrows, a focused button or link keeps Space, and an open dialog (Settings, say) keeps them all; Now Playing and the floating queue, parts of the player, do not. With Ctrl, Alt or Cmd held, these keys are left to the browser.
+These work anywhere in the app, as long as the focused element does not use the key itself: a text field keeps its arrows and Space, a slider keeps its arrows, anything in a list (the queue and its history, a track list, the lyrics), a menu or a grid keeps its arrows, a focused button or link keeps Space, and an open dialog (Settings, say) keeps them all; Now Playing, part of the player, does not. With Ctrl, Alt or Cmd held, these keys are left to the browser.
 
 | Key | Action |
 |---|---|
@@ -39,12 +39,12 @@ One key each, with no Ctrl, Alt or Cmd. They work anywhere but where letters are
 | S | Shuffle on or off |
 | R | Repeat: off, all, one, off again |
 | L | Save the song playing to your library, or remove it |
-| Q | Show or hide the queue (on a phone, Now Playing's queue) |
+| Q | Show or hide the queue |
 | Y | Show or hide the lyrics |
 | / | Open search and commands |
 | ? | List every shortcut |
 
-While [Now Playing](./web.md#playing-music) is open, Q shows its queue, as on a phone, rather than the queue panel it covers.
+Q and Y open [Now Playing](./web.md#playing-music) to the queue or lyrics, switch between them while it is open, and close it when pressed again.
 
 ## Now Playing
 

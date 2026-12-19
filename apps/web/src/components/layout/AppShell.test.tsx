@@ -560,19 +560,21 @@ describe('AppShell', () => {
       expect(within(sheet).getByText('Previous or next song')).toBeInTheDocument()
     })
 
-    it('shows and hides the queue with Q, but not while typing', async () => {
+    it('shows and hides Now Playing’s queue with Q, but not while typing', async () => {
       await renderShell()
       await userEvent.keyboard('q')
-      expect(screen.getByRole('complementary', { name: 'Queue' })).toBeInTheDocument()
+      const nowPlaying = await screen.findByRole('dialog', { name: 'Now Playing' })
+      expect(within(nowPlaying).getByRole('button', { name: 'Hide queue' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument()
       await userEvent.keyboard('q')
-      await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Now Playing' })).not.toBeInTheDocument())
       await press('k')
       await userEvent.type(await searchField(), 'q')
-      expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Now Playing' })).not.toBeInTheDocument()
       expect(await searchField()).toHaveValue('q')
     })
 
-    it('shows Now Playing\'s queue with Q while Now Playing covers the queue panel', async () => {
+    it('switches Now Playing to the queue with Q while Now Playing is open', async () => {
       await renderShell()
       await press('k')
       await userEvent.type(await searchField(), 'amber')
@@ -703,46 +705,25 @@ describe('AppShell', () => {
   })
 
   describe('queue', () => {
-    it('opens beside the page from the player bar and closes again', async () => {
+    it('opens Now Playing on the queue pane from the player bar and gives focus back when closed', async () => {
       await renderShell()
       expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-      const queue = screen.getByRole('complementary', { name: 'Queue' })
-      expect(queue).toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
-      expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument()
-
-      await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-      await userEvent.click(within(screen.getByRole('complementary', { name: 'Queue' })).getByRole('button', { name: 'Close queue' }))
-      expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument()
-      // Focus goes back to the button that opened it, not to the page's body.
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Queue' })).toHaveFocus())
-    })
-
-    it('floats as a modal below 1280px: the shell is out of reach, Tab stays in it, and Escape gives focus back', async () => {
-      vi.stubGlobal('matchMedia', (media: string) => ({
-        media,
-        matches: media.includes('max-width: 1279.98px'),
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }))
-      await renderShell()
       const toggle = screen.getByRole('button', { name: 'Queue' })
       await userEvent.click(toggle)
-      const queue = screen.getByRole('dialog', { name: 'Queue' })
-      expect(queue).toHaveAttribute('aria-modal', 'true')
-      await waitFor(() => expect(queue).toContainElement(document.activeElement as HTMLElement))
-      expect(screen.getByRole('main', { hidden: true }).closest('[inert]')).not.toBeNull()
-      expect(sidebar().closest('[inert]')).not.toBeNull()
-      expect(toggle.closest('[inert]')).not.toBeNull()
-      for (let i = 0; i < 6; i++) {
-        await userEvent.tab()
-        expect(queue).toContainElement(document.activeElement as HTMLElement)
-      }
+      const nowPlaying = await screen.findByRole('dialog', { name: 'Now Playing' })
+      expect(screen.queryByRole('complementary', { name: 'Queue' })).not.toBeInTheDocument()
+      expect(within(nowPlaying).getByRole('button', { name: 'Hide queue' })).toHaveAttribute('aria-pressed', 'true')
+      expect(within(nowPlaying).getByRole('heading', { name: 'Queue' })).toBeInTheDocument()
+
+      await userEvent.click(within(nowPlaying).getByRole('button', { name: 'Close Now Playing' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Now Playing' })).not.toBeInTheDocument())
+      await waitFor(() => expect(toggle).toHaveFocus())
+
+      await userEvent.click(toggle)
+      expect(await screen.findByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument()
       await userEvent.keyboard('{Escape}')
-      expect(screen.queryByRole('dialog', { name: 'Queue' })).not.toBeInTheDocument()
-      expect(screen.getByRole('main').closest('[inert]')).toBeNull()
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Queue' })).toHaveFocus())
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Now Playing' })).not.toBeInTheDocument())
+      await waitFor(() => expect(toggle).toHaveFocus())
     })
   })
 
