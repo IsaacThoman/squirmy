@@ -72,6 +72,13 @@ describe('swipeOffset', () => {
     expect(swipeOffset(80, 240, true, false)).toBe(rubberBand(80));
     expect(swipeOffset(-80, 240, false, true)).toBe(rubberBand(-80));
   });
+
+  it('keeps the visible stretch on re-grab and resists only the pull past it', () => {
+    expect(swipeOffset(0, 240, true, false, 15)).toBe(15);
+    expect(swipeOffset(-25, 240, true, false, 15)).toBe(-10);
+    expect(swipeOffset(80, 240, true, false, 15)).toBe(15 + rubberBand(80, rubberBandLimit - 15));
+    expect(swipeOffset(-100, 240, true, false, -180)).toBe(-240);
+  });
 });
 
 describe('nextEntry', () => {
