@@ -1,3 +1,18 @@
+diff --git a/node_modules/expo-router/build/native-tabs/NativeBottomTabsNavigator.js b/node_modules/expo-router/build/native-tabs/NativeBottomTabsNavigator.js
+index 5e12bcd..57c9681 100644
+--- a/node_modules/expo-router/build/native-tabs/NativeBottomTabsNavigator.js
++++ b/node_modules/expo-router/build/native-tabs/NativeBottomTabsNavigator.js
+@@ -100,7 +100,9 @@ function createNativeTabsProps(args) {
+     const { dispatchSync } = args;
+     return {
+         ...(0, _createBaseTabProps.createBaseTabProps)(args),
+-        navigateSync: (name)=>dispatchSync(_native.CommonActions.navigate(name))
++        // A native tab press reveals an existing stack. NAVIGATE strips its zoom IDs,
++        // which removes the zoom provider and remounts the page under the user's finger.
++        navigateSync: (name)=>dispatchSync(_native.TabActions.jumpTo(name))
+     };
+ }
+ function NativeTabsContent({ state, routeNames, descriptors, actions: _actions, emitter, preload, navigateSync, isPreloaded: _isPreloaded, isRemovalPrevented: _isRemovalPrevented, tabConfigurationKey, // These per-tab style props are folded into `screenOptions` by `NativeTabsNavigatorWrapper` and
 diff --git a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 index d4ea49f..8ca6615 100644
 --- a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift

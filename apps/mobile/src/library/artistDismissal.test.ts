@@ -69,6 +69,13 @@ describe('iOS artist pull-down dismissal', () => {
     expect(patch).not.toContain('velocity.dy');
   });
 
+  it('returns to the zoomed page on a native tab press without stripping its zoom target', () => {
+    // NativeBottomTabsRouter clears nested zoom IDs on NAVIGATE and PUSH, remounting
+    // the destination. A native tab press must select the existing stack via JUMP_TO.
+    const patch = read(`${repoRoot}patches/expo-router+58.0.32.patch`);
+    expect(patch).toMatch(/^\+\s*navigateSync: .*TabActions\.jumpTo\(name\)/m);
+  });
+
   it('does not exclude artist banners from non-zoomed pull-down dismissal in react-native-screens', () => {
     const patch = read(`${repoRoot}patches/react-native-screens+4.30.1.patch`);
     expect(patch).toContain('isPullDownSwipe:');
