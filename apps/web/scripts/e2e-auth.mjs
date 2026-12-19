@@ -248,7 +248,7 @@ await step('appearance', async () => {
   check('both survive a reload', reloaded.dark && reloaded.theme === chosen.theme && await theme('Ocean').getAttribute('aria-pressed') === 'true' && await mode('Dark').getAttribute('aria-pressed') === 'true')
 
   await mode('Light').click()
-  await theme('Squirmy').click()
+  await theme('Pulpo').click()
   const reset = await applied()
   check('Light and the default theme drop the dark class and the theme stylesheet', !reset.dark && reset.theme === null)
   const earlyLight = await beforeAppScript(context)

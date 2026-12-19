@@ -17,35 +17,35 @@
 }
 
 /*
- * The colors of the default theme, Squirmy. Other themes replace them through a stylesheet
+ * The colors of the default theme, Pulpo. Other themes replace them through a stylesheet
  * built from lib/color-themes.ts, whose test keeps these two blocks equal to that theme.
  */
 :root {
   color-scheme: light;
-  --background: #fbf9ff;
-  --foreground: #1d1929;
+  --background: #ffffff;
+  --foreground: #09090b;
   --card: #ffffff;
-  --card-foreground: #1d1929;
+  --card-foreground: #09090b;
   --popover: #ffffff;
-  --popover-foreground: #1d1929;
-  --primary: #b5368f;
-  --primary-foreground: #ffffff;
-  --secondary: #f1edf9;
-  --secondary-foreground: #1d1929;
-  --muted: #f1edf9;
-  --muted-foreground: #67607c;
-  --accent: #ebe5f7;
-  --accent-foreground: #1d1929;
-  --destructive: #c42e3a;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #09090b;
+  --muted: #f4f4f5;
+  --muted-foreground: #686872;
+  --accent: #f4f4f5;
+  --accent-foreground: #09090b;
+  --destructive: #cd000f;
   --destructive-foreground: #ffffff;
-  --border: #e2dbf0;
-  --input: #8a8794;
-  --ring: #7c5ce0;
-  --sidebar: #f4f0fc;
-  --sidebar-foreground: #1d1929;
-  --sidebar-accent: #e6ddf8;
-  --sidebar-accent-foreground: #1d1929;
-  --sidebar-border: #e2dbf0;
+  --border: #e4e4e7;
+  --input: #8c8c8e;
+  --ring: #71717b;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #09090b;
+  --sidebar-accent: #f4f4f5;
+  --sidebar-accent-foreground: #09090b;
+  --sidebar-border: #e4e4e7;
 
   --radius: 0.5rem;
   /* The open sidebar's width; the shell sets the user's. */
@@ -63,30 +63,30 @@
 
 .dark {
   color-scheme: dark;
-  --background: #1d1929;
-  --foreground: #fffaff;
-  --card: #231e31;
-  --card-foreground: #fffaff;
-  --popover: #231e31;
-  --popover-foreground: #fffaff;
-  --primary: #f099d8;
-  --primary-foreground: #000000;
-  --secondary: #383443;
-  --secondary-foreground: #fffaff;
-  --muted: #383443;
-  --muted-foreground: #aca6b5;
-  --accent: #403c4b;
-  --accent-foreground: #fffaff;
-  --destructive: #fe5a5e;
+  --background: #0d0d0f;
+  --foreground: #fafafa;
+  --card: #131316;
+  --card-foreground: #fafafa;
+  --popover: #131316;
+  --popover-foreground: #fafafa;
+  --primary: #e4e4e7;
+  --primary-foreground: #18181b;
+  --secondary: #212124;
+  --secondary-foreground: #fafafa;
+  --muted: #212124;
+  --muted-foreground: #9f9fa9;
+  --accent: #262629;
+  --accent-foreground: #fafafa;
+  --destructive: #f84b4e;
   --destructive-foreground: #000000;
-  --border: #4d4366;
-  --input: #837e8b;
-  --ring: #9d7df2;
-  --sidebar: #272139;
-  --sidebar-foreground: #fffaff;
-  --sidebar-accent: #3d325d;
-  --sidebar-accent-foreground: #fffaff;
-  --sidebar-border: #362d51;
+  --border: #ffffff17;
+  --input: #6b6c6d;
+  --ring: #71717b;
+  --sidebar: #111114;
+  --sidebar-foreground: #fafafa;
+  --sidebar-accent: #212124;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #ffffff14;
 
   --album-tint: 0.42;
   --shadow-color: 0deg 0% 0%;

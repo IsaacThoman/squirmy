@@ -29,26 +29,12 @@ export type ColorTheme = {
   dark: ThemeColors
 }
 
-export const DEFAULT_COLOR_THEME_ID = 'squirmy'
+export const DEFAULT_COLOR_THEME_ID = 'pulpo'
 
 /** Names are product names, so they stay as they are in every language. */
 export const COLOR_THEMES: readonly ColorTheme[] = [
   {
     id: DEFAULT_COLOR_THEME_ID,
-    name: 'Squirmy',
-    light: {
-      background: '#fbf9ff', surface: '#ffffff', raisedSurface: '#f1edf9', hover: '#ebe5f7', text: '#1d1929', mutedText: '#67607c',
-      border: '#e2dbf0', action: '#b5368f', focus: '#7c5ce0',
-      sidebar: '#f4f0fc', sidebarSelection: '#e6ddf8', sidebarBorder: '#e2dbf0', error: '#c42e3a',
-    },
-    dark: {
-      background: '#1d1929', surface: '#231e31', raisedSurface: '#383443', hover: '#403c4b', text: '#fffaff', mutedText: '#aca6b5',
-      border: '#4d4366', action: '#f099d8', focus: '#9d7df2',
-      sidebar: '#272139', sidebarSelection: '#3d325d', sidebarBorder: '#362d51', error: '#fe5a5e',
-    },
-  },
-  {
-    id: 'pulpo',
     name: 'Pulpo',
     light: {
       background: '#ffffff', surface: '#ffffff', raisedSurface: '#f4f4f5', hover: '#f4f4f5', text: '#09090b', mutedText: '#686872',
@@ -59,6 +45,20 @@ export const COLOR_THEMES: readonly ColorTheme[] = [
       background: '#0d0d0f', surface: '#131316', raisedSurface: '#212124', hover: '#262629', text: '#fafafa', mutedText: '#9f9fa9',
       border: '#ffffff17', action: '#e4e4e7', actionText: '#18181b', focus: '#71717b',
       sidebar: '#111114', sidebarSelection: '#212124', sidebarBorder: '#ffffff14', error: '#f84b4e',
+    },
+  },
+  {
+    id: 'squirmy',
+    name: 'Squirmy',
+    light: {
+      background: '#fbf9ff', surface: '#ffffff', raisedSurface: '#f1edf9', hover: '#ebe5f7', text: '#1d1929', mutedText: '#67607c',
+      border: '#e2dbf0', action: '#b5368f', focus: '#7c5ce0',
+      sidebar: '#f4f0fc', sidebarSelection: '#e6ddf8', sidebarBorder: '#e2dbf0', error: '#c42e3a',
+    },
+    dark: {
+      background: '#1d1929', surface: '#231e31', raisedSurface: '#383443', hover: '#403c4b', text: '#fffaff', mutedText: '#aca6b5',
+      border: '#4d4366', action: '#f099d8', focus: '#9d7df2',
+      sidebar: '#272139', sidebarSelection: '#3d325d', sidebarBorder: '#362d51', error: '#fe5a5e',
     },
   },
   {
