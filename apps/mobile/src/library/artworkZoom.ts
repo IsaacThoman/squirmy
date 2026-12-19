@@ -69,6 +69,13 @@ export function contact(touches: readonly Point[]): Contact | null {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.max(16, Math.hypot(b.x - a.x, b.y - a.y)) };
 }
 
+/** Outside an edge, dragging can bring that edge back but cannot push the picture out of reach. */
+function panOffset(offset: number, from: number, to: number, half: number): number {
+  'worklet';
+  if ((from > offset + half && to < from) || (from < offset - half && to > from)) return offset;
+  return offset + to - from;
+}
+
 /**
  * Carry the detail under the previous midpoint to the new one, even when that exposes
  * the backdrop. Clamping either axis to the screen would move a corner out of the pinch.
@@ -80,11 +87,29 @@ export function moveArtwork(current: ArtworkTransform, from: Contact, to: Contac
   const ratio = scale / current.scale;
   const cx = layout.left + layout.size / 2;
   const cy = layout.top + layout.size / 2;
+  if (!from.span) {
+    const half = layout.size * scale / 2;
+    return {
+      scale,
+      x: panOffset(current.x, from.x - cx, to.x - cx, half),
+      y: panOffset(current.y, from.y - cy, to.y - cy, half),
+    };
+  }
   return {
     scale,
     x: to.x - cx - (from.x - cx - current.x) * ratio,
     y: to.y - cy - (from.y - cy - current.y) * ratio,
   };
+}
+
+/** On release let any corner rest at the viewer's center, but never leave the picture off screen. */
+export function restingArtwork(current: ArtworkTransform, size: number): ArtworkTransform {
+  'worklet';
+  const { scale, x, y } = current;
+  if (scale <= 1.01) return fit;
+  const half = size * scale / 2;
+  if (Math.abs(x) <= half && Math.abs(y) <= half) return current;
+  return { scale, x: Math.max(-half, Math.min(half, x)), y: Math.max(-half, Math.min(half, y)) };
 }
 
 /** Only a fresh one-finger drag of the fitted cover can start a dismissal. */

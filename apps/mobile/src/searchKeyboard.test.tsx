@@ -151,6 +151,15 @@ describe('SearchScreen', () => {
     return capturedList!;
   }
 
+  it('keeps a one-character edit out of the results used for the next search', () => {
+    renderActiveSearch();
+    act(() => { capturedFieldOnChange?.(' 🎵 '); });
+    expect(capturedList?.active).toBe(false);
+    expect(requested).toHaveBeenLastCalledWith('', 'all');
+    act(() => { capturedFieldOnChange?.('🎵a'); });
+    expect(requested).toHaveBeenLastCalledWith('🎵a', 'all');
+  });
+
   it('flags a previous answer on Android, but never the recently viewed landing page', () => {
     android = stale = true;
     const list = renderActiveSearch();

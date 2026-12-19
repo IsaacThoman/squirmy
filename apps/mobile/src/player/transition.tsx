@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useState, type PropsWithChildren } from 'react';
+import { Platform } from 'react-native';
 import {
   cancelAnimation, Easing, interpolate, ReduceMotion, useAnimatedReaction, useSharedValue, withSpring, withTiming,
   type SharedValue,
@@ -33,8 +34,9 @@ export type Motion = {
   lead: SharedValue<number>;
   follow: SharedValue<number>;
   bubble: SharedValue<Bubble | null>;
-  /** The overlay is on screen and has taken over from the mini-player. */
+  /** The overlay is requested. The mini-player keeps drawing until the overlay has a layout. */
   active: SharedValue<boolean>;
+  layout: SharedValue<'idle' | 'mounting' | 'ready'>;
   expanding: SharedValue<boolean>;
   dragging: SharedValue<boolean>;
 };
@@ -89,6 +91,9 @@ export function settle(motion: Motion, open: boolean, velocity = 0) {
   'worklet';
   motion.dragging.value = false;
   motion.expanding.value = open;
+  // iOS mounts Now Playing on demand. Starting the springs during that mount skips
+  // the first part of the flight, leaving an empty accessory until the panel appears.
+  if (open && motion.layout.value !== 'ready') return;
   const to = open ? 1 : 0;
   if (!motion.bubble.value) {
     motion.lead.value = withTiming(to, crossFade);
@@ -97,6 +102,14 @@ export function settle(motion: Motion, open: boolean, velocity = 0) {
   }
   motion.lead.value = withSpring(to, { ...(open ? expandLead : collapseLead), velocity });
   motion.follow.value = withSpring(to, { ...(open ? expandFollow : collapseFollow), velocity });
+}
+
+/** Start a pending first open, unless a drag or a close took over during layout. */
+export function playerReady(motion: Motion) {
+  'worklet';
+  if (motion.layout.value === 'ready') return;
+  motion.layout.value = 'ready';
+  if (motion.active.value && motion.expanding.value && !motion.dragging.value) settle(motion, true);
 }
 
 /** Put the overlay on screen, collapsed onto `bubble` or transparent when there is none. */
@@ -134,11 +147,12 @@ export function PlayerTransitionProvider({ children }: PropsWithChildren) {
   const follow = useSharedValue(0);
   const bubble = useSharedValue<Bubble | null>(null);
   const active = useSharedValue(false);
+  const layout = useSharedValue<'idle' | 'mounting' | 'ready'>(Platform.OS === 'ios' ? 'idle' : 'ready');
   const expanding = useSharedValue(false);
   const dragging = useSharedValue(false);
   const motion = useMemo(
-    () => ({ lead, follow, bubble, active, expanding, dragging }),
-    [lead, follow, bubble, active, expanding, dragging],
+    () => ({ lead, follow, bubble, active, layout, expanding, dragging }),
+    [lead, follow, bubble, active, layout, expanding, dragging],
   );
   const [variants, setVariants] = useState<BubbleVariant[]>([]);
 

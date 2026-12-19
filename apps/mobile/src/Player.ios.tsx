@@ -1,6 +1,6 @@
 import { BlurView } from 'expo-blur';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type PropsWithChildren } from 'react';
 import { Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View, type HostInstance } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -8,14 +8,14 @@ import Animated, {
   useSharedValue, withDelay, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { scheduleOnRN } from 'react-native-worklets';
+import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { formatDuration, formatPlaybackPosition, formatRemaining } from '@squirmy/client-core';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
-import { MiniPlayerContent } from './MiniPlayer';
+import { MiniPlayerContent } from './player/MiniPlayerContent.ios';
 import {
-  grab, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
+  grab, playerReady, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
   useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes, usePlaybackOutput,
@@ -28,6 +28,7 @@ import { PrefetchAhead, SwipeArtwork } from './player/SwipeArtwork';
 import { useStatusLines } from './player/usePlaybackStatus';
 import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
+import { queueHandoff } from './player/queueHandoff';
 import { coversScreen } from './player/covers';
 import { useShowTransportModes } from './player/transportModes';
 import { useVolumeSlider } from './player/volume';
@@ -113,30 +114,20 @@ function artworkInFlight(bubble: Bubble, follow: number, placed: ArtworkFrame): 
  */
 function fill(lead: number) {
   'worklet';
-  return interpolate(lead, [0.02, 0.1], [0, 1], clamp);
+  return interpolate(lead, [0.02, 0.065], [0, 1], clamp);
 }
 
 /**
- * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
- * it is touched. Collapsed, it is invisible and lets every touch through.
- */
-/**
- * Now Playing, over its cover's backdrop: everything in it takes the artwork palette, and it is a
- * dark stage in either appearance, as Apple Music's is (`DarkStage` holds its native views to the
- * dark appearance too).
- */
-/**
- * Now Playing stays unmounted on cold launch until the user first touches or opens the mini-player,
- * avoiding ~20 invisible SwiftUI hosting views during Home's initial frame. Once mounted it stays
- * mounted so every subsequent expand/collapse is instantaneous.
+ * Mount on the first touch or open to keep the SwiftUI hosts off Home's first frame. After the
+ * first layout the player stays above the tabs, invisible and touch-through when closed.
  */
 export default function Player() {
   const { motion } = usePlayerTransition();
   const [mounted, setMounted] = useState(false);
   useAnimatedReaction(
-    () => motion.active.value,
-    (active) => {
-      if (active) scheduleOnRN(setMounted, true);
+    () => motion.active.value || motion.layout.value === 'mounting',
+    (requested, before) => {
+      if (requested && !before) scheduleOnRN(setMounted, true);
     },
   );
   if (!mounted) return null;
@@ -156,7 +147,17 @@ function NowPlaying() {
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
   const lyricsPage = useRef<LyricsHandle>(null);
   const [transportHeight, setTransportHeight] = useState(0);
-  const [availableHeight, setAvailableHeight] = useState(0);
+  const [availableHeight, setAvailableHeight] = useState<number>();
+  const hasLayout = availableHeight !== undefined;
+  useLayoutEffect(() => {
+    if (!hasLayout) return;
+    // Give the native views a frame to apply the measured layout before starting the spring.
+    const frame = requestAnimationFrame(() => scheduleOnUI(playerReady, motion));
+    return () => {
+      cancelAnimationFrame(frame);
+      motion.layout.set('idle');
+    };
+  }, [hasLayout, motion]);
   const [tabletMetadataHeight, setTabletMetadataHeight] = useState(0);
   const { width, height, fontScale } = useWindowDimensions();
   // The artwork sits right under the grabber, as in Apple Music.
@@ -307,23 +308,18 @@ function NowPlaying() {
 
   // On the iOS queue the song playing scrolls with the page, which draws its artwork and lines
   // once the player has carried them there (`onQueue`); taking them back, the player's start
-  // from where the page has them (`queueShift`), no further than just off its edges. The page
-  // reports where that is as it comes to rest and as it is left, never as it scrolls, so its
+  // from where the page has them, if visible. A drag leaves the row with the native list for
+  // the first few points while it reports its position, even mid-fling. Ordinary
   // scrolling runs none of these styles. Each style reads the shared values itself and passes
   // them in, so it runs again when they change.
   const onQueue = (d: number, shown: number, follow: number) => {
     'worklet';
-    return queueShowsNowPlaying && d >= 1 && shown >= 1 && follow >= 1;
+    return queueShowsNowPlaying && d >= 1 && shown >= 1 && follow >= 0.96;
   };
-  const queueShift = (shown: number, shift: number) => {
-    'worklet';
-    if (!queueShowsNowPlaying) return 0;
-    const reach = compactArtworkTop + compactArtworkSize;
-    // Left from the history, where the song playing is below the page, it comes back from its own
-    // place at the top (the compact header's), never out of the history's rows.
-    if (shift > availableHeight - reach) return 0;
-    return Math.max(-reach, shift) * shown;
-  };
+  const handoff = useDerivedValue(() => queueHandoff(
+    nowPlayingShift.value, deckHeight, compactArtworkTop, compactArtworkSize, queueShown.value,
+    motion.bubble.value ? playerShown(progress(motion).lead) : 1,
+  ));
 
   // `pane` is the side pane's progress and `pause` the artwork's paused scale (`artScale`), passed in so
   // each style that places the artwork reads them itself: a style reruns only for the shared values its
@@ -351,7 +347,7 @@ function NowPlaying() {
     const { lead, follow } = progress(motion);
     if (!bubble) return { left: 0, top: 0, width, height, borderRadius: 0, opacity: lead };
     const { left, right } = sideInsets(bubble, follow, width);
-    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
+    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, handoff.value.shift, paneProgress.value,
       artScale.value));
     const edge = bubble.y * (1 - lead);
     const floor = bubble.y + bubble.height + (height - bubble.y - bubble.height) * follow;
@@ -379,7 +375,7 @@ function NowPlaying() {
     const bubble = motion.bubble.value;
     if (!bubble) return { transform: [{ translateX: 0 }, { translateY: 0 }] };
     const { follow } = progress(motion);
-    const placed = placedArtwork(detail.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value, artScale.value);
+    const placed = placedArtwork(detail.value, handoff.value.shift, paneProgress.value, artScale.value);
     const art = artworkInFlight(bubble, follow, placed);
     return { transform: [
       { translateX: -sideInsets(bubble, follow, width).left },
@@ -402,7 +398,9 @@ function NowPlaying() {
   const backdropStyle = useAnimatedStyle(() => {
     if (!motion.bubble.value) return { opacity: 1 };
     const { lead, follow } = progress(motion);
-    return { opacity: interpolate(follow, [0, 0.4], [0, 1], clamp) * fill(lead) };
+    // Once the panel clears the glass accessory the mini title would otherwise
+    // be drawn directly across text on the page underneath.
+    return { opacity: interpolate(follow, [0, 0.08, 0.4], [0, 0.78, 1], clamp) * fill(lead) };
   });
 
   const contentStyle = useAnimatedStyle(() => ({
@@ -428,10 +426,21 @@ function NowPlaying() {
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     const follow = progress(motion).follow;
-    const frame = artworkFrame(bubble, follow, detail.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
+    const frame = artworkFrame(bubble, follow, detail.value, handoff.value.shift, paneProgress.value,
       artScale.value);
-    const hidden = onQueue(detail.value, queueShown.value, bubble ? follow : 1) ? 0 : 1;
-    return { ...artworkTransform(frame, artSize), opacity: hidden };
+    const opacity = onQueue(detail.value, queueShown.value, bubble ? follow : 1) ? 0 : handoff.value.opacity;
+    return { ...artworkTransform(frame, artSize), opacity };
+  });
+  // The cover grows sideways before it has dropped clear of the mini-player's
+  // artist line. Carry the two lines past its right edge as they fade.
+  const previewTitleStyle = useAnimatedStyle(() => {
+    const bubble = motion.bubble.value;
+    const { lead, follow } = progress(motion);
+    if (!bubble || !bubbleShown(lead)) return { transform: [{ translateX: 0 }] };
+    const placed = placedArtwork(detail.value, handoff.value.shift, paneProgress.value, artScale.value);
+    const right = placed.x + placed.size;
+    const start = bubble.x + bubble.coverInset + bubble.coverSize;
+    return { transform: [{ translateX: (right - start) * follow }] };
   });
   // A neighbouring cover must never slide over the iPad's lyrics or queue pane.
   const artworkClipStyle = useAnimatedStyle(() => ({
@@ -441,12 +450,13 @@ function NowPlaying() {
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
   }));
   const compactDetailsStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(detail.value, [0.38, 0.92], [0, 1], clamp) *
-      (motion.bubble.value ? interpolate(progress(motion).lead, [0.72, 0.95], [0, 1], clamp) : 1),
+    // The whole deck already fades with the panel. Fading these pages again
+    // with the grabber would leave a tall empty card halfway through a pull.
+    opacity: interpolate(detail.value, [0.38, 0.92], [0, 1], clamp),
   }));
   const compactNowPlayingStyle = useAnimatedStyle(() => ({
-    opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 0 : 1,
-    transform: [{ translateY: queueShift(queueShown.value, nowPlayingShift.value) }],
+    opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 0 : handoff.value.opacity,
+    transform: [{ translateY: handoff.value.shift }],
   }));
   // The queue draws the song playing (its artwork and lines) itself once the player's have landed there,
   // never alongside them: the compact header gives way in the same frame (`compactNowPlayingStyle`).
@@ -606,7 +616,7 @@ function NowPlaying() {
         </Animated.View>
         {/* The mini-player as it grows, over the glass rather than the backdrop: in the mini-player's colours. */}
         <ArtworkSurface on={false}>
-          <Bubbles width={width} />
+          <Bubbles width={width} titleStyle={previewTitleStyle} />
         </ArtworkSurface>
         <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize}
           width={width - (paneOpen ? paneWidth : 0)} clipStyle={artworkClipStyle}
@@ -727,7 +737,7 @@ function Overlay({ children }: PropsWithChildren) {
   const style = useAnimatedStyle(() => ({
     // Collapsed, the overlay draws exactly what the mini-player does. Linger a few frames so the
     // bubble is never empty while its own content comes back.
-    opacity: motion.active.value ? 1 : withDelay(handover, withTiming(0, { duration: 0 })),
+    opacity: motion.layout.value !== 'ready' ? 0 : motion.active.value ? 1 : withDelay(handover, withTiming(0, { duration: 0 })),
     // Let touches through to the tabs again once the player is most of the way back in the bubble.
     pointerEvents: motion.active.value && (motion.expanding.value || motion.lead.value > 0.25) ? 'auto' : 'none',
   }));
@@ -741,15 +751,17 @@ function Overlay({ children }: PropsWithChildren) {
   );
 }
 
+type PreviewProps = { width: number; titleStyle: ComponentProps<typeof MiniPlayerContent>['previewTitleStyle'] };
+
 /** The mini-player's shapes as it grows; on its own so that the tab bar minimizing re-renders only this. */
-function Bubbles({ width }: { width: number }) {
+function Bubbles({ width, titleStyle }: PreviewProps) {
   return useBubbleVariants().map(variant => (
-    <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+    <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} titleStyle={titleStyle} />
   ));
 }
 
 /** The mini-player's own content, riding the top of the panel until the player has taken shape. */
-function BubbleContent({ variant, width }: { variant: BubbleVariant; width: number }) {
+function BubbleContent({ variant, width, titleStyle }: PreviewProps & { variant: BubbleVariant }) {
   const styles = useStyles();
   const { motion } = usePlayerTransition();
   const style = useAnimatedStyle(() => {
@@ -767,7 +779,7 @@ function BubbleContent({ variant, width }: { variant: BubbleVariant; width: numb
   });
   return (
     <Animated.View pointerEvents="none" style={[styles.bubbleContent, style]}>
-      <MiniPlayerContent native={variant.native} compact={variant.compact} preview />
+      <MiniPlayerContent native={variant.native} compact={variant.compact} preview previewTitleStyle={titleStyle} />
     </Animated.View>
   );
 }

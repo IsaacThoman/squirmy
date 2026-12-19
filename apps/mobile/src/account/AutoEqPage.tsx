@@ -1,10 +1,10 @@
-import { NavigationLink, ProgressView, Section, Text, TextField, useNativeState } from '@expo/ui/swift-ui';
+import { ProgressView, Section, Text, TextField, useNativeState } from '@expo/ui/swift-ui';
 import { accessibilityLabel, autocorrectionDisabled, submitLabel, textInputAutocapitalization } from '@expo/ui/swift-ui/modifiers';
 import { automaticParametricPreamp, parametricResponseDb } from '@squirmy/client-core';
 import type { AutoEqEntry } from '@squirmy/client-core/autoeq';
 import { memo, useMemo, type ReactNode } from 'react';
 import type { ParametricSetting } from '../player/engine/equalizer';
-import { SheetPage, SheetRowLabel, useSheetNavigation } from '../SheetStack';
+import { SheetLink, SheetPage, SheetRowLabel, useSheetNavigation } from '../SheetStack';
 import { SheetAction, SheetPickerRow } from '../SheetUI';
 import { useColors } from '../theme';
 import { Curve, Footer, Plot, PreviewToggles, ProfileNameSection } from './EqualizerControls';
@@ -22,10 +22,8 @@ function cachedResponseDb(filters: AutoEqEntry['filters']): number[] {
 }
 
 const AutoEqRow = memo(function AutoEqRow({ entry, subtitle, color }: { entry: AutoEqEntry; subtitle?: string; color: string }) {
-  return <NavigationLink value={`eq-autoeq-entry/${encodeURIComponent(entry.id)}`}>
-    <SheetRowLabel title={entry.name} subtitle={subtitle}
-      cover={Plot && <Plot compact points={cachedResponseDb(entry.filters)} color={color} />} />
-  </NavigationLink>;
+  return <SheetLink page={`eq-autoeq-entry/${encodeURIComponent(entry.id)}`} title={entry.name} subtitle={subtitle}
+    cover={Plot && <Plot compact points={cachedResponseDb(entry.filters)} color={color} />} />;
 });
 
 export function AutoEqPage() {

@@ -16,18 +16,25 @@ export const headphoneForms = [
   { label: 'In-ear', value: 'in-ear' }, { label: 'Earbud', value: 'earbud' },
 ] as const;
 
-// Keep the catalog and its index out of ordinary Settings and pasted text imports.
+// Load the bundled catalog only on demand. Once the headphone list has it, a preset opened
+// from the list can draw its curve on the first frame instead of flashing a spinner.
+let loadedCatalog: Catalog | undefined;
+
 export function useAutoEqCatalog() {
-  const [catalog, setCatalog] = useState<Catalog>();
+  const [catalog, setCatalog] = useState(() => loadedCatalog);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (catalog) return;
     let active = true;
     void import('@squirmy/client-core/autoeq').then(
-      data => { if (active) setCatalog(data); },
+      data => {
+        loadedCatalog = data;
+        if (active) setCatalog(data);
+      },
       () => { if (active) setFailed(true); },
     );
     return () => { active = false; };
-  }, []);
+  }, [catalog]);
   return { catalog, failed };
 }
 
