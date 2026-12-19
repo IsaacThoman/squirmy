@@ -2,20 +2,29 @@ import { hasSearchFacets, isCatalogSearchKind, SearchQuery, type SearchResponse,
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify'
 import { requireUser } from '../../lib/auth.js'
 import { matchKey } from '../../lib/text.js'
-import { explicitAllowed } from '../catalog/explicit.js'
+import { explicitAllowed, withoutExplicit } from '../catalog/explicit.js'
+import { trackSummaries } from '../catalog/summaries.js'
 import { catalogPage, distinct, empty, oncePerTitle, ranked, summaries, tooShort } from './catalog.js'
 import type { StubIds } from './materialize.js'
 import { searchLibrary } from './library.js'
 import { lyricSongs, searchLyrics } from './lyrics.js'
 import { searchCredits, searchPlaylists } from './scopes.js'
-import { rankFound } from './top.js'
+import { rankFound, type Found } from './top.js'
 import { topOf } from './rank.js'
 
 export { oncePerTitle } from './catalog.js'
 
 const noIds: StubIds = { artists: [], albums: [], tracks: [] }
 
-async function libraryPage(userId: string, query: SearchQuery, key: string, matches: Promise<StubIds>, guestExplicit?: boolean): Promise<SearchResults> {
+async function libraryPage(
+  userId: string,
+  query: SearchQuery,
+  key: string,
+  matches: Promise<StubIds>,
+  allowsExplicitPromise: Promise<boolean>,
+  baseSummaries?: Promise<Found>,
+  guestExplicit?: boolean,
+): Promise<SearchResults> {
   const { q, limit, type, offset, genre, scope, ...facets } = query
   const universal = !type && scope === 'server' && !genre
   // Global search (everything, or songs) lists songs whose lyrics hold the query strongly
@@ -28,13 +37,21 @@ async function libraryPage(userId: string, query: SearchQuery, key: string, matc
     type === 'lyrics' ? searchLyrics(userId, q, lyricOptions) : undefined,
     type === 'credits' || universal ? searchCredits(userId, key, limit, offset, scope ?? 'library', facets) : undefined,
     withLyricSongs ? lyricSongs(userId, q, lyricOptions) : new Map<string, number>(),
-    guestExplicit ?? explicitAllowed(userId),
+    allowsExplicitPromise,
   ])
   // Songs found by their lyrics or credits are songs too.
   const lyrics = foundLyrics?.filter((hit) => allowsExplicit || hit.track.explicit !== true)
   const credits = foundCredits?.filter((hit) => allowsExplicit || hit.track.explicit !== true)
-  const tracks = [...new Set<string>([...ids.tracks, ...lyricStrength.keys()])]
-  const unique = distinct(await summaries(userId, { ...ids, tracks }, allowsExplicit))
+  const knownTrackIds = new Set(ids.tracks)
+  const extraLyricTrackIds = [...lyricStrength.keys()].filter((id) => !knownTrackIds.has(id))
+  const tracks = extraLyricTrackIds.length > 0 ? [...ids.tracks, ...extraLyricTrackIds] : ids.tracks
+  const [base, extraTracks] = await Promise.all([
+    baseSummaries ?? summaries(userId, ids, allowsExplicit),
+    extraLyricTrackIds.length > 0
+      ? trackSummaries(userId, extraLyricTrackIds.map((id) => ({ id }))).then((rows) => withoutExplicit(rows, allowsExplicit))
+      : [],
+  ])
+  const unique = distinct(extraTracks.length > 0 ? { ...base, tracks: [...base.tracks, ...extraTracks] } : base)
   const found = { ...unique, albums: oncePerTitle(unique.albums) }
   // Results matched from the local catalog (songs found by their lyrics too) get the library search's prominence boost.
   const list = await rankFound(q, found, { userId, owned: [...ids.artists, ...ids.albums, ...tracks], lyrics: lyricStrength })
@@ -57,6 +74,9 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
   const libraryOnlyKind = type !== undefined && !isCatalogSearchKind(type)
   const withCatalog = catalog !== false && !genre && !libraryOnlyKind && !hasSearchFacets(facets) && !tooShort(q, key)
   const withLibrary = key !== '' && (type === 'playlist' || !tooShort(q, key))
+  const allowsExplicit = guestExplicit !== undefined
+    ? Promise.resolve(guestExplicit)
+    : (withLibrary || withCatalog ? explicitAllowed(userId) : Promise.resolve(true))
   // Read the library window once. The catalog must also exclude matches from earlier pages.
   const ids = withLibrary && !libraryOnlyKind
     ? searchLibrary(userId, key, withCatalog ? offset + limit : limit, {
@@ -66,9 +86,17 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
   const matches = withCatalog && offset > 0 ? ids.then(({ artists, albums, tracks }) => ({
     artists: artists.slice(offset), albums: albums.slice(offset), tracks: tracks.slice(offset),
   })) : ids
+  const sharedLibrarySummaries = withLibrary && !libraryOnlyKind
+    ? Promise.all([matches, allowsExplicit]).then(([page, allowed]) => summaries(userId, page, allowed))
+    : undefined
   const [library, remote] = await Promise.all([
-    withLibrary ? libraryPage(userId, query, key, matches, guestExplicit) : empty,
-    withCatalog ? catalogPage(userId, query, { shown: ids, interactive: true, allowsExplicit: guestExplicit }).catch((err: unknown) => {
+    withLibrary ? libraryPage(userId, query, key, matches, allowsExplicit, sharedLibrarySummaries, guestExplicit) : empty,
+    withCatalog ? catalogPage(userId, query, {
+      shown: ids,
+      interactive: true,
+      allowsExplicit,
+      librarySummaries: sharedLibrarySummaries,
+    }).catch((err: unknown) => {
       log.warn({ err }, 'Catalog search failed')
       return { result: empty, status: 'failed' as const }
     }) : { result: empty, status: 'ready' as const },

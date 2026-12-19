@@ -11,7 +11,7 @@ import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createUser } from '../../test/factories.js'
-import { findAppPasswordByKey, insertUser, rememberDevice, verifyAppPassword } from './service.js'
+import { findAppPasswordByKey, insertUser, rememberDevice, setAuthCacheTtl, verifyAppPassword } from './service.js'
 
 const device = { id: 'device-0001', name: 'Test phone', kind: 'ios' as const }
 
@@ -309,5 +309,36 @@ describe('auth', () => {
     expect((await call({ url: '/api/v1/auth/me', headers: bearer(token) })).statusCode).toBe(401)
     const login = await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'walk-in', password: 'long enough' } })
     expect(login.json().error.code).toBe('account_disabled')
+  })
+
+  it('caches active sessions in-process and invalidates immediately on logout, revoke, disable and settings changes', async () => {
+    setAuthCacheTtl(15_000)
+    try {
+      const created = await call({ method: 'POST', url: '/api/v1/admin/users', headers: bearer(adminToken), payload: { username: 'cached-user', password: 'cached password' } })
+      expect(created.statusCode).toBe(201)
+      const userId = created.json().id as string
+      const login = async () => (await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'cached-user', password: 'cached password' } })).json().token as string
+
+      const first = await login()
+      const second = await login()
+      // Warm both sessions in the auth cache.
+      expect((await call({ url: '/api/v1/auth/me', headers: bearer(first) })).statusCode).toBe(200)
+      expect((await call({ url: '/api/v1/auth/me', headers: bearer(second) })).statusCode).toBe(200)
+
+      // Explicit setting change invalidates the cached AuthUser immediately.
+      expect((await call({ method: 'PATCH', url: '/api/v1/me/settings', headers: bearer(first), payload: { allowExplicit: false } })).statusCode).toBe(200)
+      expect((await call({ url: '/api/v1/auth/me', headers: bearer(first) })).json().allowsExplicit).toBe(false)
+
+      // Logout evicts only the logged-out session.
+      expect((await call({ method: 'POST', url: '/api/v1/auth/logout', headers: bearer(first) })).statusCode).toBe(200)
+      expect((await call({ url: '/api/v1/auth/me', headers: bearer(first) })).statusCode).toBe(401)
+      expect((await call({ url: '/api/v1/auth/me', headers: bearer(second) })).statusCode).toBe(200)
+
+      // Admin disable evicts all remaining cached sessions immediately.
+      expect((await call({ method: 'PATCH', url: `/api/v1/admin/users/${userId}`, headers: bearer(adminToken), payload: { disabled: true } })).statusCode).toBe(200)
+      expect((await call({ url: '/api/v1/auth/me', headers: bearer(second) })).statusCode).toBe(401)
+    } finally {
+      setAuthCacheTtl(undefined)
+    }
   })
 })

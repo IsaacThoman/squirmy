@@ -47,9 +47,10 @@ export async function artistMixRows(userId: string, ids: readonly string[]) {
   }))
 }
 
-/** Resolve each track once across the requested lists. Sync deltas need only the changed tracks. */
-export async function artistMixDetails(userId: string, ids: readonly string[], wanted?: ReadonlySet<string>): Promise<MixDetail[]> {
-  const rows = await artistMixRows(userId, ids)
+export type ArtistMixRow = Awaited<ReturnType<typeof artistMixRows>>[number]
+
+/** Hydrates already-loaded artist mix rows. */
+export async function hydrateArtistMixRows(userId: string, rows: readonly ArtistMixRow[], wanted?: ReadonlySet<string>): Promise<MixDetail[]> {
   if (!rows.length) return []
   const lists = await Promise.all(rows.map(({ artistSongs }) => artistSongIds(userId, artistSongs.artistId, artistSongs.kind)))
   const refs = [...new Set(lists.flat())].filter(id => !wanted || wanted.has(id)).map(id => ({ id }))
@@ -65,6 +66,11 @@ export async function artistMixDetails(userId: string, ids: readonly string[], w
       durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0), tracks,
     }
   })
+}
+
+/** Resolve each track once across the requested lists. Sync deltas need only the changed tracks. */
+export async function artistMixDetails(userId: string, ids: readonly string[], wanted?: ReadonlySet<string>): Promise<MixDetail[]> {
+  return hydrateArtistMixRows(userId, await artistMixRows(userId, ids), wanted)
 }
 
 /** Notify sync clients only about saved lists whose membership or order can change. */
