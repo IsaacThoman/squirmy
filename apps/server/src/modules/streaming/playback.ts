@@ -1,15 +1,15 @@
-import { API_PREFIX, type PlaybackDescriptor, type PlaybackQuery, type PlaybackTiming, type StreamIntent, type StreamProfile } from '@squirmy/contracts'
-import { and, eq, isNull, ne } from 'drizzle-orm'
+import { API_PREFIX, parseUserSettings, type PlaybackDescriptor, type PlaybackQuery, type PlaybackTiming, type StreamIntent, type StreamProfile } from '@squirmy/contracts'
+import { and, eq, isNull, ne, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
+import type { AuthUser } from '../../lib/auth.js'
 import { sign, verify } from '../../lib/crypto.js'
-import { notFound } from '../../lib/errors.js'
-import { assertFileAllowed } from '../catalog/explicit.js'
+import { forbidden, notFound } from '../../lib/errors.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { normalizationFor } from '../loudness/normalization.js'
-import { fileTimings } from '../sonic/index.js'
+import { fileTiming } from '../sonic/index.js'
 import { fragmentedSourceFrames } from './gapless.js'
-import { codecFamily, fragmentedEncoder, isFragmented, mimeFor, outputBitDepth, outputSampleRate, parseCodecs, profiles } from './profiles.js'
+import { codecFamily, fragmentedEncoder, isFragmented, mimeFor, outputBitDepth, outputSampleRate, parseCodecs, profiles, type MediaFile } from './profiles.js'
 import { selectFile } from './select.js'
 import { readyTranscode } from './transcode.js'
 
@@ -57,9 +57,71 @@ export async function verifyStreamSignature(fileId: string, profile: StreamProfi
   return user?.id ?? null
 }
 
-/** The file's timing from its sonic analysis (the sonic module's `fileTimings`), or null when it is not analysed. */
-async function playbackTiming(recordingId: string, fileId: string): Promise<PlaybackTiming | null> {
-  const found = (await fileTimings([recordingId])).get(fileId)
+/**
+ * Checks blocked artists, blocked tracks and explicit content rules in one query,
+ * skipping the `users` lookup when the caller already loaded the account.
+ */
+async function assertPlaybackFileAllowed(
+  userId: string,
+  file: Pick<MediaFile, 'tags' | 'recordingId' | 'albumId'>,
+  knownAllowsExplicit?: boolean,
+): Promise<void> {
+  const tagExplicit = typeof file.tags?.explicit === 'boolean' ? file.tags.explicit : null
+  const [check] = await db.execute<{
+    artistBlocked: boolean
+    trackBlocked: boolean
+    recordingExplicit: boolean | null
+    allowsExplicit: boolean
+  }>(sql`
+    select
+      ${file.recordingId
+        ? sql`exists (
+            select 1 from recordings r
+            where r.id = ${file.recordingId} and (
+              exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = r.primary_artist_id)
+              or exists (
+                select 1 from recording_artists ra
+                join blocked_artists ba on ba.user_id = ${userId} and ba.artist_id = ra.artist_id
+                where ra.recording_id = r.id
+              )
+            )
+          )`
+        : file.albumId
+          ? sql`exists (
+              select 1 from albums a
+              where a.id = ${file.albumId} and (
+                exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.primary_artist_id)
+                or exists (
+                  select 1 from album_artists aa
+                  join blocked_artists ba on ba.user_id = ${userId} and ba.artist_id = aa.artist_id
+                  where aa.album_id = a.id
+                )
+              )
+            )`
+          : sql`false`} as "artistBlocked",
+      ${file.recordingId
+        ? sql`exists (select 1 from blocked_tracks bt where bt.user_id = ${userId} and bt.recording_id = ${file.recordingId})`
+        : sql`false`} as "trackBlocked",
+      ${tagExplicit === null && file.recordingId
+        ? sql`(select r.explicit from recordings r where r.id = ${file.recordingId})`
+        : sql`null::boolean`} as "recordingExplicit",
+      ${knownAllowsExplicit !== undefined
+        ? sql`${knownAllowsExplicit}`
+        : sql`coalesce((
+            select not u.explicit_restricted and coalesce((u.settings ->> 'allowExplicit')::boolean, true)
+            from users u where u.id = ${userId}
+          ), true)`} as "allowsExplicit"`)
+  if (check?.artistBlocked) throw forbidden('You have blocked this artist', 'artist_blocked')
+  if (check?.trackBlocked) throw forbidden('You have blocked this song', 'track_blocked')
+  const explicit = tagExplicit !== null ? tagExplicit : check?.recordingExplicit === true
+  if (explicit && check?.allowsExplicit === false) {
+    throw forbidden('Explicit content is turned off for this account', 'explicit_not_allowed')
+  }
+}
+
+/** The file's timing from its sonic analysis, or null when it is not analysed. */
+async function playbackTiming(fileId: string): Promise<PlaybackTiming | null> {
+  const found = await fileTiming(fileId)
   if (!found || found.audibleEndMs === null) return null
   return { bpm: found.bpm, beatOffsetMs: found.beatOffsetMs, audibleStartMs: found.audibleStartMs, audibleEndMs: found.audibleEndMs, introEndMs: found.introEndMs, outroStartMs: found.outroStartMs }
 }
@@ -70,18 +132,30 @@ async function playbackTiming(recordingId: string, fileId: string): Promise<Play
  * `not_available` when the recording has no present file, and 403 `explicit_not_allowed` for
  * an explicit file the user does not allow.
  */
-export async function buildPlaybackDescriptor(userId: string, recordingId: string, query: PlaybackQuery): Promise<PlaybackDescriptor> {
+export async function buildPlaybackDescriptor(
+  userId: string,
+  recordingId: string,
+  query: PlaybackQuery,
+  user?: Pick<AuthUser, 'id' | 'settings' | 'explicitRestricted'>,
+): Promise<PlaybackDescriptor> {
   // Queue entries and playlists keep ids that later lost a merge, for the album as well.
   const [target, albumId] = await Promise.all([
     resolveOne('recordings', recordingId).then((id) => id ?? recordingId),
     query.albumId ? resolveOne('albums', query.albumId).then((id) => id ?? query.albumId) : undefined,
   ])
-  const selection = await selectFile(target, { ...query, albumId, userId })
+  const userSettings = user ? parseUserSettings(user.settings) : undefined
+  const selection = await selectFile(target, { ...query, albumId, userId, userSettings })
   if (!selection) throw notFound('No file of this track is available', 'not_available')
   const { file, profile, versionId } = selection
-  await assertFileAllowed(userId, file)
+  const allowsExplicit = user ? !user.explicitRestricted && userSettings!.allowExplicit : undefined
+  await assertPlaybackFileAllowed(userId, file, allowsExplicit)
   const { url, expiresAt } = signStreamUrl(file.id, profile, userId, query)
-  const [normalization, timing] = await Promise.all([normalizationFor(file), playbackTiming(target, file.id)])
+  const [normalization, timing, frames, cached] = await Promise.all([
+    normalizationFor(file),
+    playbackTiming(file.id),
+    isFragmented(profile) ? fragmentedSourceFrames(file) : Promise.resolve(file.decodedFrames),
+    profile === 'original' ? Promise.resolve(undefined) : readyTranscode(file, profile),
+  ])
   const base = {
     trackId: recordingId,
     albumId: file.albumId,
@@ -103,7 +177,6 @@ export async function buildPlaybackDescriptor(userId: string, recordingId: strin
       versionId,
     },
   }
-  const frames = isFragmented(profile) ? await fragmentedSourceFrames(file) : file.decodedFrames
   const sourceGapless = frames !== null && file.decodedRate !== null && file.primingFrames !== null
     ? { sampleRate: file.decodedRate, primingFrames: file.primingFrames, frames }
     : null
@@ -124,7 +197,6 @@ export async function buildPlaybackDescriptor(userId: string, recordingId: strin
   }
   const spec = profiles[profile]
   const encoder = fragmentedEncoder(profile)
-  const cached = await readyTranscode(file, profile)
   const sampleRate = outputSampleRate(file, profile)
   const gapless = profile === 'copy_mp4' ? sourceGapless : encoder && sourceGapless && sampleRate
     ? {

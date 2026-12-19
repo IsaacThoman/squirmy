@@ -1,20 +1,72 @@
 import { spawn } from 'node:child_process'
 import { setPriority } from 'node:os'
+import { Worker } from 'node:worker_threads'
 import { getConfig } from '../../config.js'
 import { audioInput } from '../../lib/ffmpeg.js'
 import { SAMPLE_RATE, SonicAnalyzer, type SonicFeatures } from './dsp/analyzer.js'
+import type { SonicWorkerRequest, SonicWorkerResponse } from './worker.js'
 
 /** Longer tracks (DJ mixes, live sets) are analysed for their first half hour only. */
 export const MAX_ANALYSIS_SECONDS = 30 * 60
 /** The lowest scheduling priority: decoding gives way to everything else on the machine. */
 const DECODER_NICENESS = 19
+const WORKER_START_TIMEOUT_MS = 5000
+
+/**
+ * Starts the DSP worker thread when its module can be loaded (compiled `.js` in production,
+ * or `.ts` via `tsx` in dev/tests). Returns null to fall back to in-process DSP if the
+ * worker environment is unavailable.
+ */
+function startAnalyzerWorker(): Promise<Worker | null> {
+  return new Promise((resolve) => {
+    let worker: Worker
+    try {
+      if (import.meta.url.endsWith('.js')) {
+        worker = new Worker(new URL('./worker.js', import.meta.url))
+      } else {
+        const hasTsx = process.execArgv.some((arg) => arg.includes('tsx'))
+        const execArgv = hasTsx ? process.execArgv : ['--import', import.meta.resolve('tsx')]
+        worker = new Worker(new URL('./worker.ts', import.meta.url), { execArgv })
+      }
+    } catch {
+      resolve(null)
+      return
+    }
+    let settled = false
+    const done = (ready: Worker | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      worker.off('message', onMessage)
+      worker.off('error', onError)
+      worker.off('exit', onExit)
+      if (!ready) void worker.terminate().catch(() => {})
+      resolve(ready)
+    }
+    const onMessage = (message: SonicWorkerResponse) => {
+      if (message.type === 'ready') done(worker)
+    }
+    const onError = () => done(null)
+    const onExit = () => done(null)
+    const timer = setTimeout(() => done(null), WORKER_START_TIMEOUT_MS).unref()
+    worker.on('message', onMessage)
+    worker.once('error', onError)
+    worker.once('exit', onExit)
+  })
+}
 
 /**
  * Decodes the file's first audio stream to mono float PCM at the analyzer's rate and runs
- * the analysis on it as it arrives. ffmpeg runs at the lowest CPU priority; the analysis
- * itself takes a few milliseconds per chunk on this process's event loop.
+ * the DSP analysis on a worker thread as chunks arrive (falling back to in-process if a
+ * worker cannot start). ffmpeg runs at the lowest CPU priority.
  */
-export function analyzeAudioFile(file: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<SonicFeatures | null> {
+export async function analyzeAudioFile(file: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<SonicFeatures | null> {
+  options.signal?.throwIfAborted()
+  const worker = await startAnalyzerWorker()
+  if (options.signal?.aborted) {
+    void worker?.terminate().catch(() => {})
+    options.signal.throwIfAborted()
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(getConfig().FFMPEG_PATH, [
       '-v', 'error', '-nostdin', ...audioInput(file),
@@ -26,7 +78,7 @@ export function analyzeAudioFile(file: string, options: { timeoutMs?: number; si
     } catch {
       // Some containers refuse priority changes; the decode then runs at normal priority.
     }
-    const analyzer = new SonicAnalyzer()
+    const fallbackAnalyzer = worker ? null : new SonicAnalyzer()
     let carry: Buffer = Buffer.alloc(0)
     let stderr = ''
     let settled = false
@@ -34,6 +86,7 @@ export function analyzeAudioFile(file: string, options: { timeoutMs?: number; si
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (worker) void worker.terminate().catch(() => {})
       if (error) reject(error)
       else resolve(features ?? null)
     }
@@ -42,18 +95,43 @@ export function analyzeAudioFile(file: string, options: { timeoutMs?: number; si
       finish(new Error('Audio analysis timed out'))
     }, options.timeoutMs ?? 10 * 60_000)
 
+    if (worker) {
+      worker.on('message', (message: SonicWorkerResponse) => {
+        if (message.type === 'result') finish(null, message.features)
+        else if (message.type === 'error') {
+          child.kill('SIGKILL')
+          finish(new Error(message.message))
+        }
+      })
+      worker.once('error', (error) => {
+        child.kill('SIGKILL')
+        finish(error)
+      })
+      worker.once('exit', (code) => {
+        if (!settled) {
+          child.kill('SIGKILL')
+          finish(new Error(`Audio analysis worker exited with ${code}`))
+        }
+      })
+    }
+
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return
       const bytes = carry.length ? Buffer.concat([carry, chunk]) : chunk
       const usable = bytes.length - (bytes.length % 4)
       // Copy into an aligned buffer: a pipe chunk can start at any byte offset.
       const samples = new Float32Array(usable / 4)
       new Uint8Array(samples.buffer).set(bytes.subarray(0, usable))
       carry = bytes.subarray(usable)
-      try {
-        analyzer.push(samples)
-      } catch (error) {
-        child.kill('SIGKILL')
-        finish(error as Error)
+      if (worker) {
+        worker.postMessage({ type: 'push', buffer: samples.buffer } satisfies SonicWorkerRequest, [samples.buffer])
+      } else {
+        try {
+          fallbackAnalyzer!.push(samples)
+        } catch (error) {
+          child.kill('SIGKILL')
+          finish(error as Error)
+        }
       }
     })
     child.stderr.on('data', (chunk: Buffer) => {
@@ -61,14 +139,19 @@ export function analyzeAudioFile(file: string, options: { timeoutMs?: number; si
     })
     child.on('error', (error) => finish(error))
     child.on('close', (code) => {
+      if (settled) return
       if (code !== 0) {
         finish(new Error(stderr.trim().split('\n').at(-1) || `ffmpeg exited with ${code}`))
         return
       }
-      try {
-        finish(null, analyzer.finish())
-      } catch (error) {
-        finish(error as Error)
+      if (worker) {
+        worker.postMessage({ type: 'finish' } satisfies SonicWorkerRequest)
+      } else {
+        try {
+          finish(null, fallbackAnalyzer!.finish())
+        } catch (error) {
+          finish(error as Error)
+        }
       }
     })
   })

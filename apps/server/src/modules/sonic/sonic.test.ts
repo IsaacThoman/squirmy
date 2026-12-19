@@ -150,16 +150,21 @@ describe('sonic analysis pipeline', () => {
     const file = await fileOf('tagged')
     await db.delete(sonicAnalyses).where(eq(sonicAnalyses.fileId, file.id))
     // As probed before Squirmy read these tags.
-    await db.update(mediaFiles).set({ tags: sql`tags - 'bpm' - 'key' - 'moods'` }).where(eq(mediaFiles.id, file.id))
+    await db.update(mediaFiles).set({ tags: sql`tags - 'bpm' - 'key' - 'moods'`, tagVersion: 0 }).where(eq(mediaFiles.id, file.id))
     await sweep()
     expect(await analysisOf('tagged')).toMatchObject({ version: null, vector: null })
     expect((await fileOf('tagged')).tags).toMatchObject({ bpm: 101, key: '8A' })
     expect(await sonicOf('tagged')).toMatchObject({ analyzed: false, bpm: 101, bpmSource: 'tags' })
 
+    // Once probed at the current tag version, sonic analysis does not re-parse tags.
+    await db.update(mediaFiles).set({ tags: sql`tags - 'bpm'`, tagVersion: 1 }).where(eq(mediaFiles.id, file.id))
     await updateServerSettings({ sonicAnalysisEnabled: true })
     await sweep()
     expect(await analysisOf('tagged')).toMatchObject({ version: ANALYSIS_VERSION, error: null })
+    expect((await fileOf('tagged')).tags.bpm).toBeUndefined()
     expect((await sonicOf('tagged')).analyzed).toBe(true)
+    // Restore tag so subsequent tests see the original tagged state.
+    await db.update(mediaFiles).set({ tags: sql`tags || '{"bpm": 101}'::jsonb` }).where(eq(mediaFiles.id, file.id))
   })
 
   it('reports progress on the library stats', async () => {

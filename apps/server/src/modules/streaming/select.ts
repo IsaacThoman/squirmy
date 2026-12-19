@@ -1,4 +1,4 @@
-import { DEFAULT_AUDIO_FORMATS, type AudioTier, type PlaybackQuery, type StreamProfile, type StreamQuality } from '@squirmy/contracts'
+import { DEFAULT_AUDIO_FORMATS, type AudioTier, type PlaybackQuery, type StreamProfile, type StreamQuality, type UserSettings } from '@squirmy/contracts'
 import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
@@ -122,7 +122,7 @@ function deliveredTier(file: MediaFile, profile: StreamProfile): AudioTier {
  */
 export async function selectFile(
   recordingId: string,
-  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string } & Delivery,
+  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string; userSettings?: UserSettings } & Delivery,
 ): Promise<FileSelection | null> {
   const files = await db.select().from(mediaFiles)
     .where(and(eq(mediaFiles.recordingId, recordingId), isNull(mediaFiles.missingSince)))
@@ -131,7 +131,7 @@ export async function selectFile(
   const codecs = parseCodecs(options.codecs)
   const [preferences, settings] = await Promise.all([
     filePreferences(options.userId, recordingId, files.map((file) => file.id), options.albumId),
-    options.userId ? getUserSettings(options.userId).catch(() => undefined) : undefined,
+    options.userSettings ?? (options.userId ? getUserSettings(options.userId).catch(() => undefined) : undefined),
   ])
   const formats = settings?.audioFormats ?? DEFAULT_AUDIO_FORMATS
   const tierOrder = new Map(formats.map((rule, index) => [rule.tier, index]))

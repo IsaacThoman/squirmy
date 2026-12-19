@@ -4,6 +4,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { mediaFiles, sonicAnalyses } from '../../database/schema.js'
 import { getServerSettings } from '../../lib/settings.js'
+import { TAG_VERSION } from '../library/probe.js'
 import { rawTags, sonicTags } from '../library/tags.js'
 import { deezer } from '../metadata/index.js'
 import { libraryPath } from '../streaming/files.js'
@@ -83,7 +84,8 @@ export async function analyzeFile({ fileId }: AnalyzeJob): Promise<void> {
     if (isMissing(error)) return
     throw error
   }
-  await readSonicTags(fileId, input)
+  // Files probed at TAG_VERSION already had sonic tags extracted during library.probe.
+  if (file.tagVersion < TAG_VERSION) await readSonicTags(fileId, input)
 
   const enabled = (await getServerSettings()).sonicAnalysisEnabled
   let row: Partial<typeof sonicAnalyses.$inferInsert>

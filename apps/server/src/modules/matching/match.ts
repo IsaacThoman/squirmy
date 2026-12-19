@@ -8,7 +8,7 @@ import { INCOMING_FOLDER, queryKeys, type MatchCandidate, type MatchGroupSummary
 import { and, count, eq, gte, inArray, isNull, notInArray, sql } from 'drizzle-orm'
 import { db, type Transaction } from '../../database/client.js'
 import { imports, libraryRoots, matchReviews, mediaFiles, type MatchSource } from '../../database/schema.js'
-import { enqueue } from '../../jobs/index.js'
+import { enqueueMany } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate, publish, publishChanges } from '../../realtime/index.js'
@@ -235,25 +235,68 @@ async function searchAlbum(evidence: GroupEvidence, files: GroupFile[], found: M
   await fetchAndScore(evidence, preselect(results, evidence), 'search', found)
 }
 
+const fpcalcConcurrency = 2
+
 /**
- * Fingerprints the files, records the recordings AcoustID knows them as (strong
- * evidence for scoring), and votes for the releases a few of those recordings appear on.
+ * Fingerprints the files (up to two `fpcalc` workers overlapped with AcoustID HTTP lookups),
+ * records the recordings AcoustID knows them as (strong evidence for scoring), and votes for
+ * the releases a few of those recordings appear on.
  */
 async function fromFingerprints(evidence: GroupEvidence, files: GroupFile[], found: Map<string, Found>) {
   const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, files[0]!.rootId))
   if (!root) return
-  const best: string[] = []
-  for (const [index, file] of files.entries()) {
+
+  let activeFpcalc = 0
+  const fpcalcQueue: (() => void)[] = []
+  const withFpcalcSlot = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (activeFpcalc >= fpcalcConcurrency) await new Promise<void>((resolve) => fpcalcQueue.push(resolve))
+    activeFpcalc++
+    try {
+      return await work()
+    } finally {
+      activeFpcalc--
+      fpcalcQueue.shift()?.()
+    }
+  }
+
+  let failed = false
+  type LookupOutcome = { file: GroupFile; fingerprint: string; matches: acoustid.AcoustIdMatch[] } | null
+  const outcomes = await Promise.all(files.map(async (file): Promise<LookupOutcome> => {
     // A holding has no audio on this server to fingerprint.
-    if (file.remote) continue
+    if (file.remote || failed) return null
     let print = file.fingerprint ? { fingerprint: file.fingerprint, durationSec: Math.round(file.durationMs / 1000) } : null
-    // A file fpcalc cannot decode simply has no fingerprint.
-    print ??= await acoustid.fingerprint(path.join(root.path, file.relPath)).catch(() => null)
-    if (!print) continue
-    const matches = (await acoustid.lookup(print.fingerprint, print.durationSec)).filter((match) => match.score >= minFingerprintScore)
-    evidence.files[index]!.recordingMbids.push(...matches.map((match) => match.recordingMbid))
-    await db.update(mediaFiles).set({ fingerprint: print.fingerprint, acoustid: matches[0]?.acoustId ?? file.acoustid }).where(eq(mediaFiles.id, file.id))
-    if (matches[0]) best.push(matches[0].recordingMbid)
+    if (!print) {
+      const known = {
+        sampleRate: file.decodedRate ?? (file.container.toLowerCase() === 'dsf' ? null : file.sampleRate),
+        channels: file.channels,
+        durationSec: file.durationMs > 0 ? file.durationMs / 1000 : null,
+      }
+      // A file fpcalc cannot decode simply has no fingerprint.
+      print = await withFpcalcSlot(() => (failed ? Promise.resolve(null) : acoustid.fingerprint(path.join(root.path, file.relPath), known).catch(() => null)))
+    }
+    if (!print || failed) return null
+    try {
+      const matches = (await acoustid.lookup(print.fingerprint, print.durationSec)).filter((match) => match.score >= minFingerprintScore)
+      return { file, fingerprint: print.fingerprint, matches }
+    } catch (error) {
+      failed = true
+      throw error
+    }
+  }))
+
+  const best: string[] = []
+  const updates: { id: string; fingerprint: string; acoustid: string | null }[] = []
+  for (const [index, outcome] of outcomes.entries()) {
+    if (!outcome) continue
+    evidence.files[index]!.recordingMbids.push(...outcome.matches.map((match) => match.recordingMbid))
+    updates.push({ id: outcome.file.id, fingerprint: outcome.fingerprint, acoustid: outcome.matches[0]?.acoustId ?? outcome.file.acoustid })
+    if (outcome.matches[0]) best.push(outcome.matches[0].recordingMbid)
+  }
+  if (updates.length > 0) {
+    await db.execute(sql`
+      update media_files f set fingerprint = v.fingerprint, acoustid = v.acoustid
+      from jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) as v(id uuid, fingerprint text, acoustid text)
+      where f.id = v.id`)
   }
   const votes = new Map<string, number>()
   const releases = new Map<string, MbReleaseSummary>()
@@ -463,9 +506,14 @@ export async function sweep(batch = 100): Promise<number> {
     .groupBy(mediaFiles.rootId, mediaFiles.groupKey)
     .orderBy(sql`min(${mediaFiles.addedAt})`)
     .limit(batch)
-  let queued = 0
-  for (const { rootId, groupKey } of groups) {
-    if (await enqueue('matching.match-album', { rootId, groupKey: groupKey! }, { singletonKey: matchJobKey(rootId, groupKey!) })) queued++
-  }
-  return queued
+  if (groups.length === 0) return 0
+  const keys = groups.map(({ rootId, groupKey }) => matchJobKey(rootId, groupKey!))
+  const existing = new Set((await db.execute<{ key: string }>(sql`
+    select singleton_key as key from pgboss.job
+    where name = 'matching.match-album' and singleton_key in ${keys} and state in ('created', 'retry', 'active')`)).map((row) => row.key))
+  const items = groups
+    .filter(({ rootId, groupKey }) => !existing.has(matchJobKey(rootId, groupKey!)))
+    .map(({ rootId, groupKey }) => ({ data: { rootId, groupKey: groupKey! }, singletonKey: matchJobKey(rootId, groupKey!) }))
+  await enqueueMany('matching.match-album', items)
+  return items.length
 }
