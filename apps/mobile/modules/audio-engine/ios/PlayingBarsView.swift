@@ -208,15 +208,20 @@ public final class PlayingBarsLayerView: UIView {
 
   private func draw() {
     let size = bounds.size
-    guard size.width > 0, size.height > 0 else { return }
-    let width = PlayingBarsView.barWidth * scale
+    guard size.width > 0, size.height > 0, scale > 0 else { return }
+    let width = min(PlayingBarsView.barWidth * scale, size.width / CGFloat(PlayingBarsMotion.bars))
+    guard width > 0 else { return }
     let radius = width / 2
     let pitch = (size.width - width) / CGFloat(PlayingBarsMotion.bars - 1)
     let path = CGMutablePath()
     for (index, level) in motion.levels.enumerated() {
-      let height = width + (size.height - width) * CGFloat(level)
+      let clampedLevel = max(0, min(1, CGFloat(level)))
+      let minHeight = min(width, size.height)
+      let height = minHeight + (size.height - minHeight) * clampedLevel
       let rect = CGRect(x: CGFloat(index) * pitch, y: (size.height - height) / 2, width: width, height: height)
-      path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
+      let cornerWidth = min(radius, rect.width / 2)
+      let cornerHeight = min(radius, rect.height / 2)
+      path.addRoundedRect(in: rect, cornerWidth: cornerWidth, cornerHeight: cornerHeight)
     }
     shape.path = path
   }

@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import { Platform } from 'react-native';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import { queuedNotice } from './trackActionList';
 
@@ -8,5 +9,5 @@ import { queuedNotice } from './trackActionList';
  */
 export function reportQueued(title: string, placement: 'next' | 'last') {
   playbackStatus.report(queuedNotice(title, placement));
-  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  if (!Platform.isTV) void Promise.resolve(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)).catch(() => undefined);
 }

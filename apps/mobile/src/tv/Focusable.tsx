@@ -54,6 +54,14 @@ export function Focusable(
   const target = !scales ? 1 : pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
 
   useEffect(() => {
+    if (props.disabled) setPressed(false);
+  }, [props.disabled]);
+
+  useEffect(() => () => {
+    if (focusMemory.last && focusMemory.last === node.current) focusMemory.last = null;
+  }, []);
+
+  useEffect(() => {
     if (!scales || !growth.current) return;
     if (!didMount.current) {
       didMount.current = true;

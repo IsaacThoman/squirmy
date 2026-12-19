@@ -1,7 +1,7 @@
 import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import type { LyricWord, TrackSummary } from '@squirmy/contracts';
-import { Host, Text as SwiftText } from '@expo/ui/swift-ui';
-import { animation, Animation, blur, font, foregroundStyle, frame, opacity } from '@expo/ui/swift-ui/modifiers';
+import { Host, Text as SwiftText, VStack } from '@expo/ui/swift-ui';
+import { animation, Animation, blur, fixedSize, font, foregroundStyle, frame, opacity } from '@expo/ui/swift-ui/modifiers';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from 'react';
 import {
   AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, View, type ScrollViewProps,
@@ -9,7 +9,7 @@ import {
 import { useLyrics } from '../../data/queries';
 import { useActiveLyricLine, usePlaybackActions, useWordsStarted } from '../../playback';
 import {
-  blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricTiming, sungLineTop, writtenBy, type LineBox, type LyricLine, type LineLook,
+  blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricSpans, lyricTiming, sungLineTop, writtenBy, type LineBox, type LyricLine, type LineLook,
 } from '../../player/lyrics';
 import { lyricsEmptyState } from '../../player/lyricsEmptyState';
 import { Icon } from '../../ui';
@@ -61,8 +61,8 @@ function useBlurs(): boolean {
   const [blocked, setBlocked] = useState({ motion: false, transparency: false });
   useEffect(() => {
     let live = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then(motion => { if (live) setBlocked(current => ({ ...current, motion })); });
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(transparency => { if (live) setBlocked(current => ({ ...current, transparency })); });
+    void AccessibilityInfo.isReduceMotionEnabled().then(motion => { if (live) setBlocked(current => ({ ...current, motion })); }, () => undefined);
+    void AccessibilityInfo.isReduceTransparencyEnabled().then(transparency => { if (live) setBlocked(current => ({ ...current, transparency })); }, () => undefined);
     const motion = AccessibilityInfo.addEventListener('reduceMotionChanged', value => setBlocked(current => ({ ...current, motion: value })));
     const transparency = AccessibilityInfo.addEventListener('reduceTransparencyChanged', value => setBlocked(current => ({ ...current, transparency: value })));
     return () => { live = false; motion.remove(); transparency.remove(); };
@@ -125,6 +125,9 @@ function SyncedLyrics({ lines, credit, live, middle }: { lines: readonly LyricLi
     seek(line.startMs);
   }, [browse, lines, seek]);
   useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (boxes.current.length > lines.length) boxes.current.length = lines.length;
+  }, [lines.length]);
 
   const target = reading ?? Math.max(0, sung);
   const following = reading === null;
@@ -149,7 +152,11 @@ function SyncedLyrics({ lines, credit, live, middle }: { lines: readonly LyricLi
     const next = requestAnimationFrame(() => {
       if (focused.current !== previous) return;
       followingFocus.current = target;
-      rows.current.get(target)?.requestTVFocus();
+      try {
+        rows.current.get(target)?.requestTVFocus();
+      } catch {
+        followingFocus.current = null;
+      }
     });
     return () => cancelAnimationFrame(next);
   }, [blurs, centre, following, live, placed, target]);
@@ -166,8 +173,8 @@ function SyncedLyrics({ lines, credit, live, middle }: { lines: readonly LyricLi
       {lines.map((line, index) => {
         const look = lineLook(index - sung, { browsing: !following, blur: blurs, reach });
         return <Line key={index} index={index} line={line} alternate={shownLyricAlternates(line, shown).join('\n')}
-          dim={look.opacity} blurred={look.blur} sung={index === sung}
-        scrollY={frame.scrollY} viewport={frame.viewport}
+          dim={look.opacity} blurred={look.blur} sung={index === sung} live={live}
+          scrollY={frame.scrollY} viewport={frame.viewport}
           rows={rows.current} onLayout={onLineLayout} onFocus={onFocus} onBlur={onBlur} onSelect={onSelect} />;
       })}
       {credit && <Fading scrollY={frame.scrollY} viewport={frame.viewport}>
@@ -195,10 +202,10 @@ function Fading({ scrollY, viewport, onPlace, children }: {
 }
 
 /** The sung line and the remote's focus are shown independently: a focused line is clear and on a platter. */
-const Line = memo(function Line({ index, line, alternate, dim, blurred, sung, scrollY, viewport, rows, onLayout, onFocus, onBlur, onSelect }: {
+const Line = memo(function Line({ index, line, alternate, dim, blurred, sung, live, scrollY, viewport, rows, onLayout, onFocus, onBlur, onSelect }: {
   index: number; line: LyricLine; alternate: string;
   /** The line's look (`lineLook`) as two numbers, so a line whose look holds does not draw again. */
-  dim: number; blurred: number; sung: boolean;
+  dim: number; blurred: number; sung: boolean; live: boolean;
   scrollY: Animated.Value; viewport: number; rows: Map<number, LyricRowRef>;
   onLayout: (index: number, box: LineBox) => void;
   onFocus: (index: number) => void; onBlur: (index: number) => void; onSelect: (index: number) => void;
@@ -211,16 +218,18 @@ const Line = memo(function Line({ index, line, alternate, dim, blurred, sung, sc
       onFocus={() => { setFocused(true); onFocus(index); }} onBlur={() => { setFocused(false); onBlur(index); }}
       onPress={() => onSelect(index)} style={[styles.lyricRow, focused && styles.lyricFocused]}>
       {sung && line.words?.length
-        ? <SungText text={line.text} words={line.words} alternate={alternate} look={shown} />
-        : <LineText text={line.text} alternate={alternate} look={shown} />}
+        ? <SungText text={line.text} words={line.words} live={live} alternate={alternate} look={shown} />
+        : <LineText text={line.text} words={line.words} alternate={alternate} look={shown} />}
     </Pressable>
   </Fading>;
 });
 
 /** The sung line of lyrics that time their words, lit word by word; only it follows the words. */
-function SungText({ text, words, alternate, look }: { text: string; words: readonly LyricWord[]; alternate: string; look: LineLook }) {
-  const lit = useWordsStarted(words, true);
-  return <LineText text={text} words={words} lit={lit} alternate={alternate} look={look} />;
+function SungText({ text, words, live, alternate, look }: {
+  text: string; words: readonly LyricWord[]; live: boolean; alternate: string; look: LineLook;
+}) {
+  const lit = useWordsStarted(words, live);
+  return <LineText text={text} words={words} sung lit={lit} alternate={alternate} look={look} />;
 }
 
 /** The words still to come in the sung line: white, dimmed, as on the phone. */
@@ -228,22 +237,35 @@ const coming = `${ink.text}73`;
 
 /**
  * One line as SwiftUI text, as the phone's `LyricButton` draws it, so it can blur: dimmed by
- * opacity and blurred in one ease as it comes into song or leaves it. A line that times its words
- * is one text of a span each, so it wraps the same as it lights.
+ * opacity and blurred in one ease as it comes into song or leaves it. A line timed word by word
+ * is always runs (`lyricSpans`), sung or not, so its text never flips between a plain string and
+ * runs (which printed lines twice in Expo UI); phonetics and translation stack under it apart.
  */
-function LineText({ text, words, lit = 0, alternate, look }: {
-  text: string; words?: readonly LyricWord[]; lit?: number; alternate: string; look: LineLook;
+function LineText({ text, words, sung = false, lit = 0, alternate, look }: {
+  text: string; words?: readonly LyricWord[]; sung?: boolean; lit?: number; alternate: string; look: LineLook;
 }) {
   const blurred = look.blur * tvScale;
-  const spans = words?.length ? words.map((word, index) => <SwiftText key={index} modifiers={[foregroundStyle(index < lit ? ink.text : coming)]}>{word.text}</SwiftText>) : null;
-  const second = alternate ? [<SwiftText key="alternate" modifiers={[font({ size: 34, weight: 'semibold' }), foregroundStyle(ink.muted)]}>{`\n${alternate}`}</SwiftText>] : [];
-  return <Host matchContents={{ vertical: true }} style={styles.host}>
-    <SwiftText modifiers={[
-      font({ size: lineSize, weight: 'heavy' }), foregroundStyle(ink.text), frame({ maxWidth: Infinity, alignment: 'leading' }),
-      blur(blurred), opacity(look.opacity), animation(Animation.easeInOut({ duration: 0.42 }), look.opacity * 100 + blurred),
-      ...(spans ? [animation(Animation.easeOut({ duration: 0.24 }), lit)] : []),
-    ]}>{spans || second.length ? [...(spans ?? [<SwiftText key="line">{text}</SwiftText>]), ...second] : text}</SwiftText>
-  </Host>;
+  const spelled = Boolean(sung && words?.length);
+  const spans = lyricSpans(text, words, spelled ? lit : null);
+  const runs = words?.length
+    ? spans.map((span, index) => <SwiftText key={index} modifiers={span.sung ? [] : [foregroundStyle(coming)]}>{span.text}</SwiftText>)
+    : text;
+  const verticalWrap = fixedSize({ horizontal: false, vertical: true });
+  const lookModifiers = [
+    frame({ maxWidth: Infinity, alignment: 'leading' as const }),
+    blur(blurred), opacity(look.opacity), animation(Animation.easeInOut({ duration: 0.42 }), look.opacity * 100 + blurred),
+  ];
+  const lineModifiers = [
+    font({ size: lineSize, weight: 'heavy' }), foregroundStyle(ink.text), verticalWrap,
+    ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), lit)] : []),
+  ];
+  const body = alternate
+    ? <VStack alignment="leading" spacing={10} modifiers={lookModifiers}>
+      <SwiftText modifiers={lineModifiers}>{runs}</SwiftText>
+      <SwiftText modifiers={[font({ size: 34, weight: 'semibold' }), foregroundStyle(ink.muted), verticalWrap]}>{alternate}</SwiftText>
+    </VStack>
+    : <SwiftText modifiers={[...lineModifiers, ...lookModifiers]}>{runs}</SwiftText>;
+  return <Host matchContents={{ vertical: true }} style={styles.host}>{body}</Host>;
 }
 
 /** Plain lyrics have no sung line: all of them bright and sharp, as on the phone. */

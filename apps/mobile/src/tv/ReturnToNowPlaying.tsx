@@ -1,6 +1,7 @@
 import { useRouter, useSegments, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useTVEventHandler, type TVRemoteEvent } from 'react-native';
+import { useTVEventHandler } from 'react-native';
+import { tvMenuModule } from '../../modules/tv-menu';
 import { useIsPlaying } from '../playback';
 import { IdleTimer, shouldReturn, useIdleReturnSetting, type IdleScene } from './idleReturn';
 import { useSidebarChrome } from './Sidebar';
@@ -18,8 +19,8 @@ export function IdleReturn() {
   const playing = useIsPlaying();
   const sidebar = useSidebarChrome();
   const [afterMs] = useIdleReturnSetting();
-  // A long press opens a context menu, which keeps the remote to itself until it closes.
-  const [menuHeld, setMenuHeld] = useState(false);
+  // Context and button menus keep the remote to themselves until dismissed; track them natively.
+  const [menuHeld, setMenuHeld] = useState(() => tvMenuModule()?.isMenuOpen() ?? false);
   const scene: IdleScene = {
     playing,
     onNowPlaying: segments[0] === '(tabs)' && segments[1] === 'now-playing',
@@ -39,11 +40,20 @@ export function IdleReturn() {
     timer.current = idle;
     return () => idle.stop();
   }, []);
+  useEffect(() => {
+    const native = tvMenuModule();
+    if (!native) return;
+    setMenuHeld(native.isMenuOpen());
+    const subscription = native.addListener('menuOpenChanged', ({ open }) => {
+      setMenuHeld(open);
+      timer.current?.touch();
+    });
+    return () => subscription.remove();
+  }, []);
   useEffect(() => timer.current?.setAfter(afterMs), [afterMs]);
   useEffect(() => timer.current?.recheck(), [scene.playing, scene.onNowPlaying, scene.busy]);
 
-  useTVEventHandler(useCallback((event: TVRemoteEvent) => {
-    setMenuHeld(event.eventType === 'longSelect');
+  useTVEventHandler(useCallback(() => {
     timer.current?.touch();
   }, []));
   return null;

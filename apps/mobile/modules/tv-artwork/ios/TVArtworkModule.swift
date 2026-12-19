@@ -113,7 +113,9 @@ final class TVArtworkView: ExpoView {
       renderedKey = nil
       needsRender = true
     }
-    guard needsRender, window != nil, bounds.width > 0, bounds.height > 0 else { return }
+    guard needsRender, window != nil,
+          bounds.width.isFinite, bounds.height.isFinite,
+          bounds.width > 0, bounds.height > 0 else { return }
     needsRender = false
     updateArtwork()
   }
@@ -159,9 +161,14 @@ final class TVArtworkView: ExpoView {
     return "\(uri)|\(width)x\(height)|r\(corner)|\(circle ? 1 : 0)" as NSString
   }
 
+  private func effectiveScale() -> CGFloat {
+    let displayScale = window?.screen.scale ?? traitCollection.displayScale
+    return displayScale > 0 ? displayScale : 1
+  }
+
   private func updateArtwork() {
     let size = bounds.size
-    guard window != nil, size.width > 0, size.height > 0 else { return }
+    guard window != nil, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
     let radius = circle ? min(size.width, size.height) / 2 : cornerRadius
     guard let uri, let url = URL(string: uri) else {
       cancelLoad()
@@ -172,7 +179,7 @@ final class TVArtworkView: ExpoView {
       showPlaceholder(radius: radius)
       return
     }
-    let scale = window?.screen.scale ?? UIScreen.main.scale
+    let scale = effectiveScale()
     let key = Self.cacheKey(uri: uri, size: size, radius: radius, circle: circle, scale: scale)
     if renderedKey == key, imageView.image != nil { return }
     if let cached = Self.clippedCache.object(forKey: key) {
@@ -203,13 +210,14 @@ final class TVArtworkView: ExpoView {
       self.source = image
       self.loaded = uri
       let currentSize = self.bounds.size
-      guard currentSize.width > 0, currentSize.height > 0 else {
+      guard currentSize.width.isFinite, currentSize.height.isFinite,
+            currentSize.width > 0, currentSize.height > 0 else {
         self.needsRender = true
         self.setNeedsLayout()
         return
       }
       let currentRadius = self.circle ? min(currentSize.width, currentSize.height) / 2 : self.cornerRadius
-      let currentScale = self.window?.screen.scale ?? UIScreen.main.scale
+      let currentScale = self.effectiveScale()
       let currentKey = Self.cacheKey(uri: uri, size: currentSize, radius: currentRadius, circle: self.circle, scale: currentScale)
       // A cover from memory appears at once; one from the network fades in over its color.
       self.renderClipped(image, uri: uri, size: currentSize, radius: currentRadius, circle: self.circle, scale: currentScale, key: currentKey, animated: cacheType != .memory)
@@ -224,18 +232,18 @@ final class TVArtworkView: ExpoView {
                              scale: CGFloat, key: NSString, animated: Bool) {
     generation += 1
     let current = generation
-    let color = placeholderColor
+    let fillColor = placeholderColor.resolvedColor(with: traitCollection).cgColor
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let format = UIGraphicsImageRendererFormat.preferred()
       format.opaque = false
       format.scale = scale
       let rect = CGRect(origin: .zero, size: size)
-      let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+      let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
         let path = circle ? UIBezierPath(ovalIn: rect) : UIBezierPath(roundedRect: rect, cornerRadius: radius)
         path.addClip()
-        color.setFill()
-        UIRectFill(rect)
-        if source.size.width > 0, source.size.height > 0 {
+        ctx.cgContext.setFillColor(fillColor)
+        ctx.cgContext.fill(rect)
+        if source.size.width.isFinite, source.size.height.isFinite, source.size.width > 0, source.size.height > 0 {
           // Aspect fill, centred.
           let fill = max(size.width / source.size.width, size.height / source.size.height)
           let drawn = CGSize(width: source.size.width * fill, height: source.size.height * fill)

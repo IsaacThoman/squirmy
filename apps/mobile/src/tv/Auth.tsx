@@ -95,6 +95,7 @@ export function TvConnectScreen() {
   const servers = useLocalServers();
   const [address, setAddress] = useState(previous ? displayAddress(previous.url) : '');
   const search = useRef<AbortController | null>(null);
+  useEffect(() => () => { search.current?.abort(); }, []);
   const lookup = useMutation({
     mutationFn: (input: string) => {
       search.current = new AbortController();
@@ -133,6 +134,14 @@ export function TvConnectScreen() {
 }
 
 
+function pairingHost(verificationUrl: string, fallbackUrl: string): string {
+  try {
+    return `${displayAddress(new URL(verificationUrl).origin)}/pair`;
+  } catch {
+    return `${displayAddress(fallbackUrl)}/pair`;
+  }
+}
+
 function TvPairingScreen({ onPassword }: { onPassword?: () => void }) {
   const { state, addAccount } = useAccount();
   const [attempt, setAttempt] = useState(0);
@@ -144,7 +153,7 @@ function TvPairingScreen({ onPassword }: { onPassword?: () => void }) {
     {code ? <View style={styles.pairCode}>
       <Image source={{ uri: code.qrCode }} style={styles.qr} accessibilityLabel="TV sign-in QR code" accessible cachePolicy="none" />
       <Text style={styles.code}>{code.userCode}</Text>
-      <Note text={`${displayAddress(new URL(code.verificationUrl).origin)}/pair`} />
+      <Note text={pairingHost(code.verificationUrl, state.server.url)} />
     </View> : error ? <Note text={error} error /> : <ActivityIndicator color={colors.secondary} />}
     {!finishing && <View style={styles.actions}>
       {error && <Button label="Get a New Code" prominent hasTVPreferredFocus onPress={() => setAttempt(value => value + 1)} />}
@@ -159,10 +168,10 @@ export function TvSignInScreen() {
   const [usePassword, setUsePassword] = useState(false);
   if (state.status !== 'signIn') return null;
   const { server } = state;
-  if (!usePassword) {
+  if (!usePassword || server.passwordLogin === false) {
     return <TvPairingScreen key={server.url} onPassword={server.passwordLogin === false ? undefined : () => setUsePassword(true)} />;
   }
-  return <TvPasswordSignIn onPair={() => setUsePassword(false)} />;
+  return <TvPasswordSignIn key={server.url} onPair={() => setUsePassword(false)} />;
 }
 
 function TvPasswordSignIn({ onPair }: { onPair?: () => void }) {
@@ -252,7 +261,7 @@ export function TvPendingScreen() {
   if (state.status !== 'pending') return null;
   const { server, user } = state;
   return <AuthCard title="Waiting for approval" message={`An admin of ${server.name} needs to approve ${user.username} before you can listen.`}>
-    <Text style={styles.pendingMessage}>{server.pendingMessage}</Text>
+    {server.pendingMessage ? <Text style={styles.pendingMessage}>{server.pendingMessage}</Text> : null}
     <View style={styles.secondary}>
       <Button label="Sign Out" hasTVPreferredFocus onPress={signOut} />
     </View>

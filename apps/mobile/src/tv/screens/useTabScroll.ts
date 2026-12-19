@@ -1,7 +1,7 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, type ComponentRef, type RefObject } from 'react';
 import type { FlatList, NativeScrollEvent, NativeSyntheticEvent, ScrollView } from 'react-native';
-import { useSidebarChrome } from '../Sidebar';
+import { useSidebarActions } from '../Sidebar';
 
 /** How far a page scrolls before the sidebar's pill makes way for it. */
 const scrolledAfter = 40;
@@ -15,28 +15,30 @@ type Scrollable = Pick<FlatList<unknown>, 'scrollToOffset'> | Pick<ComponentRef<
  * screen: every tab's first page stays mounted, so leaving it hands both back, and a tab that
  * does not scroll is never taken for scrolled. Returns the page's `onScroll`.
  */
-export function useTabScroll(list: RefObject<Scrollable | null>) {
-  const chrome = useSidebarChrome();
+export function useTabScroll(list: RefObject<Scrollable | null>, enabled = true) {
+  const actions = useSidebarActions();
   const scrolled = useRef(false);
   const onScreen = useRef(false);
   useFocusEffect(useCallback(() => {
+    if (!enabled) return;
     onScreen.current = true;
-    chrome?.setScrolled(scrolled.current);
-    chrome?.setScrollToTop(() => {
+    actions?.setScrolled(scrolled.current);
+    actions?.setScrollToTop(() => {
       const view = list.current;
       if (view && 'scrollToOffset' in view) view.scrollToOffset({ offset: 0, animated: true });
       else view?.scrollTo({ y: 0, animated: true });
     });
     return () => {
       onScreen.current = false;
-      chrome?.setScrollToTop(null);
-      chrome?.setScrolled(false);
+      actions?.setScrollToTop(null);
+      actions?.setScrolled(false);
     };
-  }, [chrome, list]));
+  }, [actions, enabled, list]));
   return useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!enabled) return;
     const now = event.nativeEvent.contentOffset.y > scrolledAfter;
     if (now === scrolled.current) return;
     scrolled.current = now;
-    if (onScreen.current) chrome?.setScrolled(now);
-  }, [chrome]);
+    if (onScreen.current) actions?.setScrolled(now);
+  }, [actions, enabled]);
 }

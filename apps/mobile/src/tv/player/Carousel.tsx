@@ -86,6 +86,8 @@ export const Carousel = memo(function Carousel(
 
   // The entry of the cover focus is on, which is in the middle of the screen; null for the song playing.
   const [browsed, setBrowsed] = useState<string | null>(null);
+  const browsedRef = useRef<string | null>(null);
+  browsedRef.current = browsed;
   const centre = browsedOffset(slots, browsed);
   const focusedId = useRef<string | null>(null);
   const playingId = useRef(currentId);
@@ -118,7 +120,7 @@ export const Carousel = memo(function Carousel(
   // Down from the covers goes to the controls, and the strip goes back to the song playing. A
   // press down inside a cover's menu leaves the strip where it is: the cover lost focus long before.
   useTVEventHandler(useCallback((event: TVRemoteEvent) => {
-    if (event.eventType !== 'down') return;
+    if (event.eventType !== 'down' || !browsedRef.current) return;
     clearTimeout(leaving.current);
     leaving.current = setTimeout(() => {
       if (!focusedId.current && Date.now() - blurredAt.current < leaveMs * 2) setBrowsed(null);
@@ -131,7 +133,11 @@ export const Carousel = memo(function Carousel(
   useEffect(() => {
     if (browsed || !refocus.current) return;
     refocus.current = false;
-    currentCover.current?.requestTVFocus();
+    try {
+      currentCover.current?.requestTVFocus();
+    } catch {
+      // Gone from the screen before the strip finished returning.
+    }
   }, [browsed]);
   // The song browsed became the one playing, or left the queue, or the queue was put away.
   const over = browsed !== null && (view !== 'queue' || browsed === currentId || !slots.some(slot => slot.entry.id === browsed));

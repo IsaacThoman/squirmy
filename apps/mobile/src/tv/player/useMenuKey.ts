@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { BackHandler, TVEventControl } from 'react-native';
-import { useSidebarChrome } from '../Sidebar';
+import { BackHandler } from 'react-native';
+import { useSidebarActions, useSidebarChrome } from '../Sidebar';
+import { acquireTVMenuKey } from '../tvMenuKey';
 
 /** One press, however many times it is reported. */
 const pressGapMs = 300;
@@ -13,16 +14,17 @@ const pressGapMs = 300;
  * takes the press; outside them (the devices panel over the tabs) this takes the key too.
  */
 export function useMenuKey(active: boolean, onMenu: () => void) {
-  const sidebar = useSidebarChrome();
+  const sidebar = useSidebarActions();
+  const chrome = useSidebarChrome();
   const latest = useRef(onMenu);
   latest.current = onMenu;
   const open = useRef(false);
-  open.current = sidebar?.isOpen ?? false;
+  open.current = chrome?.isOpen ?? false;
   useEffect(() => {
     if (!active) return;
     sidebar?.setMenuOwner(true);
-    // Outside the tabs no sidebar holds the key: take it while here.
-    if (!sidebar) TVEventControl.enableTVMenuKey();
+    // Outside the tabs no sidebar holds the key: take a ref-counted hold while here.
+    const releaseKey = sidebar ? null : acquireTVMenuKey();
     let last = 0;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       // An open sidebar over the screen closes first.
@@ -35,7 +37,7 @@ export function useMenuKey(active: boolean, onMenu: () => void) {
     return () => {
       subscription.remove();
       sidebar?.setMenuOwner(false);
-      if (!sidebar) TVEventControl.disableTVMenuKey();
+      releaseKey?.();
     };
   }, [active, sidebar]);
 }

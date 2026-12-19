@@ -34,7 +34,8 @@ type PageProps = {
  */
 export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
-  const reportScroll = useTabScroll(list);
+  const isTabRoot = top === tv.top;
+  const reportScroll = useTabScroll(list, isTabRoot);
   const onArtwork = backdrop !== undefined;
   return <View style={styles.page}>
     {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop />}
@@ -45,11 +46,11 @@ export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll,
         onScroll?.(event);
       }}>
       {/* A tab's first page carries the sidebar's pill at its top, and it scrolls away with it. */}
-      {top === tv.top && <SidebarPill />}
+      {isTabRoot && <SidebarPill />}
       {onArtwork ? <ArtworkSurface>{children}</ArtworkSurface> : children}
     </ScrollView>
     {onArtwork ? <ArtworkSurface><OfflineMark /></ArtworkSurface> : <OfflineMark />}
-    {top === tv.top && <SidebarPanel />}
+    {isTabRoot && <SidebarPanel />}
   </View>;
 }
 

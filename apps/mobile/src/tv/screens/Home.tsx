@@ -42,7 +42,7 @@ function sectionSize(section: HomeSection) {
 
 const sectionKey = (section: HomeSection) => section.id;
 const collectionKey = (item: Collection | null) => (item === null ? 'see-all' : item.key);
-const trackKey = (track: TrackSummary | null) => track?.id ?? 'see-all';
+const trackKey = (track: TrackSummary | null, index: number) => (track ? `${track.id}:${index}` : 'see-all');
 
 /** Home: what you played, your playlists, what is new on the server, as shelves of covers. */
 export function HomeScreen() {

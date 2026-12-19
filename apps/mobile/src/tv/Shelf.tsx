@@ -6,7 +6,7 @@ import { tv, type } from './theme';
 type Props<T> = {
   title?: string;
   items: readonly T[];
-  keyOf: (item: T) => string;
+  keyOf: (item: T, index: number) => string;
   render: (item: T, index: number) => ReactElement;
   /** Room the focus lift needs above and below the tiles. */
   lift?: number;

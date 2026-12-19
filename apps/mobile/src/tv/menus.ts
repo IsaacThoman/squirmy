@@ -55,7 +55,7 @@ export function OwnPlaylistsProvider({ children }: { children: ReactNode }) {
   const list = useAllPlaylists(viewer !== null && requestedFor === viewer);
   const own = useMemo(() => {
     if (viewer === null) return noPlaylists;
-    const filtered = list.items.filter(playlist => playlist.ownerId === viewer);
+    const filtered = list.items.filter(playlist => playlist.ownerId === viewer || Boolean(playlist.collaboratorRole));
     return filtered.length ? filtered : noPlaylists;
   }, [list.items, viewer]);
   const current = useRef<PlaylistSummary[]>(noPlaylists);
@@ -210,6 +210,12 @@ function addAlbum(item: Collection, playlist: PlaylistSummary, { api, queryClien
 }) {
   if (!api) return;
   void queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) })
-    .then(album => add(playlist, album.discs.flatMap(disc => disc.tracks), `“${item.title}”`),
-      () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
+    .then(album => {
+      const tracks = album.discs.flatMap(disc => disc.tracks);
+      if (!tracks.length) {
+        playbackStatus.report({ message: `“${item.title}” has no songs yet` });
+        return;
+      }
+      add(playlist, tracks, `“${item.title}”`);
+    }, () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
 }
