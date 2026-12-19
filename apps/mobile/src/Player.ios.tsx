@@ -588,7 +588,9 @@ function NowPlaying() {
                     {queueShowsNowPlaying && queuePanel}
                   </Animated.View>}
                 </View>
-                <Animated.View style={transportLiftStyle}>
+                {/* Expanded lyrics occupy this space. Only the controls themselves may
+                    intercept a touch here, never the transparent view that positions them. */}
+                <Animated.View pointerEvents="box-none" style={transportLiftStyle}>
                   <GestureDetector gesture={transportDismiss}>
                     {/* Lyrics left to play hide the transport; a touch on it keeps it up. */}
                     <Animated.View style={transportStyle} pointerEvents={controlsHidden ? 'none' : 'auto'}
