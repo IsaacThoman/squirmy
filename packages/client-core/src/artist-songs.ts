@@ -1,6 +1,6 @@
-import { ArtistSongsQuery } from '@squirmy/contracts'
+import type { ArtistSongsQuery } from '@squirmy/contracts'
 
-export const artistSongKinds = ArtistSongsQuery.shape.kind.options
+export const artistSongKinds = ['top', 'most-listened', 'liked'] as const satisfies readonly ArtistSongsQuery['kind'][]
 export type ArtistSongKind = (typeof artistSongKinds)[number]
 
 export const artistSongTitles: Record<ArtistSongKind, string> = {

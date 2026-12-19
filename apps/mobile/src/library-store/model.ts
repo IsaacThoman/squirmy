@@ -1,9 +1,9 @@
 import type { ChangePlan, PlayedCollection } from '@squirmy/client-core';
-import {
-  LIKED_SONGS_ID, syncTrackKey,
-  type AlbumDetail, type AlbumSummary, type ArtistSummary, type HomeItem, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaylistDetail, type PlaylistSummary,
-  type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncMix, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
+import type {
+  AlbumDetail, AlbumSummary, ArtistSummary, HomeItem, LibraryItem, LibraryItemsSort, MixDetail, MixSummary, PlaylistDetail, PlaylistSummary,
+  SyncAlbum, SyncArtist, SyncChanges, SyncLibrary, SyncLibraryChange, SyncLike, SyncMix, SyncPlaylist, SyncSnapshotPage, TrackSummary,
 } from '@squirmy/contracts';
+import { LIKED_SONGS_ID, syncTrackKey } from '@squirmy/contracts/runtime';
 
 /**
  * What the index keeps of a playlist apart from its songs: the Library lists it from this

@@ -6,13 +6,21 @@ import { searchItemKey } from './search.js'
  * Results the viewer opened or played from Search, newest first. Kept on the device,
  * per server and user; each app stores the list where it keeps small preferences.
  */
-const RecentSearch = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('artist'), artist: ArtistSummary }),
-  z.object({ type: z.literal('album'), album: AlbumSummary }),
-  z.object({ type: z.literal('track'), track: TrackSummary }),
-  z.object({ type: z.literal('playlist'), playlist: PlaylistSummary }),
-])
-export type RecentSearch = z.infer<typeof RecentSearch>
+export type RecentSearch =
+  | { type: 'artist'; artist: ArtistSummary }
+  | { type: 'album'; album: AlbumSummary }
+  | { type: 'track'; track: TrackSummary }
+  | { type: 'playlist'; playlist: PlaylistSummary }
+
+let recentSearchSchema: z.ZodType<RecentSearch> | undefined
+function getRecentSearchSchema(): z.ZodType<RecentSearch> {
+  return recentSearchSchema ??= z.discriminatedUnion('type', [
+    z.object({ type: z.literal('artist'), artist: ArtistSummary }),
+    z.object({ type: z.literal('album'), album: AlbumSummary }),
+    z.object({ type: z.literal('track'), track: TrackSummary }),
+    z.object({ type: z.literal('playlist'), playlist: PlaylistSummary }),
+  ])
+}
 
 /** How many recently viewed results are kept. */
 export const RECENT_SEARCH_LIMIT = 20
@@ -36,9 +44,10 @@ export function parseRecentSearches(json: string | null | undefined): RecentSear
   } catch {
     return []
   }
-  if (!Array.isArray(value)) return []
+  if (!Array.isArray(value) || value.length === 0) return []
+  const schema = getRecentSearchSchema()
   return value.flatMap(entry => {
-    const parsed = RecentSearch.safeParse(entry)
+    const parsed = schema.safeParse(entry)
     return parsed.success ? [parsed.data] : []
   }).slice(0, RECENT_SEARCH_LIMIT)
 }

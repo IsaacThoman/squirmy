@@ -171,9 +171,17 @@ async function runAll(env: BenchEnv, host: Host, deps: () => Omit<Deps, 'conditi
   const launchPhase = launchWindow?.end();
   const toEpoch = (at: number) => Date.now() - (performance.now() - at);
   const processStart = Bench?.processStart() ?? 0;
+  const nativeMarks = Bench?.launchMarks?.() ?? {};
+  const benchMarks = (globalThis as { __squirmyBenchLaunchMarks?: Record<string, number> }).__squirmyBenchLaunchMarks ?? {};
   const images = Bench?.readImages();
   const launch = {
+    processToDyldConstructorMs: nativeMarks.dyldConstructorAt ? round(nativeMarks.dyldConstructorAt - processStart) : null,
+    processToDidFinishLaunchingMs: nativeMarks.didFinishLaunchingAt ? round(nativeMarks.didFinishLaunchingAt - processStart) : null,
+    processToNativeModulesMs: nativeMarks.moduleCreateAt ? round(nativeMarks.moduleCreateAt - processStart) : null,
     processToJsMs: round(bundleStart() - processStart),
+    jsBundleEvalMs: benchMarks.rootEvalAt ? round(benchMarks.rootEvalAt - bundleStart()) : null,
+    processToSplashHideMs: benchMarks.splashHideAt ? round(benchMarks.splashHideAt - processStart) : null,
+    jsToSplashHideMs: benchMarks.splashHideAt ? round(benchMarks.splashHideAt - bundleStart()) : null,
     processToHomeMs: settledAt === null ? null : round(toEpoch(settledAt) - processStart),
     jsToHomeMs: settledAt === null ? null : round(toEpoch(settledAt) - bundleStart()),
     processToFirstArtworkMs: images?.firstFinishedAt ? round(images.firstFinishedAt - processStart) : null,

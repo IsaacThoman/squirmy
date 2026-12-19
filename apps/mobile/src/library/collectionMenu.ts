@@ -1,5 +1,6 @@
 import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
-import { LIKED_SONGS_ID, type LibraryPinKind } from '@squirmy/contracts';
+import type { LibraryPinKind } from '@squirmy/contracts';
+import { LIKED_SONGS_ID } from '@squirmy/contracts/runtime';
 import type { Href } from 'expo-router';
 import { albumActions, playActions } from './albumActions';
 import { mixActions, type MixMenuRunners } from './mixActions';

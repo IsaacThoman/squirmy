@@ -7,13 +7,55 @@ import UIKit
  * Instruments for bench builds (`EXPO_PUBLIC_SQUIRMY_BENCH=1`). Nothing here runs until
  * JavaScript asks: other builds link the module and never call it.
  */
+@_silgen_name("SquirmyBenchConstructorTimestampMs")
+private func squirmyBenchConstructorTimestampMs() -> Double
+
+public class BenchAppDelegate: ExpoAppDelegateSubscriber {
+  static var didFinishLaunchingAt: Double = 0
+
+  public func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    if Self.didFinishLaunchingAt == 0 {
+      Self.didFinishLaunchingAt = Date().timeIntervalSince1970 * 1000
+    }
+    return true
+  }
+}
+
 public class BenchModule: Module {
+  private static var moduleCreateAt: Double = 0
+
   public func definition() -> ModuleDefinition {
     Name("SquirmyBench")
 
-    /** The launch environment's `SQUIRMY_BENCH_*` variables (`SIMCTL_CHILD_…` on a simulator, `devicectl --environment-variables` on a phone). */
+    OnCreate {
+      if Self.moduleCreateAt == 0 {
+        Self.moduleCreateAt = Date().timeIntervalSince1970 * 1000
+      }
+    }
+
+    /** The launch environment's `SQUIRMY_BENCH_*` variables (`SIMCTL_CHILD_…` on a simulator, `devicectl --environment-variables` on a phone, or `SQUIRMY_BENCH_*=value` launch args). */
     Function("environment") { () -> [String: String] in
-      ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("SQUIRMY_BENCH_") }
+      var env = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("SQUIRMY_BENCH_") }
+      for arg in ProcessInfo.processInfo.arguments {
+        guard arg.hasPrefix("SQUIRMY_BENCH_"), let eq = arg.firstIndex(of: "=") else { continue }
+        let key = String(arg[..<eq])
+        if env[key] == nil {
+          env[key] = String(arg[arg.index(after: eq)...])
+        }
+      }
+      return env
+    }
+
+    /** Native launch timestamps in milliseconds since 1970. */
+    Function("launchMarks") { () -> [String: Double] in
+      [
+        "dyldConstructorAt": squirmyBenchConstructorTimestampMs(),
+        "didFinishLaunchingAt": BenchAppDelegate.didFinishLaunchingAt,
+        "moduleCreateAt": Self.moduleCreateAt,
+      ]
     }
 
     /** When the process started, in milliseconds since 1970: launch time counts from here. */

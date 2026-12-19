@@ -9,7 +9,10 @@ import type { CacheFiles } from './manager';
  * empty it when the device runs short of room, which the index notices at the next launch.
  */
 function folder(): Directory {
-  const directory = new Directory(Paths.cache, 'streaming');
+  return new Directory(Paths.cache, 'streaming');
+}
+
+function ensureFolder(directory: Directory): Directory {
   if (!directory.exists) directory.create({ idempotent: true, intermediates: true });
   return directory;
 }
@@ -23,10 +26,11 @@ function folder(): Directory {
 export function cacheFiles({ external = false } = {}): CacheFiles {
   const directory = folder();
   const file = (name: string) => new File(directory, name);
+  const ensuredFile = (name: string) => new File(ensureFolder(directory), name);
   return {
     fetch: (url, name) => {
       let total = -1;
-      const task = new DownloadTask(url, file(name), {
+      const task = new DownloadTask(url, ensuredFile(name), {
         sessionType: 'foreground',
         // The native events carry 64-bit integers, which arrive as BigInt whatever the types say.
         onProgress: ({ totalBytes }) => { total = Number(totalBytes); },
@@ -38,7 +42,7 @@ export function cacheFiles({ external = false } = {}): CacheFiles {
       return { done, cancel: () => task.cancel() };
     },
     verifyAudio: external ? name => verifyMedia(file(name), 'audio') : undefined,
-    fetchSmall: (url, name) => fetchCoverFile(url, file(name), external),
+    fetchSmall: (url, name) => fetchCoverFile(url, ensuredFile(name), external),
     remove: name => {
       const target = file(name);
       if (target.exists) target.delete();
@@ -51,7 +55,7 @@ export function cacheFiles({ external = false } = {}): CacheFiles {
     freeBytes: () => Paths.availableDiskSpace,
     // A rename on the same volume: a player reading the file reads on through its open descriptor.
     adopt: (uri, name) => {
-      const target = file(name);
+      const target = ensuredFile(name);
       new File(uri).moveSync(target);
       return Number(target.size);
     },

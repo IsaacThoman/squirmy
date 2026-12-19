@@ -48,6 +48,8 @@ type NowPlayingModule = {
   holdBackgroundTime(hold: boolean): Promise<void>;
   /** Where the sound goes now. */
   currentOutputs(): AudioOutput[];
+  /** Reads the audio route off the JS thread so cold launch does not block on AVAudioSession XPC. */
+  currentOutputsAsync?(): Promise<AudioOutput[]>;
   /** Whether this system has the SF Symbol. */
   hasSymbol(name: string): boolean;
   /** Resigns first responder across every window so native iOS fields (including iPad's floating keyboard) dismiss. */

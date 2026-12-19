@@ -1,5 +1,6 @@
 import { artworkUrl, plural } from '@squirmy/client-core';
-import { queryKeys, type MixDetail, type PlaylistDetail, type QueueEntry, type TrackSummary } from '@squirmy/contracts';
+import type { MixDetail, PlaylistDetail, QueueEntry, TrackSummary } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi, useWantlistEnabled } from '../account/AccountProvider';

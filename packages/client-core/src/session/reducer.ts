@@ -1,5 +1,4 @@
 import {
-  QUEUE_LIMIT,
   type QueueEntry,
   type QueueMoveList,
   type QueueSeed,
@@ -8,6 +7,7 @@ import {
   type SessionQueue,
   type SessionState,
 } from '@squirmy/contracts'
+import { QUEUE_LIMIT } from '@squirmy/contracts/runtime'
 import { z } from 'zod'
 
 /** Most entries kept in `history`. */
@@ -57,7 +57,10 @@ export type SessionInput = {
 /** Commands that take over playback for `deviceId` when the active device is away. */
 const PLAYBACK_START_COMMANDS = new Set<AnySessionCommand['type']>(['play', 'playTracks', 'playQueueEntry', 'next', 'previous'])
 
-const AnyCommand = z.union([SessionCommand, ServerSessionCommand])
+let anyCommandSchema: z.ZodType<AnySessionCommand> | undefined
+function getAnyCommandSchema(): z.ZodType<AnySessionCommand> {
+  return anyCommandSchema ??= z.union([SessionCommand, ServerSessionCommand])
+}
 
 /** An empty, paused session with no active device. */
 export function createInitialSession(): Session {
@@ -128,7 +131,7 @@ export function randomSeed(): number {
  * is invalid, unknown or changes nothing, so callers can detect no-ops by identity.
  */
 export function reduceSession(session: Session, input: SessionInput): Session {
-  const parsed = AnyCommand.safeParse(input.command)
+  const parsed = getAnyCommandSchema().safeParse(input.command)
   if (!parsed.success) return session
   return reduceParsedSession(session, { ...input, command: parsed.data })
 }

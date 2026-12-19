@@ -46,14 +46,15 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
   const downloads = useDownloadManager();
   const library = useLibraryStore();
   const { offline, socket } = useRealtime();
-  const [cache, setCache] = useState<StreamingCache | null>(null);
-  const [limitBytes, setLimitBytes] = useState(storedLimit);
+  // Start with the default limit to avoid opening ExpoSQLiteStorage synchronously during the initial restoring render.
+  const [limitBytes, setLimitBytes] = useState(defaultLimitBytes);
   // Read when a fetch runs: a renewed API client or track store must not restart the cache and its fetches.
   const live = useRef({ api, tracks, downloads, library, serverUrl, settings });
   live.current = { api, tracks, downloads, library, serverUrl, settings };
 
-  useEffect(() => {
-    if (!account) return;
+  // Built once per account without a post-mount setState cascade across consumers.
+  const created = useMemo(() => {
+    if (!account) return null;
     const source: CacheSource = {
       describe: (trackId, albumId, quality) => {
         const current = live.current.api;
@@ -76,7 +77,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       account, index: cacheIndex(account), files: cacheFiles({ external: Boolean(live.current.api?.external) }), network, source,
       streams: engineStreams() ?? undefined,
       settings: {
-        limitBytes: storedLimit(),
+        limitBytes: defaultLimitBytes,
         wifiQuality: live.current.settings?.qualityWifi ?? 'original',
         cellularQuality: live.current.settings?.qualityCellular ?? 'high',
       },
@@ -87,18 +88,28 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       },
       codecs: supportedCodecs,
     });
+    return { cache: next, network };
+  }, [account]);
+  const cache = created?.cache ?? null;
+
+  useEffect(() => {
+    if (!created) return;
+    const { cache: next, network } = created;
+    const savedLimitBytes = storedLimit();
+    if (savedLimitBytes !== defaultLimitBytes) {
+      next.setSettings({ limitBytes: savedLimitBytes });
+      setLimitBytes(current => current === savedLimitBytes ? current : savedLimitBytes);
+    }
     // The index is read off the JavaScript thread; until it is, the cache holds nothing and
     // playback waits for it (`ready`).
     next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
     const stopBlocks = tracks.onBlock((id, blocked) => next.setBlocked(id, blocked));
-    setCache(next);
     return () => {
       stopBlocks();
       next.dispose();
       network.dispose();
-      setCache(null);
     };
-  }, [account, tracks]);
+  }, [created, tracks]);
 
   // A download of a track the cache holds in that very stream takes the file instead of fetching it.
   useEffect(() => {
