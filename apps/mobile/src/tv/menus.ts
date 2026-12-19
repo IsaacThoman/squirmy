@@ -1,7 +1,8 @@
-import { queryKeys, type PlaylistSummary, type TrackSummary } from '@squirmy/contracts';
+import type { PlaylistSummary, TrackSummary } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
-import { createContext, createElement, useCallback, useContext, useMemo, useRef, type ReactNode } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAccount, useSignedInApi } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
@@ -15,29 +16,92 @@ import { pageHref, type Page } from '../library/links';
 import { tabIn } from '../library/tabs';
 import { trackActionKey, useTrackActions, type TrackActionOptions } from '../library/trackActions';
 import { playbackStatus } from '../player/usePlaybackStatus';
+import { focusClock } from './Focusable';
 import type { MenuAction } from './Menu';
 import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 export { choicesMenu, chosenOption, chosenPlaylist, playlistSubmenu, rowMenu };
 
 const noPlaylists: PlaylistSummary[] = [];
-const OwnPlaylistsContext = createContext<PlaylistSummary[]>(noPlaylists);
+const noSubscription = () => () => undefined;
+const emptyPlaylists = () => noPlaylists;
+const deferredPlaylistsMs = 2000;
+
+type OwnPlaylistsStore = {
+  get: () => PlaylistSummary[];
+  subscribe: (listener: () => void) => () => void;
+  ensure: () => void;
+};
+
+const emptyStore: OwnPlaylistsStore = {
+  get: emptyPlaylists,
+  subscribe: noSubscription,
+  ensure: () => undefined,
+};
+
+const OwnPlaylistsContext = createContext<OwnPlaylistsStore>(emptyStore);
 
 /**
  * The viewer's own playlists, for every menu's Add to playlist, read once for the app rather
- * than by each row that has a menu.
+ * than by each row that has a menu. Defers the cold-launch fetch until playlists are needed
+ * and publishes updates through a subscription so hydration never re-renders unfocused tiles.
  */
 export function OwnPlaylistsProvider({ children }: { children: ReactNode }) {
   const { state } = useAccount();
   const viewer = state.status === 'signedIn' ? state.user.id : null;
-  const list = useAllPlaylists(viewer !== null);
-  const own = useMemo(() => list.items.filter(playlist => playlist.ownerId === viewer), [list.items, viewer]);
-  return createElement(OwnPlaylistsContext.Provider, { value: own.length ? own : noPlaylists }, children);
+  const [requestedFor, setRequestedFor] = useState<string | null>(null);
+  const viewerRef = useRef(viewer);
+  viewerRef.current = viewer;
+  const list = useAllPlaylists(viewer !== null && requestedFor === viewer);
+  const own = useMemo(() => {
+    if (viewer === null) return noPlaylists;
+    const filtered = list.items.filter(playlist => playlist.ownerId === viewer);
+    return filtered.length ? filtered : noPlaylists;
+  }, [list.items, viewer]);
+  const current = useRef<PlaylistSummary[]>(noPlaylists);
+  const listeners = useRef(new Set<() => void>());
+  const store = useMemo<OwnPlaylistsStore>(() => ({
+    get: () => current.current,
+    subscribe: listener => {
+      listeners.current.add(listener);
+      return () => { listeners.current.delete(listener); };
+    },
+    ensure: () => {
+      const id = viewerRef.current;
+      if (id !== null) setRequestedFor(prev => (prev === id ? prev : id));
+    },
+  }), []);
+  useEffect(() => {
+    if (current.current === own) return;
+    current.current = own;
+    for (const listener of [...listeners.current]) listener();
+  }, [own]);
+  return createElement(OwnPlaylistsContext.Provider, { value: store }, children);
 }
 
-/** The viewer's own playlists of songs, which songs can be added to, newest first as the server lists them. */
-export function useOwnPlaylists(): PlaylistSummary[] {
-  return useContext(OwnPlaylistsContext);
+/** Triggers loading the viewer's own playlists without subscribing the caller to updates. */
+export function useEnsureOwnPlaylists(): void {
+  const store = useContext(OwnPlaylistsContext);
+  useEffect(() => store.ensure(), [store]);
+}
+
+/**
+ * The viewer's own playlists of songs, which songs can be added to, newest first as the server
+ * lists them. Pass `false` on unfocused tiles to avoid subscribing or fetching on cold launch;
+ * `'deferred'` fetches immediately after the user moves focus, or after a brief idle delay.
+ */
+export function useOwnPlaylists(active: boolean | 'deferred' = true): PlaylistSummary[] {
+  const store = useContext(OwnPlaylistsContext);
+  useEffect(() => {
+    if (!active) return;
+    if (active === true || focusClock.previous > 0) {
+      store.ensure();
+      return;
+    }
+    const timer = setTimeout(() => store.ensure(), deferredPlaylistsMs);
+    return () => clearTimeout(timer);
+  }, [active, store]);
+  return useSyncExternalStore(active ? store.subscribe : noSubscription, active ? store.get : emptyPlaylists);
 }
 
 /**
@@ -71,10 +135,13 @@ export function rowsMenu(rows: readonly RowAction[]): { actions: MenuAction[]; o
  * heart, the stars (for a user who shows ratings), radio, similar songs, its album and artist, a playlist,
  * its credits, and removing it from the playlist it is in.
  */
-export function useTrackMenu(track: TrackSummary | undefined, options: TrackActionOptions = {}): { actions: MenuAction[]; onAction: (id: string) => void } {
+export function useTrackMenu(
+  track: TrackSummary | undefined,
+  options: TrackActionOptions & { playlists?: boolean | 'deferred' } = {},
+): { actions: MenuAction[]; onAction: (id: string) => void } {
   // The page the song is shown on is not offered again (Go to album on its own album page).
   const base = tvTrackActions(useTrackActions(track, options));
-  const playlists = useOwnPlaylists();
+  const playlists = useOwnPlaylists(options.playlists ?? true);
   const open = useOpenPage();
   const add = useAddToPlaylist();
   const router = useRouter();
@@ -100,7 +167,8 @@ export function useTrackMenu(track: TrackSummary | undefined, options: TrackActi
 
 /**
  * The menu of a tile: an album's (play, queue, similar songs, a playlist, its artists) or Open for anything
- * else, as on the phone, with the playlists as a submenu.
+ * else, as on the phone, with the playlists as a submenu. Playlists are passed by the focused tile so
+ * hydrating them does not change the function identity or re-render unfocused tiles.
  */
 export function useCollectionMenu() {
   const router = useRouter();
@@ -108,7 +176,6 @@ export function useCollectionMenu() {
   const viewer = useViewer();
   const albumPlayer = useAlbumPlayer();
   const pin = usePinCollection();
-  const playlists = useOwnPlaylists();
   const add = useAddToPlaylist();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
@@ -116,7 +183,7 @@ export function useCollectionMenu() {
   // does, and tiles that take it stay memoized.
   const live = useRef({ router, albumPlayer, pin, add, api, queryClient });
   live.current = { router, albumPlayer, pin, add, api, queryClient };
-  return useCallback((item: Collection): { actions: MenuAction[]; onAction: (id: string) => void } => {
+  return useCallback((item: Collection, playlists: readonly PlaylistSummary[] = noPlaylists): { actions: MenuAction[]; onAction: (id: string) => void } => {
     const rows = collectionActions(item, { offline, viewer }, {
       playAlbum: (albumId, shuffle) => live.current.albumPlayer.play(albumId, shuffle),
       enqueueAlbum: (collection, placement) => live.current.albumPlayer.enqueue(collection.key, collection.title, placement),
@@ -134,7 +201,7 @@ export function useCollectionMenu() {
         rows[Number(id)]?.onPress();
       },
     };
-  }, [offline, playlists, viewer]);
+  }, [offline, viewer]);
 }
 
 /** Adds every song of an album to a playlist, loading the album when it is not cached. */

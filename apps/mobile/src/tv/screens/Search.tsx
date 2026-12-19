@@ -20,7 +20,7 @@ import { Artwork } from '../Artwork';
 import { Button } from '../Button';
 import { Focusable } from '../Focusable';
 import type { MenuAction } from '../Menu';
-import { useCollectionMenu } from '../menus';
+import { useCollectionMenu, useOwnPlaylists } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
 import { SidebarPill, TabRoot } from '../Sidebar';
@@ -216,11 +216,12 @@ function AlbumResult({ album, stale, onViewed }: { album: AlbumSummary; stale: b
   const link = useLink();
   const dim = useCollectionDim();
   const menuFor = useCollectionMenu();
+  const playlists = useOwnPlaylists();
   const save = useSaveEntry('album', album.id, album.title, album.liked);
   const { open } = useNavigate();
   const item = dim(albumCollection(album, link));
   // A tile's menu leaves the heart to the album's page; here it goes after Add to playlist, as in the phone's Search.
-  const base = menuFor(item);
+  const base = menuFor(item, playlists);
   const at = base.actions.findIndex(action => action.id === 'playlist') + 1;
   const menu = save && at > 0 ? {
     actions: [...base.actions.slice(0, at), save.action, ...base.actions.slice(at)],

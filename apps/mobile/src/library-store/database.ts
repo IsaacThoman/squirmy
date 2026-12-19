@@ -248,7 +248,9 @@ export function libraryStorage(account: string): LibraryStorage {
 
   /**
    * Serializes and writes present rows of `ids` one SQL batch at a time so large writes bound
-   * per-turn JS time and peak serialized allocations. Absent ids are deleted afterwards.
+   * per-turn JS time and peak serialized allocations. Yields to the event loop when serializing
+   * exceeds `parseBudgetMs` or after flushing a full batch so resyncs never freeze UI frames.
+   * Absent ids are deleted afterwards.
    */
   const writeTable = async <T>(
     db: SQLiteDatabase,
@@ -258,6 +260,7 @@ export function libraryStorage(account: string): LibraryStorage {
     ids: Iterable<string>,
     get: (id: string) => T | undefined,
     append: (params: SqlParam[], id: string, value: T) => number,
+    budget: ParseBudget,
   ) => {
     let gone: string[] | undefined;
     let params: SqlParam[] = [];
@@ -267,7 +270,15 @@ export function libraryStorage(account: string): LibraryStorage {
     let prefix: string | undefined;
     let fullSql: string | undefined;
 
-    const flush = async () => {
+    const yieldIfNeeded = async () => {
+      if (budget.count > 0 && nowMs() - budget.started >= parseBudgetMs) {
+        await nextTask();
+        budget.count = 0;
+        budget.started = nowMs();
+      }
+    };
+
+    const flush = async (hitCharCap: boolean) => {
       if (count === 0) return;
       rowPlaceholder ??= `(${columns.map(() => '?').join(', ')})`;
       prefix ??= `INSERT OR REPLACE INTO ${table} (${columns.join(', ')}) VALUES `;
@@ -279,6 +290,11 @@ export function libraryStorage(account: string): LibraryStorage {
       count = 0;
       chars = 0;
       await db.runAsync(sql, batch);
+      if (hitCharCap || nowMs() - budget.started >= parseBudgetMs) {
+        await nextTask();
+        budget.count = 0;
+        budget.started = nowMs();
+      }
     };
 
     for (const id of ids) {
@@ -287,11 +303,14 @@ export function libraryStorage(account: string): LibraryStorage {
         (gone ??= []).push(id);
         continue;
       }
+      if (budget.count > 0 && budget.count % parseCheckStride === 0) await yieldIfNeeded();
       chars += append(params, id, value);
       count += 1;
-      if (count === writeChunk || chars >= maxWriteBatchChars) await flush();
+      budget.count += 1;
+      const hitCharCap = chars >= maxWriteBatchChars;
+      if (count === writeChunk || hitCharCap) await flush(hitCharCap);
     }
-    await flush();
+    await flush(false);
     if (gone) await remove(db, table, idColumn, gone);
   };
 
@@ -303,20 +322,21 @@ export function libraryStorage(account: string): LibraryStorage {
 
   /** Writes the rows of `ids` in each table; ids the index no longer holds are deleted. */
   const write = async (db: SQLiteDatabase, index: LibraryIndex, dirty: WriteTargets, state: ReturnType<typeof checkpoint>) => {
-    await writeTable(db, 'albums', ['account', 'id', 'data'], 'id', dirty.albums, id => index.albums.get(id), appendJson);
-    await writeTable(db, 'artists', ['account', 'id', 'data'], 'id', dirty.artists, id => index.artists.get(id), appendJson);
+    const budget = createParseBudget();
+    await writeTable(db, 'albums', ['account', 'id', 'data'], 'id', dirty.albums, id => index.albums.get(id), appendJson, budget);
+    await writeTable(db, 'artists', ['account', 'id', 'data'], 'id', dirty.artists, id => index.artists.get(id), appendJson, budget);
     await writeTable(db, 'playlists', ['account', 'id', 'data', 'items'], 'id', dirty.playlists, id => index.playlists.get(id), (params, id, head) => {
       const headJson = JSON.stringify(head);
       const itemsJson = JSON.stringify(index.items.get(id) ?? []);
       params.push(account, id, headJson, itemsJson);
       return headJson.length + itemsJson.length;
-    });
-    await writeTable(db, 'mixes', ['account', 'id', 'data'], 'id', dirty.mixes, id => index.mixes.get(id), appendJson);
-    await writeTable(db, 'tracks', ['account', 'key', 'data'], 'key', dirty.tracks, key => index.tracks.get(key), appendJson);
+    }, budget);
+    await writeTable(db, 'mixes', ['account', 'id', 'data'], 'id', dirty.mixes, id => index.mixes.get(id), appendJson, budget);
+    await writeTable(db, 'tracks', ['account', 'key', 'data'], 'key', dirty.tracks, key => index.tracks.get(key), appendJson, budget);
     await writeTable(db, 'likes', ['account', 'id', 'key', 'liked_at'], 'id', dirty.likes, id => index.likes.get(id), (params, id, like) => {
       params.push(account, id, like.key, like.likedAt);
       return 0;
-    });
+    }, budget);
     if (dirty.state) {
       await db.runAsync('INSERT OR REPLACE INTO sync_state (account, seq, library, snapshot_cursor, synced_at) VALUES (?, ?, ?, ?, ?)',
         [account, state.seq, state.library ? JSON.stringify(state.library) : null, state.snapshotCursor, Date.now()]);

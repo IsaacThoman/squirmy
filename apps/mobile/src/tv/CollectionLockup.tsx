@@ -1,12 +1,12 @@
 import { useRouter } from 'expo-router';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { handOff } from '../data/handoff';
 import { madeCover } from '../library/madeArt';
 import { mosaicCovers } from '../library/mosaic';
 import { CollectionCover, type Collection } from '../library/shared';
 import { Lockup } from './Lockup';
 import { Menu } from './Menu';
-import type { useCollectionMenu } from './menus';
+import { useOwnPlaylists, type useCollectionMenu } from './menus';
 import { tv } from './theme';
 
 type Props = {
@@ -23,7 +23,9 @@ type Props = {
  */
 export const CollectionLockup = memo(function CollectionLockup({ item, size = tv.tile, menu, hasTVPreferredFocus }: Props) {
   const router = useRouter();
-  const { actions, onAction } = menu(item);
+  const [focused, setFocused] = useState(false);
+  const playlists = useOwnPlaylists(focused && item.kind === 'album' ? 'deferred' : false);
+  const { actions, onAction } = menu(item, playlists);
   const covers = mosaicCovers(item.artworks ?? []);
   const artwork = item.artwork ?? covers[0] ?? null;
   const drawn = item.special === 'liked' || covers.length >= 4 || madeCover(item) !== null;
@@ -37,6 +39,7 @@ export const CollectionLockup = memo(function CollectionLockup({ item, size = tv
       dim={item.dim}
       cover={drawn ? <CollectionCover item={item} size={size} radius={tv.radius} /> : undefined}
       hasTVPreferredFocus={hasTVPreferredFocus}
+      onFocusChange={setFocused}
       onPress={() => {
         // The page draws its header from the lockup's summary at once (`handOff`).
         if (item.preview) handOff(item.preview);

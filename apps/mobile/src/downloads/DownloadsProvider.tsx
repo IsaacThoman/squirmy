@@ -14,13 +14,13 @@ import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useLibraryStore } from '../library-store/hooks';
 import { playbackRequest, supportedCodecs } from '../player/engine';
-import { useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
+import { useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
-  albumCollectionId, albumSnapshot, canPlay, collectionMark, likedId, markKey, playlistCollectionId, playlistSnapshot, savedLimit, tileDownloadId,
+  albumCollectionId, albumSnapshot, canPlay, likedId, playlistCollectionId, playlistSnapshot, savedLimit, tileDownloadId,
   type CollectionDownload, type CollectionKind, type DownloadMark, type TrackDownload,
 } from './model';
 import { useShownSubscription } from '../screenVisibility';
@@ -30,6 +30,8 @@ const keptArtSize = 600;
 const likedPageSize = 200;
 const syncIntervalMs = 6 * 3600_000;
 const resyncAfterMs = 10 * 60_000;
+/** Delay cold-launch download reconciliation briefly so it doesn't compete with Home startup requests. */
+const initialSyncDelayMs = 2500;
 /** Server changes come in bursts (a scan, a playlist edit); collections are re-read once they settle. */
 const invalidateDelayMs = 3000;
 /**
@@ -53,6 +55,8 @@ const ViewerContext = createContext<Viewer | null>(null);
 
 const noSubscription = () => () => undefined;
 const noVersion = () => 0;
+const noMarks: ReadonlyMap<string, DownloadMark> = new Map();
+const emptyMarks = () => noMarks;
 const noTrack = { id: '', availability: 'none' } as const;
 
 /** The storage limit, kept on this device only. Null is no limit. */
@@ -209,9 +213,17 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       lastSync.current = { manager, at: Date.now() };
       void manager.sync();
     };
-    if (lastSync.current.manager !== manager || Date.now() - lastSync.current.at >= resyncAfterMs) sync();
+    let initialTimer: ReturnType<typeof setTimeout> | undefined;
+    if (lastSync.current.manager !== manager) {
+      initialTimer = setTimeout(sync, initialSyncDelayMs);
+    } else if (Date.now() - lastSync.current.at >= resyncAfterMs) {
+      sync();
+    }
     const timer = setInterval(sync, syncIntervalMs);
-    return () => clearInterval(timer);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(timer);
+    };
   }, [manager, online]);
 
   useEffect(() => {
@@ -285,35 +297,32 @@ export function useTrackDownload(trackId: string | undefined): TrackDownload | u
   return useSyncExternalStore(useShownSubscription(subscribe), () => trackId ? manager?.track(trackId) : undefined);
 }
 
-/** A single row follows its own collection. Avoid caching a miss for every album scrolled past. */
+/** A single row follows its own collection, skipping 4 Hz progress ticks from other downloads. */
 export function useCollectionDownload(id: string | null | undefined): CollectionDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(useShownSubscription(id && manager ? manager.subscribe : noSubscription),
+  const subscribe = useCallback(
+    (listener: () => void) => (id && manager ? manager.subscribeCollection(id, listener) : noUnsubscribe),
+    [id, manager],
+  );
+  return useSyncExternalStore(useShownSubscription(subscribe),
     () => id && manager?.collectionRow(id) ? manager.collection(id) : undefined);
 }
 
 /**
- * The download mark of a tile (`collectionMark`) by its kind and key. It changes only when a
- * mark does: a ring moves in steps (`markProgress`), not with every byte, so the grids that
- * show it are not built again four times a second while something downloads.
+ * The download mark of a tile (`collectionMark`) by its kind and key. Subscribes to the
+ * manager's coarse quantized mark channel so grids only re-render when a mark actually steps,
+ * never on every 4 Hz progress tick.
  */
 export function useCollectionMarks(): (item: { kind: string; key: string }) => DownloadMark | undefined {
   const manager = useDownloadManager();
-  const signature = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager
-    ? manager.summary().collections.map(row => `${row.id}=${markKey(collectionMark(manager.collection(row.id)))}`).join('|')
-    : '');
-  return useMemo(() => {
-    const marks = new Map<string, DownloadMark>();
-    // Read again whenever `signature` changes, which is when a mark does.
-    for (const row of signature && manager ? manager.summary().collections : []) {
-      const mark = collectionMark(manager?.collection(row.id));
-      if (mark) marks.set(row.id, mark);
-    }
-    return (item: { kind: string; key: string }) => {
-      const id = tileDownloadId(item.kind, item.key);
-      return id === null ? undefined : marks.get(id);
-    };
-  }, [manager, signature]);
+  const marks = useSyncExternalStore(
+    useShownSubscription(manager?.subscribeMarks ?? noSubscription),
+    manager?.collectionMarks ?? emptyMarks,
+  );
+  return useCallback((item: { kind: string; key: string }) => {
+    const id = tileDownloadId(item.kind, item.key);
+    return id === null ? undefined : marks.get(id);
+  }, [marks]);
 }
 
 export function useDownloadsSummary() {
@@ -358,10 +367,15 @@ export function useAvailabilityNow() {
  * has as well. Re-renders when that changes, not on download progress, but on every file
  * either keeps: a page asks `useAnyPlayable`, a row `useCanPlay`.
  */
-export function useAvailability() {
+export function useAvailability(enabled = true) {
   const now = useAvailabilityNow();
-  const version = useFilesVersion(useContext(DownloadsContext).manager);
-  const cacheVersion = useCacheFilesVersion();
+  const { manager } = useContext(DownloadsContext);
+  const cache = useStreamingCache();
+  const version = useFilesVersion(enabled ? manager : null);
+  const cacheVersion = useSyncExternalStore(
+    useShownSubscription(enabled && cache ? cache.subscribe : noSubscription),
+    enabled && cache ? cache.getFilesVersion : noVersion,
+  );
   return useMemo(() => ({ ...now }), [cacheVersion, now, version]);
 }
 
@@ -464,7 +478,7 @@ export function useCanPlay(track: PlayableTrack | undefined): boolean {
 export function useDownloadedAlbum(id: string): AlbumDetail | null {
   const manager = useDownloadManager();
   const version = useFilesVersion(manager);
-  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(albumCollectionId(id)));
+  const row = useSyncExternalStore(useShownSubscription(manager?.subscribeState ?? noSubscription), () => manager?.collectionRow(albumCollectionId(id)));
   return useMemo(() => row && manager ? manager.downloadedAlbum(row.id) : null, [row, manager, version]);
 }
 
@@ -472,7 +486,7 @@ export function useDownloadedAlbum(id: string): AlbumDetail | null {
 export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
   const manager = useDownloadManager();
   const version = useFilesVersion(manager);
-  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(playlistCollectionId(id)));
+  const row = useSyncExternalStore(useShownSubscription(manager?.subscribeState ?? noSubscription), () => manager?.collectionRow(playlistCollectionId(id)));
   return useMemo(() => row && manager ? manager.downloadedPlaylist(row.id) : null, [row, manager, version]);
 }
 
@@ -535,7 +549,7 @@ function indexKeptFiles(manager: DownloadManager | null, cache: StreamFiles) {
 }
 
 /** Collections that have something on the device, downloaded or in the streaming cache. */
-export function useKeptCollections() {
+export function useKeptCollections(enabled = true) {
   const manager = useDownloadManager();
   const cache = useStreamingCache();
   const library = useLibraryStore();
@@ -543,11 +557,12 @@ export function useKeptCollections() {
   // Followed only offline, where nothing else is kept: online downloads and the cache fill as
   // songs arrive, and following them then would redraw every list for nothing (`collectionDim` lights all online).
   const { offline, viewer, keptFiles } = useContext(DownloadsContext);
-  const store = offline ? library : null;
+  const active = enabled && offline;
+  const store = active ? library : null;
   const revision = useSyncExternalStore(useShownSubscription(store?.subscribe ?? noSubscription), store?.getVersion ?? noVersion);
-  const version = useFilesVersion(offline ? manager : null);
-  const followCache = useCallback((listener: () => void) => offline && cache ? cache.subscribe(listener) : noUnsubscribe, [cache, offline]);
-  const cacheVersion = useSyncExternalStore(useShownSubscription(followCache), () => offline ? cache?.getFilesVersion() ?? 0 : 0);
+  const version = useFilesVersion(active ? manager : null);
+  const followCache = useCallback((listener: () => void) => active && cache ? cache.subscribe(listener) : noUnsubscribe, [active, cache]);
+  const cacheVersion = useSyncExternalStore(useShownSubscription(followCache), () => active ? cache?.getFilesVersion() ?? 0 : 0);
   // A playlist edit may settle after the connection drops, before the next library pull.
   const [pageRevision, setPageRevision] = useState(0);
   const followPages = useShownSubscription(useCallback((listener: () => void) => client.getQueryCache().subscribe(event => {
@@ -555,8 +570,8 @@ export function useKeptCollections() {
     if (key.length !== 2 || key[0] !== 'playlists' || key[1] === 'folders' || key[1] === 'list') return;
     if (event.type === 'removed' || (event.type === 'updated' && event.action.type === 'success')) listener();
   }), [client]));
-  useEffect(() => offline ? followPages(() => setPageRevision(previous => previous + 1)) : undefined, [followPages, offline]);
-  const files = keptFiles?.(cache, version, cacheVersion);
+  useEffect(() => active ? followPages(() => setPageRevision(previous => previous + 1)) : undefined, [active, followPages]);
+  const files = active ? keptFiles?.(cache, version, cacheVersion) : undefined;
   return useMemo(() => {
     if (!files) return { albums: noIds, artists: noIds, playlists: noIds, mixes: noIds, playlistPlayableCount: undefined };
     const { onDevice, downloads, streams } = files;

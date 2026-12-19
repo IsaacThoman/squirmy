@@ -20,7 +20,7 @@ import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
 import { Focusable } from '../Focusable';
 import { Menu } from '../Menu';
-import { useCollectionMenu } from '../menus';
+import { useCollectionMenu, useOwnPlaylists } from '../menus';
 import { Backdrop, QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
@@ -195,7 +195,8 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
 
 /** The newest release as a wide card: its cover, when it came out, its title and how many songs. */
 function LatestCard({ album, collection, onPress }: { album: AlbumSummary; collection: Collection; onPress: () => void }) {
-  const menu = useCollectionMenu()(collection);
+  const playlists = useOwnPlaylists();
+  const menu = useCollectionMenu()(collection, playlists);
   return <Menu actions={menu.actions} onAction={menu.onAction} title={album.title}>
     <Focusable accessibilityLabel={`Latest release, ${album.title}`} onPress={onPress} scale={1.04} liftStyle={styles.latestLift}>
       {({ focused }) => <View style={[styles.latest, focused && styles.latestFocused]}>

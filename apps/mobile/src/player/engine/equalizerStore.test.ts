@@ -126,4 +126,32 @@ describe('equalizer assignments', () => {
     expect(equalizerState().profiles).toEqual([drive, hd650]);
     stop();
   });
+
+  it('rejects malformed cached equalizer profiles while accepting valid graphic and parametric curves', () => {
+    const validGraphic = { ...drive, name: '  Studio  ' };
+    const validParametric = { ...hd650, source: '  AutoEq  ' };
+    stored.set('equalizerOutputsvalid-cache', { fallback: defaultEqualizer, devices: [], profiles: [validGraphic, validParametric] });
+    connectEqualizer('valid-cache');
+    expect(equalizerState().profiles).toEqual([
+      { ...drive, name: 'Studio' },
+      { ...hd650, source: 'AutoEq' },
+    ]);
+
+    const cases = [
+      [{ ...drive, id: 'not-a-uuid' }],
+      [{ ...drive, name: '   ' }],
+      [{ ...drive, bandsDb: [0, 0, 0] }],
+      [{ ...drive, bandsDb: [13, 0, 0, 0, 0, 0, 0, 0, 0, 0] }],
+      [{ ...drive, preampDb: 7 }],
+      [{ ...hd650, filters: [{ type: 'peaking', frequencyHz: 5, gainDb: 0, q: 1 }] }],
+      [{ ...hd650, filters: Array.from({ length: 21 }, () => ({ type: 'peaking', frequencyHz: 1000, gainDb: 0, q: 1 })) }],
+      [{ ...hd650, source: 'bad\u0000source' }],
+    ];
+    cases.forEach((profiles, i) => {
+      const account = `bad-cache-${i}`;
+      stored.set(`equalizerOutputs${account}`, { fallback: defaultEqualizer, devices: [], profiles });
+      connectEqualizer(account);
+      expect(equalizerState().profiles).toEqual([]);
+    });
+  });
 });
