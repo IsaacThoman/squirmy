@@ -144,6 +144,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private var category: UIContentSizeCategory = .large
   /** Heights worked out so far, with the width each was worked out for. */
   private var heights: [String: (width: CGFloat, height: CGFloat)] = [:]
+  /** List mode: rows UIKit has configured and may hold a cached self-sized height for. */
+  private var measuredItems = Set<String>()
   /** The list has been put on `home` once; from then on it keeps its place as the data changes. */
   private var placed = false
   private var lastRanges: [String: [Int]] = [:]
@@ -166,6 +168,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     didSet {
       guard listId != oldValue else { return }
       if let oldValue { ListRegistry.shared.store(oldValue).view = nil }
+      measuredItems.removeAll()
       guard let listId else { return }
       let store = ListRegistry.shared.store(listId)
       store.view = self
@@ -212,6 +215,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   var layoutMode = "pinned" {
     didSet {
       guard layoutMode != oldValue else { return }
+      measuredItems.removeAll()
       if layoutMode == "list" {
         let listLayout = self.listLayout ?? makeListLayout()
         self.listLayout = listLayout
@@ -389,6 +393,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
     let nowPlaying = UICollectionView.CellRegistration<NowPlayingCell, String> { [weak self] cell, _, id in
       guard let self else { return }
+      if self.isListMode { self.measuredItems.insert(id) }
       cell.delegate = self
       cell.configure(id: id, content: self.store?.items[id], colors: self.colors, category: self.category)
       cell.handedOver = self.nowPlayingRowShown
@@ -468,6 +473,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         self.pendingReconfigure.removeAll()
         if !valid.isEmpty {
           diffable.reconfigureItems(Array(valid))
+          let visibleIds = Set(self.collectionView.visibleCells.compactMap { ($0 as? SongRowCell)?.itemId })
+          for id in valid where !visibleIds.contains(id) { self.measuredItems.remove(id) }
           self.dataSource.apply(diffable, animatingDifferences: false)
         }
       }
@@ -484,6 +491,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** List mode: every row measured again (another text size). */
   private func remeasureRows() {
     guard let listLayout else { return }
+    measuredItems.removeAll()
     var diffable = dataSource.snapshot()
     diffable.reconfigureItems(diffable.itemIdentifiers)
     dataSource.apply(diffable, animatingDifferences: false)
@@ -524,12 +532,18 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       if let id = ListMoves.renamed(moved.id, into: moved.section, current: current, next: next.sections.map { ($0.id, $0.items) }) {
         renamed[id] = moved.id
         if let height = heights[moved.id] { heights[id] = height }
+        if measuredItems.contains(moved.id) { measuredItems.insert(id) }
       }
     }
     sectionOfItem = items
     // Heights of rows that left are forgotten; headings keep theirs.
     let headers = Set(next.sections.compactMap(\.header))
     heights = heights.filter { items[$0.key] != nil || headers.contains($0.key) }
+    if isListMode {
+      if !measuredItems.isEmpty { measuredItems = measuredItems.filter { items[$0] != nil } }
+    } else {
+      measuredItems.removeAll()
+    }
     for (header, view) in overlayHeaders where !headers.contains(header) {
       view.removeFromSuperview()
       overlayHeaders.removeValue(forKey: header)
@@ -544,8 +558,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     if isListMode {
       collectionView.contentInset.bottom = CGFloat(next.bottomPadding ?? 0)
       // Rows whose content changed while their section was another shape are drawn again.
-      diffable.reconfigureItems(pendingReconfigure.filter { items[$0] != nil })
+      let reconfigured = pendingReconfigure.filter { items[$0] != nil }
+      diffable.reconfigureItems(Array(reconfigured))
       pendingReconfigure.removeAll()
+      measuredItems.subtract(reconfigured)
     }
     // Rows only taken away (a swipe, Remove, Clear) or only put back (Undo, Add to queue) move:
     // the others close the gap or make room, as the system's lists do. Anything else is set at once.
@@ -679,8 +695,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   /**
    * List mode: rows on screen whose content changed are drawn again in place; any row whose
-   * measured height or separator changed (or an off-screen song row whose cached self-sized height
-   * may now be stale) is reconfigured through the data source so the list measures it again.
+   * measured height or separator changed (or an off-screen song row UIKit has already measured
+   * whose cached self-sized height may now be stale) is reconfigured through the data source so
+   * the list measures it again. Unmeasured off-screen rows are skipped until UIKit dequeues them.
    */
   private func listItemsChanged(_ ids: [String]) {
     defer { fitHeight() }
@@ -690,7 +707,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     var relayout: [String] = []
     var seen = Set<String>()
     let trailing = editing ? SongRowCell.editingRoom : 0
-    let currentSnapshot = dataSource.snapshot()
     for id in ids where seen.insert(id).inserted {
       guard let sectionId = sectionOfItem[id], let spec = specs[sectionId],
             !BrowseRegistrations.kinds.contains(spec.kind ?? "") else { continue }
@@ -706,9 +722,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
           || (cell.bounds.height > 0 && abs(afterHeight - cell.bounds.height) > 0.5) {
           relayout.append(id)
         }
-      } else if currentSnapshot.indexOfItem(id) != nil {
-        // An off-screen song row may still hold a cached self-sized height in the compositional
-        // layout; reconfiguring clears that cache without instantiating a cell until it appears.
+      } else if measuredItems.contains(id) {
+        // An off-screen song row UIKit has already measured may hold a cached self-sized height;
+        // reconfiguring clears that cache without instantiating a cell until it appears.
         relayout.append(id)
       }
     }
@@ -718,14 +734,16 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       pendingReconfigure.formUnion(relayout)
       return
     }
-    var diffable = currentSnapshot
+    var diffable = dataSource.snapshot()
     let valid = relayout.filter { diffable.indexOfItem($0) != nil }
     guard !valid.isEmpty else { return }
     diffable.reconfigureItems(valid)
+    for id in valid where visible[id] == nil { measuredItems.remove(id) }
     dataSource.apply(diffable, animatingDifferences: false)
   }
 
   private func configure(_ cell: SongRowCell, id: String) {
+    if isListMode { measuredItems.insert(id) }
     let section = sectionOfItem[id].flatMap { specs[$0] }
     let content = store?.items[id]
     // The row's actions for VoiceOver: each swipe once, should an action be on both edges.
@@ -740,6 +758,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   private func configure(_ cell: QueueRowCell, id: String) {
+    if isListMode { measuredItems.insert(id) }
     let section = sectionOfItem[id].flatMap { specs[$0] }
     let content = store?.items[id]
     let swipes = { (ids: [String]?) -> [SwipeSpec] in (ids ?? []).compactMap { self.snapshot?.swipes?[$0] } }
@@ -1397,6 +1416,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       if song.itemId != id || song.content != content { configure(song, id: id) }
       song.setCovered(covered)
     } else if let now = cell as? NowPlayingCell {
+      if isListMode { measuredItems.insert(id) }
       if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
       now.handedOver = nowPlayingRowShown
     }
