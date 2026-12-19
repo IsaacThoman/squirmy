@@ -366,30 +366,31 @@ describe('MseEngine', () => {
   })
 
   it('seeks inside what is appended by moving the playhead, and outside by starting the stream there', async () => {
-    served.set('/long', { frames: 60_000 })
+    served.set('/long', { frames: 200_000 })
     engine.dispose()
     engine = createEngine({ leadSeconds: 1 })
     const long = engine
-    long.load({ entryId: 'e1', url: '/long', startMs: 0, autoplay: false, gain: 1, media: media(60_000) })
+    long.load({ entryId: 'e1', url: '/long', startMs: 0, autoplay: false, gain: 1, media: media(200_000) })
     await flush()
     expect(long.getStatus().state).toBe('paused')
+    expect(buffer().appends[1]?.bytes).toBe(128 * 1024)
     long.seek(500)
     await flush()
     expect(requests).toEqual(['/long?intent=play'])
     expect(audio.currentTime).toBe(0.5)
 
-    served.set('/long', { frames: 30_000, startFrame: 30_000 })
-    long.seek(30_000)
-    expect(long.getStatus().positionMs).toBe(30_000)
+    served.set('/long', { frames: 50_000, startFrame: 150_000 })
+    long.seek(150_000)
+    expect(long.getStatus().positionMs).toBe(150_000)
     await flush()
-    expect(requests.at(-1)).toBe('/long?intent=play&start=30000')
+    expect(requests.at(-1)).toBe('/long?intent=play&start=150000')
     // The playhead moves once what the old stream had appended there is gone.
     const removal = buffer().removed.at(-1)!
-    expect(removal[0]).toBeLessThanOrEqual(29.75)
+    expect(removal[0]).toBeLessThanOrEqual(149.75)
     const restarted = buffer().appends.at(-1)!
-    expect(restarted.offset).toBe(30)
-    expect(restarted.from).toBe(30)
-    expect(audio.currentTime).toBe(30)
+    expect(restarted.offset).toBe(150)
+    expect(restarted.from).toBe(150)
+    expect(audio.currentTime).toBe(150)
   })
 
   it('reuses the preloaded entry when it is loaded, without fetching it again', async () => {

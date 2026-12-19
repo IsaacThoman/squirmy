@@ -1,5 +1,6 @@
 import { audioTierLabel } from '@squirmy/client-core'
-import { normalizeAudioFormats, type AudioFormatRule, type AudioTier } from '@squirmy/contracts'
+import { normalizeAudioFormats } from '@squirmy/contracts/runtime'
+import type { AudioFormatRule, AudioTier } from '@squirmy/contracts'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Switch } from '@/components/ui/switch'

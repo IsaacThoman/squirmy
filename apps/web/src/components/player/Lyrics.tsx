@@ -192,6 +192,8 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
             >
               {lines.map((line, index) => {
                 const look = lineLook(index - active, browsing)
+                // Cap CSS blur layers and filter transitions to lines near the viewport around the active line.
+                const near = Math.abs(index - Math.max(0, active)) <= 8
                 return <div
                   key={`${line.startMs}-${index}`}
                   ref={element => { lineRefs.current[index] = element }}
@@ -206,11 +208,14 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
                     setCursor(null)
                     clearScroll()
                   }}
-                  style={{ '--lyric-opacity': look.opacity, '--lyric-blur': `${look.blur}px` } as CSSProperties}
+                  style={near
+                    ? { '--lyric-opacity': look.opacity, '--lyric-blur': `${look.blur}px` } as CSSProperties
+                    : { '--lyric-opacity': look.opacity } as CSSProperties}
                   className={cn(
-                    'block max-w-xl cursor-pointer rounded-md py-2 text-left text-2xl font-semibold leading-snug tracking-tight text-balance text-foreground outline-none opacity-(--lyric-opacity) transition-[opacity,filter] duration-500 ease-out hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring lg:text-3xl lg:leading-snug',
-                    // Only a blurred line gets a filter: a filter of nothing still costs a layer to draw.
-                    look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]',
+                    'block max-w-xl cursor-pointer rounded-md py-2 text-left text-2xl font-semibold leading-snug tracking-tight text-balance text-foreground outline-none opacity-(--lyric-opacity) duration-500 ease-out hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring lg:text-3xl lg:leading-snug',
+                    near
+                      ? cn('transition-[opacity,filter]', look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]')
+                      : 'transition-opacity [content-visibility:auto] [contain-intrinsic-size:auto_3rem]',
                   )}
                 >
                   {index === active && line.words?.length ? <SungWords words={line.words} visible={visible} /> : line.text || LYRIC_GAP}

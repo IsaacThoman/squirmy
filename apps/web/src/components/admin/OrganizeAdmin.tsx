@@ -1,4 +1,5 @@
-import { ORGANIZE_TAGS_NOT_REVERTED, type LibraryRoot, type OrganizeAlbumMoves, type OrganizeBatch, type OrganizeBatchStatus, type OrganizeBatchSummary, type OrganizeMove } from '@squirmy/contracts'
+import { ORGANIZE_TAGS_NOT_REVERTED } from '@squirmy/contracts/runtime'
+import type { LibraryRoot, OrganizeAlbumMoves, OrganizeBatch, OrganizeBatchStatus, OrganizeBatchSummary, OrganizeMove } from '@squirmy/contracts'
 import { ArrowRight, Check, ChevronRight, Eye, FolderTree, Undo2, Wand2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'

@@ -1,5 +1,5 @@
 import { formatBytes, hostBackupDownloadUrl } from '@squirmy/client-core'
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, Download, Plus, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'

@@ -1,4 +1,6 @@
-import { API_PREFIX, editableCreditRoles, queryKeys, TagEdit, type TagEditor as Editor, type TrackTagPatch } from '@squirmy/contracts'
+import '@/zod-config'
+import { API_PREFIX, editableCreditRoles, queryKeys } from '@squirmy/contracts/runtime'
+import { TagEdit, type TagEditor as Editor, type TrackTagPatch } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { errorMessage } from '@/api/errors'

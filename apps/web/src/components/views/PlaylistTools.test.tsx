@@ -1,4 +1,5 @@
-import { queryKeys, type PlaylistDetail } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { PlaylistDetail } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'

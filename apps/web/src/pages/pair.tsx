@@ -1,3 +1,4 @@
+import '@/zod-config'
 import { PairingUserCode, type PairingDeviceKind } from '@squirmy/contracts'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'

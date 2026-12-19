@@ -1,4 +1,5 @@
-import { ART_SIZES, type ArtSize } from '@squirmy/contracts'
+import { ART_SIZES } from '@squirmy/contracts/runtime'
+import type { ArtSize } from '@squirmy/contracts'
 
 /** Session commands the system controls map to. The adapter never touches the engine. */
 export type MediaSessionCommands = {

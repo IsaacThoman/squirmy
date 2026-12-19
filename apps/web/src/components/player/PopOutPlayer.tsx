@@ -6,7 +6,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { apiArtUrl, ArtUrlContext, serverArtUrl, useArtUrl } from '@/lib/artwork'
 import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { useLibrary } from '@/player/library-context'
+import { useLibraryCommands } from '@/player/library-context'
 import { usePlayer, usePosition } from '@/player/player-context'
 import { useLoadingSpinner } from '@/player/use-still-loading'
 import { PlayerStatusLine } from './PlayerStatus'
@@ -28,7 +28,7 @@ export function PopOutPlayer({ target }: { target: Window }) {
 
 function PopOutContent({ target }: { target: Window }) {
   const { state, controls } = usePlayer()
-  const library = useLibrary()
+  const library = useLibraryCommands()
   const item = state.current
   const track = item?.track
   const loading = useLoadingSpinner(item?.entry, state.waiting)

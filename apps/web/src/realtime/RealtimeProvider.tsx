@@ -1,5 +1,6 @@
 import { RealtimeBatch } from '@squirmy/client-core'
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChanges, type ServerEvent } from '@squirmy/contracts'
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys } from '@squirmy/contracts/runtime'
+import type { EntityChanges, ServerEvent } from '@squirmy/contracts'
 import { onlineManager, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSocketFactory } from '@/api/services'

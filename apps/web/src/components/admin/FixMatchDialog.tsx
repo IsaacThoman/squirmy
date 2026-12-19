@@ -1,4 +1,5 @@
-import { queryKeys, type AlbumDetail, type MatchActionResult, type MatchCandidate, type MatchFile } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { AlbumDetail, MatchActionResult, MatchCandidate, MatchFile } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, CircleCheck, ExternalLink, RotateCcw, Search, Tags } from 'lucide-react'
 import { useId, useState, type FormEvent } from 'react'

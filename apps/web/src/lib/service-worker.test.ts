@@ -22,15 +22,24 @@ import { runInNewContext } from 'node:vm'
 
 const origin = 'https://squirmy.test'
 
-function worker(shells: Record<string, Record<string, Response>>, artwork: Record<string, Response> = {}) {
+function worker(
+  shells: Record<string, Record<string, Response>>,
+  artwork: Record<string, Response> = {},
+  network?: (input: unknown) => Promise<Response>,
+) {
   const storage: Record<string, Record<string, Response>> = { ...shells, 'squirmy-artwork-v1': artwork }
   const pathOf = (key: string | Request) => new URL(typeof key === 'string' ? key : key.url, origin).pathname
   const open = async (name: string) => ({
     match: async (key: string | Request) => storage[name]?.[pathOf(key)],
+    put: async (key: string | Request, value: Response) => {
+      storage[name] ??= {}
+      storage[name]![pathOf(key)] = value
+    },
     keys: async () => Object.keys(storage[name] ?? {}).map(path => new Request(origin + path)),
   })
-  const fetch = vi.fn(async (_path: string) => { throw new TypeError('Offline') })
+  const fetch = vi.fn(network ?? (async (_path: unknown) => { throw new TypeError('Offline') }))
   const handlers = new Map<string, (event: unknown) => void>()
+  const pending: Promise<unknown>[] = []
   runInNewContext(readFileSync('public/sw.js', 'utf8'), {
     BUILD_REVISION: 'old',
     SHELL_PATHS: ['/index.html', '/assets/old.js'],
@@ -47,12 +56,13 @@ function worker(shells: Record<string, Record<string, Response>>, artwork: Recor
   })
   return {
     fetch,
+    flush: () => Promise.all(pending),
     request(path: string, destination = 'script') {
       let response: Promise<Response> | undefined
       handlers.get('fetch')!({
         request: { url: origin + path, method: 'GET', headers: new Headers(), destination },
         respondWith: (work: Promise<Response>) => { response = work },
-        waitUntil: () => {},
+        waitUntil: (work: Promise<unknown>) => { pending.push(work) },
       })
       return response
     },
@@ -69,6 +79,18 @@ describe('offline worker fetches', () => {
     await expect(old.request('/assets/new.js')).resolves.toBe(newChunk)
     expect(old.fetch).not.toHaveBeenCalled()
     await expect(old.request('/assets/uncached.js')).rejects.toThrow('Offline')
+  })
+
+  it('lazily caches fingerprinted /assets/ chunks on first fetch and serves subsequent requests from cache', async () => {
+    const lazy = worker({ 'squirmy-shell-old': {} }, {}, async () => new Response('lazy chunk', { status: 200 }))
+    const first = await lazy.request('/assets/lazy-chunk.js')
+    await lazy.flush()
+    expect(await first?.text()).toBe('lazy chunk')
+    expect(lazy.fetch).toHaveBeenCalledTimes(1)
+
+    const second = await lazy.request('/assets/lazy-chunk.js')
+    expect(await second?.text()).toBe('lazy chunk')
+    expect(lazy.fetch).toHaveBeenCalledTimes(1)
   })
 
   it('uses a cached rendition for the same artwork when the smaller one cannot load offline', async () => {

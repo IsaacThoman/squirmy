@@ -88,6 +88,7 @@ describe('Plex sign-in', () => {
     change('Server address', address + '/')
     change('Plex token', ' ' + token + ' ')
     await click('Connect')
+    expect(await screen.findByRole('button', { name: 'Classics' })).toBeInTheDocument()
     expect(calls).toEqual([
       { url: address + '/', token: token || null },
       { url: address + '/library/sections', token: token || null },
