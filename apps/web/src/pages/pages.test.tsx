@@ -48,8 +48,8 @@ const signedOut: [string, string][] = [
 describe('pages', () => {
   it.each(routes)('%s renders', async (route, heading) => {
     renderWithApp(<AppRoutes />, route)
-    // The dev pages are the largest lazy chunks, and under a full parallel run their first import can take a while.
-    const wait = route.startsWith('/dev/') ? { timeout: LAZY_DEV_PAGE_MS } : undefined
+    // The dev and admin pages are the largest lazy chunks, and under a full parallel run their first import can take a while.
+    const wait = route.startsWith('/dev/') || route.startsWith('/admin/') ? { timeout: LAZY_DEV_PAGE_MS } : undefined
     // "Nothing here" is the whole page, so it is the page's level 1 heading too.
     expect(await screen.findByRole('heading', { level: 1, name: heading }, wait)).toBeInTheDocument()
   }, LAZY_DEV_PAGE_MS + 2000)

@@ -372,6 +372,7 @@ async function* readRangeChunks(handle: FileHandle, start: number, end: number):
  * and its `mdat` payload directly from disk. Always closes `handle`.
  */
 export function streamRebasedMp4(handle: FileHandle, fileSize: number, plan: CachedMp4SeekPlan): Readable {
+  let started = false
   let closed = false
   const close = () => {
     if (closed) return
@@ -379,6 +380,7 @@ export function streamRebasedMp4(handle: FileHandle, fileSize: number, plan: Cac
     void handle.close().catch(() => {})
   }
   async function* generate(): AsyncGenerator<Buffer> {
+    started = true
     try {
       yield* readRangeChunks(handle, 0, plan.initEnd)
       let offset = plan.fragmentOffset
@@ -405,6 +407,8 @@ export function streamRebasedMp4(handle: FileHandle, fileSize: number, plan: Cac
     }
   }
   const stream = Readable.from(generate())
-  stream.once('close', close)
+  stream.once('close', () => {
+    if (!started) close()
+  })
   return stream
 }

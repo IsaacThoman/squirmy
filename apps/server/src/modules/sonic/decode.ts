@@ -15,6 +15,7 @@ const WORKER_START_TIMEOUT_MS = 10_000
 type AnalyzerWorker = {
   worker: Worker
   setErrorHandler: (handler: (error: Error) => void) => void
+  setExitHandler: (handler: (code: number) => void) => void
 }
 
 /**
@@ -38,30 +39,42 @@ function startAnalyzerWorker(): Promise<AnalyzerWorker | null> {
       return
     }
     let settled = false
+    let exitedCode: number | null = null
     let runtimeError: ((error: Error) => void) | null = null
-    // Keep one persistent error listener attached for the worker's entire lifetime so errors
-    // emitted during startup timeout, abort, or termination never crash the process.
+    let runtimeExit: ((code: number) => void) | null = null
+    // Keep persistent error and exit listeners attached for the worker's entire lifetime so
+    // errors or exits emitted during startup, handoff, or termination never crash or hang.
     const onError = (error: Error) => {
       if (!settled) done(null)
       else runtimeError?.(error)
+    }
+    const onExit = (code: number) => {
+      exitedCode = code
+      if (!settled) done(null)
+      else runtimeExit?.(code)
     }
     const done = (ready: Worker | null) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       worker.off('message', onMessage)
-      worker.off('exit', onExit)
       if (!ready) {
         void worker.terminate().catch(() => {})
         resolve(null)
         return
       }
-      resolve({ worker: ready, setErrorHandler: (handler) => { runtimeError = handler } })
+      resolve({
+        worker: ready,
+        setErrorHandler: (handler) => { runtimeError = handler },
+        setExitHandler: (handler) => {
+          runtimeExit = handler
+          if (exitedCode !== null) handler(exitedCode)
+        },
+      })
     }
     const onMessage = (message: SonicWorkerResponse) => {
       if (message.type === 'ready') done(worker)
     }
-    const onExit = () => done(null)
     const timer = setTimeout(() => done(null), WORKER_START_TIMEOUT_MS).unref()
     worker.on('message', onMessage)
     worker.on('error', onError)
@@ -79,7 +92,7 @@ export async function analyzeAudioFile(file: string, options: { timeoutMs?: numb
   const handle = await startAnalyzerWorker()
   const worker = handle?.worker ?? null
   if (options.signal?.aborted) {
-    void worker?.terminate().catch(() => {})
+    await worker?.terminate().catch(() => {})
     options.signal.throwIfAborted()
   }
   return new Promise((resolve, reject) => {
@@ -101,9 +114,12 @@ export async function analyzeAudioFile(file: string, options: { timeoutMs?: numb
       if (settled) return
       settled = true
       clearTimeout(timer)
-      if (worker) void worker.terminate().catch(() => {})
-      if (error) reject(error)
-      else resolve(features ?? null)
+      const done = () => {
+        if (error) reject(error)
+        else resolve(features ?? null)
+      }
+      if (worker) void worker.terminate().catch(() => {}).finally(done)
+      else done()
     }
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
@@ -122,7 +138,7 @@ export async function analyzeAudioFile(file: string, options: { timeoutMs?: numb
         child.kill('SIGKILL')
         finish(error)
       })
-      worker.once('exit', (code) => {
+      handle.setExitHandler((code) => {
         if (!settled) {
           child.kill('SIGKILL')
           finish(new Error(`Audio analysis worker exited with ${code}`))

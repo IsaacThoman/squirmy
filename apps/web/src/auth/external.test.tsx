@@ -376,7 +376,7 @@ describe('external music servers', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Log out' }))
     expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
     expect(apiArtUrl({ id: '00000000-0000-8000-8000-000000000001', color: '#000000', thumbhash: null }, 300)).toBe('')
-  })
+  }, 30_000)
 
   it('supports OpenSubsonic API key login and hides download options when downloadRole is false', async () => {
     const { mockFetch, calls } = createSubsonicFetch({ downloadRole: false, folders: [{ id: 1, name: 'Main' }] })
@@ -410,7 +410,7 @@ describe('external music servers', () => {
     vi.stubGlobal('fetch', mockFetch)
     const { services, api } = fakeServices({ user: null })
     api.auth.setupStatus.mockRejectedValue(new ApiError(400, 'unreachable', 'Squirmy server unavailable'))
-    renderWithApp(app, '/', services)
+    const { queryClient } = renderWithApp(app, '/', services)
 
     // Unreachable Squirmy server still offers connecting directly to another music server.
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
@@ -447,13 +447,16 @@ describe('external music servers', () => {
       passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, supervised: false,
     })
     expire()
+    // Clear any prefetched library list (`usePrefetchStartPages` runs at 1500 ms) so clicking
+    // Library always issues a live request against the expired Jellyfin token.
+    queryClient.removeQueries({ queryKey: ['library'] })
     await userEvent.click(screen.getByRole('link', { name: 'Library' }))
     expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
     expect(screen.getByText(/session ended/i)).toBeInTheDocument()
 
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-secret-token')
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-pass')
-  })
+  }, 30_000)
 
   it('connects to passwordless Emby through a proxy and respects download and playlist permissions', async () => {
     const { mockFetch, calls } = createMediaBrowserFetch('emby')

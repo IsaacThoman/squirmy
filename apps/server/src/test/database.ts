@@ -7,6 +7,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { resetConfig } from '../config.js'
 import { closeDb } from '../database/client.js'
 import { stopJobs } from '../jobs/index.js'
+import { invalidateServerSettings } from '../lib/settings.js'
 import { stopProgress } from '../modules/library/progress.js'
 import { adminUrl, databaseUrl } from './global-setup.js'
 
@@ -36,14 +37,16 @@ export function useTestDatabase() {
     process.env.SQUIRMY_ROLE = 'all'
     process.env.LOG_LEVEL = 'silent'
     resetConfig()
+    invalidateServerSettings()
     await closeDb()
   })
 
   afterAll(async () => {
-    // pg-boss holds its own connections, which would fail loudly once the database is dropped.
+    // pg-boss and library progress timers hold pending work that would fail loudly once the database is dropped.
     await stopJobs()
     // Clear any debounced library progress/invalidation timers before closing the database.
     await stopProgress()
+    invalidateServerSettings()
     // Final: nothing that outlives the file may reconnect to the database dropped below.
     await closeDb({ final: true })
     const admin = postgres(adminUrl(), { max: 1, onnotice: () => {} })

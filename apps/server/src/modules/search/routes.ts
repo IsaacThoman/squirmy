@@ -89,6 +89,7 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
   const sharedLibrarySummaries = withLibrary && !libraryOnlyKind
     ? Promise.all([matches, allowsExplicit]).then(([page, allowed]) => summaries(userId, page, allowed))
     : undefined
+  sharedLibrarySummaries?.catch(() => {})
   const [library, remote] = await Promise.all([
     withLibrary ? libraryPage(userId, query, key, matches, allowsExplicit, sharedLibrarySummaries, guestExplicit) : empty,
     withCatalog ? catalogPage(userId, query, {

@@ -200,5 +200,6 @@ describe('optimistic playlist edits and Library All invalidation', () => {
     const deleteDialog = await screen.findByRole('dialog', { name: new RegExp(`Delete “${own.name}”`) })
     await userEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(hasLibraryItems()).toBe(true))
+    await screen.findByRole('heading', { level: 1, name: 'Library' })
   })
 })

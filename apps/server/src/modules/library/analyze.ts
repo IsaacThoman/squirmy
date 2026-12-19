@@ -59,26 +59,29 @@ export async function analyzeFile({ fileId }: AnalyzeJob) {
   // Check for audio_hash twins and verify disk presence outside lockCatalog so ordinary
   // files never serialize on the catalog lock and slow filesystems never stall it.
   const initialTwins = await findTwins(db, fileId, hash)
-  const goneTwinIds = new Set<string>()
+  const goneTwinPaths = new Map<string, string>()
   for (const twin of initialTwins) {
+    const twinPath = path.join(twin.rootPath, twin.file.relPath)
     if (twin.file.missingSince) {
-      goneTwinIds.add(twin.file.id)
+      goneTwinPaths.set(twin.file.id, twinPath)
       break
     }
-    if (!await exists(path.join(twin.rootPath, twin.file.relPath)) && await openLibraryRoot(twin.rootPath, true)) {
-      goneTwinIds.add(twin.file.id)
+    if (!await exists(twinPath) && await openLibraryRoot(twin.rootPath, true)) {
+      goneTwinPaths.set(twin.file.id, twinPath)
       break
     }
   }
 
-  const outcome = goneTwinIds.size === 0
+  const outcome = goneTwinPaths.size === 0
     ? await markHashed(fileId, hash)
     : await db.transaction(async (tx) => {
         await lockCatalog(tx)
         const [current] = await tx.select().from(mediaFiles).where(eq(mediaFiles.id, fileId))
         if (!current || current.missingSince) return null
         const twins = await findTwins(tx, fileId, hash)
-        const original = twins.find((twin) => twin.file.missingSince || goneTwinIds.has(twin.file.id))?.file
+        const original = twins.find((twin) =>
+          twin.file.missingSince || goneTwinPaths.get(twin.file.id) === path.join(twin.rootPath, twin.file.relPath),
+        )?.file
         if (!original) {
           await tx.update(mediaFiles).set({ audioHash: hash, probeStage: 2, probeError: null, updatedAt: new Date() }).where(eq(mediaFiles.id, fileId))
           return { fileId, groups: [] }

@@ -176,7 +176,7 @@ function waitForBackgroundTurn(queue: BackgroundWaiter[], waiter: BackgroundWait
  */
 export async function rateLimit(key: string, intervalMs: number, lane: Lane | (() => Lane) = currentLane): Promise<number> {
   const initialLane = typeof lane === 'function' ? lane() : lane
-  const isPromoted = () => (typeof lane === 'function' ? lane() : currentLane()) === 'interactive'
+  const isPromoted = () => (typeof lane === 'function' ? lane() : lane) === 'interactive'
   const interval = sql`(${intervalMs}::double precision * interval '1 millisecond')`
   if (initialLane === 'interactive') {
     const rows = await db.execute<{ wait_ms: number }>(sql`
