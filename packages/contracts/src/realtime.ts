@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { AlbumAvailability, AlbumLibrary, TrackAvailability } from './catalog.js'
 import { Id } from './common.js'
-import { queryKeys } from './session.js'
+export { changedEntityKey } from './runtime.js'
 
 /**
  * What changed about catalog and user entities, sent on the socket as `changes`. It sits
@@ -78,12 +78,3 @@ export type EntityChange = z.infer<typeof EntityChange>
  */
 export const EntityChanges = z.object({ changes: z.array(EntityChange), seq: z.string().regex(/^\d+$/).optional() })
 export type EntityChanges = z.infer<typeof EntityChanges>
-
-/** The query key of an entity's own page, which an `updated` or `deleted` change refetches. */
-export function changedEntityKey(entity: ChangedEntity, id: string): readonly unknown[] {
-  if (entity === 'track') return queryKeys.track(id)
-  if (entity === 'album') return queryKeys.album(id)
-  if (entity === 'artist') return queryKeys.artist(id)
-  if (entity === 'mix') return queryKeys.mix(id)
-  return queryKeys.playlist(id)
-}

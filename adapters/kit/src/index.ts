@@ -25,9 +25,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import type { Readable } from 'node:stream'
 import {
-  PROVIDER_HOLDINGS_PAGE, PROVIDER_LISTING_EXPIRED, PROVIDER_NOT_CONFIGURED, PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderHoldingsRequest, ProviderHoldingsResponse,
+  PROVIDER_HOLDINGS_PAGE, PROVIDER_LISTING_EXPIRED, PROVIDER_NOT_CONFIGURED, PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderHolding, ProviderHoldingsRequest, ProviderHoldingsResponse,
   ProviderResolveRequest, ProviderSettingFields, ProviderSettingsRequest,
-  type ProviderAcquireResponse, type ProviderCapabilities, type ProviderHolding, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
+  type ProviderAcquireResponse, type ProviderCapabilities, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
   type ProviderResolveResponse, type ProviderSettingField, type ProviderSettingsRejection, type ProviderSettingsResponse,
 } from '@squirmy/contracts'
 
@@ -109,6 +109,10 @@ export type ProviderOptions = {
    * later without counting it as a miss. Defaults to never busy.
    */
   busy?: () => boolean
+  /** Maximum finished jobs kept in `jobs` for status polling and idempotency. Defaults to 1000. */
+  maxFinishedJobs?: number
+  /** How long finished jobs stay in `jobs` before eviction, in milliseconds. Defaults to 24 hours. */
+  finishedJobTtlMs?: number
 }
 
 export type ProviderJob = {
@@ -135,6 +139,9 @@ export type ProviderServer = {
 }
 
 const maxBodyBytes = 1024 * 1024
+const DELIVERY_CONCURRENCY = 4
+const DEFAULT_MAX_FINISHED_JOBS = 1_000
+const DEFAULT_FINISHED_JOB_TTL_MS = 24 * 60 * 60 * 1000
 
 /**
  * Thrown from `resolve` or `fetch` when the provider (or its source) cannot serve the
@@ -240,29 +247,68 @@ function authorized(request: IncomingMessage, secret: string): boolean {
 }
 
 /** Posts JSON or a body to one of the server's delivery URLs with the job's token. */
-async function post(url: string, token: string, body: FormData | string) {
+async function post(url: string, token: string, body: FormData | string, signal?: AbortSignal) {
   const response = await fetch(url, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, ...(typeof body === 'string' ? { 'content-type': 'application/json' } : {}) },
     body,
+    signal,
   })
   const text = await response.text()
   if (!response.ok) throw new Error(`The server answered ${response.status} to ${url}: ${text.slice(0, 300)}`)
 }
 
 /**
- * Uploads files to a job's delivery, one request per file (streamed from disk), then posts
- * completion. Reads `job.delivery` before each request, so a fresh token from a repeated
- * acquire is used from then on.
+ * Uploads files to a job's delivery with bounded concurrency (one streamed request per file),
+ * then posts completion. Reads `job.delivery` before each request, so a fresh token from a
+ * repeated acquire is used from then on.
  */
-export async function deliver(job: Pick<ProviderJob, 'delivery'>, files: readonly DeliveryFile[]) {
-  for (const file of files) {
-    const form = new FormData()
-    form.append('relativePath', file.name)
-    form.append('file', await openAsBlob(file.path), file.name.split('/').at(-1))
-    await post(job.delivery.uploadUrl, job.delivery.token, form)
+export async function deliver(
+  job: Pick<ProviderJob, 'delivery'>,
+  files: readonly DeliveryFile[],
+  options: { concurrency?: number; signal?: AbortSignal } = {},
+) {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort(options.signal!.reason)
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort(options.signal.reason)
+    else options.signal.addEventListener('abort', onAbort, { once: true })
   }
-  await post(job.delivery.completeUrl, job.delivery.token, JSON.stringify({ status: 'completed' }))
+  try {
+    controller.signal.throwIfAborted()
+    const limit = Math.max(1, Math.floor(options.concurrency ?? DELIVERY_CONCURRENCY))
+    let next = 0
+    let firstError: unknown
+    let failed = false
+    const worker = async () => {
+      while (!failed && !controller.signal.aborted) {
+        const index = next++
+        if (index >= files.length) return
+        const file = files[index]!
+        try {
+          const form = new FormData()
+          form.append('relativePath', file.name)
+          form.append('file', await openAsBlob(file.path), file.name.split('/').at(-1))
+          controller.signal.throwIfAborted()
+          await post(job.delivery.uploadUrl, job.delivery.token, form, controller.signal)
+        } catch (error) {
+          if (!failed) {
+            failed = true
+            firstError = error
+            controller.abort(error)
+          }
+          return
+        }
+      }
+    }
+    const count = Math.min(limit, files.length)
+    if (count > 0) await Promise.all(Array.from({ length: count }, worker))
+    if (failed) throw firstError
+    controller.signal.throwIfAborted()
+    await post(job.delivery.completeUrl, job.delivery.token, JSON.stringify({ status: 'completed' }), controller.signal)
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /** Tells the server a job failed; `reason: "busy"` asks it to send the job again later. */
@@ -273,12 +319,28 @@ export async function reportFailure(job: Pick<ProviderJob, 'delivery'>, error: s
 /** Creates a provider HTTP server. It does not listen until `listen` is called. */
 export function createProviderServer(options: ProviderOptions): ProviderServer {
   const jobs = new Map<string, ProviderJob>()
+  const finished = new Map<string, number>()
+  const maxFinishedJobs = Math.max(0, Math.floor(options.maxFinishedJobs ?? DEFAULT_MAX_FINISHED_JOBS))
+  const finishedJobTtlMs = Math.max(0, options.finishedJobTtlMs ?? DEFAULT_FINISHED_JOB_TTL_MS)
   const closing = new AbortController()
   const onError = options.onError ?? ((error: unknown) => console.error('[provider]', error))
   // Parsed once, so a mistake in the declared fields fails when the provider is created.
   const fields = options.settings ? ProviderSettingFields.parse(options.settings.fields) : null
   let configured = fields === null
   let applying: Promise<unknown> = Promise.resolve()
+
+  const isActive = (job: ProviderJob) => job.status === 'queued' || job.status === 'running'
+
+  /** Evicts oldest finished jobs past the cap or TTL. Active jobs are never evicted. */
+  function evictFinished(now = Date.now()) {
+    const cutoff = now - finishedJobTtlMs
+    for (const [id, completedAt] of finished) {
+      if (finished.size <= maxFinishedJobs && completedAt > cutoff) break
+      finished.delete(id)
+      const job = jobs.get(id)
+      if (job && !isActive(job)) jobs.delete(id)
+    }
+  }
 
   /** `PUT /settings`: one at a time, so `apply` never runs twice at once. */
   function applySettings(given: Record<string, unknown>): Promise<void> {
@@ -296,7 +358,7 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       job.status = 'running'
       fetched = await options.fetch(job.offerId, { jobId: job.jobId, signal: closing.signal })
       closing.signal.throwIfAborted()
-      await deliver(job, fetched.files)
+      await deliver(job, fetched.files, { signal: closing.signal })
       job.status = 'completed'
     } catch (error) {
       job.status = 'failed'
@@ -305,6 +367,11 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       if (!closing.signal.aborted) await reportFailure(job, job.error, job.reason ?? undefined).catch(onError)
     } finally {
       await fetched?.cleanup?.().catch(onError)
+      if (!isActive(job)) {
+        finished.delete(job.jobId)
+        finished.set(job.jobId, Date.now())
+        evictFinished()
+      }
     }
   }
 
@@ -337,7 +404,7 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid request')
       try {
         // Checked on the way out too: a listing the server would refuse is this provider's bug to see.
-        return send(response, 200, ProviderHoldingsResponse.parse(await options.holdings.list(parsed.data)))
+        return send(response, 200, validateHoldingsPage(await options.holdings.list(parsed.data)))
       } catch (error) {
         if (error instanceof ListingExpiredError) return send(response, 409, { error: LISTING_EXPIRED })
         if (!(error instanceof ProviderBusyError)) throw error
@@ -373,10 +440,12 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
     if (request.method === 'POST' && url.pathname === '/acquire') {
       const parsed = ProviderAcquireRequest.safeParse(await readJson(request))
       if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid request')
+      evictFinished()
       const { jobId, offerId, delivery } = parsed.data
       const known = jobs.get(jobId)
       if (known?.status === 'failed' && known.reason === 'busy') {
         // It failed only because it was busy; the server sending it again means try again now.
+        finished.delete(jobId)
         Object.assign(known, { status: 'queued', error: null, reason: null, delivery })
         known.done = known.done.then(() => run(known))
         return send(response, 200, { accepted: true, providerJobId: jobId } satisfies ProviderAcquireResponse)
@@ -448,6 +517,93 @@ function decodeCursor(text: string): LedgerCursor | null {
   }
 }
 
+type HeldEntry = { item: ProviderHolding; seq: number; parsed?: ProviderHolding }
+const ledgerPageEntries = new WeakMap<HoldingsPage, HeldEntry[]>()
+const MAX_DELTA_CACHE = 16
+const emptyIds: readonly string[] = []
+
+function validateHoldingsPage(page: HoldingsPage): ProviderHoldingsResponse {
+  const entries = ledgerPageEntries.get(page)
+  if (entries) {
+    ledgerPageEntries.delete(page)
+    const removed = page.removed ?? []
+    const checkpoint = page.checkpoint ?? null
+    const valid = entries.length === page.items.length
+      && entries.length <= PROVIDER_HOLDINGS_PAGE
+      && removed.length <= PROVIDER_HOLDINGS_PAGE
+      && typeof page.full === 'boolean'
+      && (page.next === null || (typeof page.next === 'string' && page.next.length <= 1000))
+      && (checkpoint === null || (typeof checkpoint === 'string' && checkpoint.length <= 1000))
+      && removed.every((id) => typeof id === 'string' && id.length >= 1 && id.length <= 200)
+      && entries.every((entry, i) => entry.item === page.items[i])
+    if (valid) {
+      const items = entries.map((entry) => (entry.parsed ??= ProviderHolding.parse(entry.item)))
+      return { items, removed, next: page.next, checkpoint, full: page.full }
+    }
+  }
+  return ProviderHoldingsResponse.parse(page)
+}
+
+/** Indexes ids by the monotonic `seq` they were written at, for O(log R + delta) queries. */
+class SeqBuckets {
+  private readonly bySeq = new Map<number, Set<string>>()
+  private entries: Array<{ seq: number; ids: Set<string> }> = []
+  private emptyBuckets = 0
+  private readonly cache = new Map<number, readonly string[]>()
+
+  add(seq: number, id: string) {
+    let ids = this.bySeq.get(seq)
+    if (!ids) {
+      ids = new Set()
+      this.bySeq.set(seq, ids)
+      this.entries.push({ seq, ids })
+    }
+    ids.add(id)
+  }
+
+  remove(seq: number, id: string) {
+    const ids = this.bySeq.get(seq)
+    if (!ids || !ids.delete(id)) return
+    if (ids.size === 0) {
+      this.bySeq.delete(seq)
+      this.emptyBuckets += 1
+      if (this.emptyBuckets * 2 >= this.entries.length) {
+        this.entries = this.entries.filter((entry) => entry.ids.size > 0)
+        this.emptyBuckets = 0
+      }
+    }
+  }
+
+  invalidate() {
+    this.cache.clear()
+  }
+
+  /** All ids with `seq > since`, sorted ascending. Cached per `since` until invalidated. */
+  idsAfter(since: number): readonly string[] {
+    const cached = this.cache.get(since)
+    if (cached) return cached
+    let low = 0
+    let high = this.entries.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (this.entries[middle]!.seq <= since) low = middle + 1
+      else high = middle
+    }
+    if (low >= this.entries.length) return emptyIds
+    const result: string[] = []
+    for (let i = low; i < this.entries.length; i += 1) {
+      for (const id of this.entries[i]!.ids) result.push(id)
+    }
+    result.sort()
+    if (this.cache.size >= MAX_DELTA_CACHE) {
+      const oldest = this.cache.keys().next().value
+      if (oldest !== undefined) this.cache.delete(oldest)
+    }
+    this.cache.set(since, result)
+    return result
+  }
+}
+
 /**
  * The listing side of holdings for a provider that can say everything it holds: give it
  * the whole list whenever it may have changed (`replace`), and pass it as
@@ -464,8 +620,10 @@ export class HoldingsLedger {
   /** New with every start: checkpoints and cursors from another run of the provider are not understood. */
   private readonly epoch = randomBytes(6).toString('hex')
   private seq = 0
-  private readonly held = new Map<string, { item: ProviderHolding; seq: number }>()
+  private readonly held = new Map<string, HeldEntry>()
+  private readonly heldBySeq = new SeqBuckets()
   private readonly gone = new Map<string, number>()
+  private readonly goneBySeq = new SeqBuckets()
   /** "What changed since" can be answered for checkpoints from this counter on. */
   private floor = 0
   private sorted: string[] | null = null
@@ -491,26 +649,38 @@ export class HoldingsLedger {
     const seq = this.seq + 1
     let changed = false
     for (const [id, item] of now) {
-      if (this.held.get(id)?.item.version === item.version) continue
+      const previous = this.held.get(id)
+      if (previous?.item.version === item.version) continue
+      if (previous) this.heldBySeq.remove(previous.seq, id)
       this.held.set(id, { item, seq })
-      this.gone.delete(id)
+      this.heldBySeq.add(seq, id)
+      const removedAt = this.gone.get(id)
+      if (removedAt !== undefined) {
+        this.gone.delete(id)
+        this.goneBySeq.remove(removedAt, id)
+      }
       changed = true
     }
-    for (const id of [...this.held.keys()]) {
+    for (const [id, previous] of this.held) {
       if (now.has(id)) continue
       this.held.delete(id)
+      this.heldBySeq.remove(previous.seq, id)
       this.gone.set(id, seq)
+      this.goneBySeq.add(seq, id)
       changed = true
     }
     if (!changed) return false
     this.seq = seq
     this.sorted = null
+    this.heldBySeq.invalidate()
+    this.goneBySeq.invalidate()
     const keep = this.options.maxRemoved ?? 100_000
     if (this.gone.size > keep) {
       // Oldest first: a Map keeps insertion order, and a removal is always the newest entry.
       for (const [id, removedAt] of this.gone) {
         if (this.gone.size <= keep) break
         this.gone.delete(id)
+        this.goneBySeq.remove(removedAt, id)
         this.floor = Math.max(this.floor, removedAt)
       }
     }
@@ -518,7 +688,7 @@ export class HoldingsLedger {
   }
 
   list = ({ cursor, since, limit }: ProviderHoldingsRequest): HoldingsPage => {
-    const size = Math.min(limit, PROVIDER_HOLDINGS_PAGE)
+    const size = Math.max(1, Math.min(limit, PROVIDER_HOLDINGS_PAGE))
     let at: LedgerCursor
     if (cursor !== null) {
       const known = decodeCursor(cursor)
@@ -534,25 +704,33 @@ export class HoldingsLedger {
     const full = at.since === null
     const removed: string[] = []
     const items: ProviderHolding[] = []
-    const page = (next: LedgerCursor | null): HoldingsPage => ({ items, removed, next: next ? encodeCursor(next) : null, checkpoint, full })
+    const entries: HeldEntry[] = []
+    const page = (next: LedgerCursor | null): HoldingsPage => {
+      const result: HoldingsPage = { items, removed, next: next ? encodeCursor(next) : null, checkpoint, full }
+      ledgerPageEntries.set(result, entries)
+      return result
+    }
 
     if (at.phase === 'removed') {
-      const ids = [...this.gone].filter(([, removedAt]) => removedAt > at.since!).map(([id]) => id).sort()
-      const rest = at.after === null ? ids : ids.filter((id) => id > at.after!)
-      removed.push(...rest.slice(0, size))
-      if (rest.length > size) return page({ ...at, after: removed.at(-1)! })
+      const ids = this.goneBySeq.idsAfter(at.since!)
+      const start = at.after === null ? 0 : firstAfter(ids, at.after)
+      const end = Math.min(ids.length, start + size)
+      for (let i = start; i < end; i += 1) removed.push(ids[i]!)
+      if (end < ids.length) return page({ ...at, after: ids[end - 1]! })
       at = { ...at, phase: 'items', after: null }
     }
-    this.sorted ??= [...this.held.keys()].sort()
-    let index = at.after === null ? 0 : firstAfter(this.sorted, at.after)
+    const ids = full ? (this.sorted ??= [...this.held.keys()].sort()) : this.heldBySeq.idsAfter(at.since!)
+    let index = at.after === null ? 0 : firstAfter(ids, at.after)
     const room = size - removed.length
-    for (; index < this.sorted.length && items.length < room; index += 1) {
-      const entry = this.held.get(this.sorted[index]!)!
-      if (full || entry.seq > at.since!) items.push(entry.item)
+    const end = Math.min(ids.length, index + room)
+    for (; index < end; index += 1) {
+      const entry = this.held.get(ids[index]!)!
+      entries.push(entry)
+      items.push(entry.item)
     }
     // Nothing fit beside the removals: the items start on the next page.
-    if (room === 0 && index < this.sorted.length) return page(at)
-    return page(index < this.sorted.length ? { ...at, after: this.sorted[index - 1]! } : null)
+    if (room === 0 && index < ids.length) return page(at)
+    return page(index < ids.length ? { ...at, after: ids[index - 1]! } : null)
   }
 }
 

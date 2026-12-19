@@ -477,6 +477,13 @@
       "when": 1797383114292,
       "tag": "0067_artist_song_mixes",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797666386529,
+      "tag": "0068_perf_indexes_2",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,5 @@
-import { memo, useCallback, useMemo } from 'react';
-import { Dimensions, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { memo, useCallback, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -44,6 +44,14 @@ const coverSize = 48;
 export const rowCoverSize = coverSize;
 /** How far a swipe goes before letting go runs its action. */
 const swipeThreshold = 0.28;
+
+/** Fixed row height when `!isAccessibilitySize(fontScale)`, matching `SongRow`'s layout. */
+export function songRowHeight(fontScale: number, singleLine = false): number {
+  const line = (height: number) => Math.ceil(height * fontScale);
+  return singleLine
+    ? Math.max(numberedHeight, line(24) + 16)
+    : Math.max(rowHeight, line(24) + line(20) + 16);
+}
 
 /** A short list's rows, each a React Native row. */
 export function SongListRows(props: SongListProps) {
@@ -155,6 +163,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       }} />}
     <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={playable ? colors.onSurfaceVariant : palette.fadedCredit} onPress={onMenu} />
   </>;
+  const singleLine = numbered && !credit;
   const row = <Pressable onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu}
     onLongPress={() => { haptics.longPress(); onMenu(); }} delayLongPress={400} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, 0.12), foreground: true }}
@@ -166,7 +175,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       else if (name === 'continue') handlers.continueFrom(index);
       else if (name === 'menu') onMenu();
     }}
-    style={[styles.row, largeText && styles.wideText, { minHeight: numbered && !credit ? numberedHeight : rowHeight }]}>
+    style={[styles.row, largeText && styles.wideText, largeText ? { minHeight: singleLine ? numberedHeight : rowHeight } : { height: songRowHeight(fontScale, singleLine) }]}>
     {leading}
     <View style={styles.text}>
       <View style={styles.titleLine}>
@@ -179,7 +188,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
     </View>
     {!stacked && buttons}
   </Pressable>;
-  return swipes ? <SwipeRow start={swipes.start} end={swipes.end} colors={colors}>{row}</SwipeRow> : row;
+  return swipes ? <SwipeRow start={swipes.start} end={swipes.end} colors={colors} width={width}>{row}</SwipeRow> : row;
 }, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && a.trailing === b.trailing && a.quietHeart === b.quietHeart && sameRow(a.item, b.item));
 
 /** "E", as a small filled badge beside the title. */
@@ -207,43 +216,49 @@ function RowButton({ icon, label, color, filled, selected, onPress }: {
 /**
  * A row that swipes sideways, Gmail's way: the row follows the finger over a coloured track
  * showing what letting go will do, which turns solid with a tick of haptics once past the
- * threshold; letting go there runs it and the row springs home. The track stays mounted so
- * it can follow the row from the first frame, even while the JS thread is busy.
+ * threshold; letting go there runs it and the row springs home. The track mounts only while a
+ * horizontal swipe is active, avoiding hidden views and animated styles on idle rows.
  */
-function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: Swipe | null; colors: M3Colors; children: React.ReactNode }) {
+function SwipeRow({ start, end, colors, width, children }: { start: Swipe | null; end: Swipe | null; colors: M3Colors; width: number; children: React.ReactNode }) {
   const x = useSharedValue(0);
   const armed = useSharedValue(0);
-  const threshold = useSharedValue(Dimensions.get('window').width * swipeThreshold);
+  const active = useSharedValue(0);
+  const [swiping, setSwiping] = useState(false);
+  const threshold = width * swipeThreshold;
   const runStart = () => start?.run();
   const runEnd = () => end?.run();
-  const measureThreshold = () => threshold.set(Dimensions.get('window').width * swipeThreshold);
+  const endSwipe = useCallback(() => setSwiping(false), []);
   const pan = usePanGesture({
     activeOffsetX: [-14, 14],
     failOffsetY: [-10, 10],
-    onBegin: () => {
-      scheduleOnRN(measureThreshold);
+    onActivate: () => {
+      active.value += 1;
+      scheduleOnRN(setSwiping, true);
     },
     onUpdate: event => {
       const next = event.translationX;
       x.value = next > 0 ? (start ? next : 0) : (end ? next : 0);
-      const past = Math.abs(x.value) > threshold.value ? 1 : 0;
+      const past = Math.abs(x.value) > threshold ? 1 : 0;
       if (past !== armed.value) {
         armed.value = past;
         scheduleOnRN(haptics.segmentTick);
       }
     },
     onDeactivate: event => {
-      const fired = !event.canceled && Math.abs(x.value) > threshold.value;
+      const fired = !event.canceled && Math.abs(x.value) > threshold;
       if (fired) scheduleOnRN(x.value > 0 ? runStart : runEnd);
       armed.value = 0;
-      x.value = withSpring(0, motion.spatial.default);
+      const token = active.value;
+      x.value = withSpring(0, motion.spatial.default, finished => {
+        if (finished && active.value === token) scheduleOnRN(endSwipe);
+      });
     },
   });
   // The row is see-through over its page (a cover's colours); while it moves it is solid, over the track.
   const surface = colors.surfaceContainerLow;
   const moving = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }], backgroundColor: x.value === 0 ? 'transparent' : surface }));
   return <View style={styles.swipe}>
-    <SwipeTracks start={start?.action} end={end?.action} x={x} threshold={threshold} colors={colors} />
+    {swiping && <SwipeTracks start={start?.action} end={end?.action} x={x} threshold={threshold} colors={colors} />}
     <GestureDetector gesture={pan} touchAction="pan-y">
       <Animated.View style={moving}>{children}</Animated.View>
     </GestureDetector>
@@ -251,9 +266,9 @@ function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: 
 }
 
 // Only the actions' stable labels and icons belong here. A heart or download update changes
-// the row's callbacks, but leaves the tracks alone. Each side already hides itself at rest.
+// the row's callbacks, but leaves the tracks alone.
 const SwipeTracks = memo(function SwipeTracks({ start, end, x, threshold, colors }: {
-  start?: TrackAction; end?: TrackAction; x: SharedValue<number>; threshold: SharedValue<number>; colors: M3Colors;
+  start?: TrackAction; end?: TrackAction; x: SharedValue<number>; threshold: number; colors: M3Colors;
 }) {
   return <View style={StyleSheet.absoluteFill} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     {start && <SwipeTrack swipe={start} side="start" x={x} threshold={threshold} colors={colors} />}
@@ -262,15 +277,15 @@ const SwipeTracks = memo(function SwipeTracks({ start, end, x, threshold, colors
 });
 
 /** What a swipe to one side will do: its icon and name on a container that fills in once past the threshold. */
-function SwipeTrack({ swipe, side, x, threshold, colors }: { swipe: TrackAction; side: 'start' | 'end'; x: SharedValue<number>; threshold: SharedValue<number>; colors: M3Colors }) {
+function SwipeTrack({ swipe, side, x, threshold, colors }: { swipe: TrackAction; side: 'start' | 'end'; x: SharedValue<number>; threshold: number; colors: M3Colors }) {
   const container = swipe.destructive ? colors.errorContainer : colors.secondaryContainer;
   const content = swipe.destructive ? colors.onErrorContainer : colors.onSecondaryContainer;
   const solid = swipe.destructive ? colors.error : colors.primary;
   const onSolid = swipe.destructive ? colors.onError : colors.onPrimary;
   const sign = side === 'start' ? 1 : -1;
   const shown = useAnimatedStyle(() => ({ opacity: sign * x.value > 0 ? 1 : 0 }));
-  const fill = useAnimatedStyle(() => ({ opacity: interpolate(sign * x.value, [threshold.value * 0.9, threshold.value], [0, 1], 'clamp') }));
-  const icon = useAnimatedStyle(() => ({ transform: [{ scale: interpolate(sign * x.value, [threshold.value * 0.9, threshold.value], [0.85, 1.1], 'clamp') }] }));
+  const fill = useAnimatedStyle(() => ({ opacity: interpolate(sign * x.value, [threshold * 0.9, threshold], [0, 1], 'clamp') }));
+  const icon = useAnimatedStyle(() => ({ transform: [{ scale: interpolate(sign * x.value, [threshold * 0.9, threshold], [0.85, 1.1], 'clamp') }] }));
   const body = (tone: string) => <View style={[styles.trackBody, side === 'end' && styles.trackEnd]}>
     <Animated.View style={icon}><Icon name={swipe.icon} size={24} color={tone} /></Animated.View>
     <Text numberOfLines={1} style={[styles.trackLabel, { color: tone }]}>{swipe.title}</Text>

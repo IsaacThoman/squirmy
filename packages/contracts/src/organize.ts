@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { Id, IsoDateTime, PageQuery, page } from './common.js'
+import { DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TAGS_NOT_REVERTED, ORGANIZE_TEMPLATE_TOKENS } from './runtime.js'
+export { DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TAGS_NOT_REVERTED, ORGANIZE_TEMPLATE_TOKENS }
 
 /**
  * Organizing a managed library root: the server plans where every identified file
@@ -8,16 +10,6 @@ import { Id, IsoDateTime, PageQuery, page } from './common.js'
  * Undo moves files back. It does not restore tags: tags written by a batch stay
  * written after the batch is reverted.
  */
-
-/** Tokens a path template may use. `{disc}` only has a value on multi-disc releases. */
-export const ORGANIZE_TEMPLATE_TOKENS = ['albumartist', 'artist', 'album', 'year', 'disc', 'track', 'title', 'ext'] as const
-
-/**
- * The template used when a root has none. Text in square brackets is dropped when a
- * token inside it has no value, so an album without a year has no "()" and a
- * single-disc album has no disc prefix.
- */
-export const DEFAULT_ORGANIZE_TEMPLATE = '{albumartist}/{album}[ ({year})]/[[{disc}-]{track} ]{title}.{ext}'
 
 export const OrganizeTemplateToken = z.object({
   token: z.enum(ORGANIZE_TEMPLATE_TOKENS),
@@ -33,10 +25,6 @@ export const OrganizeTemplateInfo = z.object({
   tokens: z.array(OrganizeTemplateToken),
 })
 export type OrganizeTemplateInfo = z.infer<typeof OrganizeTemplateInfo>
-
-/** What the admin UI says about undo when a batch writes tags. */
-export const ORGANIZE_TAGS_NOT_REVERTED =
-  'Undo moves files back to where they were, but tags written by this batch stay as they are.'
 
 export const OrganizePreviewRequest = z.object({
   rootId: Id,

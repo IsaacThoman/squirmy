@@ -255,7 +255,7 @@ describe('external music servers', () => {
     vi.stubGlobal('fetch', mockFetch)
     renderWithApp(app, '/login', fakeServices({ user: null }).services)
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.type(screen.getByLabelText('Server address'), 'https://music.example.com')
+    await userEvent.type(await screen.findByLabelText('Server address'), 'https://music.example.com')
     await userEvent.type(screen.getByLabelText('Username'), 'listener')
     await userEvent.type(screen.getByLabelText('Password'), 'test')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -282,7 +282,7 @@ describe('external music servers', () => {
 
     // Enter direct external login from the Squirmy login view.
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    expect(screen.getByRole('heading', { name: 'Other music servers' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Other music servers' })).toBeInTheDocument()
 
     await userEvent.type(screen.getByLabelText('Server address'), 'https://navidrome.example.com/music/rest/')
     await userEvent.type(screen.getByLabelText('Username'), 'listener')
@@ -385,7 +385,7 @@ describe('external music servers', () => {
     renderWithApp(app, '/login?next=%2Fadmin%2Fusers', services)
 
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.type(screen.getByLabelText('Server address'), 'https://subsonic.example.com')
+    await userEvent.type(await screen.findByLabelText('Server address'), 'https://subsonic.example.com')
     await userEvent.click(screen.getByRole('radio', { name: 'API key' }))
     await userEvent.type(screen.getByLabelText('API key'), 'my-api-key-123')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -414,7 +414,7 @@ describe('external music servers', () => {
 
     // Unreachable Squirmy server still offers connecting directly to another music server.
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.click(screen.getByRole('radio', { name: 'Jellyfin' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Jellyfin' }))
     await userEvent.type(screen.getByLabelText('Server address'), 'https://jellyfin.example.com')
     await userEvent.type(screen.getByLabelText('Username'), 'Sam')
     await userEvent.type(screen.getByLabelText('Password'), 'jf-pass')
@@ -460,7 +460,7 @@ describe('external music servers', () => {
     vi.stubGlobal('fetch', mockFetch)
     renderWithApp(app, '/login', fakeServices({ user: null }).services)
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.click(screen.getByRole('radio', { name: 'Emby' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Emby' }))
     await userEvent.type(screen.getByLabelText('Server address'), 'https://emby.example.com/proxy/')
     await userEvent.type(screen.getByLabelText('Username'), 'Sam')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -507,7 +507,7 @@ describe('external music servers', () => {
     })
     renderWithApp(app, '/login', fakeServices({ user: null }).services)
     await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
-    await userEvent.click(screen.getByRole('radio', { name: 'Plex' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Plex' }))
     await userEvent.type(screen.getByLabelText('Server address'), 'https://plex.example.com')
     await userEvent.type(screen.getByLabelText('Plex token'), 'media-key')
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))

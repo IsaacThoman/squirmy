@@ -12,7 +12,7 @@ import { explicitAllowed, withoutExplicit } from './explicit.js'
 import { homePicksOf, queueHomePicksWhenDue } from './home-picks.js'
 import { listLibraryAlbums } from './library.js'
 import { uuidArray } from './sql.js'
-import { albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
+import { albumSummaries, artistSummaries, artistSummaryMap, trackSummaries } from './summaries.js'
 
 const RAIL = 20
 /** Cards in Jump back in, and how many places are read to fill them past ones that cannot be played now. */
@@ -57,9 +57,8 @@ const MIN_ARTIST_PLAYS = 3
  * and the mixes among themselves too (`byTimeOfDay`); nothing says so.
  */
 export async function home(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
-  const { wantlistEnabled } = await getServerSettings()
-  if (wantlistEnabled) await refreshWants(userId)
-  const [picks, mixes, requester, allowsExplicit, blockedArtists, savedHomeMixes] = await Promise.all([
+  const [{ wantlistEnabled }, picks, mixes, requester, allowsExplicit, blockedArtists, savedHomeMixes] = await Promise.all([
+    getServerSettings(),
     homePicksOf(userId),
     listMixes(userId),
     isRequester(userId),
@@ -75,13 +74,14 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     && !track.artists.some((artist) => blockedArtists.has(artist.id))
     && (track.availability === 'server' || track.availability === 'remote' || (track.availability === 'on_demand' && requester))
     && (allowsExplicit || track.explicit !== true)
-  const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
+  const pickArtistIds = picks
+    ? [...new Set([...picks.becauseArtistIds, ...(picks.becauseArtistId ? [picks.becauseArtistId] : []), ...picks.topArtistIds])]
+    : []
+  const [jump, pickArtistById, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
     jumpBackIn(userId, requester),
-    picks ? artistSummaries(picks.becauseArtistIds, userId).then((artists) => artists.filter((artist) => !artist.blocked)) : [],
-    picks?.becauseArtistId ? artistSummaries([picks.becauseArtistId], userId).then((found) => (found[0] && !found[0].blocked ? found[0] : undefined)) : undefined,
-    picks ? artistSummaries(picks.topArtistIds, userId).then((artists) => artists.filter((artist) => !artist.blocked)) : [],
+    pickArtistIds.length ? artistSummaryMap(pickArtistIds, userId) : Promise.resolve(new Map()),
     picks ? trackSummaries(userId, picks.rediscover).then(async (tracks) => {
-      const blocked = await blockedRecordingsFor(userId, tracks.map((track) => track.id))
+      const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
       return tracks.filter((track) => !blocked.has(track.id) && playable(track)).slice(0, RAIL)
     }) : [],
     mostPlayedTracks(userId, allowsExplicit, blockedArtists),
@@ -89,10 +89,19 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     listCustomMixes(userId),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
-    wantlistEnabled ? wantedAlbumIds(userId, RAIL).then(albumSummaries) : [],
+    wantlistEnabled ? homeWantedAlbums(userId) : [],
     tz && picks ? daypartFit(picks.hourly, tz) : null,
     queueHomePicksWhenDue(userId, picks, mixes.length),
   ])
+  const because = picks
+    ? picks.becauseArtistIds.flatMap((id) => { const artist = pickArtistById.get(id); return artist && !artist.blocked ? [artist] : [] })
+    : []
+  const becauseSeed = picks?.becauseArtistId
+    ? (() => { const artist = pickArtistById.get(picks.becauseArtistId); return artist && !artist.blocked ? artist : undefined })()
+    : undefined
+  const topArtists = picks
+    ? picks.topArtistIds.flatMap((id) => { const artist = pickArtistById.get(id); return artist && !artist.blocked ? [artist] : [] })
+    : []
 
   const fit = (cards: string[][]) => (daypart ? fitOf(daypart, cards) : 0)
   const eachArtist = (ids: string[]) => ids.map((id) => [id])
@@ -136,6 +145,18 @@ const mixItem = (mix: MixSummary): HomeItem => ({ kind: 'mix', mix })
 
 export const mostPlayedQuery = homeMostPlayedQuery
 
+/**
+ * Open album wants for Home: skips `refreshWants` entirely when the user has no open album
+ * wants, and refreshes without mid-request cache invalidation when they do.
+ */
+async function homeWantedAlbums(userId: string): Promise<AlbumSummary[]> {
+  let ids = await wantedAlbumIds(userId, RAIL)
+  if (ids.length === 0) return []
+  const fulfilled = await refreshWants(userId, { announce: false })
+  if (fulfilled > 0) ids = await wantedAlbumIds(userId, RAIL)
+  return ids.length ? albumSummaries(ids) : []
+}
+
 async function mostPlayedTracks(userId: string, allowed: boolean, blockedArtists: ReadonlySet<string>): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
   const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId))
   const latest = rows.reduce((max, row) => {
@@ -143,7 +164,7 @@ async function mostPlayedTracks(userId: string, allowed: boolean, blockedArtists
     return time > max ? time : max
   }, 0)
   const tracks = withoutExplicit(await trackSummaries(userId, rows), allowed)
-  const blocked = await blockedRecordingsFor(userId, tracks.map((track) => track.id))
+  const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
   return {
     tracks: tracks.filter((track) => !track.blocked && !blocked.has(track.id) && !track.artists.some((artist) => blockedArtists.has(artist.id))),
     generatedAt: latest > 0 ? new Date(latest) : new Date(0),

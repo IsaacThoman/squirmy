@@ -100,7 +100,7 @@ struct JamQueueList<Header: View, Heading: View>: UIViewRepresentable {
           JamQueueRow(live: live, entry: entry, list: part, browse: parent.browse)
             .id(entry.id)
             .foregroundStyle(.white).buttonStyle(.plain)
-            .environmentObject(parent.client)
+            .jamEnvironment(parent.client)
         }
         .margins(.all, 0).margins(.leading, 24)
       } else {
@@ -113,7 +113,7 @@ struct JamQueueList<Header: View, Heading: View>: UIViewRepresentable {
             }
           }
           .buttonStyle(.plain).foregroundStyle(.white).tint(.white)
-          .environmentObject(parent.client)
+          .jamEnvironment(parent.client)
         }
         .margins(.all, 0)
       }

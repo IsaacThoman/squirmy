@@ -1,5 +1,6 @@
 import { streamUrl } from '@squirmy/client-core'
-import { SHARE_PREVIEW_MS, type PublicShare, type PublicShareTrack, type ShareKind } from '@squirmy/contracts'
+import { SHARE_PREVIEW_MS } from '@squirmy/contracts/runtime'
+import type { PublicShare, PublicShareTrack, ShareKind } from '@squirmy/contracts'
 import { useQuery } from '@tanstack/react-query'
 import { Link2Off, Pause, Play } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -121,7 +122,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col items-center gap-5 text-center sm:flex-row sm:items-end sm:text-left">
-        <Cover artwork={share.artwork} size={600} alt="" className="size-48 shadow-lg sm:size-56" />
+        <Cover artwork={share.artwork} size={300} alt="" className="size-48 shadow-lg sm:size-56" />
         <div className="flex min-w-0 flex-col gap-1.5">
           <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{meta}</p>
           <h1 className="text-3xl font-bold tracking-tight wrap-anywhere sm:text-4xl">{share.title}</h1>

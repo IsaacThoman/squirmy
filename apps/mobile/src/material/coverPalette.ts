@@ -1,6 +1,6 @@
-import { hexFromArgb, Hct, QuantizerWu } from '@material/material-color-utilities';
-import { thumbHashToRGBA } from 'thumbhash';
-import { contrast } from './contrast';
+import { argbFromHex, hexFromArgb, Hct, QuantizerWu } from '@material/material-color-utilities';
+import { rgbaToDataURL, thumbHashToRGBA } from 'thumbhash';
+import { contrast, contrastRatio, hexLuminance, rgbLuminance } from './contrast';
 
 /**
  * A cover's colours, as Android reads them for content-based colour: the page's scheme, its
@@ -194,9 +194,21 @@ export function pageColor(swatch: Pick<Swatch, 'hue' | 'chroma'>, tone: number, 
   return hctHex(swatch.hue, chroma, dark ? tone - 21 : 99);
 }
 
+export type ReadableCheck = ((color: string) => boolean) & {
+  /** Direct numeric check for sRGB bytes (0–255), avoiding hex encoding and parsing in pixel loops. */
+  rgb?: (r: number, g: number, b: number) => boolean;
+};
+
 /** Text in `onSurface` and `onSurfaceVariant` at 4.5:1 and controls in `primary` at 3:1, on `color`. */
-export function readableUnder(colors: { onSurface: string; onSurfaceVariant: string; primary: string }) {
-  return (color: string) => contrast(colors.onSurface, color) >= 4.5 && contrast(colors.onSurfaceVariant, color) >= 4.5 && contrast(colors.primary, color) >= 3;
+export function readableUnder(colors: { onSurface: string; onSurfaceVariant: string; primary: string }): ReadableCheck {
+  const onSurface = hexLuminance(colors.onSurface);
+  const onSurfaceVariant = hexLuminance(colors.onSurfaceVariant);
+  const primary = hexLuminance(colors.primary);
+  const checkLuminance = (lum: number) =>
+    contrastRatio(onSurface, lum) >= 4.5 && contrastRatio(onSurfaceVariant, lum) >= 4.5 && contrastRatio(primary, lum) >= 3;
+  const check: ReadableCheck = (color: string) => checkLuminance(hexLuminance(color));
+  check.rgb = (r: number, g: number, b: number) => checkLuminance(rgbLuminance(r, g, b));
+  return check;
 }
 
 /**
@@ -240,7 +252,7 @@ export type PageMesh = {
   w: number; h: number; rgba: Uint8Array;
 };
 
-const meshSize = { w: 24, h: 52 } as const;
+const meshSize = { w: 16, h: 32 } as const;
 
 function channels(hex: string): [number, number, number] {
   const value = parseInt(hex.slice(1, 7), 16);
@@ -370,30 +382,24 @@ function oklab(hex: string): [number, number, number] {
   ];
 }
 
-/** OKLab to sRGB channels, clipped. */
-function fromOklab([L, A, B]: readonly [number, number, number]): [number, number, number] {
+function srgbByte(linear: number): number {
+  const v = Math.min(1, Math.max(0, linear));
+  return Math.round((v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055) * 255);
+}
+
+/** OKLab to sRGB channels, clipped, written into `out` to keep pixel loops allocation-free. */
+function writeOklabRgb(L: number, A: number, B: number, out: [number, number, number]): void {
   const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
   const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
   const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
-  const linear = [
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-  ];
-  return linear.map(c => {
-    const v = Math.min(1, Math.max(0, c));
-    return Math.round((v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055) * 255);
-  }) as [number, number, number];
-}
-
-/** `t` of the way from `a` to `b` in OKLab: two shades of one colour stay that colour on the way. */
-function blendLab(a: readonly [number, number, number], b: readonly [number, number, number], t: number): [number, number, number] {
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  out[0] = srgbByte(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+  out[1] = srgbByte(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+  out[2] = srgbByte(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
 }
 
 /** sRGB channels as #rrggbb. */
-function hexOf([r, g, b]: readonly number[]): string {
-  return `#${[r!, g!, b!].map(c => c.toString(16).padStart(2, '0')).join('')}`;
+function hexOf(r: number, g: number, b: number): string {
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
 /**
@@ -464,25 +470,76 @@ function darkMesh(swatches: readonly Swatch[], fallback: Pick<Swatch, 'hue' | 'c
   const aspect = h / w / 2.1;
   const glow = (u: number, v: number, [cu, cv, radius, weight]: readonly number[]) =>
     Math.exp(-((u - cu!) ** 2 + ((v - cv!) * aspect * 2.1) ** 2) / (2 * radius! ** 2)) * weight!;
+  const readableRgb = (readable as ReadableCheck).rgb ?? ((r: number, g: number, b: number) => readable(hexOf(r, g, b)));
+  const rgb: [number, number, number] = [0, 0, 0];
   for (let y = 0; y < h; y++) {
     const v = y / (h - 1);
     // The glows stay clear of the very top, where the app bar fills with the top colour, and of
     // the foot, where the bottom chrome takes the ground.
     const reach = smoothstep(0.03, 0.14, v) * (1 - smoothstep(darkGlowFade[0], darkGlowFade[1], v));
-    const base = blendLab(lTop, lBottom, smoothstep(0.12, darkGlowFade[1], v));
+    const tBase = smoothstep(0.12, darkGlowFade[1], v);
+    const baseL = lTop[0] + (lBottom[0] - lTop[0]) * tBase;
+    const baseA = lTop[1] + (lBottom[1] - lTop[1]) * tBase;
+    const baseB = lTop[2] + (lBottom[2] - lTop[2]) * tBase;
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
-      let color = blendLab(base, lCrown, glow(u, v, darkGlows.crown) * reach);
-      color = blendLab(color, lStart, glow(u, v, darkGlows.start) * reach);
+      const wCrown = glow(u, v, darkGlows.crown) * reach;
+      let L = baseL + (lCrown[0] - baseL) * wCrown;
+      let A = baseA + (lCrown[1] - baseA) * wCrown;
+      let B = baseB + (lCrown[2] - baseB) * wCrown;
+      const wStart = glow(u, v, darkGlows.start) * reach;
+      L += (lStart[0] - L) * wStart;
+      A += (lStart[1] - A) * wStart;
+      B += (lStart[2] - B) * wStart;
       // Every colour on the way is readable already; a rounding step can still come out a shade light.
-      let rgb = fromOklab(color);
-      for (let step = 0; step < 12 && !readable(hexOf(rgb)); step++) {
-        color[0] *= 0.97;
-        rgb = fromOklab(color);
+      writeOklabRgb(L, A, B, rgb);
+      for (let step = 0; step < 12 && !readableRgb(rgb[0], rgb[1], rgb[2]); step++) {
+        L *= 0.97;
+        writeOklabRgb(L, A, B, rgb);
       }
       const at = (y * w + x) * 4;
       rgba[at] = rgb[0]; rgba[at + 1] = rgb[1]; rgba[at + 2] = rgb[2]; rgba[at + 3] = 255;
     }
   }
   return { top, start, end: crown, bottom, ground, w, h, rgba };
+}
+
+export type CachedPageMesh = PageMesh & { uri: string };
+type PageMeshColors = { primaryContainer: string; onSurface: string; onSurfaceVariant: string; primary: string };
+const cachedMeshes = new Map<string, CachedPageMesh>();
+
+function meshCacheKey(thumbhash: string | null | undefined, colors: Pick<PageMeshColors, 'primaryContainer' | 'onSurface'>, dark: boolean): string {
+  return `${thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}`;
+}
+
+/**
+ * The page's backdrop as a cached PNG data URL for `thumbhash` in `colors` (`light` or `dark`).
+ * Shared between press-in pre-warming (`prepareContentScheme`) and `DetailPage`.
+ */
+export function cachedPageMesh(thumbhash: string | null | undefined, colors: PageMeshColors, dark: boolean): CachedPageMesh {
+  const key = meshCacheKey(thumbhash, colors, dark);
+  let mesh = cachedMeshes.get(key);
+  if (!mesh) {
+    // Without a cover, the page's own scheme gives it its colour.
+    const own = Hct.fromInt(argbFromHex(colors.primaryContainer.slice(0, 7)));
+    const made = pageMesh(coverSwatches(thumbhash), { hue: own.hue, chroma: own.chroma }, dark, readableUnder(colors));
+    mesh = { ...made, uri: rgbaToDataURL(made.w, made.h, made.rgba) };
+    if (cachedMeshes.size >= 32) cachedMeshes.delete(cachedMeshes.keys().next().value!);
+    cachedMeshes.set(key, mesh);
+  }
+  return mesh;
+}
+
+/**
+ * A quiet surface in the cover's hue for pages drawn on one even tint (such as an artist page),
+ * matching `pageMesh(...).ground` without generating the backdrop image.
+ */
+export function pageGround(thumbhash: string | null | undefined, colors: PageMeshColors, dark: boolean): string {
+  const cached = cachedMeshes.get(meshCacheKey(thumbhash, colors, dark));
+  if (cached) return cached.ground;
+  const swatches = coverSwatches(thumbhash);
+  const first = (dark ? accentSwatches(swatches) : meshAccents(swatches))[0]
+    ?? Hct.fromInt(argbFromHex(colors.primaryContainer.slice(0, 7)));
+  const tones = dark ? meshTones.dark : meshTones.light;
+  return pageColor(first, tones.top, dark, readableUnder(colors), 1, tones.baseChroma);
 }

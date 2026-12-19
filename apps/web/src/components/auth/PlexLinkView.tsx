@@ -1,4 +1,5 @@
-import { ApiError, type ExternalAuth, type PlexServerChoice, type startPlexLink } from '@squirmy/client-core'
+import { ApiError } from '@squirmy/client-core/api-unvalidated'
+import type { ExternalAuth, PlexServerChoice, startPlexLink } from '@squirmy/client-core/external'
 import { ArrowLeft, ExternalLink, Server } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '@/api/errors'

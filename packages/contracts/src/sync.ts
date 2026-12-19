@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { AlbumDetail, ArtistSummary, LibraryItemsSort, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime } from './common.js'
+import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, syncTrackKey } from './runtime.js'
 import { MixDetail, PlaylistDetail } from './userdata.js'
+export { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, syncTrackKey }
 
 /**
  * Library sync: the user's library as rows a client keeps on the device, so a library
@@ -27,16 +29,6 @@ import { MixDetail, PlaylistDetail } from './userdata.js'
 /** A point in the change log: a non-negative integer, as a decimal string. */
 export const SyncSeq = z.string().regex(/^\d+$/)
 export type SyncSeq = z.infer<typeof SyncSeq>
-
-/**
- * A track row's key: the recording and the album its summary names, since a song shows the
- * album it is listed under (an album page's songs show that album, Liked Songs the album
- * the server picks for it). Rows of one recording share everything but the album, disc and
- * position, and the per-viewer fields of all of them change together.
- */
-export function syncTrackKey(track: Pick<TrackSummary, 'id' | 'album'>): string {
-  return `${track.id}|${track.album?.id ?? ''}`
-}
 
 /** One song of an album's track list: its row and its place on the album. */
 export const SyncAlbumTrack = z.object({ key: z.string(), position: z.number().int().nullable() })
@@ -172,9 +164,6 @@ export const SyncChanges = z.object({
 })
 export type SyncChanges = z.infer<typeof SyncChanges>
 
-/** Most albums, artists, playlists and mixes one `POST /sync/rows` asks for, of each. */
-export const SYNC_ROWS_LIMIT = 200
-
 /**
  * `POST /sync/rows`: rows of albums, artists, playlists and mixes the Library's order lists
  * and the client does not hold (an album back in the library after a scan re-added its files).
@@ -197,9 +186,6 @@ export const SyncRows = z.object({
   tracks: z.array(TrackSummary),
 })
 export type SyncRows = z.infer<typeof SyncRows>
-
-/** Most track rows one `POST /sync/tracks` asks for. */
-export const SYNC_TRACKS_LIMIT = 1000
 
 /** `POST /sync/tracks`: rows by key (`syncTrackKey`). Keys of songs that no longer exist are left out of the answer. */
 export const SyncTracksRequest = z.object({ keys: z.array(z.string()).max(SYNC_TRACKS_LIMIT) })

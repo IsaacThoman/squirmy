@@ -72,6 +72,7 @@ final class AppModel {
   @ObservationIgnored private var lastSavedSession: SavedSession?
   @ObservationIgnored private var trackChanges: Task<Void, Never>?
   @ObservationIgnored private var syncTask: Task<Void, Never>?
+  @ObservationIgnored private var startupTask: Task<Void, Never>?
   @ObservationIgnored private var needsForcedSync = false
   @ObservationIgnored var likeAttempts: [String: UUID] = [:]
   private static let stateDisk = DispatchQueue(label: "Squirmy.SessionFiles", qos: .utility)
@@ -658,20 +659,38 @@ final class AppModel {
     socket.start()
     nowPlaying.update(self)
     sendPhoneStatus()
+    syncDownloads()
 
-    Task { [weak self] in
-      guard let self else { return }
-      if let user = try? await cache.fetch(.me), self.accountGeneration == generation { self.user = user }
-      if let settings = try? await cache.fetch(.settings), self.accountGeneration == generation {
-        self.settings.adopt(settings)
-        self.session?.setNormalization(self.settings.normalization)
-      }
-      // Menus offer Pin from the first moment they show.
-      if self.accountGeneration == generation { await self.refreshPinBook() }
-      // Home opens filled, and has something to show offline even if it was never opened.
-      if self.accountGeneration == generation { _ = try? await cache.fetch(.home()) }
-      if self.accountGeneration == generation { self.syncDownloads() }
+    startupTask?.cancel()
+    startupTask = Task { [weak self] in
+      await self?.warmStartup(cache: cache, generation: generation)
     }
+  }
+
+  private func warmStartup(cache: ResponseCache, generation: Int) async {
+    async let user: Void = fetchStartupUser(cache: cache, generation: generation)
+    async let settings: Void = fetchStartupSettings(cache: cache, generation: generation)
+    // Menus offer Pin from the first moment they show.
+    async let pins: Void = refreshPinBook()
+    // Home opens filled, and has something to show offline even if it was never opened.
+    async let home: Void = fetchStartupHome(cache: cache)
+    _ = await (user, settings, pins, home)
+    if accountGeneration == generation { startupTask = nil }
+  }
+
+  private func fetchStartupUser(cache: ResponseCache, generation: Int) async {
+    guard let user = try? await cache.fetch(.me), accountGeneration == generation else { return }
+    self.user = user
+  }
+
+  private func fetchStartupSettings(cache: ResponseCache, generation: Int) async {
+    guard let settings = try? await cache.fetch(.settings), accountGeneration == generation else { return }
+    self.settings.adopt(settings)
+    session?.setNormalization(self.settings.normalization)
+  }
+
+  private nonisolated func fetchStartupHome(cache: ResponseCache) async {
+    _ = try? await cache.fetch(.home())
   }
 
   /// The wearer has started doing something (a tap, a scroll, a push): the launch's chance to
@@ -736,6 +755,8 @@ final class AppModel {
     trackChanges = nil
     syncTask?.cancel()
     syncTask = nil
+    startupTask?.cancel()
+    startupTask = nil
     needsForcedSync = false
     saveTask?.cancel()
     saveTask = nil

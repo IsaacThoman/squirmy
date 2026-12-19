@@ -7,10 +7,18 @@ import type { PlayerState } from '@/player/player-context'
 const barSize: ArtSize = 96
 const nowPlayingSize: ArtSize = 1200
 
+function firstArtwork(list: readonly { track: { album?: { artwork: Artwork | null } | null } }[]): Artwork | null {
+  for (let i = 0; i < list.length; i += 1) {
+    const artwork = list[i]!.track.album?.artwork
+    if (artwork) return artwork
+  }
+  return null
+}
+
 /** The cover that comes after the current one: the next in the queue, or Autoplay's when the queue is done. */
 export function nextArtwork(state: Pick<PlayerState, 'current' | 'manual' | 'queue' | 'autoplayQueue'>): Artwork | null {
   const current = state.current?.track.album?.artwork?.id
-  const next = [...state.manual, ...state.queue, ...state.autoplayQueue].find(item => item.track.album?.artwork)?.track.album?.artwork ?? null
+  const next = firstArtwork(state.manual) ?? firstArtwork(state.queue) ?? firstArtwork(state.autoplayQueue)
   return next && next.id !== current ? next : null
 }
 

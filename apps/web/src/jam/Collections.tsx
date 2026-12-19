@@ -1,5 +1,6 @@
 import { ApiError } from '@squirmy/client-core'
-import { COMMAND_TRACK_LIMIT, type JamPlaylistDetail, type LibrarySort, type TrackSummary } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT } from '@squirmy/contracts/runtime'
+import type { JamPlaylistDetail, LibrarySort, TrackSummary } from '@squirmy/contracts'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Ellipsis, Heart, ListMusic, Play, Shuffle, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'

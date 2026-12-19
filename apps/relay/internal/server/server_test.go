@@ -1114,3 +1114,219 @@ func TestBandwidthThrottling(t *testing.T) {
 	}
 }
 
+func TestUpstreamKeepAliveReuseAndWebSocketUpgrade(t *testing.T) {
+	var connMu sync.Mutex
+	httpRemoteAddrs := make(map[string]int)
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws" {
+			wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer wsConn.CloseNow()
+			for {
+				mt, data, err := wsConn.Read(r.Context())
+				if err != nil {
+					return
+				}
+				if err := wsConn.Write(r.Context(), mt, append([]byte("pong:"), data...)); err != nil {
+					return
+				}
+			}
+		}
+		connMu.Lock()
+		httpRemoteAddrs[r.RemoteAddr]++
+		connMu.Unlock()
+		_, _ = w.Write([]byte("ok:" + r.URL.Path))
+	}))
+	defer backend.Close()
+
+	_, relayTS := startTestRelay(t, server.Config{
+		BaseDomain:          "relay.test",
+		RegistrationMode:    server.RegistrationModeOpen,
+		RegisterRatePerHour: 100,
+	})
+
+	id := newTestIdentity(t, "keepalive")
+	if _, err := relay.Register(context.Background(), relayTS.URL, id, relay.RegisterRequest{Slug: "keepalive-box"}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	c, err := relay.NewClient(relay.ClientConfig{
+		RelayURL:  relayTS.URL,
+		Slug:      "keepalive-box",
+		Identity:  id,
+		TargetURL: backend.URL,
+		Logger:    quietLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForConnected(t, c, 5*time.Second)
+
+	// Send 10 sequential HTTP requests and verify keep-alive reuses the upstream TCP connection.
+	for i := 0; i < 10; i++ {
+		resp := doHostRequest(t, relayTS.URL, "keepalive-box.relay.test", http.MethodGet, "/ping", nil, nil)
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || string(body) != "ok:/ping" {
+			t.Fatalf("request %d failed: status=%d body=%q err=%v", i, resp.StatusCode, string(body), err)
+		}
+	}
+
+	connMu.Lock()
+	uniqueConns := len(httpRemoteAddrs)
+	connMu.Unlock()
+	if uniqueConns != 1 {
+		t.Fatalf("expected 1 reused upstream TCP connection across 10 sequential requests, got %d", uniqueConns)
+	}
+
+	// WebSocket upgrade works cleanly while keep-alive connections are pooled.
+	wsURL := "ws" + strings.TrimPrefix(relayTS.URL, "http") + "/ws"
+	wsCtx, wsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{Host: "keepalive-box.relay.test"})
+	if err != nil {
+		t.Fatalf("dial websocket: %v", err)
+	}
+	if err := wsConn.Write(wsCtx, websocket.MessageText, []byte("hello")); err != nil {
+		t.Fatalf("ws write: %v", err)
+	}
+	_, msg, err := wsConn.Read(wsCtx)
+	if err != nil || string(msg) != "pong:hello" {
+		t.Fatalf("ws read = %q err=%v, want pong:hello", string(msg), err)
+	}
+	_ = wsConn.Close(websocket.StatusNormalClosure, "bye")
+
+	// Subsequent HTTP request still succeeds after WebSocket close.
+	resp := doHostRequest(t, relayTS.URL, "keepalive-box.relay.test", http.MethodGet, "/after-ws", nil, nil)
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok:/after-ws" {
+		t.Fatalf("post-ws request failed: status=%d body=%q", resp.StatusCode, string(body))
+	}
+
+	// Stopping client tears down tunnel & idle connections cleanly.
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopCancel()
+	if err := c.Stop(stopCtx); err != nil {
+		t.Fatalf("client Stop: %v", err)
+	}
+}
+
+func TestReapIdleNowConcurrentRaceSafety(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("alive"))
+	}))
+	defer backend.Close()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	srv, relayTS := startTestRelay(t, server.Config{
+		BaseDomain:          "relay.test",
+		RegistrationMode:    server.RegistrationModeOpen,
+		IdleTTLDays:         1,
+		RegisterRatePerHour: 1000,
+		Now:                 getNow,
+	})
+
+	idActive := newTestIdentity(t, "race-active")
+	if _, err := relay.Register(context.Background(), relayTS.URL, idActive, relay.RegisterRequest{Slug: "race-active"}); err != nil {
+		t.Fatalf("register active: %v", err)
+	}
+	for i := 0; i < 8; i++ {
+		idStale := newTestIdentity(t, "race-stale-"+string(rune('a'+i)))
+		slug := "stale-" + string(rune('a'+i)) + "-box"
+		if _, err := relay.Register(context.Background(), relayTS.URL, idStale, relay.RegisterRequest{Slug: slug}); err != nil {
+			t.Fatalf("register %s: %v", slug, err)
+		}
+	}
+
+	c, err := relay.NewClient(relay.ClientConfig{
+		RelayURL:  relayTS.URL,
+		Slug:      "race-active",
+		Identity:  idActive,
+		TargetURL: backend.URL,
+		Logger:    quietLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = c.Stop(context.Background()) }()
+	waitForConnected(t, c, 5*time.Second)
+
+	// Advance clock past IdleTTLDays so stale slugs become eligible for reaping.
+	clockMu.Lock()
+	now = now.Add(48 * time.Hour)
+	clockMu.Unlock()
+
+	var wg sync.WaitGroup
+	// Concurrent ReapIdleNow sweeps.
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if _, err := srv.ReapIdleNow(); err != nil {
+					t.Errorf("ReapIdleNow: %v", err)
+				}
+			}
+		}()
+	}
+	// Concurrent proxied requests on the active tunnel.
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				resp := doHostRequest(t, relayTS.URL, "race-active.relay.test", http.MethodGet, "/", nil, nil)
+				body, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK || string(body) != "alive" {
+					t.Errorf("active proxy during reap failed: status=%d body=%q", resp.StatusCode, string(body))
+				}
+			}
+		}()
+	}
+	// Concurrent registrations during reaping.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 5; j++ {
+			idNew := newTestIdentity(t, "race-new-"+string(rune('a'+j)))
+			slug := "fresh-" + string(rune('a'+j)) + "-box"
+			if _, err := relay.Register(context.Background(), relayTS.URL, idNew, relay.RegisterRequest{Slug: slug}); err != nil {
+				t.Errorf("concurrent Register %s: %v", slug, err)
+			}
+		}
+	}()
+	wg.Wait()
+
+	// Stale slugs must be expired (404), active slug still serves 200.
+	rStale := doHostRequest(t, relayTS.URL, "stale-a-box.relay.test", http.MethodGet, "/", nil, nil)
+	_ = rStale.Body.Close()
+	if rStale.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for reaped stale-a-box, got %d", rStale.StatusCode)
+	}
+	rActive := doHostRequest(t, relayTS.URL, "race-active.relay.test", http.MethodGet, "/", nil, nil)
+	_ = rActive.Body.Close()
+	if rActive.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for active slug after concurrent reaps, got %d", rActive.StatusCode)
+	}
+}

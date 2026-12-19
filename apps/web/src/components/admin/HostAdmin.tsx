@@ -1,5 +1,6 @@
 import { formatBytes } from '@squirmy/client-core'
-import { queryKeys, type HostConfig, type HostStatus, type HostUpdateCheckResult, type UpdateHostConfigRequest } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { HostConfig, HostStatus, HostUpdateCheckResult, UpdateHostConfigRequest } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Download, FolderOpen, RefreshCw, RotateCw, Server, ShieldCheck } from 'lucide-react'
 import { useState, type FormEvent } from 'react'

@@ -1,6 +1,6 @@
 import type { LibraryItemsQuery, LibraryQuery } from '@squirmy/contracts'
 import { z } from 'zod'
-import { ApiError } from '../api/client.js'
+import { ApiError } from '../api/unvalidated.js'
 import { pageOf } from './helpers.js'
 import { optional, read, type SubsonicApi } from './subsonic-api.js'
 import { albumSchema, artistSchema, list, songSchema, type Metadata, type Song } from './subsonic-metadata.js'

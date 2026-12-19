@@ -150,6 +150,14 @@ describe('artwork', () => {
     expect(renders.count - before).toBe(1)
   })
 
+  it('deduplicates concurrent storeImage calls with identical bytes', async () => {
+    const bytes = await image('#4488aa', 200, 200, 'png')
+    const stored = await Promise.all(Array.from({ length: 4 }, (_, index) =>
+      storeImage(Buffer.from(bytes), { kind: 'embedded', source: `file:concurrent-${index}` }),
+    ))
+    expect(new Set(stored.map((asset) => asset.id)).size).toBe(1)
+  })
+
   it('assigns album artwork, optionally only when there is none', async () => {
     const { albumId } = await createAlbum()
     const first = await storeImage(await image('#111111'), { kind: 'cover', source: 'test:e' })

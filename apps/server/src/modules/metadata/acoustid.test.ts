@@ -34,11 +34,13 @@ describe('acoustid', () => {
     await expect(fingerprint(path.join(directory, 'missing.flac'))).rejects.toThrow()
   })
 
-  it('matches what fpcalc prints for the file itself', async () => {
+  it('matches what fpcalc prints for the file itself, with or without known probe info', async () => {
     directory ??= await mkdtemp(path.join(tmpdir(), 'squirmy-acoustid-'))
     const file = await makeTone(directory, { path: 'other.mp3', durationSec: 8, frequency: 523 })
     const { stdout } = await run('fpcalc', ['-json', file])
-    expect((await fingerprint(file))!.fingerprint).toBe((JSON.parse(stdout) as { fingerprint: string }).fingerprint)
+    const expected = (JSON.parse(stdout) as { fingerprint: string }).fingerprint
+    expect((await fingerprint(file))!.fingerprint).toBe(expected)
+    expect(await fingerprint(file, { sampleRate: 44_100, channels: 2, durationSec: 8 })).toEqual({ fingerprint: expected, durationSec: 8 })
   })
 
   it('refuses a file whose content makes the decoder read another file', async () => {

@@ -59,6 +59,8 @@ const MAX_QUEUED_BYTES = 8 * 1024 * 1024
 /** One append is at most this, and at most what the lead has room for once the stream's bitrate is known. */
 const APPEND_BYTES = 1024 * 1024
 const MIN_APPEND_BYTES = 16 * 1024
+/** Initial bootstrap append budget so init segment + first fragment land in 1–2 IPC calls before bitrate is known. */
+const INITIAL_APPEND_BYTES = 128 * 1024
 /** What `looksLike` reads of a stream's start. */
 const SNIFF_BYTES = 8
 /**
@@ -744,7 +746,7 @@ export class MseEngine implements BrowserEngine {
   /** How many bytes fill `room` seconds of lead, from what the stream's appends covered so far. */
   private budget(fill: Fill, room: number): number {
     const seconds = fill.origin === null ? 0 : fill.frontier - fill.origin
-    if (seconds < 0.25) return MIN_APPEND_BYTES
+    if (seconds < 0.25) return Math.min(APPEND_BYTES, INITIAL_APPEND_BYTES)
     return Math.min(APPEND_BYTES, Math.max(MIN_APPEND_BYTES, Math.ceil(room * fill.appended / seconds)))
   }
 

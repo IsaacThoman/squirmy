@@ -1,8 +1,8 @@
-import { ApiError, type createApiClient } from '@squirmy/client-core'
+import { ApiError, type ApiClient } from '@squirmy/client-core/api-unvalidated'
 import type { AuthResponse, ClientDevice, TvPairing } from '@squirmy/contracts'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-type Api = ReturnType<typeof createApiClient>
+type Api = ApiClient
 
 /**
  * Signs the speaker in the way an Apple TV signs in: it asks the server for a code, shows it

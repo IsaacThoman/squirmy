@@ -1,5 +1,6 @@
 import { ApiError, type ApiClient } from '@squirmy/client-core'
-import { importFileKind, type Import, type ImportFileRejection, type ImportFileResult, type ImportOptions } from '@squirmy/contracts'
+import { importFileKind } from '@squirmy/contracts/runtime'
+import type { Import, ImportFileRejection, ImportFileResult, ImportOptions } from '@squirmy/contracts'
 import { errorMessage } from '@/api/errors'
 
 /** A file chosen for upload, with its path inside the import (`Album/01 Song.flac`). */

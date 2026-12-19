@@ -2,7 +2,7 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { contrast } from './contrast';
-import { clearOfOlive, coverSwatches, darkMeshTones, meshAccents, pageMesh, readableUnder, salience, secondGlow, seedColor, tileColor } from './coverPalette';
+import { cachedPageMesh, clearOfOlive, coverSwatches, darkMeshTones, meshAccents, pageGround, pageMesh, readableUnder, salience, secondGlow, seedColor, tileColor } from './coverPalette';
 import { artworkSeed, schemeFromSeed } from './scheme';
 
 type Paint = (x: number, y: number) => [number, number, number];
@@ -265,6 +265,18 @@ describe('cover colours', () => {
     for (const other of accents.slice(1)) {
       const d = Math.abs(other.hue - lime.hue) % 360;
       expect(Math.min(d, 360 - d)).toBeLessThanOrEqual(150);
+    }
+  });
+
+  it('computes pageGround identically to pageMesh.ground and caches PNG meshes', () => {
+    for (const dark of [false, true]) {
+      const seed = artworkSeed({ thumbhash: demoCovers.afterglowDrive, color: null })!;
+      const scheme = schemeFromSeed(seed, dark, 'content');
+      const ground = pageGround(demoCovers.afterglowDrive, scheme, dark);
+      const mesh = cachedPageMesh(demoCovers.afterglowDrive, scheme, dark);
+      expect(ground).toBe(mesh.ground);
+      expect(mesh.uri).toMatch(/^data:image\/png;base64,/);
+      expect(cachedPageMesh(demoCovers.afterglowDrive, scheme, dark)).toBe(mesh);
     }
   });
 });

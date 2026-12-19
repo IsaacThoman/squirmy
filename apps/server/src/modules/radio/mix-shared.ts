@@ -11,7 +11,7 @@ import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '..
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
-import { servable, trackSummaries } from '../catalog/summaries.js'
+import { servable, alignedTrackSummaries } from '../catalog/summaries.js'
 import type { SonicPoint } from '../sonic/index.js'
 import { isRequester, playable, weights } from './ranking.js'
 import { soundRank, transitionCost, type SeedSound } from './sonic.js'
@@ -179,7 +179,7 @@ export function smoothOrder(tracks: readonly TrackSummary[], favourites: Readonl
 }
 
 /** Current titles and resolved ids of Similar songs seeds; merged seeds resolve to the row they became. */
-async function resolveSeeds(rows: SimilarMixRow[]): Promise<{
+export async function resolveSeeds(rows: Pick<SimilarMixRow, 'seedType' | 'seedId'>[]): Promise<{
   titles: Map<string, string>
   resolved: { track: Map<string, string>; album: Map<string, string>; artist: Map<string, string> }
 }> {
@@ -289,15 +289,36 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
   })
 }
 
+/** Stored mixes with the songs the user can play now, in play order, batched across all rows. */
+export async function mixDetailsOf(userId: string, rows: StoredMix[]): Promise<MixDetail[]> {
+  if (rows.length === 0) return []
+  const refs: { id: string; albumId: string | null }[] = []
+  const ranges: { start: number; count: number }[] = []
+  for (const row of rows) {
+    ranges.push({ start: refs.length, count: row.tracks.length })
+    for (const track of row.tracks) refs.push(track)
+  }
+  const [summaryList, requester, allowsExplicit, allTracks] = await Promise.all([
+    summaries(userId, rows),
+    isRequester(userId),
+    explicitAllowed(userId),
+    alignedTrackSummaries(userId, refs),
+  ])
+  return rows.map((row, index) => {
+    const { start, count } = ranges[index]!
+    const playing = allTracks.slice(start, start + count)
+      .filter((track): track is TrackSummary => track !== null && playable(track, requester, allowsExplicit))
+    return {
+      ...summaryList[index]!,
+      trackCount: playing.length,
+      durationMs: playing.reduce((sum, track) => sum + track.durationMs, 0),
+      tracks: playing,
+      ...(isCustom(row) ? { config: row.config } : {}),
+    }
+  })
+}
+
 /** A stored mix with the songs the user can play now, in play order. */
 export async function mixDetailOf(userId: string, row: StoredMix): Promise<MixDetail> {
-  const [[summary], requester, allowsExplicit, tracks] = await Promise.all([summaries(userId, [row]), isRequester(userId), explicitAllowed(userId), trackSummaries(userId, row.tracks)])
-  const playing = tracks.filter((track) => playable(track, requester, allowsExplicit))
-  return {
-    ...summary!,
-    trackCount: playing.length,
-    durationMs: playing.reduce((sum, track) => sum + track.durationMs, 0),
-    tracks: playing,
-    ...(isCustom(row) ? { config: row.config } : {}),
-  }
+  return (await mixDetailsOf(userId, [row]))[0]!
 }

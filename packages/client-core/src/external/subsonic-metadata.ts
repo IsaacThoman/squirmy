@@ -1,6 +1,6 @@
 import { AlbumType, CreditRole, type AlbumSummary, type ArtistRef, type ArtistSummary, type Artwork, type TrackSummary } from '@squirmy/contracts'
 import { z } from 'zod'
-import { ApiError, type CallOptions } from '../api/client.js'
+import { ApiError, type CallOptions } from '../api/unvalidated.js'
 import { trackAlbums } from './helpers.js'
 import { optional, read, type SubsonicApi } from './subsonic-api.js'
 import type { ExternalOptions } from './types.js'

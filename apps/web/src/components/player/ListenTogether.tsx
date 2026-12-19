@@ -1,5 +1,6 @@
 import { jamDescription, jamLibraryLabel, jamLibraryNote } from '@squirmy/client-core'
-import { queryKeys, type JamInfo, type JamMember, type JamRequest } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { JamInfo, JamMember, JamRequest } from '@squirmy/contracts'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Crown, RefreshCw, Share, UserMinus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'

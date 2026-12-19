@@ -15,6 +15,7 @@ import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.types.ColorCompat
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal class Timing : Record {
   @Field val bpm: Double? = null
@@ -67,16 +68,55 @@ internal data class NowPlayingItem(
 
 /** All ExoPlayer and MediaSession access stays on the application looper. */
 class AudioEngineModule : Module() {
+  private companion object {
+    @Volatile private var cachedCodecs: List<String>? = null
+    private val codecProbe = AtomicReference<FutureTask<List<String>>?>(null)
+
+    fun warmCodecs() {
+      if (cachedCodecs != null || codecProbe.get() != null) return
+      val task = FutureTask { computeCodecs() }
+      if (codecProbe.compareAndSet(null, task)) {
+        Thread({
+          try {
+            task.run()
+          } finally {
+            if (cachedCodecs == null) codecProbe.compareAndSet(task, null)
+          }
+        }, "squirmy-codec-probe").apply { isDaemon = true }.start()
+      }
+    }
+
+    fun codecs(): List<String> {
+      cachedCodecs?.let { return it }
+      warmCodecs()
+      return codecProbe.get()?.get() ?: computeCodecs()
+    }
+
+    private fun computeCodecs(): List<String> {
+      val types = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        .filterNot { it.isEncoder }.flatMap { it.supportedTypes.toList() }.toSet()
+      return buildList {
+        if ("audio/flac" in types) add("flac")
+        if ("audio/alac" in types) add("alac")
+        addAll(listOf("aac", "mp3", "wav"))
+        if ("audio/opus" in types) add("opus")
+      }.also { cachedCodecs = it }
+    }
+  }
+
   private val main = Handler(Looper.getMainLooper())
   private val eventSink: AudioEventSink = { event, payload -> sendEvent(event, payload) }
-  private var attached: AndroidAudioEngine? = null
+  @Volatile private var attached: AndroidAudioEngine? = null
 
   private fun engine(): AndroidAudioEngine {
     attached?.let { return it }
-    val context = requireNotNull(appContext.reactContext)
-    return AndroidAudioEngine.get(context).also {
-      it.listeners.add(eventSink)
-      attached = it
+    synchronized(this) {
+      attached?.let { return it }
+      val context = requireNotNull(appContext.reactContext)
+      return AndroidAudioEngine.get(context).also {
+        it.listeners.add(eventSink)
+        attached = it
+      }
     }
   }
 
@@ -91,22 +131,16 @@ class AudioEngineModule : Module() {
     }
   }
 
+  private fun postToEngine(block: (AndroidAudioEngine) -> Unit) {
+    val target = engine()
+    main.post { block(target) }
+  }
+
   // On a cold launch Expo may deliver queued lifecycle events on the JS thread while
   // holding the module registry lock. The main thread can be posting its own event to
   // that registry, so a lifecycle callback must never wait for the main looper.
   private fun lifecycleOnMain(block: () -> Unit) {
     if (Looper.myLooper() === main.looper) block() else main.post(block)
-  }
-
-  private val codecs by lazy {
-    val types = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-      .filterNot { it.isEncoder }.flatMap { it.supportedTypes.toList() }.toSet()
-    buildList {
-      if ("audio/flac" in types) add("flac")
-      if ("audio/alac" in types) add("alac")
-      addAll(listOf("aac", "mp3", "wav"))
-      if ("audio/opus" in types) add("opus")
-    }
   }
 
   override fun definition() = ModuleDefinition {
@@ -124,56 +158,73 @@ class AudioEngineModule : Module() {
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
 
-    // Makes the engine without holding up JavaScript; every other command makes it too.
-    AsyncFunction("start") { engine(); Unit }.runOnQueue(Queues.MAIN)
-    Function("load") { item: AudioItem -> onMain { engine().load(item) } }
-    Function("preload") { item: AudioItem? -> onMain { engine().preload(item) } }
-    Function("play") { onMain { engine().play() } }
-    Function("pause") { onMain { engine().pause() } }
-    Function("seek") { positionMs: Double -> onMain { engine().seek(positionMs.toLong()) } }
-    Function("setRate") { rate: Double -> onMain { engine().setRate(rate) } }
-    Function("setGain") { gain: Double -> onMain { engine().setGain(gain) } }
-    Function("stop") { onMain { engine().stop() } }
-    Function("holdAudioSession") { hold: Boolean -> onMain { engine().hold(hold) } }
-    Function("setEqualizer") { curve: EqualizerCurve? -> onMain { engine().setEqualizer(curve) } }
-    Function("setCrossfade") { seconds: Double -> onMain { engine().setCrossfade(seconds) } }
-    Function("setSmartTransitions") { smart: Boolean -> onMain { engine().setSmartTransitions(smart) } }
-    Function("setFade") { level: Double -> onMain { engine().setFade(level) } }
-    Function("getStatus") { onMain { engine().status() } }
-    Function("probeCodecs") { codecs }
-    Function("prefetch") { key: String, url: String -> onMain { engine().prefetch(key, url) } }
-    Function("cancelPrefetch") { key: String -> onMain { engine().cancelPrefetch(key) } }
-    Function("clearCache") { prefix: String? -> onMain { engine().clearCache(prefix) } }
+    // Makes the engine and warms the codec list off JavaScript; ExoPlayer itself stays lazy until playback.
+    AsyncFunction("start") {
+      warmCodecs()
+      engine()
+      Unit
+    }.runOnQueue(Queues.MAIN)
+    Function("load") { item: AudioItem -> engine().enqueueLoad(item) }
+    Function("preload") { item: AudioItem? -> postToEngine { it.preload(item) } }
+    Function("play") { engine().enqueuePlay() }
+    Function("pause") { engine().enqueuePause() }
+    Function("seek") { positionMs: Double -> engine().enqueueSeek(positionMs.toLong()) }
+    Function("setRate") { rate: Double -> engine().enqueueSetRate(rate) }
+    Function("setGain") { gain: Double -> postToEngine { it.setGain(gain) } }
+    Function("stop") { engine().enqueueStop() }
+    Function("holdAudioSession") { hold: Boolean -> postToEngine { it.hold(hold) } }
+    Function("setEqualizer") { curve: EqualizerCurve? -> postToEngine { it.setEqualizer(curve) } }
+    Function("setCrossfade") { seconds: Double -> postToEngine { it.setCrossfade(seconds) } }
+    Function("setSmartTransitions") { smart: Boolean -> postToEngine { it.setSmartTransitions(smart) } }
+    Function("setFade") { level: Double -> postToEngine { it.setFade(level) } }
+    Function("getStatus") {
+      (attached ?: AndroidAudioEngine.existing())?.currentStatus() ?: StatusSnapshot().toMap()
+    }
+    Function("probeCodecs") { codecs() }
+    Function("prefetch") { key: String, url: String -> postToEngine { it.prefetch(key, url) } }
+    Function("cancelPrefetch") { key: String -> postToEngine { it.cancelPrefetch(key) } }
+    Function("clearCache") { prefix: String? -> postToEngine { it.clearCache(prefix) } }
 
-    Function("startMediaResumeTask") { onMain {
-      val context = appContext.reactContext as ReactContext
-      HeadlessJsTaskContext.getInstance(context).startTask(
-        HeadlessJsTaskConfig("SquirmyMediaResume", Arguments.createMap(), 0, true))
+    Function("startMediaResumeTask") {
+      val context = appContext.reactContext as? ReactContext ?: return@Function Unit
+      main.post {
+        HeadlessJsTaskContext.getInstance(context).startTask(
+          HeadlessJsTaskConfig("SquirmyMediaResume", Arguments.createMap(), 0, true))
+      }
       Unit
-    } }
-    Function("attachMediaSession") { account: String -> onMain { engine().attachSession(account) } }
-    Function("detachMediaSession") { onMain { engine().detachSession() } }
-    Function("forgetMediaSession") { onMain {
-      val context = requireNotNull(appContext.reactContext)
-      if (attached != null) attached?.forgetSession() else RecentSession(context).select(null)
+    }
+    Function("attachMediaSession") { account: String -> postToEngine { it.attachSession(account) } }
+    Function("detachMediaSession") { postToEngine { it.detachSession() } }
+    Function("forgetMediaSession") {
+      val context = appContext.reactContext?.applicationContext ?: return@Function Unit
+      main.post {
+        val target = attached ?: AndroidAudioEngine.existing()
+        if (target != null) target.forgetSession() else RecentSession(context).select(null)
+      }
       Unit
-    } }
+    }
     Function("setRecentItem") { account: String, id: String?, item: NowPlayingItem?, positionMs: Double ->
-      onMain {
-        val engine = engine()
+      postToEngine { engine ->
         if (engine.sessionAttached && engine.recent.account == account) {
           engine.recent.update(id, item, positionMs.toLong())
           engine.service?.refreshPlayer()
         }
       }
     }
-    Function("takeActivityResume") { onMain {
-      AndroidAudioEngine.existing()?.let { engine ->
-        engine.service?.handOffToActivity()
-        engine.activityResume.also { engine.activityResume = null }
+    Function("takeActivityResume") {
+      val existing = AndroidAudioEngine.existing() ?: return@Function null
+      if (!existing.hasPendingActivityResume()) return@Function null
+      onMain {
+        existing.service?.handOffToActivity()
+        existing.activityResume.also { existing.activityResume = null }
       }
-    } }
-    OnActivityEntersForeground { lifecycleOnMain { AndroidAudioEngine.existing()?.service?.handOffToActivity() } }
+    }
+    OnActivityEntersForeground {
+      val existing = AndroidAudioEngine.existing()
+      if (existing != null && existing.hasPendingActivityResume()) {
+        lifecycleOnMain { existing.service?.handOffToActivity() }
+      }
+    }
 
     AsyncFunction("setNowPlayingItem") { entryId: String, item: NowPlayingItem ->
       engine().setMetadata(entryId, item)
@@ -184,10 +235,8 @@ class AudioEngineModule : Module() {
     AsyncFunction("clearNowPlaying") { engine().clearMetadata() }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
-      lifecycleOnMain {
-        attached?.listeners?.remove(eventSink)
-        attached = null
-      }
+      val current = synchronized(this) { attached.also { attached = null } }
+      current?.listeners?.remove(eventSink)
     }
   }
 }

@@ -1,4 +1,5 @@
-import { API_PREFIX, HISTORY_IMPORT_MAX_BYTES, HistoryImportSource, type HistoryImport } from '@squirmy/contracts'
+import { API_PREFIX, HISTORY_IMPORT_MAX_BYTES } from '@squirmy/contracts/runtime'
+import { HistoryImportSource, type HistoryImport } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, FileUp } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'

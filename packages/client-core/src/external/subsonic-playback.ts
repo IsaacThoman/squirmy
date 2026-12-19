@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ApiError } from '../api/client.js'
+import { ApiError } from '../api/unvalidated.js'
 import { localId } from './identity.js'
 import { externalPlayback } from './helpers.js'
 import { optional, type SubsonicApi } from './subsonic-api.js'

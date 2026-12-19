@@ -15,8 +15,8 @@ import { audioInput } from '../../lib/ffmpeg.js'
 import { newId } from '../../lib/ids.js'
 import { serveFile, withLibraryFile, type StreamRequest, type StreamResponse } from './files.js'
 import { fragmentedSourceFrames } from './gapless.js'
-import { rewritePacketDurations } from './mp4.js'
-import { codecFamily, fragmentedEncoder, mp4Options, outputBitDepth, outputSampleRate, profiles, sourceSampleRate, stereoDownmix, type MediaFile, type TranscodeProfile } from './profiles.js'
+import { planCachedMp4Seek, rewritePacketDurations, streamRebasedMp4 } from './mp4.js'
+import { codecFamily, fragmentedEncoder, isFragmented, mp4Options, outputBitDepth, outputSampleRate, profiles, sourceSampleRate, stereoDownmix, type FragmentedProfile, type MediaFile, type TranscodeProfile } from './profiles.js'
 
 type TranscodeRow = typeof transcodes.$inferSelect
 
@@ -70,7 +70,7 @@ class Transcode {
 
   constructor(
     readonly file: MediaFile, readonly profile: TranscodeProfile, readonly userId: string | undefined,
-    intent: StreamIntent, private readonly seek?: Seek,
+    intent: StreamIntent, private readonly seek?: Seek, private readonly rootPath?: string | null,
   ) {
     this.lastIntent = intent
     this.startFrame = seek?.frame
@@ -180,7 +180,7 @@ class Transcode {
           if (this.written || await sourceExists(input)) throw error
           return null
         }
-      })
+      }, this.rootPath)
       signal.throwIfAborted()
       this.publishing = true
       await handle.close()
@@ -566,6 +566,76 @@ async function serveCached(file: MediaFile, profile: TranscodeProfile, request: 
   return response
 }
 
+/**
+ * Serves a `?start=<ms>` seek directly from a ready cached fragmented MP4 on disk by
+ * streaming its `ftyp`+`moov` init segment followed by fragments from the chosen `moof`
+ * with `tfdt` rebased to zero. Returns null if not cached or not cleanly sliceable so
+ * the caller falls back to a live FFmpeg seek.
+ */
+async function serveCachedSeek(
+  file: MediaFile,
+  profile: FragmentedProfile,
+  startMs: number,
+  request: StreamRequest,
+  headers: Record<string, string>,
+): Promise<StreamResponse | null> {
+  const outputRate = outputSampleRate(file, profile)
+  if (!outputRate) return null
+  let subtractPriming = 0
+  let prerollFrames = 0
+  if (profile === 'copy_mp4') {
+    if (codecFamily(file) !== 'flac') {
+      if (file.primingFrames === null) return null
+      subtractPriming = file.primingFrames
+      prerollFrames = Math.round(0.15 * outputRate)
+    }
+  } else {
+    const encoder = fragmentedEncoder(profile)
+    if (encoder?.packetFrames) prerollFrames = Math.max(3 * encoder.packetFrames, Math.ceil(0.08 * outputRate))
+  }
+  const row = await readyTranscode(file, profile)
+  if (!row) return null
+  let handle: FileHandle
+  try {
+    handle = await open(path.join(cacheRoot(), row.storagePath), 'r')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      await db.delete(transcodes).where(and(eq(transcodes.id, row.id), eq(transcodes.status, 'ready')))
+      return null
+    }
+    throw error
+  }
+  try {
+    const stats = await handle.stat()
+    const targetFrame = Math.round(startMs * outputRate / 1000)
+    const plan = await planCachedMp4Seek(handle, stats.size, { outputRate, targetFrame, prerollFrames, subtractPriming })
+    if (!plan) {
+      await handle.close()
+      return null
+    }
+    await touch(row)
+    const seekHeaders: Record<string, string> = {
+      'content-type': profiles[profile].mime,
+      'accept-ranges': 'none',
+      'cache-control': 'no-store',
+      ...headers,
+      'x-squirmy-start-frame': String(plan.startFrame),
+    }
+    if (request.head) {
+      await handle.close()
+      return { status: 200, headers: seekHeaders, body: null }
+    }
+    const body = plan.baseTicks === 0n && plan.fragmentOffset === plan.initEnd
+      ? handle.createReadStream()
+      : streamRebasedMp4(handle, stats.size, plan)
+    return { status: 200, headers: seekHeaders, body: request.signal ? addAbortSignal(request.signal, body) : body }
+  } catch (error) {
+    await handle.close().catch(() => {})
+    throw error
+  }
+}
+
 async function sourceExists(absolutePath: string): Promise<boolean> {
   return stat(absolutePath).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
@@ -577,8 +647,8 @@ async function sourceExists(absolutePath: string): Promise<boolean> {
  * The file with the path its source is at now (it may be in the middle of a move). Fails
  * with 404, and marks the file missing, when the source is gone from disk.
  */
-function requireSource(file: MediaFile): Promise<MediaFile> {
-  return withLibraryFile(file, async (absolutePath, at) => await sourceExists(absolutePath) ? at : null)
+function requireSource(file: MediaFile, rootPath?: string | null): Promise<MediaFile> {
+  return withLibraryFile(file, async (absolutePath, at) => await sourceExists(absolutePath) ? at : null, rootPath)
 }
 
 function gcd(a: number, b: number): number {
@@ -628,8 +698,11 @@ export async function openTranscode(file: MediaFile, profile: TranscodeProfile, 
   if (!seek) {
     const cached = await serveCached(file, profile, request, responseHeaders)
     if (cached) return cached
+  } else if (isFragmented(profile)) {
+    const cachedSeek = await serveCachedSeek(file, profile, startMs!, request, responseHeaders)
+    if (cachedSeek) return cachedSeek
   }
-  const source = await requireSource(file)
+  const source = await requireSource(file, request.rootPath)
   const live: Record<string, string> = { 'content-type': profiles[profile].mime, 'accept-ranges': 'none', 'cache-control': seek ? 'no-store' : 'private', ...responseHeaders }
   // A remux seek's start frame is only known once the first packet has been copied.
   if (seek && profile === 'copy_mp4') delete live['x-squirmy-start-frame']
@@ -657,7 +730,7 @@ export async function openTranscode(file: MediaFile, profile: TranscodeProfile, 
       if (refreshed) return refreshed
       continue
     }
-    job = new Transcode(source, profile, userId, intent, seek)
+    job = new Transcode(source, profile, userId, intent, seek, request.rootPath)
     active.set(key, job)
     slotQueue.add(job)
     break

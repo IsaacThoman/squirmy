@@ -7,7 +7,7 @@
  *   squirmy-speaker unpair    forget the sign-in (the next run pairs again)
  *   squirmy-speaker --help
  */
-import { createApiClient } from '@squirmy/client-core'
+import { createUnvalidatedApiClient } from '@squirmy/client-core/api-unvalidated'
 import type { ClientDevice, TvPairing } from '@squirmy/contracts'
 import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -96,7 +96,7 @@ async function main() {
     if (!server) continue
     status.server = server
     if (!state.token || state.server !== server) {
-      const api = createApiClient({ baseUrl: server, client: 'speaker' })
+      const api = createUnvalidatedApiClient({ baseUrl: server, client: 'speaker' })
       const signedIn = await pairSpeaker(api, device, { signal: stop.signal, onCode: pairing => showCode(pairing) }).catch(async (error: unknown) => {
         if (stop.signal.aborted) return null
         log(`Pairing with ${server} failed; trying again in 10 s`, error)

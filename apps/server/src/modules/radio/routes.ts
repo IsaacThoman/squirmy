@@ -14,6 +14,7 @@ import {
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireUser } from '../../lib/auth.js'
+import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
 import {
   createCustomMix,
   deleteCustomMix,
@@ -31,10 +32,15 @@ import { openSimilarMix } from './similar-mixes.js'
 const IdParams = z.object({ id: Id })
 const RunParams = z.object({ id: Id, runId: Id })
 
+const customMixList: CacheTag[] = ['mixes', 'library', 'likes', 'album', 'artist', 'track', 'blocked-artists']
+const mixPage: CacheTag[] = ['home', 'mixes', 'library', 'likes', 'history', 'album', 'artist', 'track', 'blocked-artists']
+
 export async function radioRoutes(app: FastifyInstance) {
   // Custom mixes collection and preview (static paths registered before `/mixes/:id`).
-  app.get('/mixes', async (request): Promise<MixPage> =>
-    listCustomMixes(requireUser(request).id))
+  app.get('/mixes', async (request, reply) => {
+    const userId = requireUser(request).id
+    return cachedRead(request, reply, { userId, tags: customMixList }, (): Promise<MixPage> => listCustomMixes(userId))
+  })
   app.post('/mixes', async (request, reply): Promise<MixDetail> => {
     const created = await createCustomMix(requireUser(request).id, CreateCustomMixRequest.parse(request.body))
     reply.code(201)
@@ -52,8 +58,11 @@ export async function radioRoutes(app: FastifyInstance) {
     openSimilarMix(requireUser(request).id, 'artist', IdParams.parse(request.params).id))
 
   // Any mix owned by the user (daily, live Home, Similar songs, or custom).
-  app.get('/mixes/:id', async (request): Promise<MixDetail> =>
-    mixDetail(requireUser(request).id, IdParams.parse(request.params).id))
+  app.get('/mixes/:id', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { id } = IdParams.parse(request.params)
+    return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDetail> => mixDetail(userId, id))
+  })
   app.patch('/mixes/:id', async (request): Promise<MixDetail> =>
     updateCustomMix(requireUser(request).id, IdParams.parse(request.params).id, UpdateCustomMixRequest.parse(request.body)))
   app.delete('/mixes/:id', async (request): Promise<Ok> => {

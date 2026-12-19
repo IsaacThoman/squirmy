@@ -463,3 +463,46 @@ func TestOnlyOneRestoreAtATime(t *testing.T) {
 	}
 	sup.EndRestore()
 }
+
+func TestAsyncDiskUsageRefreshAndWalkDir(t *testing.T) {
+	sup := newIdleSupervisor(t, config.DefaultConfig())
+	paths := sup.Paths()
+
+	writeFile := func(path string, n int) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile(filepath.Join(paths.PGDataDir, "nested", "db.dat"), 120)
+	writeFile(filepath.Join(paths.ServerData, "transcodes", "sub", "track.opus"), 230)
+	writeFile(filepath.Join(paths.ServerData, "art", "cover.jpg"), 40)
+	writeFile(filepath.Join(paths.ServerData, "assets", "icon.png"), 60)
+	writeFile(filepath.Join(paths.BackupsDir, "b1.tar.gz"), 350)
+
+	want := DiskUsage{
+		DatabaseBytes:   120,
+		TranscodesBytes: 230,
+		ArtworkBytes:    100,
+		BackupsBytes:    350,
+		TotalBytes:      800,
+	}
+	if got := ComputeDiskUsage(paths); got != want {
+		t.Fatalf("ComputeDiskUsage = %+v, want %+v", got, want)
+	}
+
+	// Trigger non-blocking async refresh and wait for cached Snapshot to reflect updated totals.
+	_ = sup.SnapshotWithDisk()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if sup.Snapshot().DiskUsage == want {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("async disk usage cache did not converge: got %+v, want %+v", sup.Snapshot().DiskUsage, want)
+}

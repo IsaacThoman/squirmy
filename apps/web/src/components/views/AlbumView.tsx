@@ -110,7 +110,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
       <CollectionHeader
         title={album.title}
         backdrop={album.artwork}
-        art={<Cover artwork={album.artwork} size={600} alt={`${album.title} cover`} dimmed={dimmed} />}
+        art={<Cover artwork={album.artwork} size={300} alt={`${album.title} cover`} dimmed={dimmed} />}
         byline={<><ArtistLinks credit={album} /><DownloadedBadge target={target} /></>}
         // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
         meta={[album.type !== 'album' && albumTypeLabel(album.type), album.genres[0], album.year ? String(album.year) : null]}

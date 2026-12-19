@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SquirmyKit
 import Synchronization
@@ -429,6 +430,49 @@ struct JamHTTPTests {
     #expect(client.summaryRequest(entry) != initial && client.live?.queue != nil)
     client.request(entry)
     try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/summaries") }.count } == 2 }
+    await client.leave()
+  }
+
+  @Test("hydrating upcoming rows and toggling hearts stay inside their focused stores")
+  func isolatedStores() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
+    let loop = Task { await client.follow() }
+    defer { loop.cancel() }
+    try await eventually { client.connected }
+
+    var clientChanges = 0
+    var trackChanges = 0
+    var heartChanges = 0
+    let cancellables = [
+      client.objectWillChange.sink { clientChanges += 1 },
+      client.trackStore.objectWillChange.sink { trackChanges += 1 },
+      client.heartStore.objectWillChange.sink { heartChanges += 1 },
+    ]
+    defer { withExtendedLifetime(cancellables) {} }
+
+    let upcoming = QueueEntry(id: "upcoming", trackId: "a", durationMs: 2000)
+    client.request(upcoming)
+    try await eventually { client.trackStore.summary(upcoming)?.title == "Song" }
+    #expect(trackChanges == 1)
+    #expect(clientChanges == 0)
+
+    let song = JamSave.track(TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", liked: true))
+    client.toggle(song)
+    #expect(heartChanges == 1)
+    #expect(clientChanges == 0)
+    #expect(!client.heartStore.liked(song))
+
+    // Hydrating the currently playing entry updates `currentSummary` for the player.
+    let current = try #require(client.live?.state.current)
+    client.request(current)
+    try await eventually { client.currentSummary != nil }
+    #expect(client.currentSummary?.id == current.trackId)
+
     await client.leave()
   }
 }

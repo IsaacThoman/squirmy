@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,8 @@ import (
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/updater"
 	relay "github.com/IsaacThoman/squirmy/packages/relay-go"
 )
+
+const cacheRefreshInterval = 30 * time.Second
 
 // State describes the supervisor lifecycle state machine.
 type State string
@@ -104,31 +107,41 @@ type Supervisor struct {
 	skipAutoStart  bool
 	skipSleepSync  bool
 
-	opMu      sync.Mutex // serializes Start / Stop / Restart / Restore and crash recovery
-	cancelRun context.CancelFunc
+	opMu         sync.Mutex // serializes Start / Stop / Restart / Restore and crash recovery
+	configSaveMu sync.Mutex // serializes config.Save outside s.mu
+	cancelRun    context.CancelFunc
 
-	mu             sync.Mutex
-	cfg            config.Config
-	bundle         runtime.Bundle
-	state          State
-	lastError      string
-	setupRequired  bool
-	startedAt      *time.Time
-	serverProc     *proc.Process
-	serverStdin    io.WriteCloser
-	wantRunning    bool
-	crashCount     int
-	relayIdentity  *relay.Identity
-	relayClient    *relay.Client
-	relayStatus    relay.Status
-	subs           map[chan Snapshot]struct{}
-	lastUpdateInfo *updater.CheckResult
-	diskCache      DiskUsage
-	diskCachedAt   time.Time
-	controlURL     string
-	controlToken   string
-	restoring      bool
-	setupWatchGen  uint64
+	mu                 sync.Mutex
+	cfg                config.Config
+	bundle             runtime.Bundle
+	state              State
+	lastError          string
+	setupRequired      bool
+	startedAt          *time.Time
+	serverProc         *proc.Process
+	serverStdin        io.WriteCloser
+	wantRunning        bool
+	crashCount         int
+	relayIdentity      *relay.Identity
+	relayClient        *relay.Client
+	relayStatus        relay.Status
+	subs               map[chan Snapshot]struct{}
+	lastUpdateInfo     *updater.CheckResult
+	diskCache          DiskUsage
+	diskCachedAt       time.Time
+	diskRefreshing     bool
+	diskRefreshPending bool
+	lanCache           []lan.Address
+	lanCachedAt        time.Time
+	lanRefreshing      bool
+	lanRefreshPending  bool
+	bgCancel           context.CancelFunc
+	bgWG               sync.WaitGroup
+	closed             bool
+	controlURL         string
+	controlToken       string
+	restoring          bool
+	setupWatchGen      uint64
 }
 
 // New constructs a Supervisor and prepares its log store, Postgres manager, and relay identity.
@@ -197,6 +210,7 @@ func New(opts Options) (*Supervisor, error) {
 
 	s.wakeWatcher = power.NewWakeWatcher(func() {
 		s.logs.Append("tray", "system wake detected; reconnecting remote access tunnel if active")
+		s.RefreshCaches()
 		s.ReconnectRelay()
 	})
 
@@ -206,6 +220,7 @@ func New(opts Options) (*Supervisor, error) {
 		}
 	}
 
+	s.RefreshCaches()
 	return s, nil
 }
 
@@ -218,17 +233,54 @@ func (s *Supervisor) SetControlEndpoint(baseURL, token string) {
 	s.mu.Unlock()
 }
 
-// StartBackgroundServices starts sleep/wake monitoring.
+// StartBackgroundServices starts sleep/wake monitoring and periodic cache refreshes.
 func (s *Supervisor) StartBackgroundServices(ctx context.Context) {
 	s.wakeWatcher.Start(ctx)
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	bgCtx, cancel := context.WithCancel(ctx)
+	s.bgCancel = cancel
+	s.bgWG.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.bgWG.Done()
+		ticker := time.NewTicker(cacheRefreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				s.RefreshCaches()
+			}
+		}
+	}()
 }
 
 // Close shuts down background watchers, sleep inhibitor, server, relay, adapters, postgres, and logs.
 func (s *Supervisor) Close(ctx context.Context) {
+	s.mu.Lock()
+	s.closed = true
+	bgCancel := s.bgCancel
+	s.bgCancel = nil
+	s.mu.Unlock()
+	if bgCancel != nil {
+		bgCancel()
+	}
+
 	s.wakeWatcher.Stop()
 	_ = s.Stop(ctx)
 	s.adapters.Close()
 	s.sleepInhibitor.Close()
+	s.bgWG.Wait()
 	s.logs.Close()
 }
 
@@ -245,36 +297,139 @@ func (s *Supervisor) Paths() config.Paths { return s.paths }
 func (s *Supervisor) Config() config.Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := s.cfg
-	cp.MusicFolders = append([]config.MusicFolder(nil), s.cfg.MusicFolders...)
-	return cp
+	return cloneConfig(s.cfg)
 }
 
-// Snapshot returns the current status snapshot.
+func cloneConfig(cfg config.Config) config.Config {
+	cfg.MusicFolders = append([]config.MusicFolder(nil), cfg.MusicFolders...)
+	return cfg
+}
+
+func (s *Supervisor) saveCurrentConfig() error {
+	s.configSaveMu.Lock()
+	defer s.configSaveMu.Unlock()
+	s.mu.Lock()
+	latest := cloneConfig(s.cfg)
+	s.mu.Unlock()
+	return config.Save(s.paths.ConfigFile, latest)
+}
+
+// RefreshCaches triggers non-blocking asynchronous refreshes of cached disk usage
+// and LAN IPv4 addresses.
+func (s *Supervisor) RefreshCaches() {
+	s.mu.Lock()
+	s.triggerDiskRefreshLocked(true)
+	s.triggerLANRefreshLocked(true)
+	s.mu.Unlock()
+}
+
+// Snapshot returns the current status snapshot immediately from cache and triggers
+// background refreshes if cached disk usage or LAN addresses are stale.
 func (s *Supervisor) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.snapshotLocked(false)
+	s.triggerDiskRefreshLocked(false)
+	s.triggerLANRefreshLocked(false)
+	return s.snapshotLocked()
 }
 
-// SnapshotWithDisk returns the current status snapshot with fresh disk usage figures.
+// SnapshotWithDisk returns the current status snapshot immediately from cache and
+// triggers an asynchronous refresh of disk usage and LAN addresses.
 func (s *Supervisor) SnapshotWithDisk() Snapshot {
-	usage := ComputeDiskUsage(s.paths)
 	s.mu.Lock()
-	s.diskCache = usage
-	s.diskCachedAt = time.Now()
 	defer s.mu.Unlock()
-	return s.snapshotLocked(false)
+	s.triggerDiskRefreshLocked(true)
+	s.triggerLANRefreshLocked(true)
+	return s.snapshotLocked()
 }
 
-func (s *Supervisor) snapshotLocked(refreshDisk bool) Snapshot {
-	if refreshDisk || time.Since(s.diskCachedAt) > 30*time.Second {
-		s.diskCache = ComputeDiskUsage(s.paths)
-		s.diskCachedAt = time.Now()
+func (s *Supervisor) triggerDiskRefreshLocked(force bool) {
+	if s.closed {
+		return
 	}
+	if !force && !s.diskCachedAt.IsZero() && time.Since(s.diskCachedAt) <= cacheRefreshInterval {
+		return
+	}
+	if s.diskRefreshing {
+		if force {
+			s.diskRefreshPending = true
+		}
+		return
+	}
+	s.diskRefreshing = true
+	s.bgWG.Add(1)
+	go s.refreshDiskUsage()
+}
+
+func (s *Supervisor) refreshDiskUsage() {
+	defer s.bgWG.Done()
+	for {
+		usage := ComputeDiskUsage(s.paths)
+		s.mu.Lock()
+		changed := s.diskCache != usage
+		s.diskCache = usage
+		s.diskCachedAt = time.Now()
+		rerun := s.diskRefreshPending && !s.closed
+		s.diskRefreshPending = false
+		if !rerun {
+			s.diskRefreshing = false
+		}
+		if changed && !s.closed {
+			s.broadcastLocked()
+		}
+		s.mu.Unlock()
+		if !rerun {
+			return
+		}
+	}
+}
+
+func (s *Supervisor) triggerLANRefreshLocked(force bool) {
+	if s.closed {
+		return
+	}
+	if !force && !s.lanCachedAt.IsZero() && time.Since(s.lanCachedAt) <= cacheRefreshInterval {
+		return
+	}
+	if s.lanRefreshing {
+		if force {
+			s.lanRefreshPending = true
+		}
+		return
+	}
+	s.lanRefreshing = true
+	s.bgWG.Add(1)
+	go s.refreshLANAddresses()
+}
+
+func (s *Supervisor) refreshLANAddresses() {
+	defer s.bgWG.Done()
+	for {
+		addrs := lan.DiscoverIPv4()
+		s.mu.Lock()
+		changed := !slices.Equal(s.lanCache, addrs)
+		s.lanCache = addrs
+		s.lanCachedAt = time.Now()
+		rerun := s.lanRefreshPending && !s.closed
+		s.lanRefreshPending = false
+		if !rerun {
+			s.lanRefreshing = false
+		}
+		if changed && !s.closed {
+			s.broadcastLocked()
+		}
+		s.mu.Unlock()
+		if !rerun {
+			return
+		}
+	}
+}
+
+func (s *Supervisor) snapshotLocked() Snapshot {
 	port := s.cfg.ServerPort
 	localURL := fmt.Sprintf("http://localhost:%d", port)
-	lanAddrs := lan.DiscoverIPv4()
+	lanAddrs := make([]lan.Address, len(s.lanCache))
+	copy(lanAddrs, s.lanCache)
 	lanURL := ""
 	if s.cfg.BindLAN && len(lanAddrs) > 0 {
 		lanURL = fmt.Sprintf("http://%s:%d", lanAddrs[0].IP, port)
@@ -357,7 +512,7 @@ func (s *Supervisor) Unsubscribe(ch chan Snapshot) {
 }
 
 func (s *Supervisor) broadcastLocked() {
-	snap := s.snapshotLocked(false)
+	snap := s.snapshotLocked()
 	for ch := range s.subs {
 		select {
 		case ch <- snap:
@@ -514,9 +669,8 @@ func (s *Supervisor) SwitchRuntimeVersion(ctx context.Context, version string) e
 
 	s.mu.Lock()
 	s.cfg.ActiveVersion = version
-	cfgCopy := s.cfg
 	s.mu.Unlock()
-	_ = config.Save(s.paths.ConfigFile, cfgCopy)
+	_ = s.saveCurrentConfig()
 
 	if err := s.stopLocked(ctx, false); err != nil {
 		return err
@@ -901,14 +1055,19 @@ func (s *Supervisor) startRelayLocked(cfg config.Config) error {
 		TargetURL: targetURL,
 		Logger:    s.logs.SlogLogger("relay"),
 		OnStatus: func(st relay.Status) {
+			shouldSave := false
 			s.mu.Lock()
 			s.relayStatus = st
 			if st.PublicURL != "" && s.cfg.Relay.PublicURL != st.PublicURL {
 				s.cfg.Relay.PublicURL = st.PublicURL
-				_ = config.Save(s.paths.ConfigFile, s.cfg)
+				shouldSave = true
 			}
 			s.broadcastLocked()
 			s.mu.Unlock()
+
+			if shouldSave {
+				_ = s.saveCurrentConfig()
+			}
 		},
 	})
 	if err != nil {
@@ -987,12 +1146,11 @@ func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token st
 	s.cfg.Relay.URL = relayURL
 	s.cfg.Relay.Slug = resp.Slug
 	s.cfg.Relay.PublicURL = resp.PublicURL
-	cfgCopy := s.cfg
 	wasRunning := s.state == StateRunning
 	s.broadcastLocked()
 	s.mu.Unlock()
 
-	if err := config.Save(s.paths.ConfigFile, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return resp, false, err
 	}
 	s.logs.Append("relay", fmt.Sprintf("registered slug %q -> %s", resp.Slug, resp.PublicURL))
@@ -1010,12 +1168,11 @@ func (s *Supervisor) ToggleRelay(ctx context.Context, enabled bool) (bool, error
 		return false, errors.New("claim a remote address before enabling remote access")
 	}
 	s.cfg.Relay.Enabled = enabled
-	cfgCopy := s.cfg
 	wasRunning := s.state == StateRunning
 	s.broadcastLocked()
 	s.mu.Unlock()
 
-	if err := config.Save(s.paths.ConfigFile, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return false, err
 	}
 
@@ -1047,11 +1204,10 @@ func (s *Supervisor) RotateRelayIdentity(ctx context.Context) (string, error) {
 	s.cfg.Relay.Enabled = false
 	s.cfg.Relay.Slug = ""
 	s.cfg.Relay.PublicURL = ""
-	cfgCopy := s.cfg
 	s.broadcastLocked()
 	s.mu.Unlock()
 
-	if err := config.Save(s.paths.ConfigFile, cfgCopy); err != nil {
+	if err := s.saveCurrentConfig(); err != nil {
 		return id.Fingerprint(), err
 	}
 	s.logs.Append("relay", fmt.Sprintf("rotated relay identity key (fingerprint %s)", id.Fingerprint()))
@@ -1080,14 +1236,18 @@ func (s *Supervisor) ApplyConfig(_ context.Context, next config.Config) (bool, e
 		}
 	}
 
-	if err := config.Save(s.paths.ConfigFile, next); err != nil {
+	s.configSaveMu.Lock()
+	err := config.Save(s.paths.ConfigFile, next)
+	if err == nil {
+		s.mu.Lock()
+		s.cfg = cloneConfig(next)
+		s.broadcastLocked()
+		s.mu.Unlock()
+	}
+	s.configSaveMu.Unlock()
+	if err != nil {
 		return false, err
 	}
-
-	s.mu.Lock()
-	s.cfg = next
-	s.broadcastLocked()
-	s.mu.Unlock()
 
 	return wasRunning && serverConfigChanged(prev, next), nil
 }

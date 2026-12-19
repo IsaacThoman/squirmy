@@ -1,3 +1,5 @@
+import { schedule } from '../../jobs/index.js'
+import { pruneHttpCache } from '../../lib/http.js'
 import type { ServerModule } from '../types.js'
 
 /**
@@ -16,7 +18,13 @@ export * as lrclib from './lrclib.js'
 export * as musicbrainz from './musicbrainz.js'
 export * as wikidata from './wikidata.js'
 
-/** The metadata module has no routes or jobs; it only provides the clients above. */
+/** Metadata clients and the daily `http_cache` expiry prune job. */
 export const metadataModule: ServerModule = {
   name: 'metadata',
+  async jobs(jobs) {
+    jobs.define('metadata.prune-cache', { retryLimit: 1 }, async () => {
+      await pruneHttpCache()
+    })
+    await schedule('metadata.prune-cache', '15 4 * * *')
+  },
 }

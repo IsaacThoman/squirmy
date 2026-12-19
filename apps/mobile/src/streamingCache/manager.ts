@@ -98,6 +98,10 @@ type Stream = { trackId: string; albumId: string | null; quality: StreamQuality;
 
 /** Skipping through a queue changes what is near several times a second; fetches begin once it has settled. */
 const settleMs = 1000;
+/** Coalesce playedAt persistence writes across rapid track switches. */
+const playedDelayMs = 750;
+/** Max files deleted synchronously in one turn before yielding between chunks. */
+const deleteChunk = 16;
 const farFuture = '2100-01-01T00:00:00.000Z';
 const artSuffix = '.webp';
 const qualities: readonly StreamQuality[] = ['original', 'high', 'data_saver'];
@@ -165,6 +169,10 @@ export class StreamingCache {
   private held = false;
   private settleTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private playedTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly dirtyPlayed = new Set<string>();
+  private readonly pendingDeletions: { name: string; check?: () => boolean }[] = [];
+  private deletionTimer: ReturnType<typeof setTimeout> | undefined;
   private stopNetwork: (() => void) | undefined;
   private stopStreams: (() => void) | undefined;
 
@@ -186,6 +194,7 @@ export class StreamingCache {
     codecs?: () => ReadonlySet<string>;
     now?: () => number;
     settleMs?: number;
+    markPlayedDelayMs?: number;
   }) {}
 
   private get now() {
@@ -210,7 +219,7 @@ export class StreamingCache {
       this.foreign = others.filter(row => !othersGone.has(row));
       if (lost.length) index.remove(lost);
       if (updates.length) index.put(updates);
-      for (const name of [...orphans, ...lost.map(row => row.file)]) files.remove(name);
+      this.removeFiles([...orphans, ...lost.map(row => row.file)]);
       const lostRows = new Set(lost);
       const updated = new Map(updates.map(update => [keyOf(update), update]));
       const kept = rows.filter(row => !lostRows.has(row)).map(row => updated.get(keyOf(row)) ?? row);
@@ -237,14 +246,32 @@ export class StreamingCache {
     }
   }
 
+  /** Flushes any coalesced `playedAt` metadata updates to the index immediately. */
+  flush(): void {
+    clearTimeout(this.playedTimer);
+    this.playedTimer = undefined;
+    if (!this.dirtyPlayed.size) return;
+    const rows: CacheRow[] = [];
+    for (const key of this.dirtyPlayed) {
+      const row = this.rows.get(key);
+      if (row) rows.push(row);
+    }
+    this.dirtyPlayed.clear();
+    if (rows.length) this.ports.index.put(rows);
+  }
+
   /** Stops the fetches. Nothing half fetched is kept. */
   dispose(): void {
+    this.flush();
     this.disposed = true;
     this.markReady();
     this.stopNetwork?.();
     this.stopStreams?.();
     clearTimeout(this.settleTimer);
     clearTimeout(this.retryTimer);
+    clearTimeout(this.deletionTimer);
+    this.deletionTimer = undefined;
+    this.pendingDeletions.length = 0;
     for (const trackId of [...this.jobs.keys()]) this.cancel(trackId);
     for (const job of this.keeping) job.cancelled = true;
   }
@@ -336,7 +363,11 @@ export class StreamingCache {
       ? { ...row, track: { ...row.track, blocked } }
       : { ...row, blocked: blocked || undefined });
     if (!rows.length) return;
-    for (const row of rows) this.rows.set(keyOf(row), row);
+    for (const row of rows) {
+      const key = keyOf(row);
+      this.rows.set(key, row);
+      this.dirtyPlayed.delete(key);
+    }
     this.ports.index.put(rows);
     this.filesVersion += 1;
     this.changed();
@@ -380,7 +411,9 @@ export class StreamingCache {
     }
     const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
     const fresh: CacheRow = { ...row, descriptor: kept, checkedAt: this.now };
-    this.rows.set(keyOf(fresh), fresh);
+    const key = keyOf(fresh);
+    this.rows.set(key, fresh);
+    this.dirtyPlayed.delete(key);
     this.ports.index.put([fresh]);
     return { ...kept, url: this.ports.files.uri(row.file), expiresAt: farFuture };
   }
@@ -425,7 +458,9 @@ export class StreamingCache {
     const { files, index } = this.ports;
     const row = this.copies(trackId).find(copy => copy.fileId === stream.fileId && copy.descriptor.profile === stream.profile);
     if (!row || !files.exists(row.file)) return null;
-    this.rows.delete(keyOf(row));
+    const key = keyOf(row);
+    this.rows.delete(key);
+    this.dirtyPlayed.delete(key);
     index.remove([row]);
     this.pruneArt();
     this.changed([trackId]);
@@ -477,7 +512,11 @@ export class StreamingCache {
     for (const job of this.keeping) job.cancelled = true;
     const stale = [...this.rows.values()].filter(row => row.checkedAt !== 0).map(row => ({ ...row, checkedAt: 0 }));
     if (stale.length) {
-      for (const row of stale) this.rows.set(keyOf(row), row);
+      for (const row of stale) {
+        const key = keyOf(row);
+        this.rows.set(key, row);
+        this.dirtyPlayed.delete(key);
+      }
       this.ports.index.put(stale);
     }
     this.pump();
@@ -642,7 +681,9 @@ export class StreamingCache {
       track: track && job.blocked !== undefined ? { ...track, blocked: job.blocked } : track,
       ...(!track && (job.blocked ?? replaced.some(rowBlocked)) ? { blocked: true } : {}),
     };
-    this.rows.set(keyOf(row), row);
+    const key = keyOf(row);
+    this.rows.set(key, row);
+    this.dirtyPlayed.delete(key);
     this.ports.index.put([row]);
     this.failures.delete(trackId);
     for (const old of replaced) if (keyOf(old) === keyOf(row)) this.discard(old.file, trackId);
@@ -718,7 +759,9 @@ export class StreamingCache {
     if (row.fileId === descriptor.fileId && row.descriptor.profile === descriptor.profile) {
       const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
       const fresh = { ...row, descriptor: kept, checkedAt: this.now };
-      this.rows.set(keyOf(fresh), fresh);
+      const key = keyOf(fresh);
+      this.rows.set(key, fresh);
+      this.dirtyPlayed.delete(key);
       this.ports.index.put([fresh]);
     } else {
       // Forgotten rather than replaced in place: the track is then fetched like any other, while a player holding the old file plays on.
@@ -737,9 +780,17 @@ export class StreamingCache {
   /** Removes rows: the index first, so a crash leaves only files for the launch sweep. */
   private drop(rows: readonly CacheRow[], announce = true): void {
     if (!rows.length) return;
-    for (const row of rows) this.rows.delete(keyOf(row));
+    const held = inUse(this.outlook);
+    const toDelete: string[] = [];
+    for (const row of rows) {
+      const key = keyOf(row);
+      this.rows.delete(key);
+      this.dirtyPlayed.delete(key);
+      if (held.has(row.trackId)) this.retired.set(row.file, row.trackId);
+      else toDelete.push(row.file);
+    }
     this.ports.index.remove(rows);
-    for (const row of rows) this.discard(row.file, row.trackId);
+    this.removeFiles(toDelete);
     this.pruneArt();
     if (announce) this.changed(new Set(rows.map(row => row.trackId)));
   }
@@ -747,9 +798,10 @@ export class StreamingCache {
   /** Removes other accounts' rows and their files; no player here holds those. */
   private dropForeign(rows: readonly ForeignRow[]): void {
     if (!rows.length) return;
-    this.foreign = this.foreign.filter(row => !rows.includes(row));
+    const removed = new Set(rows);
+    this.foreign = this.foreign.filter(row => !removed.has(row));
     this.ports.index.removeOthers(rows);
-    for (const row of rows) this.ports.files.remove(row.file);
+    this.removeFiles(rows.map(row => row.file));
     this.pruneArt();
   }
 
@@ -763,7 +815,14 @@ export class StreamingCache {
     const rows = this.copies(trackId).map(row => ({ ...row, playedAt: this.now }));
     if (!rows.length) return;
     for (const row of rows) this.rows.set(keyOf(row), row);
-    this.ports.index.put(rows);
+    const delay = this.ports.markPlayedDelayMs ?? (this.ports.settleMs === 0 ? 0 : playedDelayMs);
+    if (delay <= 0) {
+      this.ports.index.put(rows);
+      return;
+    }
+    for (const row of rows) this.dirtyPlayed.add(keyOf(row));
+    clearTimeout(this.playedTimer);
+    this.playedTimer = setTimeout(() => this.flush(), delay);
   }
 
   /** Tells readers the cache changed and, with `trackIds`, that those tracks gained or lost their file. */
@@ -799,11 +858,47 @@ export class StreamingCache {
   /** Removes covers no row uses, sparing one a fetch is about to attach to its row. */
   private pruneArt(): void {
     const used = new Set([...this.rows.values(), ...this.jobs.values(), ...this.keeping, ...this.foreign].map(item => item.art));
+    const stale: string[] = [];
     for (const name of [...this.art]) {
       if (used.has(name)) continue;
       this.dropArt(name);
-      this.ports.files.remove(name);
+      stale.push(name);
     }
+    this.removeFiles(stale, name => !this.art.has(name) && !this.artFetches.has(name) && !this.isArtUsed(name));
+  }
+
+  private isArtUsed(name: string): boolean {
+    for (const row of this.rows.values()) if (row.art === name) return true;
+    for (const job of this.jobs.values()) if (job.art === name) return true;
+    for (const job of this.keeping) if (job.art === name) return true;
+    for (const row of this.foreign) if (row.art === name) return true;
+    return false;
+  }
+
+  /** Removes a small batch synchronously and yields between chunks for large evictions. */
+  private removeFiles(names: readonly string[], check?: (name: string) => boolean): void {
+    if (!names.length) return;
+    const immediate = Math.min(names.length, deleteChunk);
+    for (let i = 0; i < immediate; i++) this.ports.files.remove(names[i]!);
+    if (names.length <= deleteChunk) return;
+    for (let i = immediate; i < names.length; i++) {
+      const name = names[i]!;
+      this.pendingDeletions.push(check ? { name, check: () => check(name) } : { name });
+    }
+    this.drainDeletions();
+  }
+
+  private drainDeletions(): void {
+    if (this.disposed || this.deletionTimer !== undefined || !this.pendingDeletions.length) return;
+    this.deletionTimer = setTimeout(() => {
+      this.deletionTimer = undefined;
+      if (this.disposed) return;
+      const batch = this.pendingDeletions.splice(0, deleteChunk);
+      for (const entry of batch) {
+        if (!entry.check || entry.check()) this.ports.files.remove(entry.name);
+      }
+      if (this.pendingDeletions.length) this.drainDeletions();
+    }, 0);
   }
 }
 

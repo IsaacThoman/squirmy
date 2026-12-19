@@ -1,4 +1,5 @@
-import { LIKED_SONGS_ID, type LibraryItemsSort, type LibraryPinKind } from '@squirmy/contracts'
+import { LIKED_SONGS_ID } from '@squirmy/contracts/runtime'
+import type { LibraryItemsSort, LibraryPinKind } from '@squirmy/contracts'
 import type { LibraryItem } from './LibraryView'
 
 /**

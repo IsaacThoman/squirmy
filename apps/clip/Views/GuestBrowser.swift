@@ -43,7 +43,7 @@ private struct MiniContent: View {
   @Environment(\.dynamicTypeSize) private var type
 
   var body: some View {
-    let track = client.summary(live.state.current)
+    let track = client.currentSummary
     let title = track?.title ?? (live.state.current == nil ? "Not Playing" : "")
     let detail = client.confirmation ?? track?.artistCredit
     HStack(spacing: 0) {
@@ -105,6 +105,7 @@ struct JamHome: View {
   let expand: (JamPlayerPage) -> Void
   let browse: (JamPage?) -> Void
   @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var trackStore: JamTrackStore
   @Environment(\.dynamicTypeSize) private var type
 
   private var upcoming: [QueueEntry] {
@@ -115,7 +116,7 @@ struct JamHome: View {
   private var albums: [AlbumRef] {
     var seen = Set<String>()
     return ([live.state.current].compactMap { $0 } + upcoming)
-      .compactMap { client.summary($0)?.album }
+      .compactMap { trackStore.summary($0)?.album }
       .filter { seen.insert($0.id).inserted }
   }
 
@@ -171,7 +172,7 @@ struct JamHome: View {
             }
             .padding(.bottom, 3)
             ForEach(next) { entry in
-              let track = client.summary(entry)
+              let track = trackStore.summary(entry)
               HStack(spacing: 0) {
                 Button { client.send(.playQueueEntry(entryId: entry.id)) } label: {
                   HStack(spacing: 12) {

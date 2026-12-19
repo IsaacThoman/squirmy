@@ -124,7 +124,7 @@ export function mixCoverName(name: string, custom = false): string {
 // ---------------------------------------------------------------------------
 
 /** Precomputed sRGB byte (0–255) to linear light table, avoiding `Math.pow` per pixel. */
-const srgbLinearLut = new Float64Array(256)
+export const srgbLinearLut = new Float64Array(256)
 for (let i = 0; i < 256; i++) {
   const c = i / 255
   srgbLinearLut[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4

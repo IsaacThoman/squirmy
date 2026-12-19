@@ -78,6 +78,8 @@ export class OutputChain {
   private limiter: AudioNode | null = null
   private limiterState: 'loading' | 'ready' | 'none' = 'none'
   private mode: 'dry' | 'graphic' | 'parametric' = 'dry'
+  private graphicConnected = false
+  private graphicRetireTimer: ReturnType<typeof setTimeout> | null = null
   private parametric: ParametricBranch | null = null
   private parametricKey: string | null = null
   private readonly retiring = new Set<RetiringBranch>()
@@ -92,6 +94,7 @@ export class OutputChain {
     this.wet.gain.value = 0
     this.input.connect(this.dry).connect(this.bus)
     // A context without filters (a test's) plays without the equalizer.
+    // The 10-band graphic branch stays disconnected while dry/parametric so Web Audio skips it.
     const filters = typeof context.createBiquadFilter === 'function'
     this.preamp = filters ? context.createGain() : null
     this.filters = filters ? EQ_BANDS.map(frequency => {
@@ -102,11 +105,6 @@ export class OutputChain {
       filter.gain.value = 0
       return filter
     }) : []
-    if (this.preamp) {
-      let previous: AudioNode = this.input.connect(this.preamp)
-      for (const filter of this.filters) previous = previous.connect(filter)
-      previous.connect(this.wet).connect(this.bus)
-    }
     this.analyser = typeof context.createAnalyser === 'function' ? context.createAnalyser() : null
     if (this.analyser) {
       this.analyser.fftSize = ANALYSER_FFT_SIZE
@@ -167,6 +165,7 @@ export class OutputChain {
       this.filters.forEach((filter, index) => setParam(filter.gain, curve.bandsDb[index] ?? 0, now, glide))
       setParam(this.preamp.gain, 10 ** (resolvePreampDb(curve, sampleRate) / 20), now, glide)
       if (this.mode === 'graphic') return
+      this.connectGraphic()
       if (this.mode === 'parametric') this.retireParametric(now)
       else fade(this.dry.gain, 0, now)
       fade(this.wet.gain, 1, now)
@@ -194,7 +193,7 @@ export class OutputChain {
 
     const branch = this.buildParametricBranch(active, preampGainDb, sampleRate)
     if (this.mode === 'parametric') this.retireParametric(now)
-    else if (this.mode === 'graphic') fade(this.wet.gain, 0, now)
+    else if (this.mode === 'graphic') this.retireGraphic(now)
     else fade(this.dry.gain, 0, now)
     fade(branch.wet.gain, 1, now)
     this.parametric = branch
@@ -210,6 +209,11 @@ export class OutputChain {
 
   dispose(): void {
     this.disposed = true
+    if (this.graphicRetireTimer !== null) {
+      clearTimeout(this.graphicRetireTimer)
+      this.graphicRetireTimer = null
+    }
+    this.graphicConnected = false
     for (const entry of this.retiring) {
       clearTimeout(entry.timer)
       this.disconnectBranch(entry.branch)
@@ -225,11 +229,46 @@ export class OutputChain {
 
   private fadeToDry(now: number): void {
     if (this.mode === 'dry') return
-    if (this.mode === 'graphic') fade(this.wet.gain, 0, now)
+    if (this.mode === 'graphic') this.retireGraphic(now)
     else this.retireParametric(now)
     // A linear ramp ends on its value exactly: dry at 1 and wet at 0 are the entry's samples untouched.
     fade(this.dry.gain, 1, now)
     this.mode = 'dry'
+  }
+
+  private connectGraphic(): void {
+    if (this.graphicRetireTimer !== null) {
+      clearTimeout(this.graphicRetireTimer)
+      this.graphicRetireTimer = null
+    }
+    if (this.graphicConnected || !this.preamp) return
+    let previous: AudioNode = this.input.connect(this.preamp)
+    for (const filter of this.filters) previous = previous.connect(filter)
+    previous.connect(this.wet).connect(this.bus)
+    this.graphicConnected = true
+  }
+
+  private retireGraphic(now: number): void {
+    fade(this.wet.gain, 0, now)
+    if (!this.graphicConnected) return
+    if (this.graphicRetireTimer !== null) clearTimeout(this.graphicRetireTimer)
+    this.graphicRetireTimer = setTimeout(() => {
+      this.graphicRetireTimer = null
+      this.disconnectGraphic()
+    }, RETIRE_MS)
+  }
+
+  private disconnectGraphic(): void {
+    if (!this.graphicConnected || !this.preamp) return
+    this.graphicConnected = false
+    try {
+      this.input.disconnect(this.preamp)
+    } catch {
+      // Already disconnected (e.g. during dispose).
+    }
+    this.preamp.disconnect()
+    for (const filter of this.filters) filter.disconnect()
+    this.wet.disconnect()
   }
 
   private buildParametricBranch(filters: readonly ParametricFilter[], preampGainDb: number, sampleRate: number): ParametricBranch {

@@ -1,0 +1,3 @@
+CREATE INDEX IF NOT EXISTS "media_files_embedded_art" ON "media_files" USING btree ("embedded_art_asset_id") WHERE "media_files"."embedded_art_asset_id" is not null;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "media_files_loudness_due" ON "media_files" USING btree ("added_at") WHERE ("media_files"."loudness_lufs" is null or "media_files"."decoded_frames" is null or "media_files"."decoded_rate" is null) and "media_files"."probe_error" is null and "media_files"."missing_since" is null and "media_files"."probe_stage" >= 1;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "plays_user_recording" ON "plays" USING btree ("user_id","recording_id","started_at" DESC NULLS LAST) WHERE not skipped;

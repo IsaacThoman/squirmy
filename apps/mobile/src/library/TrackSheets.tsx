@@ -1,5 +1,6 @@
 import { fileSection, plural } from '@squirmy/client-core';
-import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
+import type { Artwork, PlaylistSummary, TrackSummary as Track } from '@squirmy/contracts';
+import { PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';

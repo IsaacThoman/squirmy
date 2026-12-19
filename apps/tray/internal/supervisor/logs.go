@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 const (
 	defaultRingCapacity = 2000
 	maxLogFileSize      = 10 * 1024 * 1024 // 10 MiB
+	logWriterBufSize    = 16 * 1024        // 16 KiB
+	logFlushInterval    = 250 * time.Millisecond
 )
 
 // LogEntry represents a single structured log line emitted by any managed component.
@@ -27,14 +30,19 @@ type LogEntry struct {
 
 // LogStore maintains a rolling in-memory ring buffer, a rotating log file, and live subscribers.
 type LogStore struct {
-	mu       sync.Mutex
-	entries  []LogEntry
-	capacity int
-	nextSeq  uint64
-	logsDir  string
-	file     *os.File
-	fileSize int64
-	subs     map[chan LogEntry]struct{}
+	mu         sync.Mutex
+	entries    []LogEntry
+	head       int
+	count      int
+	capacity   int
+	nextSeq    uint64
+	logsDir    string
+	file       *os.File
+	writer     *bufio.Writer
+	fileSize   int64
+	flushTimer *time.Timer
+	closed     bool
+	subs       map[chan LogEntry]struct{}
 }
 
 // NewLogStore creates a rolling LogStore backed by logsDir (if non-empty).
@@ -43,7 +51,7 @@ func NewLogStore(logsDir string, capacity int) *LogStore {
 		capacity = defaultRingCapacity
 	}
 	ls := &LogStore{
-		entries:  make([]LogEntry, 0, capacity),
+		entries:  make([]LogEntry, capacity),
 		capacity: capacity,
 		logsDir:  logsDir,
 		subs:     make(map[chan LogEntry]struct{}),
@@ -69,11 +77,12 @@ func (l *LogStore) Append(source, message string) {
 		Source:    source,
 		Message:   msg,
 	}
-	if len(l.entries) >= l.capacity {
-		copy(l.entries, l.entries[1:])
-		l.entries[len(l.entries)-1] = entry
+	if l.count < l.capacity {
+		l.entries[(l.head+l.count)%l.capacity] = entry
+		l.count++
 	} else {
-		l.entries = append(l.entries, entry)
+		l.entries[l.head] = entry
+		l.head = (l.head + 1) % l.capacity
 	}
 	l.writeFileLocked(entry)
 
@@ -96,9 +105,29 @@ func (l *LogStore) List(source string, limit int) []LogEntry {
 	if filter == "all" {
 		filter = ""
 	}
-	out := make([]LogEntry, 0, len(l.entries))
-	for _, e := range l.entries {
-		if filter != "" && e.Source != filter {
+	if l.count == 0 {
+		return []LogEntry{}
+	}
+	if filter == "" {
+		n := l.count
+		startOffset := 0
+		if limit > 0 && n > limit {
+			startOffset = n - limit
+			n = limit
+		}
+		out := make([]LogEntry, n)
+		start := (l.head + startOffset) % l.capacity
+		first := copy(out, l.entries[start:min(l.capacity, start+n)])
+		if first < n {
+			copy(out[first:], l.entries[:n-first])
+		}
+		return out
+	}
+
+	out := make([]LogEntry, 0, l.count)
+	for i := 0; i < l.count; i++ {
+		e := l.entries[(l.head+i)%l.capacity]
+		if e.Source != filter {
 			continue
 		}
 		out = append(out, e)
@@ -128,13 +157,23 @@ func (l *LogStore) Unsubscribe(ch chan LogEntry) {
 	l.mu.Unlock()
 }
 
-// Close closes the underlying log file.
+// Flush writes any buffered log lines to disk.
+func (l *LogStore) Flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flushLocked()
+}
+
+// Close flushes buffered logs and closes the underlying log file.
 func (l *LogStore) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
+	l.flushLocked()
 	if l.file != nil {
 		_ = l.file.Close()
 		l.file = nil
+		l.writer = nil
 	}
 }
 
@@ -156,27 +195,83 @@ func (l *LogStore) openLogFileLocked() {
 		l.fileSize = st.Size()
 	}
 	l.file = f
+	l.writer = bufio.NewWriterSize(f, logWriterBufSize)
+}
+
+func (l *LogStore) flushFromTimer() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flushLocked()
+}
+
+func (l *LogStore) flushLocked() {
+	l.stopFlushTimerLocked()
+	if l.writer != nil && l.writer.Buffered() > 0 {
+		_ = l.writer.Flush()
+	}
+}
+
+func (l *LogStore) stopFlushTimerLocked() {
+	if l.flushTimer != nil {
+		l.flushTimer.Stop()
+		l.flushTimer = nil
+	}
 }
 
 func (l *LogStore) writeFileLocked(e LogEntry) {
-	if l.file == nil {
+	if l.writer == nil {
 		return
 	}
-	line := fmt.Sprintf("%s [%s] %s\n", e.Timestamp.Format(time.RFC3339), e.Source, e.Message)
-	n, err := l.file.WriteString(line)
+	var tsBuf [32]byte
+	ts := e.Timestamp.AppendFormat(tsBuf[:0], time.RFC3339)
+	n, err := l.writer.Write(ts)
+	written := n
+	if err == nil {
+		n, err = l.writer.WriteString(" [")
+		written += n
+	}
+	if err == nil {
+		n, err = l.writer.WriteString(e.Source)
+		written += n
+	}
+	if err == nil {
+		n, err = l.writer.WriteString("] ")
+		written += n
+	}
+	if err == nil {
+		n, err = l.writer.WriteString(e.Message)
+		written += n
+	}
+	if err == nil {
+		err = l.writer.WriteByte('\n')
+		if err == nil {
+			written++
+		}
+	}
+	l.fileSize += int64(written)
 	if err != nil {
+		l.flushLocked()
 		return
 	}
-	l.fileSize += int64(n)
 	if l.fileSize >= maxLogFileSize {
+		l.flushLocked()
 		_ = l.file.Close()
 		l.file = nil
+		l.writer = nil
 		cur := filepath.Join(l.logsDir, "squirmy-tray.log")
 		prev := filepath.Join(l.logsDir, "squirmy-tray.log.1")
 		_ = os.Remove(prev)
 		_ = os.Rename(cur, prev)
 		l.fileSize = 0
 		l.openLogFileLocked()
+		return
+	}
+	if strings.HasPrefix(e.Message, "ERROR:") {
+		l.flushLocked()
+		return
+	}
+	if l.writer.Buffered() > 0 && l.flushTimer == nil && !l.closed {
+		l.flushTimer = time.AfterFunc(logFlushInterval, l.flushFromTimer)
 	}
 }
 

@@ -41,12 +41,18 @@ final class LatencyTests: XCTestCase {
       harness.run(seconds: 3 + latency + 1)
 
       let label = "\(route) \(Int(latency * 1000)) ms, \(told ? "told" : "not told")"
+      let whole = decodeFile(url)
+      XCTAssertTrue(heardWhole(whole, harness), "\(label): the song was not heard whole")
       if told {
-        XCTAssertTrue(heardWhole(decodeFile(url), harness), "\(label): the song was not heard whole")
         XCTAssertLessThanOrEqual(harness.output.starved, afterTheEnd(latency), "\(label): the output took frames that were not queued")
+        // Pure loading silence ahead of the playhead is flushed when real PCM arrives, so the
+        // song starts right at ~0.5 s rather than delayed by `silenceLead` (60 ms + latency).
+        let first = try XCTUnwrap(firstFrame(of: whole, in: harness.output.heard), "\(label): song never heard")
+        XCTAssertEqual(first, Int(frames(0.5)), accuracy: Int(frames(0.025)), "\(label): song waited behind loading silence lead")
       } else {
-        // As it was: the start lands inside what the route has taken already, and is lost.
-        XCTAssertFalse(heardWhole(decodeFile(url), harness), "\(label): expected the song's start to be lost")
+        // Without route latency, the route still starves during loading silence even though
+        // flushing the silence lead starts the song whole once bytes arrive.
+        XCTAssertGreaterThan(harness.output.starved, afterTheEnd(latency), "\(label): expected loading silence to starve without route latency")
       }
     }
   }

@@ -1,6 +1,6 @@
 import { albumPresentation, explicitBlocked, searchKey, type SearchItem } from '@squirmy/client-core';
 import { useQueryClient } from '@tanstack/react-query';
-import { useMemo, useSyncExternalStore } from 'react';
+import { useDeferredValue, useMemo, useSyncExternalStore } from 'react';
 import { useAvailability, useDownloadManager, useKeptCollections } from '../downloads/DownloadsProvider';
 import { useLibraryStore } from '../library-store/hooks';
 import { useShownSubscription } from '../screenVisibility';
@@ -22,10 +22,12 @@ export function useLocalSearch(text: string, scope: 'all' | 'library', enabled: 
   const queryClient = useQueryClient();
   const manager = useDownloadManager();
   const cache = useStreamingCache();
-  const { canPlay, offline, viewer } = useAvailability();
-  const kept = useKeptCollections();
-  const term = searchKey(text);
+  const rawTerm = enabled ? searchKey(text) : '';
+  const deferredTerm = useDeferredValue(rawTerm);
+  const term = rawTerm ? deferredTerm : '';
   const active = enabled && Boolean(term);
+  const { canPlay, offline, viewer } = useAvailability(active);
+  const kept = useKeptCollections(active);
   const library = useLibraryStore();
   const store = active ? library : null;
   const version = useSyncExternalStore(useShownSubscription(store?.subscribe ?? noSubscription), store?.getVersion ?? noVersion);

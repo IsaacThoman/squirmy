@@ -139,6 +139,39 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
   const entries = new Entries(previous)
   const ops: QueueOp[] = []
   let inlined = 0
+  let minBytes = 2
+  const accountOp = (op: QueueOp): boolean => {
+    if (op.op === 'permute') {
+      if (op.from.length > limits.permute) return false
+      minBytes += op.from.length * 2
+    } else if (op.op === 'splice') {
+      for (let i = 0; i < op.insert.length; i += 1) {
+        const item = op.insert[i]!
+        if (typeof item === 'string') {
+          minBytes += item.length + 2
+        } else if ('ref' in item) {
+          minBytes += item.ref.length + 9
+        } else {
+          inlined += 1
+          minBytes += item.id.length + item.trackId.length + 20
+        }
+        if (inlined > limits.inline || minBytes > limits.bytes) return false
+      }
+    } else if (op.op === 'removeIds') {
+      for (let i = 0; i < op.ids.length; i += 1) {
+        minBytes += op.ids[i]!.length + 2
+        if (minBytes > limits.bytes) return false
+      }
+    } else if (op.op === 'patch') {
+      if ('ref' in op.entry) {
+        minBytes += op.entry.ref.length + 9
+      } else {
+        inlined += 1
+        minBytes += op.entry.id.length + op.entry.trackId.length + 20
+      }
+    }
+    return inlined <= limits.inline && minBytes <= limits.bytes
+  }
   for (const list of LISTS) {
     const before: readonly Item[] = previous[list]
     const after: readonly Item[] = next[list]
@@ -146,24 +179,21 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
     // Applied as they are made, with the same resolver the client uses, so what a ref
     // names and what still needs a patch are what the client will see.
     let copy: Item[] | undefined
-    const push = (op: QueueOp) => {
+    const push = (op: QueueOp): boolean => {
+      if (!accountOp(op)) return false
       copy = applyOp(op, before, entries, copy)!
       ops.push(op)
-      if (op.op === 'splice') inlined += op.insert.filter(item => typeof item !== 'string' && !('ref' in item)).length
-      if (op.op === 'patch' && !('ref' in op.entry)) inlined += 1
+      return true
     }
     for (const op of reshape(list, before, after, entries)) {
-      if (op.op === 'permute' && op.from.length > limits.permute) return null
-      push(op)
-      if (inlined > limits.inline) return null
+      if (!push(op)) return null
     }
     if (list !== 'playOrder') {
       for (let at = 0; at < after.length; at += 1) {
         const want = after[at] as QueueEntry
         const have = (copy ?? before)[at] as QueueEntry
         if (have !== want && !sameEntry(have, want)) {
-          push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | { ref: string } })
-          if (inlined > limits.inline) return null
+          if (!push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | { ref: string } })) return null
         }
       }
     }
@@ -264,7 +294,12 @@ function keyOf(item: Item): string {
 
 /** Same fields with the same values; a field left out equals one that is undefined. */
 function sameEntry(a: QueueEntry, b: QueueEntry): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof QueueEntry)[])
-  for (const key of keys) if (a[key] !== b[key]) return false
-  return true
+  return a.id === b.id
+    && a.trackId === b.trackId
+    && a.albumId === b.albumId
+    && a.durationMs === b.durationMs
+    && a.state === b.state
+    && a.addedBy === b.addedBy
+    && a.blocked === b.blocked
+    && a.autoplay === b.autoplay
 }
