@@ -199,7 +199,7 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 
 **Web**
 
-- On wide screens a collapsible sidebar and a queue panel frame the main view above the player bar. Phones keep Home, Library and Search below the mini-player, with other destinations in a drawer.
+- On wide screens a collapsible sidebar frames the main view above the player bar, with Now Playing holding lyrics and the queue. Phones keep Home, Library and Search below the mini-player, with other destinations in a drawer.
 - Library: a combined view with sorting, a grid or list, and search within it. Filter chips narrow the view to playlists, mixes, albums, artists or songs.
 - On this server: all of the server's music in the Library's view (albums, artists, songs), from Home's Recently added.
 - Search: a search page, and a quick search dialog from any page.

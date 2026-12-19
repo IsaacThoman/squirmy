@@ -286,9 +286,9 @@ await step('the queue shows fetching as loading, on the current song only', asyn
   await button('Play & more', page.getByRole('main')).click()
   await page.getByRole('menuitem', { name: 'Play', exact: true }).click()
   await button('Queue').click()
-  const queue = page.getByRole('complementary', { name: 'Queue' })
-  const upNext = queue.getByRole('region', { name: /^(Continue Playing|Up Next)$/ })
-  await queue.getByRole('region', { name: 'Now playing' }).getByRole('status', { name: 'Loading' }).waitFor({ timeout: 30_000 })
+  const queue = page.getByRole('dialog', { name: 'Now Playing' })
+  const upNext = queue.getByRole('region', { name: /^(Continue Playing|Up Next|Next from:)/ })
+  await queue.getByRole('button', { name: 'Pause' }).getByRole('status', { name: 'Loading' }).waitFor({ timeout: 30_000 })
   const rows = await upNext.getByRole('listitem').count()
   check('the current song shows the loading spinner', true)
   check('upcoming songs show nothing special', !(await upNext.getByRole('status').count()) && !(await upNext.getByText(/Preparing|on demand/).count()), `${rows} rows`)
@@ -296,16 +296,15 @@ await step('the queue shows fetching as loading, on the current song only', asyn
   const ahead = album.tracks.slice(0, 6)
   const jobs = await until(async () => (await get('/admin/acquisition/jobs?limit=50')).items, items => items.filter(job => ahead.some(track => track.id === job.trackId)).length === ahead.length, 30_000, 1000)
   check('and those are being fetched behind it', true, `${jobs.length} jobs`)
-  // On a phone the queue is a pane of Now Playing.
   await shoot('queue-loading', async () => {
-    const phone = page.viewportSize().width < 768
-    if (phone && !(await button('Hide queue').isVisible())) {
-      await page.getByRole('button', { name: /^Open Now Playing, / }).click()
-      await button('Show queue').click()
-    }
-    if (!phone && !(await queue.isVisible())) {
-      if (await button('Close Now Playing').isVisible()) await button('Close Now Playing').click()
-      await button('Queue').click()
+    if (!(await button('Hide queue').isVisible())) {
+      const phone = page.viewportSize().width < 768
+      if (phone) {
+        await page.getByRole('button', { name: /^Open Now Playing, / }).click()
+        await button('Show queue').click()
+      } else {
+        await button('Queue').click()
+      }
     }
   })
 })

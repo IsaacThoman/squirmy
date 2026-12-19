@@ -11,7 +11,7 @@ let lastUsed: Selection | null = null
 /** Keys the focused element uses itself: typing, menus, dialogs. A selection leaves them alone. */
 const ownsKeys = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="menu"], [role="menuitem"], [role="listbox"], [role="combobox"], [role="dialog"]:not([data-player-keys]), [role="alertdialog"]'
 /** Presses there do not end a selection: its bar, and the menus and dialogs that act on it. */
-const keepsSelection = '[data-selection-bar], [data-radix-popper-content-wrapper], [role="menu"], [role="dialog"], [role="alertdialog"]'
+const keepsSelection = '[data-selection-bar], [data-radix-popper-content-wrapper], [role="menu"], [role="dialog"]:not([data-player-keys]), [role="alertdialog"]'
 
 /** ⌘ on a Mac, Ctrl elsewhere: the key that adds a row to the selection and picks all. */
 export const commandKey = (event: { metaKey: boolean; ctrlKey: boolean }) => (isApple ? event.metaKey : event.ctrlKey)
@@ -70,7 +70,6 @@ export function useListSelection(keys: readonly string[], list: RefObject<HTMLEl
       lastUsed = selection
       selection.selectAll()
     } else if (event.key === 'Escape' && selection.size) {
-      // Before anything around the list (the floating queue) takes Escape to close.
       event.preventDefault()
       selection.clear()
     }
@@ -90,12 +89,23 @@ export function useListSelection(keys: readonly string[], list: RefObject<HTMLEl
         selection.clear()
       }
     }
+    const onCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !selection.size || lastUsed !== selection || event.defaultPrevented) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest(ownsKeys)) return
+      const dialog = target?.closest('[role="dialog"]')
+      if (dialog && !dialog.contains(list.current)) return
+      // Clear a queue selection inside Now Playing before Radix's capture-phase Escape closes the dialog.
+      event.preventDefault()
+      event.stopPropagation()
+      selection.clear()
+    }
     const onPointerDown = (event: PointerEvent) => {
       if (!selection.size) return
       const target = event.target instanceof Element ? event.target : null
       if (!target || list.current?.contains(target) || target.closest(keepsSelection)) return
       const dropTarget = target.closest('[data-drop-target]')
-      // An outer drop target (the queue panel) contains its own lists: clicking outside a list inside it clears its selection.
+      // An outer drop target (the queue) contains its own lists: clicking outside a list inside it clears its selection.
       if (dropTarget && !(list.current && dropTarget.contains(list.current))) return
       selection.clear()
     }
@@ -104,10 +114,12 @@ export function useListSelection(keys: readonly string[], list: RefObject<HTMLEl
       if (lastUsed && lastUsed !== selection) lastUsed.clear()
       lastUsed = selection
     })
+    window.addEventListener('keydown', onCaptureKeyDown, { capture: true })
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('pointerdown', onPointerDown)
     return () => {
       unsubscribe()
+      window.removeEventListener('keydown', onCaptureKeyDown, { capture: true })
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown)
       if (lastUsed === selection) lastUsed = null

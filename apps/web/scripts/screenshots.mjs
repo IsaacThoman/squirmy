@@ -204,8 +204,8 @@ const shots = [
   { name: 'library-playlists', path: '/library?filter=playlists' },
   { name: 'wantlist', path: '/wantlist' },
   { name: 'add-music', path: '/imports' },
-  // The player: the queue beside the page, Now Playing with its art and its lyrics.
-  { name: 'queue', path: album, click: 'Queue' },
+  // The player: Now Playing with its art, queue and lyrics.
+  { name: 'queue', path: album, click: 'Queue', wait: 900 },
   { name: 'now-playing', path: '/', click: 'Open Now Playing', wait: 900 },
   { name: 'now-playing-lyrics', path: '/', click: 'Lyrics', wait: 900 },
   // Settings, every section; Appearance in the default and another color theme.
@@ -229,7 +229,7 @@ const shots = [
   // A small laptop.
   ...Object.entries(musicPages).map(([name, path]) => ({ name, path, width: 1024, height: 768, wait: 1200 })),
   { name: 'home-folded', path: '/', folded: true, width: 1024, height: 768 },
-  { name: 'queue', path: album, click: 'Queue', width: 1024, height: 768 },
+  { name: 'queue', path: album, click: 'Queue', width: 1024, height: 768, wait: 900 },
   { name: 'now-playing', path: '/', click: 'Open Now Playing', width: 1024, height: 768, wait: 900 },
   { name: 'now-playing-lyrics', path: '/', click: 'Lyrics', width: 1024, height: 768, wait: 900 },
   { name: 'settings-playback', path: '/settings/playback', width: 1024, height: 768 },

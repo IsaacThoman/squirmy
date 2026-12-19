@@ -27,7 +27,7 @@ describe('a host’s shared queue', () => {
       queue: [],
     })))
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
-    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next in queue' })
     expect(within(next).queryByTitle('Added by Alex Kim')).toBeNull()
     expect(within(next).getAllByTitle('Added by Sam').length).toBeGreaterThan(0)
