@@ -3,6 +3,8 @@
   const MAX_LOGS = 200;
   let logs = [];
   let logsLoaded = false;
+  let logsFetchSeq = 0;
+  let recoveryVisible = false;
   let redirected = false;
 
   function safeNextPath() {
@@ -14,7 +16,7 @@
   const nextPath = safeNextPath();
 
   const STATE_META = {
-    starting_pg: ['Starting embedded PostgreSQL…', 'badge-boot', 'Initializing local database…'],
+    starting_pg: ['Starting database…', 'badge-boot', 'Initializing local database…'],
     starting_server: ['Starting Squirmy server…', 'badge-boot', 'Launching server and waiting for readiness…'],
     stopping: ['Stopping…', 'badge-stop', 'Shutting down Squirmy cleanly…'],
     running: ['Running', 'badge-ok', 'Squirmy is ready. Opening now…'],
@@ -39,16 +41,18 @@
   }
 
   async function loadRecentLogs() {
-    if (logsLoaded) return;
-    logsLoaded = true;
+    const seq = ++logsFetchSeq;
+    renderLogs();
     try {
       const res = await fetch('/api/logs?source=all&limit=200', { credentials: 'same-origin' });
-      if (!res.ok) return;
+      if (!res.ok || seq !== logsFetchSeq) return;
       const data = await res.json();
+      if (seq !== logsFetchSeq) return;
+      logsLoaded = true;
       logs = Array.isArray(data.items) ? data.items.slice(-MAX_LOGS) : [];
       renderLogs();
     } catch {
-      logsLoaded = false;
+      // Keep any logs already received via SSE visible.
     }
   }
 
@@ -73,6 +77,7 @@
     if (snap.state === 'running' && url) {
       openBtn.href = url;
       openBtn.classList.remove('hidden');
+      recoveryVisible = false;
       $('recovery').classList.add('hidden');
       if (!redirected) {
         redirected = true;
@@ -83,8 +88,16 @@
 
     openBtn.classList.add('hidden');
     const showRecovery = snap.state === 'error' || snap.state === 'stopped';
+    const wasVisible = recoveryVisible;
+    recoveryVisible = showRecovery;
     $('recovery').classList.toggle('hidden', !showRecovery);
-    if (showRecovery) loadRecentLogs();
+    if (showRecovery) {
+      if (!wasVisible || !logsLoaded) {
+        loadRecentLogs();
+      } else {
+        renderLogs();
+      }
+    }
   }
 
   async function postAction(path) {
