@@ -80,12 +80,35 @@ struct EqualizerRecord: Record {
  */
 public class AudioEngineModule: Module {
   private var listener: UUID?
+  private var publishing = false
+
+  private func publish(_ enabled: Bool) {
+    guard publishing != enabled else { return }
+    publishing = enabled
+    let meter = SharedEngine.shared.spectrum
+    if enabled { meter.beginObserving(visualizer: true) } else { meter.endObserving(visualizer: true) }
+  }
 
   public func definition() -> ModuleDefinition {
     Name("SquirmyAudioEngine")
 
     View(PlayingBarsView.self)
     View(EqualizerPlot.self)
+    View(VisualizerView.self) {
+      Prop("scene") { (view: VisualizerView, scene: VisualizerScene?) in
+        view.scene = scene ?? VisualizerScene()
+      }
+      Prop("cover") { (view: VisualizerView, rgba: [Int]?) in
+        view.cover = rgba?.count == 4096 ? rgba?.map { UInt8(clamping: $0) } : nil
+      }
+    }
+
+    Function("setVisualizerPublishing") { (enabled: Bool) in self.publish(enabled) }
+    Function("readVisualizer") { () -> [Double]? in
+      guard self.publishing else { return nil }
+      return SharedEngine.shared.spectrum.visualizerFrame(at: ProcessInfo.processInfo.systemUptime)?.summary
+    }
+    Function("setRemoteVisualizer") { (values: [Double]?) in RemoteVisualizer.shared.set(values) }
 
     Events("status", "ended", "error", "interrupted", "resumed", "log", "cacheComplete", "cacheDropped")
 
@@ -106,6 +129,8 @@ public class AudioEngineModule: Module {
     }
 
     OnDestroy {
+      self.publish(false)
+      RemoteVisualizer.shared.set(nil)
       if let listener = self.listener { SharedEngine.shared.removeListener(listener) }
     }
 

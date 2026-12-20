@@ -83,6 +83,8 @@ vi.mock('../player/engine/output', () => ({
   useCrossfadeSetting: () => [0, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
+vi.mock('../../modules/audio-engine', () => ({ nativeVisualizer: () => true }));
+vi.mock('../player/visualizerSettings', () => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false }) }));
 vi.mock('./idleReturn', () => ({
   idleReturnLabel: 'Return to Now Playing',
   idleReturnNote: '',

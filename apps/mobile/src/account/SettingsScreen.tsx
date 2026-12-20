@@ -5,6 +5,8 @@ import { useCrossfadeAvailable, useEqualizerAvailable } from '../playback';
 import { crossfadeOptions } from '../player/engine/crossfade';
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting } from '../player/engine/output';
+import { nativeVisualizer } from '../../modules/audio-engine';
+import { setVisualizerSettings, useVisualizerSettings } from '../player/visualizerSettings';
 import { setShowTransportModes, useShowTransportModes } from '../player/transportModes';
 import { useAccount } from './AccountProvider';
 import { ActionItem, NavigationItem, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
@@ -29,6 +31,8 @@ export function SettingsScreen() {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
   const showTransportModes = useShowTransportModes();
+  const visualizer = useVisualizerSettings();
+  const visualizerAvailable = !!nativeVisualizer();
   const scrobblingValue = scrobblingSummary([screen.listenBrainz, screen.lastFm], screen.scrobbleEnabled, Boolean(screen.scrobblingFailure), screen.scrobblingLoaded);
   const showPlayback = Boolean(settings || equalizerAvailable || crossfadeAvailable);
   const accountError = screen.errors.privacy ?? screen.errors.listenbrainz ?? screen.errors.lastfm;
@@ -57,6 +61,10 @@ export function SettingsScreen() {
     <SettingsSection title="Now Playing">
       <SwitchItem headline="Show shuffle and repeat" icon="shuffle" supporting="On Now Playing beside previous and next"
         value={showTransportModes} onChange={setShowTransportModes} />
+      {visualizerAvailable && <SwitchItem headline="Liquid Aura background" icon="sparkles" supporting="Move the cover colors with the music"
+        value={visualizer.backdrop} onChange={backdrop => setVisualizerSettings({ backdrop })} />}
+      {visualizerAvailable && <SwitchItem headline="Landscape visualizer" icon="waveform" supporting="Open the visualizer when you turn your device sideways"
+        value={visualizer.landscape} onChange={landscape => setVisualizerSettings({ landscape })} />}
     </SettingsSection>
 
     <SettingsSection title="General" error={screen.errors.library}>

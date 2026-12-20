@@ -17,6 +17,7 @@ const harness = vi.hoisted(() => ({
   equalizerAvailable: true,
   createProfile: vi.fn(),
   crossfadeAvailable: true,
+  visualizerAvailable: true,
   push: vi.fn(),
   settingsScreen: {
     isAdmin: false,
@@ -44,6 +45,7 @@ const harness = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('../../modules/audio-engine', () => ({ nativeVisualizer: () => harness.visualizerAvailable }));
 vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: vi.fn() }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock('react-native', () => ({
@@ -89,6 +91,7 @@ vi.mock('../player/engine/output', () => ({
   useEqualizerSetting: () => [{ preset: 'flat', custom: { bandsDb: [], preampDb: null } }, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
+vi.mock('../player/visualizerSettings', () => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false, landscape: false }) }));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat',
   transportModesSupporting: 'Show shuffle and repeat controls on Now Playing', useShowTransportModes: () => false,
@@ -191,6 +194,7 @@ beforeEach(() => {
   harness.passkeysAvailable = true;
   harness.equalizerAvailable = true;
   harness.crossfadeAvailable = true;
+  harness.visualizerAvailable = true;
   harness.push.mockReset();
   harness.settingsScreen.isAdmin = true;
   harness.settingsScreen.settings = fullSettings;
@@ -205,6 +209,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', () => {
+  it('only offers the visualizer settings when the native renderer is installed', () => {
+    const root = render(<SettingsScreen />);
+    expect(screen.getByText('Liquid Aura background')).toBeTruthy();
+    expect(screen.getByText('Landscape visualizer')).toBeTruthy();
+    harness.visualizerAvailable = false;
+    root.rerender(<SettingsScreen />);
+    expect(screen.queryByText('Liquid Aura background')).toBeNull();
+    expect(screen.queryByText('Landscape visualizer')).toBeNull();
+  });
+
   it('hides Equalizer on root and shows an unavailable page when playback has no equalizer', () => {
     harness.equalizerAvailable = false;
     const root = render(<SettingsScreen />);

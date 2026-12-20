@@ -74,6 +74,94 @@ final class SpectrumTests: XCTestCase {
     XCTAssertNil(spectrum.levels(at: 0))
   }
 
+  func testVisualizerUsesTheHeardStereoAndOnlyWhileRequested() throws {
+    let meter = SpectrumMeter(requireObserver: true)
+    meter.beginObserving()
+    meter.analyze(tone(70, rate: rate, seconds: 1)[...], at: 0, sampleRate: rate)
+    meter.setClock(frame: 24_000, rate: 1, sampleRate: rate, at: 0)
+    XCTAssertNil(meter.visualizerFrame(at: 0))
+
+    meter.beginObserving(visualizer: true)
+    var audio = tone(70, rate: rate, seconds: 1) + tone(8_000, rate: rate, seconds: 1)
+    for i in stride(from: 1, to: audio.count, by: 2) { audio[i] = 0 }
+    meter.analyze(audio[...], at: 48_000, sampleRate: rate)
+    let bass = try XCTUnwrap(meter.visualizerFrame(at: 1))
+    let treble = try XCTUnwrap(meter.visualizerFrame(at: 2))
+    XCTAssertGreaterThan(bass.bass, bass.high)
+    XCTAssertLessThan(treble.bass, treble.high)
+    XCTAssertLessThan(bass.centroid, treble.centroid)
+    XCTAssertEqual(treble.bands.count, 64)
+    XCTAssertEqual(treble.stereo.count, 512)
+    XCTAssertGreaterThan(treble.leftRms, 0)
+    XCTAssertEqual(treble.rightRms, 0)
+    XCTAssertEqual(treble.width, sqrt(0.5), accuracy: 0.001)
+    let remote = try XCTUnwrap(VisualizerFrame(remote: treble.summary))
+    XCTAssertEqual(treble.summary.count, 40)
+    XCTAssertEqual(remote.bands[60], remote.bands[61])
+    XCTAssertEqual(remote.width, treble.width)
+    XCTAssertEqual(remote.stereo.max(), 0)
+    XCTAssertNil(VisualizerFrame(remote: [0]))
+    XCTAssertNil(VisualizerFrame(remote: Array(repeating: .nan, count: 40)))
+    meter.endObserving(visualizer: true)
+    XCTAssertNil(meter.visualizerFrame(at: 1))
+    XCTAssertNotNil(meter.levels(at: 1))
+  }
+
+  func testVisualizerTextureEncodesStereoTraceAndScrollsHistoryAtFifteenHz() {
+    let texture = VisualizerTexture()
+    var frame = VisualizerFrame()
+    frame.bands[45] = 1
+    frame.leftRms = 0.4
+    frame.stereo[0] = 1
+    texture.update(frame, seconds: 0.02, mode: 2)
+    XCTAssertEqual(texture.pixels[45 * 4 * 4], 255)
+    XCTAssertEqual(texture.pixels[1024], 255)
+    XCTAssertEqual(texture.pixels[1025], 128)
+    XCTAssertEqual(texture.pixels[((191 + 2) * 256 + 191) * 4], 255)
+    texture.update(frame, seconds: 0.02, mode: 3)
+    let first = (2 * 256 + 45) * 4 + 2
+    XCTAssertEqual(texture.pixels[first], 255)
+    texture.update(VisualizerFrame(), seconds: 0.02, mode: 3)
+    XCTAssertEqual(texture.pixels[first], 255)
+    texture.update(VisualizerFrame(), seconds: 0.05, mode: 3)
+    XCTAssertEqual(texture.pixels[first], 0)
+    XCTAssertEqual(texture.pixels[first + 1024], 255)
+  }
+
+  func testStudioOnlyWhenRequestedAndUsesBothChannelsAtEveryRate() throws {
+    for sampleRate in [44_100.0, 48_000, 96_000] {
+      let meter = SpectrumMeter(requireObserver: true)
+      meter.beginObserving(visualizer: true)
+      let audio = tone(997, rate: sampleRate, seconds: 1).map { 0.01 * $0 }
+      meter.analyze(audio[...], at: 0, sampleRate: sampleRate)
+      meter.setClock(frame: sampleRate / 2, rate: 1, sampleRate: sampleRate, at: 0)
+      XCTAssertNil(meter.visualizerFrame(at: 0)?.studio)
+      meter.observeStudio(true)
+      meter.analyze(audio[...], at: Int64(sampleRate), sampleRate: sampleRate)
+      XCTAssertNil(meter.visualizerFrame(at: 0.8)?.studio)
+      let level = try XCTUnwrap(meter.visualizerFrame(at: 1)?.studio)
+      XCTAssertEqual(level[0], -40, accuracy: 0.15, "LUFS at \(sampleRate)")
+      XCTAssertEqual(level[1], -40, accuracy: 0.15, "dBTP at \(sampleRate)")
+      meter.observeStudio(false)
+      meter.analyze(audio[...], at: Int64(2 * sampleRate), sampleRate: sampleRate)
+      XCTAssertNil(meter.visualizerFrame(at: 2)?.studio)
+    }
+  }
+
+  func testScopeSeesInterSamplePeaksAndForgetsOldMaterial() throws {
+    let meter = StudioMeter(rate: rate)
+    // Samples are all at -43.01 dBFS, with -40 dBTP between them.
+    for i in 0..<48_000 {
+      let sample = 0.01 * sin(Float(i % 4) * .pi / 2 + .pi / 4)
+      meter.append(sample, sample)
+    }
+    XCTAssertEqual(try XCTUnwrap(meter.read())[1], -40, accuracy: 0.1)
+    for _ in 0..<48_000 { meter.append(0, 0) }
+    let silent = try XCTUnwrap(meter.read())
+    XCTAssertLessThan(silent[0], -100)
+    XCTAssertLessThan(silent[1], -100)
+  }
+
   // MARK: - Motion, as the web app's tests
 
   private func run(_ motion: inout PlayingBarsMotion, _ levelsDb: [Float], seconds: Double) -> [Float] {

@@ -27,6 +27,7 @@ const SLOWEST_AT = 0.5
 
 export const LIMITER_PROCESSOR = 'squirmy-limiter'
 export const LIMITER_CEILING_DB = CEILING_DB
+export const SCOPE_PROCESSOR = 'squirmy-scope'
 
 /** A Kaiser-windowed sinc for the point `offset` (0 to 1) of the way from one frame to the next, unity at 0 Hz. */
 function kernel(offset) {
@@ -53,6 +54,24 @@ function besselI0(x) {
     if (term < sum * 1e-12) break
   }
   return sum
+}
+
+/** The largest of frame k and the three points before it, over both channels. */
+function truePeak(left, right, mask, kernels, k) {
+  let peak = Math.max(Math.abs(left[k & mask]), Math.abs(right[k & mask]))
+  const first = k - REACH
+  for (let phase = 0; phase < kernels.length; phase += 1) {
+    const taps = kernels[phase]
+    let l = 0
+    let r = 0
+    for (let tap = 0; tap < taps.length; tap += 1) {
+      const at = (first + tap) & mask
+      l += left[at] * taps[tap]
+      r += right[at] * taps[tap]
+    }
+    peak = Math.max(peak, Math.abs(l), Math.abs(r))
+  }
+  return peak
 }
 
 export class TruePeakLimiter {
@@ -125,7 +144,7 @@ export class TruePeakLimiter {
     if (Math.max(Math.abs(left), Math.abs(right)) * this.overshoot > this.aim) this.loudUntil = n + REACH * 2
     // The peak of frame k (and the points before it) needs the frames up to k + REACH - 1.
     const k = n - REACH + 1
-    const peak = n < this.loudUntil ? this.truePeak(k) : 0
+    const peak = n < this.loudUntil ? truePeak(this.left, this.right, mask, this.kernels, k) : 0
     // The gain frame k - 1 needs, for itself and the points on either side of it.
     const loudest = Math.max(this.lastPeak, peak)
     this.lastPeak = peak
@@ -175,27 +194,85 @@ export class TruePeakLimiter {
     }
     return this.heldCount > 0 ? this.heldGains[this.heldFirst] : 1
   }
+}
 
-  /** The largest of frame `k` and the three points between it and the frame before, over both channels. */
-  truePeak(k) {
-    const mask = this.mask
-    let peak = Math.max(Math.abs(this.left[k & mask]), Math.abs(this.right[k & mask]))
-    const first = k - REACH
-    for (const taps of this.kernels) {
-      let left = 0
-      let right = 0
-      for (let tap = 0; tap < taps.length; tap += 1) {
-        const at = (first + tap) & mask
-        left += this.left[at] * taps[tap]
-        right += this.right[at] * taps[tap]
-      }
-      peak = Math.max(peak, Math.abs(left), Math.abs(right))
-    }
-    return peak
+function biquad(b0, b1, b2, a1, a2) {
+  let z1 = 0
+  let z2 = 0
+  return sample => {
+    const y = sample * b0 + z1
+    z1 = sample * b1 - y * a1 + z2
+    z2 = sample * b2 - y * a2
+    return y
   }
 }
 
-// In the audio worklet scope only; tests import the limiter above on its own.
+/** BS.1770 K-weighting for one channel. Map the shelf and RLB high-pass to the context's rate. */
+function kWeighting(rate) {
+  const k = Math.tan(Math.PI * 1681.974450955533 / rate)
+  const d = k / 0.7071752369554196
+  const gain = 10 ** (3.999843853973347 / 20)
+  const mid = gain ** 0.4996667741545416
+  const a = 1 + d + k * k
+  const shelf = biquad(
+    (gain + mid * d + k * k) / a, 2 * (k * k - gain) / a, (gain - mid * d + k * k) / a,
+    2 * (k * k - 1) / a, (1 - d + k * k) / a,
+  )
+  const h = Math.tan(Math.PI * 38.13547087602444 / rate)
+  const damping = h / 0.5003270373238773
+  const b = 1 + damping + h * h
+  const highPass = biquad(1, -2, 1, 2 * (h * h - 1) / b, (1 - damping + h * h) / b)
+  return sample => highPass(shelf(sample))
+}
+
+/** Studio Scope alone uses this processor. Four 100 ms blocks give a sliding 400 ms window. */
+export class ScopeMeter {
+  constructor(rate, report) {
+    this.report = report
+    this.blockFrames = Math.round(rate / 10)
+    this.weightLeft = kWeighting(rate)
+    this.weightRight = kWeighting(rate)
+    this.kernels = [0.25, 0.5, 0.75].map(kernel)
+    this.left = new Float32Array(REACH * 2)
+    this.right = new Float32Array(REACH * 2)
+    this.energy = new Float64Array(4)
+    this.peaks = new Float64Array(4)
+    this.block = 0
+    this.frame = 0
+  }
+
+  process(left, right) {
+    const mask = this.left.length - 1
+    for (let i = 0; i < left.length; i += 1) {
+      const n = this.frame++
+      this.left[n & mask] = left[i]
+      this.right[n & mask] = right[i]
+      // The interpolator needs REACH - 1 future samples. Read the same frame for both meters.
+      const k = n - REACH + 1
+      const l = this.weightLeft(this.left[k & mask])
+      const r = this.weightRight(this.right[k & mask])
+      this.energy[this.block] += l * l + r * r
+      this.peaks[this.block] = Math.max(this.peaks[this.block], truePeak(this.left, this.right, mask, this.kernels, k))
+      if (this.frame % this.blockFrames === 0) this.publish()
+    }
+  }
+
+  publish() {
+    let energy = 0
+    let peak = 0
+    for (let i = 0; i < this.energy.length; i += 1) {
+      energy += this.energy[i]
+      peak = Math.max(peak, this.peaks[i])
+    }
+    const lufs = -0.691 + 10 * Math.log10(energy / (this.blockFrames * this.energy.length))
+    this.report(Math.max(-120, lufs), Math.max(-120, 20 * Math.log10(peak)))
+    this.block = (this.block + 1) % this.energy.length
+    this.energy[this.block] = 0
+    this.peaks[this.block] = 0
+  }
+}
+
+// Both processors use the same self-hosted, offline-cached module. Only the limiter runs by default.
 if (typeof AudioWorkletProcessor === 'function') {
   class LimiterProcessor extends AudioWorkletProcessor {
     constructor() {
@@ -213,4 +290,26 @@ if (typeof AudioWorkletProcessor === 'function') {
     }
   }
   registerProcessor(LIMITER_PROCESSOR, LimiterProcessor)
+
+  class ScopeProcessor extends AudioWorkletProcessor {
+    constructor() {
+      super()
+      this.meter = new ScopeMeter(sampleRate, (lufs, peakDb) => this.port.postMessage([lufs, peakDb]))
+      this.port.onmessage = () => {
+        this.meter = null
+        this.port.close()
+      }
+    }
+
+    process(inputs) {
+      if (!this.meter) return false
+      const input = inputs[0]
+      // A disconnect can reach the audio thread before the stop message, especially offline.
+      // Allow an empty quantum while the initial connection is still being made.
+      if (!input?.[0]) return this.meter.frame === 0
+      this.meter.process(input[0], input[1] ?? input[0])
+      return true
+    }
+  }
+  registerProcessor(SCOPE_PROCESSOR, ScopeProcessor)
 }

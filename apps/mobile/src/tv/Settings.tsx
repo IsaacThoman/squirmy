@@ -28,6 +28,8 @@ import {
   type Choice, type DeviceChoice,
 } from './settingsModel';
 import { colors, tv, type } from './theme';
+import { nativeVisualizer } from '../../modules/audio-engine';
+import { setVisualizerSettings, useVisualizerSettings } from '../player/visualizerSettings';
 import { idleReturnLabel, idleReturnNote, idleReturnOptions, useIdleReturnSetting } from './idleReturn';
 import { TabRoot } from './Sidebar';
 
@@ -125,6 +127,7 @@ export function TvSettingsScreen() {
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   const [idleReturn] = useIdleReturnSetting();
+  const visualizer = useVisualizerSettings();
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const { settings } = screen;
@@ -208,6 +211,8 @@ export function TvSettingsScreen() {
     <Section title="Now Playing">
       <Row title={idleReturnLabel} value={optionLabel(idleReturnOptions, idleReturn)} chevron note={idleReturnNote} onNote={setNote}
         onPress={() => open('idleReturn')} />
+      {nativeVisualizer() && <Row title="Liquid Aura Background" value={onOff(visualizer.backdrop)} note="Move the cover colors with the music on Now Playing." onNote={setNote}
+        onPress={() => setVisualizerSettings({ backdrop: !visualizer.backdrop })} />}
     </Section>
 
     <Section title="Storage">

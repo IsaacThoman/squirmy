@@ -21,6 +21,7 @@ import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offli
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
+import { publishAudio } from './visualizer-audio'
 import { useRealtime } from '@/realtime/realtime-context'
 import { getAudioSettings, getEqualizerPreview, outputEqualizer, readOutputKey, subscribeAudioSettings } from './audio-settings'
 import { useEngine, useOutputDevice } from './engine/engine-context'
@@ -155,6 +156,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!pageEngine || (!socket && !external)) throw new Error('PlayerProvider needs an engine and a session transport')
     return pageEngine
   })
+  useEffect(() => {
+    if (socket && engine.analyser) return publishAudio(socket, engine)
+  }, [socket, engine])
   // The engine outlives sign-in. Only the signed-in player can resolve a saved profile.
   const outputKey = readOutputKey(viewer.id, useOutputDevice())
   const profiles = settings?.equalizerProfiles

@@ -121,6 +121,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
   };
 });
 vi.mock('../../modules/audio-engine', () => ({
+  nativeVisualizer: () => true,
   nativeEqualizerPlot: () => ({ points, compact }: Props) => <span data-testid={compact ? 'thumbnail' : 'plot'} data-points={JSON.stringify(points)} />,
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: harness.copy }));
@@ -172,6 +173,7 @@ vi.mock('../player/outputButtonActions', () => ({
   setOutputButtonActions: (...args: unknown[]) => harness.setOutputButtonActions(...args),
   useOutputButtonActions: () => harness.outputButtonActions,
 }));
+vi.mock('../player/visualizerSettings', () => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false, landscape: false }) }));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
 }));

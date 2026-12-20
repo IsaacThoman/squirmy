@@ -6,6 +6,10 @@ import { renderWithApp } from '@/test/render'
 import { canPopOut, usePopOut } from './pop-out'
 import { PopOutPlayer } from './PopOutPlayer'
 
+vi.mock('./visualizers/Visualizer', () => ({
+  Visualizer: ({ mode }: { mode: number }) => <canvas data-mode={mode} />,
+}))
+
 /** A window to draw into, as the browser's Picture-in-Picture window would be: an iframe's. */
 function pictureInPicture() {
   const frame = document.createElement('iframe')
@@ -27,6 +31,7 @@ function Harness() {
 }
 
 afterEach(() => {
+  localStorage.removeItem('squirmy.visualizer.scope')
   Reflect.deleteProperty(window, 'documentPictureInPicture')
   Reflect.deleteProperty(navigator, 'serviceWorker')
   document.head.querySelector('#test-theme')?.remove()
@@ -75,6 +80,20 @@ describe('the pop-out player', () => {
     await within(target.document.body).findByText('Night Swimming')
     const cover = target.document.body.querySelector('img')
     expect(cover?.getAttribute('src')).toMatch(/^\/api\/v1\/art\//)
+  })
+
+  it('can replace the cover with Studio Scope in the pop-out window alone', async () => {
+    const { target } = pictureInPicture()
+    renderWithApp(<Harness />)
+    await userEvent.click(screen.getByRole('button', { name: 'Pop out player' }))
+    const popped = within(target.document.body)
+    fireEvent.click(await popped.findByRole('button', { name: 'Show Studio Scope' }))
+    expect(target.document.querySelector('canvas')).toHaveAttribute('data-mode', '2')
+    expect(document.querySelector('canvas')).toBeNull()
+    expect(target.document.querySelector('img')).toBeNull()
+    fireEvent.click(popped.getByRole('button', { name: 'Show album artwork' }))
+    expect(target.document.querySelector('canvas')).toBeNull()
+    expect(target.document.querySelector('img')).not.toBeNull()
   })
 
   it('goes when the listener closes its window', async () => {

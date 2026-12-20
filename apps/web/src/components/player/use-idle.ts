@@ -5,11 +5,11 @@ export const LEAN_BACK_IDLE_MS = 3500
 
 /**
  * Whether the viewer has left the screen alone for `ms`: no pointer moved, no tap, no wheel, and
- * no key (call `wake` from a key handler). Never while `hold` (the music is paused), so the
- * controls stay to start it again.
+ * no key (call `wake` from a key handler). Keep the controls while paused or choosing a mode.
  */
 export function useIdle(ms: number, hold: boolean): [idle: boolean, wake: () => void] {
   const [idle, setIdle] = useState(false)
+  if (hold && idle) setIdle(false)
   const timer = useRef<number | undefined>(undefined)
   const wake = useCallback(() => {
     setIdle(false)
@@ -17,8 +17,7 @@ export function useIdle(ms: number, hold: boolean): [idle: boolean, wake: () => 
     if (!hold) timer.current = window.setTimeout(() => setIdle(true), ms)
   }, [hold, ms])
   useEffect(() => {
-    // Playing again starts the countdown over.
-    window.clearTimeout(timer.current)
+    // Resuming remotely or closing a menu starts the countdown over.
     if (!hold) timer.current = window.setTimeout(() => setIdle(true), ms)
     const events = ['pointermove', 'pointerdown', 'wheel', 'touchstart'] as const
     for (const event of events) window.addEventListener(event, wake, { passive: true })

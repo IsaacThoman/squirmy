@@ -1,9 +1,9 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
-import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote } from 'lucide-react'
+import { AudioWaveform, ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote, Palette } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Cover } from '@/components/music/Cover'
 import { FormatPill } from '@/components/music/FormatPill'
@@ -31,7 +31,10 @@ import { playbackSpeedMenuEntries } from './playback-speed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
+import { useLeanBack, type FullScreenView } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
+import { useVisualizerPreference } from './use-visualizer-preference'
+import { Visualizer } from './visualizers/Visualizer'
 import './now-playing.css'
 
 export type NowPlayingPane = 'art' | 'lyrics' | 'queue'
@@ -41,37 +44,6 @@ type NowPlayingProps = {
   onOpenChange: (open: boolean) => void
   pane: NowPlayingPane
   onPaneChange: (pane: NowPlayingPane) => void
-}
-
-/**
- * Lean-back mode fills the screen when the browser lets a page do that, and the window
- * otherwise (as on many TV browsers). Leaving the browser's full screen (Escape) leaves it too.
- */
-function useLeanBack(open: boolean) {
-  const [leanBack, setLeanBack] = useState(false)
-  const requested = useRef(false)
-  if (!open && leanBack) setLeanBack(false)
-  useEffect(() => {
-    const onChange = () => {
-      if (document.fullscreenElement || !requested.current) return
-      requested.current = false
-      setLeanBack(false)
-    }
-    document.addEventListener('fullscreenchange', onChange)
-    return () => document.removeEventListener('fullscreenchange', onChange)
-  }, [])
-  useEffect(() => {
-    if (leanBack || !requested.current) return
-    requested.current = false
-    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {})
-  }, [leanBack])
-  const enter = () => {
-    setLeanBack(true)
-    if (document.fullscreenElement || !document.fullscreenEnabled) return
-    requested.current = true
-    void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => { requested.current = false })
-  }
-  return { leanBack, enter, exit: () => setLeanBack(false) }
 }
 
 /** Mount details on first use, then keep their scroll positions when switching panes. */
@@ -115,11 +87,12 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()
-    if (key === 'f') {
+    if (key === 'f' || (key === 'v' && !lean.view)) {
       event.preventDefault()
-      if (lean.leanBack) lean.exit()
-      else lean.enter()
-    } else if (lean.leanBack && (key === 'q' || key === 'y')) {
+      if (event.repeat) return
+      if (lean.view) lean.exit()
+      else lean.enter(key === 'v' ? 'visualizer' : 'art')
+    } else if (lean.view && (key === 'q' || key === 'y')) {
       // Full screen shows no queue and its own lyrics: Q and Y leave it for that pane, rather than
       // change what it hides. The shell sees the key handled (`letterIsTaken`) and does nothing more.
       event.preventDefault()
@@ -137,11 +110,11 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
           aria-describedby={undefined}
           // The player's own keys (Space, arrows) still work here, unlike in other dialogs.
           data-player-keys=""
-          onWheel={open && !lean.leanBack ? onWheel : undefined}
+          onWheel={open && !lean.view ? onWheel : undefined}
           onKeyDown={onKeyDown}
           // In lean-back mode Escape leaves it, where the browser did not take the key to leave its full screen.
           onEscapeKeyDown={event => {
-            if (!lean.leanBack) return
+            if (!lean.view) return
             event.preventDefault()
             lean.exit()
           }}
@@ -158,7 +131,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
           }}
           className="now-playing-slide fixed inset-0 z-40 flex flex-col overflow-clip bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-foreground outline-none"
         >
-          <NowPlayingContent open={open} pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.leanBack} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
+          <NowPlayingContent open={open} pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.view} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </Dialog>
@@ -167,16 +140,23 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
 
 /** Radix keeps this content through the exit animation, then drops its player subscriptions. */
 function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, onLeanBack, onLeaveLeanBack }: NowPlayingProps & {
-  leanBack: boolean
-  onLeanBack: () => void
+  leanBack: FullScreenView | null
+  onLeanBack: (view: FullScreenView) => void
   onLeaveLeanBack: () => void
 }) {
   const player = usePlayer()
   const { state, controls } = player
   const [info, setInfo] = useState(false)
+  const [backdrop, saveBackdrop] = useVisualizerPreference('backdrop')
+  const aura = backdrop === 'aura'
   const menuEntries: MenuEntry[] = [
     { kind: 'separator' },
     ...playbackSpeedMenuEntries(player),
+    {
+      label: aura ? 'Use artwork background' : 'Use Liquid Aura background',
+      icon: <Palette />,
+      onSelect: () => saveBackdrop(aura ? null : 'aura'),
+    },
     { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) },
   ]
   const library = useLibraryCommands()
@@ -192,7 +172,9 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
   const creditLine = useRef<HTMLParagraphElement>(null)
   useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, leanBack])
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
-  const appearance = useAppearance().resolved
+  const { resolved } = useAppearance()
+  const showAura = aura && !leanBack && !!item
+  const appearance = showAura ? 'dark' : resolved
   const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
   const close = useEventCallback(() => onOpenChange(false))
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={close}>{children}</SongContextMenu> : children)
@@ -205,13 +187,15 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
   return (
     // The tokens give way to the artwork palette for everything here; the box itself lays out nothing.
     <div className="contents text-foreground" style={onArtwork}>
-      <div aria-hidden className="absolute inset-0">
-        <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />
-      </div>
+      {!leanBack && <div aria-hidden className="absolute inset-0 bg-background">
+        {showAura
+          ? <Visualizer mode={0} dim={pane === 'art' ? 0.45 : 0.65} />
+          : <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />}
+      </div>}
 
       <DialogPrimitive.Title className="sr-only">Now Playing</DialogPrimitive.Title>
       {leanBack
-        ? <LeanBack player={player} onExit={onLeaveLeanBack} onNavigate={close} onInfo={() => setInfo(true)} />
+        ? <LeanBack initialView={leanBack} player={player} onExit={onLeaveLeanBack} onNavigate={close} onInfo={() => setInfo(true)} />
         : (
           <>
             <div className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5">
@@ -229,7 +213,8 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
                 {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
               </div>
               <div className="flex items-center gap-1">
-                <IconButton label="Full screen" onClick={onLeanBack} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
+                <IconButton label="Show visualizer" aria-keyshortcuts="V" onClick={() => onLeanBack('visualizer')} className="text-foreground max-md:size-11 pointer-coarse:size-11"><AudioWaveform /></IconButton>
+                <IconButton label="Full screen" aria-keyshortcuts="F" onClick={() => onLeanBack('art')} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
                 {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
               </div>
             </div>

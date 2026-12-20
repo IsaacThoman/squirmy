@@ -34,6 +34,8 @@ import { PrefetchAhead, SwipeArtwork } from './player/SwipeArtwork';
 import { usePlaybackStatus } from './player/usePlaybackStatus';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { useShowTransportModes } from './player/transportModes';
+import { nativeVisualizer } from '../modules/audio-engine';
+import { PhoneVisualizer } from './player/PhoneVisualizer';
 import { useVolumeSlider } from './player/volume';
 import { FormatPill } from './FormatPill';
 import { PredictiveBack } from '../modules/now-playing';
@@ -171,6 +173,8 @@ function NowPlaying() {
   const router = useRouter();
   const { motion, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
+  const [visualizer, setVisualizer] = useState(false);
+  const closeVisualizer = useCallback(() => setVisualizer(false), []);
   const [seenQueue, setSeenQueue] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
@@ -478,6 +482,7 @@ function NowPlaying() {
           <ContentScheme artwork={artwork}><BackdropContext value={shownBackdrop}>
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
               <Backdrop backdrop={shownBackdrop} />
+              <PhoneVisualizer open={visualizer} close={closeVisualizer} covered={sheet !== null} light={!dark} />
             </Animated.View>
             <Animated.View {...layerAccess(sheet === null)} style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
               <GestureDetector gesture={topBarDismiss}>
@@ -518,7 +523,7 @@ function NowPlaying() {
                     {...layerAccess(!controlsHidden)}
                     onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                     onTouchStart={() => lyricsPage.current?.touchControls()}>
-                    <Transport entryId={currentId} compact={smallScreen} narrow={contentWidth < 380} page={page} onToggle={togglePage}
+                    <Transport entryId={currentId} compact={smallScreen} narrow={contentWidth < 380} page={page} onToggle={togglePage} onVisualizer={() => setVisualizer(true)}
                       onDevices={() => pushSheet(router, '/devices')} />
                   </Animated.View>
                 </GestureDetector>
@@ -1128,7 +1133,7 @@ const StreamFormat = memo(function StreamFormat() {
   return <FormatPill format={format} onPress={() => pushSheet(router, '/track-info')} />;
 });
 
-function Transport({ entryId, compact, narrow, page, onToggle, onDevices }: {
+function Transport({ entryId, compact, narrow, page, onToggle, onDevices, onVisualizer }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
   compact: boolean;
@@ -1136,6 +1141,7 @@ function Transport({ entryId, compact, narrow, page, onToggle, onDevices }: {
   page: PlayerPage;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
+  onVisualizer: () => void;
 }) {
   const colors = useM3Colors();
   // The volume is Expressive's slider at its quiet size in neutral colours, so it sits under the
@@ -1199,11 +1205,13 @@ function Transport({ entryId, compact, narrow, page, onToggle, onDevices }: {
             <Touchable radius={shape.full} contentColor={highlighted ? colors.onSecondaryContainer : colors.onSurfaceVariant}
               containerColor={highlighted ? colors.secondaryContainer : undefined}
               accessibilityLabel={`Playback device: ${deviceName}`} onPress={() => { haptics.segmentTick(); onDevices(); }}
-              style={styles.device} contentStyle={styles.deviceInner}>
+              style={styles.device} contentStyle={[styles.deviceInner, narrow && styles.deviceNarrow]}>
               <Icon name={detached ? DETACHED_SYMBOL : output.icon} size={24} color={highlighted ? colors.primary : colors.onSurface} />
               <Text variant="labelLarge" numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale} style={styles.deviceName}
                 color={highlighted ? colors.onSecondaryContainer : colors.onSurface}>{deviceName}</Text>
             </Touchable>
+            {nativeVisualizer() && <IconButton icon="waveform" accessibilityLabel="Open visualizer" width="wide"
+              color={colors.onSurface} onPress={() => { haptics.segmentTick(); onVisualizer(); }} />}
             {queueButton}
           </View>
         </Animated.View>}
@@ -1343,6 +1351,7 @@ const styles = StyleSheet.create({
   skip: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   device: { flexShrink: 1, minWidth: 48, maxWidth: 180, height: 48 },
   deviceInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, height: 48 },
+  deviceNarrow: { paddingHorizontal: 8, gap: 4 },
   deviceName: { flexShrink: 1 },
 });
 

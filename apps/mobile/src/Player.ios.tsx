@@ -31,6 +31,8 @@ import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { queueHandoff } from './player/queueHandoff';
 import { coversScreen } from './player/covers';
 import { useShowTransportModes } from './player/transportModes';
+import { nativeVisualizer } from '../modules/audio-engine';
+import { PhoneVisualizer } from './player/PhoneVisualizer';
 import { useVolumeSlider } from './player/volume';
 import { PlayerSystemVolume } from './player/PlayerSystemVolume.ios';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
@@ -144,6 +146,8 @@ function NowPlaying() {
   const router = useRouter();
   const { motion, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
+  const [visualizer, setVisualizer] = useState(false);
+  const closeVisualizer = useCallback(() => setVisualizer(false), []);
   const [seenQueue, setSeenQueue] = useState(false);
   // Lyrics left to play untouched hide the transport and take the screen down to its bottom edge.
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
@@ -551,6 +555,7 @@ function NowPlaying() {
             * as in Dark: the text over them takes the dark artwork palette. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
             <ArtworkBackdrop artwork={artwork} dark />
+            <PhoneVisualizer open={visualizer} close={closeVisualizer} />
           </Animated.View>
           {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
           <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
@@ -601,7 +606,7 @@ function NowPlaying() {
                       onTouchStart={() => lyricsPage.current?.touchControls()}>
                       <Transport compact={smallScreen || (tablet && !large)} large={large}
                         tabletWidth={tabletTransport ? Math.max(348, shownArtSize + 48) : undefined}
-                        rhythm={rhythm} page={page} onToggle={togglePage}
+                        rhythm={rhythm} page={page} onToggle={togglePage} onVisualizer={() => setVisualizer(true)}
                         onDevices={() => router.push('/devices')} />
                     </Animated.View>
                   </GestureDetector>
@@ -917,7 +922,7 @@ function Scrubber({ large }: { large: boolean }) {
   );
 }
 
-function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevices }: {
+function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevices, onVisualizer }: {
   compact: boolean;
   /** A regular-width iPad's: larger buttons, times and volume glyphs. */
   large: boolean;
@@ -926,6 +931,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
   page: PlayerPage;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
+  onVisualizer: () => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -1003,6 +1009,8 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
             anchorRef={deviceButton} {...outputButton} />
         </View>
+        {nativeVisualizer() && <PlayerButton icon="waveform" label="Open visualizer" size={large ? 26 : 22}
+          color={colors.muted} onPress={control(onVisualizer)} />}
         <View style={styles.footerTrailing}>
           <PlayerButton icon="list.bullet"
             label={page === 'queue' ? 'Hide queue' : 'Show queue'}
@@ -1115,10 +1123,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   volumeLow: { marginLeft: -2, marginRight: 10 },
   volumeHigh: { marginLeft: 11, marginRight: -1 },
   volumeSlider: { flex: 1 },
-  // Mirror the four equal gaps around Previous, Play and Next. The output gets Play's width
-  // plus both inner gaps. Shuffle and Repeat each take 44 pt, extending 4 pt beyond the edge.
+  // With shuffle and repeat shown, leave room for the waveform beside the output even on small phones.
   footer: { flexDirection: 'row', alignItems: 'flex-start' },
-  footerWithModes: { marginHorizontal: 44 - 4 },
+  footerWithModes: { marginHorizontal: 18 },
   footerLeading: { flexGrow: 1, alignItems: 'flex-end' },
   footerTrailing: { flexGrow: 1, alignItems: 'flex-start' },
   output: { flexGrow: 2, minWidth: 0 },

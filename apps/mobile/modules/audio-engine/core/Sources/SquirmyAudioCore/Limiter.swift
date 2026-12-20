@@ -188,7 +188,7 @@ struct Limiter {
 
   /// The largest of each frame and the three interpolated points before it, over both
   /// channels, for the first `frames` frames of `signal` after its history.
-  private func truePeaks(_ signal: [Float], _ frames: Int) -> [Float] {
+  func truePeaks(_ signal: [Float], _ frames: Int) -> [Float] {
     let reach = Self.reach
     let length = vDSP_Length(frames)
     var peaks = [Float](repeating: 0, count: frames)

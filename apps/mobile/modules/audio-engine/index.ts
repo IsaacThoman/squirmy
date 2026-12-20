@@ -1,7 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule, type EventSubscription } from 'expo';
 import type { EngineState } from '@squirmy/client-core';
-import type { ComponentType } from 'react';
-import type { ColorValue, ViewStyle } from 'react-native';
+import { createElement, type ComponentType } from 'react';
+import type { ColorValue, StyleProp, ViewStyle } from 'react-native';
 
 /** The exact numbers of a delivered stream, from the playback descriptor. */
 export type NativeGapless = { sampleRate: number; primingFrames: number; frames: number };
@@ -69,6 +69,11 @@ export type SquirmyAudio = {
    * makes it too, on the JavaScript thread. Rejects when it cannot be made.
    */
   start(): Promise<void>;
+  /** Enable only on the playing device while another screen is subscribed. */
+  setVisualizerPublishing?(enabled: boolean): void;
+  /** 32 normalized bands, bass, mid, high, onset, L/R RMS, width and centroid. Never sends PCM. */
+  readVisualizer?(): number[] | null;
+  setRemoteVisualizer?(values: number[] | null): void;
   /** Android drops the system browser's local snapshot when the signed-in account leaves. */
   forgetMediaSession?(): void;
   startMediaResumeTask?(): void;
@@ -167,4 +172,46 @@ export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {
   } catch {
     return null;
   }
+}
+
+export type VisualizerProps = {
+  style?: StyleProp<ViewStyle>;
+  /** 32 × 32 RGBA bytes, top row first. */
+  cover?: number[];
+  /** Four RGB triples, 0 to 1. */
+  palette: number[];
+  mode: number;
+  dim: number;
+  playing: boolean;
+  remote: boolean;
+  keepAwake?: boolean;
+  /** Epoch milliseconds at positionMs, for reusing a correction across mode changes. */
+  anchorMs?: number;
+  positionMs: number;
+  rate: number;
+  bpm?: number;
+  beatOffsetMs?: number;
+  energy?: number;
+  danceability?: number;
+  keyIndex?: number;
+  introEndMs?: number;
+  outroStartMs?: number;
+};
+
+type VisualizerViewProps = Pick<VisualizerProps, 'style' | 'cover'> & { scene: Omit<VisualizerProps, 'style' | 'cover'> };
+
+let visualizer: ComponentType<VisualizerProps> | null | undefined;
+
+/** The player sends a clock anchor and palette. The GPU view reads the local meter on its own. */
+export function nativeVisualizer(): ComponentType<VisualizerProps> | null {
+  if (visualizer === undefined) {
+    try {
+      if (!NativeAudio?.readVisualizer) return null;
+      const Surface = requireNativeView<VisualizerViewProps>('SquirmyAudioEngine', 'VisualizerView');
+      visualizer = ({ style, cover, ...scene }) => createElement(Surface, { style, cover, scene });
+    } catch {
+      visualizer = null;
+    }
+  }
+  return visualizer;
 }

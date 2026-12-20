@@ -8,6 +8,10 @@ import { nextArtwork } from './use-next-artwork'
 import { NowPlaying } from './NowPlaying'
 import { LEAN_BACK_IDLE_MS } from './use-idle'
 
+vi.mock('./visualizers/Visualizer', () => ({
+  Visualizer: ({ mode, dim }: { mode: number; dim: number }) => <canvas data-mode={mode} data-dim={dim} />,
+}))
+
 const nowPlaying = () => renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />)
 const backdrop = () => document.querySelector<HTMLElement>('.now-playing-slide [data-slot="artwork-backdrop"]')!
 
@@ -29,6 +33,8 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: () => {} } as unknown as CanvasRenderingContext2D)
 })
 afterEach(() => {
+  localStorage.removeItem('squirmy.visualizer.mode')
+  localStorage.removeItem('squirmy.visualizer.backdrop')
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -187,5 +193,91 @@ describe('lean-back mode', () => {
     fireEvent.click(pause)
     act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
     expect(leanBack).not.toHaveAttribute('data-idle')
+  })
+})
+
+describe('the visualizer', () => {
+  const canvas = () => document.querySelector('canvas[data-mode]')
+  const button = (name: string) => screen.getByRole('button', { name })
+
+  it('switches between the cover and visuals, wraps both ways, and leaves the cover to Cover Stage', () => {
+    nowPlaying()
+    fireEvent.keyDown(button('Close Now Playing'), { key: 'f' })
+    const stage = screen.getByLabelText('Full screen player')
+    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    fireEvent.keyDown(stage, { key: 'v' })
+    expect(canvas()).toHaveAttribute('data-mode', '0')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    fireEvent.keyDown(stage, { key: '[' })
+    expect(canvas()).toHaveAttribute('data-mode', '5')
+    expect(stage.querySelector('img')).toBeNull()
+    expect(button('Visualizer mode, Cover Stage')).toBeVisible()
+    fireEvent.keyDown(stage, { key: ']' })
+    expect(canvas()).toHaveAttribute('data-mode', '0')
+    fireEvent.keyDown(stage, { key: 'v', repeat: true })
+    fireEvent.keyDown(stage, { key: ']', ctrlKey: true })
+    expect(canvas()).toHaveAttribute('data-mode', '0')
+    fireEvent.keyDown(stage, { key: 'v' })
+    expect(canvas()).toBeNull()
+    expect(stage.querySelector('img')).not.toBeNull()
+  })
+
+  it('keeps requested lyrics when idle, restores full brightness without them and wakes on touch', () => {
+    nowPlaying()
+    fireEvent.keyDown(button('Close Now Playing'), { key: 'v' })
+    const stage = screen.getByLabelText('Full screen player')
+    expect(fireEvent.keyDown(stage, { key: 'l' })).toBe(false)
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
+    expect(stage).toHaveAttribute('data-idle')
+    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    expect(Number(canvas()?.getAttribute('data-dim'))).toBeGreaterThan(0)
+    fireEvent.keyDown(stage, { key: 'l' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
+    expect(canvas()).toHaveAttribute('data-dim', '0')
+    fireEvent.touchStart(stage)
+    expect(stage).not.toHaveAttribute('data-idle')
+  })
+
+  it('keeps the mode menu awake, reserves its letters and remembers the selected mode', async () => {
+    nowPlaying()
+    fireEvent.click(button('Show visualizer'))
+    const stage = screen.getByLabelText('Full screen player')
+    const picker = button('Visualizer mode, Liquid Aura')
+    fireEvent.keyDown(picker, { key: 'ArrowDown' })
+    const choices = await screen.findAllByRole('menuitemradio')
+    expect(choices).toHaveLength(6)
+    expect(choices[0]).toHaveAttribute('aria-checked', 'true')
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
+    expect(stage).not.toHaveAttribute('data-idle')
+    fireEvent.keyDown(choices[0]!, { key: 'v' })
+    fireEvent.keyDown(choices[0]!, { key: ']' })
+    expect(canvas()).toHaveAttribute('data-mode', '0')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sonic Ridge' }))
+    expect(canvas()).toHaveAttribute('data-mode', '3')
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(button('Visualizer mode, Sonic Ridge')).toHaveFocus()
+    fireEvent.click(button('Exit full screen'))
+    fireEvent.click(button('Show visualizer'))
+    expect(canvas()).toHaveAttribute('data-mode', '3')
+  })
+
+  it('opts into Liquid Aura separately and draws only one visualizer across views', async () => {
+    nowPlaying()
+    expect(canvas()).toBeNull()
+    fireEvent.click(button('More options for Night Swimming'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Use Liquid Aura background' }))
+    expect(canvas()).toHaveAttribute('data-mode', '0')
+    expect(backdrop()).toBeNull()
+    fireEvent.click(button('Show visualizer'))
+    fireEvent.keyDown(screen.getByLabelText('Full screen player'), { key: ']' })
+    expect(document.querySelectorAll('canvas[data-mode]')).toHaveLength(1)
+    expect(canvas()).toHaveAttribute('data-mode', '1')
+    fireEvent.click(button('Exit full screen'))
+    expect(canvas()).toHaveAttribute('data-mode', '0')
+    fireEvent.click(button('More options for Night Swimming'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Use artwork background' }))
+    expect(canvas()).toBeNull()
+    expect(backdrop()).toBeInTheDocument()
   })
 })
