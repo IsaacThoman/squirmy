@@ -9,13 +9,34 @@ final class CellReuseTests: XCTestCase {
   private let colors = ListColors(ListTheme())
   private let frame = CGRect(x: 0, y: 0, width: 320, height: 56)
 
-  private func configureSong(_ cell: SongRowCell, state: String? = nil) throws {
-    var song = ["title": "Track", "label": "Play Track", "number": "1", "menuLabel": "Options"]
+  private func configureSong(_ cell: SongRowCell, state: String? = nil, leading: [SwipeSpec] = []) throws {
+    var song: [String: Any] = ["title": "Track", "label": "Play Track", "number": "1", "menuLabel": "Options"]
     song["state"] = state
+    song["leading"] = leading.map(\.id)
     let data = try JSONSerialization.data(withJSONObject: ["kind": "song", "song": song])
     let item = try JSONDecoder().decode(ItemContent.self, from: data)
     cell.configure(id: "track", content: item, colors: colors, reorders: true, category: .large,
-                   covered: false, separatorTrailing: 0, swipes: [])
+                   covered: false, separatorTrailing: 0, swipes: leading)
+  }
+
+  func testBackSwipeYieldsOnlyWhileTheSongCanBeQueued() throws {
+    let cell = SongRowCell(frame: frame)
+    try configureSong(cell, leading: [queue])
+    XCTAssertTrue(cell.responds(to: NSSelectorFromString("squirmyHasLeadingSwipe")))
+    XCTAssertTrue(cell.squirmyHasLeadingSwipe)
+
+    var state = cell.configurationState
+    state.isEditing = true
+    cell.updateConfiguration(using: state)
+    XCTAssertFalse(cell.squirmyHasLeadingSwipe)
+    state.isEditing = false
+    cell.updateConfiguration(using: state)
+    XCTAssertTrue(cell.squirmyHasLeadingSwipe)
+
+    cell.prepareForReuse()
+    XCTAssertFalse(cell.squirmyHasLeadingSwipe)
+    try configureSong(cell)
+    XCTAssertFalse(cell.squirmyHasLeadingSwipe)
   }
 
   func testSongStopsItsDisplayLinkAndSpinner() throws {
