@@ -1,70 +1,34 @@
 # Configuration
 
-Squirmy has two kinds of settings:
+Squirmy is configured in three places:
 
-- **Environment variables**, read once when the process starts. They say where things are: the database, the data folder, the address the server is reached at. Change them in the app service’s environment and recreate the container with `docker compose up -d`. Compose reads the variables listed below from `.env`.
-- **Server settings**, stored in the database and changed while the server runs, in **Admin → Server settings**. They control metadata sources, API keys, matching and limits. Every setting can also be changed through the API.
+- **Docker Compose `.env` variables** control host mounts, published ports, and pass-through values used by `compose.yaml`.
+- **Server environment variables** are read once at startup (database connection, data directory, public URL, proxy trust, process role). Recreate the container with `docker compose up -d` after changing them.
+- **Admin server settings** live in PostgreSQL under **Admin → Server settings** (and **Admin → Sharing**). Changes save and take effect immediately without a restart.
 
-## The ones that matter
+## The settings most servers need
 
-| Variable | Why you care |
+| Variable | Why it matters |
 |---|---|
-| `PUBLIC_URL` | The address people use, such as `https://music.example.com`. Set it whenever Squirmy sits behind a reverse proxy or is reached by a name the server cannot see. It is used for [passkeys](./authentication.md#passkeys) (which need it to be `https://`), Last.fm's sign-in callback, artwork links handed to Subsonic apps, and the delivery address given to acquisition providers. |
-| `TRUST_PROXY` | Set to `true` when one reverse proxy on the same machine or network sends `X-Forwarded-*` headers. Behind a Cloudflare Tunnel, also set `CLIENT_IP_HEADER=CF-Connecting-IP`. See [Reverse proxies and HTTPS](./reverse-proxy.md#what-trust-proxy-does). |
-| `SQUIRMY_DATA_DIR` | The data folder: artwork, transcodes, uploads in progress, and the generated server secret. In the image it is `/data`, the `squirmy_data` volume. Part of it cannot be rebuilt; see [Backup](./backup.md#what-is-in-the-data-folder). |
-| `SQUIRMY_ROLE` | `all` (default) runs the API and the background worker in one process. `api` and `worker` split them; see [Splitting the API and the worker](#splitting-the-api-and-the-worker). |
+| `PUBLIC_URL` | External origin users visit, such as `https://music.example.com`. Required behind a reverse proxy or custom hostname for [passkeys](./authentication.md) (needs `https://`), Last.fm sign-in callbacks, Subsonic artwork links, and acquisition delivery URLs. |
+| `TRUST_PROXY` | Set to `true` when one reverse proxy on the same host or private network forwards `X-Forwarded-*` headers. Behind Cloudflare Tunnel, also set `CLIENT_IP_HEADER=CF-Connecting-IP`. See [Reverse proxies](./reverse-proxy.md). |
+| `SQUIRMY_DATA_DIR` | Directory for artwork, transcodes, upload staging, and the generated `secret.key` (`/data` in Docker). Back up critical parts; see [Backup](./backup.md). |
+| `SQUIRMY_ROLE` | `all` (default) runs HTTP and background jobs in one process; `api` and `worker` split them for busy installs. |
 
 ## Environment variables
 
-Every variable the server reads, from `apps/server/src/config.ts`. "Image" is the value the Docker image sets; Compose adds the ones marked "compose".
+### Docker Compose `.env` inputs
 
-| Variable | Default | Description |
+`compose.yaml` reads these variables from `.env` (or your shell):
+
+| Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | none, required | PostgreSQL connection string. Compose sets `postgres://squirmy:<POSTGRES_PASSWORD>@postgres:5432/squirmy`. PostgreSQL 15 or newer with the `pg_trgm` extension available; the migrations create the extension. |
-| `PORT` | `4747` | Port the HTTP server listens on inside the container. Change the host side with `SQUIRMY_PORT` in `.env` instead. |
-| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | unset | Signed parent application identifier, including its App ID prefix. Enables the association file for a [Listen Together App Clip](./playback.md#ios-app-clip). |
-| `SQUIRMY_IOS_APP_STORE_ID` | unset | Numeric App Store ID of the full app. Set alongside the parent identifier to show an App Clip banner on guest links. |
-| `SQUIRMY_IOS_APP_CLIP_BRIDGE_URL` | unset | Optional HTTPS launch host (for example `https://jam.squirmy.fm`) that wraps public HTTPS [Listen Together](./playback.md#ios-app-clip) links for a shared App Clip. Ignored for plain HTTP, IP or local hostnames, and when `SQUIRMY_IOS_APP_CLIP_PARENT_ID` is set. |
-| `SQUIRMY_LAN_DISCOVERY` | off | Set to `true` to advertise the direct HTTP port over Bonjour for [Apple TV discovery](./authentication.md#lan-discovery). Passed through by Compose. |
-| `HOST` | `0.0.0.0` | Address to listen on. |
-| `PUBLIC_URL` | unset (compose: `${PUBLIC_URL:-}`) | The public origin, for example `https://music.example.com`, without a trailing path. Must be a valid URL when set; empty means unset. An `https://` origin also marks the session cookie `Secure` for requests to its host name, and turns on [passkeys](./authentication.md#passkeys) for that host name. |
-| `TRUST_PROXY` | `false` (compose: `${TRUST_PROXY:-false}`) | Which proxies may report the client's address and protocol in `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`: `false`; `true` for one proxy connecting from this machine or a private network; a number of proxies, such as `2`; or a comma-separated list of addresses, CIDR ranges and `loopback`, `linklocal`, `uniquelocal`, `private`. An unknown value stops the server at start. Before this setting took these forms, `true` trusted every proxy and `1` meant the same as `true`; `1` now means one proxy from any address. See [What `TRUST_PROXY` does](./reverse-proxy.md#what-trust-proxy-does). |
-| `CLIENT_IP_HEADER` | unset (compose: `${CLIENT_IP_HEADER:-}`) | A header the outermost proxy sets to the client's address, such as `CF-Connecting-IP` behind Cloudflare. Read only from a peer `TRUST_PROXY` trusts, and only when it holds one address. Setting it with `TRUST_PROXY=false` stops the server at start. |
-| `SQUIRMY_DATA_DIR` | `./data` (image: `/data`) | The data folder. |
-| `SQUIRMY_SECRET` | unset | The root secret for signing stream URLs and encrypting stored credentials, at least 16 characters. When unset, a random one is generated on first start and kept in `<data>/secret.key`. Do not set or change it on a server that already has data: everything encrypted under the old secret (app passwords, API keys, provider secrets, scrobbling connections) becomes unreadable. |
-| `SQUIRMY_ROLE` | `all` | `all`, `api` or `worker`. |
-| `SQUIRMY_LIBRARY_PATHS` | unset (compose: `/music`) | Comma-separated absolute paths. On every start, each one that is not already a library folder is added as a **read-only** folder, watched, and scanned. A path that does not exist or overlaps another folder is skipped with a warning in the log. Removing a path from this variable does not remove the folder from the library. |
-| `SQUIRMY_MANAGED_LIBRARY_PATHS` | unset | The same, but each folder is added as a **managed** folder, which Squirmy may organize and file uploads into ([Organizing files](./organizing.md)). The folder must be writable by the server. A path in both variables is added as managed. Either variable only adds folders: a folder that is already in the library keeps the mode it has; change it in **Admin → Library**. |
-| `SQUIRMY_INBOX_PATH` | unset | A folder watched for music to import, used while the `inboxPath` server setting is unset. See [Adding music](./adding-music.md#the-inbox-folder). |
-| `SQUIRMY_MUSIC_ORIGINS` | unset | Comma-separated origins for [other music servers](../other-music-servers.md#web-app), for example `https://music.example.com,https://jelly.example.com:8920`. The web app’s content security policy allows requests, covers and media from those origins. Use exact origins without paths or wildcards. For Plex account linking, include `https://plex.tv` as well as the chosen Plex Media Server origin. This does not change inbound CORS or the mobile apps. |
-| `SQUIRMY_WEB_DIST` | unset (image: `/app/apps/web/dist`) | The built web app to serve. Without a web build the API, Subsonic and realtime endpoints still run. The Vite dev server proxies to them during development. |
-| `SQUIRMY_READ_CACHE_MB` | `64` | Memory the API process may use to keep recent answers for Home, the library lists and album, artist and playlist pages, per user. Changes drop the affected answers at once; anything else is recomputed after five minutes at most. `0` turns the cache off. |
-| `SQUIRMY_ADMIN_PASSWORD_LOGIN` | unset | Recovery for a server with [password sign-in turned off](./authentication.md#turning-password-sign-in-off): `true` lets admins (only) sign in with their password again. Remove it once single sign-on works. |
-| `SQUIRMY_DB_POOL_SIZE` | `10` | Database connections each Squirmy process keeps for queries, from 2 to 200. Background jobs keep 6 more of their own, and each process uses one more for locks. Raise it only for a big install where the API is slow while many jobs run, and keep the total for every process under PostgreSQL's `max_connections` (100 by default). |
-| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
-| `FFMPEG_PATH` | `ffmpeg` | The `ffmpeg` binary. Squirmy opens audio files with `-protocol_whitelist` and `-format_whitelist`, so only local files in audio formats are read. |
-| `FFPROBE_PATH` | `ffprobe` | The `ffprobe` binary, opened with the same restrictions. |
-| `FPCALC_PATH` | `fpcalc` | The `fpcalc` binary (Chromaprint), used for AcoustID fingerprints. It never opens a file itself: ffmpeg decodes the file and fpcalc reads the samples. |
-| `NODE_ENV` | `development` (image: `production`) | Only when it is set to `development` explicitly does the API also accept cross-origin requests with credentials from the Vite dev server on port 5173. The dev server proxies the API, so `npm run dev` does not need it. |
-| `SQUIRMY_VERSION` | unset (image: the build argument) | The version reported by `/api/v1/setup/status` (shown on the sign-in page and in Admin), to Subsonic apps and in the User-Agent sent to metadata services. Release images set it to the release number. Unset or empty, the server reports `dev+<commit>`: the first 7 characters of `SOURCE_COMMIT` when it is set, else the short commit of the git checkout it runs from (read once at start), and `dev` when there is neither, as in an image built without either argument. |
-| `SOURCE_COMMIT` | unset (image: the build argument) | The commit a source build was built from, used for the `dev+<commit>` version above. Pass it with `--build-arg SOURCE_COMMIT=$(git rev-parse HEAD)`. Coolify sets it in the container on every deployment. Ignored unless it is 7 to 40 hexadecimal characters. |
+| `MUSIC_DIR` | `./music` | Host folder bind-mounted to `/music`. |
+| `POSTGRES_PASSWORD` | `squirmy` | Database password (applied only when the Postgres volume is first initialized). |
+| `SQUIRMY_PORT` | `4747` | Host port mapped to the container. |
+| `PUBLIC_URL`, `TRUST_PROXY`, `CLIENT_IP_HEADER`, `SQUIRMY_LAN_DISCOVERY` | See below | Passed through directly to the `app` service. |
 
-`compose.yaml` itself reads these from `.env` or the shell:
-
-| Variable | Default | Used for |
-|---|---|---|
-| `MUSIC_DIR` | `./music` | The host folder mounted at `/music`. |
-| `POSTGRES_PASSWORD` | `squirmy` | The database password. It takes effect only when the database volume is first created. |
-| `SQUIRMY_PORT` | `4747` | The host port. |
-| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | unset | Passed through to the app. Empty counts as unset. |
-| `SQUIRMY_IOS_APP_STORE_ID` | unset | Passed through to the app. Empty counts as unset. |
-| `SQUIRMY_IOS_APP_CLIP_BRIDGE_URL` | unset | Passed through to the app. Empty counts as unset. |
-| `SQUIRMY_LAN_DISCOVERY` | unset | Passed through to the app. |
-| `TRUST_PROXY` | `false` | Passed through to the app. |
-| `PUBLIC_URL` | unset | Passed through to the app. Empty counts as unset. |
-| `CLIENT_IP_HEADER` | unset | Passed through to the app. |
-
-To set a variable that `compose.yaml` does not pass through, such as `LOG_LEVEL`, add it under `environment:` of the `app` service:
+To pass any additional server variable in Docker, add it under `environment:` on the `app` service:
 
 ```yaml
 services:
@@ -73,89 +37,89 @@ services:
       LOG_LEVEL: debug
 ```
 
+### Server environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | Required | PostgreSQL 15+ connection string with `pg_trgm` available (created by migrations). Compose sets `postgres://squirmy:<POSTGRES_PASSWORD>@postgres:5432/squirmy`. |
+| `PORT` | `4747` | HTTP port inside the container (use `SQUIRMY_PORT` in `.env` to change the host port). |
+| `HOST` | `0.0.0.0` | Listen address. |
+| `PUBLIC_URL` | Unset | Public origin without a trailing path (for example `https://music.example.com`). Must be a valid URL when set; empty means unset. An `https://` origin marks session cookies `Secure` and enables passkeys for that host. |
+| `TRUST_PROXY` | `false` | Trusted proxy configuration for `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host`: `false`; `true` (one local/private proxy); an integer hop count (such as `2`); or a comma-separated list of IPs, CIDRs, and `loopback`, `linklocal`, `uniquelocal`, `private`. Invalid values halt startup. See [Reverse proxies](./reverse-proxy.md). |
+| `CLIENT_IP_HEADER` | Unset | Header set by the outermost proxy with the client IP (for example `CF-Connecting-IP`). Accepted only from a trusted proxy and only if it holds a single IP. Halts startup if set with `TRUST_PROXY=false`. |
+| `SQUIRMY_LAN_DISCOVERY` | Off | Set to `true` to advertise the direct HTTP port over Bonjour for Apple TV LAN discovery (see [Authentication](./authentication.md)). |
+| `SQUIRMY_MUSIC_ORIGINS` | Unset | Comma-separated origins allowed in the web app's CSP for connecting directly to [other music servers](../other-music-servers.md) (OpenSubsonic, Jellyfin, Plex, Emby; include `https://plex.tv` for Link with Plex). |
+| `SQUIRMY_IOS_APP_CLIP_BRIDGE_URL` | Unset | Optional HTTPS launch host (such as `https://jam.squirmy.fm`) wrapping public HTTPS [Listen together](./playback.md#ios-app-clip) links for a shared iOS App Clip. Ignored when `SQUIRMY_IOS_APP_CLIP_PARENT_ID` is set or on plain HTTP/local hosts. |
+| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | Unset | Signed parent Apple application identifier (with App ID prefix) to serve the association file for a direct [Listen together App Clip](./playback.md#ios-app-clip). |
+| `SQUIRMY_IOS_APP_STORE_ID` | Unset | Numeric App Store ID of the full iOS app; set alongside `SQUIRMY_IOS_APP_CLIP_PARENT_ID` to show an App Clip banner on guest links. |
+| `SQUIRMY_DATA_DIR` | `./data` (image: `/data`) | Data directory for artwork, transcodes, staging, and `secret.key`. |
+| `SQUIRMY_SECRET` | Unset | Root secret (at least 16 characters) for signing stream URLs and encrypting stored credentials. If unset, generated on first start in `<data>/secret.key`. **Warning:** Do not set or change this on an existing server—stored app passwords, API keys, provider secrets, and scrobbling links will become unreadable. |
+| `SQUIRMY_ROLE` | `all` | Process role: `all`, `api`, or `worker`. |
+| `SQUIRMY_LIBRARY_PATHS` | Unset (compose: `/music`) | Comma-separated absolute paths added on startup as **read-only**, watched library folders. Skips missing or overlapping paths; removing a path does not delete the folder from the library, and existing folders keep their current mode. |
+| `SQUIRMY_MANAGED_LIBRARY_PATHS` | Unset | Same as `SQUIRMY_LIBRARY_PATHS`, but added as writable **managed** folders (see [Add and organize music](./adding-music.md)). Takes precedence if a path appears in both variables; existing folders keep their current mode. |
+| `SQUIRMY_INBOX_PATH` | Unset | Fallback inbox folder watched for imports when the `inboxPath` server setting is unset (see [Add and organize music](./adding-music.md)). |
+| `SQUIRMY_WEB_DIST` | Unset (image: `/app/apps/web/dist`) | Directory containing the built web app; without it, API, Subsonic, and realtime endpoints still run. |
+| `SQUIRMY_READ_CACHE_MB` | `64` | Memory cap (MiB) for the API process's per-user read cache (Home, library lists, album/artist/playlist pages; invalidated on changes, max 5-minute TTL). `0` disables caching. |
+| `SQUIRMY_ADMIN_PASSWORD_LOGIN` | Unset | Recovery switch: set to `true` to temporarily re-enable password sign-in for admins only if SSO locks you out (see [Authentication](./authentication.md)). Remove once SSO works. |
+| `SQUIRMY_DB_POOL_SIZE` | `10` | Query connection pool size per process (`2`–`200`). Background jobs add 6 connections plus 1 lock connection per process; keep total connections below PostgreSQL's `max_connections` (default `100`). |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, or `silent`. |
+| `FFMPEG_PATH` | `ffmpeg` | Path to `ffmpeg` (invoked with local-file protocol/format whitelists). |
+| `FFPROBE_PATH` | `ffprobe` | Path to `ffprobe` (invoked with the same whitelists). |
+| `FPCALC_PATH` | `fpcalc` | Path to Chromaprint `fpcalc` for AcoustID fingerprinting. |
+| `SQUIRMY_VERSION` | Unset (image: build arg) | Version reported in the UI, Subsonic responses, and outbound metadata User-Agent. |
+
 ## Server settings
 
-Stored in the `server_settings` table, from `ServerSettings` in `packages/contracts/src/settings.ts`. Changes apply right away, with no restart. In the web app, each change saves as you make it; text fields save when you leave them or press Enter.
+Configure these live in **Admin → Server settings** (and **Admin → Sharing**). API keys and secrets are encrypted at rest and displayed only as **Set** or **Not set**. Acquisition policy settings are configured separately in **Admin → Providers** (see [Acquisition providers](./acquisition.md)).
 
-### Admin → Server settings
-
-| Section | Setting (as on screen) | Key | Default | What it does |
+| Section | Setting | Key | Default | Effect |
 |---|---|---|---|---|
-| General | Server name | `serverName` | `Squirmy` | Shown on the web app's sign-in page and in the iOS app's connect and sign-in screens. |
-| | Wantlist | `wantlistEnabled` | off | Turns on the [wantlist](../use/wantlist.md), a list of music the server does not have yet. Off, the apps show no trace of it and wants stay stored, so turning it back on brings them back. |
-| | File downloads | `fileDownloads` | Off (`off`) | `off`, `admins` or `all`: who may download original song files to disk from the web app's song menus. Offline downloads in the apps keep working regardless. |
-| Sharing (in **Admin → Sharing**) | Share links | `sharingEnabled` | on | Lets members make public links to albums, playlists and songs. Off, every link stops working but is kept. See [Share links](./sharing.md). |
-| | What a shared page plays | `sharePlayback` | 30-second previews | `previews`, `full` or `off`: what people opening a share link can hear. |
-| Accounts | New accounts | `newAccounts` | Need approval (`approval`) | `approval`, `open` or `off`: whether people can sign up, and whether you approve them first. Single sign-on follows it too. See [New accounts](./users.md#new-accounts). |
-| | Message while waiting | `pendingMessage` | a short note | Shown to accounts waiting for approval. |
-| | Let people delete their accounts | `accountDeletionEnabled` | on | Off, only admins can delete accounts. See [Deleting accounts](./users.md#deleting-accounts). |
-| Single sign-on | Issuer URL, Client ID, Client secret | `ssoIssuerUrl`, `ssoClientId`, `ssoClientSecret` | not set | The OpenID Connect provider. See [Single sign-on](./authentication.md#single-sign-on-openid-connect). The secret is stored encrypted. |
-| | Button name | `ssoName` | `Single sign-on` | Shown as **Sign in with …**. |
-| | Scopes | `ssoScopes` | `openid profile email` | Must include `openid`. |
-| | Username claim, Groups claim | `ssoUsernameClaim`, `ssoGroupsClaim` | `preferred_username`, `groups` | Where a new account's username and a person's groups come from. |
-| | Allowed groups | `ssoAllowedGroups` | empty | Only members of one of these groups may sign in. Empty lets in everyone the provider accepts. |
-| | Offer single sign-on | `ssoEnabled` | off | Shows **Sign in with …** and lets people connect their accounts. |
-| | Turn off password sign-in | `passwordLoginDisabled` | off | Single sign-on and passkeys only. See [Turning password sign-in off](./authentication.md#turning-password-sign-in-off). |
-| Metadata sources | MusicBrainz | `musicBrainzEnabled` | on | Identifies albums and fills in discographies. Off means nothing new is identified. |
-| | MusicBrainz server | `musicBrainzBaseUrl` | `https://musicbrainz.org` | Base URL of a MusicBrainz web service, a full `http://` or `https://` address. Only `musicbrainz.org` and its subdomains are rate limited, so a mirror lifts the limit. |
-| | Cover Art Archive | `coverArtArchiveEnabled` | on | Album covers. |
-| | Deezer | `deezerEnabled` | on | Catalog search, artist images, top songs and cover fallback. |
-| | Wikidata and Wikipedia | `wikidataEnabled` | on | Artist images and biographies. |
-| | LRCLIB | `lrclibEnabled` | on | Synced lyrics. |
-| API keys | ListenBrainz | `listenBrainzToken` | not set | A ListenBrainz user token for top songs, similar artists and popularity. Users' own scrobbling does not need it. |
-| | AcoustID | `acoustIdKey` | not set | Uses audio fingerprints when tags and search do not produce a confident match. |
-| | fanart.tv | `fanartKey` | not set | Better artist images. |
-| | Last.fm | `lastFmKey`, `lastFmSecret` | not set | Lets users connect Last.fm for scrobbling. |
-| Matching | Accept matches automatically above | `matchAutoAcceptScore` | 90% | Matches at or above this score are applied; lower ones (down to 50%) wait in the review queue. |
-| Library | Keep missing files for | `missingFileGraceDays` | 14 days | How long a vanished file stays in the library before it is removed. 0 to 365. |
-| | Check file health every | `fileHealthIntervalDays` | 7 days | Days between audio integrity checks (0 to 365). Set to 0 for manual checks only. |
-| | Sonic analysis | `sonicAnalysisEnabled` | on | Measure tempo, key, energy and timbre in the background. Turning it off keeps existing measurements. |
-| Imports | Import into | `importRootId` | not chosen | The managed library folder uploads and inbox imports are filed into. Not chosen means the only enabled managed folder, when there is exactly one. |
-| | Inbox folder | `inboxPath` | not set | The [inbox](./adding-music.md#the-inbox-folder). Empty falls back to `SQUIRMY_INBOX_PATH`. It must be a folder of its own: not `/`, a home folder or a system folder (`/etc`, `/usr`, `/var` and the folders directly in it, and so on), and not inside a library folder or the data folder; the screen says why a folder is refused. |
-| | Largest file | `importMaxFileBytes` | 4 GiB | Largest single file an import accepts, zip archives included. |
-| | Largest import | `importMaxBytes` | 64 GiB | Largest import, counting what its archives extract to. |
-| | Uploads at once | `importMaxActivePerUser` | 3 | Uploads one member may have receiving or processing at once. Admins are not limited. API only for now. |
-| Transcoding | Transcode cache | `transcodeCacheMaxBytes` | 10 GiB | Converted streams kept on disk; the least recently used go first. |
-
-Turning a metadata source off stops new requests to it; what it already provided stays. API keys are stored encrypted and are never shown again: the screen says **Set** or **Not set**, with **Change** or **Add key**, and **Remove key** in the dialog.
-
-### Through the API
-
-Every setting can also be set with `PATCH /api/v1/admin/settings` by an admin. Sign in to get a token first:
-
-```sh
-TOKEN=$(curl -s -X POST https://music.example.com/api/v1/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"your password"}' | jq -r .token)
-```
-
-Then send only the keys you change:
-
-```sh
-curl -X PATCH https://music.example.com/api/v1/admin/settings \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"inboxPath": "/inbox", "importMaxFileBytes": 8589934592}'
-```
-
-For accounts with two-factor authentication, complete the sign-in as described in [Signing in and security](./authentication.md#two-factor-authentication) before using the token. Sizes are in bytes, and `importRootId` takes a folder id from `GET /api/v1/admin/library/roots`.
-
-`GET /api/v1/admin/settings` returns every setting; secrets come back only as `listenBrainzTokenSet`, `acoustIdKeySet`, `fanartKeySet`, `lastFmKeySet` and `ssoClientSecretSet`. A secret set to `null` or `""` is removed.
-
-Acquisition has its own policy settings; see [Acquisition providers](./acquisition.md#policy).
-
-### Per-user settings
-
-Each user has their own, in **Settings** in the web app and in the phone apps’ account settings: volume normalization (default Automatic) and its target loudness (default Standard, -18 LUFS), streaming quality on Wi-Fi (default Original) and on cellular (default High), adaptive quality (on by default), scrobbling switches, and for phone downloads, the download quality (default Original) and Wi-Fi only (default on). Each phone keeps its own storage limit for downloads. See [Playback](./playback.md).
+| **General** | Server name | `serverName` | `Squirmy` | Displayed on web and mobile connect/sign-in screens. |
+| | Wantlist | `wantlistEnabled` | Off | Enables per-user wantlists for unavailable music ([Your library](./library.md)). Turning off preserves existing wants. |
+| | File downloads | `fileDownloads` | `off` | `off`, `admins`, or `all`: who can download original audio files from the web app (mobile offline downloads always work). |
+| **Sharing** (**Admin → Sharing**) | Share links | `sharingEnabled` | On | Allows public share links for albums, playlists, and songs ([Share links](../use/sharing.md)). |
+| | What a shared page plays | `sharePlayback` | `previews` | `previews` (30-second), `full`, or `off`. |
+| **Accounts** | New accounts | `newAccounts` | `approval` | `approval`, `open`, or `off` for sign-ups and SSO ([Users and access](./users.md)). |
+| | Message while waiting | `pendingMessage` | Short note | Shown to accounts awaiting admin approval. |
+| | Let people delete their accounts | `accountDeletionEnabled` | On | When off, only admins can delete accounts. |
+| **Single sign-on** | Issuer URL, Client ID, Client secret | `ssoIssuerUrl`, `ssoClientId`, `ssoClientSecret` | Unset | OpenID Connect provider credentials ([Authentication](./authentication.md)). |
+| | Button name | `ssoName` | `Single sign-on` | Label shown on **Sign in with …**. |
+| | Scopes | `ssoScopes` | `openid profile email` | OIDC scopes (must include `openid`). |
+| | Username / Groups claim | `ssoUsernameClaim`, `ssoGroupsClaim` | `preferred_username`, `groups` | Claims mapped to new usernames and group checks. |
+| | Allowed groups | `ssoAllowedGroups` | Empty | Restricts SSO login to listed groups (empty allows all provider users). |
+| | Offer single sign-on | `ssoEnabled` | Off | Shows SSO sign-in and account linking. |
+| | Turn off password sign-in | `passwordLoginDisabled` | Off | Restricts login to SSO and passkeys. |
+| **Metadata sources** | MusicBrainz | `musicBrainzEnabled` | On | Album identification and discographies ([Metadata and privacy](./metadata-and-privacy.md)). |
+| | MusicBrainz server | `musicBrainzBaseUrl` | `https://musicbrainz.org` | Full `http://` or `https://` URL; custom mirrors bypass the 1.1s rate limit. |
+| | Cover Art Archive | `coverArtArchiveEnabled` | On | Album cover lookups. |
+| | Deezer | `deezerEnabled` | On | Catalog search, artist images, top songs, cover fallback. |
+| | Wikidata and Wikipedia | `wikidataEnabled` | On | Artist photos, biographies, album descriptions. |
+| | LRCLIB | `lrclibEnabled` | On | Synced lyrics fallback. |
+| **API keys** | ListenBrainz | `listenBrainzToken` | Unset | Server token for top songs, popularity, and similar artists. |
+| | AcoustID | `acoustIdKey` | Unset | Fingerprint matching for unidentified files. |
+| | fanart.tv | `fanartKey` | Unset | Higher-quality artist images. |
+| | Last.fm | `lastFmKey`, `lastFmSecret` | Unset | Enables user Last.fm scrobbling ([Integrations](./integrations.md)). |
+| **Matching** | Accept matches automatically above | `matchAutoAcceptScore` | `90%` | Auto-accept threshold; scores from 50% up to this value enter the review queue ([Your library](./library.md)). |
+| **Library** | Keep missing files for | `missingFileGraceDays` | `14` days | Grace period (`0`–`365`) before vanished files are pruned. |
+| | Check file health every | `fileHealthIntervalDays` | `7` days | Days (`0`–`365`) between automatic integrity checks (`0` for manual only). |
+| | Sonic analysis | `sonicAnalysisEnabled` | On | Local background tempo, key, energy, and timbre analysis ([Playback and devices](./playback.md)). |
+| **Imports** | Import into | `importRootId` | Unset | Target managed folder for uploads and inbox imports (automatic when only one managed folder exists). |
+| | Inbox folder | `inboxPath` | Unset | Dedicated inbox path; overrides `SQUIRMY_INBOX_PATH` ([Add and organize music](./adding-music.md)). |
+| | Largest file | `importMaxFileBytes` | `4 GiB` | Maximum single file or `.zip` archive (up to `16 GiB`). |
+| | Largest import | `importMaxBytes` | `64 GiB` | Maximum total import size including extracted archive contents. |
+| | Uploads at once | `importMaxActivePerUser` | `3` | Concurrent uploads per non-admin member (configured via API). |
+| **Transcoding** | Transcode cache | `transcodeCacheMaxBytes` | `10 GiB` | Disk cap for cached transcoded streams ([Playback and devices](./playback.md)). |
 
 ## Splitting the API and the worker
 
-By default one process serves HTTP and runs the background jobs (scans, identification, enrichment, loudness, imports). On a busy server you can run them separately:
+By default (`SQUIRMY_ROLE=all`), one process handles HTTP traffic and background jobs. On busy servers, you can split them:
 
-- Run **exactly one** `api` process. Playback sessions are held in that process's memory, so two API processes would disagree about what is playing.
-- Run one or more `worker` processes. A worker opens no HTTP port. File watching and the inbox run in workers.
-- Every process needs the **same** `DATABASE_URL`, the **same data folder** (artwork written by the worker is served by the API; uploads land in the API's staging folder and are processed by a worker), the **same music paths**, the **same secret** (a shared data folder gives them the same `secret.key`, or set `SQUIRMY_SECRET` on all of them), and the **same `PUBLIC_URL`**: a worker builds the delivery addresses handed to [acquisition providers](./acquisition.md), using the policy’s delivery address, then `PUBLIC_URL`, then `http://localhost:<PORT>` on the worker.
+- Run **exactly one** `api` process—playback sessions live in the API process's memory, so multiple API processes would fall out of sync.
+- Run one or more `worker` processes. Workers expose no HTTP port and handle file watching, the inbox, scans, metadata enrichment, loudness, sonic analysis, and imports.
+- Every process must share the **same** `DATABASE_URL`, **data folder** (`SQUIRMY_DATA_DIR`), **music mounts**, **root secret** (via shared `<data>/secret.key` or identical `SQUIRMY_SECRET`), and **`PUBLIC_URL`**.
+- Keep `SQUIRMY_LIBRARY_PATHS` and `SQUIRMY_MANAGED_LIBRARY_PATHS` on the `app` service so only one process registers startup folders.
 
-A Compose sketch, added to the existing `compose.yaml`:
+Example `compose.yaml` addition:
 
 ```yaml
 services:
@@ -175,46 +139,19 @@ services:
       SQUIRMY_ROLE: worker
       PUBLIC_URL: ${PUBLIC_URL:-}
     volumes:
-      # The same mount as the app's.
       - type: bind
         source: ${MUSIC_DIR:-./music}
         target: /music
         bind:
           create_host_path: true
       - squirmy_data:/data
-    # As for the app: time for long jobs to record where they got to before a SIGKILL.
+    # Allow running jobs to checkpoint cleanly before SIGKILL.
     stop_grace_period: 30s
-    # The image's health check calls /ready, which a worker does not serve.
+    # Disable the image's HTTP /ready health check on workers.
     healthcheck:
       disable: true
 ```
 
-Leave `SQUIRMY_LIBRARY_PATHS` and `SQUIRMY_MANAGED_LIBRARY_PATHS` on the `app` service: any process adds the configured folders on start, so one is enough.
+## Background maintenance
 
-## Scheduled work
-
-These run on their own; nothing needs configuring. Times are UTC.
-
-| Job | When |
-|---|---|
-| Full scan of every enabled folder | daily at 04:00 |
-| Check for lost artwork files and rebuild them | daily at 04:40 |
-| Merge an artist's duplicate album rows (one release listed twice), and give popular songs without one their album and cover | daily at 04:50, and when the server starts |
-| Remove files missing longer than the grace period | daily at 05:30 |
-| Remove search results nobody kept (catalog stubs older than 30 days) | daily at 05:45 |
-| New releases from the artists in each user's library | Mondays at 06:00 |
-| Retry identification of albums still waiting | every 10 minutes |
-| Measure loudness of files that have none | every 10 minutes |
-| [Analyse](./sonic-analysis.md) files not analysed yet, and read their tempo, key and mood tags | every 10 minutes |
-| Fill in covers, images and lyrics still missing | every 30 minutes |
-| Trim the transcode cache to its size | hourly at :17 |
-| Trim the [fetched-music cache](./acquisition.md#the-cache) to its limit | hourly at :17 |
-| Clean up stale imports | every 15 minutes |
-| Send scrobbles, check acquisition jobs and queue due file health checks | every minute |
-| Sync hearts for connected scrobbling accounts and check for custom mixes due to refresh | every 15 minutes |
-| Prepare personal Home picks for recent listeners | daily at 05:00 |
-| Clean up expired share links and unused audio previews | daily at 04:35 |
-| Resume a [search index import](../local-search-index.md#restarts) a restart or crash stopped | every minute, and when the server starts |
-| Ask enabled [providers](./acquisition.md#tracks-a-provider-could-not-supply) for their capabilities, noticing new versions | every 5 minutes |
-
-The **Jobs** page in **Admin** shows every queue with its queued, active and failed counts.
+Squirmy automatically schedules routine background maintenance—including nightly library scans, identification/loudness/sonic analysis retries, missing-file and cache cleanups, file health checks, daily Home mixes, scrobbling, and expired share cleanup—with no extra setup required. Monitor active queues and failed jobs in **Admin → Jobs**.

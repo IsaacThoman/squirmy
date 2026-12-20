@@ -1,11 +1,8 @@
 name: Deploy documentation to GitHub Pages
 
-# Manual only until GitHub Pages is enabled for this repository (Settings → Pages →
-# Source: GitHub Actions). Once it deploys, add
-#   push:
-#     branches: [main]
-# so every release publishes the documentation.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,8 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # configure-pages reads the site's base path; only deploy writes.
-      pages: read
+      pages: write
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,10 +37,11 @@ jobs:
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Build documentation
-        # A project site is served under /<repository>/ unless a custom domain is set.
+        # Serves under /<repository>/ by default, or / when a custom domain is set in Pages settings.
         env:
           DOCS_BASE: ${{ steps.pages.outputs.base_path }}/
-        run: npm run docs:build
+          DOCS_HOSTNAME: ${{ steps.pages.outputs.origin }}${{ steps.pages.outputs.base_path }}
+        run: npm run docs:build && npm run docs:check
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4

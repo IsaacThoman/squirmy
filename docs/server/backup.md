@@ -1,57 +1,52 @@
-# Backup, restore and moving servers
+# Back up and restore
 
-This page says what to back up, what is safe to delete, and gives the commands to back up, restore, move to another machine and upgrade. The commands assume the `compose.yaml` from the repository, with its services `app` and `postgres`, run from the folder that holds it.
+Back up a Docker Squirmy server, restore or move it to a new host, and upgrade safely. Commands below assume the repository's `compose.yaml` (`app` and `postgres` services) run from the folder containing it.
+
+::: tip Using the desktop app?
+Create and restore `.tar.gz` backups directly from **Admin → Backups**—and use the same archives to migrate between the desktop app and Docker. See [Install the desktop app](./desktop.md).
+:::
 
 ## What to back up
 
-| What | Where | Why |
+| Item | Location | What it contains |
 |---|---|---|
-| **The database** | the `postgres` service (`squirmy_db` volume) | Accounts, likes, playlists, history, wantlists, identification and manual matches, organize history, settings. |
-| **Your music** | every library folder (including `MUSIC_DIR`) | The original audio, including uploads filed in managed folders. The database dump contains no audio. |
-| **`secret.key`** | `/data/secret.key` in the `app` container (`squirmy_data` volume) | The key that encrypts app passwords, API keys, provider secrets and scrobbling connections, and signs stream URLs. Not needed if you set `SQUIRMY_SECRET` yourself; then keep that value safe instead. |
-| **`assets/`** | `/data/assets/` | Original artwork: covers and images that were downloaded or taken out of your files. Most of it can be rebuilt (see below), but backing it up saves the downloads and covers images whose source has changed. |
+| **Database** | `postgres` service (`squirmy_db`) | Accounts, likes, playlists, play history, wantlists, identification & manual matches, organize history, settings. |
+| **Music folders** | Every library root (`MUSIC_DIR`, etc.) | Original audio files, including uploads in managed folders. Database dumps contain no audio. |
+| **`secret.key`** | `/data/secret.key` (`squirmy_data`) | Encryption key for app passwords, API keys, provider secrets, scrobbling tokens, 2FA/recovery secrets, and signed stream URLs. *(Skip if you set `SQUIRMY_SECRET` manually—back up that value instead.)* |
+| **`assets/`** | `/data/assets/` (`squirmy_data`) | Original artwork (downloaded covers, extracted art, custom playlist covers). |
 
-### What is in the data folder
+::: warning Do not lose `secret.key`
+If `secret.key` (or your `SQUIRMY_SECRET`) is lost, Squirmy cannot decrypt existing secrets: users must recreate app passwords, reconnect scrobbling, and reset 2FA/recovery secrets, and admins must re-enter API keys and provider credentials.
+:::
 
-| Path | Safe to delete? |
-|---|---|
-| `secret.key` | **No.** Without it, everything encrypted with it is unreadable: users have to make new app passwords and reconnect scrobbling, and an admin has to enter the API keys and provider secrets again. Existing sessions can still work, but authenticator secrets and recovery codes also depend on this key. |
-| `assets/` | **Better not**, but it is mostly rebuilt. See [When `assets/` is lost](#when-assets-is-lost). |
-| `art/` | Yes. Resized copies of the artwork, rendered again on first request. |
-| `transcodes/` | Yes. Converted streams, made again as people listen. The cache index is reconciled with the folder hourly and when the worker starts. |
-| `previews/` | Yes. 30-second previews for [share links](./sharing.md), made again when played. Previews not played for a week are deleted daily. |
-| `history-imports/` | Holds source files for listening history imports. Let pending imports finish before clearing it. |
-| `catalog-index/` | Holds downloaded dumps while the local search index is built. Let the import finish before clearing it. |
-| `staging/` | Only while no upload or inbox import is in progress. It holds files being imported; leftovers of finished imports are removed every 15 minutes. |
+### What is safe to delete in `/data`
 
-### When `assets/` is lost
-
-If image files under `assets/` are deleted, or the data folder is restored from a backup older than the database, Squirmy rebuilds each image from where it came from. It does this when the image is first asked for, and a daily check at 04:40 UTC finds the rest.
-
-| Image | Rebuilt from | Rebuilt when |
+| Path | Safe to delete? | Notes |
 |---|---|---|
-| A picture embedded in a music file | The music file, read again while the request waits | A file in the library still has exactly that picture |
-| A cover or artist image from the album's folder (`cover.jpg`, `folder.jpg`…) | The image file, read again while the request waits | The image is still at the same path and unchanged |
-| A cover downloaded while identifying an album (Cover Art Archive, Deezer) | The same URL, downloaded again in the background | The URL still serves exactly the same image |
-| A cover or image shown for music you browse (search results, artist pages, discographies) | The same URL, downloaded again in the background | The URL still serves an image; it may be a newer version |
+| `secret.key` | **No** | Required to decrypt saved credentials and secrets. |
+| `assets/` | **Better not** | Keeps custom playlist covers and avoids re-downloading artwork. |
+| `art/` | Yes | Resized artwork cache; rebuilt on first request. |
+| `transcodes/` | Yes | Transcoded audio cache; rebuilt on demand and reconciled hourly. |
+| `previews/` | Yes | 30-second [share link](../use/sharing.md) previews; rebuilt on play and pruned after a week idle. |
+| `history-imports/` | Wait for imports | Holds source files for pending listening-history imports. |
+| `catalog-index/` | Wait for build | Holds temporary dumps while building the local search index. |
+| `staging/` | When idle | Holds in-progress uploads/imports; leftovers clear every 15 minutes. |
 
-While an image is being downloaded again it answers "not found" and is not cached, so it appears on a later visit.
-
-A custom playlist cover uploaded through the web app has no external source. Restore it from `assets/` or upload it again. Other images that cannot be rebuilt include a picture the music files no longer contain (the file was retagged, or removed from the library), a folder image that was edited, deleted or moved (organizing an album moves its folder image, so the stored path no longer exists), and a downloaded cover the URL no longer serves or serves differently. Squirmy marks such an image as missing and stops trying; the daily check tries it once a week again, and makes it ready as soon as its file is back, for example after you restore `assets/` from a backup. An identified album whose cover is missing gets a new one from Cover Art Archive or Deezer the next time it is enriched (for example after switching one of them off and on again).
-
-Scanning can rebuild catalog entries for the files you have. Restore the database dump to keep accounts, settings, playlists, play history and manual matches.
+::: info If `assets/` is lost
+Squirmy automatically rebuilds embedded tag art, unchanged folder covers (`cover.jpg`, etc.), and still-available downloaded covers on demand and during a daily check. However, **custom uploaded playlist covers have no external source**, and images whose source file or URL changed or disappeared cannot be rebuilt—back up `assets/` to preserve them.
+:::
 
 ## Back up
 
-Let pending music, listening history and search index imports finish first if you want them in the backup. Pause new imports and library edits until you have copied the matching files.
+Wait for any in-progress music, listening-history, or search-index imports to finish, and pause library edits while taking the backup:
 
-1. Dump the database (it can stay running):
+1. **Dump the database** (PostgreSQL can stay running):
 
    ```sh
    docker compose exec -T postgres pg_dump -U squirmy -d squirmy -Fc > squirmy-$(date +%F).dump
    ```
 
-2. Save the secret and the original artwork:
+2. **Archive `secret.key` and `assets/`** (excluding rebuildable caches):
 
    ```sh
    docker compose exec -T app tar -czf - -C /data --exclude=./art --exclude=./transcodes \
@@ -59,48 +54,50 @@ Let pending music, listening history and search index imports finish first if yo
      > squirmy-data-$(date +%F).tgz
    ```
 
-3. Back up all library folders. Keep the value of `SQUIRMY_SECRET` separately if you supplied it.
+3. **Back up your music folders** separately (plus `SQUIRMY_SECRET` if set manually).
 
-Run steps 1 and 2 from cron for regular backups. For scale, the dump of the 12-album demo library is 2.5 MB.
+Steps 1 and 2 can be scheduled directly from cron.
 
-## Restore, or move to another machine
+## Restore or move to another machine
 
-On the new machine:
+::: danger Restore into an empty database only
+Do **not** start the `app` service until after you restore the database dump and `/data` archive. Starting `app` early runs migrations (creating conflicting tables) and generates a new `secret.key`.
+:::
 
-1. Download `compose.yaml` as in the [quick start](./quick-start.md#_1-get-the-compose-file) (or clone the repository if you [build from the source](./quick-start.md#building-from-the-source)), and copy your `.env` (with the **same** `POSTGRES_PASSWORD`) and any changes you made to `compose.yaml`. Use the release the dump came from, or a newer one.
-2. Make the music available. Keep it mounted at the same path inside the container (`/music` in the standard `compose.yaml`); only `MUSIC_DIR`, the path on the host, may change.
-3. Pull the image and start only the database, which creates an empty one (run `docker compose build` instead of `pull` when you build from the source):
+On the target machine:
+
+1. Download `compose.yaml` ([Install with Docker](./quick-start.md)) and copy your `.env` (with the **same** `POSTGRES_PASSWORD`) and any Compose edits. Run the same or a newer Squirmy release.
+2. Make your music available at the **same container path** (`/music` in the default `compose.yaml`); only the host `MUSIC_DIR` may differ.
+3. Pull the image and start only PostgreSQL to initialize an empty database:
 
    ```sh
    docker compose pull
    docker compose up -d --wait postgres
    ```
 
-4. Restore the dump into it:
+4. Restore the database dump:
 
    ```sh
    docker compose exec -T postgres pg_restore -U squirmy -d squirmy --no-owner --exit-on-error < squirmy-2026-11-20.dump
    ```
 
-5. Restore the secret and artwork into the data volume, without starting the server (which would otherwise generate a new secret):
+5. Restore `secret.key` and `assets/` into `squirmy_data` without starting the server:
 
    ```sh
    docker compose run --rm -T --no-deps --entrypoint tar app xzf - -C /data < squirmy-data-2026-11-20.tgz
    ```
 
-6. Start everything:
+6. Start Squirmy:
 
    ```sh
    docker compose up -d
    ```
 
-The server runs any migrations the dump needs and loads the restored library. Use **Scan now** to pick up changes on disk since the dump.
+Squirmy applies any newer migrations and loads your restored library. Run **Scan now** in **Admin → Library** to pick up any file changes since the dump.
 
-Restore into an empty database only: do not start `app` against the new database before step 4, because its migrations would create the tables the dump is about to create.
+### When a folder's container path changes
 
-### When a folder's path inside the container changes
-
-There is no setting to change a library folder's path. If you must move one (for example from `/srv/music` without Docker to `/music` in Docker), stop the app, change the stored path, start it again and scan:
+If a library folder's path inside the container changes (for example migrating `/srv/music` from a non-Docker install to `/music`), update `library_roots` while `app` is stopped so Squirmy does not re-identify the entire library from scratch (relative paths inside the folder must remain unchanged):
 
 ```sh
 docker compose stop app
@@ -109,11 +106,11 @@ docker compose exec postgres psql -U squirmy -d squirmy \
 docker compose up -d app
 ```
 
-Then choose **Scan now** on that folder in **Admin → Library**. The relative paths inside the folder must be unchanged. This was tested on a scratch server: every file was found again and none was marked missing. Removing the folder and adding it again at the new path also brings the music back, but it is read and identified again from scratch, which on a large library takes hours.
+Then run **Scan now** on that folder in **Admin → Library**.
 
 ## Upgrading
 
-1. Take a database dump (above).
+1. Take a database dump first (see [Back up](#back-up)).
 2. Pull the new image and restart:
 
    ```sh
@@ -121,8 +118,8 @@ Then choose **Scan now** on that folder in **Admin → Library**. The relative p
    docker compose up -d
    ```
 
-   If you [build the image from the source](./quick-start.md#building-from-the-source), run `git pull` and `docker compose up -d --build` instead.
+::: warning Forward-only migrations
+Database migrations run automatically on startup and only move forward. To roll back to an older version, restore your pre-upgrade dump into an empty database and run the older image.
+:::
 
-Migrations run on start, before the server serves anything, and only move forward. To go back to an older version, restore the dump you took before the upgrade into an empty database and run the older version.
-
-`compose.yaml` pins PostgreSQL 17. To move to a newer major version of PostgreSQL, dump the database, change the image, remove the `squirmy_db` volume, and restore the dump as above.
+**Upgrading PostgreSQL major versions:** `compose.yaml` pins PostgreSQL 17. To move to a newer major PostgreSQL version, dump the database, change the `postgres` image tag, remove the `squirmy_db` volume, and restore the dump following the steps above.
