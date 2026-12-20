@@ -1,3 +1,7 @@
+---
+description: Manage accounts on your Squirmy server. Approve sign-ups, assign roles, restrict explicit content, and set up Subsonic app passwords.
+---
+
 # Users and permissions
 
 Manage accounts, roles, sign-up approvals, explicit content restrictions, and Subsonic app passwords. Everyone can play the server's collection while keeping their own saved library, uploads, playlists, history, and sessions.

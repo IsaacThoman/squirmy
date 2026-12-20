@@ -1,3 +1,7 @@
+---
+description: Stream and download music on iPhone and iPad with Squirmy. Listen in the car with CarPlay and start playback with Siri or widgets.
+---
+
 # iPhone and iPad
 
 Use the Squirmy iOS app to stream and download music from your server, stay in sync across devices, and listen with CarPlay, Apple Watch, Widgets, and Siri.
@@ -27,8 +31,8 @@ Key iOS gestures and device-local controls:
 
 - **Mini-player**: swipe left or right to skip. Tap the destination icon for **AirPlay and Bluetooth** while playing locally, or **Playback Device** when another device plays; touch and hold always opens **Playback Device**. Disable the shrinking tab bar in **Settings → Tab Bar → Minimize When Scrolling** (iPhone only).
 - **Now Playing**: tap or pull up the mini-player to expand, drag down to collapse, swipe left/right to skip, tap title/artist to jump to the album or artist, and drag along the progress bar to seek (tapping does not jump). Tap the bottom-center output button for **Playback Device** and touch and hold it for **AirPlay and Bluetooth** (reconfigure or disable either gesture in **Settings → Interface → Now Playing Output Button**). Tap the format pill or **⋯ → Track Info** for stream details, BPM/key, and **Versions**; open **⋯** for **Playback Speed** (`0.5×`–`2×`, resets to `1×` on AirPlay) and **Sleep Timer**.
-- **Lyrics and Queue**: tap timed lyrics to jump and use the translate button for translations or romanizations. Swipe a song right for **Add to queue** (**Move to end** in **Next in queue**) and left for **Play next** or **Remove**. Drag queue handles to reorder across sections (**Undo** restores removals/clears). Tap a playing song in another list to restart it, or pick **Continue from here**.
-- **Navigation and art**: swipe right or pull down from the top to go back; tap album, playlist, or artist artwork to view and pinch-zoom.
+- **Lyrics and Queue**: tap timed lyrics to jump and use the translate button for translations or romanizations. Swipe right on a song, including in a **Similar Songs** mix, for **Add to queue** (**Move to end** in **Next in queue**) and left for **Play next** or **Remove**. Drag queue handles to reorder across sections (**Undo** restores removals/clears). Tap a playing song in another list to restart it, or pick **Continue from here**.
+- To **go back** from a mix, swipe right on its header or pull down at the top of the list. Tap album, playlist, or artist artwork to view and pinch-zoom.
 - **Volume and local settings**: the volume slider adjusts iOS system volume directly (remote volume changes adjust your phone too). **Equalizer** (presets plus 10-band **Custom Equalizer** with **Automatic Preamp**), **Crossfade** (2–12 s), **Smart Transitions**, and **Settings → Appearance** (**Background Blur**, **Vibrant**) are stored per device. Reorder editable playlists via **⋯ → Reorder Songs** (use the web app for collaborators, folders, and covers), manage uploads in **Account → Your Uploads**, and open **Playback Device** for **Listen Together** or **Play Separately on This iPhone**.
 
 ## Downloading for offline listening

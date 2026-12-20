@@ -1,3 +1,7 @@
+---
+description: Connect the Squirmy app directly to Navidrome, Subsonic, OpenSubsonic, Jellyfin, Plex, or Emby and play your existing music and playlists.
+---
+
 # Playing from other music servers
 
 Squirmy can play music directly from OpenSubsonic, Subsonic, Jellyfin, Plex or Emby. You can keep the music and playlists where they are. The phone connects directly to the server you choose. You don’t need to run Squirmy alongside it.

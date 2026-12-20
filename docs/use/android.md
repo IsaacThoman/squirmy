@@ -1,3 +1,7 @@
+---
+description: Connect Squirmy on Android to your music server, download tracks for offline listening, and control playback across devices.
+---
+
 # Android
 
 Use the Squirmy Android app to stream your server's music, download tracks for offline listening, and control your shared playback session across devices.
