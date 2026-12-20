@@ -575,6 +575,7 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       hostRelayRotateKey: () => send<HostStatus>('admin.hostRelayRotateKey', 'POST', '/admin/host/relay/rotate-key'),
       hostBackups: () => get<HostBackupList>('admin.hostBackups', '/admin/host/backups'),
       hostCreateBackup: () => send<HostBackupEntry>('admin.hostCreateBackup', 'POST', '/admin/host/backups'),
+      hostDeleteBackup: (name: string) => send<Ok>('admin.hostDeleteBackup', 'DELETE', `/admin/host/backups/${id(name)}`),
       hostRestoreBackup: (file: UploadFile | BlobLike, uploadOptions?: UploadOptions) =>
         upload<Ok>('admin.hostRestoreBackup', '/admin/host/restore', [toUploadFile(file, 'backup.tar.gz')], uploadOptions),
       hostCheckUpdates: () => send<HostUpdateCheckResult>('admin.hostCheckUpdates', 'POST', '/admin/host/updates/check'),

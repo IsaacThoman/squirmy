@@ -22,18 +22,18 @@ type AuthFrameProps = {
 /** The logo over a centered card, for every page shown before the app itself. */
 export function AuthFrame({ title, description, header, footer, version, wide, children }: AuthFrameProps) {
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10">
-      <Logo className="mb-8" />
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-6">
+      <Logo className="mb-5" />
       <main className={cn('w-full animate-slide-in overflow-hidden rounded-xl border bg-card shadow-xs', wide ? 'max-w-lg' : 'max-w-sm')}>
         {header}
         <div className="p-6">
           <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-          {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
-          <div className="mt-6">{children}</div>
-          {footer && <p className="mt-6 text-center text-sm text-muted-foreground">{footer}</p>}
+          {description && <p className="mt-1 text-pretty text-sm text-muted-foreground">{description}</p>}
+          <div className="mt-5">{children}</div>
+          {footer && <p className="mt-5 text-center text-sm text-muted-foreground">{footer}</p>}
         </div>
       </main>
-      {version && <p className="mt-6 text-xs text-muted-foreground">Squirmy {version}</p>}
+      {version && <p className="mt-5 text-xs text-muted-foreground">Squirmy {version}</p>}
     </div>
   )
 }

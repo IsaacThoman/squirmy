@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +32,22 @@ import (
 	relay "github.com/IsaacThoman/squirmy/packages/relay-go"
 )
 
-const cacheRefreshInterval = 30 * time.Second
+const (
+	cacheRefreshInterval       = 30 * time.Second
+	defaultReadyTimeoutUnix    = 90 * time.Second
+	defaultReadyTimeoutWindows = 180 * time.Second
+	startupStopTimeout         = 5 * time.Second
+)
+
+// ErrClosed is returned when Start is invoked after the supervisor has been closed.
+var ErrClosed = errors.New("supervisor is closed")
+
+func defaultReadyTimeout() time.Duration {
+	if goruntime.GOOS == "windows" {
+		return defaultReadyTimeoutWindows
+	}
+	return defaultReadyTimeoutUnix
+}
 
 // State describes the supervisor lifecycle state machine.
 type State string
@@ -107,9 +123,12 @@ type Supervisor struct {
 	skipAutoStart  bool
 	skipSleepSync  bool
 
-	opMu         sync.Mutex // serializes Start / Stop / Restart / Restore and crash recovery
-	configSaveMu sync.Mutex // serializes config.Save outside s.mu
-	cancelRun    context.CancelFunc
+	opMu            sync.Mutex // serializes Start / Stop / Restart / Restore and crash recovery
+	configSaveMu    sync.Mutex // serializes config.Save outside s.mu
+	closeOnce       sync.Once
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	cancelRun       context.CancelFunc
 
 	mu                 sync.Mutex
 	cfg                config.Config
@@ -157,7 +176,7 @@ func New(opts Options) (*Supervisor, error) {
 
 	readyTimeout := opts.ReadyTimeout
 	if readyTimeout <= 0 {
-		readyTimeout = 60 * time.Second
+		readyTimeout = defaultReadyTimeout()
 	}
 	stopTimeout := opts.StopTimeout
 	if stopTimeout <= 0 {
@@ -168,22 +187,26 @@ func New(opts Options) (*Supervisor, error) {
 		httpClient = &http.Client{Timeout: 3 * time.Second}
 	}
 
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+
 	s := &Supervisor{
-		paths:          opts.Paths,
-		appVersion:     opts.AppVersion,
-		logs:           logs,
-		bundle:         bundle,
-		cfg:            cfg,
-		state:          StateStopped,
-		sleepInhibitor: power.NewSleepInhibitor(),
-		cmdFactory:     opts.CommandFactory,
-		httpClient:     httpClient,
-		readyTimeout:   readyTimeout,
-		stopTimeout:    stopTimeout,
-		skipAutoStart:  opts.SkipAutoStart,
-		skipSleepSync:  opts.SkipSleepSync,
-		subs:           make(map[chan Snapshot]struct{}),
-		relayStatus:    relay.Status{State: relay.StateDisconnected},
+		paths:           opts.Paths,
+		appVersion:      opts.AppVersion,
+		logs:            logs,
+		bundle:          bundle,
+		cfg:             cfg,
+		state:           StateStopped,
+		sleepInhibitor:  power.NewSleepInhibitor(),
+		cmdFactory:      opts.CommandFactory,
+		httpClient:      httpClient,
+		readyTimeout:    readyTimeout,
+		stopTimeout:     stopTimeout,
+		skipAutoStart:   opts.SkipAutoStart,
+		skipSleepSync:   opts.SkipSleepSync,
+		lifecycleCtx:    lifecycleCtx,
+		lifecycleCancel: lifecycleCancel,
+		subs:            make(map[chan Snapshot]struct{}),
+		relayStatus:     relay.Status{State: relay.StateDisconnected},
 	}
 
 	s.pg = postgres.NewManager(
@@ -266,22 +289,42 @@ func (s *Supervisor) StartBackgroundServices(ctx context.Context) {
 }
 
 // Close shuts down background watchers, sleep inhibitor, server, relay, adapters, postgres, and logs.
+// It is idempotent and safe to call even with a cancelled context (for example after signal delivery).
 func (s *Supervisor) Close(ctx context.Context) {
-	s.mu.Lock()
-	s.closed = true
-	bgCancel := s.bgCancel
-	s.bgCancel = nil
-	s.mu.Unlock()
-	if bgCancel != nil {
-		bgCancel()
-	}
+	s.closeOnce.Do(func() {
+		closeCtx := ctx
+		var cancel context.CancelFunc
+		if closeCtx == nil || closeCtx.Err() != nil {
+			closeCtx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+		}
 
-	s.wakeWatcher.Stop()
-	_ = s.Stop(ctx)
-	s.adapters.Close()
-	s.sleepInhibitor.Close()
-	s.bgWG.Wait()
-	s.logs.Close()
+		s.mu.Lock()
+		s.closed = true
+		bgCancel := s.bgCancel
+		s.bgCancel = nil
+		lifecycleCancel := s.lifecycleCancel
+		s.mu.Unlock()
+		if lifecycleCancel != nil {
+			lifecycleCancel()
+		}
+		if bgCancel != nil {
+			bgCancel()
+		}
+
+		s.wakeWatcher.Stop()
+		_ = s.Stop(closeCtx)
+		s.adapters.Close()
+		s.sleepInhibitor.Close()
+		s.bgWG.Wait()
+		s.logs.Close()
+	})
+}
+
+func (s *Supervisor) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 // Adapters returns the manager of managed adapter processes.
@@ -544,7 +587,21 @@ func (s *Supervisor) Start(ctx context.Context) error {
 }
 
 func (s *Supervisor) startLocked(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	startCtx, cancelStart := context.WithCancel(ctx)
+	defer cancelStart()
+	if s.lifecycleCtx != nil {
+		stopLink := context.AfterFunc(s.lifecycleCtx, cancelStart)
+		defer stopLink()
+	}
+
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
 	if s.state == StateRunning {
 		s.mu.Unlock()
 		return nil
@@ -565,13 +622,19 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 	if dsn == "" {
 		s.setState(StateStartingPG, "")
 		s.logs.Append("tray", "starting embedded PostgreSQL")
-		if err := s.pg.Start(ctx); err != nil {
-			s.logs.Append("tray", fmt.Sprintf("embedded PostgreSQL failed: %v", err))
-			s.setState(StateError, err.Error())
+		if err := s.pg.Start(startCtx); err != nil {
+			if !s.isClosed() {
+				s.logs.Append("tray", fmt.Sprintf("embedded PostgreSQL failed: %v", err))
+				s.setState(StateError, err.Error())
+			}
 			return err
 		}
 		pg = s.pg.Process()
 		dsn = s.pg.DSN()
+	}
+
+	if err := startCtx.Err(); err != nil {
+		return err
 	}
 
 	// Managed adapters come up beside the server, on their own. This returns at once
@@ -580,9 +643,16 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 	s.adapters.StartAll(bundle.Node, bundle.AdaptersDir)
 
 	s.setState(StateStartingServer, "")
-	if err := s.spawnServerAndWaitReady(ctx, cfg, bundle, dsn, pg); err != nil {
-		s.logs.Append("tray", fmt.Sprintf("server startup failed: %v", err))
-		s.setState(StateError, err.Error())
+	if err := s.spawnServerAndWaitReady(startCtx, cfg, bundle, dsn, pg); err != nil {
+		if !s.isClosed() {
+			s.logs.Append("tray", fmt.Sprintf("server startup failed: %v", err))
+			s.setState(StateError, err.Error())
+		}
+		return err
+	}
+
+	if err := startCtx.Err(); err != nil {
+		s.stopServerProcessWithGrace(min(s.stopTimeout, startupStopTimeout))
 		return err
 	}
 
@@ -711,6 +781,11 @@ func (s *Supervisor) spawnServerAndWaitReady(ctx context.Context, cfg config.Con
 		return fmt.Errorf("server stderr pipe: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		_ = stdin.Close()
+		return err
+	}
+
 	p, err := proc.Start(cmd)
 	if err != nil {
 		_ = stdin.Close()
@@ -726,7 +801,11 @@ func (s *Supervisor) spawnServerAndWaitReady(ctx context.Context, cfg config.Con
 	s.mu.Unlock()
 
 	if err := s.waitServerReady(ctx, cfg.ServerPort, p, pg); err != nil {
-		s.stopServerProcess()
+		// During startup Node may still be in its ESM module-import phase before
+		// watchSupervisor is attached to stdin. Give it a brief grace window in
+		// case it already attached, then terminate promptly rather than waiting
+		// the full running-server shutdown timeout.
+		s.stopServerProcessWithGrace(min(s.stopTimeout, startupStopTimeout))
 		return err
 	}
 
@@ -819,6 +898,13 @@ func (s *Supervisor) waitServerReady(ctx context.Context, port int, p, pg *proc.
 	defer ticker.Stop()
 
 	for {
+		select {
+		case <-p.Done():
+			return fmt.Errorf("server exited before becoming ready (exit error: %v)", p.Wait())
+		case <-pg.Done():
+			return fmt.Errorf("embedded PostgreSQL exited while starting the server (exit error: %v)", pg.Wait())
+		default:
+		}
 		ready := checkServerStatus(readyCtx, &client, origin+"/ready", "ready", "") &&
 			checkServerStatus(readyCtx, &client, origin+"/health", "ok", "squirmy")
 		select {
@@ -836,7 +922,7 @@ func (s *Supervisor) waitServerReady(ctx context.Context, port int, p, pg *proc.
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("timed out waiting for Squirmy readiness on %s", origin)
+			return fmt.Errorf("timed out waiting for Squirmy readiness on %s after %s", origin, s.readyTimeout)
 		case <-p.Done():
 			return fmt.Errorf("server exited before becoming ready (exit error: %v)", p.Wait())
 		case <-pg.Done():
@@ -876,6 +962,10 @@ func (s *Supervisor) cancelRunLocked() {
 }
 
 func (s *Supervisor) stopServerProcess() {
+	s.stopServerProcessWithGrace(s.stopTimeout)
+}
+
+func (s *Supervisor) stopServerProcessWithGrace(grace time.Duration) {
 	s.mu.Lock()
 	p := s.serverProc
 	stdin := s.serverStdin
@@ -890,13 +980,25 @@ func (s *Supervisor) stopServerProcess() {
 		return
 	}
 
+	select {
+	case <-p.Done():
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		return
+	default:
+	}
+
 	// Send graceful shutdown signal over supervised stdin pipe, then close stdin.
 	if stdin != nil {
 		_, _ = io.WriteString(stdin, "shutdown\n")
 		_ = stdin.Close()
 	}
 
-	timer := time.NewTimer(s.stopTimeout)
+	if grace <= 0 {
+		grace = s.stopTimeout
+	}
+	timer := time.NewTimer(grace)
 	defer timer.Stop()
 
 	select {
@@ -1092,7 +1194,11 @@ func (s *Supervisor) stopRelay(ctx context.Context) {
 	s.relayClient = nil
 	s.mu.Unlock()
 	if c != nil {
-		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		stopParent := ctx
+		if stopParent == nil || stopParent.Err() != nil {
+			stopParent = context.Background()
+		}
+		stopCtx, cancel := context.WithTimeout(stopParent, 5*time.Second)
 		_ = c.Stop(stopCtx)
 		cancel()
 	}

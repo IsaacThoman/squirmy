@@ -49,5 +49,5 @@ export function useNativeFolderPicker(onBrowse: (path: string) => void) {
         if (!result.cancelled && result.path) onBrowse(result.path)
       }
     : undefined
-  return { onPickNative, pickingNative: pick.isPending }
+  return { onPickNative, pickingNative: pick.isPending, checkingNative: supervised && hostStatus.isPending }
 }

@@ -34,6 +34,7 @@ export type FolderBrowser = {
   onBrowse: (path: string) => void
   onPickNative?: () => Promise<void> | void
   pickingNative?: boolean
+  checkingNative?: boolean
 }
 
 type LibraryAdminProps = {
@@ -308,23 +309,27 @@ const newRoot = { name: null as string | null, managed: false, watch: true }
 
 function AddRootDialog({ open, onOpenChange, folders, onAdd }: { open: boolean; onOpenChange: (open: boolean) => void; folders: FolderBrowser; onAdd: LibraryAdminProps['onAdd'] }) {
   const [value, setValue] = useState(newRoot)
+  const [draft, setDraft] = useState<{ base: string | undefined; value: string } | null>(null)
   const form = useFormSubmit(CreateLibraryRootRequest, onAdd, rootPathErrors)
   const close = (next: boolean) => {
     onOpenChange(next)
     if (!next) {
       setValue(newRoot)
+      setDraft(null)
       form.reset()
     }
   }
-  const name = value.name ?? folders.listing?.path.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  const draftPath = draft && draft.base === folders.path ? draft.value : null
+  const selectedPath = (draftPath ?? folders.path ?? folders.listing?.path ?? '').trim()
+  const name = value.name ?? (selectedPath.split(/[\\/]/).filter(Boolean).pop() ?? '')
   const submit = async () => {
-    const request = { name, path: folders.listing?.path ?? '', mode: value.managed ? 'managed' : 'read_only', watch: value.watch }
+    const request = { name, path: selectedPath, mode: value.managed ? 'managed' : 'read_only', watch: value.watch }
     if (await form.submit(request)) close(false)
   }
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent title="Add a music folder" description="A folder on the server. It is scanned right away; the folder on screen is the one added." className="sm:max-w-lg">
-        <DialogForm onSubmit={() => void submit()} errors={form.errors} pending={form.pending} submitLabel="Add and scan" disabled={!folders.listing}>
+        <DialogForm onSubmit={() => void submit()} errors={form.errors} pending={form.pending} submitLabel="Add and scan" disabled={!selectedPath}>
           <Field label="Name" htmlFor="root-name" error={form.errors.name}>
             <Input id="root-name" value={name} onChange={event => setValue({ ...value, name: event.target.value })} placeholder="Music" aria-invalid={!!form.errors.name} autoFocus />
           </Field>
@@ -334,9 +339,14 @@ function AddRootDialog({ open, onOpenChange, folders, onAdd }: { open: boolean; 
               path={folders.path}
               listing={folders.listing}
               error={folders.error ?? form.errors.path}
-              onBrowse={path => { form.reset(); folders.onBrowse(path) }}
+              onBrowse={path => { form.reset(); setDraft(null); folders.onBrowse(path) }}
+              onPathChange={next => {
+                setDraft(next === null ? null : { base: folders.path, value: next })
+                if (form.errors.path) form.reset()
+              }}
               onPickNative={folders.onPickNative}
               pickingNative={folders.pickingNative}
+              checkingNative={folders.checkingNative}
             />
           </div>
           <OptionGroup>
