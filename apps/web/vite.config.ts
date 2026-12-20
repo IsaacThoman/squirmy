@@ -101,8 +101,74 @@ ${worker}`)
   }
 }
 
+/** Returns strongly connected components with a static import cycle (size > 1 or self-loop). */
+export function findChunkCycles(importsByChunk: ReadonlyMap<string, readonly string[]>): string[][] {
+  let nextIndex = 0
+  const indices = new Map<string, number>()
+  const lowlink = new Map<string, number>()
+  const stack: string[] = []
+  const onStack = new Set<string>()
+  const cycles: string[][] = []
+
+  const visit = (node: string) => {
+    indices.set(node, nextIndex)
+    lowlink.set(node, nextIndex)
+    nextIndex += 1
+    stack.push(node)
+    onStack.add(node)
+
+    for (const dep of importsByChunk.get(node) ?? []) {
+      if (!importsByChunk.has(dep)) continue
+      if (!indices.has(dep)) {
+        visit(dep)
+        lowlink.set(node, Math.min(lowlink.get(node)!, lowlink.get(dep)!))
+      } else if (onStack.has(dep)) {
+        lowlink.set(node, Math.min(lowlink.get(node)!, indices.get(dep)!))
+      }
+    }
+
+    if (lowlink.get(node) === indices.get(node)) {
+      const component: string[] = []
+      while (true) {
+        const member = stack.pop()!
+        onStack.delete(member)
+        component.push(member)
+        if (member === node) break
+      }
+      if (component.length > 1 || (importsByChunk.get(node)?.includes(node) ?? false)) {
+        cycles.push(component.sort())
+      }
+    }
+  }
+
+  for (const chunk of importsByChunk.keys()) {
+    if (!indices.has(chunk)) visit(chunk)
+  }
+  return cycles
+}
+
+/** Manual chunk groups with includeDependenciesRecursively: false can introduce circular ESM chunk imports,
+ *  which evaluate modules before their dependencies initialize (e.g. cn's twMerge binding). Fail the build if any occur. */
+function noCircularChunks(): Plugin {
+  return {
+    name: 'squirmy-no-circular-chunks',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const importsByChunk = new Map<string, readonly string[]>()
+      for (const [fileName, item] of Object.entries(bundle)) {
+        if (item.type === 'chunk') importsByChunk.set(fileName, item.imports)
+      }
+      const cycles = findChunkCycles(importsByChunk)
+      if (cycles.length > 0) {
+        const detail = cycles.map(cycle => cycle.join(' <-> ')).join('; ')
+        throw new Error(`Circular static chunk imports detected: ${detail}`)
+      }
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), devAudio(), offlineShell()],
+  plugins: [react(), tailwindcss(), devAudio(), noCircularChunks(), offlineShell()],
   resolve: {
     alias: { '@': new URL('./src', import.meta.url).pathname },
   },
@@ -122,21 +188,16 @@ export default defineConfig({
             {
               name: 'external-adapters',
               includeDependenciesRecursively: false,
-              test: /packages[\\/]client-core[\\/](?:dist|src)[\\/]external[\\/]/,
+              test: /packages[\\/]client-core[\\/](?:dist|src)[\\/]external[\\/]|node_modules[\\/]@noble[\\/]hashes[\\/]/,
             },
             { name: 'socket', test: /node_modules[\\/](socket\.io-client|engine\.io-client|socket\.io-parser|@socket\.io)[\\/]/ },
             { name: 'ui', test: /node_modules[\\/](radix-ui|@radix-ui|@floating-ui|@tanstack|lucide-react|clsx|class-variance-authority|tailwind-merge)[\\/]/ },
             // Group eager shared app primitives so route/dialog splits do not fragment into dozens of tiny chunks.
+            // Everything statically imported by these modules must stay in this group or in react/ui above to avoid chunk cycles.
             {
               name: 'app',
               includeDependenciesRecursively: false,
-              test: /node_modules[\\/]thumbhash[\\/]|packages[\\/]client-core[\\/](?!(?:dist|src)[\\/](?:autoeq|external)[\\/]|(?:dist|src)[\\/]api[\\/](?:client|routes)\.|(?:dist|src)[\\/]session[\\/]reducer\.)|packages[\\/]contracts[\\/](?:dist[\\/]runtime\.js|src[\\/]runtime\.ts)|apps[\\/]web[\\/]src[\\/](api[\\/](errors|queries|query-client|services|prefetch|persist|playlist-folders)|auth[\\/](session|actions|external-context|external-ids|external-url)|components[\\/]ui[\\/]|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](Logo|Page|FolderTarget|ErrorBoundary)|components[\\/]music[\\/](Cover|CollectionArt)|components[\\/]player[\\/](ListenTogether|pop-out)|lib[\\/](?!(appearance|density|color-themes|color|sso|passkeys|mix-recipe|file-download)\.)|player[\\/](player-context|library-context|on-demand-context|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
-            },
-            // Consolidate eager signed-in shell helpers into one chunk instead of ~25 tiny shared files.
-            {
-              name: 'shell',
-              includeDependenciesRecursively: false,
-              test: /apps[\\/]web[\\/]src[\\/](api[\\/]follow-pending|auth[\\/]external\.|components[\\/]music[\\/](Cards|SectionHeader|Skeletons|SearchRow|TrackRowMenu|search-row|use-artwork-pixels|use-song-menu)|components[\\/]player[\\/](PlayerStatus|use-now-playing-wheel)|lib[\\/](audio-settings|mix-recipe|page-backdrop|track-selection|use-crossfade|use-end-reached|use-list-selection|use-virtual-rows|whole-links)|pages[\\/](home|use-search-choice)|player[\\/](played|status|use-still-loading|use-track-actions))/,
+              test: /node_modules[\\/]thumbhash[\\/]|packages[\\/]client-core[\\/](?!(?:dist|src)[\\/](?:autoeq|external)[\\/]|(?:dist|src)[\\/]api[\\/](?:client|routes)\.|(?:dist|src)[\\/]session[\\/]reducer\.)|packages[\\/]contracts[\\/](?:dist[\\/]runtime\.js|src[\\/]runtime\.ts)|apps[\\/]web[\\/]src[\\/](api[\\/](errors|follow-pending|queries|query-client|services|prefetch|persist|playlist-folders)|auth[\\/](session|actions|external-context|external-ids|external-url)|components[\\/]ui[\\/]|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](Logo|Page|FolderTarget|ErrorBoundary)|components[\\/]music[\\/](Cover|CollectionArt|use-crossfade)|components[\\/]player[\\/](ListenTogether|listen-together|pop-out)|lib[\\/](?!(appearance|density|color-themes|color|sso|passkeys|mix-recipe|file-download)\.)|player[\\/](played|player-context|library-context|on-demand-context|use-still-loading|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
             },
           ],
         },
