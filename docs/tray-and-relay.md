@@ -265,22 +265,26 @@ Platform keys inside `manifest-envelope.json` use Go's `GOOS-GOARCH` naming (`da
 
 ### CI workflows and signing secrets
 
-Two workflows build and publish releases:
+Three workflows build and publish releases:
 
-- `.github/workflows/desktop.yml` builds `darwin-arm64`, `darwin-x64`, `windows-x64`, `linux-x64` and `linux-arm64`, packages installers (`.dmg`, Inno Setup `.exe` + portable `.zip`, `.deb` + `.rpm` + `.tar.gz`), generates `SHA256SUMS.txt` and the signed manifests, and uploads assets to GitHub Releases on `v*` tags, published releases or `workflow_dispatch`.
+- `.github/workflows/ci.yml` runs semantic-release on `main`, builds and publishes signed Electron desktop client installers (`apps/desktop`) for `darwin-arm64`, `darwin-x64`, `windows-x64`, and `windows-arm64`, and invokes `.github/workflows/desktop.yml` for Squirmy Server release artifacts.
+- `.github/workflows/desktop.yml` builds Squirmy Server for `darwin-arm64`, `darwin-x64`, `windows-x64`, `windows-arm64`, `linux-x64`, and `linux-arm64`, packages installers (`.dmg`, Inno Setup `.exe` + portable `.zip`, `.deb` + `.rpm` + `.AppImage` + `.tar.gz`), generates `SHA256SUMS.txt` and the signed runtime manifests, and uploads assets to GitHub Releases on `v*` tags, published releases, `workflow_call`, or `workflow_dispatch`.
 - `.github/workflows/relay.yml` runs `go vet` and `go test -race` on `packages/relay-go` and `apps/relay`, and publishes `ghcr.io/isaacthoman/squirmy-relay` (`linux/amd64`, `linux/arm64`) on releases and `v*` / `relay-v*` tags.
 
-Optional repository secrets and variables used by `.github/workflows/desktop.yml` (omitting signing secrets produces unsigned artifacts rather than failing the build):
+Signing secrets and variables live in the `desktop-release` GitHub Actions environment (shared by both the Electron client and Squirmy Server):
 
 | Name | Kind | Purpose |
 |---|---|---|
-| `SQUIRMY_UPDATE_SIGNING_KEY` | Secret | Base64 Ed25519 private signing key for `sign-manifest.mjs`. Generate with `node scripts/bundle-runtime/sign-manifest.mjs --generate-keypair`. |
+| `MACOS_CERTIFICATE_P12_BASE64` | Secret | Base64-encoded Developer ID Application `.p12` certificate. |
+| `MACOS_CERTIFICATE_PASSWORD` | Secret | Password for the `.p12` certificate. |
+| `APP_STORE_CONNECT_API_ISSUER_ID` | Secret | App Store Connect API issuer UUID for `xcrun notarytool`. |
+| `APP_STORE_CONNECT_API_KEY_ID` | Secret | App Store Connect API key ID. |
+| `APP_STORE_CONNECT_API_PRIVATE_KEY` | Secret | App Store Connect API `.p8` private key (PEM). |
+| `AZURE_ARTIFACT_SIGNING_ENDPOINT` | Variable | Microsoft Artifact Signing regional endpoint URL (for example `https://eus.codesigning.azure.net/`). |
+| `AZURE_ARTIFACT_SIGNING_ACCOUNT` | Variable | Microsoft Artifact Signing account name. |
+| `AZURE_CERTIFICATE_PROFILE` | Variable | Microsoft Artifact Signing certificate profile name. |
+| `AZURE_CLIENT_ID` | Variable | Microsoft Entra ID application (client) ID federated for GitHub OIDC (`repo:<owner>/<repo>:environment:desktop-release`). |
+| `AZURE_TENANT_ID` | Variable | Microsoft Entra ID tenant ID. |
+| `AZURE_SUBSCRIPTION_ID` | Variable | Azure subscription ID owning the Artifact Signing account. |
+| `SQUIRMY_UPDATE_SIGNING_KEY` | Secret | Base64 Ed25519 private signing key for `sign-manifest.mjs` (Squirmy Server runtime updates). Generate with `node scripts/bundle-runtime/sign-manifest.mjs --generate-keypair`. |
 | `SQUIRMY_UPDATE_PUBLIC_KEY` | Variable | Base64 Ed25519 public key embedded into `squirmy-tray` via `-ldflags "-X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=..."`. |
-| `APPLE_DEVELOPER_ID_APP` | Secret | macOS Developer ID Application signing identity name. |
-| `APPLE_DEVELOPER_ID_P12_BASE64` | Secret | Base64-encoded Developer ID `.p12` certificate. |
-| `APPLE_DEVELOPER_ID_P12_PASSWORD` | Secret | Password for the `.p12` certificate. |
-| `APPLE_NOTARY_ISSUER_ID` | Secret | App Store Connect API issuer UUID for `xcrun notarytool`. |
-| `APPLE_NOTARY_KEY_ID` | Secret | App Store Connect API key ID. |
-| `APPLE_NOTARY_PRIVATE_KEY` | Secret | App Store Connect API `.p8` private key (PEM). |
-| `WINDOWS_SIGN_CERT_BASE64` | Secret | Base64-encoded PKCS#12 (`.pfx`) Authenticode certificate. |
-| `WINDOWS_SIGN_CERT_PASSWORD` | Secret | Password for the `.pfx` certificate. |
