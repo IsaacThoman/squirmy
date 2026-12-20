@@ -1,7 +1,8 @@
 import { formatBytes, hostBackupDownloadUrl } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
+import type { HostBackupEntry } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Archive, Download, Plus, Upload } from 'lucide-react'
+import { Archive, Download, Plus, Trash2, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useApi } from '@/api/services'
 import { useSetupStatus } from '@/auth/session'
@@ -26,6 +27,7 @@ export function BackupsAdmin() {
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [confirmRestore, setConfirmRestore] = useState(false)
+  const [deletingBackup, setDeletingBackup] = useState<HostBackupEntry | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const createNote = useNote()
   const restoreNote = useNote()
@@ -48,7 +50,21 @@ export function BackupsAdmin() {
 
   const createBackup = useMutation({
     mutationFn: () => api.admin.hostCreateBackup(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: backupsKey }),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: backupsKey }),
+      queryClient.invalidateQueries({ queryKey: hostStatusKey }),
+    ]),
+  })
+
+  const deleteBackup = useMutation({
+    mutationFn: (name: string) => api.admin.hostDeleteBackup(name),
+    onSuccess: (_result, name) => {
+      createNote.setNote({ tone: 'info', text: `Deleted backup ${name}.` })
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: backupsKey }),
+        queryClient.invalidateQueries({ queryKey: hostStatusKey }),
+      ])
+    },
   })
 
   const restoreBackup = useMutation({
@@ -126,12 +142,23 @@ export function BackupsAdmin() {
                     </Td>
                     <Td className="whitespace-nowrap tabular text-muted-foreground">{formatBytes(entry.size)}</Td>
                     <Td className="text-right">
-                      <Button asChild size="sm" variant="outline">
-                        <a href={hostBackupDownloadUrl('', entry.name)} download={entry.name}>
-                          <Download />
-                          Download
-                        </a>
-                      </Button>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        <Button asChild size="sm" variant="outline">
+                          <a href={hostBackupDownloadUrl('', entry.name)} download={entry.name}>
+                            <Download />
+                            Download
+                          </a>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={() => setDeletingBackup(entry)}
+                        >
+                          <Trash2 />
+                          Delete
+                        </Button>
+                      </div>
                     </Td>
                   </Tr>
                 ))}
@@ -187,6 +214,19 @@ export function BackupsAdmin() {
           )}
         </Section>
       </div>
+
+      <ConfirmDialog
+        open={deletingBackup !== null}
+        onOpenChange={open => { if (!open) setDeletingBackup(null) }}
+        title="Delete backup archive?"
+        description={deletingBackup && (
+          <>
+            Permanently remove <code className="font-mono text-xs text-foreground">{deletingBackup.name}</code> from your desktop data folder? This cannot be undone.
+          </>
+        )}
+        confirmLabel="Delete backup"
+        onConfirm={() => (deletingBackup ? deleteBackup.mutateAsync(deletingBackup.name) : Promise.resolve())}
+      />
 
       <ConfirmDialog
         open={confirmRestore}

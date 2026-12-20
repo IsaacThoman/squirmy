@@ -120,6 +120,7 @@ function FolderField({ field, value, error, onChange }: { field: ProviderSetting
         onBrowse={onChange}
         onPickNative={native.onPickNative}
         pickingNative={native.pickingNative}
+        checkingNative={native.checkingNative}
       />
       {field.help && <p className="text-xs text-muted-foreground">{field.help}</p>}
     </div>
