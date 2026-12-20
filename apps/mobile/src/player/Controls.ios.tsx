@@ -10,7 +10,8 @@ import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction } from '../library/trackActions';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import { ActionMenu } from '../native/ActionMenu';
-import { playbackDestinationAccessibility } from './destination';
+import { outputButtonAccessibility } from './destination';
+import type { OutputButtonAction } from './outputButtonActions';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import type {
   DeviceButtonProps, LyricButtonProps, LyricsAlternatesButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps,
@@ -114,32 +115,46 @@ const LinksMenu = memo(function LinksMenu({ track, label }: { track: NonNullable
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 
+const noop = () => {};
+
 /**
- * Where the sound plays. Holding opens Playback Device. When a tap opens the system route
- * picker, VoiceOver offers Playback Devices as a separate action.
+ * Where the sound plays. Tap and long-press actions follow Settings -> Interface -> Now Playing
+ * Output Button (Squirmy Playback Menu on tap and AirPlay Menu on long press by default), with
+ * VoiceOver hints and custom actions matching whichever gestures are active.
  */
-export function DeviceButton({ icon, name, highlighted, opensRoutePicker = false, onPress, onLongPress, anchorRef }: DeviceButtonProps) {
+export function DeviceButton({
+  icon, name, highlighted, tapAction, longPressAction, onPress, onLongPress, anchorRef,
+}: DeviceButtonProps) {
   const colors = useColors();
   const color = highlighted ? colors.accent : colors.muted;
   const label = `Playback device: ${name}`;
+  const effectiveTap: OutputButtonAction = onPress ? (tapAction ?? 'devices') : 'none';
+  const effectiveLongPress: OutputButtonAction = onLongPress ? (longPressAction ?? 'devices') : 'none';
+  const accessibility = outputButtonAccessibility(effectiveTap, effectiveLongPress, {
+    onTap: onPress,
+    onLongPress,
+  });
+  // When only tap is enabled, a silent 0.4s long-press recognizer claims holds so releasing a long
+  // press does not fall through to the tap gesture when Long Press is set to Do Nothing.
+  const gestures = onPress
+    ? [onTapGesture(onPress), onLongPressGesture(onLongPress ?? noop, 0.4)]
+    : onLongPress
+      ? [onLongPressGesture(onLongPress, 0.4)]
+      : [];
   // The footer is a fixed 56 pt tall, so the label stops growing before it overflows it.
-  const content = <VStack spacing={5} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape, dynamicTypeSize({ max: 'xxxLarge' }),
-    ...onLongPress ? [onTapGesture(onPress), onLongPressGesture(onLongPress, 0.4)] : []]}>
+  const content = <VStack spacing={5} modifiers={[
+    frame({ maxWidth: Infinity, minHeight: 44 }),
+    ...(gestures.length ? [hitShape] : []),
+    dynamicTypeSize({ max: 'xxxLarge' }),
+    ...gestures,
+  ]}>
     <Symbol name={icon} size={21} color={color} />
     {/* Named only when the sound goes somewhere other than this phone, as in Apple Music. Shrinks a
         little rather than cut "Only on this device" short at the largest sizes. */}
     {highlighted && <Text modifiers={[foregroundStyle(color), font({ textStyle: 'caption2', weight: 'semibold' }), lineLimit(1),
       minimumScaleFactor(0.8)]}>{name}</Text>}
   </VStack>;
-  if (!onLongPress) {
-    return <View ref={anchorRef} style={styles.device}>
-      <Host style={StyleSheet.absoluteFill}>
-        <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(label)]}>{content}</Button>
-      </Host>
-    </View>;
-  }
-  return <View ref={anchorRef} style={styles.device} accessible accessibilityRole="button" accessibilityLabel={label}
-    {...playbackDestinationAccessibility(opensRoutePicker, onPress, onLongPress)}>
+  return <View ref={anchorRef} style={styles.device} accessible accessibilityLabel={label} {...accessibility}>
     <Host style={StyleSheet.absoluteFill}>{content}</Host>
   </View>;
 }

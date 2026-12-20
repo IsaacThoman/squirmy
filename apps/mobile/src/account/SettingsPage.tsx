@@ -22,6 +22,10 @@ import { supportedCodecs } from '../player/engine';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
+import {
+  outputButtonActionOptions, outputButtonActionsAvailable, outputButtonLongPressLabel, outputButtonNote, outputButtonSectionTitle,
+  outputButtonTapLabel, setOutputButtonActions, useOutputButtonActions,
+} from '../player/outputButtonActions';
 import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
@@ -298,6 +302,7 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
   const backdropStyle = useBackdropStyle();
   const showTransportModes = useShowTransportModes();
+  const outputButtonActions = useOutputButtonActions();
   const tabBarMinimizes = useTabBarMinimizes();
   const mediaSuggestions = useMediaSuggestions();
   const toggle = [tint(colors.accent)];
@@ -316,6 +321,12 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
         <Text>{transportModesLabel}</Text>
       </Toggle>
     </Section>
+    {outputButtonActionsAvailable() && <Section title={outputButtonSectionTitle} footer={<Footer>{outputButtonNote(device)}</Footer>}>
+      <SheetPickerRow label={outputButtonTapLabel} value={outputButtonActions.tap} options={outputButtonActionOptions}
+        onChange={tap => setOutputButtonActions({ tap })} />
+      <SheetPickerRow label={outputButtonLongPressLabel} value={outputButtonActions.longPress} options={outputButtonActionOptions}
+        onChange={longPress => setOutputButtonActions({ longPress })} />
+    </Section>}
     {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
       <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>
         <Text>{tabBarMinimizeLabel}</Text>

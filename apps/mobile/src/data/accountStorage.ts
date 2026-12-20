@@ -5,7 +5,7 @@ import { saveRecentSearches } from './recentSearches';
 
 /** Things kept for one account (a server and user) in app storage, and the device's own settings. */
 type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLimit' | 'playbackEngine' | 'equalizer' | 'equalizerOutputs' | 'crossfade' | 'smartTransitions'
-  | 'plays' | 'transportModes'
+  | 'plays' | 'transportModes' | 'outputButtonActions'
   | 'libraryView' | 'libraryCategory'
   | 'tabBarMinimizes'
   | 'mediaSuggestions'
