@@ -59,6 +59,7 @@ type AppIntentsModule = {
   /** The build includes SiriKit's `INPlayMediaIntent` capability for Lock Screen media suggestions. */
   hasMediaSuggestions?: boolean;
   setListening(listening: boolean): void;
+  takePendingURLs?(): Promise<string[]>;
   respond(id: string, result: Record<string, unknown> | null, error: string | null): void;
   /** `artwork` maps each cover's file name to the URL (or downloaded file) it comes from. */
   setSnapshot(snapshot: SurfaceSnapshot, artwork: Record<string, string>): Promise<void>;

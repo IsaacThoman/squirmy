@@ -10,6 +10,10 @@ import WidgetKit
  * the App Group container. A widget's memory is small, so covers are kept as small JPEGs,
  * fetched (or copied from a download) once per cover, and those no snapshot names are
  * deleted. Each widget is reloaded only when its part of the snapshot changed.
+ *
+ * Commits happen immediately with whatever artwork is already on disk so interactive widget
+ * intents never block waiting on network image fetches; missing covers download in the
+ * background and re-commit once available.
  */
 final class SurfaceStore {
   static let shared = SurfaceStore()
@@ -18,51 +22,59 @@ final class SurfaceStore {
   private static let artworkPixels = 420
   private let queue = DispatchQueue(label: "com.squirmy.surfaces")
   private var last: SurfaceSnapshot?
-  /// Writes run one at a time, in order; a newer one replaces one still waiting, and answers for it.
-  private var running = false
-  private var next: (snapshot: SurfaceSnapshot, artwork: [String: URL])?
-  private var waiting: [() -> Void] = []
+  /// The latest snapshot requested by JS (before missing-artwork stripping), so async cover fetches can re-commit it.
+  private var latestProposed: SurfaceSnapshot?
+  private var fetchingNames = Set<String>()
 
-  /// `done` runs once the snapshot (or a newer one) is on disk and the widgets were asked to reload.
+  /// `done` runs once the snapshot is on disk and the widgets were asked to reload.
   func write(_ snapshot: SurfaceSnapshot, artwork: [String: URL], done: @escaping () -> Void = {}) {
     queue.async {
-      self.next = (snapshot, artwork)
-      self.waiting.append(done)
-      self.drain()
+      self.latestProposed = snapshot
+      self.commit(snapshot, keepArtworkNames: Set(artwork.keys))
+      done()
+      self.scheduleMissingFetches(artwork)
     }
   }
 
-  private func drain() {
-    guard !running, let (snapshot, artwork) = next else { return }
-    next = nil
-    let answers = waiting
-    waiting.removeAll()
-    running = true
-    Task.detached(priority: .userInitiated) {
-      await self.fetch(artwork)
-      self.queue.async {
-        self.commit(snapshot)
-        answers.forEach { $0() }
-        self.running = false
-        self.drain()
-      }
-    }
-  }
-
-  private func fetch(_ artwork: [String: URL]) async {
+  private func scheduleMissingFetches(_ artwork: [String: URL]) {
     guard let folder = SurfacePaths.artworkFolder else { return }
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    await withTaskGroup(of: Void.self) { group in
-      for (name, source) in artwork {
-        guard let target = SurfacePaths.artwork(named: name), !FileManager.default.fileExists(atPath: target.path) else { continue }
-        group.addTask { await Self.store(source, at: target) }
+
+    var pending: [(name: String, source: URL, target: URL)] = []
+    for (name, source) in artwork {
+      guard !fetchingNames.contains(name),
+            let target = SurfacePaths.artwork(named: name),
+            !FileManager.default.fileExists(atPath: target.path) else { continue }
+      fetchingNames.insert(name)
+      pending.append((name, source, target))
+    }
+    guard !pending.isEmpty else { return }
+
+    Task.detached(priority: .userInitiated) {
+      var fetchedAny = false
+      await withTaskGroup(of: Bool.self) { group in
+        for item in pending {
+          group.addTask { await Self.store(item.source, at: item.target) }
+        }
+        for await ok in group where ok { fetchedAny = true }
+      }
+      self.queue.async {
+        for item in pending { self.fetchingNames.remove(item.name) }
+        if fetchedAny, let latest = self.latestProposed {
+          self.commit(latest, keepArtworkNames: [])
+        }
       }
     }
   }
 
-  private static func store(_ source: URL, at target: URL) async {
-    guard let encoded = await thumbnailData(from: source) else { return }
-    try? encoded.write(to: target, options: .atomic)
+  private static func store(_ source: URL, at target: URL) async -> Bool {
+    guard let encoded = await thumbnailData(from: source) else { return false }
+    do {
+      try encoded.write(to: target, options: .atomic)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /// Fetches (or reads from disk) an image and shrinks it to a small JPEG for widgets and Siri suggestions.
@@ -71,9 +83,14 @@ final class SurfaceStore {
     if source.isFileURL {
       data = try? Data(contentsOf: source)
     } else {
-      var request = URLRequest(url: source, timeoutInterval: 20)
-      request.cachePolicy = .returnCacheDataElseLoad
-      data = try? await URLSession.shared.data(for: request).0
+      var request = URLRequest(url: source, timeoutInterval: 15)
+      request.cachePolicy = .useProtocolCachePolicy
+      if let (body, response) = try? await URLSession.shared.data(for: request),
+         let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+        data = body
+      } else {
+        data = nil
+      }
     }
     guard let data, let image = CGImageSourceCreateWithData(data as CFData, nil),
           let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, [
@@ -90,10 +107,10 @@ final class SurfaceStore {
     return encoded as Data
   }
 
-  private func commit(_ proposed: SurfaceSnapshot) {
+  private func commit(_ proposed: SurfaceSnapshot, keepArtworkNames: Set<String>) {
     guard let url = SurfacePaths.snapshot else { return }
     var snapshot = proposed
-    // A cover that could not be fetched is left out, rather than drawn as a broken image.
+    // A cover that is not on disk yet is left out until its fetch finishes, rather than drawn broken.
     let present = { (name: String?) -> String? in
       guard let name, let file = SurfacePaths.artwork(named: name), FileManager.default.fileExists(atPath: file.path) else { return nil }
       return name
@@ -109,7 +126,16 @@ final class SurfaceStore {
     }
 
     let previous = last ?? SurfacePaths.read()
-    if let previous, Self.sameContent(previous, snapshot) { return }
+    let nowPlayingChanged = !Self.sameNowPlaying(previous?.nowPlaying, snapshot.nowPlaying) || previous?.signedIn != snapshot.signedIn
+    let recentChanged = previous?.recent != snapshot.recent || previous?.signedIn != snapshot.signedIn
+    let keep = Set([snapshot.nowPlaying?.artwork].compactMap { $0 } + snapshot.recent.compactMap(\.artwork))
+      .union(keepArtworkNames)
+      .union(fetchingNames)
+    if previous != nil && !nowPlayingChanged && !recentChanged {
+      prune(keeping: keep)
+      return
+    }
+
     do {
       try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
@@ -118,10 +144,8 @@ final class SurfaceStore {
       return
     }
     last = snapshot
-    prune(keeping: Set([snapshot.nowPlaying?.artwork].compactMap { $0} + snapshot.recent.compactMap(\.artwork)))
+    prune(keeping: keep)
 
-    let nowPlayingChanged = previous?.nowPlaying != snapshot.nowPlaying || previous?.signedIn != snapshot.signedIn
-    let recentChanged = previous?.recent != snapshot.recent || previous?.signedIn != snapshot.signedIn
     #if canImport(WidgetKit)
     if nowPlayingChanged { WidgetCenter.shared.reloadTimelines(ofKind: "NowPlaying") }
     if recentChanged { WidgetCenter.shared.reloadTimelines(ofKind: "RecentlyPlayed") }
@@ -132,11 +156,29 @@ final class SurfaceStore {
     }
   }
 
-  /// The same apart from when it was written.
-  private static func sameContent(_ a: SurfaceSnapshot, _ b: SurfaceSnapshot) -> Bool {
-    var a = a
-    a.updatedAt = b.updatedAt
-    return a == b
+  /// Ignores clock-equivalent `(anchorAt, positionMs)` drift while playing so updating `recent`
+  /// does not burn WidgetKit reload budget on an unchanged `NowPlaying` timeline.
+  private static func sameNowPlaying(_ a: SurfaceNowPlaying?, _ b: SurfaceNowPlaying?) -> Bool {
+    switch (a, b) {
+    case (nil, nil): return true
+    case let (lhs?, rhs?):
+      guard lhs.title == rhs.title,
+            lhs.artist == rhs.artist,
+            lhs.album == rhs.album,
+            lhs.artwork == rhs.artwork,
+            lhs.color == rhs.color,
+            lhs.playing == rhs.playing,
+            lhs.durationMs == rhs.durationMs,
+            lhs.device == rhs.device else { return false }
+      if lhs.playing {
+        let lhsStart = lhs.anchorAt - lhs.positionMs
+        let rhsStart = rhs.anchorAt - rhs.positionMs
+        return abs(lhsStart - rhsStart) < 2500
+      }
+      return abs(lhs.positionMs - rhs.positionMs) < 1000
+    default:
+      return false
+    }
   }
 
   private func prune(keeping names: Set<String>) {

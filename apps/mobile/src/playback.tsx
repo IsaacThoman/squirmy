@@ -1,7 +1,7 @@
 import {
   AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
-  type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
+  type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts/runtime';
@@ -24,7 +24,7 @@ import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './da
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
-import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine, supportedCodecs } from './player/engine';
+import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine, supportedCodecs, type AppEngine } from './player/engine';
 import NativeAudio from '../modules/audio-engine';
 import { AndroidArtwork } from './player/engine/androidArtwork';
 import { followRecentSession } from './player/engine/androidResumption';
@@ -60,7 +60,8 @@ export type { QueueEntry };
 
 type Runtime = {
   api: Api;
-  client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
+  client: SessionClient; device: ClientDevice; engine: AppEngine; loading: LoadingWatch; seeks: PendingSeek;
+  isOffline: () => boolean;
   updateStreamQuality: () => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
@@ -593,7 +594,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, api, device, loading, seeks, updateStreamQuality,
+        client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -1051,28 +1052,66 @@ export function useSessionRuntime() {
   return useMemo(() => runtime && {
     thisDeviceId: runtime.device.id,
     snapshot: () => runtime.client.getSnapshot(),
+    subscribe: (listener: () => void) => runtime.client.subscribe(listener),
     positionMs: () => runtime.seeks.position(),
     settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
   }, [runtime]);
 }
 
-function settled(runtime: Runtime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
-  const done = () => {
+export type SettleRuntime = {
+  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'> & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled'>>;
+  engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
+  loading: { subscribe: (listener: () => void) => () => void };
+  isOffline: () => boolean;
+};
+
+export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
+  let sawErrorEntryId: string | null = null;
+  const evaluate = (): 'wait' | 'done' | 'abort' => {
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
-    if (connection !== 'online' || runtime.client.save().pending.some(pending => pending.ackVersion === null)) return false;
-    // Nothing to start (the server paused it), or another device plays it.
-    if (wait === 'command' || !session.playing || !isActiveDevice) return true;
-    return !session.stalled && runtime.loading.getSnapshot().phase === 'none';
+    const offline = runtime.isOffline();
+    if (offline && !isActiveDevice) return 'abort';
+    const offlineLocal = offline && isActiveDevice;
+    const hasUnacked = runtime.client.hasUnackedCommands
+      ? runtime.client.hasUnackedCommands()
+      : runtime.client.save().pending.some(pending => pending.ackVersion === null);
+    if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
+      return 'wait';
+    }
+    // Nothing to start (paused or empty), or another device plays it.
+    if (wait === 'command' || !session.playing || !isActiveDevice || !session.current) return 'done';
+    if (sawErrorEntryId !== null && sawErrorEntryId === session.current.id) return 'done';
+    if (session.current.state !== 'ready' || session.stalled) return 'wait';
+    const status = runtime.engine.getStatus();
+    return status.entryId === session.current.id && status.state === 'playing' ? 'done' : 'wait';
   };
   return new Promise(resolve => {
+    let finished = false;
     const stops: (() => void)[] = [];
     const finish = (value: boolean) => {
+      if (finished) return;
+      finished = true;
       stops.forEach(stop => stop());
       resolve(value);
     };
-    const check = () => { if (done()) finish(true); };
+    const check = () => {
+      const outcome = evaluate();
+      if (outcome === 'done') finish(true);
+      else if (outcome === 'abort') finish(false);
+    };
     const timer = setTimeout(() => finish(false), timeoutMs);
-    stops.push(() => clearTimeout(timer), runtime.client.subscribe(check), runtime.loading.subscribe(check));
+    stops.push(
+      () => clearTimeout(timer),
+      runtime.client.subscribe(check),
+      ...(runtime.client.onCommandSettled ? [runtime.client.onCommandSettled(check)] : []),
+      runtime.loading.subscribe(check),
+      runtime.engine.subscribe(event => {
+        if (event.type === 'error') {
+          sawErrorEntryId = event.entryId ?? runtime.client.getSnapshot().session.current?.id ?? null;
+        }
+        check();
+      }),
+    );
     check();
   });
 }

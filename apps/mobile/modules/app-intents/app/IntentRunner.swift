@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import UIKit
 internal import SquirmyAppIntents
 
 /// A request JavaScript turned down, said by Siri or shown by Shortcuts in JavaScript's words.
@@ -23,12 +24,55 @@ enum IntentRunner {
   private static let timeout: TimeInterval = 25
 
   @MainActor
+  private final class BackgroundLease {
+    private var taskID: UIBackgroundTaskIdentifier = .invalid
+    private var onExpire: (() -> Void)?
+
+    init(name: String, onExpire: @escaping () -> Void) {
+      self.onExpire = onExpire
+      taskID = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+        Task { @MainActor in
+          self?.expire()
+        }
+      }
+    }
+
+    private func expire() {
+      let handler = onExpire
+      onExpire = nil
+      handler?()
+      end()
+    }
+
+    func end() {
+      onExpire = nil
+      guard taskID != .invalid else { return }
+      let id = taskID
+      taskID = .invalid
+      UIApplication.shared.endBackgroundTask(id)
+    }
+  }
+
+  @MainActor
   static func run(_ action: String, _ payload: [String: Any] = [:]) async throws -> [String: Any] {
     SquirmyReactHost.startIfNeeded()
+    let requestTask = Task { @MainActor in
+      try await SquirmyIntentBridge.shared.request(action, payload, timeout: timeout)
+    }
+    let lease = BackgroundLease(name: "SquirmyIntent.\(action)") {
+      requestTask.cancel()
+    }
+    defer { lease.end() }
     do {
-      return try await SquirmyIntentBridge.shared.request(action, payload, timeout: timeout)
+      return try await withTaskCancellationHandler {
+        try await requestTask.value
+      } onCancel: {
+        requestTask.cancel()
+      }
     } catch let failure as SquirmyIntentFailure {
       throw SquirmyIntentError(message: failure.message)
+    } catch is CancellationError {
+      throw SquirmyIntentError(message: "Squirmy couldn’t finish that in the background. Open the app and try again.")
     }
   }
 }

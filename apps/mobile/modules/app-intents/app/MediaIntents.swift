@@ -20,10 +20,14 @@ struct MusicEntity: AppEntity {
   let artwork: URL?
 
   var displayRepresentation: DisplayRepresentation {
-    DisplayRepresentation(
+    // AppIntents' DisplayRepresentation.Image(url:) only loads existing local files.
+    let localImage = artwork.flatMap {
+      $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) ? DisplayRepresentation.Image(url: $0) : nil
+    }
+    return DisplayRepresentation(
       title: LocalizedStringResource(stringLiteral: title),
       subtitle: subtitle.map { LocalizedStringResource(stringLiteral: $0) },
-      image: artwork.map { DisplayRepresentation.Image(url: $0) }
+      image: localImage
     )
   }
 
@@ -58,16 +62,19 @@ struct MusicEntity: AppEntity {
 enum MusicMemory {
   private static let key = "squirmy.intents.music"
   private static let limit = 200
+  private static let lock = NSLock()
 
   static func remember(_ entities: [MusicEntity]) {
     guard !entities.isEmpty else { return }
+    lock.lock()
+    defer { lock.unlock() }
     var kept = (UserDefaults.standard.array(forKey: key) as? [[String: String]]) ?? []
     let ids = Set(entities.map(\.id))
     kept.removeAll { ids.contains($0["id"] ?? "") }
     kept.insert(contentsOf: entities.map { entity in
       var row = ["id": entity.id, "kind": entity.kind, "title": entity.title]
       row["subtitle"] = entity.subtitle
-      // A cover in the container may be gone by the time it is read again; a server one stays.
+      // Keep remote URLs for metadata recall; local container files are ephemeral and resolved from SurfacePaths.
       if let artwork = entity.artwork, !artwork.isFileURL { row["artworkUrl"] = artwork.absoluteString }
       return row
     }, at: 0)
@@ -75,6 +82,8 @@ enum MusicMemory {
   }
 
   static func recall() -> [String: MusicEntity] {
+    lock.lock()
+    defer { lock.unlock() }
     let kept = (UserDefaults.standard.array(forKey: key) as? [[String: String]]) ?? []
     var known = [String: MusicEntity]()
     for row in kept.reversed() {
@@ -86,6 +95,8 @@ enum MusicMemory {
   }
 
   static func clear() {
+    lock.lock()
+    defer { lock.unlock() }
     UserDefaults.standard.removeObject(forKey: key)
   }
 }
