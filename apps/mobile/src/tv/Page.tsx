@@ -1,6 +1,6 @@
 import type { Artwork } from '@squirmy/contracts';
 import { useRef, type ComponentRef, type ReactNode } from 'react';
-import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View, type FlatListProps, type ScrollViewProps } from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, useWindowDimensions, View, type FlatListProps, type ScrollViewProps } from 'react-native';
 import { loadFailureMessage } from '../data/errors';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { Button } from './Button';
@@ -65,6 +65,7 @@ type ListPageProps<T> = {
  * backdrop, sidebar pill, scroll-to-top handling, and offline indicator as `Page`.
  */
 export function ListPage<T>({ backdrop, top = tv.top, contentStyle, ListHeaderComponent, onScroll, ...props }: ListPageProps<T>) {
+  const { height } = useWindowDimensions();
   const list = useRef<FlatList<T>>(null);
   const reportScroll = useTabScroll(list);
   const onArtwork = backdrop !== undefined;
@@ -75,7 +76,8 @@ export function ListPage<T>({ backdrop, top = tv.top, contentStyle, ListHeaderCo
   const content = <FlatList
     {...props}
     ref={list}
-    style={styles.scroll}
+    // The TV focus guide around FlatList has no intrinsic height for flex to fill.
+    style={{ height, overflow: 'visible' }}
     contentContainerStyle={[styles.content, contentStyle]}
     ListHeaderComponent={header}
     showsVerticalScrollIndicator={false}
