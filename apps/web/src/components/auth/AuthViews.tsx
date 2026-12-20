@@ -372,8 +372,9 @@ type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError
 function AddFolderForm({ path, listing, listingError, onBrowse, onPickNative, pickingNative, checkingNative, onAddFolder, onCancel, onAdded }: AddFolderProps) {
   const [name, setName] = useState('Music')
   const [managed, setManaged] = useState(false)
-  const [draftPath, setDraftPath] = useState<string | null>(null)
+  const [draft, setDraft] = useState<{ base: string | undefined; value: string } | null>(null)
   const form = useFormSubmit(CreateLibraryRootRequest, onAddFolder, rootPathErrors)
+  const draftPath = draft && draft.base === path ? draft.value : null
   const selectedPath = (draftPath ?? path ?? listing?.path ?? '').trim()
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -390,9 +391,9 @@ function AddFolderForm({ path, listing, listingError, onBrowse, onPickNative, pi
           path={path}
           listing={listing}
           error={listingError ?? form.errors.path}
-          onBrowse={next => { form.reset(); setDraftPath(null); onBrowse(next) }}
+          onBrowse={next => { form.reset(); setDraft(null); onBrowse(next) }}
           onPathChange={next => {
-            setDraftPath(next)
+            setDraft(next === null ? null : { base: path, value: next })
             if (form.errors.path) form.reset()
           }}
           onPickNative={onPickNative}

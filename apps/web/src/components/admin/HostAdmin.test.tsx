@@ -332,4 +332,48 @@ describe('FolderPicker native picker', () => {
       watch: true,
     })
   })
+
+  it('clears a stale typed draft when Choose folder picks a new path after a failed submit', async () => {
+    const onAddFolder = vi.fn()
+      .mockRejectedValueOnce(new Error('No such directory'))
+      .mockResolvedValueOnce({})
+    function Harness() {
+      const [path, setPath] = useState<string>('/Users/alex')
+      return (
+        <SetupLibraryView
+          roots={[]}
+          alreadyAdded={null}
+          path={path}
+          listing={listing}
+          listingError={undefined}
+          onBrowse={setPath}
+          onPickNative={() => setPath('/Users/alex/Music')}
+          onAddFolder={onAddFolder}
+          onMakeManaged={vi.fn(async () => ({}))}
+          onContinue={vi.fn()}
+        />
+      )
+    }
+
+    renderWithApp(<Harness />, '/setup/library')
+    const input = screen.getByLabelText('Folder path')
+    await userEvent.clear(input)
+    await userEvent.type(input, '/Users/alex/musci')
+    await userEvent.click(screen.getByRole('button', { name: 'Add and scan' }))
+    expect(onAddFolder).toHaveBeenNthCalledWith(1, {
+      name: 'Music',
+      path: '/Users/alex/musci',
+      mode: 'read_only',
+      watch: true,
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Choose folder…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add and scan' }))
+    expect(onAddFolder).toHaveBeenNthCalledWith(2, {
+      name: 'Music',
+      path: '/Users/alex/Music',
+      mode: 'read_only',
+      watch: true,
+    })
+  })
 })

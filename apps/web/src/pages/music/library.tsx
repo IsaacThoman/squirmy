@@ -227,7 +227,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     && !query.trim()
     && !genre
     && !listFailed
-    && userSettings.data?.libraryIncludesServerMusic !== true
+    && userSettings.data?.libraryIncludesServerMusic === false
     && (
       (filter === 'all' && items !== undefined && items.length === 1 && items[0]?.kind === 'liked' && liked.data !== undefined && itemsOf(liked.data).length === 0)
       || ((filter === 'albums' || filter === 'artists' || filter === 'songs') && (filter === 'songs' ? tracks?.length === 0 : items?.length === 0))

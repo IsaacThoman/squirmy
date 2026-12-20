@@ -108,8 +108,8 @@ All day-2 desktop and server controls live natively inside Squirmy's Admin UI (p
 
 - **Admin → Connect & remote** (`/admin/connect`): shows local (`localhost`), LAN IPv4 and remote (`PUBLIC_URL` / relay) URLs with scannable QR codes for the iOS and Apple TV apps, Bonjour discovery status, and full [Remote access relay](./relay.md) management (claim a custom or random slug, toggle the tunnel on or off, reconnect, inspect stream and byte counters, or rotate the Ed25519 identity key).
 - **Admin → Host & runtime** (`/admin/host`): view server and embedded PostgreSQL status, inspect disk usage (database, artwork & assets, transcode cache, local backups), restart the server, toggle **Start at Login** and **Prevent Sleep**, configure server port, LAN binding (`0.0.0.0` vs `127.0.0.1`), Bonjour discovery, log level, custom `PUBLIC_URL` and external `DATABASE_URL`, check for and install signed runtime updates, and open the local data or logs folder.
-- **Admin → Backups** (`/admin/backups`): create, list, download and restore `.tar.gz` backups.
-- **Admin → Logs** (`/admin/logs`): inspect recent logs filtered by component (`tray`, `server`, `postgres`, `relay`) and export a redacted diagnostics archive.
+- **Admin → Backups** (`/admin/backups`): create, list, download, delete and restore `.tar.gz` backups.
+- **Admin → Logs** (`/admin/logs`): inspect recent logs filtered by component (`tray`, `server`, `postgres`, `relay`, and managed `adapter:*` providers) and export a redacted diagnostics archive.
 
 Library roots and the import inbox folder are configured directly in **Admin → Library** and **Admin → Server settings**.
 
@@ -180,9 +180,7 @@ Squirmy never deletes or reinitializes `pgdata/`. If the folder holds files but 
 In Squirmy, open **Admin → Backups**:
 
 - **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download. A second backup within the same second gets a `-2` suffix.
-- Download saved `.tar.gz` archives from the list. Only regular files in `backups/` are listed or available for download.
-
-The authenticated local tray API also accepts `DELETE /api/backups/<name>` to remove a saved archive. Symbolic links are refused.
+- Download or delete saved `.tar.gz` archives from the list. Only regular files in `backups/` are listed, downloaded or removed; symbolic links are refused.
 
 Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder), and `adapters.json` when there are [managed providers](#managed-providers). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 

@@ -309,16 +309,17 @@ const newRoot = { name: null as string | null, managed: false, watch: true }
 
 function AddRootDialog({ open, onOpenChange, folders, onAdd }: { open: boolean; onOpenChange: (open: boolean) => void; folders: FolderBrowser; onAdd: LibraryAdminProps['onAdd'] }) {
   const [value, setValue] = useState(newRoot)
-  const [draftPath, setDraftPath] = useState<string | null>(null)
+  const [draft, setDraft] = useState<{ base: string | undefined; value: string } | null>(null)
   const form = useFormSubmit(CreateLibraryRootRequest, onAdd, rootPathErrors)
   const close = (next: boolean) => {
     onOpenChange(next)
     if (!next) {
       setValue(newRoot)
-      setDraftPath(null)
+      setDraft(null)
       form.reset()
     }
   }
+  const draftPath = draft && draft.base === folders.path ? draft.value : null
   const selectedPath = (draftPath ?? folders.path ?? folders.listing?.path ?? '').trim()
   const name = value.name ?? (selectedPath.split(/[\\/]/).filter(Boolean).pop() ?? '')
   const submit = async () => {
@@ -338,9 +339,9 @@ function AddRootDialog({ open, onOpenChange, folders, onAdd }: { open: boolean; 
               path={folders.path}
               listing={folders.listing}
               error={folders.error ?? form.errors.path}
-              onBrowse={path => { form.reset(); setDraftPath(null); folders.onBrowse(path) }}
+              onBrowse={path => { form.reset(); setDraft(null); folders.onBrowse(path) }}
               onPathChange={next => {
-                setDraftPath(next)
+                setDraft(next === null ? null : { base: folders.path, value: next })
                 if (form.errors.path) form.reset()
               }}
               onPickNative={folders.onPickNative}

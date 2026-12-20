@@ -88,7 +88,11 @@ export function FolderPicker({ path, listing, error, onBrowse, onPathChange, onP
             variant="outline"
             className="shrink-0"
             pending={pickingNative}
-            onClick={() => void onPickNative()}
+            onClick={() => {
+              setDraft(null)
+              onPathChange?.(null)
+              void onPickNative()
+            }}
           >
             <FolderOpen />
             Choose folder…
