@@ -1,31 +1,26 @@
-import { HStack, RNHostView, Section, Slider, Spacer, Text, VStack } from '@expo/ui/swift-ui';
-import { accessibilityLabel, font, foregroundStyle, lineLimit, listRowInsets, tint } from '@expo/ui/swift-ui/modifiers';
+import { HStack, RNHostView, Section } from '@expo/ui/swift-ui';
+import { accessibilityLabel, listRowInsets, listSectionMargins } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { SystemVolumeSlider } from '../modules/now-playing';
 import { EqualizerLink, equalizerPage } from './account/EqualizerPage';
 import { closeSheet } from './closeSheet';
 import { titleCase } from './dialogButtons';
-import { isAccessibilitySize } from './fontScale';
 import { JamContent } from './ListenTogetherSheet';
-import { TrackCover, Symbol } from './native/Controls';
+import { Symbol } from './native/Controls';
 import { useEqualizerAvailable, useJam, usePlaybackState } from './playback';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring } from './player/detach';
 import { guestCount, jamDescription, useJamRun } from './player/jam';
-import { whereItPlays } from './player/session';
-import { useVolumeSlider } from './player/volume';
 import { RouteRow, SeparateDevices, useDeviceMoves } from './SessionSheets';
 import { SheetLink, SheetPage, SheetStack, useSheetNavigation } from './SheetStack';
 import { SheetInfo, SheetNote, SheetRow, SheetRows } from './SheetUI';
-import { radii, useColors } from './theme';
+import { useColors } from './theme';
 import { deviceNoun } from './thisDevice';
 
 /*
- * iPhone and iPad: Playback Device, as Apple's output pickers read. What plays and its volume
- * first, then where it plays (this device, the account's other devices, and AirPlay and
- * Bluetooth through the system's route picker), all in the sheet's first height. Then one
- * Listen Together section opens the guest link and QR code inside the same sheet.
+ * On iPhone and iPad the sheet opens with playback destinations. Listen Together opens
+ * the guest link and QR code inside the same sheet.
  * Squirmy's own devices are not AirPlay routes, so the system's
  * `AVRoutePickerView` can't list them: it is the AirPlay row's picker instead. Android keeps
  * its sheet (`DeviceSheet`, SessionSheets.tsx).
@@ -43,8 +38,7 @@ export function DevicePicker() {
 
 function Devices() {
   const colors = useColors();
-  const { track, devices, output, volume, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, canJam } = usePlaybackState();
-  const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
+  const { track, devices, output, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, canJam } = usePlaybackState();
   const { moving, failure, move } = useDeviceMoves(detached);
   const separate = allDevices.filter(device => device.detached && device.id !== thisDeviceId);
   const equalizer = useEqualizerAvailable();
@@ -68,16 +62,8 @@ function Devices() {
     </>;
   }
 
-  const playing = session.activeDeviceId ? whereItPlays(output, session.playing ? 'Playing' : 'Paused') : undefined;
   return <>
-    {/* What plays, and its volume under it, as the system's media card has them. */}
-    <Section>
-      <NowPlayingRow track={track} subtitle={playing} />
-      {session.activeDeviceId && !output.reconnecting && (output.isThisDevice && SystemVolumeSlider
-        ? <SystemVolumeRow label={`Volume on ${output.name}`} />
-        : <VolumeRow label={`Volume on ${output.name}`} value={shownVolume} onChange={setVolume} />)}
-    </Section>
-    <SheetRows>
+    <Section modifiers={[listSectionMargins({ edges: 'top', length: 0 })]}>
       {devices.map(device => (
         <SheetRow key={device.id} title={device.name} icon={device.icon}
           // This device is named "This iPhone" and marked when it plays; the rest of its line repeats them.
@@ -90,7 +76,7 @@ function Devices() {
       ))}
       {here && <RouteRow bare />}
       {here && equalizer && <EqualizerLink />}
-    </SheetRows>
+    </Section>
     {canJam && <ListenTogetherRows />}
     {canDetach && <SheetRows footer="Your other devices keep their own queue.">
       <SheetRow title={titleCase(`Play separately on this ${deviceNoun()}`)} icon={DETACHED_SYMBOL}
@@ -101,35 +87,9 @@ function Devices() {
   </>;
 }
 
-/** What plays: its cover, title and where it plays, one row of the first section. */
-function NowPlayingRow({ track, subtitle }: { track: ReturnType<typeof usePlaybackState>['track']; subtitle?: string }) {
-  const colors = useColors();
-  const lines = isAccessibilitySize(useWindowDimensions().fontScale) ? [] : [lineLimit(1)];
-  return <HStack spacing={12}>
-    <TrackCover track={track} size={48} radius={radii.largeCover} />
-    <VStack alignment="leading" spacing={2}>
-      <Text modifiers={[font({ textStyle: 'headline' }), ...lines]}>{track?.title ?? 'Not Playing'}</Text>
-      {(subtitle ?? track?.artistCredit) ? <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), ...lines]}>
-        {subtitle ?? track?.artistCredit ?? ''}
-      </Text> : null}
-    </VStack>
-    <Spacer minLength={0} />
-  </HStack>;
-}
-
-/** A volume row as the system draws one: the quiet and loud speakers either side of the slider. */
-function VolumeRow({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
-  const colors = useColors();
-  return <HStack spacing={10}>
-    <Symbol name="speaker.fill" size={13} color={colors.muted} />
-    <Slider value={value} min={0} max={1} onValueChange={onChange} modifiers={[tint(colors.accent), accessibilityLabel(label)]} />
-    <Symbol name="speaker.wave.3.fill" size={15} color={colors.muted} />
-  </HStack>;
-}
-
 /**
  * This device's volume, which is the system's: the system's slider, which the side buttons move
- * too, between the same two speakers. (The Simulator draws no system slider, only the speakers.)
+ * too, between the two speakers. (The Simulator draws no system slider, only the speakers.)
  */
 function SystemVolumeRow({ label }: { label: string }) {
   const colors = useColors();
