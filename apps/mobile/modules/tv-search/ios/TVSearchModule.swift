@@ -6,7 +6,7 @@ public class TVSearchModule: Module {
     Name("SquirmyTVSearch")
 
     View(TVSearchView.self) {
-      Events("onChangeText", "onSubmit")
+      Events("onChangeText", "onSubmit", "onKeyboardFocusChange")
       Prop("placeholder") { (view: TVSearchView, placeholder: String?) in
         view.placeholder = placeholder ?? ""
       }
@@ -23,6 +23,7 @@ public class TVSearchModule: Module {
 final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate {
   let onChangeText = EventDispatcher()
   let onSubmit = EventDispatcher()
+  let onKeyboardFocusChange = EventDispatcher()
   private var search: UISearchController?
   private var container: UIViewController?
   private var lastText = ""
@@ -86,7 +87,13 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
   // keyboard, those recognizers are off, so the system keyboard types as in any other app.
   override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
     super.didUpdateFocus(in: context, with: coordinator)
-    if context.nextFocusedView?.isDescendant(of: self) == true {
+    let wasInside = context.previouslyFocusedView?.isDescendant(of: self) == true
+    let inside = context.nextFocusedView?.isDescendant(of: self) == true
+    // Ignore moves between keys and exits to the sidebar or another screen.
+    if inside != wasInside && (inside || context.focusHeading.contains(.down)) {
+      onKeyboardFocusChange(["focused": inside])
+    }
+    if inside {
       quietRemote()
     } else {
       restoreRemote()

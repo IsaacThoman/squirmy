@@ -261,6 +261,7 @@ const responseSchemas: Record<Exclude<ApiRouteKey, 'userdata.likes'>, LazySchema
   'admin.hostRelayRotateKey': () => HostStatus,
   'admin.hostBackups': () => HostBackupList,
   'admin.hostCreateBackup': () => HostBackupEntry,
+  'admin.hostDeleteBackup': () => Ok,
   'admin.hostRestoreBackup': () => Ok,
   'admin.hostCheckUpdates': () => HostUpdateCheckResult,
   'admin.hostInstallUpdate': () => Ok,

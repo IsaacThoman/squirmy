@@ -534,6 +534,13 @@ export function registerHostRoutes(app: FastifyInstance) {
     return streamSupervisorDownload(reply, `/api/backups/${encodeURIComponent(safeName)}`, safeName)
   })
 
+  app.delete('/admin/host/backups/:name', async (request): Promise<Ok> => {
+    const { name } = BackupNameParams.parse(request.params)
+    const safeName = validateBackupName(name)
+    await supervisorFetch(`/api/backups/${encodeURIComponent(safeName)}`, { method: 'DELETE' })
+    return { ok: true }
+  })
+
   app.post('/admin/host/restore', async (request): Promise<Ok> => {
     requireSupervised()
     // The archive's SQL runs as the embedded database's superuser, which can run

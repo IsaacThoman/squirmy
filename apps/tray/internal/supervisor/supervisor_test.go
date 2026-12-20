@@ -14,6 +14,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,16 @@ import (
 func TestHelperMockServer(t *testing.T) {
 	if os.Getenv("SQUIRMY_MOCK_SERVER_HELPER") != "1" {
 		return
+	}
+	if os.Getenv("SQUIRMY_MOCK_SERVER_EXIT_IMMEDIATELY") == "1" {
+		fmt.Fprintln(os.Stderr, "mock squirmy simulated startup crash")
+		os.Exit(1)
+	}
+	if os.Getenv("SQUIRMY_MOCK_SERVER_HANG_IMPORT") == "1" {
+		// Simulate Node stuck in ESM module import before watchSupervisor is attached
+		// to stdin and before the HTTP port is bound.
+		time.Sleep(2 * time.Minute)
+		os.Exit(0)
 	}
 	port := os.Getenv("PORT")
 	if os.Getenv("SQUIRMY_SUPERVISED") != "1" {
@@ -505,4 +516,234 @@ func TestAsyncDiskUsageRefreshAndWalkDir(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("async disk usage cache did not converge: got %+v, want %+v", sup.Snapshot().DiskUsage, want)
+}
+
+func TestDefaultReadyTimeout(t *testing.T) {
+	sup := newIdleSupervisor(t, config.DefaultConfig())
+	want := defaultReadyTimeoutUnix
+	if goruntime.GOOS == "windows" {
+		want = defaultReadyTimeoutWindows
+	}
+	if sup.readyTimeout != want {
+		t.Fatalf("default readyTimeout = %s, want %s", sup.readyTimeout, want)
+	}
+	if defaultReadyTimeoutWindows < 180*time.Second {
+		t.Fatalf("Windows default readyTimeout = %s, want >= 180s", defaultReadyTimeoutWindows)
+	}
+}
+
+func TestWaitServerReadyFailsFastOnEarlyExit(t *testing.T) {
+	paths, err := config.ResolvePaths(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Onboarded = true
+	cfg.ServerPort = freePort(t)
+	cfg.DatabaseURL = "postgres://user:secretpass@127.0.0.1:5432/squirmy"
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sup, err := New(Options{
+		Paths:         paths,
+		AppVersion:    "test-1.0",
+		InitialConfig: cfg,
+		ReadyTimeout:  30 * time.Second,
+		StopTimeout:   5 * time.Second,
+		SkipAutoStart: true,
+		SkipSleepSync: true,
+		CommandFactory: func(c config.Config, _ runtime.Bundle, _ string) (*exec.Cmd, error) {
+			cmd := exec.Command(exe, "-test.run=^TestHelperMockServer$")
+			cmd.Env = append(os.Environ(),
+				"SQUIRMY_MOCK_SERVER_HELPER=1",
+				"SQUIRMY_MOCK_SERVER_EXIT_IMMEDIATELY=1",
+				"SQUIRMY_SUPERVISED=1",
+				"PORT="+strconv.Itoa(c.ServerPort),
+				"GORACE=atexit_sleep_ms=0",
+			)
+			return cmd, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+	defer sup.Close(context.Background())
+
+	start := time.Now()
+	err = sup.Start(context.Background())
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "server exited before becoming ready") {
+		t.Fatalf("Start error = %v, want early exit error", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("early exit took %s, expected fail-fast well below ReadyTimeout", elapsed)
+	}
+}
+
+func TestCloseIsIdempotentAndStopsEmbeddedPostgresAfterSignalCancel(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fixture PostgreSQL tools are shell scripts")
+	}
+	binDir := t.TempDir()
+	pgStopMarker := filepath.Join(t.TempDir(), "pg_ctl_stopped")
+	for name, script := range map[string]string{
+		"initdb":     "echo 17 > \"$2/PG_VERSION\"",
+		"pg_isready": "exit 0",
+		"pg_ctl":     "touch \"" + pgStopMarker + "\"\nexit 0",
+		"postgres":   "exec sleep 120",
+		"psql":       "echo 1",
+	} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SQUIRMY_PG_BIN_DIR", binDir)
+
+	sup := newMockSupervisor(t, true)
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	pgProc := sup.pg.Process()
+	srvProc := serverProcess(sup)
+	if pgProc == nil || srvProc == nil {
+		t.Fatalf("expected both postgres and server processes running")
+	}
+
+	// Simulate Close invoked concurrently with an already-canceled signal context
+	// (e.g., OnQuit and deferred shutdown racing on SIGTERM).
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sup.Close(canceled)
+		}()
+	}
+	wg.Wait()
+	// Repeated sequential Close must also be a clean no-op.
+	sup.Close(context.Background())
+
+	if _, err := os.Stat(pgStopMarker); err != nil {
+		t.Fatalf("expected pg_ctl fast shutdown to run despite canceled context: %v", err)
+	}
+	select {
+	case <-srvProc.Done():
+	default:
+		t.Fatal("server process still running after Close")
+	}
+	select {
+	case <-pgProc.Done():
+	default:
+		t.Fatal("embedded postgres process still running after Close")
+	}
+	if snap := sup.Snapshot(); snap.State != StateStopped || snap.PostgresRunning {
+		t.Fatalf("post-Close snapshot = %+v, want stopped and postgres not running", snap)
+	}
+	if err := sup.Start(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Start after Close = %v, want ErrClosed", err)
+	}
+}
+
+func TestCloseAbortsInFlightImportPhaseStartupAndStopsPostgres(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fixture PostgreSQL tools are shell scripts")
+	}
+	binDir := t.TempDir()
+	for name, script := range map[string]string{
+		"initdb":     "echo 17 > \"$2/PG_VERSION\"",
+		"pg_isready": "exit 0",
+		"pg_ctl":     "exit 0",
+		"postgres":   "exec sleep 120",
+		"psql":       "echo 1",
+	} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SQUIRMY_PG_BIN_DIR", binDir)
+
+	paths, err := config.ResolvePaths(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Onboarded = true
+	cfg.ServerPort = freePort(t)
+	cfg.PGPort = freePort(t)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sup, err := New(Options{
+		Paths:         paths,
+		AppVersion:    "test-1.0",
+		InitialConfig: cfg,
+		ReadyTimeout:  30 * time.Second,
+		StopTimeout:   200 * time.Millisecond,
+		SkipAutoStart: true,
+		SkipSleepSync: true,
+		CommandFactory: func(c config.Config, _ runtime.Bundle, _ string) (*exec.Cmd, error) {
+			cmd := exec.Command(exe, "-test.run=^TestHelperMockServer$")
+			cmd.Env = append(os.Environ(),
+				"SQUIRMY_MOCK_SERVER_HELPER=1",
+				"SQUIRMY_MOCK_SERVER_HANG_IMPORT=1",
+				"SQUIRMY_SUPERVISED=1",
+				"PORT="+strconv.Itoa(c.ServerPort),
+				"GORACE=atexit_sleep_ms=0",
+			)
+			return cmd, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+	defer sup.Close(context.Background())
+
+	sub := sup.Subscribe()
+	defer sup.Unsubscribe(sub)
+
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- sup.Start(context.Background())
+	}()
+
+	waitForState(t, sub, StateStartingServer)
+	// Wait until the child server process has been registered.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && serverProcess(sup) == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	pgProc := sup.pg.Process()
+	srvProc := serverProcess(sup)
+	if pgProc == nil || srvProc == nil {
+		t.Fatalf("expected postgres and starting server process to be active")
+	}
+
+	closeStart := time.Now()
+	sup.Close(context.Background())
+	if elapsed := time.Since(closeStart); elapsed > 10*time.Second {
+		t.Fatalf("Close took %s while server was stuck in startup import phase", elapsed)
+	}
+
+	select {
+	case <-startDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight Start did not return after Close")
+	}
+	select {
+	case <-srvProc.Done():
+	default:
+		t.Fatal("hung startup server process still running after Close")
+	}
+	select {
+	case <-pgProc.Done():
+	default:
+		t.Fatal("embedded postgres process still running after Close")
+	}
 }

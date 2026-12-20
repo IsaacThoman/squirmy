@@ -2,10 +2,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/runtime"
 )
@@ -84,5 +87,86 @@ echo 17 > "$target/PG_VERSION"
 	leftovers, _ := filepath.Glob(filepath.Join(dir, ".pgdata-init-*"))
 	if len(leftovers) != 0 {
 		t.Fatalf("staging folders left behind: %v", leftovers)
+	}
+}
+
+func TestFormatCmdError(t *testing.T) {
+	base := errors.New("exit status 0xc0000135")
+	if got := formatCmdError("initdb failed", base, "").Error(); got != "initdb failed: exit status 0xc0000135" {
+		t.Fatalf("empty output = %q", got)
+	}
+	if got := formatCmdError("initdb failed", base, "   \r\n\t ").Error(); got != "initdb failed: exit status 0xc0000135" {
+		t.Fatalf("whitespace output = %q", got)
+	}
+	if got := formatCmdError("initdb failed", base, "  bad locale\n").Error(); got != "initdb failed: exit status 0xc0000135: bad locale" {
+		t.Fatalf("non-empty output = %q", got)
+	}
+}
+
+func TestInitEmptyOutputOmitsTrailingColon(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("uses a shell script as initdb")
+	}
+	dir := t.TempDir()
+	initdb := filepath.Join(t.TempDir(), "initdb")
+	if err := os.WriteFile(initdb, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(filepath.Join(dir, "pgdata"), filepath.Join(dir, "pg.pass"), 0, runtime.Bundle{InitDB: initdb}, nil)
+	err := m.ensureInitialized(context.Background(), m.bundle)
+	if err == nil {
+		t.Fatal("expected initdb failure")
+	}
+	if strings.HasSuffix(strings.TrimSpace(err.Error()), ":") {
+		t.Fatalf("initdb error has trailing colon: %q", err.Error())
+	}
+}
+
+func TestStopRunsPGCtlEvenWithCanceledContext(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fixture PostgreSQL tools are shell scripts")
+	}
+	binDir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "pg_ctl_stopped")
+	for name, script := range map[string]string{
+		"initdb":     "echo 17 > \"$2/PG_VERSION\"",
+		"pg_isready": "exit 0",
+		"pg_ctl":     "touch \"" + marker + "\"\nexit 0",
+		"postgres":   "exec sleep 120",
+		"psql":       "echo 1",
+	} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle := runtime.Bundle{
+		Postgres:  filepath.Join(binDir, "postgres"),
+		InitDB:    filepath.Join(binDir, "initdb"),
+		PGCtl:     filepath.Join(binDir, "pg_ctl"),
+		PGIsReady: filepath.Join(binDir, "pg_isready"),
+	}
+	dir := t.TempDir()
+	m := NewManager(filepath.Join(dir, "pgdata"), filepath.Join(dir, "pg.pass"), 0, bundle, nil)
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	p := m.Process()
+	if p == nil {
+		t.Fatal("expected running postgres process")
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := m.Stop(canceled); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("pg_ctl stop did not run when Stop received a canceled context: %v", err)
+	}
+	select {
+	case <-p.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("postgres process still alive after Stop")
 	}
 }

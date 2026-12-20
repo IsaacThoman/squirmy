@@ -12,6 +12,8 @@ import { useDownloadsSummary } from '../downloads/DownloadsProvider';
 import { deviceNoun } from '../thisDevice';
 import { appVersion } from './address';
 import { useAccount, useSignedInApi } from './AccountProvider';
+import type { AccountChoice } from './accounts';
+import { useRemoveAccount } from './storageUsage';
 
 /**
  * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
@@ -30,6 +32,7 @@ export function appLine(): string {
 export function useAccountSheet() {
   const router = useRouter();
   const { state, unsaved, accounts, signOut, addAccount, switchTo } = useAccount();
+  const remove = useRemoveAccount();
   const downloads = useDownloadsSummary();
   const kept = Boolean(downloads?.collections.length);
   const others = accounts.filter(account => !account.current);
@@ -69,6 +72,7 @@ export function useAccountSheet() {
     keptSongs: downloads?.count ? plural(downloads.count, 'song') : undefined,
     close: () => closeSheet(router),
     switchTo: (key: string) => leave(() => void switchTo(key)),
+    removeAccount: (account: AccountChoice) => { if (!leaving.current) remove(account); },
     addAccount: Platform.OS === 'ios' && !Platform.isTV ? leave(() => router.push('/add-account')) : leave(addAccount),
     confirmSignOut,
     signOutPrompt,

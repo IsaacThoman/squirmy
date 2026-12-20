@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -137,7 +138,7 @@ func main() {
 	}()
 
 	go func() {
-		if err := sup.Start(context.Background()); err != nil {
+		if err := sup.Start(sigCtx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, supervisor.ErrClosed) {
 			sup.Logs().Append("tray", fmt.Sprintf("startup error: %v", err))
 		}
 	}()
@@ -151,17 +152,35 @@ func main() {
 		}
 	}
 
+	var shutdownOnce sync.Once
 	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = uiServer.Close(ctx)
-		sup.Close(ctx)
+		shutdownOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			// Stop managed processes (relay, Node, adapters, embedded Postgres)
+			// before closing the Control UI HTTP server: an open /api/events SSE
+			// tab keeps http.Server.Shutdown waiting until its deadline, which
+			// would otherwise starve Postgres teardown on SIGTERM / launchd stop.
+			sup.Close(ctx)
+			uiCtx, uiCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer uiCancel()
+			_ = uiServer.Close(uiCtx)
+		})
 	}
+	// On macOS, fyne.io/systray's Quit stops NSApp without firing
+	// applicationWillTerminate, so OnQuit does not run on SIGTERM or menu Quit.
+	// Deferring shutdown here ensures embedded Postgres, Node, adapters, and
+	// relay always stop before control.json and the instance lock are released.
+	defer shutdown()
 
 	if headless {
 		<-sigCtx.Done()
 		sup.Logs().Append("tray", "shutdown signal received")
 		shutdown()
+		return
+	}
+
+	if sigCtx.Err() != nil {
 		return
 	}
 

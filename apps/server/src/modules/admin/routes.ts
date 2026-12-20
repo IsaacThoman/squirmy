@@ -1,4 +1,3 @@
-import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import {
@@ -11,7 +10,7 @@ import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { requireAdmin } from '../../lib/auth.js'
-import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js'
+import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js'
 import { getServerSettings, invalidateServerSettings, updateServerSettings } from '../../lib/settings.js'
 import { getQueueStats } from '../../jobs/index.js'
 import { disconnectSockets, invalidate } from '../../realtime/index.js'
@@ -28,7 +27,10 @@ import { queueNewlyPossibleMatching } from '../matching/retry.js'
 import { queueSonicSweep } from '../sonic/index.js'
 import { checkImportSettings } from '../imports/settings.js'
 import { remotes } from '../sessions/service.js'
+import { listDirectories, type DirectoryFs } from './fs.js'
 import { registerHostRoutes } from './host.js'
+
+export { listDirectories, type DirectoryFs }
 
 const IdParams = z.object({ id: Id })
 const SessionParams = z.object({ id: Id, sessionId: Id })
@@ -36,75 +38,6 @@ const SessionParams = z.object({ id: Id, sessionId: Id })
 async function requireUserRow(id: string) {
   const [row] = await db.select({ id: users.id }).from(users).where(eq(users.id, id))
   if (!row) throw notFound('No such user')
-}
-
-const DRIVE_LETTERS = Array.from({ length: 26 }, (_, index) => `${String.fromCharCode(65 + index)}:\\`)
-const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:[\\/]$/
-
-export type DirectoryFs = {
-  platform?: NodeJS.Platform
-  realpath?: (target: string) => Promise<string>
-  stat?: (target: string) => Promise<{ isDirectory(): boolean }>
-  readdir?: (target: string) => Promise<Array<{ name: string; isDirectory(): boolean; isSymbolicLink(): boolean }>>
-}
-
-export async function listDirectories(requested: string, fs: DirectoryFs = {}): Promise<DirectoryListing> {
-  const platform = fs.platform ?? process.platform
-  const pathApi = platform === 'win32' ? path.win32 : path.posix
-  const resolvePath = fs.realpath ?? realpath
-  const statPath = fs.stat ?? stat
-  const readDir = fs.readdir ?? ((target: string) => readdir(target, { withFileTypes: true }))
-
-  if (platform === 'win32' && requested === '/') {
-    const available = await Promise.all(
-      DRIVE_LETTERS.map(async (drive) => {
-        try {
-          return (await statPath(drive)).isDirectory() ? drive : null
-        } catch {
-          return null
-        }
-      }),
-    )
-    const directories = available
-      .filter((drive): drive is string => drive !== null)
-      .map((drive) => ({ name: drive, path: drive }))
-    return { path: '/', parent: null, directories }
-  }
-
-  let directory: string
-  try {
-    directory = await resolvePath(requested)
-    if (!(await statPath(directory)).isDirectory()) throw badRequest('Not a directory', 'not_a_directory')
-  } catch (error) {
-    if (error instanceof AppError) throw error
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') throw notFound('No such directory')
-    if (code === 'EACCES' || code === 'EPERM') throw forbidden('The server cannot read that directory', 'permission_denied')
-    throw error
-  }
-  let entries
-  try {
-    entries = await readDir(directory)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'EACCES' || code === 'EPERM') throw forbidden('The server cannot read that directory', 'permission_denied')
-    throw error
-  }
-  const directories: DirectoryListing['directories'] = []
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue
-    const full = pathApi.join(directory, entry.name)
-    // A symlink counts when it points at a directory; broken links are skipped.
-    const isDirectory = entry.isDirectory() || (entry.isSymbolicLink() && await statPath(full).then((info) => info.isDirectory(), () => false))
-    if (isDirectory) directories.push({ name: entry.name, path: full })
-  }
-  directories.sort((a, b) => a.name.localeCompare(b.name))
-  const rawParent = pathApi.dirname(directory)
-  // On Windows a drive root's dirname is itself, so point parent at the virtual '/' drive list.
-  const parent = platform === 'win32' && WINDOWS_DRIVE_ROOT.test(directory)
-    ? '/'
-    : rawParent === directory ? null : rawParent
-  return { path: directory, parent, directories }
 }
 
 export async function adminRoutes(app: FastifyInstance) {

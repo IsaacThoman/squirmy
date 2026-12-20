@@ -22,10 +22,12 @@ Download `Squirmy-<version>-darwin-arm64.dmg` (Apple Silicon) or `Squirmy-<versi
 
 ### Windows
 
-Download `Squirmy-Setup-<version>-windows-x64.exe` (or the portable archive `Squirmy-<version>-windows-x64-portable.zip`). Runtime bundles also support native `windows-arm64` via `theseus-rs/postgresql-binaries` PostgreSQL 17.12.0.
+Download `Squirmy-Setup-<version>-windows-x64.exe` (or the portable archive `Squirmy-<version>-windows-x64-portable.zip`). Runtime bundles also support native `windows-arm64` via `theseus-rs/postgresql-binaries` PostgreSQL 17.12.0, and include the Visual C++ runtime DLLs required by embedded PostgreSQL so clean Windows 11 installations need no extra prerequisites.
 
 1. Run the installer. It installs per-user by default (no administrator prompt required) and places Squirmy in the Start menu.
 2. Launch **Squirmy**. Its icon appears in the system tray notification area, embedded PostgreSQL and the server start automatically, and your browser opens straight into Squirmy.
+
+If you connect from phones or Apple TVs on your local Wi-Fi, allow `node.exe` on **Private networks** if Windows Defender Firewall prompts after setup (or run the installer as administrator with `/ALLUSERS` to create the private-network firewall rule during installation).
 
 If you use the portable `.zip`, extract it anywhere and run `squirmy-tray.exe`. Data is still stored under `%LOCALAPPDATA%\Squirmy` unless you pass `--data-dir`.
 
@@ -107,9 +109,9 @@ If the server is still starting or stopped when you click **Open Squirmy**, **Co
 All day-2 desktop and server controls live natively inside Squirmy's Admin UI (proxied securely to `squirmy-tray` over loopback):
 
 - **Admin → Connect & remote** (`/admin/connect`): shows local (`localhost`), LAN IPv4 and remote (`PUBLIC_URL` / relay) URLs with scannable QR codes for the iOS and Apple TV apps, Bonjour discovery status, and full [Remote access relay](./relay.md) management (claim a custom or random slug, toggle the tunnel on or off, reconnect, inspect stream and byte counters, or rotate the Ed25519 identity key).
-- **Admin → Host & runtime** (`/admin/host`): view server and embedded PostgreSQL status, inspect disk usage (database, artwork & assets, transcode cache, local backups), restart the server, toggle **Start at Login** and **Prevent Sleep**, configure server port, LAN binding (`0.0.0.0` vs `127.0.0.1`), Bonjour discovery, log level, custom `PUBLIC_URL`, external `DATABASE_URL` and update manifest URL, check for and install signed runtime updates, and open the local data or logs folder.
-- **Admin → Backups** (`/admin/backups`): create, list, download and restore `.tar.gz` backups.
-- **Admin → Logs** (`/admin/logs`): inspect recent logs filtered by component (`tray`, `server`, `postgres`, `relay`) and export a redacted diagnostics archive.
+- **Admin → Host & runtime** (`/admin/host`): view server and embedded PostgreSQL status, inspect disk usage (database, artwork & assets, transcode cache, local backups), restart the server, toggle **Start at Login** and **Prevent Sleep**, configure server port, LAN binding (`0.0.0.0` vs `127.0.0.1`), Bonjour discovery, log level, custom `PUBLIC_URL` and external `DATABASE_URL`, check for and install signed runtime updates, and open the local data or logs folder.
+- **Admin → Backups** (`/admin/backups`): create, list, download, delete and restore `.tar.gz` backups.
+- **Admin → Logs** (`/admin/logs`): inspect recent logs filtered by component (`tray`, `server`, `postgres`, `relay`, and managed `adapter:*` providers) and export a redacted diagnostics archive.
 
 Library roots and the import inbox folder are configured directly in **Admin → Library** and **Admin → Server settings**.
 
@@ -180,9 +182,7 @@ Squirmy never deletes or reinitializes `pgdata/`. If the folder holds files but 
 In Squirmy, open **Admin → Backups**:
 
 - **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download. A second backup within the same second gets a `-2` suffix.
-- Download saved `.tar.gz` archives from the list. Only regular files in `backups/` are listed or available for download.
-
-The authenticated local tray API also accepts `DELETE /api/backups/<name>` to remove a saved archive. Symbolic links are refused.
+- Download or delete saved `.tar.gz` archives from the list. Only regular files in `backups/` are listed, downloaded or removed; symbolic links are refused.
 
 Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder), and `adapters.json` when there are [managed providers](#managed-providers). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 
@@ -247,9 +247,8 @@ Under **Admin → Host & runtime** (saving settings that change server startup a
 - **External `DATABASE_URL`:** leave blank to use the bundled PostgreSQL 17.12.0 cluster (default port `54329`, automatically incremented if busy). Set a PostgreSQL connection URI (PostgreSQL 15+ with `pg_trgm`) to skip starting embedded Postgres and connect to an external database instead.
 - **Custom `PUBLIC_URL`:** overrides the public origin passed to Squirmy (for example if you put your desktop install behind your own [reverse proxy](./reverse-proxy.md)). When blank and Relay is enabled, Squirmy uses the relay's `https://<slug>.<domain>` URL automatically.
 - **Log Level:** `info`, `warn`, `error` or `debug`.
-- **Update Manifest URL:** override where signed runtime update manifests are fetched from.
 
-To configure an automatic import inbox folder, set it in **Admin → Server settings** (see [Adding music](./adding-music.md#the-inbox-folder)).
+To override where signed runtime update manifests are fetched from, set `updateManifest` in `config.json`. To configure an automatic import inbox folder, set it in **Admin → Server settings** (see [Adding music](./adding-music.md#the-inbox-folder)).
 
 ## Command-line flags
 

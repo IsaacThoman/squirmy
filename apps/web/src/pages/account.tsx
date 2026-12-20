@@ -216,6 +216,7 @@ function SetupLibrary() {
       onBrowse={setPath}
       onPickNative={nativePicker.onPickNative}
       pickingNative={nativePicker.pickingNative}
+      checkingNative={nativePicker.checkingNative}
       onAddFolder={addFolder}
       onMakeManaged={(id, patch) => update.mutateAsync({ id, patch })}
       onContinue={() => done(paths.length ? { paths } : null)}

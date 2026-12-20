@@ -109,6 +109,8 @@ export type LibraryViewProps = {
   onEndReached?: () => void
   /** Admins are also pointed at the library settings when the server has no music. */
   canAddMusic: boolean
+  /** True when the user's personal library has no saved music yet while the server collection does. */
+  showServerMusicHint?: boolean
   onPlayAlbum: (album: AlbumSummary) => void
   onPlayPlaylist: (playlist: PlaylistSummary) => void
   onPlayMix?: (mix: MixSummary) => void
@@ -232,7 +234,12 @@ export function LibraryView(props: LibraryViewProps) {
           : shown === undefined
             ? (songs || layout === 'list' ? <TrackRowsSkeleton rows={12} art /> : <GridSkeleton round={filter === 'artists'} />)
             : shown.length === 0 && !daily && !madeForYouFailure && songMatches.length === 0
-              ? <Nothing {...props} searching={searching} />
+              ? (
+                <>
+                  <Nothing {...props} searching={searching} />
+                  {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint />}
+                </>
+              )
               : (
                 <div inert={props.stale} className={cn(props.stale && 'opacity-60')}>
                   {songs
@@ -241,6 +248,7 @@ export function LibraryView(props: LibraryViewProps) {
                       <>
                         {shown.length > 0 && daily && <SectionHeader title="Your mixes" />}
                         {shown.length > 0 && <Collections {...props} items={props.items!} />}
+                        {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint />}
                         {failedList}
                         {madeForYouFailure && <LoadError title="Made for you didn’t load" {...madeForYouFailure} className={shown.length || listFailed ? 'mt-6' : undefined} />}
                         {daily && (
@@ -399,5 +407,25 @@ function ServerEmpty({ canAddMusic }: { canAddMusic: boolean }) {
         </div>
       )}
     />
+  )
+}
+
+/** First-time hint when the user has not saved any music yet, but the server collection already has albums. */
+function ServerMusicHint() {
+  return (
+    <div role="note" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3.5 text-sm">
+      <div className="min-w-0 flex-1">
+        <p className="font-medium text-foreground">Your library only shows music you save</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          This server already has music. Browse it under{' '}
+          <Link to="/" className="font-medium text-foreground underline-offset-4 hover:underline">Home → New on this server</Link>
+          , or include all of this server’s music in your library in Settings.
+        </p>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <Button asChild size="sm" variant="outline"><Link to="/collection">On this server</Link></Button>
+        <Button asChild size="sm" variant="outline"><Link to="/settings/library">Library settings</Link></Button>
+      </div>
+    </div>
   )
 }

@@ -40,6 +40,7 @@ const useNativeField = true;
 /** The native field's height, keyboard included, and where the filters under it begin. */
 const fieldHeight = 300;
 const fieldTop = tv.top - 10;
+const resultsOffset = fieldTop + fieldHeight - tv.top;
 
 const contentWidth = 1920 - tv.gutter * 2;
 const cardWidth = Math.floor((contentWidth - tv.tileGap * (resultColumns - 1)) / resultColumns);
@@ -61,6 +62,7 @@ const genreColors = ['#7A4E9C', '#2F6E8F', '#9C4E5E', '#4E7F5A', '#8F6A2F', '#4E
  * the results viewed lately and genres to browse.
  */
 export function SearchScreen() {
+  const [folded, setFolded] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
   const list = useSearchList(query, filter);
@@ -89,11 +91,6 @@ export function SearchScreen() {
   // card, each keystroke would draw them all again.
   const searchTerm = useRef('');
   searchTerm.current = active ? term : '';
-  // Moving down from the keyboard folds the field up out of its frame (it stays focusable there,
-  // so it is not clipped); the results move up into the room it leaves, taking the pill with them.
-  const revealResults = useCallback(() => {
-    if (NativeSearch && useNativeField) listRef.current?.scrollToOffset({ offset: fieldTop + fieldHeight - 140, animated: true });
-  }, []);
 
   const renderRow = useCallback(({ item: row }: { item: SearchRow }) => {
     switch (row.kind) {
@@ -111,14 +108,18 @@ export function SearchScreen() {
   }, [covers, recents.add, recents.clear, stale]);
 
   const header = <View>
-    {/* The sidebar's pill rides at the top of the list, so it scrolls away with the keyboard. */}
-    <SidebarPill />
+    {/* Remove the pill's focus guide while folded so Up returns to the keyboard. */}
+    {!folded && <SidebarPill />}
     {NativeSearch && useNativeField
-      ? <NativeSearch style={styles.field} placeholder={placeholder} onChangeText={event => setQuery(event.nativeEvent.text)} />
+      ? <NativeSearch style={styles.field} placeholder={placeholder}
+        onKeyboardFocusChange={({ nativeEvent }) => {
+          setFolded(!nativeEvent.focused);
+          listRef.current?.scrollToOffset({ offset: nativeEvent.focused ? 0 : resultsOffset, animated: true });
+        }}
+        onChangeText={event => setQuery(event.nativeEvent.text)} />
       : <FallbackField value={query} onChange={setQuery} />}
     {active && !offline && <View style={styles.filters}>
-      {searchFilters.map(option => <FilterChip key={option} label={searchFilterLabels[option]} selected={filter === option} onSelect={() => setFilter(option)}
-        onFocus={revealResults} />)}
+      {searchFilters.map(option => <FilterChip key={option} label={searchFilterLabels[option]} selected={filter === option} onSelect={() => setFilter(option)} />)}
     </View>}
     {notice && <Notice notice={notice} term={term} filter={filter} retrying={Boolean(list.retrying)} onRetry={() => void list.refetch()} />}
     {!active && !rows.length && (genres.isPending ? <ActivityIndicator style={styles.spinner} color={colors.secondary} />
@@ -149,7 +150,8 @@ export function SearchScreen() {
       showsVerticalScrollIndicator={false}
       // A vertical list on the TV sits in a focus guide of no size of its own: it is given the screen's height.
       style={[styles.list, { height }]}
-      contentContainerStyle={styles.content}
+      // Even one row must have room to scroll up when the native keyboard folds away.
+      contentContainerStyle={[styles.content, NativeSearch && useNativeField && { minHeight: height + resultsOffset }]}
     />
     <OfflineMark />
   </View></TabRoot>;
@@ -291,8 +293,8 @@ const GenreTile = memo(function GenreTile({ name, artwork, fallback }: { name: s
 });
 
 /** One of the filters over the results: the chosen one is filled, the focused one white. */
-function FilterChip({ label, selected, onSelect, onFocus }: { label: string; selected: boolean; onSelect: () => void; onFocus: () => void }) {
-  return <Focusable onFocus={onFocus} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={label} onPress={onSelect} scale={1.08}
+function FilterChip({ label, selected, onSelect }: { label: string; selected: boolean; onSelect: () => void }) {
+  return <Focusable accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={label} onPress={onSelect} scale={1.08}
     liftStyle={({ focused }) => [styles.chip, selected && styles.chipSelected, focused && styles.chipFocused]}>
     {({ focused }) => <Text style={[styles.chipLabel, { color: focused ? colors.onFocused : selected ? colors.text : colors.secondary }]}>{label}</Text>}
   </Focusable>;

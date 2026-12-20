@@ -412,6 +412,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
         size: 135 * 1024 ** 2,
         createdAt: '2026-12-08T08:00:00.000Z',
       })),
+      hostDeleteBackup: vi.fn(async () => ok),
       hostRestoreBackup: vi.fn(async () => ok),
       hostCheckUpdates: vi.fn(async (): Promise<HostUpdateCheckResult> => ({
         currentVersion: '0.9.0',

@@ -1,6 +1,6 @@
 import { CreateLibraryRootRequest, LoginRequest, SecondFactorCode, SetupRequest, SignupRequest, UpdateLibraryRootRequest, type DirectoryListing, type LibraryRoot, type NewAccounts } from '@squirmy/contracts'
 import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, Server, Trash2 } from 'lucide-react'
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { z } from 'zod'
 import { errorMessage, useFormSubmit, type FormErrors } from '@/api/errors'
@@ -281,13 +281,14 @@ type SetupLibraryProps = {
   onBrowse: (path: string) => void
   onPickNative?: () => Promise<void> | void
   pickingNative?: boolean
+  checkingNative?: boolean
   onAddFolder: (folder: CreateLibraryRootRequest) => Promise<unknown>
   onMakeManaged: (rootId: string, patch: UpdateLibraryRootRequest) => Promise<unknown>
   onContinue: () => void
 }
 
 /** Step two: the folders the server already scans, and another one picked by browsing the server. */
-export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onPickNative, pickingNative, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
+export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onPickNative, pickingNative, checkingNative, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
   const [adding, setAdding] = useState(false)
   const [managing, setManaging] = useState<LibraryRoot | null>(null)
   const hasRoots = !!roots?.length
@@ -298,7 +299,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
       title="Where is your music?"
       description={hasRoots
         ? 'Squirmy already scans these folders and watches them for changes. Add another, or carry on.'
-        : 'Pick a folder on this server. Squirmy scans it now and keeps watching it.'}
+        : 'Pick a folder on this server. Squirmy scans it now and watches for changes.'}
     >
       {!roots && (
         <div className="divide-y rounded-lg border">
@@ -316,7 +317,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
             {roots.map(root => <SetupFolder key={root.id} root={root} alreadyAdded={root.id === alreadyAdded} onMakeManaged={() => setManaging(root)} />)}
           </ul>
           {adding
-            ? <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} onAddFolder={onAddFolder} onCancel={() => setAdding(false)} onAdded={() => setAdding(false)} />
+            ? <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} checkingNative={checkingNative} onAddFolder={onAddFolder} onCancel={() => setAdding(false)} onAdded={() => setAdding(false)} />
             : (
               <div className="flex flex-col-reverse gap-2 sm:flex-row">
                 <Button variant="outline" onClick={() => setAdding(true)}><FolderPlus />Add another</Button>
@@ -325,7 +326,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
             )}
         </div>
       )}
-      {roots?.length === 0 && <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} onAddFolder={onAddFolder} onCancel={onContinue} />}
+      {roots?.length === 0 && <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} checkingNative={checkingNative} onAddFolder={onAddFolder} onCancel={onContinue} />}
       <Dialog open={!!managing} onOpenChange={open => { if (!open) setManaging(null) }}>
         {managing && <MakeManaged root={managing} onMakeManaged={onMakeManaged} onDone={() => setManaging(null)} />}
       </Dialog>
@@ -362,36 +363,65 @@ function MakeManaged({ root, onMakeManaged, onDone }: { root: LibraryRoot; onMak
   return <ManagedConfirmation name={root.name} errors={form.errors} pending={form.pending} onConfirm={() => void confirm()} />
 }
 
-type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError' | 'onBrowse' | 'onPickNative' | 'pickingNative' | 'onAddFolder'> & {
+type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError' | 'onBrowse' | 'onPickNative' | 'pickingNative' | 'checkingNative' | 'onAddFolder'> & {
   /** "Skip for now" when the server has no folder yet, else back to the list. */
   onCancel: () => void
   onAdded?: () => void
 }
 
-function AddFolderForm({ path, listing, listingError, onBrowse, onPickNative, pickingNative, onAddFolder, onCancel, onAdded }: AddFolderProps) {
+function AddFolderForm({ path, listing, listingError, onBrowse, onPickNative, pickingNative, checkingNative, onAddFolder, onCancel, onAdded }: AddFolderProps) {
   const [name, setName] = useState('Music')
   const [managed, setManaged] = useState(false)
+  const [draft, setDraft] = useState<{ base: string | undefined; value: string } | null>(null)
   const form = useFormSubmit(CreateLibraryRootRequest, onAddFolder, rootPathErrors)
+  const draftPath = draft && draft.base === path ? draft.value : null
+  const selectedPath = (draftPath ?? path ?? listing?.path ?? '').trim()
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (await form.submit({ name, path: listing?.path ?? '', mode: managed ? 'managed' : 'read_only', watch: true })) onAdded?.()
+    if (await form.submit({ name, path: selectedPath, mode: managed ? 'managed' : 'read_only', watch: true })) onAdded?.()
   }
   return (
-    <form className="flex flex-col gap-4" onSubmit={event => void submit(event)} noValidate>
+    <form className="flex flex-col gap-3.5" onSubmit={event => void submit(event)} noValidate>
       <Field label="Name" htmlFor="folder-name" error={form.errors.name}>
         <Input id="folder-name" value={name} onChange={event => setName(event.target.value)} aria-invalid={!!form.errors.name} aria-describedby="folder-name-message" />
       </Field>
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1.5">
         <span className="text-sm font-medium leading-none">Folder</span>
-        <FolderPicker path={path} listing={listing} error={listingError ?? form.errors.path} onBrowse={next => { form.reset(); onBrowse(next) }} onPickNative={onPickNative} pickingNative={pickingNative} />
+        <FolderPicker
+          path={path}
+          listing={listing}
+          error={listingError ?? form.errors.path}
+          onBrowse={next => { form.reset(); setDraft(null); onBrowse(next) }}
+          onPathChange={next => {
+            setDraft(next === null ? null : { base: path, value: next })
+            if (form.errors.path) form.reset()
+          }}
+          onPickNative={onPickNative}
+          pickingNative={pickingNative}
+          checkingNative={checkingNative}
+          listClassName="h-40"
+        />
       </div>
       <ManagedSwitch checked={managed} onChange={setManaged} />
       <FormError message={form.errors.form} />
-      <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row">
+      <div className="mt-1 flex flex-col-reverse gap-2 sm:flex-row">
         <Button variant="outline" onClick={onCancel}>{onAdded ? 'Cancel' : 'Skip for now'}</Button>
-        <Button type="submit" variant="primary" className="sm:flex-1" pending={form.pending} disabled={!listing}><FolderOpen />Add and scan</Button>
+        <Button type="submit" variant="primary" className="sm:flex-1" pending={form.pending} disabled={!selectedPath}><FolderOpen />Add and scan</Button>
       </div>
     </form>
+  )
+}
+
+/** Splits a filesystem path after `/` and `\` with `<wbr>` so long paths wrap at segment boundaries. */
+function PathSegments({ path }: { path: string }) {
+  return (
+    <>
+      {path.split(/([\\/])/).map((part, index) => (
+        part === '/' || part === '\\'
+          ? <Fragment key={index}>{part}<wbr /></Fragment>
+          : <Fragment key={index}>{part}</Fragment>
+      ))}
+    </>
   )
 }
 
@@ -413,7 +443,7 @@ export function SetupDoneView({ folderPaths, onFinish }: { folderPaths: string[]
               {folderPaths.map(path => (
                 <li key={path} className="flex items-start gap-2 text-xs">
                   <Folder aria-hidden className="mt-px size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 break-all font-mono text-foreground">{path}</span>
+                  <span className="min-w-0 wrap-break-word font-mono text-foreground"><PathSegments path={path} /></span>
                 </li>
               ))}
             </ul>
