@@ -76,7 +76,7 @@ Each account can hold up to 20 passkeys, managed in **Settings → Security**. C
 
 ### iOS associated domains
 
-Standard iOS builds do not include a server-specific Associated Domains entry. For passkeys on iOS 16+, enable Associated Domains for your app ID, add `webcredentials:music.example.com` (host only) to `ios.associatedDomains` in `apps/mobile/app.json`, and serve `https://music.example.com/.well-known/apple-app-site-association` as JSON (`{"webcredentials":{"apps":["TEAMID.com.example.squirmy"]}}`) over HTTPS on port 443. On Android, manage passkeys in **Account → Settings → Passkeys** and add them via the browser.
+Standard iOS builds do not include a server-specific Associated Domains entry. For passkeys on iOS, enable Associated Domains for your app ID, add `webcredentials:music.example.com` (host only) to `ios.associatedDomains` in `apps/mobile/app.json`, and serve `https://music.example.com/.well-known/apple-app-site-association` as JSON (`{"webcredentials":{"apps":["TEAMID.com.example.squirmy"]}}`) over HTTPS on port 443. On Android, manage passkeys in **Account → Settings → Passkeys** and add them via the browser.
 
 ## Single sign-on (OpenID Connect)
 

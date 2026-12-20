@@ -6,7 +6,7 @@ Use the Squirmy iOS app to stream and download music from your server, stay in s
 
 Open your TestFlight invitation on an iPhone or iPad and install **Squirmy** once a build is available.
 
-- The Liquid Glass tab bar and mini-player require **iOS 26 or later**; Widgets, Siri, and Shortcuts require **iOS 17 or later**.
+- Requires **iOS 26** or **iPadOS 26** or later.
 - On iPad, the app uses top tabs, shows side-by-side Lyrics and Queue panes in Now Playing, and identifies itself as **This iPad** across devices.
 
 To build from source on a Mac with Xcode and Node.js 22.13+, clone the repo, run `npm ci`, and build from `apps/mobile` (`npm run ios` or `npx expo run:ios --device --configuration Release`). See the [mobile app README](https://github.com/IsaacThoman/squirmy#mobile-app) for signing and extension flags.
@@ -60,7 +60,7 @@ The [Apple Watch app](./watch.md) installs alongside the iOS app. Once paired, t
 
 ## Widgets, Siri and Shortcuts
 
-Requires **iOS 17 or later**. Controls act on your shared playback session and wake Squirmy in the background.
+Controls act on your shared playback session and wake Squirmy in the background.
 
 - **Widgets**: add **Now Playing** (Home Screen small/medium; Lock Screen circular/rectangular/inline) or **Jump Back In** (medium/large) from the Home Screen widget gallery.
 - **Siri**: say "Play music in Squirmy", "Play *name* in Squirmy", "Play my liked songs in Squirmy", "Shuffle my library in Squirmy", "Pause Squirmy", "Resume Squirmy", or "Skip this song in Squirmy".

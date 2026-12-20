@@ -109,7 +109,7 @@ module.exports = (config, options = {}) => {
         PRODUCT_BUNDLE_IDENTIFIER: `${mod.ios.bundleIdentifier}.Clip`,
         SDKROOT: 'iphoneos',
         TARGETED_DEVICE_FAMILY: mod.ios.supportsTablet ? '1,2' : '1',
-        IPHONEOS_DEPLOYMENT_TARGET: parent.IPHONEOS_DEPLOYMENT_TARGET ?? '16.4',
+        IPHONEOS_DEPLOYMENT_TARGET: mod.ios?.deploymentTarget ?? parent.IPHONEOS_DEPLOYMENT_TARGET ?? '26.0',
         MARKETING_VERSION: mod.version,
         CURRENT_PROJECT_VERSION: mod.ios.buildNumber ?? '1',
         ASSETCATALOG_COMPILER_APPICON_NAME: 'Squirmy',

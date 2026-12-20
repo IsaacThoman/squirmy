@@ -6,7 +6,7 @@ import PackageDescription
 
 let package = Package(
   name: "SquirmyAudioCore",
-  platforms: [.macOS(.v14), .iOS("16.4"), .tvOS(.v17)],
+  platforms: [.macOS(.v14), .iOS("26.0"), .tvOS(.v17)],
   products: [
     .library(name: "SquirmyAudioCore", targets: ["SquirmyAudioCore"]),
   ],
