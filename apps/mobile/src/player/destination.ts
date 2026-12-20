@@ -2,6 +2,7 @@ import type { AccessibilityActionEvent } from 'react-native';
 import type NowPlaying from '../../modules/now-playing';
 import type { WindowRect } from '../../modules/now-playing';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
+import type { OutputButtonAction, OutputButtonActions } from './outputButtonActions';
 import type { DeviceRow } from './session';
 
 type RoutePicker = Pick<NonNullable<typeof NowPlaying>, 'showRoutePicker'>;
@@ -9,6 +10,12 @@ type RoutePicker = Pick<NonNullable<typeof NowPlaying>, 'showRoutePicker'>;
 /** The system picker controls only this device's audio, including while it plays separately. */
 export function playbackRoutePicker({ remote }: { remote: boolean }, nativePicker: RoutePicker | null): RoutePicker | null {
   return remote ? null : nativePicker;
+}
+
+/** Resolves a configured output-button action against whether the system route picker is available. */
+export function resolveOutputButtonAction(action: OutputButtonAction, hasRoutePicker: boolean): OutputButtonAction {
+  if (action === 'airplay') return hasRoutePicker ? 'airplay' : 'devices';
+  return action;
 }
 
 /** A view that can say where it is on screen, such as a React Native view's ref. */
@@ -28,7 +35,84 @@ export function showRoutePickerFrom(picker: RoutePicker, view: Measurable | null
   view.measureInWindow((x, y, width, height) => showRoutePickerAt(picker, { x, y, width, height }));
 }
 
+/**
+ * Builds tap and long-press callbacks and effective actions for Now Playing's output button
+ * from the user's configured gesture actions and whether the system route picker is available.
+ */
+export function buildOutputButtonBehavior(
+  configured: OutputButtonActions,
+  options: {
+    routePicker: RoutePicker | null;
+    anchor: () => Measurable | null | undefined;
+    onDevices: () => void;
+    onTapFeedback?: () => void;
+    onLongPressFeedback?: () => void;
+  },
+) {
+  const tapAction = resolveOutputButtonAction(configured.tap, options.routePicker !== null);
+  const longPressAction = resolveOutputButtonAction(configured.longPress, options.routePicker !== null);
+  const makeHandler = (action: OutputButtonAction, feedback?: () => void): (() => void) | undefined => {
+    if (action === 'none') return undefined;
+    return () => {
+      feedback?.();
+      if (action === 'airplay' && options.routePicker) showRoutePickerFrom(options.routePicker, options.anchor());
+      else options.onDevices();
+    };
+  };
+  return {
+    tapAction,
+    longPressAction,
+    onPress: makeHandler(tapAction, options.onTapFeedback),
+    onLongPress: makeHandler(longPressAction, options.onLongPressFeedback),
+  };
+}
+
 const playbackDevicesAction = [{ name: 'devices', label: 'Playback Devices' }];
+const airPlayAction = [{ name: 'airplay', label: 'AirPlay and Bluetooth' }];
+
+/** VoiceOver role, hint, tap activation and custom actions for Now Playing's configurable output button. */
+export function outputButtonAccessibility(
+  tap: OutputButtonAction,
+  longPress: OutputButtonAction,
+  handlers: { onTap?: () => void; onLongPress?: () => void },
+) {
+  if (tap === 'none' && longPress === 'none') {
+    return {
+      accessibilityRole: 'text' as const,
+      accessibilityHint: undefined,
+      onAccessibilityTap: undefined,
+      accessibilityActions: undefined,
+      onAccessibilityAction: undefined,
+    };
+  }
+  if (tap !== 'none') {
+    const secondary = longPress !== 'none' && longPress !== tap && handlers.onLongPress ? longPress : null;
+    const accessibilityActions = secondary === 'airplay' ? airPlayAction : secondary === 'devices' ? playbackDevicesAction : undefined;
+    return {
+      accessibilityRole: 'button' as const,
+      accessibilityHint: tap === 'airplay' ? 'Chooses AirPlay or Bluetooth' : 'Opens Playback Device',
+      onAccessibilityTap: handlers.onTap,
+      accessibilityActions,
+      onAccessibilityAction: secondary ? ({ nativeEvent }: Pick<AccessibilityActionEvent, 'nativeEvent'>) => {
+        if (nativeEvent.actionName === secondary) handlers.onLongPress?.();
+      } : undefined,
+    };
+  }
+  const accessibilityActions = handlers.onLongPress
+    ? (longPress === 'airplay' ? airPlayAction : playbackDevicesAction)
+    : undefined;
+  return {
+    accessibilityRole: 'button' as const,
+    accessibilityHint: longPress === 'airplay'
+      ? 'Touch and hold to choose AirPlay or Bluetooth'
+      : 'Touch and hold to open Playback Device',
+    onAccessibilityTap: undefined,
+    accessibilityActions,
+    onAccessibilityAction: accessibilityActions ? ({ nativeEvent }: Pick<AccessibilityActionEvent, 'nativeEvent'>) => {
+      if (nativeEvent.actionName === longPress) handlers.onLongPress?.();
+    } : undefined,
+  };
+}
 
 /** VoiceOver activation follows the tap. The system picker leaves the sheet as a separate action. */
 export function playbackDestinationAccessibility(opensRoutePicker: boolean, onPress: () => void, onDevices?: () => void) {

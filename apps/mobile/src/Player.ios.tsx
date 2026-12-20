@@ -45,7 +45,8 @@ import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, LyricsAlternatesButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
 import { holdFeedback, selectionFeedback } from './player/design';
-import { playbackRoutePicker, showRoutePickerFrom } from './player/destination';
+import { buildOutputButtonBehavior, playbackRoutePicker } from './player/destination';
+import { useOutputButtonActions } from './player/outputButtonActions';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
   artistLines, metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkSize, tabletPaneWidth,
@@ -932,7 +933,15 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
   const playback = usePlaybackOutput();
   const { output, volume, remote, detached } = playback;
   const routePicker = playbackRoutePicker(playback, NowPlayingModule);
+  const outputButtonActions = useOutputButtonActions();
   const deviceButton = useRef<HostInstance>(null);
+  const outputButton = buildOutputButtonBehavior(outputButtonActions, {
+    routePicker,
+    anchor: () => deviceButton.current,
+    onDevices,
+    onTapFeedback: selectionFeedback,
+    onLongPressFeedback: holdFeedback,
+  });
   // Apple Music's route button: AirPlay's symbol while this phone plays on its own speaker, the
   // output's own (AirPods, a car, another of the user's devices) and its name once it plays elsewhere.
   const route = useAudioRoute();
@@ -992,12 +1001,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
         </View>
         <View style={[styles.output, { flexBasis: primary.width }]}>
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
-            opensRoutePicker={routePicker !== null} anchorRef={deviceButton}
-            onPress={() => {
-              selectionFeedback();
-              if (routePicker) showRoutePickerFrom(routePicker, deviceButton.current); else onDevices();
-            }}
-            onLongPress={() => { holdFeedback(); onDevices(); }} />
+            anchorRef={deviceButton} {...outputButton} />
         </View>
         <View style={styles.footerTrailing}>
           <PlayerButton icon="list.bullet"

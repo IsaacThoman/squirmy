@@ -9,6 +9,7 @@ import { useM3Colors, withAlpha } from '../material';
 import { writtenBy } from './lyrics';
 import { keepTogether, keepWordsTogether } from './lyricBreaks';
 import { blurPixels, canBlurLyrics, comingWordAlpha, lyricBreakStrategy, lyricPressDelay, lyricText } from './lyricText';
+import type { OutputButtonAction } from './outputButtonActions';
 
 export type PlayerButtonProps = {
   icon: string;
@@ -25,10 +26,12 @@ export type PlayerButtonProps = {
 };
 
 export type DeviceButtonProps = {
-  icon: string; name: string; highlighted: boolean; onPress: () => void;
-  /** iOS: whether a tap opens the system route picker. */
-  opensRoutePicker?: boolean;
-  /** iOS: opens Playback Device on a long press. */
+  icon: string; name: string; highlighted: boolean; onPress?: () => void;
+  /** iOS: effective action on a short tap (`devices`, `airplay`, or `none`). */
+  tapAction?: OutputButtonAction;
+  /** iOS: effective action on a long press (`devices`, `airplay`, or `none`). */
+  longPressAction?: OutputButtonAction;
+  /** iOS: runs on a long press. */
   onLongPress?: () => void;
   /** iOS: the button's view, which the route picker's popover points at. */
   anchorRef?: Ref<HostInstance>;
@@ -98,6 +101,12 @@ export function DeviceButton({ icon, name, highlighted, onPress }: DeviceButtonP
   const colors = useColors();
   const styles = useStyles();
   const color = highlighted ? colors.accent : colors.muted;
+  if (!onPress) {
+    return <View accessible accessibilityRole="text" accessibilityLabel={`Playback device: ${name}`} style={styles.device}>
+      <View style={styles.deviceIcon}><Icon name={icon} size={21} color={color} /></View>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.deviceName, { color }]}>{name}</Text>
+    </View>;
+  }
   return <Pressable accessibilityRole="button" accessibilityLabel={`Playback device: ${name}`}
     style={({ pressed }) => [styles.device, pressed && styles.pressed]} onPress={onPress}>
     <View style={styles.deviceIcon}><Icon name={icon} size={21} color={color} /></View>
