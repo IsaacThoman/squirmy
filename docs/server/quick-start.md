@@ -1,33 +1,31 @@
-# Quick start
+# Install with Docker
 
-By the end of this page you will have Squirmy and its database running in Docker, your music scanning, and an admin account to sign in with.
+Run Squirmy and its PostgreSQL database in Docker, start scanning your music library, and create your admin account in a few minutes.
 
 ::: tip Prefer not to use Docker?
-Install the [Desktop app](./desktop.md) on macOS, Windows or Linux to run Squirmy with PostgreSQL, Node, FFmpeg and `fpcalc` bundled. If you want remote HTTPS access without setting up a reverse proxy or port forwarding, see [Remote access relay](./relay.md).
+Use the [Desktop app](./desktop.md) on macOS, Windows, or Linux to run Squirmy with PostgreSQL, Node.js, FFmpeg, and `fpcalc` bundled. For remote HTTPS access without port forwarding or a reverse proxy, see [Remote access](./relay.md).
 :::
 
-## What you need
+## Prerequisites
 
-- A Linux, macOS or Windows machine with **Docker Engine and Docker Compose v2** (`docker compose version` prints a version). The image is published as `ghcr.io/isaacthoman/squirmy` for amd64 and arm64.
-- Your music in a folder the machine can read. Squirmy reads MP3, FLAC, M4A/MP4/AAC, Ogg Vorbis, Opus, WAV, AIFF, WavPack, APE, WMA and DSF files.
-- Disk space for the database and the data folder (artwork, transcodes and uploads in progress). Plan on a few GB plus the transcode cache, which is capped at 10 GiB by default.
+- **Docker Engine and Docker Compose v2** (`docker compose version` prints a version). The `ghcr.io/isaacthoman/squirmy` image supports `amd64` and `arm64`, and bundles the API, background worker, web app, `ffmpeg`, and `fpcalc`. `compose.yaml` adds PostgreSQL 17.
+- **A readable music folder.** Squirmy supports MP3, FLAC, M4A/MP4/AAC, Ogg Vorbis, Opus, WAV, AIFF, WavPack, APE, WMA, and DSF files.
+- **Disk space** for the database and data folder (artwork, uploads in progress, and the transcode cache, which defaults to a 10 GiB cap). Plan on a few GB plus your cache size.
 
-The image contains the API, the background worker, the web app, `ffmpeg` and `fpcalc`. `compose.yaml` adds PostgreSQL 17.
+## 1. Download `compose.yaml`
 
-## 1. Get the Compose file
-
-Make a folder for the server and download `compose.yaml` into it. It is the only file you need.
+Create a folder for Squirmy and download `compose.yaml`:
 
 ```sh
 mkdir squirmy && cd squirmy
 curl -fsSLO https://raw.githubusercontent.com/IsaacThoman/squirmy/main/compose.yaml
 ```
 
-`compose.yaml` runs two services: `app` (Squirmy) and `postgres` (its database), with two named volumes, `squirmy_db` for the database and `squirmy_data` for the data folder.
+This defines two services (`app` and `postgres`) with two persistent named volumes (`squirmy_db` and `squirmy_data`).
 
-## 2. Say where your music is
+## 2. Configure `.env`
 
-Create a file named `.env` next to `compose.yaml`. Compose reads it on every command, so you do not have to repeat the values.
+Create a `.env` file next to `compose.yaml` so Docker Compose loads your settings automatically:
 
 ```sh
 # The folder with your music. It is mounted in the container at /music.
@@ -39,9 +37,9 @@ POSTGRES_PASSWORD=change-me
 # SQUIRMY_PORT=4747
 ```
 
-The container runs as the user `node` (uid 1000, gid 1000). It needs read access to the music folder. Squirmy changes nothing in a folder unless you make it [managed](./organizing.md), and a managed folder (or one that receives uploads) also needs write access for that user.
+The container runs as `node` (uid `1000`, gid `1000`), which needs read access to `MUSIC_DIR`. Squirmy never modifies your files unless you mark a folder as managed ([Adding music](./adding-music.md)), in which case uid `1000` also needs write access.
 
-To guarantee the server can never write to your music, make the mount read-only in `compose.yaml`:
+To enforce read-only access at the container level, update the volume in `compose.yaml`:
 
 ```yaml
     volumes:
@@ -51,57 +49,51 @@ To guarantee the server can never write to your music, make the mount read-only 
         read_only: true
 ```
 
-## 3. Start it
+## 3. Start Squirmy
 
 ```sh
 docker compose up -d
 ```
 
-The first start pulls the images, creates the database, runs the migrations, adds `/music` as a read-only library folder and starts scanning it. Check that it is up:
+On first start, Docker pulls the images, initializes PostgreSQL, runs migrations, adds `/music` as a read-only library folder, and begins scanning. Verify it is ready:
 
 ```sh
 docker compose ps
 curl http://localhost:4747/ready
 ```
 
-`/ready` answers `{"status":"ready"}` once the server can reach its database. If it does not, see [Troubleshooting](./troubleshooting.md).
+`/ready` returns `{"status":"ready"}` once the database is reachable. If not, check [Troubleshooting](./troubleshooting.md).
 
 ## 4. Create the admin account
 
-1. Open `http://localhost:4747` (or the machine's address and your `SQUIRMY_PORT`).
-2. **Welcome to Squirmy**: choose a username and a password of at least 8 characters, then **Continue**. The first account is the admin.
-3. **Where is your music?**: your music folder is already listed, because `compose.yaml` adds `/music` at startup. It shows as **Read-only** with its scan progress. Choose **Continue**. You can also:
-   - choose **Let Squirmy organize it…** and confirm with **Make managed**, if you want Squirmy to rename and file it ([Organizing files](./organizing.md); the mount must be writable);
-   - choose **Add another** to add a second folder. A folder that is already listed is marked **Already added** instead of being added twice.
-4. **You're all set**: choose **Start listening**.
+1. Open `http://localhost:4747` (or your host IP and `SQUIRMY_PORT`).
+2. Enter a username and a password (at least 8 characters) to create the admin account.
+3. Confirm your music folder (`/music` is pre-added as **Read-only** and already scanning). You can optionally click **Let Squirmy organize it…** → **Make managed** (requires a writable mount; see [Adding music](./adding-music.md)) or **Add another**.
+4. Click **Start listening**.
 
-Everyone else signs up from the sign-in page and waits for you to approve them, or you add them yourself. See [Users and access](./users.md).
+Additional users can register from the sign-in page for your approval, or you can create accounts in [Users and access](./users.md).
 
 ## What happens during the first scan
 
-Open **Admin → Library** to watch it. Each folder shows what it is doing ("Finding files", "Reading tags", "Identifying albums"), and the top of the page counts songs, playing time and how much of the library is identified.
+Track progress in **Admin → Library**:
 
-1. **Finding files.** The folder is walked and every audio file is recorded. This is quick.
-2. **Reading tags.** Tags and technical details are read and the files are grouped into albums. As soon as an album's tags are read it is browsable and playable, built from its tags.
-3. **Identifying albums.** Each album is matched against MusicBrainz, by the MusicBrainz ids in its tags when they are there, otherwise by searching for its artist and title and comparing track counts, titles and lengths. Confident matches are applied; uncertain ones wait in the [review queue](./library.md#the-review-queue-and-fix-match).
-4. **Filling in.** Covers, artist images, biographies, lyrics and external ids are fetched for identified albums.
-5. **Measuring.** A hash of each file's audio (so moved, retagged and duplicate files are recognized), its loudness (for [volume normalization](./playback.md#loudness-normalization)) and then its tempo, key, energy and sound (the [sonic analysis](./sonic-analysis.md) mixes and autoplay use) are computed at low priority, so they never hold up browsing.
+1. **Finding files & reading tags** — runs at disk speed. Albums become browsable and playable from their tags immediately.
+2. **Identifying albums** — matches albums against MusicBrainz using embedded IDs or track metadata. Uncertain matches go to the review queue ([Library](./library.md)).
+3. **Filling in & measuring** — fetches covers, artist images, bios, and lyrics, then computes audio hashes, loudness normalization, and sonic analysis in the background ([Playback](./playback.md)).
 
-### How long it takes, and why
+MusicBrainz's public API enforces a 1 request/second rate limit, so identification takes roughly 10–15 seconds per album:
 
-Reading tags runs at disk speed. Identification is limited by MusicBrainz: its public server allows one request per second from each client, and Squirmy keeps to that. An album needs several requests (a search, a few candidate releases, then its release group and artist for the details).
-
-On a demo library generated with the server workspace’s `demo:library` script, 12 albums took about two and a half minutes and 80 MusicBrainz requests. That is roughly 10 to 15 seconds per album, so plan on:
-
-| Library | Identification |
+| Library size | Typical identification time |
 |---|---|
-| 100 albums | about 20 to 30 minutes |
-| 1,000 albums | a few hours |
-| 10,000 albums | more than a day |
+| 100 albums | 20–30 minutes |
+| 1,000 albums | A few hours |
+| 10,000 albums | More than a day |
 
-Everything stays playable from its tags while this runs, and the work resumes where it stopped after a restart. If you run your own MusicBrainz mirror, point Squirmy at it in **Admin → Server settings → MusicBrainz server** and the limit goes away. [Metadata and privacy](./metadata-and-privacy.md#the-musicbrainz-rate-limit) has the details.
+Everything stays playable from tags in the meantime, and work resumes after restarts. You can remove the rate limit by pointing Squirmy at your own MusicBrainz mirror ([Metadata and privacy](./metadata-and-privacy.md)).
 
 ## Updating
+
+Back up your database first ([Back up and restore](./backup.md)), then pull and restart:
 
 ```sh
 cd squirmy
@@ -109,41 +101,34 @@ docker compose pull
 docker compose up -d
 ```
 
-The new container runs any database migrations on start, before it serves anything. Your database and data volumes are kept. Read [Backup, restore and moving](./backup.md) before upgrading a server you care about, and take a database dump first.
+Migrations run automatically on startup while keeping your volumes intact. `compose.yaml` tracks the `latest` release tag; to pin a version, set `image: ghcr.io/isaacthoman/squirmy:0.1.0` (see [releases](https://github.com/IsaacThoman/squirmy/releases)).
 
-`compose.yaml` uses the `latest` tag, which is the newest [release](https://github.com/IsaacThoman/squirmy/releases). To stay on one version, change the `image:` line of the `app` service to that version's tag, such as `ghcr.io/isaacthoman/squirmy:0.1.0`.
-
-## Building from the source
-
-To run code that has not been released, build the image yourself. You need Git, and the first build takes a few minutes.
+To run unreleased code from source, clone the repository and build locally:
 
 ```sh
-git clone https://github.com/IsaacThoman/squirmy.git
-cd squirmy
+git clone https://github.com/IsaacThoman/squirmy.git && cd squirmy
 docker compose up -d --build
 ```
 
-The `.env` file goes in this folder. An image built this way reports its version as `dev`. To have it report the commit instead (`dev+<commit>`), build it with `docker compose build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD)` and then run `docker compose up -d`. Update it with `git pull` and the same commands.
-
 ## Uninstalling
 
-Stop and remove the containers, keeping the database and data volumes:
+Stop and remove the containers while keeping your database and data volumes:
 
 ```sh
 docker compose down
 ```
 
-Remove the volumes too. This deletes the database (accounts, likes, playlists, history, identification) and the data folder (artwork, transcodes, the server secret):
+::: danger Destructive command
+Running `docker compose down -v` permanently deletes the database (`squirmy_db`: accounts, likes, playlists, history, and matches) and data folder (`squirmy_data`: artwork, transcodes, and `secret.key`). Your music folder is never deleted.
+:::
 
 ```sh
 docker compose down -v
 ```
 
-Your music folder is never deleted. Files in a managed folder stay where the last organize batch put them.
-
 ## Next steps
 
-- Put Squirmy behind HTTPS: [Reverse proxies and HTTPS](./reverse-proxy.md).
-- Deploying with Coolify: run the database separately, as [Deploying on Coolify](./coolify.md) explains.
-- See every option: [Configuration](./configuration.md).
-- Connect your phone with the [iOS app](../use/ios.md), [Android app](../use/android.md) or a [Subsonic client](./subsonic.md).
+- Put Squirmy behind HTTPS (or deploy on Coolify): [HTTPS and reverse proxies](./reverse-proxy.md)
+- Access your server remotely without port forwarding: [Remote access](./relay.md)
+- Tune settings and environment variables: [Configuration](./configuration.md)
+- Connect clients: [iOS](../use/ios.md), [Android](../use/android.md), or [Subsonic](./subsonic.md)

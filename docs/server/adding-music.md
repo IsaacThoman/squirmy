@@ -1,123 +1,71 @@
-# Adding music
+# Add and organize music
 
-There are three ways to get new music into Squirmy:
+This guide covers the three ways to add music—copying into a library folder, web uploads, and the inbox folder—plus organizing files and writing tags in managed folders.
 
-1. **Put it in a library folder.** Copy files into any library folder; a watched folder picks them up within seconds, others at the nightly scan or on **Scan now**. Nothing else on this page applies.
-2. **Upload it** from the web app's **Add music** page, or through the API.
-3. **Drop it in the inbox folder** on the server.
+## Three ways to add music
 
-Uploads and the inbox are *imports*: Squirmy takes the files, identifies them, and files them into a managed library folder for you.
+1. **Copy into a library folder.** Drop files into any [library folder](./library.md). Watched folders scan within seconds; others update nightly or on **Scan now**.
+2. **Upload in the web app.** Upload folders, tracks, or `.zip` archives on **Add music**.
+3. **Drop into the inbox folder.** Copy albums or archives into a dedicated server directory that Squirmy imports automatically.
 
-## Before you start: a managed folder to file into
+Uploads and inbox drops are **imports**: Squirmy unpacks archives, removes duplicates, identifies albums, and files them into a managed folder.
 
-Imports need a [managed folder](./organizing.md#make-a-folder-managed) to file music into. With exactly one enabled managed folder, that is the one. With several, choose one in **Admin → Server settings → Imports → Import into**. Otherwise uploads cannot start: **Add music** says what is missing, and the API answers `no_managed_root` or `import_root_not_set`.
+## Managed folders
 
-## What an import does
+Imports and **Admin → Organize** require at least one **managed** library folder.
 
-```
-receiving → extracting → moving → identifying → filing → completed
-```
+::: warning Managed folders modify files on disk
+In managed mode, Squirmy renames and moves files using your naming template, files imports into the folder, and writes tags when requested. Keep folders **read-only** if you never want Squirmy to touch files on disk.
+:::
 
-1. **Receiving.** Files arrive in the data folder's `staging/` area. Accepted are audio files, `cover.*` and `folder.*` images, `.lrc`, `.ttml`, `.cue` and `.log` files, and `.zip` archives. Paths are checked: nothing absolute, no `..`, at most 8 levels deep counting the file name.
-2. **Extracting.** Zip archives are unpacked. An archive with an unsafe path, a symbolic link, encryption, more than 10,000 entries, more data than the import may hold, or contents over the expansion limit below is refused whole. Zips inside zips are skipped.
-3. **Moving.** The files move into `<managed folder>/_Incoming/<import id>/`.
-4. **Identifying.** That folder is scanned. Once every file's audio has been hashed, duplicates are deleted and counted under `duplicatesSkipped`: a file is a **duplicate** when the library already has its audio, when an earlier import that is still processing has it, or when another file in the same import does. Retagged copies count as duplicates too, because the comparison is on the audio, not the tags. The rest is then identified like any other music. This step waits until every file is identified, or for an hour at most.
-5. **Filing.** Albums identified with confidence are moved to their place under the [naming template](./organizing.md#the-naming-template). The `_Incoming/<import id>/` folder is removed once no audio is left in it.
+To make a folder managed:
 
-### Where unidentified music stays
+1. Ensure the server can write to it. In Docker, the container runs as UID `1000` and the volume must not be read-only (no `read_only: true` or `:ro` in `compose.yaml`).
+2. In **Admin → Library**, open the folder's **⋯** menu → **Edit…**, enable **Let Squirmy organize this folder**, click **Save**, and confirm **Make managed** (or enable it when adding the folder).
 
-Albums that were not identified confidently stay in `<managed folder>/_Incoming/<import id>/`. They are in the library, browsable and playable, and the import's `reviewFolder` names the folder. Fix them in **Admin → Review queue** or with **Fix match**, then create an organize preview through the API. Send `{"rootId":"<folder id>","albumIds":["<album id>"],"includeIncoming":true}` to `POST /api/v1/admin/organize/preview`. Check the proposed paths, then apply that batch in **Admin → Organize**. Previews created in the web app skip `_Incoming`.
+With one enabled managed folder, imports use it automatically. With several, pick the target in **Admin → Server settings → Imports → Import into** (`importRootId`).
 
-### Limits
+## How imports work
 
-| Setting | Default | |
+Imports accept audio files, `cover.*`/`folder.*` images, `.lrc`, `.ttml`, `.cue`, `.log` sidecars, and `.zip` archives (up to 8 levels deep; encrypted zips, symlinks, unsafe paths, and nested zips are rejected or skipped).
+
+Files are staged, unpacked, and moved to `<managed folder>/_Incoming/<import id>/`. Squirmy hashes each audio stream and drops exact audio duplicates (including retagged copies) already in the library or active imports. Confidently identified albums are filed using the folder's naming template and empty `_Incoming` folders are cleaned up.
+
+Unidentified albums remain playable in `<managed folder>/_Incoming/<import id>/`; fix them in **Admin → Review queue** or with **Fix match** ([Your library](./library.md)). Imports receiving no files for a day fail and clean up automatically.
+
+### Import limits
+
+| Setting | Default | Notes |
 |---|---|---|
-| `importMaxFileBytes` | 4 GiB | Largest single file, zip archives included. A larger file is refused with 413. |
-| `importMaxBytes` | 64 GiB | Largest import, counting what its archives extract to. |
-| `importMaxActivePerUser` | 3 | Uploads one member may have receiving or processing at once; one more is refused with 429 `too_many_imports`. Admins, the inbox and acquisition are not counted. |
+| `importMaxFileBytes` | **4 GiB** | Max single file or `.zip` (configurable up to **16 GiB** in **Admin → Server settings → Imports**). Match your reverse proxy's body limit ([Reverse proxies](./reverse-proxy.md)). |
+| `importMaxBytes` | **64 GiB** | Max total import size including extracted archive contents (**Admin → Server settings → Imports**). |
+| `importMaxActivePerUser` | **3** | Concurrent uploads per member (admins, inbox, and acquisition are exempt). |
 
-Change the sizes in **Admin → Server settings → Imports**; `importMaxActivePerUser` is set through the API ([Configuration](./configuration.md#through-the-api)). `importMaxFileBytes` may be raised up to 16 GiB, the most one file can be. A reverse proxy in front needs a matching body size limit; see [Reverse proxies](./reverse-proxy.md).
+Squirmy also enforces a fixed **1 GiB** free-space reserve on the staging disk and refuses unsafe archive extractions.
 
-Two limits are fixed:
+## Web uploads and managing uploads
 
-- **Free disk space.** An upload, or the extraction of a zip, that would leave less than 1 GiB free on the staging disk is refused with 507 `insufficient_storage`. The length of the request counts, and a file is checked again as it arrives. An import whose zip has no room fails with a message saying so; upload it again once there is space.
-- **Zip expansion.** A zip whose contents would be more than 20 times its own size (beyond the first 64 MiB) is refused as unsafe. Zipped music is about its own size; that ratio is a zip bomb.
+Admins can always upload; members need **Can upload music** ([Users and access](./users.md)).
 
-An import that receives no files for a day is failed and cleaned up.
+1. Open **Add music** in the sidebar and drop folders, files, or `.zip` archives (or click **Choose a folder** / **Choose files**). Unsupported or oversized files are flagged before upload.
+2. Click **Upload**. You can **Pause**, **Resume**, or **Cancel** and browse other pages—keep the tab open until transfer finishes.
+3. Follow progress through duplicate checks, identification, and filing, or check **Recent imports** (admins see all uploads and inbox imports).
 
-## Lyrics files
+Uploaded music is immediately available to everyone on the server and hearted in the uploader's personal library.
 
-A song's lyrics come from, in order: a `.lrc` file with the audio file's name next to it, a `.ttml` file the same way, the lyrics in the file's tags, then LRCLIB. Synced lyrics beat plain ones, and lyrics from your files are never replaced by fetched ones.
+Manage your uploads in **Your uploads** (from **Add music**, the account menu, or **Settings → Library**), or manage everyone's uploads and inbox imports in **Admin → Uploads** (filtered by **Uploaded by**).
 
-- **LRC** times each line (`[01:02.50]A line`). A translation or romanization goes on a second line with the same time.
-- **Enhanced LRC** also times each word (`[01:02.50]<01:02.50>A <01:02.90>line<01:03.60>`), and the apps light the line word by word. The last stamp, after the last word, says when it ends.
-- **TTML**, as Apple Music writes it, times each word with a `<span begin end>` (or only each line with `<p begin>`). Background vocals are left out; translations are kept.
+::: warning Deleting an upload removes files for everyone
+Deleting an uploaded album or track permanently removes those files from disk for every user on the server and cannot be undone.
+:::
 
-## Uploading
-
-Admins can always upload; members need **Can upload music** (see [Users and access](./users.md)).
-
-### In the web app
-
-**Add music** is in the sidebar for everyone who may upload.
-
-1. Drop album folders, files or zip archives on the page, or use **Choose a folder** or **Choose files**. Folders keep their structure. The list shows every file before anything is sent. Files the server would refuse (not music, a sidecar or a zip, or over the size limit) are marked with the reason and left out. Until you press **Upload**, **Add files** and **Add a folder** under the list add more, and the **×** on a file takes it out.
-2. Press **Upload**. Each file shows its progress, and the bar above shows all of it. **Pause** stops sending and **Resume** carries on where it stopped; **Cancel** throws away what was sent. Keep the tab open until the upload finishes; other pages of the app can be used meanwhile.
-3. Once everything is sent, the page follows the import through its steps to the result: files received, duplicates skipped, albums filed (each linking to its page), and what was left for review, with a link to the review queue for admins. Files the server refused are listed with the reason.
-
-Below, **Recent imports** lists your imports (an admin sees everyone’s uploads and inbox imports), updating as they move. Open one for its details, or cancel one that is still receiving.
-
-What you upload is on the server for everyone: they find it in search and on Home and can play it. It joins your own library (its albums are hearted for you when the import finishes), and nobody else's unless they heart it or include all of the server's music in their library.
-
-## Managing uploads
-
-**Your uploads** (from **Add music**, the account menu or **Settings → Library**) lists the albums you uploaded, newest first, with their songs, size and when they arrived. **Delete album** and a song's delete button remove those files from the server after asking; it can't be undone.
-
-- Only the uploaded files go. A scanned file of the same song, or another person's upload of it, stays, and so does the album when such a file is left.
-- Files outside a managed folder are never deleted (`upload_not_deletable`); they stay as they are.
-- The files' cover and lyrics sidecars go with them, then folders left empty. Catalog entries nothing else uses are removed. Your own heart on the album goes once it has no file left; other people's hearts stay, and the album stays gray in their libraries.
-- Admins manage everyone's uploads, and the inbox folder's, in **Admin → Uploads**, filtered with **Uploaded by**.
-
-Through the API: `GET /api/v1/me/uploads`, `GET /api/v1/me/uploads/albums/$ALBUM` for its songs, `DELETE /api/v1/me/uploads/albums/$ALBUM` and `DELETE /api/v1/me/uploads/files/$FILE`. Admins use the same routes under `/api/v1/admin/uploads`, with `?uploader=` (a user id, or `inbox`).
-
-### Through the API
-
-With `curl` and `jq`, sign in and create an import. If your account uses two-factor authentication, [complete the second sign-in step](./authentication.md#two-factor-authentication) to get your token.
-
-```sh
-SERVER=https://music.example.com
-
-# Sign in.
-TOKEN=$(curl -s -X POST $SERVER/api/v1/auth/login -H 'Content-Type: application/json' \
-  -d '{"username":"you","password":"your password"}' | jq -r .token)
-
-# 1. Create an import.
-ID=$(curl -s -X POST $SERVER/api/v1/imports -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"label":"OK Computer"}' | jq -r .id)
-
-# 2. Send files. A relativePath field just before a file names its path in the import,
-#    which keeps an album's files together. Repeat this request as often as you like.
-curl -s -X POST $SERVER/api/v1/imports/$ID/files -H "Authorization: Bearer $TOKEN" \
-  -F "relativePath=OK Computer/01 Airbag.flac" -F "file=@01 Airbag.flac" \
-  -F "relativePath=OK Computer/02 Paranoid Android.flac" -F "file=@02 Paranoid Android.flac"
-
-# A zip works too.
-curl -s -X POST $SERVER/api/v1/imports/$ID/files -H "Authorization: Bearer $TOKEN" -F "file=@album.zip"
-
-# 3. Start processing.
-curl -s -X POST $SERVER/api/v1/imports/$ID/commit -H "Authorization: Bearer $TOKEN"
-
-# 4. Follow it.
-curl -s $SERVER/api/v1/imports/$ID -H "Authorization: Bearer $TOKEN" | jq '{status, step, counts, reviewFolder, error}'
-```
-
-The answer to each upload lists every file as `accepted` or `rejected` with a reason. `DELETE /api/v1/imports/$ID` cancels an import that is still receiving. `GET /api/v1/imports` lists your imports; an admin sees everyone's.
+Only the uploaded files in managed folders are deleted; files in read-only folders, scanned copies, or another user's uploads remain untouched. Unused sidecars, empty folders, and orphaned catalog entries are cleaned up automatically.
 
 ## The inbox folder
 
-The inbox is a folder on the server that Squirmy empties into the library. Copy an album folder, a set of files or a zip into it, and it is imported.
+The inbox is a dedicated folder on the server that Squirmy automatically imports and empties.
 
-1. Mount a folder for it. In Docker, add a volume to the `app` service and say where it is:
+1. Mount a folder into the container and set `SQUIRMY_INBOX_PATH`:
 
    ```yaml
    services:
@@ -128,10 +76,74 @@ The inbox is a folder on the server that Squirmy empties into the library. Copy 
          - /srv/inbox:/inbox
    ```
 
-   Or set the `inboxPath` server setting instead, which takes precedence. The inbox must be a folder of its own, such as `/inbox`, `/srv/music/inbox` or `/var/lib/squirmy/inbox`: the file system root, a home folder, a system folder (`/etc`, `/usr`, `/var/log` and the like) or a folder around one is refused with `inbox_system_folder`, since the inbox moves everything in it. It also may not be inside a library folder or the data folder, and the server needs write access to it. The same rules apply to `SQUIRMY_INBOX_PATH`; a refused inbox is not watched, and the worker log says why.
-2. Run `docker compose up -d`.
-3. Copy music into it.
+   You can instead set **Admin → Server settings → Imports → Inbox folder** (`inboxPath`), which takes precedence over `SQUIRMY_INBOX_PATH`.
+2. Run `docker compose up -d` and copy albums, tracks, or `.zip` files into it.
 
-Each top-level item (a file or a folder) becomes one import once it has stopped changing for five seconds and every file in it is readable, so a copy still in progress is left alone. Hidden files and partial downloads (`.part` and similar) are never picked up. The inbox is polled every two seconds, which works on network mounts too.
+The inbox must be its own writable directory (never `/`, a home directory, system paths like `/etc`, `/usr`, `/var/log`, or inside a library or data folder). Each top-level item imports once idle for 5 seconds; polling runs every 2 seconds (including on network mounts), skipping hidden files and partial downloads (`.part`). Unsupported or failed items move to `Not imported/<import id>/` inside the inbox; nothing is deleted except duplicates.
 
-What an import cannot take (unsupported files, or a whole import that failed) is moved to `Not imported/<import id>/` inside the inbox. Nothing is deleted except duplicates of music already in the library.
+## Lyrics files
+
+Lyrics load in order: sidecar `.lrc`, sidecar `.ttml`, embedded tags, then LRCLIB. Synced lyrics beat plain text, and local lyrics are never replaced by fetched ones.
+
+- **LRC (`.lrc`):** Line-timed (`[01:02.50]A line`); duplicate timestamps add translations or romanizations.
+- **Enhanced LRC:** Word-level timestamps (`[01:02.50]<01:02.50>A <01:02.90>line<01:03.60>`) highlight word by word.
+- **TTML (`.ttml`):** Apple Music–style timed XML supporting word (`<span begin end>`) or line (`<p begin>`) sync, keeping translations and omitting background vocals.
+
+## Organizing files
+
+In a managed folder, **Admin → Organize** renames and moves existing music to a consistent layout and can write identified tags into the files.
+
+### Naming template
+
+Default template per managed folder:
+
+```
+{albumartist}/{album}[ ({year})]/[[{disc}-]{track} ]{title}.{ext}
+```
+
+Example paths:
+
+```
+Radiohead/OK Computer (1997)/01 Airbag.flac
+Pink Floyd/The Wall (1979)/2-01 Hey You.flac
+Various Artists/Some Compilation/07 Some Song.mp3
+```
+
+| Token | Value |
+|---|---|
+| `{albumartist}` | Album artist credit, or `Various Artists` for compilations. |
+| `{artist}` | Track artist credit. |
+| `{album}` | Album title. |
+| `{year}` | Album year. |
+| `{disc}` | Disc number (multi-disc releases only). |
+| `{track}` | Track number, zero-padded to at least two digits. |
+| `{title}` | Track title. |
+| `{ext}` | Lowercase file extension. |
+
+Square brackets `[...]` omit their literal text when a token inside is empty (no `()` without a year, no disc prefix on single-disc albums).
+
+Names are sanitized for Linux, macOS, Windows, and SMB (`< > : " / \ | ? *` become `_`, leading/trailing dots and trailing spaces are stripped, Windows device names like `CON` get `_`, max 200 bytes). Existing folder casing is reused, and filename collisions get ` (2)`, ` (3)`, etc.
+
+Customize a folder's template in **Admin → Library → ⋯ → Edit… → Naming template** (or **Reset to default**). Templates allow up to 500 characters, must include `{title}` and end with `.{ext}` in the filename (`{ext}` nowhere else), cannot put `/` inside `[...]` or use empty/`..` segments, and require a token inside `[...]`. Changing a template does not move files until you run a batch.
+
+### Preview, apply, and undo
+
+Open **Admin → Organize** and pick a managed folder if you have more than one:
+
+1. Select options: **Include unidentified music** (off by default; files tag-only albums too) and **Write tags** (writes title, artists, album, disc/track numbers, year, genres, MusicBrainz IDs for matched albums, and measured ReplayGain relative to `-18 LUFS`).
+2. Click **Preview** to inspect planned moves before touching disk.
+3. Click **Apply all** or select specific albums and click **Apply N albums**.
+
+Sidecars (covers, booklets, `.cue`, `.log`, `.lrc`, `.ttml`, playlists) move with their album when every track moves together, and empty folders are removed. Moves are atomic or copy-verified and never overwrite existing files. Use **History → Undo** to return moved files to their prior paths and remove empty folders created by the batch.
+
+::: warning Undo does not remove tags
+Undo moves files back. Tags written by the batch stay written.
+:::
+
+### Supported tag-writing formats
+
+**Write tags** supports **FLAC, MP3, M4A (AAC and ALAC), Ogg Vorbis (`.ogg`), and Opus**; other formats move without tag writes.
+
+Squirmy writes tags into a temporary copy, reads every field back, and verifies that the audio stream hash is identical so not a single audio sample changes before replacing the original. Any failed check deletes the copy and leaves your original file untouched.
+
+For one-off edits without running a batch, use **Edit tags** from an album's **⋯** menu ([Your library](./library.md)).

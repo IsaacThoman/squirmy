@@ -32,10 +32,10 @@ To build the image from the source instead, clone this repository and run `docke
 
 The documentation lives in [`docs/`](docs/) and can be previewed with `npm run docs:dev`.
 
-- **Running a server:** [quick start](docs/server/quick-start.md), [configuration](docs/server/configuration.md), [reverse proxies and HTTPS](docs/server/reverse-proxy.md), [backup and moving](docs/server/backup.md), [troubleshooting](docs/server/troubleshooting.md)
-- **Your music:** [library](docs/server/library.md), [organizing files](docs/server/organizing.md), [adding music](docs/server/adding-music.md), [metadata and privacy](docs/server/metadata-and-privacy.md), [playback](docs/server/playback.md)
-- **People and apps:** [users and access](docs/server/users.md), [Subsonic clients](docs/server/subsonic.md), [scrobbling](docs/server/scrobbling.md), [acquisition providers](docs/server/acquisition.md)
-- **Using it:** [web app](docs/use/web.md), [iOS app](docs/use/ios.md), [Android app](docs/use/android.md), [Apple TV](docs/use/apple-tv.md), [Apple Watch](docs/use/watch.md), [Squirmy speaker](docs/server/speaker.md), [keyboard shortcuts](docs/use/keyboard-shortcuts.md), [wantlist](docs/use/wantlist.md)
+- **Running a server:** [desktop app](docs/server/desktop.md), [Docker quick start](docs/server/quick-start.md), [configuration](docs/server/configuration.md), [remote access](docs/server/relay.md), [reverse proxies and HTTPS](docs/server/reverse-proxy.md), [backup and restore](docs/server/backup.md), [troubleshooting](docs/server/troubleshooting.md)
+- **Your music:** [your library](docs/server/library.md), [add and organize music](docs/server/adding-music.md), [metadata and privacy](docs/server/metadata-and-privacy.md), [playback and devices](docs/server/playback.md), [share music](docs/use/sharing.md)
+- **People and integrations:** [users and permissions](docs/server/users.md), [sign-in and security](docs/server/authentication.md), [other music servers](docs/other-music-servers.md), [Subsonic apps](docs/server/subsonic.md), [scrobbling and integrations](docs/server/integrations.md), [music providers](docs/server/acquisition.md)
+- **Using it:** [web app](docs/use/web.md), [iPhone and iPad](docs/use/ios.md), [Android](docs/use/android.md), [Apple TV](docs/use/apple-tv.md), [Apple Watch](docs/use/watch.md), [Squirmy speaker](docs/server/speaker.md)
 - **Development:** [docs/plan.md](docs/plan.md) (what the product does), [docs/architecture.md](docs/architecture.md) (how the code is organized), [docs/provider-protocol.md](docs/provider-protocol.md)
 
 ## Development
