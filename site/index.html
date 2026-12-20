@@ -18,8 +18,15 @@
       content="A self-hosted music server with modern apps for iOS, Android, Apple TV, Apple Watch, and web. Free and open source."
     />
     <meta name="twitter:card" content="summary_large_image" />
-    <!-- When the host is known, add rel="canonical", og:url, og:image (1200 x 630) and og:image:alt
-         with absolute https URLs. -->
+    <link rel="canonical" href="https://squirmy.fm/" />
+    <meta property="og:url" content="https://squirmy.fm/" />
+    <meta property="og:image" content="https://squirmy.fm/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Squirmy, a pink worm eyeing a FLAC file on a saucer, with the text: Feed all your FLACs to Squirmy. A self-hosted music server for the collection you already own."
+    />
     <link rel="icon" href="assets/mark.png" />
     <link
       rel="preload"
@@ -38,7 +45,8 @@
         "description": "A self-hosted music server with modern apps for iOS, Android, Apple TV, Apple Watch, and web.",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "macOS, Windows, Linux, iOS, iPadOS, Android, tvOS, watchOS",
-        "url": "https://github.com/IsaacThoman/squirmy",
+        "url": "https://squirmy.fm/",
+        "sameAs": "https://github.com/IsaacThoman/squirmy",
         "downloadUrl": "https://github.com/IsaacThoman/squirmy/releases",
         "license": "https://www.gnu.org/licenses/gpl-3.0.html",
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
@@ -53,8 +61,7 @@
         ><img src="assets/mark.png" width="32" height="32" alt="" />Squirmy</a
       >
       <nav aria-label="Main">
-        <!-- Update docs links if a custom docs domain is configured for GitHub Pages. -->
-        <a href="https://isaacthoman.github.io/squirmy/"
+        <a href="https://docs.squirmy.fm/"
           ><svg aria-hidden="true"><use href="assets/icons.svg#book-open" /></svg
           >Docs</a
         >
@@ -91,7 +98,7 @@
         <a class="btn btn-primary" href="https://github.com/IsaacThoman/squirmy/releases"
           >Install Squirmy</a
         >
-        <a class="more" href="https://isaacthoman.github.io/squirmy/server/quick-start"
+        <a class="more" href="https://docs.squirmy.fm/server/quick-start"
           >Run it with Docker
           <svg aria-hidden="true"><use href="assets/icons.svg#arrow-up-right" /></svg
         ></a>

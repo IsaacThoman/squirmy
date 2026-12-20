@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!docs
+!docs/**
+!site
+!site/**
+!scripts/check-doc-anchors.mjs
+docs/.vitepress/cache
+docs/.vitepress/dist
