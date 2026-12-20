@@ -1,3 +1,4 @@
+import { isDesktopRuntime, openExternalUrl } from '@/lib/desktop'
 import '@/zod-config'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { ScrobblingStatus, ScrobbleTarget, UpdateUserSettings, UserSettings } from '@squirmy/contracts'
@@ -74,7 +75,7 @@ function useSecuritySettings(open: boolean, ssoNotice: string | undefined): Secu
     onRenamePasskey: (id, name) => api.auth.renamePasskey(id, { name }).then(refreshSecurity),
     onDeletePasskey: id => api.auth.deletePasskey(id).then(refreshSecurity),
     sso: status?.ssoName ? { name: status.ssoName } : null,
-    onLinkSso: async request => window.location.assign((await api.auth.linkSso(request)).url),
+    onLinkSso: async request => openExternalUrl((await api.auth.linkSso(request)).url),
     onUnlinkSso: id => api.auth.unlinkSso(id).then(refreshSecurity),
     ssoNotice,
   }
@@ -133,7 +134,7 @@ function useScrobbleConnections() {
   const queryClient = useQueryClient()
   const save = (status: ScrobblingStatus) => queryClient.setQueryData(queryKeys.scrobbling(), status)
   const listenBrainz = useMutation({ mutationFn: (body: { token: string; apiUrl?: string }) => api.scrobble.connectListenBrainz(body), onSuccess: save })
-  const lastFm = useMutation({ mutationFn: () => api.scrobble.startLastFm(), onSuccess: ({ url }) => window.location.assign(url) })
+  const lastFm = useMutation({ mutationFn: () => isDesktopRuntime() ? api.scrobble.startLastFm({ returnTo: 'squirmy://settings' }) : api.scrobble.startLastFm(), onSuccess: ({ url }) => openExternalUrl(url) })
   const disconnect = useMutation({
     mutationFn: (target: ScrobbleTarget) => (target === 'listenbrainz' ? api.scrobble.disconnectListenBrainz() : api.scrobble.disconnectLastFm()),
     onSuccess: save,

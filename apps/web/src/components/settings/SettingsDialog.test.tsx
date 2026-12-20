@@ -9,6 +9,7 @@ import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, readOutputKey, reloadAudioSettings, type AudioSettings } from '@/player/audio-settings'
+import { installBridge } from '@/test/desktop'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { SettingsDialog, type SettingsDialogProps } from './SettingsDialog'
@@ -100,6 +101,30 @@ afterEach(() => {
   setColorTheme('pulpo')
   localStorage.clear()
   reloadAudioSettings()
+})
+
+describe('desktop settings copy', () => {
+  afterEach(() => { delete window.squirmyDesktop })
+
+  it('describes playback and appearance choices on this computer', async () => {
+    installBridge('darwin')
+    renderSettings({ choosesOutput: true })
+    expect(screen.getByLabelText('This computer’s name')).toBeVisible()
+    expect(settings()).toHaveTextContent('Kept on this computer.')
+    expect(settings()).toHaveTextContent('Squirmy remembers your choice for each output.')
+    expect(settings()).not.toHaveTextContent(/browser|this tab/i)
+    await userEvent.click(sections().getByRole('button', { name: 'Appearance' }))
+    expect(settings()).toHaveTextContent('Your choice is kept on this computer.')
+  })
+
+  it('labels the current session without renaming a remote browser', () => {
+    installBridge('darwin')
+    const current = { ...authSessions[0]!, clientKind: 'desktop' as const, deviceName: 'Squirmy on macOS' }
+    renderSettings({ section: 'security', security: { ...props().security, sessions: [current, authSessions[2]!] } })
+    const rows = within(screen.getByRole('list', { name: 'Signed-in devices' })).getAllByRole('listitem')
+    expect(within(rows[0]!).getByText('This computer')).toBeVisible()
+    expect(within(rows[1]!).getByText('Chrome on Windows')).toBeVisible()
+  })
 })
 
 describe('SettingsDialog', () => {

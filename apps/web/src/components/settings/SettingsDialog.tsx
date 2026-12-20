@@ -1,9 +1,12 @@
+import { DesktopSettingsPanel } from '@/components/desktop/DesktopSettingsPanel'
+import { useDesktop } from '@/desktop/context'
+import { isDesktopRuntime, runtimeServerUrl } from '@/lib/desktop'
 import type { ExternalKind } from '@squirmy/client-core'
 import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Monitor, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { externalServerLabel } from '@/auth/external-url'
@@ -17,6 +20,7 @@ import { Field, FormError, Input } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { localStorageLocation, thisDeviceLabel } from '@/lib/device'
 import { formatDate, formatRelative } from '@/lib/format'
 import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { modKey } from '@/lib/platform'
@@ -35,6 +39,7 @@ const sections: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'library', label: 'Library', icon: Library },
   { id: 'downloads', label: 'Downloads', icon: Download },
   { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'desktop', label: 'Desktop', icon: Monitor },
   { id: 'account', label: 'Account', icon: UserIcon },
   { id: 'security', label: 'Security', icon: Lock },
   { id: 'app-passwords', label: 'App passwords', icon: KeyRound },
@@ -155,16 +160,19 @@ export function SettingsDialog({
   scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, deleteAccount, onOpenAdmin, onOpenUploads, blockedArtists, onUnblockArtist, onOpenArtist, failures,
   errors, lastFm, passwordChanged,
 }: SettingsDialogProps) {
-  const visibleSections = external
+  const desktop = useDesktop()
+  const isDesktop = isDesktopRuntime()
+  const visibleSections = (external
     ? sections.filter(({ id }) => (
         id === 'playback'
         || (id === 'library' && external.canRate)
         || id === 'downloads'
         || id === 'appearance'
+        || id === 'desktop'
         || id === 'account'
         || id === 'about'
       ))
-    : sections
+    : sections).filter(item => item.id !== 'desktop' || !!desktop)
   const activeSection: SettingsSection = visibleSections.some(item => item.id === section) ? section : 'playback'
   // The field shows the new name; "Saved" beside it says it reached the device lists.
   const [nameSaved, setNameSaved] = useState(false)
@@ -179,6 +187,9 @@ export function SettingsDialog({
   const [disconnecting, setDisconnecting] = useState<ScrobbleService | null>(null)
   const close = (next: boolean) => { if (!next) setDialog(null) }
   const nav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (isDesktop && open) nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [isDesktop, activeSection, open])
   const currentSection = () => nav.current?.querySelector<HTMLElement>('[aria-current="page"]') ?? null
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -190,7 +201,8 @@ export function SettingsDialog({
           event.preventDefault()
           button.focus()
         }}
-        className="flex h-[min(680px,calc(100dvh-var(--dialog-inset-y)*2))] flex-col overflow-hidden sm:h-[600px] sm:max-h-[85vh] lg:max-w-3xl"
+        className={cn('flex h-[min(680px,calc(100dvh-var(--dialog-inset-y)*2))] flex-col overflow-hidden lg:max-w-3xl',
+          isDesktop ? 'sm:h-[720px]' : 'sm:h-[600px] sm:max-h-[85vh]')}
       >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden sm:flex-row">
           <div className="flex w-full shrink-0 flex-col border-b bg-muted/30 p-2 sm:w-52 sm:border-b-0 sm:border-r sm:p-3">
@@ -200,7 +212,7 @@ export function SettingsDialog({
               scrolled sideways hid half of them with nothing to say they were there. They start a little
               lower than the title, clear of the dialog's Close, whose 44 px reaches below its box on touch.
             */}
-            <nav ref={nav} aria-label="Settings sections" className="mt-3 grid grid-cols-3 gap-1 sm:mt-0 sm:block sm:space-y-0.5">
+            <nav ref={nav} aria-label="Settings sections" className={cn('mt-3 grid grid-cols-3 gap-1 sm:mt-0 sm:block sm:space-y-0.5', desktop && 'min-h-0 flex-1 overflow-y-auto')}>
               {visibleSections.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -228,7 +240,7 @@ export function SettingsDialog({
             )}
           </div>
 
-          <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
+          <div key={isDesktop ? activeSection : undefined} className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
             {activeSection === 'playback' && (
               <Panel title="Playback">
                 {settings ? (
@@ -243,7 +255,7 @@ export function SettingsDialog({
                         label="Target loudness"
                         description={`How loud songs play with normalization on. Loud is about as loud as most streaming services. ${boosts
                           ? 'Quiet songs are turned up to it, with a limiter so their loudest moments don’t distort.'
-                          : 'This browser turns loud songs down to it but never turns quiet ones up.'}`}
+                          : isDesktop ? 'Squirmy turns loud songs down to it but never turns quiet ones up.' : 'This browser turns loud songs down to it but never turns quiet ones up.'}`}
                       >
                         <Select id="normalization-target" label="Target loudness" value={`${settings.normalizationTarget ?? -18}`} options={targetOptions} onValueChange={target => onSettingsChange({ normalizationTarget: Number(target) as NormalizationTarget })} className="w-52" />
                       </Row>
@@ -254,7 +266,7 @@ export function SettingsDialog({
                         onChange={audioFormats => onSettingsChange({ audioFormats })}
                       />
                     )}
-                    <Row htmlFor="quality-wifi" label="Streaming quality" description="On Wi-Fi and in the browser. Original plays the file untouched when your device supports it.">
+                    <Row htmlFor="quality-wifi" label="Streaming quality" description={isDesktop ? 'Original plays the file untouched when this computer supports it.' : 'On Wi-Fi and in the browser. Original plays the file untouched when your device supports it.'}>
                       <Select id="quality-wifi" label="Streaming quality" value={settings.qualityWifi} options={qualityOptions} onValueChange={qualityWifi => onSettingsChange({ qualityWifi })} className="w-40" />
                     </Row>
                     {!external && (
@@ -268,7 +280,7 @@ export function SettingsDialog({
                 <Separator />
                 <SoundSettings userId={user.id} choosesOutput={choosesOutput} external={Boolean(external)} />
                 {!external && (
-                  <Row htmlFor="device-name" label="This browser’s name" description="How your other devices list it when you move playback.">
+                  <Row htmlFor="device-name" label={`${thisDeviceLabel()}’s name`} description="How your other devices list it when you move playback.">
                     <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
                       {nameSaved && <><Check aria-hidden className="size-3.5 text-primary" />Saved</>}
                     </span>
@@ -290,7 +302,7 @@ export function SettingsDialog({
               <Panel
                 title="Library"
                 description={external
-                  ? `Preferences saved in this browser for ${serverName}.`
+                  ? `Preferences saved ${localStorageLocation()} for ${serverName}.`
                   : 'Your library is what you heart, with the music you upload. Everything on this server is on Home, and plays for everyone.'}
               >
                 {settings ? (
@@ -357,6 +369,9 @@ export function SettingsDialog({
 
             {activeSection === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={() => onOpenChange(false)} /></Panel>}
 
+            {desktop && activeSection === 'desktop' && (
+              <Panel title="Desktop"><DesktopSettingsPanel username={user.username} onClose={() => onOpenChange(false)} /></Panel>
+            )}
             {activeSection === 'appearance' && <Panel title="Appearance"><AppearanceSettings /></Panel>}
 
             {activeSection === 'account' && (
@@ -369,7 +384,7 @@ export function SettingsDialog({
                     />
                     <Row label="Server address" description={external.baseUrl} />
                     <Separator />
-                    <Row label="Sign out of this browser" description="Your session stays in memory in this tab and ends when you sign out or reload.">
+                    <Row label={isDesktop ? 'Sign out of this computer' : 'Sign out of this browser'} description={isDesktop ? 'Your session stays in memory until you change servers, sign out or quit Squirmy.' : 'Your session stays in memory in this tab and ends when you sign out or reload.'}>
                       <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
                     </Row>
                   </>
@@ -390,7 +405,7 @@ export function SettingsDialog({
                       <Button size="sm" variant="outline" onClick={() => setDialog('password')}>Change password</Button>
                     </Row>
                     <Separator />
-                    <Row label="Sign out of this browser">
+                    <Row label={isDesktop ? 'Sign out of this computer' : 'Sign out of this browser'}>
                       <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
                     </Row>
                     {deleteAccount && (
@@ -501,12 +516,13 @@ export function SettingsDialog({
             {activeSection === 'about' && (
               <Panel title="About">
                 <dl className="space-y-2 text-sm">
+                  {desktop && <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Desktop client version</dt><dd className="text-xs">Squirmy Desktop Client {desktop.clientVersion}</dd></div>}
                   <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Server</dt><dd className="truncate">{serverName}</dd></div>
                   <div className="flex justify-between gap-4">
-                    <dt className="text-muted-foreground">Version</dt>
+                    <dt className="text-muted-foreground">{desktop ? 'Server version' : 'Version'}</dt>
                     <dd className="font-mono text-xs">{external ? `${externalServerLabel(external.kind)}${version ? ` ${version}` : ''}` : `Squirmy ${version}`}</dd>
                   </div>
-                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Address</dt><dd className="truncate font-mono text-xs">{external ? external.baseUrl : window.location.origin}</dd></div>
+                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">{desktop ? 'Server address' : 'Address'}</dt><dd className="truncate font-mono text-xs">{external ? external.baseUrl : runtimeServerUrl() || window.location.origin}</dd></div>
                   {external?.libraryName && (
                     <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Library</dt><dd className="truncate">{external.libraryName}</dd></div>
                   )}

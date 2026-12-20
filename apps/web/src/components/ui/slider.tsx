@@ -48,6 +48,7 @@ export function Slider({ label, value, min = 0, max, step = 1, onValueChange, on
       </SliderPrimitive.Track>
       <SliderPrimitive.Thumb
         aria-label={label}
+        aria-disabled={disabled || undefined}
         aria-valuetext={valueText}
         className={cn(
           'block size-3 rounded-full border border-primary bg-background shadow-sm outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring',

@@ -1,10 +1,10 @@
+import { PlaybackProgress } from './PlaybackProgress'
 import { Heart, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { Cover } from '@/components/music/Cover'
 import { IconButton } from '@/components/ui/icon-button'
 import { apiArtUrl, ArtUrlContext, serverArtUrl, useArtUrl } from '@/lib/artwork'
-import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibraryCommands } from '@/player/library-context'
 import { usePlayer, usePosition } from '@/player/player-context'
@@ -85,14 +85,5 @@ function PopOutContent({ target }: { target: Window }) {
 /** How far the song is, with the time on either side: to read, not to drag (the main window seeks). */
 function Progress({ durationMs }: { durationMs: number }) {
   const position = usePosition(positionMs => Math.floor(progressPosition(positionMs, durationMs) / 1000) * 1000)
-  const share = Math.min(1, Math.max(0, position / Math.max(durationMs, 1)))
-  return (
-    <div className="flex items-center gap-2 text-[11px] tabular text-muted-foreground">
-      <span className="min-w-8 text-right">{formatDuration(position)}</span>
-      <div aria-hidden className="h-1 flex-1 overflow-hidden rounded-full bg-input">
-        <div className="h-full origin-left rounded-full bg-foreground" style={{ transform: `scaleX(${share})` }} />
-      </div>
-      <span className="min-w-8">{durationMs ? formatDuration(durationMs) : '–'}</span>
-    </div>
-  )
+  return <PlaybackProgress position={position} durationMs={durationMs} />
 }

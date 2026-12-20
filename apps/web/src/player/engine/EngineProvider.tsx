@@ -1,3 +1,4 @@
+import { isDesktopRuntime } from '@/lib/desktop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAudioSettings, subscribeAudioSettings } from '../audio-settings'
 import { createBrowserEngine } from './choose'
@@ -28,7 +29,7 @@ export function EngineProvider({ children, elementOnly = false }: { children: Re
   const engine = slot.engine
   const mounted = useRef(false)
   useEffect(() => {
-    if (!elementOnly) return
+    if (!elementOnly && !isDesktopRuntime()) return
     mounted.current = true
     return () => {
       mounted.current = false

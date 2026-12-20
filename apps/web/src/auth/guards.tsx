@@ -1,5 +1,6 @@
+import { useDesktop } from '@/desktop/context'
 import { ShieldOff } from 'lucide-react'
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, Outlet, useLocation, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { SplashView, UnreachableView } from '@/components/auth/AuthShell'
@@ -27,6 +28,10 @@ function safeExternalNext(value: string | null): string {
 /** Waits for the server's setup status and the session before showing any route. */
 export function Bootstrap() {
   const status = useSetupStatus()
+  const desktop = useDesktop()
+  const sync = desktop?.syncStatus
+  const active = desktop?.active
+  useEffect(() => { if (status.data && active) sync?.(active, status.data) }, [sync, active, status.data])
   const me = useMe()
   const { connect } = useExternalActions()
   const [externalMode, setExternalMode] = useState(false)
@@ -51,7 +56,7 @@ export function Bootstrap() {
       <UnreachableView
         message={errorMessage(error)}
         onRetry={() => { void status.refetch(); void me.refetch() }}
-        onExternal={() => setExternalMode(true)}
+        onExternal={desktop ? undefined : () => setExternalMode(true)}
       />
     )
   }

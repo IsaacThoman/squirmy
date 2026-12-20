@@ -1,3 +1,6 @@
+import { DesktopServerIdentity } from '@/components/desktop/DesktopServerIdentity'
+import { isDesktopRuntime } from '@/lib/desktop'
+import { useDesktop } from '@/desktop/context'
 import { RotateCw, Server, ServerCrash } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Logo } from '@/components/layout/Logo'
@@ -6,6 +9,7 @@ import { Spinner } from '@/components/ui/feedback'
 import { cn } from '@/lib/utils'
 
 type AuthFrameProps = {
+  eyebrow?: ReactNode
   title: string
   description?: ReactNode
   /** A strip across the top of the card: the wizard's steps. */
@@ -20,31 +24,36 @@ type AuthFrameProps = {
 }
 
 /** The logo over a centered card, for every page shown before the app itself. */
-export function AuthFrame({ title, description, header, footer, version, wide, children }: AuthFrameProps) {
+export function AuthFrame({ eyebrow, title, description, header, footer, version, wide, children }: AuthFrameProps) {
+  const desktop = useDesktop()
+  const build = version ?? (desktop && !desktop.selecting ? desktop.serverVersion : undefined)
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-6">
+    <AuthViewport>
       <Logo className="mb-5" />
       <main className={cn('w-full animate-slide-in overflow-hidden rounded-xl border bg-card shadow-xs', wide ? 'max-w-lg' : 'max-w-sm')}>
         {header}
         <div className="p-6">
+          {eyebrow && <div className="mb-2">{eyebrow}</div>}
           <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
           {description && <p className="mt-1 text-pretty text-sm text-muted-foreground">{description}</p>}
+          {desktop && <DesktopServerIdentity />}
           <div className="mt-5">{children}</div>
           {footer && <p className="mt-5 text-center text-sm text-muted-foreground">{footer}</p>}
         </div>
       </main>
-      {version && <p className="mt-5 text-xs text-muted-foreground">Squirmy {version}</p>}
-    </div>
+      {build && <p className="mt-5 text-xs text-muted-foreground">{desktop ? 'Squirmy Server' : 'Squirmy'} {build}</p>}
+    </AuthViewport>
   )
 }
 
 /** While the app asks the server who you are. */
 export function SplashView() {
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-background">
+    <AuthViewport splash>
       <Logo />
       <Spinner label="Connecting" />
-    </div>
+      {isDesktopRuntime() && <DesktopServerIdentity />}
+    </AuthViewport>
   )
 }
 
@@ -60,5 +69,16 @@ export function UnreachableView({ message, onRetry, onExternal }: { message: str
         {onExternal && <Button variant="outline" className="w-full" onClick={onExternal}><Server />Other music servers</Button>}
       </div>
     </AuthFrame>
+  )
+}
+
+function AuthViewport({ children, splash }: { children: ReactNode; splash?: boolean }) {
+  if (!isDesktopRuntime()) return <div className={splash ? 'flex min-h-dvh flex-col items-center justify-center gap-6 bg-background' : 'flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-6'}>{children}</div>
+  return (
+    <div className="h-dvh bg-background pt-(--desktop-top)">
+      <div className="flex h-full flex-col overflow-y-auto">
+        <div className={cn('my-auto flex shrink-0 flex-col items-center px-4 py-8', splash && 'gap-6')}>{children}</div>
+      </div>
+    </div>
   )
 }

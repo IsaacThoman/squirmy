@@ -1,3 +1,4 @@
+import { useDesktop } from '@/desktop/context'
 import '@/zod-config'
 import { ApiError } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
@@ -23,13 +24,15 @@ const ExternalLoginView = lazy(() => import('@/components/auth/ExternalLoginView
 /** Signing in only updates the session; the signed-out guard then moves on to `next`. */
 function useSignedIn() {
   const queryClient = useQueryClient()
-  return (user: User) => setSignedInUser(queryClient, user)
+  const desktop = useDesktop()
+  return ({ user, token }: { user: User; token: string }) => desktop ? desktop.storeAuthSession(token, user) : setSignedInUser(queryClient, user)
 }
 
 export function LoginPage() {
   const api = useApi()
   const [params] = useSearchParams()
-  const ssoError = params.get('sso_error')
+  const desktop = useDesktop()
+  const ssoError = desktop?.ssoError ?? params.get('sso_error')
   const { data: status } = useSetupStatus()
   const signedIn = useSignedIn()
   const notice = useSignInNotice()
@@ -37,8 +40,8 @@ export function LoginPage() {
   const [externalMode, setExternalMode] = useState(false)
   // Set when the password was right and the account wants a code as well.
   const [challenge, setChallenge] = useState<string | null>(null)
-  const login = useMutation({ mutationFn: api.auth.login, onSuccess: response => signedIn(response.user), meta: { inline: true } })
-  const secondStep = useMutation({ mutationFn: api.auth.loginTwoFactor, onSuccess: response => signedIn(response.user), meta: { inline: true } })
+  const login = useMutation({ mutationFn: api.auth.login, onSuccess: signedIn, meta: { inline: true } })
+  const secondStep = useMutation({ mutationFn: api.auth.loginTwoFactor, onSuccess: signedIn, meta: { inline: true } })
   const passkeys = status!.passkeysAvailable && browserSupportsPasskeys()
   const signInWithPasskey = async () => {
     const { challenge, options } = await api.auth.passkeyLoginOptions()
@@ -49,7 +52,7 @@ export function LoginPage() {
       if (passkeyCancelled(error)) return
       throw error
     }
-    signedIn((await api.auth.loginWithPasskey({ challenge, response, device: webDevice() })).user)
+    await signedIn(await api.auth.loginWithPasskey({ challenge, response, device: webDevice() }))
   }
   const submitPassword = async (credentials: { username: string; password: string }) => {
     try {
@@ -89,10 +92,11 @@ export function LoginPage() {
       notice={notice}
       onSubmit={submitPassword}
       onPasskey={passkeys ? signInWithPasskey : undefined}
-      sso={status!.ssoName ? { name: status!.ssoName, onStart: () => startSso(safeNext(params.get('next'))) } : undefined}
+      sso={status!.ssoName ? { name: status!.ssoName, onStart: () => startSso(safeNext(params.get('next')), desktop?.serverUrl) } : undefined}
       passwordLogin={status!.passwordLoginEnabled}
       ssoError={ssoError ? ssoMessage(ssoError) : null}
-      onExternal={() => setExternalMode(true)}
+      onExternal={desktop ? undefined : () => setExternalMode(true)}
+      initialUsername={desktop?.savedServers.find(row => row.kind === 'squirmy' && row.baseUrl === desktop.serverUrl)?.username}
     />
   )
 }
@@ -101,7 +105,7 @@ export function SignupPage() {
   const api = useApi()
   const { data: status } = useSetupStatus()
   const signedIn = useSignedIn()
-  const signup = useMutation({ mutationFn: api.auth.signup, onSuccess: response => signedIn(response.user), meta: { inline: true } })
+  const signup = useMutation({ mutationFn: api.auth.signup, onSuccess: signedIn, meta: { inline: true } })
   return (
     <SignupView
       serverName={status!.serverName}
@@ -157,9 +161,10 @@ export function SetupPage({ step }: { step: SetupStep }) {
 function SetupAccount() {
   const api = useApi()
   const queryClient = useQueryClient()
+  const desktop = useDesktop()
   const setup = useMutation({
     mutationFn: api.auth.setup,
-    onSuccess: response => notifyManager.batch(() => {
+    onSuccess: response => desktop ? desktop.storeAuthSession(response.token, response.user).then(() => setSetupDone(queryClient)) : notifyManager.batch(() => {
       setSignedInUser(queryClient, response.user)
       setSetupDone(queryClient)
     }),

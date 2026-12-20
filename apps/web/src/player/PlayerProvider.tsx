@@ -1,3 +1,5 @@
+import { DesktopPlayback } from '@/desktop/DesktopPlayback'
+import { desktopBridge, isDesktopRuntime, runtimeTransportUrl } from '@/lib/desktop'
 import {
   AdaptiveBitrate, adaptivePlayback, ApiError, LocalSessionTransport, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
@@ -92,13 +94,16 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
     onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
     onDetachedEnded: reason => status.show({
       message: 'Playing with your other devices again',
-      detail: reason === 'expired' ? 'This tab was away for over a week, so its own queue was cleared.' : 'Its own queue had already been cleared.',
+      detail: reason !== 'expired' ? 'Its own queue had already been cleared.'
+        : isDesktopRuntime()
+          ? 'Your separate queue was cleared after more than a week away.'
+          : 'This tab was away for over a week, so its own queue was cleared.',
       tone: 'info',
       key: NOTICE_STATUS,
     }, STATUS_ERROR_MS),
     player: {
       engine: adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback()),
-      baseUrl: '',
+      baseUrl: runtimeTransportUrl(),
       canBoost: engine.canBoost,
       limiter: engine.limiter,
       atmosCapable,
@@ -585,6 +590,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEngineErrors(engine, client, store, status, picked)
   useMediaSession(dispatch, controls, snapshot, audible, clock, track ?? null)
 
+  useEffect(() => desktopBridge()?.playback.onSeek(controls.seek), [controls.seek])
   useDocumentTitle(track ?? null, session.playing && audible !== 'blocked')
 
   const thisDeviceId = tab.device.id
@@ -648,7 +654,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       <PlayerContext value={playerValue}>
         <NowPlayingContext value={nowPlaying}>
           <JamContext value={session.jam}>
-            <PositionContext value={clock}>{children}</PositionContext>
+            <PositionContext value={clock}>
+              {isDesktopRuntime() && <DesktopPlayback clock={clock} repeat={value => dispatch({ type: 'setRepeat', value })} />}
+              {children}
+            </PositionContext>
           </JamContext>
         </NowPlayingContext>
       </PlayerContext>
@@ -786,7 +795,7 @@ function useMediaSession(dispatch: (command: SessionCommand) => void, controls: 
       // Check each rendition before sharing a URL with OS media controls.
       artwork: artwork ? mediaArtwork(size => {
         const path = apiArtUrl(artwork, size)
-        return path && !hasQueryCredentials(path) ? new URL(path, window.location.origin).href : ''
+        return path && !hasQueryCredentials(path) ? new URL(path, runtimeTransportUrl() || window.location.origin).href : ''
       }) : [],
     }
   }, [shown])

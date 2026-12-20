@@ -1,3 +1,4 @@
+import { isDesktopRuntime, type DesktopSavedServer } from '@/lib/desktop'
 import { ApiError } from '@squirmy/client-core/api-unvalidated'
 import type { ExternalAuth, ExternalKind, startPlexLink } from '@squirmy/client-core/external'
 import { ArrowLeft, Folder, KeyRound, Library, Link2, Server } from 'lucide-react'
@@ -32,6 +33,8 @@ function loadExternal(): Promise<ExternalModule> {
 const quietLinkClass = 'rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring'
 
 type ExternalLoginViewProps = {
+  connectionError?: string
+  saved?: DesktopSavedServer
   version?: string
   onConnected: (baseUrl: string, auth: ExternalAuth) => void
   onBack: () => void
@@ -45,11 +48,11 @@ type PendingLibrary = { baseUrl: string; auth: ExternalAuth }
  * Tokens live in memory only, requests go directly to the user's server over CORS,
  * and servers with multiple music libraries prompt the listener to pick one.
  */
-export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'Back to Squirmy sign in' }: ExternalLoginViewProps) {
-  const [kind, setKind] = useState<ExternalKind>('subsonic')
-  const [url, setUrl] = useState('')
+export function ExternalLoginView({ connectionError, saved, version, onConnected, onBack, backLabel = 'Back to Squirmy sign in' }: ExternalLoginViewProps) {
+  const [kind, setKind] = useState<ExternalKind>(saved && saved.kind !== 'squirmy' ? saved.kind : 'subsonic')
+  const [url, setUrl] = useState(saved?.baseUrl ?? '')
   const [authMode, setAuthMode] = useState<'password' | 'apiKey'>('password')
-  const [username, setUsername] = useState('')
+  const [username, setUsername] = useState(saved?.username ?? '')
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
   const [errors, setErrors] = useState<FormErrors>({})
@@ -90,7 +93,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
     } catch (error) {
       setErrors({ form: error instanceof ApiError && error.status
         ? errorMessage(error)
-        : 'Couldn’t reach Plex. Allow https://plex.tv in the web app’s music origins or enter a server address and token.' })
+        : isDesktopRuntime() ? 'Couldn’t reach Plex. Try again or enter a server address and token.' : 'Couldn’t reach Plex. Allow https://plex.tv in the web app’s music origins or enter a server address and token.' })
     } finally {
       setLinking(false)
     }
@@ -155,7 +158,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
     } catch (error) {
       if (error instanceof ApiError && error.status === 0) {
         setErrors({
-          form: 'Couldn’t reach this server. Check the address, HTTPS certificate, allowed music origins and CORS settings.',
+          form: isDesktopRuntime() ? 'Couldn’t reach this server. Check the address and certificate.' : 'Couldn’t reach this server. Check the address, HTTPS certificate, allowed music origins and CORS settings.',
         })
       } else {
         setErrors({ form: errorMessage(error) })
@@ -182,6 +185,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
           </button>
         )}
       >
+        {connectionError && <FormError message={connectionError} />}
         <ul className="flex flex-col gap-2" aria-label="Music libraries">
           {auth.account.kind === 'subsonic' && (
             <li>
@@ -215,7 +219,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
   return (
     <AuthFrame
       title="Other music servers"
-      description="Connect to your music server directly from this browser."
+      description={isDesktopRuntime() ? 'Connect directly from Squirmy Desktop Client.' : 'Connect to your music server directly from this browser.'}
       version={version}
       footer={(
         <button type="button" disabled={busy} onClick={onBack} className={cn(quietLinkClass, 'inline-flex items-center gap-1')}>
@@ -260,7 +264,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
           label="Server address"
           htmlFor="external-url"
           error={errors.url}
-          hint="The web app must allow this origin, and the music server must allow CORS from this site."
+          hint={isDesktopRuntime() ? 'Your session stays in memory until you change servers or quit Squirmy.' : 'The web app must allow this origin, and the music server must allow CORS from this site.'}
         >
           <Input
             id="external-url"
@@ -312,7 +316,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
             label={usingApiKey ? 'API key' : 'Plex token'}
             htmlFor="external-password"
             error={errors.password}
-            hint={usingApiKey ? 'OpenSubsonic API key. Kept in memory for this tab only.' : 'Use this server’s X-Plex-Token. Leave blank for a server that allows access without a token.'}
+            hint={usingApiKey && isDesktopRuntime() ? 'Kept in memory for this session only.' : usingApiKey ? 'OpenSubsonic API key. Kept in memory for this tab only.' : 'Use this server’s X-Plex-Token. Leave blank for a server that allows access without a token.'}
           >
             <Input
               id="external-password"
@@ -347,7 +351,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
               label="Password"
               htmlFor="external-password"
               error={errors.password}
-              hint="Your session stays in memory in this tab and is cleared on reload."
+              hint={isDesktopRuntime() ? 'Credentials stay in memory for this session only.' : 'Your session stays in memory in this tab and is cleared on reload.'}
             >
               <Input
                 id="external-password"
@@ -364,7 +368,7 @@ export function ExternalLoginView({ version, onConnected, onBack, backLabel = 'B
           </>
         )}
 
-        <FormError message={errors.form} />
+        <FormError message={errors.form ?? connectionError} />
         <Button type="submit" variant={kind === 'plex' ? 'outline' : 'primary'} className="mt-2 w-full" disabled={linking} pending={pending}>Connect</Button>
       </form>
     </AuthFrame>

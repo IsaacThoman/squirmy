@@ -1,4 +1,5 @@
 import { ActionError } from '@/api/errors'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { browserSupportsWebAuthn, startAuthentication, startRegistration, WebAuthnError } from '@simplewebauthn/browser'
 import type { PasskeyCredential, PasskeyOptions } from '@squirmy/contracts'
 
@@ -21,7 +22,7 @@ function worded(error: unknown): unknown {
   if (error instanceof WebAuthnError && error.code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED') {
     return new ActionError('This device already has a passkey for your account.', { cause: error })
   }
-  if (error instanceof WebAuthnError) return new ActionError('Your browser couldn’t use a passkey here. Try again, or use another device.', { cause: error })
+  if (error instanceof WebAuthnError) return new ActionError(`${isDesktopRuntime() ? 'Squirmy' : 'Your browser'} couldn’t use a passkey here. Try again, or use another device.`, { cause: error })
   return error
 }
 
