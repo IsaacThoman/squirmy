@@ -15,6 +15,7 @@ apps/watch             (Swift, not npm)       Apple Watch app, embedded in the i
 apps/clip              Swift + static bridge  optional Listen Together App Clip, installed iOS guest remote, and static launch bridge (`apps/clip/bridge`)
 packages/contracts     @squirmy/contracts     zod schemas and types for every API
 packages/client-core   @squirmy/client-core   session reducer, session client, API client
+packages/visualizers   shared GLSL source and generator for the native visualizers
 packages/relay-go      Go module              shared relay wire protocol, Ed25519 identity and yamux tunnel client
 adapters/kit           @squirmy/provider-kit  the provider side of the acquisition protocol
 adapters/cold-storage  @squirmy/adapter-cold-storage  reference provider: a folder of your own files
@@ -279,6 +280,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `GET /me/session`, `GET /me/devices` | sessions | HTTP view of the socket state |
 | `GET /me/jam/link` | sessions | host only. Returns the current invitation URL and its SVG QR code while a session is open |
 | `POST /jam/join`, `GET /jam/session`, `POST /jam/command`, `POST /jam/name`, `POST /jam/leave` | sessions | exchange an invitation for a guest credential, read changes, control playback, change a display name or leave |
+| `GET /jam/visualizer` | sessions | live 48-byte visualizer frames for an authorized Listen Together guest. The stream ends on removal or session end |
 | `GET /jam/search`, `GET /jam/artists/:id`, `GET /jam/artists/:id/releases`, `GET /jam/albums/:id`, `GET /jam/tracks/:id`, `GET /jam/tracks/:id/lyrics`, `POST /jam/tracks/summaries` | sessions | guest catalog and queue metadata, with host playback eligibility |
 | `GET /jam/library/items`, `/albums`, `/artists`, `/tracks`, `/liked`, `/playlists`, `/playlists/:id`, `/mixes`, `/mixes/:id` (all under `/jam/library`) | sessions | browse the host's Library, playlists and saved mixes |
 | `POST /jam/library/likes`, `PUT/DELETE /jam/library/likes/:type/:id`, `PUT/DELETE /jam/library/pins/:kind/:id` | sessions | read saved status for visible items, set hearts or pin items |
@@ -502,6 +504,15 @@ The server holds one shared session per user in memory, loaded on first use and 
   - An own session runs everything above as the shared one does (trusted entries, fetching ahead, the pause after failed fetches, autoplay, plays), and its `playback.unavailable` goes to its device alone.
   - A device in its own session can transfer only to itself, and the shared session cannot transfer to a detached device. `DeviceInfo.detached` lists what each detached device plays, and the list is sent again when that changes.
   - Limits: eight own sessions per user. Detaching drops sessions unseen for seven days, then, if eight remain besides the device's own, the one whose device was seen longest ago among those not connected; with eight connected it is refused. Sessions unseen for seven days are discarded at the user's next returning hello or detach. There is no background sweep, so a user who never connects again keeps their rows until the user is deleted.
+
+### Music visualizers
+
+The playing device includes the selected file's optional `PlaybackTiming` with its signal report. This gives a remote the beat grid and intro/outro of the actual version playing. The guest snapshot exposes just that timing alongside the public session. The clients use the session position even when live analysis is unavailable. Four beats are a visual grouping, an estimate of the meter.
+
+- **Local audio.** The web tap branches off the existing analyser after EQ. Native spectrum observers read buffered frames at the heard position. A visualizer requests 64 logarithmic bands and 256 stereo pairs separately from the six playing bars. Studio Scope adds 400 ms K-weighted loudness and 4× oversampled peak measurement on supported local audio paths. These describe the tap point, which is before limiting on web, after processing on Apple PCM and before the output effects on Android. A compressed path without PCM uses the clock and song analysis.
+- **Connect.** The session socket announces `visualizer:source` and viewers request `visualizer:subscribe`. Only the active shared device receives `visualizer:demand`, with the entry and a generation. It sends volatile `visualizer:frame` packets at up to 25 Hz while needed. A packet contains 32 unsigned band bytes, eight bytes for bass, mid, high, onset, L/R RMS, width and centroid, then a big-endian float64 generation. The API verifies the sender, generation and size and replaces the generation with the server epoch in milliseconds. A zero timestamp resets the display. No PCM, artwork or queue data travels in the packet. The speaker reads its output buffer slightly ahead to allow for the viewer's 100 ms buffer. The server and speaker share the FFT in `@squirmy/client-core/fft`.
+- **Guests.** The browser opens a separate binary response with `X-Jam-Token`, without an account socket or cookies. The session module closes that guest's streams on removal. Slow readers skip frames. Levels expire after a gap, and disconnecting the last viewer releases the tap.
+- **Rendering.** `packages/visualizers/visualizer.frag` is the WebGL 2 source. After editing it, run `node packages/visualizers/build.mjs` with `glslangValidator` and `spirv-cross` on PATH. Commit the generated Android GLES asset and Swift Metal source together. Normal builds use these files directly. `visualizerArtwork` in client-core supplies the colors. The hosts supply the same uniforms, cover image, previous frame and RGBA8 audio texture. The first two rows store bands and peak holds, then L/R samples. Studio Scope uses the red channel below for the stereo plot and Sonic Ridge uses 64 rows of blue for spectrum history. Display frames stay on the GPU host without React updates.
 
 ### Scrobbling
 

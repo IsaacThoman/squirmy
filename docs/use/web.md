@@ -45,6 +45,23 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 - **Multi-select and drag-and-drop**: select tracks with `Click`, `Ctrl/⌘-click`, `Shift-click`, or `Ctrl/⌘+A` to use the bottom action bar. Drag songs, albums, playlists, or mixes onto a sidebar playlist, **Liked Songs**, the queue, or the player bar (**Drop to play next**).
 - **Undo**: queue removals, clears, and reordering show **Undo** under the player.
 
+### Visualizers
+
+Open **Now Playing** and click the waveform or press **V**. Choose a scene by name at the top left, or use **[** and **]**. **L** puts lyrics over the scene. Move the pointer or tap to bring the controls back. **V** switches between the scene and artwork in full screen. The browser remembers your scene.
+
+| Scene | What to watch |
+|---|---|
+| Liquid Aura | Folds of color from the album artwork move with the bass and percussion. |
+| Feedback Warp | Ribbons leave twisting trails that change shape over groups of beats. |
+| Studio Scope | Watch the stereo image, left and right waveforms, and frequency peaks. On a remote screen, the two plots show stereo balance and width, then the spectrum and its peaks. |
+| Sonic Ridge | Each line is a slice of the spectrum, with the newest at the front. |
+| Harmonic Cymatics | The song's key sets the symmetry of a pattern that reacts to the frequencies you hear. |
+| Cover Stage | Light spreads out from the album cover. |
+
+For a quieter background, choose **⋯ → Use Liquid Aura background** in Now Playing. In the pop-out player, click the waveform to replace the cover with **Studio Scope**. These switches are independent. Visualizers use WebGL 2 and hold still with reduced motion.
+
+You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote. Only the playing device has the stereo waveforms. In a secure browser context, local Studio Scope measures momentary loudness (LUFS) on the left and true peak (dBTP) on the right after equalization and before limiting.
+
 ## Playlists and custom mixes
 
 Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 1,000 playlists per account). Use **Find in playlist**, **Sort**, **⋯ → Remove duplicates** (optionally **Include other editions**), and **⋯ → Change cover**.
@@ -90,7 +107,9 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `↑` / `↓` | Volume up / down (5%) on playing device |
 | `M` | Mute or unmute |
 | `S` / `R` | Toggle shuffle / cycle repeat |
-| `L` | Save or remove current song from library |
+| `L` | Toggle lyrics in full screen, or save or remove the current song outside full screen |
+| `V` | Open the visualizer in Now Playing or toggle it in full screen |
+| `[` / `]` | Previous / next visualizer in full screen |
 | `Q` / `Y` | Show or hide queue / lyrics |
 | `F` | Toggle full screen (in Now Playing) |
 | `Escape` | Exit full screen, close Now Playing, or clear selection |
