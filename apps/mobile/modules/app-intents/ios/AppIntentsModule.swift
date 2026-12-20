@@ -24,10 +24,15 @@ public class AppIntentsModule: Module {
 
     /// JavaScript is ready for requests (`true`) or no longer is.
     Function("setListening") { (listening: Bool) in
-      DispatchQueue.main.async {
+      Task { @MainActor in
         if listening {
           SquirmyIntentBridge.shared.listen { [weak self] id, action, payload in
-            self?.sendEvent("onRequest", ["id": id, "action": action, "payload": payload])
+            guard let self else {
+              SquirmyIntentBridge.shared.stopListening()
+              SquirmyIntentBridge.shared.respond(id, result: nil, error: "Squirmy is restarting. Please try again.")
+              return
+            }
+            self.sendEvent("onRequest", ["id": id, "action": action, "payload": payload])
           }
         } else {
           SquirmyIntentBridge.shared.stopListening()
@@ -35,8 +40,13 @@ public class AppIntentsModule: Module {
       }
     }
 
+    /// Deep-link URLs captured when a scene connected to a headless React Native root before JS mounted.
+    AsyncFunction("takePendingURLs") { () async -> [String] in
+      await MainActor.run { SquirmyIntentBridge.shared.takePendingURLs() }
+    }
+
     Function("respond") { (id: String, result: [String: Any]?, error: String?) in
-      DispatchQueue.main.async {
+      Task { @MainActor in
         SquirmyIntentBridge.shared.respond(id, result: result, error: error)
       }
     }
@@ -50,7 +60,7 @@ public class AppIntentsModule: Module {
     }
 
     AsyncFunction("donate") { (item: [String: Any]) in
-      DispatchQueue.main.async { SquirmyIntentsHost.donate(item) }
+      Task { @MainActor in SquirmyIntentsHost.donate(item) }
     }
 
     AsyncFunction("setMediaSuggestions") { (items: [[String: Any]], promise: Promise) in
@@ -66,7 +76,7 @@ public class AppIntentsModule: Module {
     }
 
     AsyncFunction("clearMusicMemory") {
-      DispatchQueue.main.async { SquirmyIntentsHost.clearMusicMemory() }
+      Task { @MainActor in SquirmyIntentsHost.clearMusicMemory() }
     }
 
     /// The downloads' progress, or null when none are running.
@@ -81,7 +91,10 @@ public class AppIntentsModule: Module {
     }
 
     OnDestroy {
-      DispatchQueue.main.async { SquirmyIntentBridge.shared.stopListening() }
+      Task { @MainActor in
+        SquirmyIntentBridge.shared.stopListening()
+        SquirmyIntentBridge.shared.resetURLHandler()
+      }
     }
   }
 }

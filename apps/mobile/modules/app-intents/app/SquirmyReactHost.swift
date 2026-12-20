@@ -1,4 +1,5 @@
 internal import Expo
+internal import SquirmyAppIntents
 import React
 import UIKit
 
@@ -25,7 +26,9 @@ enum SquirmyReactHost {
     let view = factory.rootViewFactory.view(
       withModuleName: provider.reactNativeFactoryModuleName,
       initialProperties: nil,
-      launchOptions: nil
+      launchOptions: nil,
+      bundleConfiguration: factory.bundleConfiguration,
+      devMenuConfiguration: factory.devMenuConfiguration ?? RCTDevMenuConfiguration.default()
     )
     let root = delegate.createRootViewController()
     delegate.setRootView(view, toRootViewController: root)
@@ -79,11 +82,30 @@ class SquirmySceneDelegate: ExpoAppSceneDelegate {
     phoneWindow.rootViewController = root
     phoneWindow.makeKeyAndVisible()
     // JavaScript is running, so links and activities arrive as events rather than launch options.
-    self.scene(scene, openURLContexts: connectionOptions.urlContexts)
+    // If React Native was just woken headlessly and SystemSurfaces has not yet drained pending
+    // URLs, buffer them here instead of emitting via openURLContexts (which would either drop
+    // them before JS subscribes or double-deliver them).
+    if SquirmyIntentBridge.shared.isURLHandlerReady {
+      self.scene(scene, openURLContexts: connectionOptions.urlContexts)
+    } else {
+      for context in connectionOptions.urlContexts {
+        SquirmyIntentBridge.shared.bufferURL(context.url)
+      }
+    }
     connectionOptions.userActivities.forEach { self.scene(scene, continue: $0) }
     if let shortcut = connectionOptions.shortcutItem {
       self.windowScene(windowScene, performActionFor: shortcut) { _ in }
     }
+  }
+
+  override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    if !SquirmyIntentBridge.shared.isURLHandlerReady {
+      for context in URLContexts {
+        SquirmyIntentBridge.shared.bufferURL(context.url)
+      }
+      return
+    }
+    super.scene(scene, openURLContexts: URLContexts)
   }
 
   override func sceneDidDisconnect(_ scene: UIScene) {

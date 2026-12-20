@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { queryKeys, type HomeResponse } from '@squirmy/contracts';
+import { queryKeys, type HomeResponse, type TrackSummary } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -8,7 +8,7 @@ import { useHome } from '../data/queries';
 import { ChangeRefetch } from '../data/refetchThrottle';
 import { isShownQuery, ownQuery } from '../screenVisibility';
 import type { CollectionDownload } from '../downloads/model';
-import { SystemSurfaces } from './SystemSurfaces';
+import { inspectRootNav, SystemSurfaces } from './SystemSurfaces';
 
 type FakeDownloads = {
   summary: () => { collections: { id: string; title: string }[] };
@@ -24,11 +24,34 @@ const fake = vi.hoisted(() => ({
   mediaSuggestionListeners: new Set<() => void>(),
   initialUrl: null as string | null,
   urlListener: null as ((event: { url: string }) => void) | null,
-  navKey: null as string | null,
+  appStateListener: null as ((status: string) => void) | null,
+  navState: null as { key?: string; index?: number; routes?: unknown[] } | null,
+  routerPush: vi.fn(),
+  routerDismissAll: vi.fn(),
+  routerNavigate: vi.fn(),
+  offline: false,
+  tracks: new Map<string, TrackSummary>(),
+  trackListeners: new Set<() => void>(),
+  requestListener: null as ((req: { id: string; action: string; payload: Record<string, unknown> }) => void) | null,
   present: vi.fn(),
   settle: vi.fn(),
   close: vi.fn(),
   motion: { active: { value: 0 } },
+  actions: {
+    playPause: vi.fn(),
+    play: vi.fn(),
+    pause: vi.fn(),
+    next: vi.fn(),
+    previous: vi.fn(),
+    playTracks: vi.fn(),
+  },
+  runtime: null as null | {
+    thisDeviceId: string;
+    snapshot: () => typeof fakePlayback.snapshot;
+    subscribe: (listener: () => void) => () => void;
+    positionMs: () => number;
+    settled: (wait: 'command' | 'playback', timeoutMs: number) => Promise<boolean>;
+  },
   native: {
     hasWidgets: true,
     hasMediaSuggestions: false,
@@ -38,8 +61,21 @@ const fake = vi.hoisted(() => ({
     setMediaSuggestions: vi.fn(async () => undefined),
     donateMediaSuggestion: vi.fn(async () => undefined),
     clearMediaSuggestions: vi.fn(async () => undefined),
-    setListening: () => undefined,
-    addListener: () => ({ remove: () => undefined }),
+    takePendingURLs: vi.fn(async () => [] as string[]),
+    respond: vi.fn(),
+    setListening: vi.fn(),
+    addListener: (_event: string, listener: (req: { id: string; action: string; payload: Record<string, unknown> }) => void) => {
+      fake.requestListener = listener;
+      return { remove: () => { if (fake.requestListener === listener) fake.requestListener = null; } };
+    },
+  },
+}));
+vi.mock('react-native', () => ({
+  AppState: {
+    addEventListener: (_event: string, listener: (status: string) => void) => {
+      fake.appStateListener = listener;
+      return { remove: () => { if (fake.appStateListener === listener) fake.appStateListener = null; } };
+    },
   },
 }));
 vi.mock('../../modules/app-intents', () => ({ default: fake.native }));
@@ -63,8 +99,12 @@ vi.mock('expo-linking', () => ({
   },
 }));
 vi.mock('expo-router', () => ({
-  router: { push: vi.fn() },
-  useRootNavigationState: () => (fake.navKey ? { key: fake.navKey } : null),
+  router: {
+    push: (...args: unknown[]) => fake.routerPush(...args),
+    dismissAll: (...args: unknown[]) => fake.routerDismissAll(...args),
+    navigate: (...args: unknown[]) => fake.routerNavigate(...args),
+  },
+  useRootNavigationState: () => fake.navState,
 }));
 vi.mock('react-native-worklets', () => ({
   scheduleOnUI: (fn: () => void) => fn(),
@@ -75,13 +115,19 @@ vi.mock('../account/AccountProvider', () => ({
   useSignedInApi: () => ({ catalog: fake.catalog }),
 }));
 vi.mock('../data/library', () => {
-  const tracks = { prime: () => undefined };
+  const tracks = {
+    prime: () => undefined,
+    get: (id: string) => fake.tracks.get(id),
+    subscribe: (listener: () => void) => {
+      fake.trackListeners.add(listener);
+      return () => { fake.trackListeners.delete(listener); };
+    },
+  };
   return { useTrackStore: () => tracks };
 });
-vi.mock('../data/realtime', () => {
-  const realtime = { offline: false, holdOpen: () => () => undefined };
-  return { useRealtime: () => realtime };
-});
+vi.mock('../data/realtime', () => ({
+  useRealtime: () => ({ offline: fake.offline, holdOpen: () => () => undefined }),
+}));
 vi.mock('../downloads/DownloadsProvider', () => ({
   useAvailabilityNow: () => ({ canPlay: () => true }),
   useDownloadManager: () => fake.downloads,
@@ -90,17 +136,21 @@ vi.mock('../downloads/DownloadsProvider', () => ({
 const fakePlayback = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   snapshot: {
-    session: { current: null, playing: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null, volumes: {} as Record<string, number> },
+    session: { current: null as { id: string; trackId: string; albumId: string | null; durationMs?: number } | null, playing: false, stalled: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null as string | null, volumes: {} as Record<string, number> },
     queue: { manual: [] as unknown[], queue: [] as unknown[], autoplayQueue: [] as unknown[], history: [] as unknown[], playedInCycle: [] as unknown[] },
     devices: [] as { id: string; name: string }[],
     isActiveDevice: true,
+    connection: 'online' as 'online' | 'offline' | 'connecting',
   },
   renders: 0,
 }));
 vi.mock('../playback', () => ({
-  useCurrentTrack: () => undefined,
-  usePlaybackActions: () => ({}),
-  useSessionRuntime: () => null,
+  useCurrentTrack: () => {
+    const cur = fakePlayback.snapshot.session.current;
+    return cur ? fake.tracks.get(cur.trackId) : undefined;
+  },
+  usePlaybackActions: () => fake.actions,
+  useSessionRuntime: () => fake.runtime,
   useSessionSelection: <T,>(select: (snapshot: typeof fakePlayback.snapshot) => T, equal: (a: T, b: T) => boolean) => {
     const React = require('react') as typeof import('react');
     const last = React.useRef<{ value: T } | null>(null);
@@ -132,7 +182,22 @@ beforeEach(() => {
   fake.downloads = null;
   fake.initialUrl = null;
   fake.urlListener = null;
-  fake.navKey = null;
+  fake.appStateListener = null;
+  fake.navState = null;
+  fake.routerPush.mockReset();
+  fake.routerDismissAll.mockReset();
+  fake.routerNavigate.mockReset();
+  fake.offline = false;
+  fake.tracks.clear();
+  fake.trackListeners.clear();
+  fake.requestListener = null;
+  fake.runtime = null;
+  fake.actions.playPause.mockReset();
+  fake.actions.play.mockReset();
+  fake.actions.pause.mockReset();
+  fake.actions.next.mockReset();
+  fake.actions.previous.mockReset();
+  fake.actions.playTracks.mockReset();
   fake.motion = { active: { value: 0 } };
   fake.present.mockReset();
   fake.settle.mockReset();
@@ -146,11 +211,15 @@ beforeEach(() => {
   fake.native.setMediaSuggestions.mockClear();
   fake.native.donateMediaSuggestion.mockClear();
   fake.native.clearMediaSuggestions.mockClear();
+  fake.native.takePendingURLs.mockReset().mockResolvedValue([]);
+  fake.native.respond.mockReset();
+  fake.native.setListening.mockReset();
   fakePlayback.snapshot = {
-    session: { current: null, playing: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null, volumes: {} },
+    session: { current: null, playing: false, stalled: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null, volumes: {} },
     queue: { manual: [], queue: [], autoplayQueue: [], history: [], playedInCycle: [] },
     devices: [],
     isActiveDevice: true,
+    connection: 'online',
   };
 });
 
@@ -318,6 +387,16 @@ it('only feeds SiriKit media suggestions and donations while opted in, and clear
   fake.native.hasWidgets = false;
   fake.native.hasMediaSuggestions = true;
   fake.mediaSuggestions = false;
+  fake.runtime = {
+    thisDeviceId: 'd1',
+    snapshot: () => fakePlayback.snapshot,
+    subscribe: listener => {
+      fakePlayback.listeners.add(listener);
+      return () => { fakePlayback.listeners.delete(listener); };
+    },
+    positionMs: () => 0,
+    settled: async () => true,
+  };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
   const home: HomeResponse = {
     sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'liked' }] }],
@@ -376,7 +455,7 @@ it('only feeds SiriKit media suggestions and donations while opted in, and clear
 
 it('keeps a cold-start squirmy://now-playing deep link until playback.current arrives, then opens Now Playing', async () => {
   fake.initialUrl = 'squirmy://now-playing';
-  fake.navKey = 'root';
+  fake.navState = { key: 'root' };
   fake.accountStatus = 'signedIn';
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
   client.setQueryData(queryKeys.home(), { sections: [] });
@@ -391,7 +470,7 @@ it('keeps a cold-start squirmy://now-playing deep link until playback.current ar
       await vi.advanceTimersByTimeAsync(1000);
       fakePlayback.snapshot = {
         ...fakePlayback.snapshot,
-        session: { ...fakePlayback.snapshot.session, current: { id: 'e1', trackId: 't1', albumId: null } as unknown as null },
+        session: { ...fakePlayback.snapshot.session, current: { id: 'e1', trackId: 't1', albumId: null } },
       };
       for (const listener of fakePlayback.listeners) listener();
     });
@@ -404,7 +483,7 @@ it('keeps a cold-start squirmy://now-playing deep link until playback.current ar
 
 it('expires a pending squirmy://now-playing deep link if the session stays empty', async () => {
   fake.initialUrl = 'squirmy://now-playing';
-  fake.navKey = 'root';
+  fake.navState = { key: 'root' };
   fake.accountStatus = 'signedIn';
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
   client.setQueryData(queryKeys.home(), { sections: [] });
@@ -418,7 +497,7 @@ it('expires a pending squirmy://now-playing deep link if the session stays empty
     await act(async () => {
       fakePlayback.snapshot = {
         ...fakePlayback.snapshot,
-        session: { ...fakePlayback.snapshot.session, current: { id: 'e2', trackId: 't2', albumId: null } as unknown as null },
+        session: { ...fakePlayback.snapshot.session, current: { id: 'e2', trackId: 't2', albumId: null } },
       };
       for (const listener of fakePlayback.listeners) listener();
     });
@@ -426,4 +505,254 @@ it('expires a pending squirmy://now-playing deep link if the session stays empty
   } finally {
     act(() => root.unmount());
   }
+});
+
+it('captures deep links arriving while account restoration is still in flight', async () => {
+  fake.accountStatus = 'restoring';
+  fake.navState = { key: 'root', index: 0, routes: [{ name: '(tabs)' }] };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    // URL arrives while still restoring: must be buffered instead of dropped.
+    await act(async () => {
+      fake.urlListener?.({ url: 'squirmy://album/a42' });
+    });
+    expect(fake.routerPush).not.toHaveBeenCalled();
+
+    fake.accountStatus = 'signedIn';
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.routerPush).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a42' } });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('dismisses open root modal sheets before following widget deep links and avoids duplicate screens', async () => {
+  fake.accountStatus = 'signedIn';
+  fake.navState = {
+    key: 'root',
+    index: 1,
+    routes: [
+      {
+        name: '(tabs)',
+        state: {
+          index: 0,
+          routes: [{ name: '(home)', state: { index: 1, routes: [{ name: 'index' }, { name: 'album/[id]', params: { id: 'a1' } }] } }],
+        },
+      },
+      { name: 'account' },
+    ],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+
+    // Opening a different album while /account is open dismisses /account first.
+    await act(async () => { fake.urlListener?.({ url: 'squirmy://album/a2' }); });
+    expect(fake.routerDismissAll).toHaveBeenCalledOnce();
+    expect(fake.routerPush).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a2' } });
+
+    // Opening the album already on top of Home dismisses the modal without pushing a duplicate.
+    fake.routerDismissAll.mockClear();
+    fake.routerPush.mockClear();
+    await act(async () => { fake.urlListener?.({ url: 'squirmy://album/a1' }); });
+    expect(fake.routerDismissAll).toHaveBeenCalledOnce();
+    expect(fake.routerPush).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('switches back to the matching Home page route without pushing a duplicate when another tab is active', async () => {
+  fake.accountStatus = 'signedIn';
+  fake.navState = {
+    key: 'root',
+    index: 0,
+    routes: [{
+      name: '(tabs)',
+      state: {
+        index: 1,
+        routes: [
+          { name: '(home)', state: { index: 1, routes: [{ name: 'index' }, { name: 'album/[id]', params: { id: 'a1' } }] } },
+          { name: '(library)' },
+        ],
+      },
+    }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => { fake.urlListener?.({ url: 'squirmy://album/a1' }); });
+    expect(fake.routerNavigate).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a1' } });
+    expect(fake.routerPush).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('coordinates takePendingURLs and getInitialURL so a cold-start widget link only runs once', async () => {
+  fake.accountStatus = 'signedIn';
+  fake.navState = { key: 'root', index: 0, routes: [{ name: '(tabs)' }] };
+  fake.initialUrl = 'squirmy://album/stale';
+  fake.native.takePendingURLs.mockResolvedValue(['squirmy://album/a99', 'https://ignored.example/x']);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.routerPush).toHaveBeenCalledTimes(1);
+    expect(fake.routerPush).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a99' } });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('does not donate a restored session context when runtime finishes hydrating on cold start', async () => {
+  fake.accountStatus = 'signedIn';
+  fake.runtime = null;
+  fakePlayback.snapshot = {
+    ...fakePlayback.snapshot,
+    connection: 'offline',
+    session: { ...fakePlayback.snapshot.session, context: null },
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.native.donate).not.toHaveBeenCalled();
+
+    // Runtime attaches and hydrates online with the previously restored album context.
+    fake.runtime = {
+      thisDeviceId: 'd1',
+      snapshot: () => fakePlayback.snapshot,
+      subscribe: listener => {
+        fakePlayback.listeners.add(listener);
+        return () => { fakePlayback.listeners.delete(listener); };
+      },
+      positionMs: () => 0,
+      settled: async () => true,
+    };
+    fakePlayback.snapshot = {
+      ...fakePlayback.snapshot,
+      connection: 'online',
+      session: { ...fakePlayback.snapshot.session, context: { type: 'album', id: 'a1', title: 'Restored' } as never },
+    };
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.native.donate).not.toHaveBeenCalled();
+
+    // A subsequent user-triggered context change IS donated.
+    await act(async () => {
+      fakePlayback.snapshot = {
+        ...fakePlayback.snapshot,
+        session: { ...fakePlayback.snapshot.session, context: { type: 'album', id: 'a2', title: 'New Play' } as never },
+      };
+      for (const listener of fakePlayback.listeners) listener();
+    });
+    expect(fake.native.donate).toHaveBeenCalledWith(expect.objectContaining({ id: 'album:a2', title: 'New Play' }));
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('writes fresh live runtime state after a widget button intent before answering iOS (no stale closure)', async () => {
+  fake.native.hasWidgets = true;
+  fake.accountStatus = 'signedIn';
+  const trackSummary: TrackSummary = {
+    id: 't1', mbid: null, title: 'Blue in the Dark', artistCredit: 'Mira Vale', artists: [], durationMs: 102_000,
+    album: { id: 'a1', title: 'Blue Hour', artwork: null } as TrackSummary['album'], disc: null, position: null,
+    availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
+  };
+  fake.tracks.set('t1', trackSummary);
+  fakePlayback.snapshot = {
+    ...fakePlayback.snapshot,
+    session: { ...fakePlayback.snapshot.session, current: { id: 'e1', trackId: 't1', albumId: 'a1', durationMs: 102_000 }, playing: true, positionMs: 10_000 },
+  };
+  fake.actions.pause.mockImplementation(() => {
+    // Mutate runtime snapshot WITHOUT triggering a React re-render yet (just like SessionClient before commit).
+    fakePlayback.snapshot = {
+      ...fakePlayback.snapshot,
+      session: { ...fakePlayback.snapshot.session, playing: false },
+    };
+  });
+  fake.runtime = {
+    thisDeviceId: 'd1',
+    snapshot: () => fakePlayback.snapshot,
+    subscribe: listener => {
+      fakePlayback.listeners.add(listener);
+      return () => { fakePlayback.listeners.delete(listener); };
+    },
+    positionMs: () => fakePlayback.snapshot.session.positionMs,
+    settled: async () => true,
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.setSnapshot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nowPlaying: expect.objectContaining({ playing: true }) }),
+      {},
+    );
+    fake.native.setSnapshot.mockClear();
+
+    await act(async () => {
+      fake.requestListener?.({ id: 'req-1', action: 'pause', payload: {} });
+      await Promise.resolve();
+    });
+    expect(fake.native.setSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ nowPlaying: expect.objectContaining({ playing: false }) }),
+      {},
+    );
+    expect(fake.native.respond).toHaveBeenCalledWith('req-1', {}, null);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('flushes pending widget snapshots when the app enters the background', async () => {
+  fake.native.hasWidgets = true;
+  fake.accountStatus = 'signedIn';
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.native.setSnapshot).not.toHaveBeenCalled();
+
+    // App goes to background before the 400ms debounce timer fires: must flush immediately.
+    await act(async () => {
+      fake.appStateListener?.('background');
+    });
+    expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('inspects nested __root navigation trees for open modals and active Home pages', () => {
+  expect(inspectRootNav({
+    routes: [{
+      name: '__root',
+      state: {
+        index: 1,
+        routes: [
+          { name: '(tabs)', state: { index: 1, routes: [{ name: '(home)', state: { index: 1, routes: [{ name: 'index' }, { name: 'artist/[id]', params: { id: 'r9' } }] } }, { name: '(library)' }] } },
+          { name: 'downloads' },
+        ],
+      },
+    }],
+  })).toEqual({
+    hasOpenModal: true,
+    topModalName: 'downloads',
+    activeTab: '(library)',
+    homeTop: { page: 'artist', id: 'r9' },
+  });
 });

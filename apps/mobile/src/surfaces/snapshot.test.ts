@@ -51,16 +51,28 @@ describe('the widgets’ snapshot', () => {
     const state = input({ home, serverUrl });
     const context = { type: 'album', id: 'a1', title: item.title } as const;
     try {
-      expect(surfaceSnapshot(state).artwork[cover.id + '.jpg']).toBeUndefined();
+      const missing = surfaceSnapshot(state);
+      expect(missing.artwork[cover.id + '.jpg']).toBeUndefined();
+      expect(missing.missingArtwork).toBe(true);
       expect(suggestedMediaItems(state)[0]?.artworkUrl).toBeUndefined();
       expect(donationFor(context, state)?.artworkUrl).toBeUndefined();
       expect(intentItem({ type: 'album', album: item }, serverUrl).artworkUrl).toBeUndefined();
       state.keptArtwork = () => 'file:///downloaded.jpg';
-      expect(surfaceSnapshot(state).artwork[cover.id + '.jpg']).toBe('file:///downloaded.jpg');
+      const kept = surfaceSnapshot(state);
+      expect(kept.artwork[cover.id + '.jpg']).toBe('file:///downloaded.jpg');
+      expect(kept.missingArtwork).toBe(false);
       expect(donationFor(context, state)?.artworkUrl).toBe('file:///downloaded.jpg');
     } finally {
       unregister();
     }
+  });
+
+  it('does not flag missingArtwork for items that legitimately have no cover', () => {
+    const noArtHome: HomeResponse = {
+      sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'liked' }, { kind: 'album', album: { ...album('a1'), artwork: null } }] }],
+    };
+    const out = surfaceSnapshot(input({ home: noArtHome, playing: { current: null, track: undefined, playing: false, positionMs: 0, device: null } }));
+    expect(out.missingArtwork).toBe(false);
   });
 
   it('shows the song playing with its cover, fetched from the server unless the phone keeps it', () => {
@@ -103,6 +115,23 @@ describe('Jump back in for the widget', () => {
     expect(recentItems(undefined)).toEqual([]);
     const many: HomeResponse = { sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: Array.from({ length: 12 }, (_, n) => ({ kind: 'album', album: album(`a${n}`) })) }] };
     expect(recentItems(many)).toHaveLength(8);
+  });
+
+  it('URL-encodes item IDs and deduplicates repeated entries in Jump back in', () => {
+    const withSpecials: HomeResponse = {
+      sections: [{
+        kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
+          { kind: 'album', album: album('sub/album 1#a') },
+          { kind: 'album', album: album('sub/album 1#a') },
+          { kind: 'liked' },
+          { kind: 'liked' },
+        ],
+      }],
+    };
+    expect(recentItems(withSpecials).map(item => ({ id: item.id, link: item.link }))).toEqual([
+      { id: 'album:sub/album 1#a', link: 'album/sub%2Falbum%201%23a' },
+      { id: 'liked', link: 'playlist/liked' },
+    ]);
   });
 });
 

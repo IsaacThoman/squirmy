@@ -69,6 +69,28 @@ describe('the playback controls', () => {
     expect(playing.actions.playPause).toHaveBeenCalledOnce();
   });
 
+  it('waits for playback when next or previous skips while playing, and refuses when nothing is loaded', async () => {
+    const playing = setup({}, { playing: true, hasCurrent: true });
+    await expect(runIntent('next', {}, playing.deps)).resolves.toEqual({ wait: 'playback', result: {} });
+    await expect(runIntent('previous', {}, playing.deps)).resolves.toEqual({ wait: 'playback', result: {} });
+
+    const paused = setup({}, { playing: false, hasCurrent: true });
+    await expect(runIntent('next', {}, paused.deps)).resolves.toEqual({ wait: 'command', result: {} });
+    await expect(runIntent('previous', {}, paused.deps)).resolves.toEqual({ wait: 'command', result: {} });
+
+    const empty = setup({}, { playing: false, hasCurrent: false, hasQueue: false });
+    await expect(runIntent('pause', {}, empty.deps)).rejects.toThrow(intentText.nothingPlaying);
+    await expect(runIntent('next', {}, empty.deps)).rejects.toThrow(intentText.nothingPlaying);
+    await expect(runIntent('previous', {}, empty.deps)).rejects.toThrow(intentText.nothingPlaying);
+    await expect(runIntent('resume', {}, empty.deps)).rejects.toThrow(intentText.nothingPlaying);
+    await expect(runIntent('togglePlayback', {}, empty.deps)).rejects.toThrow(intentText.nothingPlaying);
+
+    // When there is no current entry yet but a queue is loaded, resume is still allowed.
+    const queued = setup({}, { playing: false, hasCurrent: false, hasQueue: true });
+    await expect(runIntent('resume', {}, queued.deps)).resolves.toEqual({ wait: 'playback', result: {} });
+    expect(queued.actions.play).toHaveBeenCalledOnce();
+  });
+
   it('turns down what it does not know', async () => {
     await expect(runIntent('rewind', {}, setup().deps)).rejects.toThrow(intentText.unknown);
   });
@@ -166,6 +188,26 @@ describe('search for Shortcuts and Siri', () => {
     await expect(search('  ', setup().deps)).resolves.toEqual([]);
     const failing = vi.fn(async () => { throw new Error('down'); });
     await expect(search('x', setup({ search: { find: failing } }).deps)).rejects.toThrow(intentText.offline);
+  });
+
+  it('resolves saved mix shortcuts through lookup and ignores malformed IDs', async () => {
+    const mix = {
+      id: 'm1', name: 'Evening Drift', description: 'Daily mix', artworks: [], trackCount: 15, durationMs: 3000,
+      generatedAt: '2026-11-01T00:00:00.000Z', seed: null, liked: false, custom: false, tracks: [],
+    };
+    const albumSpy = vi.fn();
+    const { deps } = setup({ radio: { mix: vi.fn(async () => mix) }, catalog: { album: albumSpy } });
+    const outcome = await runIntent('lookup', { ids: ['mix:m1', 'liked', 'album', 'album:', ':a1'] }, deps);
+    expect(outcome).toEqual({
+      wait: 'none',
+      result: {
+        items: [
+          expect.objectContaining({ id: 'mix:m1', kind: 'mix', title: 'Evening Drift' }),
+          { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' },
+        ],
+      },
+    });
+    expect(albumSpy).not.toHaveBeenCalled();
   });
 });
 
