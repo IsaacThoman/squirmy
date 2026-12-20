@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { defineConfig, type HeadConfig } from 'vitepress'
 
 const repository = 'https://github.com/IsaacThoman/squirmy'
@@ -5,6 +6,8 @@ const repository = 'https://github.com/IsaacThoman/squirmy'
 const rawBase = process.env.DOCS_BASE ?? '/'
 const base = (rawBase.endsWith('/') ? rawBase : `${rawBase}/`).replace(/^\/+/, '/')
 const hostname = process.env.DOCS_HOSTNAME?.replace(/\/$/, '')
+// Docker builds omit .git to keep the context small; VitePress shells out to git when enabled.
+const hasGit = existsSync(new URL('../../.git', import.meta.url))
 
 const sidebar = [
   {
@@ -82,7 +85,7 @@ export default defineConfig({
     'A self-hosted music server with modern apps for iOS, Android, Apple TV, Apple Watch, and web.',
   base,
   cleanUrls: true,
-  lastUpdated: true,
+  lastUpdated: hasGit,
   // Keep internal engineering and design docs in git, out of the public docs site and search.
   srcExclude: [
     'android-design.md',
