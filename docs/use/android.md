@@ -26,7 +26,7 @@ Because Android phones output stereo, **Dolby Atmos** shows **Not supported on t
 
 Tap the download button on an album, playlist, or Liked Songs—or **Download** in a song's menu—to listen offline. Open **Account → Downloads** to view saved music, check storage and active downloads, and set **Download quality**, **Wi-Fi only**, and **Storage limit**.
 
-Choose **Add account** in the account menu to sign in to another account or server. Switch accounts from the same menu; each account keeps its own downloads.
+Choose **Add account** in the account menu to sign in to another account or server. Switch accounts from the same menu, or touch and hold another account and choose **Remove account** to remove it and its local data from the phone; each account keeps its own downloads.
 
 ## TalkBack accessibility
 

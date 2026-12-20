@@ -46,11 +46,41 @@ function confirm(title: string, message: string, action: string, perform: () => 
 }
 
 /**
+ * Asks, then forgets a saved account other than the one in use, with its downloads, streaming
+ * cache and saved library. Shared by Settings → Storage and the account switcher.
+ */
+export function useRemoveAccount(onRemoved?: () => void): (account: AccountChoice) => void {
+  const { accounts, forget } = useAccount();
+  const manager = useDownloadManager();
+  const cache = useStreamingCache();
+  return useCallback((account: AccountChoice) => {
+    if (account.current) return;
+    const title = accountTitle(account);
+    confirm(
+      `Remove ${title} from this ${device}?`,
+      `This ${device} forgets ${title} on ${account.server.name}, with its downloads, streaming cache and saved library. You can sign in again at any time.`,
+      'Remove Account',
+      () => {
+        if (!Platform.isTV) removeAccountDownloads(account.key, downloadFiles().remove);
+        if (cache) cache.forgetAccount(account.key);
+        else removeStreamingCache(account.key);
+        forget(account.key);
+        if (!Platform.isTV) {
+          const current = accounts.find(other => other.current)?.key;
+          if (current) manager?.setOptions({ otherBytes: otherAccountsBytes(downloadUsage(), current) });
+        }
+        onRemoved?.();
+      },
+    );
+  }, [accounts, cache, forget, manager, onRemoved]);
+}
+
+/**
  * Each saved account's downloads and streaming cache on this device, the one in use read
  * live from its managers and the others from the indexes, with removing them.
  */
 export function useAccountStorage(): AccountStorage[] {
-  const { accounts, forget } = useAccount();
+  const { accounts } = useAccount();
   const manager = useDownloadManager();
   const summary = useDownloadsSummary();
   const cache = useStreamingCache();
@@ -62,12 +92,15 @@ export function useAccountStorage(): AccountStorage[] {
     cache: cacheUsage(),
   }), [accounts, version]);
 
+  const refresh = useCallback(() => setVersion(value => value + 1), []);
+  const remove = useRemoveAccount(refresh);
+
   const removed = useCallback(() => {
     const downloads = Platform.isTV ? new Map<string, Usage>() : downloadUsage();
     const current = accounts.find(account => account.current)?.key;
     if (current) manager?.setOptions({ otherBytes: otherAccountsBytes(downloads, current) });
-    setVersion(value => value + 1);
-  }, [accounts, manager]);
+    refresh();
+  }, [accounts, manager, refresh]);
 
   return accounts.map(account => {
     const downloads = account.current ? { bytes: summary?.usedBytes ?? 0, count: summary?.count ?? 0 } : stored.downloads.get(account.key) ?? none;
@@ -83,18 +116,7 @@ export function useAccountStorage(): AccountStorage[] {
         removed();
       },
     );
-    const removeAccount = account.current ? null : () => confirm(
-      `Remove ${title} from this ${device}?`,
-      `This ${device} forgets ${title} on ${account.server.name}, with its downloads, streaming cache and saved library. You can sign in again at any time.`,
-      'Remove Account',
-      () => {
-        if (!Platform.isTV) removeAccountDownloads(account.key, downloadFiles().remove);
-        if (cache) cache.forgetAccount(account.key);
-        else removeStreamingCache(account.key);
-        forget(account.key);
-        removed();
-      },
-    );
+    const removeAccount = account.current ? null : () => remove(account);
     return {
       account, title, downloads, cache: cached,
       downloadsLine: usageLine(downloads), cacheLine: usageLine(cached),

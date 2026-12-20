@@ -44,7 +44,7 @@ Your library stays cached for offline browsing, and **Search** works offline acr
 
 ## Switching accounts and storage
 
-Tap your profile picture in Library to open the account sheet, **Add Account** (on the same or another server), or switch accounts immediately (stops current playback). Each account keeps its own downloads, streaming cache, cached library, pending hearts, and queue.
+Tap your profile picture in Library to open the account sheet, **Add Account** (on the same or another server), switch accounts immediately (stops current playback), or touch and hold another account and choose **Remove Account** to remove it and its local data from the phone. Each account keeps its own downloads, streaming cache, cached library, pending hearts, and queue.
 
 - **Signing out keeps downloads**: **Sign Out** preserves that account's downloads and cache on the phone so signing back in restores them (other accounts cannot see them).
 - **Removing local data**: open **Settings → Storage** to view per-account usage, **Remove Downloads for This Server**, or **Remove Account** on an inactive account. Download and cache limits apply across all accounts combined.
