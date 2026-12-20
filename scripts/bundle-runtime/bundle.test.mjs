@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { copyPostgresTree, findManagedAdapters, removeDanglingLinks, verifyStagedAdapters } from './bundle.mjs'
+import {
+  copyPostgresTree,
+  copyVcRuntimeDlls,
+  findManagedAdapters,
+  isWindowsSystemDll,
+  parsePeImports,
+  removeDanglingLinks,
+  verifyStagedAdapters,
+  verifyWindowsPeDependencies,
+} from './bundle.mjs'
 
 test('Postgres bundle keeps required libraries and leaves out LLVM/JIT', (t) => {
   const temp = mkdtempSync(path.join(tmpdir(), 'squirmy-bundle-'))
@@ -140,4 +149,208 @@ test('links to pruned packages are removed and working links are kept', (t) => {
   assert.equal(existsSync(path.join(modules, 'kept', 'cli.js')), true)
   assert.throws(() => lstatSync(path.join(modules, '.bin', 'pruned')))
   assert.throws(() => lstatSync(path.join(modules, 'nested', 'node_modules', '.bin', 'gone')))
+})
+
+/**
+ * Builds a minimal valid PE32 or PE32+ binary whose Import Directory Table lists `imports`.
+ */
+function buildSyntheticPe({ machine = 0x8664, pe32Plus = true, imports = [] } = {}) {
+  const peOffset = 0x80
+  const optionalHeaderSize = pe32Plus ? 240 : 224
+  const dataDirOffset = peOffset + 24 + (pe32Plus ? 112 : 96)
+  const sectionOffset = peOffset + 24 + optionalHeaderSize
+  const rawDataOffset = 0x400
+  const sectionVa = 0x1000
+
+  const descTableSize = (imports.length + 1) * 20
+  const nameOffsets = []
+  let cursor = descTableSize
+  for (const name of imports) {
+    nameOffsets.push(cursor)
+    cursor += Buffer.byteLength(name, 'ascii') + 1
+  }
+  const sectionSize = Math.max(0x200, Math.ceil(cursor / 0x200) * 0x200)
+  const buf = Buffer.alloc(rawDataOffset + sectionSize)
+
+  // DOS header
+  buf[0] = 0x4d // 'M'
+  buf[1] = 0x5a // 'Z'
+  buf.writeUInt32LE(peOffset, 0x3c)
+
+  // PE signature + COFF header
+  buf.writeUInt32LE(0x00004550, peOffset)
+  buf.writeUInt16LE(machine, peOffset + 4)
+  buf.writeUInt16LE(1, peOffset + 6) // NumberOfSections
+  buf.writeUInt16LE(optionalHeaderSize, peOffset + 20)
+
+  // Optional header
+  buf.writeUInt16LE(pe32Plus ? 0x20b : 0x10b, peOffset + 24)
+  buf.writeUInt32LE(16, dataDirOffset - 4) // NumberOfRvaAndSizes
+  if (imports.length > 0) {
+    buf.writeUInt32LE(sectionVa, dataDirOffset + 8) // Import Table RVA
+    buf.writeUInt32LE(descTableSize, dataDirOffset + 12) // Import Table Size
+  }
+
+  // Single .rdata section header
+  buf.write('.rdata', sectionOffset, 'ascii')
+  buf.writeUInt32LE(cursor, sectionOffset + 8) // VirtualSize
+  buf.writeUInt32LE(sectionVa, sectionOffset + 12) // VirtualAddress
+  buf.writeUInt32LE(sectionSize, sectionOffset + 16) // SizeOfRawData
+  buf.writeUInt32LE(rawDataOffset, sectionOffset + 20) // PointerToRawData
+
+  // Import descriptors + ASCII DLL names
+  for (let i = 0; i < imports.length; i += 1) {
+    const desc = rawDataOffset + i * 20
+    const nameRva = sectionVa + nameOffsets[i]
+    buf.writeUInt32LE(nameRva, desc + 12)
+    buf.writeUInt32LE(sectionVa, desc + 16)
+    buf.write(`${imports[i]}\0`, rawDataOffset + nameOffsets[i], 'ascii')
+  }
+
+  return buf
+}
+
+test('parsePeImports reads PE32 and PE32+ import tables and rejects invalid files', () => {
+  const pe64 = buildSyntheticPe({
+    machine: 0x8664,
+    pe32Plus: true,
+    imports: ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll', 'vcruntime140.dll'],
+  })
+  assert.deepEqual(parsePeImports(pe64), {
+    machine: 0x8664,
+    imports: ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll'],
+  })
+
+  const peArm64 = buildSyntheticPe({
+    machine: 0xaa64,
+    pe32Plus: true,
+    imports: ['KERNEL32.dll', 'VCRUNTIME140.dll'],
+  })
+  assert.deepEqual(parsePeImports(peArm64), {
+    machine: 0xaa64,
+    imports: ['KERNEL32.dll', 'VCRUNTIME140.dll'],
+  })
+
+  const pe32 = buildSyntheticPe({
+    machine: 0x014c,
+    pe32Plus: false,
+    imports: ['KERNEL32.dll', 'WS2_32.dll'],
+  })
+  assert.deepEqual(parsePeImports(pe32), {
+    machine: 0x014c,
+    imports: ['KERNEL32.dll', 'WS2_32.dll'],
+  })
+
+  assert.throws(() => parsePeImports(Buffer.from('not a pe binary')), /missing MZ header/)
+})
+
+test('isWindowsSystemDll distinguishes OS DLLs from MSVC runtime and third-party DLLs', () => {
+  for (const sysDll of [
+    'KERNEL32.dll',
+    'WS2_32.dll',
+    'advapi32.dll',
+    'bcrypt.dll',
+    'api-ms-win-crt-runtime-l1-1-0.dll',
+    'api-ms-win-core-path-l1-1-0.dll',
+  ]) {
+    assert.equal(isWindowsSystemDll(sysDll), true, `${sysDll} should be treated as a Windows system DLL`)
+  }
+  for (const nonSysDll of [
+    'VCRUNTIME140.dll',
+    'VCRUNTIME140_1.dll',
+    'MSVCP140.dll',
+    'concrt140.dll',
+    'libpq.dll',
+    'icuuc79.dll',
+  ]) {
+    assert.equal(isWindowsSystemDll(nonSysDll), false, `${nonSysDll} must not be treated as a Windows system DLL`)
+  }
+})
+
+test('verifyWindowsPeDependencies catches missing MSVC runtime DLLs and passes once staged', (t) => {
+  const outDir = mkdtempSync(path.join(tmpdir(), 'squirmy-pe-verify-'))
+  t.after(() => rmSync(outDir, { recursive: true, force: true }))
+
+  const writePe = (relPath, imports) => {
+    const full = path.join(outDir, relPath)
+    mkdirSync(path.dirname(full), { recursive: true })
+    writeFileSync(full, buildSyntheticPe({ imports }))
+  }
+
+  writePe('bin/node.exe', ['KERNEL32.dll', 'WS2_32.dll', 'CRYPT32.dll'])
+  writePe('postgres/bin/initdb.exe', ['KERNEL32.dll', 'VCRUNTIME140.dll', 'api-ms-win-crt-runtime-l1-1-0.dll'])
+  writePe('postgres/bin/postgres.exe', ['KERNEL32.dll', 'VCRUNTIME140.dll', 'icuuc79.dll'])
+  writePe('postgres/bin/icuuc79.dll', ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll'])
+  writePe('postgres/lib/pg_trgm.dll', ['KERNEL32.dll', 'VCRUNTIME140.dll', 'postgres.exe'])
+
+  assert.throws(
+    () => verifyWindowsPeDependencies(outDir),
+    (err) => {
+      assert.match(err.message, /Windows PE dependency check failed/)
+      assert.match(err.message, /VCRUNTIME140\.dll/)
+      assert.match(err.message, /VCRUNTIME140_1\.dll/)
+      assert.match(err.message, /MSVCP140\.dll/)
+      return true
+    },
+  )
+
+  // Stage the MSVC runtime DLLs in lowercase to verify case-insensitive lookup.
+  writePe('postgres/bin/vcruntime140.dll', ['KERNEL32.dll', 'api-ms-win-crt-runtime-l1-1-0.dll'])
+  writePe('postgres/bin/vcruntime140_1.dll', ['KERNEL32.dll', 'VCRUNTIME140.dll'])
+  writePe('postgres/bin/msvcp140.dll', ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'])
+
+  const result = verifyWindowsPeDependencies(outDir)
+  assert.equal(result.checkedCount, 8)
+
+  // Missing non-system import in runtime/bin/ should also fail verification.
+  writePe('bin/node.exe', ['KERNEL32.dll', 'VCRUNTIME140.dll'])
+  assert.throws(() => verifyWindowsPeDependencies(outDir), /VCRUNTIME140\.dll.*bin\/node\.exe/)
+})
+
+test('copyVcRuntimeDlls stages pinned DLLs and refuses debug_nonredist or missing files', (t) => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'squirmy-vcrt-'))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+
+  const archiveDir = path.join(temp, 'archive')
+  const dstDir = path.join(temp, 'out')
+  const dllDir = 'Contents/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT'
+  for (const name of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll']) {
+    const file = path.join(archiveDir, dllDir, name)
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, name)
+  }
+
+  copyVcRuntimeDlls(archiveDir, dstDir, {
+    dllDir,
+    dlls: ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'],
+  })
+  for (const name of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll']) {
+    assert.equal(existsSync(path.join(dstDir, name)), true)
+  }
+
+  assert.throws(
+    () => copyVcRuntimeDlls(archiveDir, dstDir, { dllDir: 'Contents/debug_nonredist/x64', dlls: ['vcruntime140d.dll'] }),
+    /debug_nonredist/,
+  )
+  assert.throws(
+    () => copyVcRuntimeDlls(archiveDir, dstDir, { dllDir: '../escape', dlls: ['vcruntime140.dll'] }),
+    /escapes archive root/,
+  )
+  assert.throws(
+    () => copyVcRuntimeDlls(archiveDir, dstDir, { dllDir, dlls: ['missing.dll'] }),
+    /Required MSVC runtime DLL missing/,
+  )
+})
+
+test('versions.json pins SHA-256 verified vcruntime packages for windows-x64 and windows-arm64', () => {
+  const versions = JSON.parse(readFileSync(new URL('./versions.json', import.meta.url), 'utf8'))
+  assert.ok(versions.vcruntime?.version)
+  for (const target of ['windows-x64', 'windows-arm64']) {
+    const spec = versions.vcruntime.targets[target]
+    assert.ok(spec, `vcruntime target missing for ${target}`)
+    assert.match(spec.url, /^https:\/\/download\.visualstudio\.microsoft\.com\//)
+    assert.match(spec.sha256, /^[a-f0-9]{64}$/)
+    assert.doesNotMatch(spec.dllDir, /debug_nonredist/i)
+    assert.deepEqual(spec.dlls, ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'])
+  }
 })

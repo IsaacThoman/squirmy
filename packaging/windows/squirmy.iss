@@ -61,10 +61,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "autostart"; Description: "Start Squirmy automatically when I sign in"; GroupDescription: "Startup:"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "firewall"; Description: "Allow Squirmy through Windows Defender Firewall on private networks (requires administrator)"; GroupDescription: "Networking:"; Flags: unchecked; Check: IsAdminInstallMode
+Name: "firewall"; Description: "Allow Squirmy through Windows Defender Firewall on private networks"; GroupDescription: "Networking:"; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#TrayBinary}"; DestDir: "{app}"; DestName: "squirmy-tray.exe"; Flags: ignoreversion
+; Includes bundled Node.js, FFmpeg, fpcalc, PostgreSQL, and app-local MSVC runtime DLLs under runtime\postgres\bin\.
 Source: "{#RuntimeDir}\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -76,11 +77,13 @@ Name: "{autodesktop}\Squirmy"; Filename: "{app}\squirmy-tray.exe"; WorkingDir: "
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Squirmy"; ValueData: """{app}\squirmy-tray.exe"" --no-open"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Squirmy Music Server"" dir=in action=allow program=""{app}\runtime\bin\node.exe"" profile=private enable=yes"; Flags: runhidden waituntilterminated; Tasks: firewall
+; Replace any existing rule so upgrades do not accumulate duplicate Windows Firewall entries.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Squirmy Music Server"""; Flags: runhidden waituntilterminated; Tasks: firewall; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Squirmy Music Server"" dir=in action=allow program=""{app}\runtime\bin\node.exe"" profile=private enable=yes"; Flags: runhidden waituntilterminated; Tasks: firewall; Check: IsAdminInstallMode
 Filename: "{app}\squirmy-tray.exe"; Description: "Launch Squirmy"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Squirmy Music Server"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Squirmy Music Server"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"; Check: IsAdminInstallMode
 
 [Code]
 procedure StopRunningSquirmy();

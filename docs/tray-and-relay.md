@@ -40,8 +40,8 @@ packages/relay-go/
   client.go             persistent outbound tunnel client with jittered backoff and raw TCP splice
 
 scripts/bundle-runtime/
-  versions.json         pinned versions & SHA-256 digests (Node 24.23.0, PG 17.12.0 via theseus-rs/postgresql-binaries, FFmpeg 9.1, fpcalc 1.6.2)
-  bundle.mjs            assembles a self-contained runtime tree (bin/, postgres/, app/ with managed adapters, LICENSES/)
+  versions.json         pinned versions & SHA-256 digests (Node 24.23.0, PG 17.12.0 via theseus-rs/postgresql-binaries, FFmpeg 9.1, fpcalc 1.6.2, Windows MSVC 14.44 CRT DLLs)
+  bundle.mjs            assembles a self-contained runtime tree (bin/, postgres/, app/ with managed adapters, LICENSES/) and verifies Windows PE DLL dependencies
   sign-manifest.mjs     keypair generator, manifest.json + manifest.json.sig + manifest-envelope.json signer/verifier
 
 packaging/
@@ -209,12 +209,14 @@ Each connected tunnel owns a dedicated `httputil.ReverseProxy` whose `http.Trans
 ```
 <runtime>/
   bin/               node, ffmpeg, ffprobe, fpcalc
-  postgres/          bin/, lib/ (with pg_trgm & plpgsql), share/
+  postgres/          bin/ (plus app-local MSVC runtime DLLs on Windows), lib/ (with pg_trgm & plpgsql), share/
   app/               compiled server, Drizzle migrations, web dist, pruned node_modules
     adapters/        one folder per managed adapter, plus the packages in adapters/ they import
   LICENSES/          SQUIRMY-GPL-3.0.txt, THIRD-PARTY-NOTICES.txt
   runtime-meta.json  version, target, nodeVersion, pgVersion, createdAt
 ```
+
+On Windows (`windows-x64` and `windows-arm64`), `bundle.mjs` also stages Microsoft's pinned Visual C++ 14.44 redistributable CRT DLLs (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`) into `postgres/bin/` so embedded PostgreSQL runs on a clean Windows 11 installation without a separate Visual C++ Redistributable install, and verifies the PE import tables of all staged `.exe` and `.dll` files before completing.
 
 A folder in the repository's `adapters/` is bundled when it has an `adapter.json` (see [Managed adapters](#managed-adapters)); the mock adapter has none and is left out. Each is staged at `app/adapters/<folder>/` with its compiled `dist/`, `package.json` and `adapter.json`. A package in `adapters/` that a managed adapter depends on, such as `@squirmy/provider-kit` in `adapters/kit`, is staged the same way without a manifest and linked from `app/node_modules`, so Node resolves an adapter's imports from `app/node_modules` like the server's. The bundler fails on a manifest the tray would refuse, and after staging it checks, for every target, that each adapter's entry exists and each of its dependencies resolves. It also removes the `node_modules/.bin` links that pruning left pointing at nothing, because the release archive must not contain links.
 
