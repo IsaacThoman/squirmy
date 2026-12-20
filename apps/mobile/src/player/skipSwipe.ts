@@ -48,11 +48,16 @@ export function rubberBand(offset: number, limit?: number): number {
  * Where the pages sit for a finger `translationX` along: they follow it, up to
  * a whole page (`width`), towards a song there is; towards none they only give a little.
  */
-export function swipeOffset(translationX: number, width: number, canNext: boolean, canPrevious: boolean): number {
+export function swipeOffset(translationX: number, width: number, canNext: boolean, canPrevious: boolean, start = 0): number {
   'worklet';
-  const open = translationX < 0 ? canNext : canPrevious;
-  if (!open) return rubberBand(translationX);
-  return Math.max(-width, Math.min(width, translationX));
+  const offset = start + translationX;
+  const open = offset < 0 ? canNext : canPrevious;
+  if (open) return Math.max(-width, Math.min(width, offset));
+  // A grabbed spring or slide already has a visible offset. Resist only a further pull
+  // past that point, letting the finger freely drag the page back to centre.
+  const edge = offset < 0 ? Math.min(0, start) : Math.max(0, start);
+  if (Math.abs(offset) <= Math.abs(edge)) return offset;
+  return edge + rubberBand(offset - edge, rubberBandLimit - Math.abs(edge));
 }
 
 type Entries = Pick<SessionState, 'current' | 'repeat' | 'autoplay' | 'fromManual'>

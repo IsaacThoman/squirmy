@@ -1,4 +1,4 @@
-import { Button, HStack, NavigationLink, Section, Text } from '@expo/ui/swift-ui';
+import { Button, HStack, Section, Text } from '@expo/ui/swift-ui';
 import { accessibilityAddTraits, accessibilityLabel, background, disabled, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import { parametricResponseDb } from '@squirmy/client-core';
 import { isParametricEqualizerProfile, type EqualizerProfile } from '@squirmy/contracts';
@@ -13,7 +13,7 @@ import {
 import {
   activeDevice, forgetOutput, saveOutput, setDefaultEqualizer, setStoredEqualizer, storedEqualizer, useEqualizerState, type OutputPort,
 } from '../player/engine/equalizerStore';
-import { SheetPage, SheetRowLabel, useSheetNavigation } from '../SheetStack';
+import { SheetLink, SheetPage, SheetRowLabel, useSheetNavigation } from '../SheetStack';
 import { SheetAction, SheetPickerRow } from '../SheetUI';
 import { useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
@@ -49,9 +49,8 @@ export function equalizerPage(page: string) {
 export function EqualizerLink() {
   const state = useEqualizerState();
   const device = activeDevice(state);
-  return <NavigationLink value="settings/equalizer">
-    <SheetRowLabel title="Equalizer" icon="slider.horizontal.3" value={equalizerLabel(storedEqualizer(), state.profiles)} subtitle={device?.name} />
-  </NavigationLink>;
+  return <SheetLink page="settings/equalizer" title="Equalizer" icon="slider.horizontal.3"
+    value={equalizerLabel(storedEqualizer(), state.profiles)} subtitle={device?.name} />;
 }
 
 function EqualizerPage() {
@@ -68,14 +67,12 @@ function EqualizerPage() {
   const create = () => push('eq-profile/new');
   const custom = active === 'custom';
   return <SheetPage title="Equalizer" header={custom ? <Curve pinned bands={setting.custom.bandsDb} /> : null} trailing={
-    <Button onPress={create} modifiers={[accessibilityLabel('New Profile')]}><Symbol name="plus" color={colors.accent} size={19} /></Button>
+    <Button onPress={create} modifiers={[accessibilityLabel('New Profile')]}><Symbol name="plus" color={colors.text} size={19} /></Button>
   }>
     <Section title="Current Output" footer={port && !device
       ? <Footer>Save this output to give it its own EQ. Other outputs use the default.</Footer> : undefined}>
-      {current && <NavigationLink value={`eq-output/${current.uid}`}>
-        <SheetRowLabel title={current.name} subtitle={device ? 'Edit Device' : 'Save Device'}
-          cover={<Badge icon={current.icon} color={device?.color ?? colors.muted} />} />
-      </NavigationLink>}
+      {current && <SheetLink page={`eq-output/${current.uid}`} title={current.name} subtitle={device ? 'Edit Device' : 'Save Device'}
+        cover={<Badge icon={current.icon} color={device?.color ?? colors.muted} />} />}
       {!custom && <OutputCurve setting={setting} profiles={profiles} />}
       <SheetPickerRow label={device ? 'Device EQ' : 'Default EQ'} value={active} options={equalizerChoices(profiles)}
         onChange={value => setStoredEqualizer(chooseEqualizer(setting, value))} />
@@ -106,9 +103,8 @@ function EqualizerPage() {
     {devices.length > 0 && <Section title="Other Outputs" footer={<Footer>Unsaved outputs use the default EQ.</Footer>}>
       {device && <SheetPickerRow label="Default EQ" options={equalizerChoices(profiles)} value={fallback.profileId ?? fallback.preset}
         onChange={value => setDefaultEqualizer(chooseEqualizer(fallback, value))} />}
-      {other.map(d => <NavigationLink key={d.uid} value={`eq-output/${d.uid}`}>
-        <SheetRowLabel title={d.name} subtitle={equalizerLabel(d.setting, profiles)} cover={<Badge icon={d.icon} color={d.color} />} />
-      </NavigationLink>)}
+      {other.map(d => <SheetLink key={d.uid} page={`eq-output/${d.uid}`} title={d.name} subtitle={equalizerLabel(d.setting, profiles)}
+        cover={<Badge icon={d.icon} color={d.color} />} />)}
     </Section>}
   </SheetPage>;
 }

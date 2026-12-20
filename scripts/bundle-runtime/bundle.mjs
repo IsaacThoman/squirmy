@@ -219,7 +219,7 @@ function extractArchive(archivePath, destDir) {
     run('tar', ['-xJf', archivePath, '-C', destDir])
     return
   }
-  if (lower.endsWith('.zip') || lower.endsWith('.jar')) {
+  if (lower.endsWith('.zip') || lower.endsWith('.jar') || lower.endsWith('.vsix')) {
     if (process.platform === 'win32') {
       const tarRes = spawnSync('tar', ['-xf', archivePath, '-C', destDir], { stdio: 'inherit' })
       if (tarRes.status === 0) return
@@ -420,6 +420,289 @@ export function copyPostgresTree(srcRoot, outPgDir, targetInfo, options = {}) {
   }
 }
 
+/**
+ * Standard DLLs present in System32 on a stock Windows 10/11 installation.
+ * MSVC C/C++ runtime DLLs (vcruntime140*.dll, msvcp140*.dll, concrt140.dll, etc.)
+ * are deliberately excluded so bundling fails if any binary imports them without
+ * shipping them alongside the executable.
+ */
+const WINDOWS_SYSTEM_DLLS = new Set([
+  'advapi32.dll',
+  'avicap32.dll',
+  'avrt.dll',
+  'bcrypt.dll',
+  'bcryptprimitives.dll',
+  'cfgmgr32.dll',
+  'comctl32.dll',
+  'comdlg32.dll',
+  'crypt32.dll',
+  'd2d1.dll',
+  'dbghelp.dll',
+  'dnsapi.dll',
+  'dwrite.dll',
+  'gdi32.dll',
+  'imm32.dll',
+  'iphlpapi.dll',
+  'kernel32.dll',
+  'kernelbase.dll',
+  'msimg32.dll',
+  'msvcrt.dll',
+  'ncrypt.dll',
+  'netapi32.dll',
+  'normaliz.dll',
+  'ntdll.dll',
+  'ole32.dll',
+  'oleaut32.dll',
+  'powrprof.dll',
+  'psapi.dll',
+  'rpcrt4.dll',
+  'secur32.dll',
+  'setupapi.dll',
+  'shell32.dll',
+  'shlwapi.dll',
+  'ucrtbase.dll',
+  'user32.dll',
+  'userenv.dll',
+  'usp10.dll',
+  'uxtheme.dll',
+  'version.dll',
+  'winhttp.dll',
+  'winmm.dll',
+  'winspool.drv',
+  'wintrust.dll',
+  'wldap32.dll',
+  'ws2_32.dll',
+  'wsock32.dll',
+])
+
+const WINDOWS_API_SET_DLL = /^(?:api|ext)-ms-win-(?:core|crt|downlevel|eventing|security|service|shcore)-/
+
+export function isWindowsSystemDll(dllName) {
+  const lower = dllName.toLowerCase()
+  return WINDOWS_SYSTEM_DLLS.has(lower) || WINDOWS_API_SET_DLL.test(lower)
+}
+
+/**
+ * Reads the standard PE Import Directory Table (DataDirectory[1]) from a Windows
+ * PE32 or PE32+ binary without external tools.
+ */
+export function parsePeImports(filePathOrBuffer) {
+  const buf = typeof filePathOrBuffer === 'string' ? readFileSync(filePathOrBuffer) : Buffer.from(filePathOrBuffer)
+  const label = typeof filePathOrBuffer === 'string' ? filePathOrBuffer : '<buffer>'
+
+  if (buf.length < 64 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+    throw new Error(`Not a valid PE binary (missing MZ header): ${label}`)
+  }
+  const peOffset = buf.readUInt32LE(0x3c)
+  if (peOffset + 24 > buf.length || buf.readUInt32LE(peOffset) !== 0x00004550) {
+    throw new Error(`Not a valid PE binary (missing PE signature): ${label}`)
+  }
+
+  const machine = buf.readUInt16LE(peOffset + 4)
+  const numSections = buf.readUInt16LE(peOffset + 6)
+  const optionalHeaderSize = buf.readUInt16LE(peOffset + 20)
+  const optionalHeaderOffset = peOffset + 24
+  if (optionalHeaderOffset + optionalHeaderSize > buf.length || optionalHeaderSize < 2) {
+    throw new Error(`Truncated PE optional header: ${label}`)
+  }
+
+  const magic = buf.readUInt16LE(optionalHeaderOffset)
+  let dataDirOffset
+  if (magic === 0x20b) {
+    // PE32+ (x64, ARM64)
+    dataDirOffset = optionalHeaderOffset + 112
+  } else if (magic === 0x10b) {
+    // PE32 (x86)
+    dataDirOffset = optionalHeaderOffset + 96
+  } else {
+    throw new Error(`Unsupported PE optional header magic 0x${magic.toString(16)}: ${label}`)
+  }
+
+  if (dataDirOffset > optionalHeaderOffset + optionalHeaderSize) {
+    throw new Error(`Truncated PE data directories: ${label}`)
+  }
+
+  const numRvaAndSizes = buf.readUInt32LE(dataDirOffset - 4)
+  const sectionsOffset = optionalHeaderOffset + optionalHeaderSize
+  if (sectionsOffset + numSections * 40 > buf.length) {
+    throw new Error(`Truncated PE section table: ${label}`)
+  }
+
+  const sections = []
+  for (let i = 0; i < numSections; i += 1) {
+    const off = sectionsOffset + i * 40
+    sections.push({
+      virtualSize: buf.readUInt32LE(off + 8),
+      virtualAddress: buf.readUInt32LE(off + 12),
+      sizeOfRawData: buf.readUInt32LE(off + 16),
+      pointerToRawData: buf.readUInt32LE(off + 20),
+    })
+  }
+
+  const rvaToOffset = (rva) => {
+    for (const section of sections) {
+      const span = Math.max(section.virtualSize, section.sizeOfRawData)
+      if (rva >= section.virtualAddress && rva < section.virtualAddress + span) {
+        const delta = rva - section.virtualAddress
+        if (delta < section.sizeOfRawData) {
+          const offset = section.pointerToRawData + delta
+          return offset < buf.length ? offset : -1
+        }
+      }
+    }
+    return -1
+  }
+
+  const readCString = (offset) => {
+    if (offset < 0 || offset >= buf.length) return null
+    let end = offset
+    while (end < buf.length && buf[end] !== 0) {
+      end += 1
+    }
+    return buf.subarray(offset, end).toString('ascii')
+  }
+
+  const imports = []
+  const seen = new Set()
+  if (numRvaAndSizes > 1 && dataDirOffset + 16 <= optionalHeaderOffset + optionalHeaderSize) {
+    const importTableRva = buf.readUInt32LE(dataDirOffset + 8)
+    if (importTableRva !== 0) {
+      let descOffset = rvaToOffset(importTableRva)
+      if (descOffset < 0) {
+        throw new Error(`Unmapped PE import directory RVA 0x${importTableRva.toString(16)}: ${label}`)
+      }
+      while (descOffset + 20 <= buf.length) {
+        const originalFirstThunk = buf.readUInt32LE(descOffset)
+        const nameRva = buf.readUInt32LE(descOffset + 12)
+        const firstThunk = buf.readUInt32LE(descOffset + 16)
+        if (originalFirstThunk === 0 && nameRva === 0 && firstThunk === 0) break
+        const name = readCString(rvaToOffset(nameRva))
+        if (name) {
+          const key = name.toLowerCase()
+          if (!seen.has(key)) {
+            seen.add(key)
+            imports.push(name)
+          }
+        }
+        descOffset += 20
+      }
+    }
+  }
+
+  return { machine, imports }
+}
+
+export function copyVcRuntimeDlls(extractDir, dstBinDir, spec) {
+  if (!spec?.dllDir || !Array.isArray(spec.dlls) || spec.dlls.length === 0) {
+    throw new Error('Invalid vcruntime specification: dllDir and dlls are required')
+  }
+  if (/debug_nonredist/i.test(spec.dllDir)) {
+    throw new Error(`Refusing to copy debug_nonredist CRT DLLs from ${spec.dllDir}`)
+  }
+  const srcDir = path.resolve(extractDir, ...spec.dllDir.split('/'))
+  const rel = path.relative(extractDir, srcDir)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`vcruntime dllDir escapes archive root: ${spec.dllDir}`)
+  }
+  mkdirSync(dstBinDir, { recursive: true })
+  for (const dllName of spec.dlls) {
+    const src = path.join(srcDir, dllName)
+    if (!existsSync(src)) {
+      throw new Error(`Required MSVC runtime DLL missing from archive: ${spec.dllDir}/${dllName}`)
+    }
+    copyFileSync(src, path.join(dstBinDir, dllName))
+  }
+}
+
+function collectPeFiles(dir, recursive = false) {
+  if (!existsSync(dir)) return []
+  const files = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (recursive) {
+        files.push(...collectPeFiles(full, true))
+      }
+    } else if (/\.(?:exe|dll)$/i.test(entry.name)) {
+      files.push(full)
+    }
+  }
+  return files
+}
+
+/**
+ * Verifies that every staged Windows executable and DLL in runtime/bin and
+ * runtime/postgres/{bin,lib} only imports Windows system DLLs or DLLs present
+ * in its runtime search directory.
+ */
+export function verifyWindowsPeDependencies(outDir) {
+  const runtimeBinDir = path.join(outDir, 'bin')
+  const pgBinDir = path.join(outDir, 'postgres', 'bin')
+  const pgLibDir = path.join(outDir, 'postgres', 'lib')
+
+  const pgBinFiles = collectPeFiles(pgBinDir, false)
+  if (!pgBinFiles.some((f) => f.toLowerCase().endsWith('.exe'))) {
+    throw new Error(`No Windows PostgreSQL executables found in ${pgBinDir}`)
+  }
+
+  const pgBinDlls = new Set(
+    pgBinFiles.filter((f) => f.toLowerCase().endsWith('.dll')).map((f) => path.basename(f).toLowerCase()),
+  )
+  const pgLibFiles = collectPeFiles(pgLibDir, true)
+  // Extension DLLs in postgres/lib/ are loaded by postgres.exe and import symbols exported by it.
+  const pgHostExe = pgBinFiles
+    .map((f) => path.basename(f).toLowerCase())
+    .filter((name) => name === 'postgres.exe')
+  const pgLibDlls = new Set([
+    ...pgBinDlls,
+    ...pgHostExe,
+    ...pgLibFiles.filter((f) => f.toLowerCase().endsWith('.dll')).map((f) => path.basename(f).toLowerCase()),
+  ])
+  const runtimeBinFiles = collectPeFiles(runtimeBinDir, false)
+  const runtimeBinDlls = new Set(
+    runtimeBinFiles.filter((f) => f.toLowerCase().endsWith('.dll')).map((f) => path.basename(f).toLowerCase()),
+  )
+
+  const missingByDll = new Map()
+  const groups = [
+    { files: pgBinFiles, availableDlls: pgBinDlls },
+    { files: pgLibFiles, availableDlls: pgLibDlls },
+    { files: runtimeBinFiles, availableDlls: runtimeBinDlls },
+  ]
+
+  let checkedCount = 0
+  for (const { files, availableDlls } of groups) {
+    for (const file of files) {
+      const { imports } = parsePeImports(file)
+      checkedCount += 1
+      for (const imp of imports) {
+        if (isWindowsSystemDll(imp)) continue
+        const key = imp.toLowerCase()
+        if (availableDlls.has(key)) continue
+        if (!missingByDll.has(key)) {
+          missingByDll.set(key, { name: imp, importers: [] })
+        }
+        missingByDll.get(key).importers.push(path.relative(outDir, file).replaceAll('\\', '/'))
+      }
+    }
+  }
+
+  if (missingByDll.size > 0) {
+    const details = [...missingByDll.values()]
+      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+      .map(({ name, importers }) => {
+        const sorted = [...new Set(importers)].sort()
+        const shown = sorted.slice(0, 6).join(', ')
+        const extra = sorted.length > 6 ? ` (+${sorted.length - 6} more)` : ''
+        return `  - ${name} (imported by ${shown}${extra})`
+      })
+      .join('\n')
+    throw new Error(`Windows PE dependency check failed; missing non-system DLLs:\n${details}`)
+  }
+
+  return { checkedCount }
+}
+
 function detectLocalPostgres() {
   const pgConfig = which('pg_config')
   if (pgConfig) {
@@ -592,8 +875,26 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
       const pgSrcRoot = path.dirname(path.dirname(initdbPath))
       copyPostgresTree(pgSrcRoot, pgOutDir, targetInfo)
     }
+
+    // 5. Microsoft Visual C++ runtime DLLs required by Windows PostgreSQL binaries
+    if (targetInfo.windows) {
+      const vcSpec = versions.vcruntime?.targets?.[target]
+      if (!vcSpec) {
+        throw new Error(`Missing vcruntime target specification for ${target} in versions.json`)
+      }
+      const vcArchive = await downloadCached(vcSpec, cacheDir)
+      const vcExtractDir = path.join(workDir, 'vcruntime')
+      extractArchive(vcArchive, vcExtractDir)
+      copyVcRuntimeDlls(vcExtractDir, path.join(pgOutDir, 'bin'), vcSpec)
+      console.log(`  [vcruntime] staged ${vcSpec.dlls.join(', ')} (${versions.vcruntime.version}) into postgres/bin`)
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true })
+  }
+
+  if (targetInfo.windows) {
+    const { checkedCount } = verifyWindowsPeDependencies(outDir)
+    console.log(`  [verify] checked Windows PE imports across ${checkedCount} binaries (0 missing DLLs)`)
   }
 
   return { nodeVersion: detectedNodeVersion, pgVersion: detectedPgVersion }
@@ -873,7 +1174,7 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
   rmSync(path.join(appDir, 'apps', 'web', 'package.json'), { force: true })
 }
 
-function stageLicenses(outDir, versions) {
+function stageLicenses(outDir, versions, targetInfo) {
   const licensesDir = path.join(outDir, 'LICENSES')
   mkdirSync(licensesDir, { recursive: true })
 
@@ -881,6 +1182,17 @@ function stageLicenses(outDir, versions) {
   if (existsSync(repoLicense)) {
     copyFileSync(repoLicense, path.join(licensesDir, 'SQUIRMY-GPL-3.0.txt'))
   }
+
+  const vcRuntimeNotice =
+    targetInfo?.windows && versions.vcruntime
+      ? `
+6. Microsoft Visual C++ Redistributable Runtime Libraries (${versions.vcruntime.version})
+   License: Microsoft Software License Terms for Microsoft Visual Studio (Redistributable Code)
+   Homepage: https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
+   Redistributable DLLs (${(versions.vcruntime.targets?.[targetInfo.target]?.dlls ?? ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll']).join(', ')})
+   bundled alongside PostgreSQL for app-local execution on Windows.
+`
+      : ''
 
   const notices = `Squirmy Desktop Runtime - Third-Party Notices
 =============================================
@@ -914,7 +1226,7 @@ This runtime bundle redistributes the following third-party software:
    License texts for bundled npm packages are preserved inside their respective
    package directories under app/node_modules/. The adapters under app/adapters/
    are part of Squirmy and carry its license.
-`
+${vcRuntimeNotice}`
   writeFileSync(path.join(licensesDir, 'THIRD-PARTY-NOTICES.txt'), notices, 'utf8')
 }
 
@@ -981,7 +1293,7 @@ async function main() {
   })
 
   stageApp({ target, targetInfo, outDir, skipBuild: Boolean(values['skip-build']) })
-  stageLicenses(outDir, versions)
+  stageLicenses(outDir, versions, { ...targetInfo, target })
 
   const meta = {
     version,

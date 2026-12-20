@@ -9,7 +9,7 @@ struct DownloadsLiveActivity: Widget {
       DownloadBanner(state: context.state, stale: context.isStale)
         .padding(16)
         .activitySystemActionForegroundColor(.primary)
-        .widgetURL(WidgetLinks.downloads)
+        .widgetURL(WidgetLinks.downloads ?? WidgetLinks.home)
     } dynamicIsland: { context in
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
@@ -26,13 +26,18 @@ struct DownloadsLiveActivity: Widget {
           }
         }
       } compactLeading: {
-        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+        Image(systemName: context.state.finished ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+          .foregroundStyle(.tint)
       } compactTrailing: {
         Text(count(context.state)).font(.caption2.monospacedDigit())
       } minimal: {
-        ProgressView(value: fraction(context.state)).progressViewStyle(.circular).tint(.accentColor)
+        Gauge(value: fraction(context.state), in: 0...1) {
+          Image(systemName: context.state.finished ? "checkmark" : "arrow.down")
+        }
+        .gaugeStyle(.accessoryCircularCapacity)
+        .tint(.accentColor)
       }
-      .widgetURL(WidgetLinks.downloads)
+      .widgetURL(WidgetLinks.downloads ?? WidgetLinks.home)
     }
   }
 }
@@ -53,6 +58,7 @@ private struct DownloadBanner: View {
         }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private var detail: String {
@@ -62,7 +68,7 @@ private struct DownloadBanner: View {
 }
 
 private func fraction(_ state: DownloadActivityAttributes.ContentState) -> Double {
-  state.total > 0 ? min(1, Double(state.done) / Double(state.total)) : 0
+  state.total > 0 ? max(0, min(1, Double(state.done) / Double(state.total))) : 0
 }
 
 private func count(_ state: DownloadActivityAttributes.ContentState) -> String {

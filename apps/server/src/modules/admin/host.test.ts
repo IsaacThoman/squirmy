@@ -267,6 +267,11 @@ describe('admin host supervisor proxy', () => {
         res.end(Buffer.from('fake-backup-archive-bytes'))
         return
       }
+      if (method === 'DELETE' && pathname.startsWith('/api/backups/')) {
+        res.writeHead(204)
+        res.end()
+        return
+      }
       if (method === 'POST' && pathname === '/api/restore') {
         restoredPayload = body
         writeJson(res, 200, { ok: true, metadata: { formatVersion: 1 }, status: makeMockSnapshot() })
@@ -407,6 +412,7 @@ describe('admin host supervisor proxy', () => {
         { method: 'PATCH' as const, url: `${API_PREFIX}/admin/host/config`, payload: { bindLan: false } },
         { method: 'POST' as const, url: `${API_PREFIX}/admin/host/restart` },
         { method: 'GET' as const, url: `${API_PREFIX}/admin/host/backups` },
+        { method: 'DELETE' as const, url: `${API_PREFIX}/admin/host/backups/squirmy-backup-20261208-010000.tar.gz` },
         { method: 'GET' as const, url: `${API_PREFIX}/admin/host/logs` },
       ]) {
         const res = await app.inject(req)
@@ -424,6 +430,7 @@ describe('admin host supervisor proxy', () => {
     try {
       expect((await app.inject({ method: 'GET', url: `${API_PREFIX}/admin/connect` })).statusCode).toBe(403)
       expect((await app.inject({ method: 'GET', url: `${API_PREFIX}/admin/host/status` })).statusCode).toBe(403)
+      expect((await app.inject({ method: 'DELETE', url: `${API_PREFIX}/admin/host/backups/squirmy-backup-20261208-010000.tar.gz` })).statusCode).toBe(403)
     } finally {
       await app.close()
     }
@@ -524,6 +531,15 @@ describe('admin host supervisor proxy', () => {
       const badNameRes = await app.inject({ method: 'GET', url: `${API_PREFIX}/admin/host/backups/..%2Fsecret.tar.gz` })
       expect(badNameRes.statusCode).toBe(400)
       expect(badNameRes.json().error.code).toBe('invalid_backup_name')
+
+      const deleteBackupRes = await app.inject({ method: 'DELETE', url: `${API_PREFIX}/admin/host/backups/squirmy-backup-20261208-010000.tar.gz` })
+      expect(deleteBackupRes.statusCode).toBe(200)
+      expect(Ok.parse(deleteBackupRes.json())).toEqual({ ok: true })
+      expect(recorded.some((call) => call.method === 'DELETE' && call.url === '/api/backups/squirmy-backup-20261208-010000.tar.gz')).toBe(true)
+
+      const badDeleteRes = await app.inject({ method: 'DELETE', url: `${API_PREFIX}/admin/host/backups/..%2Fsecret.tar.gz` })
+      expect(badDeleteRes.statusCode).toBe(400)
+      expect(badDeleteRes.json().error.code).toBe('invalid_backup_name')
 
       const archive = Buffer.from('gzip-archive-contents-123')
       const mp = multipartUpload('file', 'restore.tar.gz', archive)

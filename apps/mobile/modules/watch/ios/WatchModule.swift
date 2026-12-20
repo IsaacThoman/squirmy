@@ -1,13 +1,16 @@
 import ExpoModulesCore
 import UIKit
 
-/// Activates WatchConnectivity as the app launches, so a watch's message that launched it in the background is heard.
+/// Activates WatchConnectivity early when iOS launched the app in the background for a watch message.
+/// Foreground cold launches defer activation until JavaScript attaches so WCSession XPC does not compete with startup.
 public class WatchAppDelegate: ExpoAppDelegateSubscriber {
   public func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
-    WatchBridge.shared.start()
+    if application.applicationState == .background {
+      WatchBridge.shared.start()
+    }
     return true
   }
 }
@@ -27,7 +30,6 @@ public class WatchModule: Module {
     Constant("isAvailable") { WatchBridge.embedsWatchApp }
 
     OnCreate {
-      bridge.start()
       bridge.queue.async {
         bridge.attach { [weak self] name, body in self?.sendEvent(name, body) }
       }
@@ -37,16 +39,31 @@ public class WatchModule: Module {
       bridge.queue.async { bridge.detach() }
     }
 
-    AsyncFunction("getState") { bridge.state() }.runOnQueue(bridge.queue)
+    AsyncFunction("getState") {
+      bridge.startSync()
+      return bridge.state()
+    }.runOnQueue(bridge.queue)
 
-    AsyncFunction("setContext") { (context: [String: Any]) in bridge.setContext(context) }.runOnQueue(bridge.queue)
+    AsyncFunction("setContext") { (context: [String: Any]) in
+      bridge.startSync()
+      bridge.setContext(context)
+    }.runOnQueue(bridge.queue)
 
-    AsyncFunction("send") { (message: [String: Any]) in try bridge.send(message) }.runOnQueue(bridge.queue)
+    AsyncFunction("send") { (message: [String: Any]) in
+      bridge.startSync()
+      try bridge.send(message)
+    }.runOnQueue(bridge.queue)
 
-    AsyncFunction("retryDelivery") { (id: String) in try bridge.retryDelivery(id) }.runOnQueue(bridge.queue)
+    AsyncFunction("retryDelivery") { (id: String) in
+      bridge.startSync()
+      try bridge.retryDelivery(id)
+    }.runOnQueue(bridge.queue)
 
     Function("setListening") { (listening: Bool) in
-      bridge.queue.async { bridge.setListening(listening) }
+      bridge.queue.async {
+        if listening { bridge.startSync() }
+        bridge.setListening(listening)
+      }
     }
 
     Function("respond") { (id: String, reply: [String: Any]) in

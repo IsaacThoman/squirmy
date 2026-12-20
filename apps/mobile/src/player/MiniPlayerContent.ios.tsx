@@ -1,7 +1,7 @@
 import { Host, HStack } from '@expo/ui/swift-ui';
 import { frame } from '@expo/ui/swift-ui/modifiers';
 import { SymbolView } from 'expo-symbols';
-import { useRef } from 'react';
+import { useRef, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View, type HostInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import NowPlaying from '../../modules/now-playing';
@@ -44,7 +44,9 @@ const buttonWidth = 44;
 /** The destination's symbol is fitted to this square, which matches the SwiftUI heart's size beside it. */
 const destinationSymbol = 21;
 
-export function MiniPlayerContent({ compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
+export function MiniPlayerContent({
+  compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe, previewTitleStyle,
+}: MiniPlayerContentProps & { previewTitleStyle?: ComponentProps<typeof Animated.View>['style'] }) {
   const colors = useColors();
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
   const current = useCurrentEntryId();
@@ -73,7 +75,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   // While Now Playing grows out of this bubble it draws the bubble's content itself. Stay barely
   // visible rather than hidden so the controls still take touches as the player settles back in.
   const visibility = useAnimatedStyle(() => ({
-    opacity: preview || !motion.active.value || !motion.bubble.value ? 1 : 0.02,
+    opacity: preview || !motion.active.value || motion.layout.value !== 'ready' || !motion.bubble.value ? 1 : 0.02,
   }));
 
   return <View ref={containerRef} collapsable={false} pointerEvents={preview ? 'none' : 'auto'}
@@ -86,12 +88,14 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
         {...skipActions(swipe, onOpen, previous !== null, next !== null)}
         onPress={onOpen} style={styles.opener}>
         {cover}
-        <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
-          twoLines={twoLines} statusShown={status !== null || loading === 'slow'} onlyInView
-          leadingInset={miniTitleInset} maxFontSizeMultiplier={limit} titleStyle={titleStyle}
-          currentTitle={<MarqueeTitle key={`${current}-${compact}`} title={title || ' '} mini visible={!preview}
-            maxFontSizeMultiplier={limit} style={titleStyle} />}
-          subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
+        <Animated.View style={[styles.titles, previewTitleStyle]}>
+          <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
+            twoLines={twoLines} statusShown={status !== null || loading === 'slow'} onlyInView
+            leadingInset={miniTitleInset} maxFontSizeMultiplier={limit} titleStyle={titleStyle}
+            currentTitle={<MarqueeTitle key={`${current}-${compact}`} title={title || ' '} mini visible={!preview}
+              maxFontSizeMultiplier={limit} style={titleStyle} />}
+            subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
+        </Animated.View>
       </Pressable>
       {!compact && <Destination onDevices={preview ? undefined : onDevices} preview={preview} />}
       {/* The keyboard must not shift the buttons inside the tab accessory. */}
@@ -149,6 +153,7 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   row: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4 },
   inline: { paddingLeft: 10 },
+  titles: { flex: 1, justifyContent: 'center' },
   destination: { width: buttonWidth, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.35 },
   symbol: { width: destinationSymbol, height: destinationSymbol },

@@ -1,7 +1,9 @@
+import '@/zod-config'
 import { ApiError } from '@squirmy/client-core'
-import { DuplicateLibraryRootDetails, queryKeys, TwoFactorChallenge, type CreateLibraryRootRequest, type UpdateLibraryRootRequest, type User } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import { DuplicateLibraryRootDetails, TwoFactorChallenge, type CreateLibraryRootRequest, type UpdateLibraryRootRequest, type User } from '@squirmy/contracts'
 import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { useFolderListing, useNativeFolderPicker } from '@/api/folders'
@@ -9,12 +11,14 @@ import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
 import { useExternalActions } from '@/auth/external'
 import { safeNext, setSetupDone, setSignedInUser, useCurrentUser, useMe, useSetupStatus, useSignInNotice } from '@/auth/session'
+import { SplashView } from '@/components/auth/AuthShell'
 import { LoginView, PendingView, SetupAccountView, SetupDoneView, SetupLibraryView, SignupView, TwoFactorView } from '@/components/auth/AuthViews'
-import { ExternalLoginView } from '@/components/auth/ExternalLoginView'
 import { DeleteAccountDialog } from '@/components/settings/DeleteAccountDialog'
 import { webDevice } from '@/lib/device'
 import { browserSupportsPasskeys, getPasskey, passkeyCancelled } from '@/lib/passkeys'
 import { ssoMessage, startSso } from '@/lib/sso'
+
+const ExternalLoginView = lazy(() => import('@/components/auth/ExternalLoginView').then(module => ({ default: module.ExternalLoginView })))
 
 /** Signing in only updates the session; the signed-out guard then moves on to `next`. */
 function useSignedIn() {
@@ -58,11 +62,13 @@ export function LoginPage() {
   }
   if (externalMode) {
     return (
-      <ExternalLoginView
-        version={status!.version}
-        onConnected={(baseUrl, auth) => connectExternal(baseUrl, auth)}
-        onBack={() => setExternalMode(false)}
-      />
+      <Suspense fallback={<SplashView />}>
+        <ExternalLoginView
+          version={status!.version}
+          onConnected={(baseUrl, auth) => { void connectExternal(baseUrl, auth) }}
+          onBack={() => setExternalMode(false)}
+        />
+      </Suspense>
     )
   }
   if (challenge) {
@@ -210,6 +216,7 @@ function SetupLibrary() {
       onBrowse={setPath}
       onPickNative={nativePicker.onPickNative}
       pickingNative={nativePicker.pickingNative}
+      checkingNative={nativePicker.checkingNative}
       onAddFolder={addFolder}
       onMakeManaged={(id, patch) => update.mutateAsync({ id, patch })}
       onContinue={() => done(paths.length ? { paths } : null)}

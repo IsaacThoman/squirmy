@@ -1,4 +1,6 @@
-import { queryKeys, type ScrobblingStatus, type ScrobbleTarget, type UpdateUserSettings, type UserSettings } from '@squirmy/contracts'
+import '@/zod-config'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { ScrobblingStatus, ScrobbleTarget, UpdateUserSettings, UserSettings } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'

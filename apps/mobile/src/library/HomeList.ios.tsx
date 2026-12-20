@@ -95,7 +95,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         const recent = recentGrid(width, fontScale);
         const tiles = (rails.get(section.id) ?? []).slice(0, recent.limit).map(item =>
           cache.tile(`recent:${section.id}`, item, { size: recent.size, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true }));
-        parts.push(cache.gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
+        parts.push(cache.gridSection(`recent:${section.id}`, tiles, {
+          columns: recent.columns, size: recent.size, gap: recent.gap, inset: gutter, compact: true, top: recentTop,
+        }));
         continue;
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;

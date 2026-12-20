@@ -1,7 +1,7 @@
 import { searchFilters, searchItemKey, tooShortToSearch, type RecentSearch, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { SearchFacets, TrackSummary } from '@squirmy/contracts'
 import { Download, Play, RotateCw, Search, SlidersHorizontal, WifiOff, X } from 'lucide-react'
-import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { memo, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { GenreTile } from '@/components/music/Cards'
@@ -29,6 +29,7 @@ import { Select } from '@/components/ui/select'
 import { genreColor, UNAVAILABLE_LABEL } from '@/lib/catalog'
 import { formatDuration } from '@/lib/format'
 import { downloadedTrack } from '@/lib/offline-downloads'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
@@ -254,6 +255,23 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
   })) : tracks
   const selection = useTrackSelection({ tracks: selectionTracks, keys, batch: actions.batch, list: rowsList })
 
+  const stableChoose = useEventCallback(onChoose)
+  const stableResultMenu = useEventCallback(resultMenu)
+  const stableTrackMenu = useEventCallback((track: TrackSummary, unavailable: boolean, songIndex: number) => trackMenuEntries(track, {
+    unavailable,
+    wanted: offline ? undefined : actions.isWanted?.(track),
+    playlists: actions.playlists,
+    canShare: actions.canShare,
+    canDownloadFile: actions.canDownloadFile,
+    canBlock: actions.canBlock,
+    offline,
+    ratings: actions.ratings,
+    act: action => actions.onAction(action, track, songIndex),
+    navigate: to => void navigate(to),
+    blockedArtistIds: viewer?.blockedArtistIds,
+  }))
+  const stableLike = useEventCallback((track: TrackSummary, songIndex: number) => actions.onAction('like', track, songIndex))
+
   if (failed) {
     return (
       <EmptyState
@@ -290,22 +308,10 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
         reason={reasonFor(item)}
         songIndex={songIndex}
         stale={stale}
-        onChoose={() => onChoose(item)}
-        trackMenu={item.type === 'track' ? (track, unavailable) => trackMenuEntries(track, {
-          unavailable,
-          wanted: offline ? undefined : actions.isWanted?.(track),
-          playlists: actions.playlists,
-          canShare: actions.canShare,
-          canDownloadFile: actions.canDownloadFile,
-          canBlock: actions.canBlock,
-          offline,
-          ratings: actions.ratings,
-          act: action => actions.onAction(action, track, songIndex!),
-          navigate: to => void navigate(to),
-          blockedArtistIds: viewer?.blockedArtistIds,
-        }) : undefined}
-        resultMenu={resultMenu}
-        onLike={item.type === 'track' ? () => actions.onAction('like', item.track, songIndex!) : undefined}
+        onChoose={stableChoose}
+        trackMenu={item.type === 'track' ? stableTrackMenu : undefined}
+        resultMenu={stableResultMenu}
+        onLike={item.type === 'track' ? stableLike : undefined}
       />
     )
   })
@@ -326,14 +332,14 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
         <div ref={rowsList} onKeyDown={selection.onListKeyDown} className="contents">
           {items.length > 0 && (
             // Results of an earlier query stay, faded, while this one's load, but are not there to be opened.
-            <ol aria-label={`Results for ${term}`} inert={stale || undefined} className="-mx-2.5 flex flex-col">
+            <ol aria-label={`Results for ${term}`} inert={stale || undefined} className="@container -mx-2.5 flex flex-col">
               {resultRows(items)}
             </ol>
           )}
           {creditItems?.length ? (
             <section inert={stale || undefined}>
               <SectionHeader title="Credits" />
-              <ol aria-label="Matching credits" className="-mx-2.5 flex flex-col">{resultRows(creditItems)}</ol>
+              <ol aria-label="Matching credits" className="@container -mx-2.5 flex flex-col">{resultRows(creditItems)}</ol>
             </section>
           ) : null}
           {selection.bar}
@@ -350,10 +356,10 @@ type ResultRowProps = {
   item: SearchItem
   reason?: string
   stale: boolean
-  onChoose: () => void
-  trackMenu?: (track: TrackSummary, unavailable: boolean) => MenuEntry[]
+  onChoose: (item: SearchItem) => void
+  trackMenu?: (track: TrackSummary, unavailable: boolean, songIndex: number) => MenuEntry[]
   resultMenu: ReturnType<typeof useResultMenus>
-  onLike?: () => void
+  onLike?: (track: TrackSummary, songIndex: number) => void
   /** A song's place among the songs found, for picking it. */
   songIndex?: number
 }
@@ -369,7 +375,7 @@ const focusedRow = 'has-[[data-search-row]:focus-visible]:bg-accent'
  * play is gray and opens its album. Its heart and its menu (the overflow button, or a right
  * click) are controls of their own beside it, the menu the one the same kind has everywhere.
  */
-function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resultMenu, onLike, songIndex }: ResultRowProps) {
+const ResultRow = memo(function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resultMenu, onLike, songIndex }: ResultRowProps) {
   const controls = usePlayerControls()
   const detailId = useId()
   const { rowProps, trigger, renderMenu } = useTrackRowMenu()
@@ -388,7 +394,7 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
   const picked = usePickedTracks()
   // How many songs are picked, while this one is: its menu then says and acts on all of them.
   const pickedCount = useSyncExternalStore(rowSelection?.selection.subscribe ?? noSubscribe, () => (track && rowSelection?.selection.has(track.id) ? rowSelection.selection.size : 0))
-  const menu = () => (track ? (pickedCount > 1 && picked ? picked.menu() : trackMenu!(track, unavailable)) : resultMenu(item as Exclude<SearchItem, { type: 'track' }>))
+  const menu = () => (track ? (pickedCount > 1 && picked ? picked.menu() : trackMenu!(track, unavailable, songIndex!)) : resultMenu(item as Exclude<SearchItem, { type: 'track' }>))
 
   const overlay = 'absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
   // A plain click goes through `onChoose`, which records the result as recently viewed and
@@ -396,7 +402,7 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
   const onLinkClick = (event: MouseEvent) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
     event.preventDefault()
-    onChoose()
+    onChoose(item)
   }
   const primary = item.type === 'track'
     ? (
@@ -409,7 +415,7 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
         onClick={event => {
           if (rowSelection && songIndex !== undefined && (commandKey(event) || event.shiftKey)) return rowSelection.onRowClick(songIndex, event)
           if (current && !unavailable) controls.togglePlay()
-          else onChoose()
+          else onChoose(item)
         }}
         className={overlay}
       />
@@ -433,9 +439,8 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
       {...rowProps}
       // A song that does not play still opens its album, and its heart and menu work. Its control's name says "Not available".
       title={reason}
-      // Its own size container: the duration shows when the row, not the window, has room for it.
       data-selected={pickedCount > 0 || undefined}
-      className={cn('group/row @container relative [-webkit-touch-callout:none]', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
+      className={cn('group/row relative [-webkit-touch-callout:none]', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
     >
       <div className="relative size-10 shrink-0">
         <SearchItemArt item={item} dimmed={dimmed} className="size-10" />
@@ -454,7 +459,7 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
       {/* A finger gets 44 px for the heart and the menu, with no gap between them. */}
       <div className="relative z-10 flex shrink-0 items-center gap-1 pointer-coarse:gap-0">
         {track && onLike && (
-          <SaveHeart id={track.id} liked={track.liked} onToggle={onLike} title={title} tooltip={false} size="sm" className={cn('pointer-coarse:size-11', !track.liked && revealed)} />
+          <SaveHeart id={track.id} liked={track.liked} onToggle={() => onLike(track, songIndex!)} title={title} tooltip={false} size="sm" className={cn('pointer-coarse:size-11', !track.liked && revealed)} />
         )}
         {track && <span className="hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular text-muted-foreground @md:block">{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>}
         {trigger(title, cn('pointer-coarse:size-11', revealed))}
@@ -462,7 +467,7 @@ function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resul
       </div>
     </li>
   )
-}
+})
 
 /** Controls that show when their row is hovered, holds the keyboard's focus or has its menu open; always on touch screens. */
 const revealed = 'md:pointer-fine:opacity-0 md:pointer-fine:group-hover/row:opacity-100 md:pointer-fine:group-has-[:focus-visible]/row:opacity-100 md:pointer-fine:group-has-[[data-state=open]]/row:opacity-100'

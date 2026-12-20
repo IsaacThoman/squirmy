@@ -17,6 +17,7 @@ import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
 import { Button, SystemButton } from '../Button';
 import { Focusable } from '../Focusable';
+import { useEnsureOwnPlaylists } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop, InlineFailure } from '../Page';
 import { TabRoot } from '../Sidebar';
@@ -48,6 +49,7 @@ const selectDelayMs = 220;
  * it, and left comes back to the category it shows.
  */
 export function LibraryScreen() {
+  useEnsureOwnPlaylists();
   const [selected, setSelected] = useState<CategoryId>('all');
   const [chosen, setChosen] = useState<Partial<Record<CategoryId, SortName>>>({});
   const genres = useGenres();
@@ -66,10 +68,10 @@ export function LibraryScreen() {
   const [initial] = useState(selected);
   const all = [...categories, serverCategory, ...genreItems];
   const category = all.find(item => item.id === selected) ?? categories[0]!;
-  const sort = categorySort(selected, chosen[selected]);
-  const setSort = (name: SortName) => setChosen(current => ({ ...current, [selected]: name }));
+  const sort = categorySort(category.id, chosen[category.id]);
+  const setSort = (name: SortName) => setChosen(current => ({ ...current, [category.id]: name }));
 
-  const row = (item: Category) => <CategoryRow key={item.id} category={item} selected={item.id === selected}
+  const row = (item: Category) => <CategoryRow key={item.id} category={item} selected={item.id === category.id}
     preferred={item.id === initial} onFocus={focusCategory} onPress={choose} />;
   return <TabRoot><View style={styles.page}>
     <Backdrop />

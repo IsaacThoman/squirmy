@@ -977,10 +977,17 @@ export async function completeDelivery(jobId: string) {
  * rest of what was not asked for, so a current entry already playing it stops when the
  * device next reads the stream and is skipped.
  */
-export async function finishDelivery(jobId: string) {
+export async function finishDelivery(jobId: string, signal?: AbortSignal) {
   const announced = new Set<string>()
   const seen = new Set<string>()
+  let pollDelay = timing.pollMs
+  let lastStep: string | null | undefined
+  let lastAudioFiles: number | undefined
   for (;;) {
+    if (signal?.aborted) return
+    const maxPollMs = Math.max(timing.pollMs, Math.min(2000, timing.pollMs * 8))
+    const prevAnnounced = announced.size
+    const prevSeen = seen.size
     const job = await loadJob(jobId)
     if (job?.status !== 'importing') return
     const done = job.importId ? await getImport(job.importId).catch((error: unknown) => {
@@ -1046,8 +1053,25 @@ export async function finishDelivery(jobId: string) {
       }
     }
     // After the announcement: placing may wait a few seconds for the album's track list.
-    await placeDelivery(job, { early: true, seen }).catch(report)
-    await sleep(timing.pollMs)
+    const placement = await placeDelivery(job, { early: true, seen }).catch((error) => {
+      report(error)
+      return { placed: [], deferred: [] }
+    })
+    const progressed = early.length > 0
+      || announced.size > prevAnnounced
+      || seen.size > prevSeen
+      || placement.placed.length > 0
+      || done.step !== lastStep
+      || done.counts?.audioFiles !== lastAudioFiles
+    lastStep = done.step
+    lastAudioFiles = done.counts?.audioFiles
+    pollDelay = progressed ? timing.pollMs : Math.min(maxPollMs, pollDelay * 2)
+    try {
+      await sleep(pollDelay, undefined, { signal })
+    } catch (error) {
+      if (signal?.aborted) return
+      throw error
+    }
   }
 }
 

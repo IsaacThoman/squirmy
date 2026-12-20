@@ -1,10 +1,11 @@
 import { z } from 'zod'
 import {
-  ARTIST_SECTION_PREVIEW, MixSeed, PLAYLIST_NAME_MAX_LENGTH,
+  MixSeed,
   type AlbumDisc, type AlbumSummary, type HomeSection, type LibraryQuery, type MixDetail, type Page, type TrackSummary,
 } from '@squirmy/contracts'
-import { ApiError, type ApiClient } from '../api/client.js'
-import { collectionArt, searchResults } from './helpers.js'
+import { ARTIST_SECTION_PREVIEW, PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
+import { ApiError, type ApiClient } from '../api/unvalidated.js'
+import { collectionArt, mapWithConcurrency, searchResults } from './helpers.js'
 import { itemResult, jellyfinClient } from './jellyfin-client.js'
 import { jellyfinMedia } from './jellyfin-media.js'
 import { jellyfinPlaylists } from './jellyfin-playlists.js'
@@ -209,9 +210,15 @@ export function createJellyfin(options: ExternalOptions): ExternalBackend {
       }
     })
     const unique = [...new Set(ids)]
-    const mapped = new Map<string, TrackSummary>()
+    const batches: string[] = []
     for (let i = 0; i < unique.length; i += 80) {
-      const page = await list('Audio', row => row, { ids: unique.slice(i, i + 80).join(',') }, { limit: 80 })
+      batches.push(unique.slice(i, i + 80).join(','))
+    }
+    const pages = await mapWithConcurrency(batches, 4, batch =>
+      list('Audio', row => row, { ids: batch }, { limit: 80 }),
+    )
+    const mapped = new Map<string, TrackSummary>()
+    for (const page of pages) {
       for (const row of page.items) mapped.set(row.Id, track(row))
     }
     const tracks = ids.flatMap(id => mapped.get(id) ?? [])

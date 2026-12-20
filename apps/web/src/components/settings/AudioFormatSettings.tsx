@@ -1,5 +1,6 @@
 import { audioTierLabel } from '@squirmy/client-core'
-import { normalizeAudioFormats, type AudioFormatRule, type AudioTier } from '@squirmy/contracts'
+import { normalizeAudioFormats } from '@squirmy/contracts/runtime'
+import type { AudioFormatRule, AudioTier } from '@squirmy/contracts'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Switch } from '@/components/ui/switch'
@@ -50,8 +51,8 @@ export function AudioFormatSettings({
           const label = audioTierLabel(rule.tier)
           const switchId = `audio-format-acquire-${rule.tier}`
           return (
-            <li key={rule.tier} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
+            <li key={rule.tier} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-2.5 @sm:flex-nowrap">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium tabular-nums text-muted-foreground">
                   {index + 1}
                 </span>
@@ -60,8 +61,8 @@ export function AudioFormatSettings({
                   <div className="text-xs text-muted-foreground">{tierDescriptions[rule.tier]}</div>
                 </div>
               </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <label htmlFor={switchId} className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex shrink-0 items-center gap-1.5">
+                <label htmlFor={switchId} className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
                   <span>Acquire on demand</span>
                   <Switch
                     id={switchId}
@@ -70,7 +71,7 @@ export function AudioFormatSettings({
                     onCheckedChange={checked => toggleAcquire(rule.tier, checked)}
                   />
                 </label>
-                <div className="flex items-center gap-0.5 border-l pl-2">
+                <div className="flex items-center gap-0.5 border-l pl-1.5">
                   <IconButton
                     size="sm" className="pointer-coarse:size-11"
                     label={`Move ${label} up`}

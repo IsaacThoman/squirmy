@@ -1,4 +1,4 @@
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useSetupStatus } from '@/auth/session'
 import { useApi } from './services'
@@ -49,5 +49,5 @@ export function useNativeFolderPicker(onBrowse: (path: string) => void) {
         if (!result.cancelled && result.path) onBrowse(result.path)
       }
     : undefined
-  return { onPickNative, pickingNative: pick.isPending }
+  return { onPickNative, pickingNative: pick.isPending, checkingNative: supervised && hostStatus.isPending }
 }

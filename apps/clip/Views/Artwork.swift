@@ -1,4 +1,77 @@
+import ImageIO
 import SwiftUI
+
+private struct JamArtworkAPIKey: EnvironmentKey {
+  static let defaultValue: JamAPI? = nil
+}
+
+extension EnvironmentValues {
+  var jamArtworkAPI: JamAPI? {
+    get { self[JamArtworkAPIKey.self] }
+    set { self[JamArtworkAPIKey.self] = newValue }
+  }
+}
+
+/// NSCache synchronizes access. Views can draw an already decoded rendition without an actor hop.
+private final class JamDecodedCovers: @unchecked Sendable {
+  private let cache: NSCache<NSString, UIImage>
+
+  init() {
+    cache = NSCache()
+    cache.totalCostLimit = 24 * 1024 * 1024
+  }
+
+  func image(for key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+  func insert(_ bitmap: CGImage, for key: String) -> UIImage {
+    let image = UIImage(cgImage: bitmap)
+    cache.setObject(image, forKey: key as NSString, cost: bitmap.bytesPerRow * bitmap.height)
+    return image
+  }
+}
+
+/// Memory-only cover pipeline for the guest remote: synchronous NSCache reads,
+/// in-flight fetch coalescing by key, and off-main-actor downsampled decoding.
+actor JamArtworkLoader {
+  static let shared = JamArtworkLoader()
+  private nonisolated let memory = JamDecodedCovers()
+  private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+  nonisolated static func key(origin: URL, artworkId: String, size: Int) -> String {
+    "\(origin.absoluteString):\(artworkId):\(size)"
+  }
+
+  nonisolated func memoryImage(for key: String) -> UIImage? {
+    memory.image(for: key)
+  }
+
+  func image(artworkId: String, size: Int, api: JamAPI) async -> UIImage? {
+    let key = Self.key(origin: api.invitation.origin, artworkId: artworkId, size: size)
+    if let hit = memory.image(for: key) { return hit }
+    if let existing = inFlight[key] { return await existing.value }
+    let memory = self.memory
+    let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+      guard let data = try? await api.artwork(artworkId, size: size) else { return nil }
+      return Self.decode(data, maxPixels: size, key: key, into: memory)
+    }
+    inFlight[key] = task
+    let decoded = await task.value
+    inFlight[key] = nil
+    return decoded
+  }
+
+  private nonisolated static func decode(_ data: Data, maxPixels: Int, key: String, into memory: JamDecodedCovers) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+          ] as CFDictionary)
+    else { return nil }
+    return memory.insert(bitmap, for: key)
+  }
+}
 
 extension Color {
   init(_ color: RGB) {
@@ -20,21 +93,21 @@ struct JamCover: View {
   var size = 160
   var radius: CGFloat = 5
   var artist = false
-  @EnvironmentObject private var client: JamClient
+  @Environment(\.jamArtworkAPI) private var api
   @State private var loaded: (String, UIImage)?
-  private static let cache: NSCache<NSString, UIImage> = {
-    let cache = NSCache<NSString, UIImage>()
-    cache.totalCostLimit = 24 * 1024 * 1024
-    return cache
-  }()
 
   var body: some View {
-    let key = "\(client.invitation.origin.absoluteString):\(artwork?.id ?? ""):\(size)"
+    let key = api.flatMap { api in
+      artwork.map { JamArtworkLoader.key(origin: api.invitation.origin, artworkId: $0.id, size: size) }
+    }
+    let image = key.flatMap { key in
+      JamArtworkLoader.shared.memoryImage(for: key) ?? (loaded?.0 == key ? loaded?.1 : nil)
+    }
     let placeholder = Color.jamMuted.opacity(0.11)
     (artwork?.color.flatMap(RGB.init(hex:)).map(Color.init) ?? placeholder)
       .aspectRatio(1, contentMode: .fit)
       .overlay {
-        if let (id, image) = loaded, id == key {
+        if let image {
           Image(uiImage: image).resizable().scaledToFill()
         } else {
           Image(systemName: artist ? "music.mic" : "music.note")
@@ -45,15 +118,11 @@ struct JamCover: View {
       .clipShape(RoundedRectangle(cornerRadius: artist ? 600 : radius, style: .continuous))
       .accessibilityHidden(true)
       .task(id: key) {
-        guard let artwork else { return }
-        if let image = Self.cache.object(forKey: key as NSString) {
-          loaded = (key, image)
-          return
-        }
-        guard let data = try? await client.api.artwork(artwork.id, size: size),
-              let image = UIImage(data: data), !Task.isCancelled else { return }
-        Self.cache.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height) * 4)
-        withAnimation(.easeInOut(duration: 0.25)) { loaded = (key, image) }
+        guard let api, let artwork, let key else { return }
+        if JamArtworkLoader.shared.memoryImage(for: key) != nil { return }
+        guard let decoded = await JamArtworkLoader.shared.image(artworkId: artwork.id, size: size, api: api),
+              !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { loaded = (key, decoded) }
       }
   }
 }
@@ -111,12 +180,20 @@ struct JamBackdrop: View {
       .allowsHitTesting(false)
       .accessibilityHidden(true)
       .task(id: key) {
-        let next = key.hash.flatMap { Self.decode($0, appearance) }
+        let next: CGImage?
+        if let hash = key.hash {
+          next = await Task.detached(priority: .userInitiated) {
+            Self.decode(hash, appearance)
+          }.value
+        } else {
+          next = nil
+        }
+        guard !Task.isCancelled else { return }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { image = next }
       }
   }
 
-  private static func decode(_ hash: String, _ appearance: BackdropAppearance) -> CGImage? {
+  private nonisolated static func decode(_ hash: String, _ appearance: BackdropAppearance) -> CGImage? {
     guard var pixels = ThumbHash.decode(base64: hash) else { return nil }
     backdropPixels(&pixels, appearance, vibrant: false)
     guard let data = CGDataProvider(data: Data(pixels.pixels) as CFData),

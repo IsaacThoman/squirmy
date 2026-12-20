@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../database/client.js'
@@ -38,6 +39,14 @@ describe('jobs', () => {
     jobs.define<{ value: string }>('test.stately', { policy: 'stately' }, async (data) => {
       seen.push({ data, attempt: 1 })
       if (data.value === 'first') await new Promise<void>((resolve) => { release = resolve })
+    })
+    jobs.define<{ value: string }>('test.abortable', {}, async (_data, { signal }) => {
+      release = () => {}
+      try {
+        await sleep(60_000, undefined, { signal })
+      } catch (error) {
+        if (!signal.aborted) throw error
+      }
     })
     await schedule('test.record', '0 4 * * *')
     await startJobs({ work: true })
@@ -150,5 +159,14 @@ describe('jobs', () => {
     const values = seen.map((job) => job.data.value)
     expect(values).toContain('follow-up')
     expect(values).not.toContain('dropped')
+  })
+
+  it('aborts active job signals immediately when stopping', async () => {
+    await enqueue('test.abortable', { value: 'wait' })
+    await expect.poll(() => release, { timeout: 5000 }).toBeDefined()
+    release = undefined
+    const started = Date.now()
+    await stopJobs()
+    expect(Date.now() - started).toBeLessThan(5000)
   })
 })

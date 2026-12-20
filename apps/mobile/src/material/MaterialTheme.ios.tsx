@@ -17,7 +17,10 @@ export function ContentScheme({ children }: { artwork: Pick<Artwork, 'thumbhash'
   return children;
 }
 
-export function prepareContentScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined): void {}
+export function prepareContentScheme(
+  _artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined,
+  _options?: { dark?: boolean; mesh?: boolean },
+): void {}
 
 const androidOnly = () => new Error('Material colour roles are for the Android files; iOS reads theme.ts.');
 

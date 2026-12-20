@@ -1,8 +1,9 @@
 import {
-  changeEqualizerProfiles, EqualizerProfileInput, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, parseUserSettings,
+  EqualizerProfileInput, parseUserSettings,
   LibraryItem, UpdateUserSettings, type EqualizerProfileChange, type LibraryPinKind, type UserSettings,
 } from '@squirmy/contracts'
-import { ApiError, createApiClient, type ApiClient, type FetchLike } from '../api/client.js'
+import { changeEqualizerProfiles, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID } from '@squirmy/contracts/runtime'
+import { ApiError, createUnvalidatedApiClient, type ApiClient, type FetchLike } from '../api/unvalidated.js'
 import { externalIds, externalUser, type ExternalStorage } from './identity.js'
 import { createEmby, loginEmby } from './emby.js'
 import { createPlex, loginPlex } from './plex.js'
@@ -125,7 +126,7 @@ export function createExternalClient(options: Options): ApiClient & { external: 
     ...options, localUserId: user.id, ...externalIds(user.id, storage),
   })
   const unsupported = (): never => { throw new ApiError(501, 'unsupported', 'This feature needs a Squirmy server.') }
-  const api = createApiClient({
+  const api = createUnvalidatedApiClient({
     baseUrl: '', xhr: unsupported, formData: unsupported,
     fetch: async () => ({ ok: false, status: 501, statusText: 'This feature needs a Squirmy server.', text: async () => '' }),
   })

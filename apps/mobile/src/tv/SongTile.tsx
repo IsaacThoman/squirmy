@@ -1,4 +1,5 @@
 import type { TrackSummary } from '@squirmy/contracts';
+import { memo, useState } from 'react';
 import { useCanPlay } from '../downloads/DownloadsProvider';
 import { usePlaybackActions } from '../playback';
 import { Lockup } from './Lockup';
@@ -10,11 +11,12 @@ import { useOpenPage, useTrackMenu } from './menus';
  * does on the phone, choosing the one playing (or paused) restarts it from the beginning, and
  * one that can't play opens its album.
  */
-export function SongTile({ track, onPlay }: { track: TrackSummary; onPlay: () => void }) {
+export const SongTile = memo(function SongTile({ track, onPlay }: { track: TrackSummary; onPlay: () => void }) {
   const playable = useCanPlay(track);
   const { restartIfCurrent } = usePlaybackActions();
   const openPage = useOpenPage();
-  const { actions, onAction } = useTrackMenu(track);
+  const [focused, setFocused] = useState(false);
+  const { actions, onAction } = useTrackMenu(track, { playlists: focused ? 'deferred' : false });
   const press = () => {
     if (playable && restartIfCurrent(track.id)) return;
     if (playable) onPlay();
@@ -22,6 +24,6 @@ export function SongTile({ track, onPlay }: { track: TrackSummary; onPlay: () =>
   };
   return <Menu actions={actions} onAction={onAction} title={track.title}>
     <Lockup artwork={track.album?.artwork} title={track.title} subtitle={track.artistCredit} explicit={track.explicit ?? false}
-      dim={!playable} onPress={press} />
+      dim={!playable} onFocusChange={setFocused} onPress={press} />
   </Menu>;
-}
+});

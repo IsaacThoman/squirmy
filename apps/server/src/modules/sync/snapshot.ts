@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { badRequest } from '../../lib/errors.js'
 import { collectionCounts, collectionFile } from '../catalog/availability.js'
-import { albumIsMember, artistIsMember, libraryAlbumIds, libraryShape } from '../catalog/library.js'
+import { albumIsMember, artistIsMember, libraryAlbumIds, libraryArtistIds, libraryShape } from '../catalog/library.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pagination.js'
 import { isoTime } from '../catalog/sql.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
@@ -47,6 +47,13 @@ const likeOrder: Ordering = {
     { expression: sql`l.created_at`, type: 'timestamptz', descending: true },
     { expression: sql`l.entity_id`, type: 'uuid', descending: true },
   ],
+}
+
+async function artistIds(userId: string) {
+  const shape = await libraryShape(userId, 'albums')
+  const member = shape === 'small' ? sql`a.id = any(array(${libraryArtistIds(userId)}))` : artistIsMember('a.id', userId)
+  return db.execute<{ id: string }>(sql`
+    select a.id from artists a where a.merged_into_id is null and ${member} order by a.id`)
 }
 
 async function albumIds(userId: string, position: string | null, limit: number) {
@@ -165,9 +172,7 @@ export async function snapshot(userId: string, cursor: string | undefined): Prom
   if (!state) {
     const [library, artists, nextCursor] = await Promise.all([
       syncLibrary(userId),
-      db.execute<{ id: string }>(sql`
-        select a.id from artists a where a.merged_into_id is null and ${artistIsMember('a.id', userId)} order by a.id
-      `).then((rows) => syncArtists(userId, rows.map(({ id }) => id))),
+      artistIds(userId).then((rows) => syncArtists(userId, rows.map(({ id }) => id))),
       nextPhase(userId, seq, 0),
     ])
     return { ...page, library, artists, nextCursor }

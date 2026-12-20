@@ -17,6 +17,8 @@ export const framesIn = (chunk: Buffer, format: PcmFormat) => Math.floor(chunk.l
 export const framesToMs = (frames: number, sampleRate: number) => (frames * 1000) / sampleRate
 export const msToFrames = (ms: number, sampleRate: number) => Math.round((ms * sampleRate) / 1000)
 
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
 /**
  * Scales samples by `gain`, ramping it up from 0 over the first `fadeFrames` frames (the
  * de-click fade of a start that is not gapless). Returns `chunk` itself, untouched, at unity
@@ -34,6 +36,38 @@ export function applyGain(chunk: Buffer, format: PcmFormat, gain: number, fade?:
   const min = wide ? -2_147_483_648 : -32_768
   const channels = format.channels
   const frames = framesIn(chunk, format)
+
+  if (LITTLE_ENDIAN && chunk.byteOffset % size === 0 && out.byteOffset % size === 0) {
+    const sampleCount = frames * channels
+    const src = wide
+      ? new Int32Array(chunk.buffer, chunk.byteOffset, sampleCount)
+      : new Int16Array(chunk.buffer, chunk.byteOffset, sampleCount)
+    const dst = wide
+      ? new Int32Array(out.buffer, out.byteOffset, sampleCount)
+      : new Int16Array(out.buffer, out.byteOffset, sampleCount)
+    if (!fading) {
+      for (let i = 0; i < sampleCount; i++) {
+        let scaled = Math.round(src[i]! * gain)
+        if (scaled > max) scaled = max
+        else if (scaled < min) scaled = min
+        dst[i] = scaled
+      }
+    } else {
+      let idx = 0
+      for (let frame = 0; frame < frames; frame++) {
+        const level = fade.done < fade.frames ? gain * (fade.done++ / fade.frames) : gain
+        for (let channel = 0; channel < channels; channel++) {
+          let scaled = Math.round(src[idx]! * level)
+          if (scaled > max) scaled = max
+          else if (scaled < min) scaled = min
+          dst[idx] = scaled
+          idx++
+        }
+      }
+    }
+    return out
+  }
+
   const input = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength)
   const output = new DataView(out.buffer, out.byteOffset, out.byteLength)
   let offset = 0

@@ -21,6 +21,7 @@ import { PasskeysSection as AndroidPasskeysSection } from './PasskeysSection';
 type Props = { children?: ReactNode; [key: string]: unknown };
 
 const harness = vi.hoisted(() => ({
+  fontScale: 1,
   passkeysAvailable: false,
   supportsPasskeys: false,
   external: undefined as ExternalAccount | undefined,
@@ -75,16 +76,17 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios', isTV: false },
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children }: Props) => <div>{children}</div>,
-  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1, scale: 3 }),
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: harness.fontScale, scale: 3 }),
 }));
 vi.mock('@expo/ui/swift-ui', () => {
   const Pass = ({ children }: Props) => <div>{children}</div>;
   return {
-    Button: ({ label, children, onPress }: Props) => (
-      <button type="button" onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
+    Button: ({ label, children, onPress, systemImage }: Props) => (
+      <button type="button" data-icon={systemImage as string} onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
     ),
-    HStack: Pass,
-    NavigationLink: ({ value, children }: Props) => <button type="button" onClick={() => harness.push(value)}>{children}</button>,
+    Divider: () => <hr />,
+    ContentUnavailableView: ({ title, description, actions }: Props) => <div>{title as string}{description as string}{actions as ReactNode}</div>,
+    HStack: ({ children }: Props) => <div data-stack="horizontal">{children}</div>,
     List: Object.assign(Pass, { ForEach: () => null }),
     ProgressView: () => <span role="progressbar" />,
     Section: ({ title, children, footer }: Props) => <section aria-label={title as string | undefined}>{children}{footer as ReactNode}</section>,
@@ -94,14 +96,15 @@ vi.mock('@expo/ui/swift-ui', () => {
       onChange={event => (onValueChange as (next: number) => void)(Number(event.target.value))} />,
     Spacer: () => null,
     Text: ({ children }: Props) => <span>{children}</span>,
-    TextField: ({ placeholder, onTextChange, text, axis }: Props) => {
+    TextField: ({ placeholder, onTextChange, text, axis, modifiers }: Props) => {
       const Field = axis === 'vertical' ? 'textarea' : 'input';
       return <Field placeholder={placeholder as string} defaultValue={(text as { value?: string })?.value}
+        data-alignment={(modifiers as { alignment?: string }[])?.find(m => m.alignment)?.alignment}
         onChange={event => (onTextChange as (name: string) => void)?.(event.target.value)} />;
     },
     Toggle: ({ children, isOn, onIsOnChange }: Props) => <button role="switch" aria-checked={Boolean(isOn)}
       onClick={() => (onIsOnChange as (next: boolean) => void)(!isOn)}>{children}</button>,
-    VStack: Pass,
+    VStack: ({ children }: Props) => <div data-stack="vertical">{children}</div>,
     useNativeState: (value: unknown) => ({ value }),
   };
 });
@@ -111,7 +114,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     accessibilityAddTraits: mod, accessibilityElement: mod, accessibilityLabel: (label: string) => ({ label }), accessibilityValue: mod, keyboardType: mod, lineLimit: mod,
     autocorrectionDisabled: mod, buttonStyle: mod, disabled: mod, font: mod, foregroundStyle: mod, frame: mod,
     listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, onSubmit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
-    background: mod, shapes: { circle: mod },
+    background: mod, shapes: { circle: mod }, multilineTextAlignment: (alignment: string) => ({ alignment }),
   };
 });
 vi.mock('../../modules/audio-engine', () => ({
@@ -139,9 +142,9 @@ vi.mock('../backdropStyle', () => ({
 }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => ({ role: 'member', canAcquire: false }) }));
 vi.mock('../downloads/DownloadsPage', () => ({ DownloadsPage: () => <div>DownloadsPage</div> }));
-vi.mock('./DeleteAccountPage', () => ({ DeleteAccountPage: () => <div>DeleteAccountPage</div> }));
+vi.mock('./accountDeletion', () => ({ useAccountDeletion: () => ({ info: { blocked: 'last_admin' } }) }));
 vi.mock('./PairTvSheet', () => ({ PairingSteps: () => <div>PairingSteps</div>, pairingTitle: 'Sign In a Device' }));
-vi.mock('./UploadsPage', () => ({ UploadsPage: () => <div>UploadsPage</div>, UploadAlbumPage: () => <div>UploadAlbumPage</div> }));
+vi.mock('./uploads', () => ({ useUploads: () => ({ data: { pages: [{ items: [] }] } }) }));
 vi.mock('../native/Controls', () => ({ plainButton: {}, hitShape: {}, Symbol: () => null }));
 vi.mock('../playback', () => ({
   useCrossfadeAvailable: () => harness.crossfadeAvailable, useEqualizerAvailable: () => harness.equalizerAvailable, useNormalizationBoosts: () => true,
@@ -164,9 +167,10 @@ vi.mock('../SheetUI', () => ({
     <button type="button" disabled={disabled} onClick={onPress}>{title}</button>,
 }));
 vi.mock('../SheetStack', () => ({
-  SheetLink: ({ title, subtitle, value }: { title: string; subtitle?: string; value?: string }) =>
-    <button type="button">{title}{subtitle ? ` ${subtitle}` : ''}{value ? ` ${value}` : ''}</button>,
-  SheetPage: ({ title, header, children }: { title: string; header?: ReactNode; children?: ReactNode }) => <div role="region" aria-label={title}>{header}{children}</div>,
+  SheetLink: ({ page, title, subtitle, value, cover }: Props) =>
+    <button type="button" onClick={() => harness.push(page)}>{cover as ReactNode}{title as string}{subtitle ? ` ${subtitle}` : ''}{value ? ` ${value}` : ''}</button>,
+  SheetPage: ({ title, header, centered, children }: Props) =>
+    <div role="region" aria-label={title as string} data-centered={centered as boolean}>{header as ReactNode}{children}</div>,
   SheetRowLabel: ({ title, subtitle, cover, value }: Props) => <span>{cover as ReactNode}<span>{title as string}</span>
     <span>{subtitle as string}</span><span>{value as string}</span></span>,
   SheetStack: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -233,6 +237,7 @@ function wrap(node: ReactNode) {
 }
 
 beforeEach(() => {
+  harness.fontScale = 1;
   harness.passkeysAvailable = false;
   harness.supportsPasskeys = false;
   harness.external = undefined;
@@ -277,6 +282,7 @@ describe('iOS equalizer', () => {
     const overview = wrap(accountPage('settings/equalizer'));
     const points = JSON.stringify(parametricResponseDb(parametric.filters));
     expect(screen.getByTestId('plot').dataset.points).toBe(points);
+    expect(screen.queryByRole('separator')).toBeNull();
     expect(screen.getByTestId('thumbnail').dataset.points).toBe(points);
     expect(screen.getByText('Parametric · 1 filter')).toBeTruthy();
     fireEvent.click(screen.getByText('Find Headphones (AutoEq)'));
@@ -305,7 +311,8 @@ describe('iOS equalizer', () => {
     expect(route).toMatch(/^eq-autoeq-entry\/.*%3A.*HD%20650/);
     browser.unmount();
     const review = wrap(accountPage(route));
-    await screen.findByDisplayValue('Sennheiser HD 650');
+    // The list already has the catalog. Its detail page must be ready on the first frame.
+    expect(screen.getByDisplayValue('Sennheiser HD 650')).toBeTruthy();
     await waitFor(() => expect(playingEqualizer().parametric?.source).toMatch(/^AutoEq · oratory1990/));
     const audition = playingEqualizer();
     expect(audition.parametric?.filters).toHaveLength(10);
@@ -379,6 +386,23 @@ describe('iOS equalizer', () => {
     expect(harness.updateProfile).toHaveBeenCalledWith(profile.id, { mode: 'parametric', name: profile.name, source: profile.source, filters, preampDb: null });
     page.unmount();
     expect(playingEqualizer()).toEqual(defaultEqualizer);
+  });
+
+  it.each([
+    [1, 'horizontal', 'trailing'],
+    [1.8, 'vertical', 'leading'],
+  ] as const)('aligns both filter values at font scale %s under a divided plot', (fontScale, stack, alignment) => {
+    harness.fontScale = fontScale;
+    connectEqualizer('new');
+    wrap(accountPage('eq-profile/new'));
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'parametric' } });
+    fireEvent.click(screen.getByText('Add Filter'));
+    expect(screen.getByRole('separator')).toBeTruthy();
+    for (const label of ['Frequency (Hz)', 'Q']) {
+      const field = screen.getByPlaceholderText(label);
+      expect(field.parentElement?.dataset.stack).toBe(stack);
+      expect(field.dataset.alignment).toBe(alignment);
+    }
   });
 
   it('switches a new graphic profile to parametric, adds and deletes filters, then replaces them with pasted text', () => {
@@ -468,6 +492,17 @@ describe('SettingsPage passkeys gate & offline/error pages', () => {
     harness.supportsPasskeys = true;
     wrap(<SettingsPage />);
     expect(screen.getByRole('button', { name: 'Passkeys' })).toBeTruthy();
+  });
+
+  it('only explains target loudness when its choices are visible', () => {
+    harness.settingsScreen.settings = { normalization: 'off' };
+    const off = wrap(<NormalizationPage />);
+    expect(screen.queryByLabelText('Target Loudness')).toBeNull();
+    expect(screen.queryByText(/target loudness|limits peaks/i)).toBeNull();
+    off.unmount();
+    harness.settingsScreen.settings = { normalization: 'auto' };
+    wrap(<NormalizationPage />);
+    expect(screen.getByLabelText('Target Loudness').textContent).toContain('limits peaks');
   });
 
   it('shows playback save errors and offline LoadFailure in NormalizationPage, and offline LoadFailure in AudioFormatPage', () => {
@@ -619,7 +654,9 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
 
     const scrobbling = wrap(<ScrobblingPage />);
     expect(screen.getByLabelText('ListenBrainz')).toBeTruthy();
-    expect(screen.getByText(/Last\.fm scrobbling/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Get Your Token' }).dataset.icon).toBeUndefined();
+    expect(screen.getByLabelText('Last.fm').textContent).toContain('Not Configured');
+    expect(screen.getByLabelText('Last.fm').textContent).toContain('Last.fm API key');
     scrobbling.unmount();
 
     const privacy = wrap(<PrivacyPage />);
@@ -692,6 +729,21 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
       expect(screen.getByText('Setting Unavailable')).toBeTruthy();
       rendered.unmount();
     }
+  });
+
+  it('centers empty uploads and blocked deletion outside form sections, keeping the admin action', () => {
+    const uploads = wrap(accountPage('uploads'));
+    const empty = screen.getByLabelText('Your Uploads');
+    expect(empty.dataset.centered).toBe('true');
+    expect(empty.querySelector('section')).toBeNull();
+    expect(empty.textContent).toContain('No Uploads');
+    uploads.unmount();
+
+    wrap(accountPage('delete-account'));
+    const blocked = screen.getByLabelText('Delete Account');
+    expect(blocked.dataset.centered).toBe('true');
+    expect(blocked.querySelector('section')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open Admin on the Web' })).toBeTruthy();
   });
 
   it('hides Squirmy-only subpages but allows managing existing downloads without download permission', () => {

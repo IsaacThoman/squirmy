@@ -1,41 +1,41 @@
-import {
-  type ClientDevice,
-  type CommandAck,
-  type CommandEnvelope,
-  type DeviceInfo,
-  type EntryFailure,
-  type EngineReport,
-  HEARTBEAT_INTERVAL_MS,
-  HEARTBEAT_TIMEOUT_MS,
-  type JamAck,
-  type JamRequest,
-  type NormalizationMode,
-  type PlaybackContext,
-  type PlaybackDescriptor,
-  type QueueEntry,
+import type {
+  ClientDevice,
+  CommandAck,
+  CommandEnvelope,
+  DeviceInfo,
+  EntryFailure,
+  EngineReport,
+  JamAck,
+  JamRequest,
+  NormalizationMode,
+  PlaybackContext,
+  PlaybackDescriptor,
+  QueueEntry,
   SessionCommand,
-  type SessionHandoffPrepare,
-  type SessionHello,
-  type SessionHelloAck,
-  type SessionMoveAck,
-  type SessionQueue,
+  SessionHandoffPrepare,
+  SessionHello,
+  SessionHelloAck,
+  SessionMoveAck,
+  SessionQueue,
   SessionQueueOps,
-  type SessionScope,
-  type SessionSnapshot,
-  type SessionState,
-  type SessionSyncAck,
-  type SignalPath,
+  SessionScope,
+  SessionSnapshot,
+  SessionState,
+  SessionSyncAck,
+  SignalPath,
 } from '@squirmy/contracts'
-import { ApiError, streamUrl } from '../api/client.js'
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS } from '@squirmy/contracts/runtime'
+import { ApiError, streamUrl } from '../api/unvalidated.js'
 import type { EngineEvent, EngineMedia, EngineState, EngineStatus, PlayerEngine, ResolvedPlayback } from '../engine.js'
 import { appliedGain, REFERENCE_LUFS, type GainContext } from '../normalization.js'
 import { signalReport } from '../signal.js'
 import { clearRepeating, clearTimer, setRepeating, setTimer } from '../timers.js'
 import { withoutJam } from './jam.js'
 import { applyQueueOps } from './queue-ops.js'
-import { createInitialSession, joinSession, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession } from './reducer.js'
+import { createInitialSession, joinSession, peekNextEntry, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession } from './core.js'
 import { sleepFade } from './sleep.js'
 import type { SessionTransport } from './transport.js'
+import { isValidSessionQueueOps, parseSessionCommand } from './validate.js'
 
 /** Track failures remembered for `failureOf`: far more than are ever near the current entry. */
 const FAILURES_KEPT = 200
@@ -361,7 +361,7 @@ export class SessionClient {
   /** The last signal path the server passed on, from whichever device sent it. */
   private remoteSignal: SignalPath | null = null
   /** What this device last reported since the last hello, so a report goes out only when it changes. */
-  private sentSignal: string | null = null
+  private sentSignal: SignalPath | null = null
   private airPlay = false
   private engineRate: number | null = null
   /** Moves the gain along a sleep timer's fade; see `followFade`. */
@@ -394,6 +394,7 @@ export class SessionClient {
   private told: { outage: SessionOutage; shown: boolean } | null = null
   private snapshot: SessionClientSnapshot
   private readonly listeners = new Set<() => void>()
+  private readonly commandListeners = new Set<() => void>()
   private readonly cleanup: (() => void)[] = []
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
@@ -542,15 +543,18 @@ export class SessionClient {
     this.stopEngine()
     this.followFade(false)
     for (const pending of this.pending) this.settle(pending, false)
+    this.notifyCommandSettled()
   }
 
   /**
    * Applies a command locally at once and sends it (now, or after reconnecting). Returns
    * the command's id, which `undo` names it by; null when it was not sent.
-   * Throws a ZodError when the command does not match `SessionCommand`.
+   * Throws when the command does not match `SessionCommand`.
    */
   dispatch(command: SessionCommand): string | null {
-    const parsed = this.previousAsHeard(SessionCommand.parse(command))
+    const valid = parseSessionCommand(command)
+    if (!valid) throw new RangeError('Invalid session command')
+    const parsed = this.previousAsHeard(valid)
     if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) return null
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
@@ -632,6 +636,25 @@ export class SessionClient {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** Whether any dispatched command is still waiting for a server acknowledgement. */
+  hasUnackedCommands(): boolean {
+    return this.pending.some(pending => pending.ackVersion === null)
+  }
+
+  /**
+   * Runs `listener` whenever a pending command is acknowledged, dropped, or cleared by a
+   * session reconnect/move — even when the visible snapshot did not change (e.g. a no-op
+   * command or an ack matching the optimistic state).
+   */
+  onCommandSettled(listener: () => void): () => void {
+    this.commandListeners.add(listener)
+    return () => this.commandListeners.delete(listener)
+  }
+
+  private notifyCommandSettled(): void {
+    for (const listener of [...this.commandListeners]) listener()
   }
 
   /**
@@ -811,13 +834,13 @@ export class SessionClient {
     this.detached = saved.detached ?? false
     // Replays skip validation, so what comes from storage is checked once here.
     this.pending = saved.pending.flatMap(pending => {
-      const parsed = SessionCommand.safeParse(pending.command)
+      const parsed = parseSessionCommand(pending.command)
       const entry = pending.pausedEntry
       if (pending.fromEntryId != null && typeof pending.fromEntryId !== 'string') return []
       if (entry && (typeof entry.id !== 'string' || typeof entry.trackId !== 'string')) return []
       if (entry?.clock && (!Number.isFinite(entry.clock.anchorAt) || !Number.isFinite(entry.clock.positionMs))) return []
-      if (entry?.unclaimed !== undefined && (entry.unclaimed !== true || !entry.clock || parsed.data?.type !== 'seek')) return []
-      return parsed.success ? [{ ...pending, command: parsed.data, sentEpoch: null }] : []
+      if (entry?.unclaimed !== undefined && (entry.unclaimed !== true || !entry.clock || parsed?.type !== 'seek')) return []
+      return parsed ? [{ ...pending, command: parsed, sentEpoch: null }] : []
     })
     const session = this.rebase()
     if (session.playing && session.activeDeviceId === this.device.id) {
@@ -921,6 +944,7 @@ export class SessionClient {
     }
     this.recompute()
     this.flush()
+    this.notifyCommandSettled()
     if (!moved && active === this.device.id && !lastPlayback && this.isActive()) {
       const status = this.player?.engine.getStatus()
       if (status && status.entryId === this.local.current?.id) this.report(status, false)
@@ -997,6 +1021,7 @@ export class SessionClient {
     this.pending = this.pending.filter(pending => pending.ackVersion === null && !pending.pausedEntry)
     this.recompute()
     this.flush()
+    this.notifyCommandSettled()
   }
 
   private requestMove(event: 'session:detach' | 'session:attach', request: { bringQueue?: boolean }, detached: boolean): Promise<SessionMoveResult> {
@@ -1116,10 +1141,9 @@ export class SessionClient {
     if (!this.server || update.version <= this.server.version || this.outOfSync) return
     if (this.heldQueue && update.version < this.heldQueue.version) return
     // Small, so checked whole: a server's mistake asks for the queue rather than corrupting it.
-    const parsed = SessionQueueOps.safeParse(update)
     const base = this.heldQueue?.queue ?? splitSession(this.server.session).queue
-    const queue = parsed.success && update.baseQueueVersion === this.queueVersion && this.holdsScope(update.scope)
-      ? applyQueueOps(base, parsed.data.ops, parsed.data.lengths)
+    const queue = isValidSessionQueueOps(update) && update.baseQueueVersion === this.queueVersion && this.holdsScope(update.scope)
+      ? applyQueueOps(base, update.ops, update.lengths)
       : null
     if (!queue) {
       this.outOfSync = true
@@ -1242,12 +1266,14 @@ export class SessionClient {
     const count = this.pending.length
     this.prune()
     if (this.pending.length !== count) this.recompute()
+    this.notifyCommandSettled()
   }
 
   private drop(pending: Pending): void {
     const playback = PLAYBACK_COMMANDS.has(pending.command.type)
     this.discardCommands(item => item === pending || (playback && !!item.pausedEntry && item.command.type === 'seek'))
     this.recompute()
+    this.notifyCommandSettled()
   }
 
   private settle(pending: Pending, ok: boolean): void {
@@ -1372,11 +1398,37 @@ export class SessionClient {
   // Store
 
   private newlyReadyTrackIds(before: Session, after: Session): string[] {
-    const entriesOf = (session: Session) => [session.current, ...session.manual, ...session.queue, ...session.autoplayQueue]
-      .filter((entry): entry is QueueEntry => entry !== null)
-    const preparing = new Set(entriesOf(before).filter(entry => entry.state === 'preparing').map(entry => entry.id))
-    if (preparing.size === 0) return []
-    return [...new Set(entriesOf(after).filter(entry => entry.state === 'ready' && preparing.has(entry.id)).map(entry => entry.trackId))]
+    if (
+      before.current === after.current
+      && before.manual === after.manual
+      && before.queue === after.queue
+      && before.autoplayQueue === after.autoplayQueue
+    ) return []
+    let preparing: Set<string> | null = null
+    const collectPreparing = (list: readonly QueueEntry[]) => {
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = list[i]!
+        if (entry.state === 'preparing') (preparing ??= new Set()).add(entry.id)
+      }
+    }
+    if (before.current?.state === 'preparing') (preparing = new Set()).add(before.current.id)
+    collectPreparing(before.manual)
+    collectPreparing(before.queue)
+    collectPreparing(before.autoplayQueue)
+    if (!preparing) return []
+
+    let ready: Set<string> | null = null
+    const collectReady = (list: readonly QueueEntry[]) => {
+      for (let i = 0; i < list.length; i += 1) {
+        const entry = list[i]!
+        if (entry.state === 'ready' && preparing!.has(entry.id)) (ready ??= new Set()).add(entry.trackId)
+      }
+    }
+    if (after.current?.state === 'ready' && preparing.has(after.current.id)) (ready = new Set()).add(after.current.trackId)
+    collectReady(after.manual)
+    collectReady(after.queue)
+    collectReady(after.autoplayQueue)
+    return ready ? [...ready] : []
   }
 
   private publish(): void {
@@ -1430,7 +1482,7 @@ export class SessionClient {
       const remote = this.remoteSignal
       if (remote && remote.entryId === current?.id && remote.deviceId === this.local.activeDeviceId) signal = remote
     }
-    if (signal === previous || (signal && previous && JSON.stringify(signal) === JSON.stringify(previous))) return previous
+    if (signal === previous || (signal && previous && sameSignalPath(signal, previous))) return previous
     return signal
   }
 
@@ -1444,10 +1496,9 @@ export class SessionClient {
     if (!signal || signal.deviceId !== this.device.id || this.connection !== 'online') return
     const held = this.server?.session
     if (held?.current?.id !== signal.entryId || held.activeDeviceId !== this.device.id) return
+    if (this.sentSignal && sameSignalPath(signal, this.sentSignal)) return
+    this.sentSignal = signal
     const { deviceId: _deviceId, ...report } = signal
-    const key = JSON.stringify(report)
-    if (key === this.sentSignal) return
-    this.sentSignal = key
     this.transport.signal(report)
   }
 
@@ -1793,27 +1844,23 @@ export class SessionClient {
     const session = this.local
     const current = session.current
     if (!current) return
-    const predicted = reduceParsedSession(session, {
-      command: { type: 'trackEnded', entryId: current.id },
-      now: this.serverNow(),
-      commandId: this.endCommandId(current.id),
-      deviceId: this.device.id,
-    })
-    const next = predicted.playing && predicted.current && predicted.current.id !== current.id && predicted.current.state === 'ready' && !predicted.current.blocked
-      ? predicted.current
+    const peeked = peekNextEntry(session, this.endCommandId(current.id))
+    const next = peeked && peeked.playing && peeked.entry.id !== current.id && peeked.entry.state === 'ready' && !peeked.entry.blocked
+      ? peeked.entry
       : null
     if ((next?.id ?? null) === this.preloadTarget && (next?.trackId ?? null) === this.preloadTrackId) return
     this.preloadTarget = next?.id ?? null
     this.preloadTrackId = next?.trackId ?? null
     const token = ++this.preloadToken
     if (!next) return engine.preload(null)
+    const nextFromManual = peeked!.fromManual
     this.describe(next).then(
       descriptor => {
         if (token !== this.preloadToken || this.preloadTarget !== next.id || !this.isActive()) return
         this.hold(next.id, descriptor)
         engine.preload({
-          entryId: next.id, url: streamUrl(baseUrl, descriptor), gain: this.gainOf(next, descriptor, predicted), media: mediaOf(descriptor),
-          continuesAlbum: this.followsInAlbum(current, next, session, predicted),
+          entryId: next.id, url: streamUrl(baseUrl, descriptor), gain: this.gainOf(next, descriptor, session), media: mediaOf(descriptor),
+          continuesAlbum: this.followsInAlbum(current, next, session, nextFromManual),
         })
       },
       error => {
@@ -1875,8 +1922,8 @@ export class SessionClient {
    * it (`inAlbumContext`) and neither was queued by hand (`fromManual`). Such a pair is never
    * crossfaded, so an album meant to play gapless does.
    */
-  private followsInAlbum(current: QueueEntry, next: QueueEntry, session: Session, predicted: Session): boolean {
-    return !session.fromManual && !predicted.fromManual && current.albumId !== null && current.albumId === next.albumId && this.inAlbumContext(current, session) && this.inAlbumContext(next, predicted)
+  private followsInAlbum(current: QueueEntry, next: QueueEntry, session: Session, nextFromManual: boolean): boolean {
+    return !session.fromManual && !nextFromManual && current.albumId !== null && current.albumId === next.albumId && this.inAlbumContext(current, session) && this.inAlbumContext(next, session)
   }
 
   /**
@@ -2072,4 +2119,45 @@ function descriptorKey(entry: QueueEntry): string {
 function shallowEqual<T extends object>(a: T, b: T): boolean {
   const keys = Object.keys(a) as (keyof T)[]
   return keys.length === Object.keys(b).length && keys.every(key => Object.is(a[key], b[key]))
+}
+
+function sameSignalPath(a: SignalPath, b: SignalPath): boolean {
+  if (a === b) return true
+  if (a.deviceId !== b.deviceId || a.entryId !== b.entryId || a.trackId !== b.trackId) return false
+  const sa = a.source
+  const sb = b.source
+  if (sa !== sb && (
+    sa.codec !== sb.codec
+    || sa.lossless !== sb.lossless
+    || sa.bitrate !== sb.bitrate
+    || sa.sampleRate !== sb.sampleRate
+    || sa.bitDepth !== sb.bitDepth
+    || sa.channels !== sb.channels
+    || sa.bytes !== sb.bytes
+    || sa.versionId !== sb.versionId
+  )) return false
+  const da = a.delivery
+  const db = b.delivery
+  if (da !== db && (
+    da.profile !== db.profile
+    || da.transcoded !== db.transcoded
+    || da.codec !== db.codec
+    || da.lossless !== db.lossless
+    || da.bitrate !== db.bitrate
+    || da.sampleRate !== db.sampleRate
+    || da.bitDepth !== db.bitDepth
+    || da.channels !== db.channels
+    || da.reason !== db.reason
+    || da.local !== db.local
+  )) return false
+  const na = a.normalization
+  const nb = b.normalization
+  if (na !== nb && (
+    na.mode !== nb.mode
+    || na.applied !== nb.applied
+    || !Object.is(na.gainDb, nb.gainDb)
+    || !Object.is(na.targetLufs, nb.targetLufs)
+    || !Object.is(na.limitDb, nb.limitDb)
+  )) return false
+  return true
 }

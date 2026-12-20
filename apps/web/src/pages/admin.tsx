@@ -1,14 +1,11 @@
+import '@/zod-config'
 export { BackupsAdmin as AdminBackupsPage } from '@/components/admin/BackupsAdmin'
 export { ConnectAdmin as AdminConnectPage } from '@/components/admin/ConnectAdmin'
 export { HostAdmin as AdminHostPage } from '@/components/admin/HostAdmin'
 export { IntegrationsAdmin as AdminIntegrationsPage } from '@/components/admin/IntegrationsAdmin'
 export { LogsAdmin as AdminLogsPage } from '@/components/admin/LogsAdmin'
-import {
-  AcquisitionJobStatus, MatchReviewStatus, queryKeys,
-  type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type CreateProviderPeerKeyRequest, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ProviderServerSettings, type ResolveReviewRequest,
-  type ServerSettings, type UpdateAcquisitionPolicy, type UpdateAcquisitionProviderRequest, type UpdateLibraryRootRequest, type UpdateProviderServerSettings, type UpdateServerSettings, type User,
-  type ApproveUserRequest, type UpdateUserRequest,
-} from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import { AcquisitionJobStatus, MatchReviewStatus, type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type CreateProviderPeerKeyRequest, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ProviderServerSettings, type ResolveReviewRequest, type ServerSettings, type UpdateAcquisitionPolicy, type UpdateAcquisitionProviderRequest, type UpdateLibraryRootRequest, type UpdateProviderServerSettings, type UpdateServerSettings, type User, type ApproveUserRequest, type UpdateUserRequest } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
@@ -165,6 +162,7 @@ export function AdminLibraryPage() {
           onBrowse: setBrowsePath,
           onPickNative: nativePicker.onPickNative,
           pickingNative: nativePicker.pickingNative,
+          checkingNative: nativePicker.checkingNative,
         }}
         onScan={id => scan.mutateAsync(id)}
         onAdd={request => add.mutateAsync(request)}

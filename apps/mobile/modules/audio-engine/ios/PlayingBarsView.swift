@@ -76,6 +76,7 @@ public final class PlayingBarsLayerView: UIView {
   private var settling = false
   private var scale: CGFloat = 1
   private var visible = true
+  private var observing = false
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -92,6 +93,7 @@ public final class PlayingBarsLayerView: UIView {
 
   deinit {
     link?.invalidate()
+    if observing { SharedEngine.shared.spectrum.endObserving() }
   }
 
   /** The size the bars are drawn at, at `scale` (1 in a phone's list). */
@@ -144,6 +146,18 @@ public final class PlayingBarsLayerView: UIView {
       // Picked up again from where they stood, not from when they stopped.
       last = nil
     }
+    updateObserving()
+  }
+
+  private func updateObserving() {
+    let active = link != nil && moving && visible
+    guard active != observing else { return }
+    observing = active
+    if active {
+      SharedEngine.shared.spectrum.beginObserving()
+    } else {
+      SharedEngine.shared.spectrum.endObserving()
+    }
   }
 
   fileprivate func tick(_ link: CADisplayLink) {
@@ -151,6 +165,7 @@ public final class PlayingBarsLayerView: UIView {
     if seen != visible {
       visible = seen
       link.preferredFrameRateRange = seen ? .default : CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
+      updateObserving()
     }
     guard seen else {
       last = nil
@@ -193,15 +208,20 @@ public final class PlayingBarsLayerView: UIView {
 
   private func draw() {
     let size = bounds.size
-    guard size.width > 0, size.height > 0 else { return }
-    let width = PlayingBarsView.barWidth * scale
+    guard size.width > 0, size.height > 0, scale > 0 else { return }
+    let width = min(PlayingBarsView.barWidth * scale, size.width / CGFloat(PlayingBarsMotion.bars))
+    guard width > 0 else { return }
     let radius = width / 2
     let pitch = (size.width - width) / CGFloat(PlayingBarsMotion.bars - 1)
     let path = CGMutablePath()
     for (index, level) in motion.levels.enumerated() {
-      let height = width + (size.height - width) * CGFloat(level)
+      let clampedLevel = max(0, min(1, CGFloat(level)))
+      let minHeight = min(width, size.height)
+      let height = minHeight + (size.height - minHeight) * clampedLevel
       let rect = CGRect(x: CGFloat(index) * pitch, y: (size.height - height) / 2, width: width, height: height)
-      path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
+      let cornerWidth = min(radius, rect.width / 2)
+      let cornerHeight = min(radius, rect.height / 2)
+      path.addRoundedRect(in: rect, cornerWidth: cornerWidth, cornerHeight: cornerHeight)
     }
     shape.path = path
   }

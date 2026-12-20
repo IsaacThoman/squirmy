@@ -1,5 +1,6 @@
 import { formatBytes } from '@squirmy/client-core'
-import { queryKeys, type HostConfig, type HostStatus, type HostUpdateCheckResult, type UpdateHostConfigRequest } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { HostConfig, HostStatus, HostUpdateCheckResult, UpdateHostConfigRequest } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Download, FolderOpen, RefreshCw, RotateCw, Server, ShieldCheck } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -39,6 +40,14 @@ function normalizeLogLevel(value: string | undefined): LogLevel {
 function formatState(state: string): string {
   if (!state) return 'Unknown'
   return state.charAt(0).toUpperCase() + state.slice(1)
+}
+
+function formatUpdateError(failure: unknown): string {
+  const message = errorMessage(failure).trim()
+  if (/no update signing key/i.test(message)) {
+    return 'Automatic updates are unavailable in this development build. Install an official signed release build to check for updates.'
+  }
+  return message ? message.charAt(0).toUpperCase() + message.slice(1) : 'Could not check for updates.'
 }
 
 function remoteAccessLabel(status: HostStatus): string {
@@ -322,7 +331,7 @@ function HostPreferencesForm({ config, onSaved }: { config: HostConfig; onSaved:
             value={publicUrl}
             onChange={event => setPublicUrl(event.target.value)}
             placeholder="https://music.example.com"
-            className="w-72 max-w-full font-mono md:text-xs"
+            className="w-96 max-w-full font-mono md:text-xs"
           />
         </Row>
         <Row htmlFor="host-database-url" label="External DATABASE_URL override" description="Optional Postgres connection string. Leave blank to use the embedded PG17 database.">
@@ -333,7 +342,7 @@ function HostPreferencesForm({ config, onSaved }: { config: HostConfig; onSaved:
             value={databaseUrl}
             onChange={event => setDatabaseUrl(event.target.value)}
             placeholder="postgres://user:pass@host:5432/squirmy"
-            className="w-72 max-w-full font-mono md:text-xs"
+            className="w-96 max-w-full font-mono md:text-xs"
           />
         </Row>
         <Row htmlFor="host-log-level" label="Log level" description="Verbosity of server logs captured in Logs & diagnostics.">
@@ -382,7 +391,7 @@ function UpdatesSection({ currentVersion }: { currentVersion: string }) {
       setResult(data)
     },
     onError: failure => {
-      setError(errorMessage(failure))
+      setError(formatUpdateError(failure))
     },
   })
 
@@ -393,7 +402,7 @@ function UpdatesSection({ currentVersion }: { currentVersion: string }) {
       setInstallNote('Update download started. Squirmy will install and restart automatically.')
     },
     onError: failure => {
-      setError(errorMessage(failure))
+      setError(formatUpdateError(failure))
     },
   })
 

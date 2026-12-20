@@ -1,6 +1,17 @@
-import { requireNativeView } from 'expo';
+import { NativeModule, requireNativeView, requireOptionalNativeModule } from 'expo';
 import type { ComponentType } from 'react';
 import type { NativeSyntheticEvent, ViewProps } from 'react-native';
+
+declare class TVMenuNativeModule extends NativeModule<{
+  menuOpenChanged: (event: { open: boolean }) => void;
+}> {
+  isMenuOpen(): boolean;
+}
+
+/** The native module, for listening to whether a system context or button menu is open. */
+export function tvMenuModule() {
+  return requireOptionalNativeModule<TVMenuNativeModule>('SquirmyTVMenu');
+}
 
 export type MenuAction = {
   id: string;

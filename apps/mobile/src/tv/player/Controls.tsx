@@ -24,6 +24,8 @@ type ModesProps = {
   onHeart: () => void;
   actions: PlaybackActions;
   awake: () => boolean;
+  /** Ticks the sleep-timer countdown only while Now Playing is on screen. */
+  live: boolean;
 };
 
 /**
@@ -31,9 +33,9 @@ type ModesProps = {
  * Autoplay (on a lighter platter while on, as the Lyrics and Queue buttons are while chosen), then the song’s heart and its menu, which ends with the
  * sleep timer. While a timer is set, a moon and the time left come first.
  */
-export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, awake }: ModesProps) {
+export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, awake, live }: ModesProps) {
   const songMenu = useTrackMenu(track);
-  const sleep = useSleepTimer();
+  const sleep = useSleepTimer(live);
   const speed = usePlaybackSpeed();
   const menu = {
     actions: [

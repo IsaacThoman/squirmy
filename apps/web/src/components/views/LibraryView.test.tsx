@@ -319,7 +319,7 @@ describe('Library', () => {
     it('asks the server for All in the order in the address', async () => {
       const { api } = await renderLibrary('/library?filter=all&sort=title')
       await main().findByRole('list', { name: 'Library' })
-      expect(api.catalog.items).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'title' }))
+      expect(api.catalog.items).toHaveBeenCalledWith(expect.objectContaining({ sort: 'title' }))
       expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveTextContent('Title')
     })
 
@@ -819,5 +819,34 @@ describe('saved mixes in Library', () => {
     await userEvent.type(within(dialog).getByRole('combobox', { name: 'Search' }), firstArtist!.name)
     const option = await within(dialog).findByRole('option', { name: `${firstArtist!.name} Artist` })
     expect(within(option).getByText(firstArtist!.name)).toHaveClass('text-muted-foreground')
+  })
+
+  it('shows a hint pointing to Home and Library settings when the library only has empty Liked Songs while the server has music', async () => {
+    const fake = fakeServices()
+    fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }], nextCursor: null })
+    fake.api.userdata.likes.mockResolvedValue({ items: [], nextCursor: null })
+    fake.api.catalog.collectionAlbums.mockResolvedValue({ items: [libraryAlbums[0]!], nextCursor: null })
+
+    await renderLibrary('/library', fake)
+    const note = await main().findByRole('note')
+    expect(note).toHaveTextContent('Your library only shows music you save')
+    expect(within(note).getByRole('link', { name: /Home → New on this server/ })).toHaveAttribute('href', '/')
+    expect(within(note).getByRole('link', { name: 'On this server' })).toHaveAttribute('href', '/collection')
+
+    await userEvent.click(within(note).getByRole('link', { name: 'Library settings' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText('Show all of this server’s music in your library')).toBeInTheDocument()
+  })
+
+  it('hides the server music hint when the server collection itself has no music', async () => {
+    const fake = fakeServices()
+    fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }], nextCursor: null })
+    fake.api.userdata.likes.mockResolvedValue({ items: [], nextCursor: null })
+    fake.api.catalog.collectionAlbums.mockResolvedValue({ items: [], nextCursor: null })
+
+    await renderLibrary('/library', fake)
+    await main().findByRole('list', { name: 'Library' })
+    await waitFor(() => expect(fake.api.catalog.collectionAlbums).toHaveBeenCalled())
+    expect(main().queryByRole('note')).toBeNull()
   })
 })

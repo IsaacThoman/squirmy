@@ -6,7 +6,7 @@ public class TVSearchModule: Module {
     Name("SquirmyTVSearch")
 
     View(TVSearchView.self) {
-      Events("onChangeText", "onSubmit")
+      Events("onChangeText", "onSubmit", "onKeyboardFocusChange")
       Prop("placeholder") { (view: TVSearchView, placeholder: String?) in
         view.placeholder = placeholder ?? ""
       }
@@ -23,42 +23,55 @@ public class TVSearchModule: Module {
 final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate {
   let onChangeText = EventDispatcher()
   let onSubmit = EventDispatcher()
-  private let results = UIViewController()
-  private lazy var search: UISearchController = {
-    let controller = UISearchController(searchResultsController: results)
-    controller.searchResultsUpdater = self
-    controller.searchBar.delegate = self
-    controller.obscuresBackgroundDuringPresentation = false
-    controller.hidesNavigationBarDuringPresentation = false
-#if os(tvOS)
-    controller.searchControllerObservedScrollView = nil
-#endif
-    return controller
-  }()
+  let onKeyboardFocusChange = EventDispatcher()
+  private var search: UISearchController?
   private var container: UIViewController?
   private var lastText = ""
   /** React Native's select recognizers above this view, switched off while the keyboard has focus. */
   private var quieted: [UIGestureRecognizer] = []
 
   var placeholder = "" {
-    didSet { search.searchBar.placeholder = placeholder }
+    didSet { search?.searchBar.placeholder = placeholder }
   }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = false
+  }
+
+  deinit {
+    tearDown()
+  }
+
+  private func makeSearchController() -> UISearchController {
+    let results = UIViewController()
     results.view.backgroundColor = .clear
     results.view.isUserInteractionEnabled = false
+    let controller = UISearchController(searchResultsController: results)
+    controller.searchResultsUpdater = self
+    controller.searchBar.delegate = self
+    controller.searchBar.placeholder = placeholder
+    controller.searchBar.text = lastText
+    controller.obscuresBackgroundDuringPresentation = false
+    controller.hidesNavigationBarDuringPresentation = false
+#if os(tvOS)
+    controller.searchControllerObservedScrollView = nil
+#endif
+    return controller
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
     guard window != nil, container == nil, let parent = owningViewController() else { return }
+    // Each container gets a fresh UISearchController: tvOS does not support attaching a
+    // UISearchController to a second UISearchContainerViewController after returning from a pushed page.
+    let controller = makeSearchController()
+    search = controller
 #if os(tvOS)
-    let host = UISearchContainerViewController(searchController: search)
+    let host = UISearchContainerViewController(searchController: controller)
 #else
     let host = UIViewController()
-    host.view.addSubview(search.searchBar)
+    host.view.addSubview(controller.searchBar)
 #endif
     host.view.backgroundColor = .clear
     parent.addChild(host)
@@ -74,7 +87,13 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
   // keyboard, those recognizers are off, so the system keyboard types as in any other app.
   override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
     super.didUpdateFocus(in: context, with: coordinator)
-    if context.nextFocusedView?.isDescendant(of: self) == true {
+    let wasInside = context.previouslyFocusedView?.isDescendant(of: self) == true
+    let inside = context.nextFocusedView?.isDescendant(of: self) == true
+    // Ignore moves between keys and exits to the sidebar or another screen.
+    if inside != wasInside && (inside || context.focusHeading.contains(.down)) {
+      onKeyboardFocusChange(["focused": inside])
+    }
+    if inside {
       quietRemote()
     } else {
       restoreRemote()
@@ -108,6 +127,9 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
 
   private func tearDown() {
     restoreRemote()
+    search?.searchResultsUpdater = nil
+    search?.searchBar.delegate = nil
+    search = nil
     container?.willMove(toParent: nil)
     container?.view.removeFromSuperview()
     container?.removeFromParent()
@@ -134,6 +156,7 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
   }
 
   func updateSearchResults(for searchController: UISearchController) {
+    guard searchController === search else { return }
     let text = searchController.searchBar.text ?? ""
     guard text != lastText else { return }
     lastText = text
@@ -141,6 +164,7 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
   }
 
   func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+    guard searchBar === search?.searchBar else { return }
     onSubmit(["text": searchBar.text ?? ""])
   }
 }

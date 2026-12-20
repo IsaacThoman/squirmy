@@ -1,5 +1,6 @@
 import { formatBytes } from '@squirmy/client-core'
-import { queryKeys, type ConnectEndpoint, type ConnectInfo, type RelayState } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { ConnectEndpoint, ConnectInfo, RelayState } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Globe, KeyRound, Laptop, QrCode, RefreshCw, RotateCw, Wifi } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
@@ -26,7 +27,8 @@ const endpointIcons = {
   public: Globe,
 } as const
 
-function relayBadge(state: RelayState | undefined): { label: string; tone: 'accent' | 'neutral' | 'danger' } {
+function relayBadge(enabled: boolean, state: RelayState | undefined): { label: string; tone: 'accent' | 'neutral' | 'danger' } {
+  if (!enabled) return { label: 'Off', tone: 'neutral' }
   switch (state) {
     case 'connected':
       return { label: 'Connected', tone: 'accent' }
@@ -55,6 +57,8 @@ export function ConnectAdmin() {
 
   const data = connect.data
   const failure = loadFailure(connect, 'Connection details did not load')
+  const qrEndpoints = data?.endpoints.filter(endpoint => endpoint.kind !== 'local') ?? []
+  const localEndpoints = data?.endpoints.filter(endpoint => endpoint.kind === 'local') ?? []
 
   return (
     <div>
@@ -73,8 +77,11 @@ export function ConnectAdmin() {
       {!data && failure}
       {!data && !failure && (
         <div className="flex flex-col gap-7">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[0, 1, 2].map(index => <Skeleton key={index} className="h-72 rounded-xl" />)}
+          <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {[0, 1].map(index => <Skeleton key={index} className="h-72 rounded-xl" />)}
+            </div>
+            <Skeleton className="h-18 rounded-xl" />
           </div>
           <Skeleton className="h-44 rounded-xl" />
         </div>
@@ -91,9 +98,27 @@ export function ConnectAdmin() {
                 description="Configure a local port or PUBLIC_URL to display connection cards here."
               />
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {data.endpoints.map(endpoint => (
-                  <EndpointCard key={`${endpoint.kind}-${endpoint.url}`} endpoint={endpoint} />
+              <div className="flex flex-col gap-4">
+                {qrEndpoints.length > 0 && (
+                  <div className={
+                    qrEndpoints.length === 1
+                      ? 'grid grid-cols-1 gap-4'
+                      : qrEndpoints.length === 2
+                        ? 'grid grid-cols-1 gap-4 sm:grid-cols-2'
+                        : 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'
+                  }
+                  >
+                    {qrEndpoints.map(endpoint => (
+                      <EndpointCard
+                        key={`${endpoint.kind}-${endpoint.url}`}
+                        endpoint={endpoint}
+                        horizontal={qrEndpoints.length === 1}
+                      />
+                    ))}
+                  </div>
+                )}
+                {localEndpoints.map(endpoint => (
+                  <LocalEndpointRow key={`${endpoint.kind}-${endpoint.url}`} endpoint={endpoint} />
                 ))}
               </div>
             )}
@@ -123,9 +148,8 @@ export function ConnectAdmin() {
   )
 }
 
-function EndpointCard({ endpoint }: { endpoint: ConnectEndpoint }) {
+function useCopyUrl(url: string) {
   const [copied, setCopied] = useState(false)
-  const Icon = endpointIcons[endpoint.kind]
 
   useEffect(() => {
     if (!copied) return
@@ -135,11 +159,89 @@ function EndpointCard({ endpoint }: { endpoint: ConnectEndpoint }) {
 
   const copyUrl = async () => {
     try {
-      await navigator.clipboard.writeText(endpoint.url)
+      await navigator.clipboard.writeText(url)
       setCopied(true)
     } catch {
       // Clipboard API unavailable outside secure contexts.
     }
+  }
+
+  return { copied, copyUrl }
+}
+
+function LocalEndpointRow({ endpoint }: { endpoint: ConnectEndpoint }) {
+  const { copied, copyUrl } = useCopyUrl(endpoint.url)
+  const Icon = endpointIcons[endpoint.kind]
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card px-5 py-4">
+      <div className="flex min-w-0 items-start gap-2.5">
+        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+          <Icon aria-hidden className="size-4" />
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold leading-snug">{endpoint.label}</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">{endpoint.description}</p>
+        </div>
+      </div>
+
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <code
+          title={endpoint.url}
+          className="min-w-0 max-w-full truncate rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground"
+        >
+          {endpoint.url}
+        </code>
+        <Button size="sm" variant="outline" onClick={() => void copyUrl()}>
+          {copied ? <Check /> : <Copy />}
+          {copied ? 'Copied' : 'Copy URL'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function EndpointCard({ endpoint, horizontal = false }: { endpoint: ConnectEndpoint; horizontal?: boolean }) {
+  const { copied, copyUrl } = useCopyUrl(endpoint.url)
+  const Icon = endpointIcons[endpoint.kind]
+
+  if (horizontal) {
+    return (
+      <div className="flex flex-col gap-5 rounded-xl border bg-card p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
+          <div className="flex items-start gap-2.5">
+            <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <Icon aria-hidden className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold leading-snug">{endpoint.label}</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">{endpoint.description}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <code
+              title={endpoint.url}
+              className="min-w-0 max-w-full truncate rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground"
+            >
+              {endpoint.url}
+            </code>
+            <Button size="sm" variant="outline" onClick={() => void copyUrl()}>
+              {copied ? <Check /> : <Copy />}
+              {copied ? 'Copied' : 'Copy URL'}
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 justify-center">
+          <img
+            src={endpoint.qrSvg}
+            alt={`QR code for ${endpoint.label}`}
+            className="size-36 rounded-lg bg-white p-2 shadow-xs"
+          />
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -181,7 +283,7 @@ function EndpointCard({ endpoint }: { endpoint: ConnectEndpoint }) {
 function RelayControls({ connect, onRefresh }: { connect: ConnectInfo; onRefresh: () => Promise<unknown> }) {
   const api = useApi()
   const status = connect.relayStatus
-  const badge = relayBadge(status?.state)
+  const badge = relayBadge(connect.relayEnabled, status?.state)
   const reconnectNote = useNote()
   const keyNote = useNote()
   const [confirmRotate, setConfirmRotate] = useState(false)

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { AlbumSummary, ArtistSummary, LibraryItem, MixSummary } from '@squirmy/contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '../test/render';
+import { act, fireEvent, render, screen, within } from '../test/render';
 import { LibraryPlaceholder, LibraryScreen, SearchPlaceholder } from './Library';
 import type { BarButtonsProps, BrowseButtonProps, FilterProps, SearchFieldProps, TitleMenuProps } from './library/BrowseControls';
 import type { ChipGroup, TabAction } from './library/MaterialTab';
@@ -80,16 +80,18 @@ vi.mock('./library/BrowseControls', () => ({
     </select>,
 }));
 vi.mock('./library/shared', async () => ({
+  pushedNavGap: 8, titleRowHeight: 48, contentUnderTitle: 23,
   ...await import('./library/collections'), gutter: 22, EmptyState: ({ title }: { title: string }) => <div>{title}</div>, OfflineBadge: () => null,
-  QueryState: () => <button>Try again</button>, BusyIndicator: ({ accessibilityLabel }: { accessibilityLabel: string }) => <span>{accessibilityLabel}</span>,
+  QueryState: ({ query }: { query: { isPending?: boolean } }) => query.isPending ? <span>Loading library</span> : <button>Try again</button>,
+  BusyIndicator: ({ accessibilityLabel }: { accessibilityLabel: string }) => <span>{accessibilityLabel}</span>,
   matches: (text: string, ...names: string[]) => names.join(' ').toLowerCase().includes(text.toLowerCase()),
   tapFeedback: (...args: unknown[]) => tapFeedback(...args),
   useCollectionDim: () => (item: Collection) => offline && item.key === 'unavailable' ? { ...item, dim: true } : item,
 }));
 vi.mock('expo-router', () => ({ useNavigation: () => ({ addListener: () => () => {} }) }));
 vi.mock('./theme', () => ({ createThemedStyles: () => () => ({}), radii: {}, useColors: () => ({}) }));
-vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }) }));
-vi.mock('./tabChrome', () => ({ useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
+vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }), useOffline: () => offline }));
+vi.mock('./tabChrome', () => ({ navButtonHeight: 44, useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
 vi.mock('./library/MaterialTab', () => ({
   get materialTabs() { return android; }, tabGutter: 22, useTabScroll: vi.fn(), tabBarEnd: () => 0,
   TabTitle: ({ title }: { title: string }) => <span>{title}</span>,
@@ -159,6 +161,44 @@ beforeEach(() => {
   libraryMatches.mockReset().mockReturnValue({ data: { albums: [], artists: [], tracks: [] } });
   localMatches.mockReset().mockReturnValue(null);
   albumIds.mockReset().mockReturnValue({ isPending: true });
+});
+
+describe('Library category changes on iOS', () => {
+  function openSongs() {
+    libraryItemsQuery.mockReturnValue({ data: [], items: [{ kind: 'liked', pinned: false }] });
+    libraryListQuery.mockReturnValue({ isPending: true, items: [] });
+    const props = { link: () => '/' as const, onOpen: vi.fn(), onTrackMenu: vi.fn() };
+    const { rerender } = render(<LibraryScreen {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Songs' }));
+    return () => rerender(<LibraryScreen {...props} />);
+  }
+
+  it('replaces the grid with songs without displaying an empty list during the first request', () => {
+    const refresh = openSongs();
+    expect(screen.getByText('Liked Songs')).toBeTruthy();
+    expect(screen.queryByText('Loading library')).toBeNull();
+    libraryListQuery.mockReturnValue({ data: [], items: [{ id: 'one', title: 'Horizon', artistCredit: 'Echo' }] });
+    refresh();
+    expect(screen.getByText('Horizon')).toBeTruthy();
+    expect(screen.queryByText('Liked Songs')).toBeNull();
+  });
+
+  it('lets the loading state through on slow requests and shows a genuinely empty answer immediately', () => {
+    vi.useFakeTimers();
+    try {
+      const refresh = openSongs();
+      act(() => vi.advanceTimersByTime(200));
+      expect(screen.queryByText('Liked Songs')).toBeNull();
+      expect(screen.getByText('Loading library')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Library' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Songs' }));
+      libraryListQuery.mockReturnValue(emptyList());
+      refresh();
+      expect(screen.getByText('No Songs')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Library → Mixes', () => {

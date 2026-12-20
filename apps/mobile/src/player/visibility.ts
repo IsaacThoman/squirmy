@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Platform } from 'react-native';
 import { useAnimatedReaction } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { coversScreen } from './covers';
@@ -17,19 +18,28 @@ export function usePlayerShown(): boolean {
   return shown;
 }
 
+// At 98.5% the iPhone player still has several points to travel. Attaching MediaPlayer and
+// building the first hidden lyric lines there can stall the cover just short of its destination.
+const settledAt = Platform.OS === 'ios' ? 0.999 : 0.985;
+
 /**
  * Whether Now Playing is fully open and at rest (neither expanding, dragging nor collapsing).
  * Background preparation, such as mounting hidden lyrics, waits for this so opening and closing
- * transitions keep every frame.
+ * transitions keep every frame. With `untilClosed`, keep a control that has already come
+ * on screen through a downward pull, even if the pull is cancelled.
  */
-export function usePlayerSettled(): boolean {
+export function usePlayerSettled({ untilClosed = false } = {}): boolean {
   const { motion } = usePlayerTransition();
   const [settled, setSettled] = useState(() =>
-    motion.active.get() && motion.expanding.get() && !motion.dragging.get() && motion.lead.get() > 0.985 && motion.follow.get() > 0.985);
+    motion.active.get() && motion.expanding.get() && !motion.dragging.get() && motion.lead.get() > settledAt && motion.follow.get() > settledAt);
   useAnimatedReaction(
-    () => motion.active.value && motion.expanding.value && !motion.dragging.value && motion.lead.value > 0.985 && motion.follow.value > 0.985,
+    () => {
+      if (!motion.active.value) return false;
+      if (motion.expanding.value && !motion.dragging.value && motion.lead.value > settledAt && motion.follow.value > settledAt) return true;
+      return untilClosed ? null : false;
+    },
     (now, before) => {
-      if (now !== before) scheduleOnRN(setSettled, now);
+      if (now !== null && now !== before) scheduleOnRN(setSettled, now);
     },
   );
   return settled;

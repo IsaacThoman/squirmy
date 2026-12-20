@@ -1,5 +1,6 @@
 import { createInitialSession } from '@squirmy/client-core'
-import { JamCommandRequest, LIKED_SONGS_ID, queryKeys, type AlbumDetail, type JamJoined, type JamSnapshot, type QueueEntry, type SearchResponse, type SearchResults } from '@squirmy/contracts'
+import { LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime'
+import { JamCommandRequest, type AlbumDetail, type JamJoined, type JamSnapshot, type QueueEntry, type SearchResponse, type SearchResults } from '@squirmy/contracts'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'

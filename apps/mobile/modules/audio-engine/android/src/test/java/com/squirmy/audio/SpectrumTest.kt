@@ -126,4 +126,21 @@ class SpectrumTest {
     assertEquals(6, levels.size)
     assertTrue(levels.all { it in 0f..1f })
   }
+
+  @Test fun observerCounterTracksActiveViewsAndNeverGoesNegative() {
+    Spectrum.activeObservers.set(0)
+    try {
+      Spectrum.removeObserver()
+      assertEquals(0, Spectrum.activeObservers.get())
+      Spectrum.addObserver()
+      Spectrum.addObserver()
+      assertEquals(2, Spectrum.activeObservers.get())
+      Spectrum.removeObserver()
+      assertEquals(1, Spectrum.activeObservers.get())
+      Spectrum.removeObserver()
+      assertEquals(0, Spectrum.activeObservers.get())
+    } finally {
+      Spectrum.activeObservers.set(0)
+    }
+  }
 }

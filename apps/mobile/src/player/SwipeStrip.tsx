@@ -32,6 +32,8 @@ export type SkipSwipe = {
   fade: SharedValue<number>;
   canNext: SharedValue<boolean>;
   canPrevious: SharedValue<boolean>;
+  /** The UI thread snapshots the song at release, before the slide can be overtaken. */
+  entryId: SharedValue<string | null>;
   /** The song and page the strip last rendered. */
   shown: RefObject<Shown>;
   pending: RefObject<PendingSkip | null>;
@@ -54,7 +56,9 @@ export function useSkipSwipe(motion: Motion, surface: Surface): SkipSwipe {
   const fade = useSharedValue(1);
   const canNext = useSharedValue(false);
   const canPrevious = useSharedValue(false);
+  const entryId = useSharedValue(artwork ? surface.currentId : null);
   const dragging = useSharedValue(false);
+  const startOffset = useSharedValue(0);
   const shown = useRef<Shown>({ id: null, page: 0 });
   const pending = useRef<PendingSkip | null>(null);
 
@@ -72,8 +76,8 @@ export function useSkipSwipe(motion: Motion, surface: Surface): SkipSwipe {
     });
   };
   // A track end or a remote skip can beat the slide to its destination. Never skip twice.
-  const land = (direction: 1 | -1, from: string | null | undefined) => {
-    if (from !== undefined && from !== shown.current.id) return restore();
+  const land = (direction: 1 | -1, from: string | null) => {
+    if (from !== shown.current.id) return restore();
     const skip: PendingSkip = { from: shown.current.id ?? '', direction };
     pending.current = skip;
     play(direction);
@@ -85,8 +89,7 @@ export function useSkipSwipe(motion: Motion, surface: Surface): SkipSwipe {
   };
   const landRef = useRef(land);
   landRef.current = land;
-  const from = artwork ? surface.currentId : undefined;
-  const landNow = (direction: 1 | -1) => landRef.current(direction, from);
+  const landNow = (direction: 1 | -1, from: string | null) => landRef.current(direction, from);
   const activateRef = useRef(onActivate);
   activateRef.current = onActivate;
   const activated = () => activateRef.current?.();
@@ -101,13 +104,15 @@ export function useSkipSwipe(motion: Motion, surface: Surface): SkipSwipe {
       // A skip still sliding into place plays its song now (its animation's callback) and the
       // new swipe carries on from where the strip is.
       cancelAnimation(scroll);
+      startOffset.value = scroll.value + page.value * width.value;
       dragging.value = true;
       if (!artwork) scheduleOnRN(activated);
     },
     onUpdate: (event) => {
       'worklet';
       if (!dragging.value || reduceMotion) return;
-      scroll.value = -page.value * width.value + swipeOffset(event.translationX, width.value, canNext.value, canPrevious.value);
+      const offset = swipeOffset(event.translationX, width.value, canNext.value, canPrevious.value, startOffset.value);
+      scroll.value = -page.value * width.value + offset;
     },
     onDeactivate: (event) => {
       'worklet';
@@ -122,13 +127,14 @@ export function useSkipSwipe(motion: Motion, surface: Surface): SkipSwipe {
       }
       page.value += direction;
       const target = -page.value * span;
+      const from = entryId.value;
       scheduleOnRN(feedback);
       if (reduceMotion) {
         fade.value = withTiming(0, { duration: fadeOutMs }, () => {
           'worklet';
           scroll.value = target;
           fade.value = withTiming(1, { duration: fadeInMs });
-          scheduleOnRN(landNow, direction);
+          scheduleOnRN(landNow, direction, from);
         });
         return;
       }
@@ -138,12 +144,12 @@ export function useSkipSwipe(motion: Motion, surface: Surface): SkipSwipe {
       const duration = Math.min(260, Math.max(140, (remaining / speed) * 1500));
       scroll.value = withTiming(target, { duration, easing: Easing.out(Easing.cubic) }, () => {
         'worklet';
-        scheduleOnRN(landNow, direction);
+        scheduleOnRN(landNow, direction, from);
       });
     },
   });
 
-  return { gesture, scroll, page, width, fade, canNext, canPrevious, shown, pending, skip: play };
+  return { gesture, scroll, page, width, fade, canNext, canPrevious, entryId, shown, pending, skip: play };
 }
 
 /**
@@ -170,6 +176,7 @@ export function useSwipePage(swipe: SkipSwipe | undefined, id: string | null, wi
   useLayoutEffect(() => {
     if (!swipe) return;
     swipe.shown.current = { id, page };
+    swipe.entryId.value = id;
     if (swipe.pending.current && swipe.pending.current.from !== id) swipe.pending.current = null;
   }, [id, page, swipe]);
 

@@ -1,12 +1,13 @@
+import { randomBytes } from 'node:crypto'
 import { fastifyCookie } from '@fastify/cookie'
-import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, type EntityChange, type ServerEvent } from '@squirmy/contracts'
+import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
 import { Server } from 'socket.io'
 import { devOrigins, getConfig } from '../config.js'
 import { getSql } from '../database/client.js'
 import { SESSION_COOKIE } from '../lib/auth.js'
 import { dropCachedReads } from '../lib/read-cache.js'
-import { authenticateToken } from '../modules/auth/service.js'
+import { authenticateToken, clearAuthCache, invalidateAuthSession, invalidateAuthUser } from '../modules/auth/service.js'
 import { entriesForChanges, entriesForKeys, recordSync, type SyncEntry } from '../modules/sync/log.js'
 import { relatedReads, type RelatedReads } from './related.js'
 import type { Realtime, RealtimeServer, RealtimeSocket, RealtimeTarget } from './types.js'
@@ -19,17 +20,19 @@ type QueryKey = readonly unknown[]
 type Targets = RealtimeTarget | readonly RealtimeTarget[]
 
 type Message =
-  | { kind: 'event'; target: Targets; event: ServerEvent }
-  | { kind: 'invalidate'; target: Targets; keys: QueryKey[]; related?: RelatedReads; seq?: string }
-  | { kind: 'changes'; target: Targets; changes: EntityChange[]; seq?: string }
-  | { kind: 'disconnect'; userId: string; only?: string; except?: string }
+  | { kind: 'event'; target: Targets; event: ServerEvent; origin?: string }
+  | { kind: 'invalidate'; target: Targets; keys: QueryKey[]; related?: RelatedReads; seq?: string; origin?: string }
+  | { kind: 'changes'; target: Targets; changes: EntityChange[]; seq?: string; origin?: string }
+  | { kind: 'disconnect'; userId: string; only?: string; except?: string; origin?: string }
 
 const channel = 'squirmy_events'
 // Postgres rejects NOTIFY payloads of 8000 bytes or more.
 const maxPayloadBytes = 7900
+/** Identifies this process so `deliver` skips repeating local cache drops on its own NOTIFY echo. */
+const originId = randomBytes(8).toString('base64url')
 
 async function notify(message: Message) {
-  const payload = JSON.stringify(message)
+  const payload = JSON.stringify({ ...message, origin: originId })
   if (Buffer.byteLength(payload) > maxPayloadBytes) throw new Error(`Realtime message too large (${message.kind})`)
   await getSql()`select pg_notify(${channel}, ${payload})`
 }
@@ -76,8 +79,22 @@ async function related(keys: readonly QueryKey[]): Promise<RelatedReads | null> 
   })
 }
 
+/** Drops in-process auth cache entries when a user's profile or settings change. */
+function dropAuthFor(target: Targets, keys: readonly QueryKey[]) {
+  if (!keys.some((key) => key[0] === 'me' || key[0] === 'settings')) return
+  const targets: readonly RealtimeTarget[] = Array.isArray(target) ? target : [target as RealtimeTarget]
+  if (targets.some((one) => one === 'all' || one === 'admins')) {
+    clearAuthCache()
+    return
+  }
+  for (const one of targets) {
+    if (typeof one === 'object') invalidateAuthUser(one.user)
+  }
+}
+
 /** The cached reads a message drops: its keys, and for the server alone, `related`. */
 function dropFor(target: Targets, keys: readonly QueryKey[], related?: RelatedReads | null) {
+  dropAuthFor(target, keys)
   dropCachedReads(target, related ? [...keys, ...related.roots.map((root) => [root])] : keys, related?.ids)
   wakeWatchers(keys)
 }
@@ -113,7 +130,7 @@ export function whenInvalidated(key: QueryKey): { promise: Promise<void>; cancel
 async function sendInvalidation(target: Targets, keys: readonly QueryKey[], seq: string | undefined, related: RelatedReads | null) {
   // Keys that do not fit in one notification are split across several; the first carries `related`.
   if (related) await notify({ kind: 'invalidate', target, keys: [], related })
-  const base = Buffer.byteLength(JSON.stringify({ kind: 'invalidate', target, keys: [], seq }))
+  const base = Buffer.byteLength(JSON.stringify({ kind: 'invalidate', target, keys: [], seq, origin: originId }))
   let batch: QueryKey[] = []
   let size = base
   for (const key of keys) {
@@ -130,20 +147,27 @@ async function sendInvalidation(target: Targets, keys: readonly QueryKey[], seq:
 }
 
 /**
- * The roots of the cached reads a change makes stale. Availability and per-viewer fields
- * show on every page and list that lists tracks or albums; an entity's own page is enough
- * for the rest.
+ * The cached-read keys a change makes stale. Availability and per-viewer patches emit
+ * entity-scoped keys so `read-cache` drops only cached bodies mentioning those ids instead
+ * of evicting unrelated pages across the whole server.
  */
 export function changeKeys(changes: readonly EntityChange[]): QueryKey[] {
   const keys = new Map<string, QueryKey>()
   const add = (key: QueryKey) => keys.set(JSON.stringify(key), key)
   for (const change of changes) {
-    if (change.kind === 'availability' || change.kind === 'patch') {
-      for (const root of ['home', 'library', 'album', 'artist', 'track', 'likes', 'playlists', 'history', 'wants']) add([root])
+    if (change.kind === 'availability') {
+      for (const track of change.tracks) add(queryKeys.track(track.id))
+      for (const album of change.albums) add(queryKeys.album(album.id))
+    } else if (change.kind === 'patch') {
+      add(changedEntityKey(change.entity, change.id))
+      if (change.entity === 'mix') add(['mixes'])
     } else {
       for (const id of change.ids) add(changedEntityKey(change.entity, id))
       if (change.entity === 'playlist') add(['playlists'])
-      if (change.entity === 'mix') add(['library'])
+      if (change.entity === 'mix') {
+        add(['library'])
+        add(['mixes'])
+      }
     }
   }
   return [...keys.values()]
@@ -185,7 +209,7 @@ export async function publishChanges(target: Targets, changes: readonly EntityCh
   // every client it is behind would have each of them ask the server for nothing new. The
   // log keeps it for clients that reconnect.
   const seq = parts.some((change) => change.kind !== 'availability') ? logged : undefined
-  const base = Buffer.byteLength(JSON.stringify({ kind: 'changes', target, changes: [], seq }))
+  const base = Buffer.byteLength(JSON.stringify({ kind: 'changes', target, changes: [], seq, origin: originId }))
   let batch: EntityChange[] = []
   let size = base
   for (const change of parts) {
@@ -206,6 +230,8 @@ export async function publishChanges(target: Targets, changes: readonly EntityCh
  * of one auth session, or all except one. Works from any process.
  */
 export async function disconnectSockets(userId: string, filter: { only?: string; except?: string } = {}) {
+  if (filter.only) invalidateAuthSession(filter.only)
+  else invalidateAuthUser(userId, { except: filter.except })
   await notify({ kind: 'disconnect', userId, ...filter })
 }
 
@@ -243,10 +269,17 @@ function audience(io: RealtimeServer, target: Targets) {
 }
 
 function deliver(io: RealtimeServer, message: Message) {
-  // Before the clients hear of it, so their refetch cannot be answered from the cache.
-  if (message.kind === 'invalidate') dropFor(message.target, message.keys, message.related)
-  // `publishChanges` sent its related reads as an invalidation of its own.
-  if (message.kind === 'changes') dropFor(message.target, changeKeys(message.changes))
+  // Skip repeating local cache drops when Postgres echoes back this process's own NOTIFY.
+  if (message.origin !== originId) {
+    // Before the clients hear of it, so their refetch cannot be answered from the cache.
+    if (message.kind === 'invalidate') dropFor(message.target, message.keys, message.related)
+    // `publishChanges` sent its related reads as an invalidation of its own.
+    if (message.kind === 'changes') dropFor(message.target, changeKeys(message.changes))
+    if (message.kind === 'disconnect') {
+      if (message.only) invalidateAuthSession(message.only)
+      else invalidateAuthUser(message.userId, { except: message.except })
+    }
+  }
   if (message.kind === 'disconnect') {
     for (const socket of io.of('/').sockets.values()) {
       const { userId, authSessionId } = socket.data

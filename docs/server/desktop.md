@@ -12,7 +12,9 @@ Download `Squirmy-<version>-darwin-arm64.dmg` (Apple Silicon) or `darwin-x64.dmg
 
 ### Windows
 
-Download `Squirmy-Setup-<version>-windows-x64.exe` (per-user installer, no admin prompt) or `Squirmy-<version>-windows-x64-portable.zip` (extract and run `squirmy-tray.exe`; native `windows-arm64` bundles are also supported). Portable builds still store data under `%LOCALAPPDATA%\Squirmy` unless `--data-dir` is passed.
+Download `Squirmy-Setup-<version>-windows-x64.exe` (per-user installer, no admin prompt) or `Squirmy-<version>-windows-x64-portable.zip` (extract and run `squirmy-tray.exe`; native `windows-arm64` bundles are also supported). The required Visual C++ runtime DLLs are bundled, so clean Windows 11 installs need no extra prerequisites.
+
+If you connect from phones or Apple TVs on your local Wi-Fi, allow `node.exe` on **Private networks** if Windows Defender Firewall prompts after setup (or run the installer as administrator with `/ALLUSERS` to add the private-network firewall rule during install). Portable builds still store data under `%LOCALAPPDATA%\Squirmy` unless `--data-dir` is passed.
 
 ### Linux
 
@@ -92,7 +94,7 @@ Passing `--data-dir <path>` stores logs in `<data-dir>/logs`. Inside the data di
 
 ## Backups and moving to or from Docker
 
-Open **Admin → Backups** to create and download `.tar.gz` archives containing `metadata.json`, `db.dump` (`pg_dump --format=custom --no-owner --no-privileges`), `secret.key`, `assets/`, and `adapters.json` when managed providers are configured (derived caches and music files are excluded).
+Open **Admin → Backups** to create, download, delete, and restore `.tar.gz` archives containing `metadata.json`, `db.dump` (`pg_dump --format=custom --no-owner --no-privileges`), `secret.key`, `assets/`, and `adapters.json` when managed providers are configured (derived caches and music files are excluded).
 
 ::: warning Restoring replaces your current server state
 **Restore backup** is only available on the host machine and overwrites the embedded database, `secret.key`, and `assets/`. If database restoration fails, Squirmy leaves your existing database untouched; if swapping `secret.key` fails afterward, Squirmy stays stopped rather than running with a mismatched key.
@@ -105,7 +107,7 @@ Because desktop archives use standard `pg_dump` custom format and the same `secr
 
 ## Updates
 
-Check for and install signed runtime updates in **Admin → Host & runtime**. Official releases verify both the release signature and archive checksum before restarting. If an updated server fails its `/ready` and `/health` checks, Squirmy automatically rolls back to the previous working runtime.
+Check for and install signed runtime updates in **Admin → Host & runtime**. Official releases verify both the release signature and archive checksum before restarting. If an updated server fails its `/ready` and `/health` checks, Squirmy automatically rolls back to the previous working runtime. To override the update manifest URL, set `updateManifest` in `config.json`.
 
 ## Host settings and CLI flags
 
@@ -117,7 +119,6 @@ Configure these in **Admin → Host & runtime** (changes that affect startup res
 - **External `DATABASE_URL`**: leave blank for bundled PostgreSQL 17 (default port `54329`, incremented if busy), or provide any PostgreSQL 15+ URI with `pg_trgm`.
 - **Custom `PUBLIC_URL`**: set if placing the desktop install behind your own [reverse proxy](./reverse-proxy.md) (when blank with a relay active, Squirmy uses the relay URL automatically).
 - **Log Level**: `info`, `warn`, `error`, or `debug`.
-- **Update Manifest URL**: override where signed runtime update manifests are fetched.
 
 To configure an import inbox folder, use **Admin → Server settings** ([Adding music](./adding-music.md)).
 

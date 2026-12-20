@@ -1,8 +1,9 @@
 import { activeParametricFilters, automaticParametricPreamp } from '@squirmy/client-core';
 import {
-  isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS, ParametricFilter as ParametricFilterSchema,
+  ParametricFilter as ParametricFilterSchema,
   type EqualizerProfile, type ParametricFilter,
 } from '@squirmy/contracts';
+import { isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS } from '@squirmy/contracts/runtime';
 import type { NativeEqualizer, NativeParametricFilter } from '../../../modules/audio-engine';
 
 /**

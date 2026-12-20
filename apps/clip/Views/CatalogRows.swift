@@ -42,10 +42,11 @@ struct JamHeart: View {
   let item: JamSave
   var size: CGFloat = 17
   @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var heartStore: JamHeartStore
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    let liked = client.liked(item)
+    let liked = heartStore.liked(item)
     let icon = Group {
       if liked {
         Image(systemName: "heart.fill")
@@ -75,10 +76,11 @@ struct JamSaveActions: View {
   let item: JamSave
   var tracks: [TrackSummary] = []
   @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var heartStore: JamHeartStore
 
   var body: some View {
     if client.canEditLibrary {
-      let liked = client.liked(item)
+      let liked = heartStore.liked(item)
       Button { client.toggle(item) } label: {
         Label(liked ? "Remove from Library" : "Save to Library", systemImage: liked ? "heart.slash" : "heart")
         Text(client.hostLibrary)

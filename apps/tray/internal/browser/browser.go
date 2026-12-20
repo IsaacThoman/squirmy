@@ -2,46 +2,58 @@ package browser
 
 import (
 	"fmt"
-	"os/exec"
-	"runtime"
-
-	"github.com/IsaacThoman/squirmy/apps/tray/internal/proc"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 )
+
+func validateHTTPURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty url")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid url %q: %w", trimmed, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("unsupported url %q: must be http or https with a host", trimmed)
+	}
+	return u.String(), nil
+}
+
+func validateExistingDir(dir string) (string, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty folder path")
+	}
+	clean := filepath.Clean(trimmed)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", fmt.Errorf("stat folder %q: %w", clean, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("path %q is not a directory", clean)
+	}
+	return clean, nil
+}
 
 // OpenURL opens an HTTP(S) URL in the user's default web browser.
 func OpenURL(target string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", target)
-	case "windows":
-		cmd = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", target)
-		proc.ConfigureHidden(cmd)
-	default:
-		cmd = exec.Command("xdg-open", target)
+	clean, err := validateHTTPURL(target)
+	if err != nil {
+		return fmt.Errorf("open url: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("open url %s: %w", target, err)
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return openURLPlatform(clean)
 }
 
-// OpenFolder reveals a directory in the native OS file manager.
+// OpenFolder reveals an existing directory in the native OS file manager.
 func OpenFolder(dir string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", dir)
-	case "windows":
-		cmd = exec.Command("explorer.exe", dir)
-		proc.ConfigureHidden(cmd)
-	default:
-		cmd = exec.Command("xdg-open", dir)
+	clean, err := validateExistingDir(dir)
+	if err != nil {
+		return fmt.Errorf("open folder: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("open folder %s: %w", dir, err)
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return openFolderPlatform(clean)
 }

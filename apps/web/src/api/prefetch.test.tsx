@@ -1,4 +1,4 @@
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
 import { QueryClient } from '@tanstack/react-query'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'

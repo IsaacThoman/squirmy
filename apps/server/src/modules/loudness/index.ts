@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, isNull, or, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
-import { enqueue, enqueueAtPriority, schedule } from '../../jobs/index.js'
+import { enqueue, enqueueAtPriority, enqueueMany, schedule } from '../../jobs/index.js'
 import type { ServerModule } from '../types.js'
 import { LOUDNESS_ERROR_PREFIX, measureFile, measureRelease } from './measure.js'
 
@@ -25,10 +25,6 @@ export async function measureOnPlay(file: MeasurementState): Promise<void> {
   await enqueueAtPriority<MeasureJob>('loudness.measure', { fileId: file.id }, file.id, PLAY_PRIORITY)
 }
 
-function enqueueAlbum(releaseId: string) {
-  return enqueue<AlbumJob>('loudness.album', { releaseId }, { singletonKey: releaseId, priority: ALBUM_PRIORITY })
-}
-
 /**
  * Queues a bounded batch of present, probed files without loudness or lengths, and every release
  * whose album loudness is missing or stale: its file count changed, a file changed after
@@ -42,9 +38,9 @@ export async function sweepLoudness() {
     ))
     .orderBy(asc(mediaFiles.addedAt))
     .limit(SWEEP_BATCH)
-  for (const { id } of files) {
-    await enqueue<MeasureJob>('loudness.measure', { fileId: id }, { singletonKey: id, priority: MEASURE_PRIORITY })
-  }
+  await enqueueMany<MeasureJob>('loudness.measure', files.map(({ id }) => ({
+    data: { fileId: id }, singletonKey: id, priority: MEASURE_PRIORITY,
+  })))
 
   const releases = await db.execute<{ release_id: string }>(sql`
     select f.release_id from media_files f
@@ -58,7 +54,9 @@ export async function sweepLoudness() {
     select rl.release_id from release_loudness rl
     where not exists (select 1 from media_files f where f.release_id = rl.release_id and f.missing_since is null)
     limit ${SWEEP_BATCH}`)
-  for (const row of releases) await enqueueAlbum(row.release_id)
+  await enqueueMany<AlbumJob>('loudness.album', releases.map((row) => ({
+    data: { releaseId: row.release_id }, singletonKey: row.release_id, priority: ALBUM_PRIORITY,
+  })))
 }
 
 export const loudnessModule: ServerModule = {

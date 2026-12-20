@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { album, mixes, playlistSummaries, track } from '@/fixtures/catalog'
 import { currentUser, users } from '@/fixtures/server'
 import { endTrackDrag, startCollectionDrag, startTrackDrag } from '@/lib/drag'
-import { LibraryContext, type LibraryActions } from '@/player/library-context'
+import { LibraryCommandsContext, LibraryContext, type LibraryActions } from '@/player/library-context'
 import { PlayerContext, usePlayer } from '@/player/player-context'
 import { dataTransfer } from '@/test/data-transfer'
 import { renderWithApp } from '@/test/render'
@@ -75,7 +75,8 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
   } satisfies LibraryActions
   const on = { onToggle: vi.fn(), onNavigate: vi.fn(), onOpenSettings: vi.fn(), onPlayPlaylist: vi.fn(), onPlayLiked: vi.fn(), onLogout: vi.fn() }
   renderWithApp(
-    <LibraryContext value={library}>
+    <LibraryCommandsContext value={library}>
+      <LibraryContext value={library}>
       <PlayingFrom context={playingFrom}>
         {(() => {
           const all = { user: currentUser, playlists, likedCount: '24 songs', collapsed: false, mobile: false, mobileOpen: false, ...on, ...props }
@@ -83,7 +84,8 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
         })()}
       </PlayingFrom>
       <Where />
-    </LibraryContext>,
+      </LibraryContext>
+    </LibraryCommandsContext>,
     route,
   )
   return { ...on, library }

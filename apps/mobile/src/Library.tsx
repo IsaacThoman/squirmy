@@ -1,7 +1,7 @@
 import { albumPresentation, canFetch, headingTitle, searchContext, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { dismissKeyboard } from './keyboard';
@@ -18,7 +18,7 @@ import {
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
 import {
-  FilterChips, materialTabs, ScopeChip, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
+  FilterChips, MaterialLoadingIndicator, materialTabs, ScopeChip, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
 } from './library/MaterialTab';
 import { LibraryList, type LibraryGroup, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
@@ -34,7 +34,6 @@ import {
   catalogNoteText, firstSearch, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
 } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
-import { LoadingIndicator } from './material';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
 import { BrowseBackButton } from './library/AlbumButtons';
@@ -50,10 +49,10 @@ import { genreColumns as wideGenreColumns } from './library/regularLayout';
 import { setLibraryView, useLibraryCategory, useLibraryView, type LibraryCategory } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
-  albumCollection, artistCollection, BusyIndicator, EmptyState, gutter, largeTextScale, likedCollection, matches,
-  mixCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
+  albumCollection, artistCollection, BusyIndicator, contentUnderTitle, EmptyState, gutter, largeTextScale, likedCollection, matches,
+  mixCollection, OfflineBadge, playlistCollection, pushedNavGap, QueryState, SectionTitle, tapFeedback, titleRowHeight, useCollectionDim, type Collection,
 } from './library/shared';
-import { useRealtime, useScanProgress } from './data/realtime';
+import { useOffline, useScanProgress } from './data/realtime';
 import { homeEmpty } from './library/homeEmpty';
 import { pinnedFirst, playlistsShown } from './library/playlistFolders';
 import type { SongListProps } from './library/SongList';
@@ -127,17 +126,11 @@ function useTabRetap(onRetap: () => void) {
   }), [navigation, tabs]);
 }
 
-/** The height of a tab's title row (`pageHeader`). */
-const titleRowHeight = 48;
-
-/**
- * iOS: how far under a tab's title row its first tiles start, as Home's do (its title row's 19
- * points and the recently played grid's 4).
- */
-const contentUnderTitle = 19 + 4;
 /** How far a list row, a collection's or a song's, pads its cover from its top (`BrowseMetrics.rowPadding`). */
 const rowCoverPadding = 7;
-/** Under the Library's title, the search field and folder rows sit closer, as Search's field does under its own. */
+/** The field starts at the same height on Library and Search. */
+const searchUnderTitle = 6;
+/** Folder rows and group headings sit closer to the title than tiles. */
 const controlsUnderTitle = 10;
 
 /** A tab's title row in the iPad's tab bar row: its top, and the width its title has before the tabs. */
@@ -282,7 +275,7 @@ const categoryIcon = (category: LibraryCategory) => categoryIcons[category];
 export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpenDownloads'>) {
   const styles = useStyles();
   const titleRow = useTitleRow(12);
-  const { offline } = useRealtime();
+  const offline = useOffline();
   const capabilities = useCapabilities();
   const hasDownloads = useHasDownloads();
   const sections = useMemo(() => [{ options: visibleLibraryCategories(capabilities) }], [capabilities]);
@@ -326,7 +319,7 @@ const offlineSongSorts = [offlineFirst, 'Title', 'Artist'] as const;
 const songsContext: PlaybackContext = { type: 'other', id: null, title: 'Songs' };
 
 /** The space a pushed page keeps over its title for the floating back button (`albumNavSize` on the other pages). */
-const backButtonSpace = 8 + 44;
+const backButtonSpace = pushedNavGap + navButtonHeight;
 
 /**
  * The Library: the user's albums, artists, playlists and Liked Songs. With `server`, On this
@@ -339,13 +332,13 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // Each item keeps the one Collection made for it (`useMadeOnce`), dimmed or not, so a row
   // whose items did not change is the same row and the list skips redrawing it.
   const collectionDim = useMadeOnce(useCollectionDim({ labelOffline: true }));
-  const { offline } = useRealtime();
+  const offline = useOffline();
   const capabilities = useCapabilities();
   const hasDownloads = useHasDownloads();
   const categories = useMemo(() => visibleLibraryCategories(capabilities), [capabilities]);
   const librarySections = useMemo(() => [{ options: categories }], [categories]);
   const libraryChips = useMemo<readonly ChipGroup<LibraryCategory>[]>(() => [{ options: categories.filter(item => item !== 'Library') }], [categories]);
-  const floatingNav = useFloatingNav(8);
+  const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
   const contentGap = 12;
   const titleRow = useTitleRow(contentGap);
@@ -578,7 +571,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // their own). The search field and folder rows sit closer, and a group's title (Your Mixes)
   // keeps its own room above it (`groupTop`).
   const foldersShown = capabilities.playlistFolders && (Boolean(currentFolder) || (playlistScope && !query.trim() && Boolean(folders.data?.length)));
-  const titleGap = showSearch || foldersShown || Boolean(groups?.[0]?.title) ? controlsUnderTitle
+  const titleGap = showSearch && !foldersShown ? searchUnderTitle
+    : foldersShown || groups?.[0]?.title ? controlsUnderTitle
     : showSongs || !grid ? contentUnderTitle - rowCoverPadding : contentUnderTitle;
   // With the title beside the iPad's tabs, the first tiles stand as far under them as Home's
   // (its recently played grid's 4 points); rows' covers, the search field and folder rows start at once.
@@ -722,7 +716,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     {!inBackRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
   </TitleRow>;
 
-  return <View style={styles.page}>
+  const nextList = (
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} groups={groups} songs={songList} showSongHeading={!showSongs}
       columns={columns} tileSize={tileSize} gap={gap} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
       top={top} contentTop={materialTabs ? 0 : contentTop} titleRow={inline ? inline.top + navButtonHeight : undefined} bottomInset={bottomInset} onOpen={onOpen}
@@ -764,6 +758,20 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           <Text style={styles.matchNote}>Open a mix and tap the heart to save it.</Text>}
         {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
+  );
+
+  // On a category or sort change a quick first page can arrive while the menu is still
+  // closing. Keep the old list visible and inert for that interval instead of flashing an
+  // empty snapshot and spinner. A slow response, an error or a real empty list shows as usual.
+  const previous = useRef<ReactElement | null>(null);
+  const waiting = !materialTabs && !showSearch && !offline && empty && active.isPending;
+  const waited = useAfter(waiting, 180);
+  const hold = waiting && !waited && previous.current !== null;
+  useLayoutEffect(() => {
+    if (!hold) previous.current = empty || materialTabs || showSearch ? null : nextList;
+  });
+  return <View style={styles.page} pointerEvents={hold ? 'none' : 'auto'} accessibilityElementsHidden={hold}>
+    {hold ? previous.current : nextList}
     {inline && titleRowView}
     {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
@@ -837,7 +845,7 @@ function useReusedItems(items: readonly SearchItem[] | null): readonly SearchIte
  * found after it; an artist, album or playlist opens, and a long press or its ellipsis
  * offers what can be done with it. Before anything is typed: recently viewed results and genres.
  */
-export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
+export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155, fetchGenres = true }: BrowseProps & { fetchGenres?: boolean }) {
   const colors = useColors();
   const styles = useStyles();
   const { fontScale } = useWindowDimensions();
@@ -850,14 +858,18 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const searchSections = useMemo(() => visibleSearchSections(capabilities), [capabilities]);
   const searchScopes = useMemo(() => visibleSearchSections(capabilities, { titleCase: true }), [capabilities]);
   const searchInput = useRef<SearchHandle>(null);
-  const list = useSearchList(query, activeFilter, { acrossScopes: !materialTabs });
+  // The server returns no matches under two characters. Keeping that empty answer as the
+  // previous result would blank the landing page while the first real search is debounced.
+  const term = query.trim();
+  const active = [...term].length >= 2;
+  const list = useSearchList(active ? query : '', activeFilter, { acrossScopes: !materialTabs });
   const recents = useRecentSearches();
   const trackStore = useTrackStore();
-  const genres = useGenres();
+  const genres = useGenres(fetchGenres);
   const link = useStableLink(anyLink);
   // At accessibility sizes the history's Clear button goes under its heading, so each word of it keeps a whole line.
   const stackHeading = isAccessibilitySize(fontScale);
-  const { offline } = useRealtime();
+  const offline = useOffline();
   const actions = usePlaybackActions();
   const albumPlayer = useAlbumPlayer();
   const viewer = useViewer();
@@ -881,9 +893,6 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   }, [navigation]);
   const scrollY = useTabScroll();
 
-  // The server answers nothing under two characters; keep what was searched before until a search can find something.
-  const term = query.trim();
-  const active = [...term].length >= 2;
   // iOS: the field has the keyboard.
   const [focused, setFocused] = useState(false);
   // iOS: the title row, where Home's and the Library's are.
@@ -903,6 +912,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const listItems = loading ? noItems : shown;
 
   const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
+  const searchTerm = useRef('');
+  searchTerm.current = listActive ? term : '';
+  const addRecent = recents.add;
   const songs = useMemo((): SongListProps => ({
     tracks, kind: 'Song', onTrackMenu: track => { dismissKeyboard(); onTrackMenu(track); },
     onRestart: dismissKeyboard,
@@ -911,19 +923,19 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       dismissKeyboard();
       const track = tracks[index]!;
       if (!track.album) return;
-      recents.add({ type: 'track', track });
+      addRecent({ type: 'track', track });
       onOpen(link('album', track.album.id));
     },
     onPlay: index => {
       dismissKeyboard();
       const track = tracks[index]!;
-      recents.add({ type: 'track', track });
+      addRecent({ type: 'track', track });
       // The song on its own: when it ends, autoplay goes on with music like it, not the rest of what was found.
       // A recent one played while a first search is awaited was not found by it.
       if (offline) trackStore.prime([track]);
-      actions.playTracks([track], { start: 0, context: searchContext(listActive ? term : '') });
+      actions.playTracks([track], { start: 0, context: searchContext(searchTerm.current) });
     },
-  }), [actions, link, listActive, offline, onOpen, onTrackMenu, recents, term, tracks, trackStore]);
+  }), [actions, addRecent, link, offline, onOpen, onTrackMenu, tracks, trackStore]);
 
   // What a row's menu does, reached through here so the menus need not change with every render.
   const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });
@@ -967,7 +979,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   // window, spread so the last row is as full as the others.
   const genreColumns = materialTabs ? fontScale >= largeTextScale ? 1 : 2 : wideGenreColumns(width, fontScale, genreNames.length);
   const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
-  const genreCovers = useGenreCovers(genreNames);
+  const genreCovers = useGenreCovers(fetchGenres ? genreNames : []);
   const genreGridItems = useMemo(() => genreNames.map((name, index) => {
     const artwork = genreCovers[index]?.artwork;
     return {
@@ -994,7 +1006,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         : activeFilter !== 'all' && (notice === 'noResults' || notice === 'offlineScope' || notice === 'offline')
           ? { title: materialTabs ? 'Search everything' : 'Search Everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
       : loading || notice === 'searching' ? <View style={styles.searching}>
-        {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" />
+        {materialTabs ? <MaterialLoadingIndicator accessibilityLabel="Searching" />
           // A first search kept the landing page for the moment already: its spinner shows at once.
           : spinnerAtOnce ? searchSpinner : <Delayed>{searchSpinner}</Delayed>}
       </View>
@@ -1068,7 +1080,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   libraryHeader: { marginHorizontal: 0, marginBottom: contentUnderTitle },
   // Where the list puts its header (`LibraryList`'s slot): the gutter on each side.
   placeholderHeader: { paddingHorizontal: gutter },
-  librarySearch: { paddingBottom: 8 },
+  librarySearch: { paddingBottom: materialTabs ? 8 : 16 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },
   sortRow: { flexDirection: 'row', alignItems: 'center', minHeight: 43, marginBottom: 4 },
   libraryActions: { flexDirection: 'row', marginLeft: 'auto' },
@@ -1079,7 +1091,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
   // Under Search's title, as the Library's search field is under its own.
-  searchHeader: { marginHorizontal: gutter, marginTop: 6 },
+  searchHeader: { marginHorizontal: gutter, marginTop: searchUnderTitle },
   // Under the iPad's tabs the field starts where the other tabs' content does (`tabRowContentGap`).
   searchHeaderInline: { marginTop: 0 },
   // As a section title in the native list (`BrowseMetrics.sectionFont`, Title 2), and Recently Viewed's heading.

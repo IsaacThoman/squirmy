@@ -64,7 +64,12 @@ vi.mock('@squirmy/client-core', async original => ({
     dispose = nothing;
   },
 }));
-vi.mock('expo-network', () => ({ useNetworkState: () => ({ type: 'wifi' }), NetworkStateType: { WIFI: 'wifi', CELLULAR: 'cellular' } }));
+vi.mock('expo-network', () => ({
+  useNetworkState: () => ({ type: 'wifi' }),
+  getNetworkStateAsync: async () => ({ type: 'wifi' }),
+  addNetworkStateListener: () => ({ remove() {} }),
+  NetworkStateType: { WIFI: 'wifi', CELLULAR: 'cellular' },
+}));
 vi.mock('../src/data/realtime', () => ({ useRealtime: () => ({ socket, offline: useOffline(), setPlayingHere: nothing }) }));
 vi.mock('../src/account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: 'signedIn' } }),

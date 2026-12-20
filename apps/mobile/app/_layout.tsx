@@ -46,6 +46,11 @@ const BenchRunner: ComponentType | null = process.env.EXPO_PUBLIC_SQUIRMY_BENCH 
   ? (require('../src/dev/bench/BenchRunner') as typeof import('../src/dev/bench/BenchRunner')).BenchRunner
   : null;
 
+if (process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1') {
+  const g = globalThis as { __squirmyBenchLaunchMarks?: Record<string, number> };
+  g.__squirmyBenchLaunchMarks = { ...(g.__squirmyBenchLaunchMarks ?? {}), rootEvalAt: Date.now() };
+}
+
 export default function RootLayout() {
   return <MaterialThemeProvider><Root /></MaterialThemeProvider>;
 }
@@ -113,7 +118,15 @@ function Routes() {
   const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
 
   useEffect(() => {
-    if (!restoring) SplashScreen.hide();
+    if (!restoring) {
+      SplashScreen.hide();
+      if (process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1') {
+        const g = globalThis as { __squirmyBenchLaunchMarks?: Record<string, number> };
+        if (!g.__squirmyBenchLaunchMarks?.splashHideAt) {
+          g.__squirmyBenchLaunchMarks = { ...(g.__squirmyBenchLaunchMarks ?? {}), splashHideAt: Date.now() };
+        }
+      }
+    }
   }, [restoring]);
   // iPhone and iPad: alerts, confirmations and text fields take the accent, not system blue.
   useEffect(() => {
@@ -126,10 +139,10 @@ function Routes() {
     scrollEdgeEffects: noScrollEdgeEffects,
   }), [colors.background]);
 
-  if (restoring && !nativeAuth) return null;
+  if (restoring) return null;
   return <>
     <Stack screenOptions={stackScreenOptions}>
-      <Stack.Protected guard={state.status === 'connect' || (nativeAuth && (restoring || state.status === 'signIn'))}>
+      <Stack.Protected guard={state.status === 'connect' || (nativeAuth && state.status === 'signIn')}>
         <Stack.Screen name="connect" options={authOptions} />
       </Stack.Protected>
       <Stack.Protected guard={!nativeAuth && state.status === 'signIn'}>

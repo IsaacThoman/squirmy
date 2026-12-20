@@ -1,5 +1,6 @@
 import { canFetch, type Viewer } from '@squirmy/client-core';
-import { queryKeys, type AlbumDetail } from '@squirmy/contracts';
+import type { AlbumDetail } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQuery } from '@tanstack/react-query';
 import { useSignedInApi } from '../account/AccountProvider';
 

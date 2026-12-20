@@ -1,7 +1,10 @@
 import { ApiError } from '@squirmy/client-core';
+import { queryKeys, type HomeResponse, type TrackSummary } from '@squirmy/contracts';
+import { useQueryClient } from '@tanstack/react-query';
 import * as Linking from 'expo-linking';
 import { router, useRootNavigationState } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { scheduleOnUI } from 'react-native-worklets';
 import AppIntents, { type IntentRequest } from '../../modules/app-intents';
 import { useAccount, useServerUrl, useSignedInApi } from '../account/AccountProvider';
@@ -24,27 +27,91 @@ type Native = NonNullable<typeof AppIntents>;
 
 /** How long a request waits for the account and the session client of an app launched for it. */
 const startWaitMs = 10_000;
+/** How long a background/cold-start intent waits for `session:hello` before dispatching commands. */
+const connectWaitMs = 6000;
 /** How long an answer waits for a command to reach the server, and for a play to sound. */
 const commandWaitMs = 6000;
 const playbackWaitMs = 12_000;
+/** How long an intent waits for the skipped track's summary before writing the updated widget snapshot. */
+const trackSummaryWaitMs = 2500;
 /** Widgets are written once the session has been still this long. */
 const writeDelayMs = 400;
 /** How long a cold-start `now-playing` deep link waits for the session to restore a current track. */
 const nowPlayingLinkWaitMs = 5000;
 
+type PendingWidgetLink = { link: WidgetLink; expiresAt?: number };
+
+type NavRoute = { name: string; params?: Record<string, unknown>; state?: NavState };
+type NavState = { key?: string; index?: number; routes?: readonly NavRoute[] };
+
 /**
  * Squirmy outside the app, on iOS: answers Siri, Shortcuts and the widgets' buttons, writes
  * what the widgets show, tells Siri what was played, keeps the downloads Live Activity, and
  * follows the widgets' links. Renders nothing.
+ *
+ * Deep-link listeners stay mounted even while `AccountProvider` is restoring so cold-start
+ * and headless-to-foreground widget taps are never dropped.
  */
 export function SystemSurfaces() {
-  return AppIntents ? <Surfaces native={AppIntents} /> : null;
+  const { state } = useAccount();
+  const [incomingLink, setIncomingLink] = useState<{ link: WidgetLink; seq: number } | null>(null);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    if (!AppIntents) return;
+    let cancelled = false;
+    let sawLiveUrl = false;
+    const take = (url: string | null | undefined, live: boolean) => {
+      if (cancelled || !url) return false;
+      const link = widgetLink(url);
+      if (!link) return false;
+      if (live) sawLiveUrl = true;
+      seq.current += 1;
+      setIncomingLink({ link, seq: seq.current });
+      return true;
+    };
+    const subscription = Linking.addEventListener('url', ({ url }) => { take(url, true); });
+    void Promise.all([
+      AppIntents.takePendingURLs?.().catch(() => [] as string[]) ?? Promise.resolve([] as string[]),
+      Linking.getInitialURL().catch(() => null),
+    ]).then(([pendingUrls, initialUrl]) => {
+      if (cancelled || sawLiveUrl) return;
+      for (let i = pendingUrls.length - 1; i >= 0; i -= 1) {
+        if (take(pendingUrls[i], false)) return;
+      }
+      take(initialUrl, false);
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, []);
+
+  if (!AppIntents || state.status === 'restoring') return null;
+  return (
+    <Surfaces
+      native={AppIntents}
+      incomingLink={incomingLink}
+      onConsumeIncomingLink={consumedSeq => {
+        setIncomingLink(current => (current?.seq === consumedSeq ? null : current));
+      }}
+    />
+  );
 }
 
-function Surfaces({ native }: { native: Native }) {
+function Surfaces({
+  native,
+  incomingLink,
+  onConsumeIncomingLink,
+}: {
+  native: Native;
+  incomingLink: { link: WidgetLink; seq: number } | null;
+  onConsumeIncomingLink: (seq: number) => void;
+}) {
   const { state } = useAccount();
   const api = useSignedInApi();
   const serverUrl = useServerUrl();
+  const queryClient = useQueryClient();
   const { offline, holdOpen } = useRealtime();
   const viewer = useViewer();
   const { canPlay } = useAvailabilityNow();
@@ -55,20 +122,23 @@ function Surfaces({ native }: { native: Native }) {
   // Read only what widgets and Siri donations show: queue edits, volume changes, audio route
   // updates and other devices' heartbeats do not re-render this root listener.
   const playback = useSessionSelection(snapshot => {
-    const { session, devices, isActiveDevice } = snapshot;
+    const { session, devices, isActiveDevice, connection } = snapshot;
     const remoteDevice = session.activeDeviceId && !isActiveDevice
       ? devices.find(device => device.id === session.activeDeviceId)?.name ?? null
       : null;
     return {
       current: session.current,
       playing: session.playing,
+      stalled: session.stalled,
       positionMs: session.positionMs,
       anchorAt: session.anchorAt,
       context: session.context,
       remoteDevice,
+      connection,
     };
-  }, (a, b) => a.current === b.current && a.playing === b.playing && a.positionMs === b.positionMs
-    && a.anchorAt === b.anchorAt && a.context === b.context && a.remoteDevice === b.remoteDevice);
+  }, (a, b) => a.current === b.current && a.playing === b.playing && a.stalled === b.stalled
+    && a.positionMs === b.positionMs && a.anchorAt === b.anchorAt && a.context === b.context
+    && a.remoteDevice === b.remoteDevice && a.connection === b.connection);
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
   const mediaSuggestions = useMediaSuggestions();
@@ -78,10 +148,79 @@ function Surfaces({ native }: { native: Native }) {
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
-  const live = useRef({ state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current, playing: playback.playing });
-  live.current = { state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current, playing: playback.playing };
+  const live = useRef({
+    state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions,
+    current: playback.current, playing: playback.playing, stalled: playback.stalled,
+    positionMs: playback.positionMs, remoteDevice: playback.remoteDevice,
+    track, home, downloads, cache,
+  });
+  live.current = {
+    state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions,
+    current: playback.current, playing: playback.playing, stalled: playback.stalled,
+    positionMs: playback.positionMs, remoteDevice: playback.remoteDevice,
+    track, home, downloads, cache,
+  };
   const [waiters] = useState(() => new Waiters());
   useEffect(() => waiters.notify());
+
+  // The widgets: written when what they show changes, Home's Jump back in included.
+  const { current, playing, stalled, positionMs, anchorAt, context, remoteDevice, connection } = playback;
+  const signedIn = state.status === 'signedIn';
+  const written = useRef<string | null>(null);
+  const hadMissingArtwork = useRef(false);
+  const writeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const writeWidgets = useRef(async (_force = false) => undefined as void);
+  writeWidgets.current = async (force = false) => {
+    const cur = live.current;
+    if (cur.state.status === 'restoring' || !native.hasWidgets) return;
+    const isSignedIn = cur.state.status === 'signedIn';
+
+    // Always read live runtime/store state when available so intent completions never write
+    // pre-command React render closures.
+    const runtimeSnapshot = cur.runtime?.snapshot();
+    const liveCurrent = runtimeSnapshot ? runtimeSnapshot.session.current : cur.current;
+    const livePlaying = runtimeSnapshot
+      ? (runtimeSnapshot.session.playing && !runtimeSnapshot.session.stalled)
+      : (cur.playing && !cur.stalled);
+    const liveRemoteDevice = runtimeSnapshot
+      ? (runtimeSnapshot.session.activeDeviceId && !runtimeSnapshot.isActiveDevice
+        ? runtimeSnapshot.devices.find(device => device.id === runtimeSnapshot.session.activeDeviceId)?.name ?? null
+        : null)
+      : cur.remoteDevice;
+    const livePositionMs = cur.runtime?.positionMs() ?? cur.positionMs;
+    const liveTrack = liveCurrent
+      ? (cur.tracks.get?.(liveCurrent.trackId, liveCurrent.albumId)
+        ?? (cur.track?.id === liveCurrent.trackId ? cur.track : undefined))
+      : undefined;
+
+    // While online and waiting for a newly skipped track's summary to load, skip transient
+    // debounced writes so Now Playing does not briefly flash "Not Playing". Forced flushes
+    // (e.g. after an intent finishes) and offline writes still proceed.
+    if (!force && !cur.offline && isSignedIn && liveCurrent && !liveTrack) return;
+
+    const liveHome = queryClient.getQueryData<HomeResponse>(queryKeys.home()) ?? cur.home;
+    const built = surfaceSnapshot({
+      signedIn: isSignedIn,
+      serverUrl: cur.serverUrl,
+      now: Date.now(),
+      home: liveHome,
+      playing: {
+        current: liveCurrent,
+        track: liveTrack,
+        playing: livePlaying,
+        positionMs: livePositionMs,
+        device: liveRemoteDevice,
+      },
+      keptArtwork: artworkId => cur.downloads?.artworkUri(artworkId) ?? cur.cache?.artworkUri(artworkId) ?? null,
+    });
+    hadMissingArtwork.current = built.missingArtwork;
+    const key = snapshotKey(built);
+    if (!force && key === written.current) return;
+    written.current = key;
+    await native.setSnapshot(built.snapshot, built.artwork).catch(() => {
+      if (written.current === key) written.current = null;
+    });
+  };
 
   useEffect(() => {
     const answer = async ({ id, action, payload }: IntentRequest) => {
@@ -92,14 +231,27 @@ function Surfaces({ native }: { native: Native }) {
         if (live.current.state.status !== 'signedIn') throw new IntentRefusal(intentText.signedOut);
         const lookup = action === 'search' || action === 'lookup';
         if (!lookup) await waiters.until(() => live.current.runtime !== null, startWaitMs);
-        const deps = intentDeps(live.current);
         const session = live.current.runtime;
         if (!lookup && !session) throw new IntentRefusal(intentText.offline);
+
+        // Wait for `session:hello` before sending playback commands on a reconnecting socket so
+        // remote-device commands are not discarded when the snapshot arrives.
+        if (!lookup && session && !live.current.offline && session.snapshot().connection !== 'online') {
+          await waitForSessionOnline(session, () => live.current.offline, waiters, connectWaitMs);
+        }
+
+        const before = session?.snapshot();
+        const deps = intentDeps(live.current, before);
         const outcome = await runIntent(action, payload, deps);
         if (outcome.wait !== 'none' && session) {
           await session.settled(outcome.wait, outcome.wait === 'playback' ? playbackWaitMs : commandWaitMs);
+          // Wait briefly for the new track's summary (e.g. after Next/Previous) before reloading widgets.
+          const afterCurrent = session.snapshot().session.current;
+          if (afterCurrent && !live.current.offline) {
+            await waitForTrackSummary(live.current.tracks, afterCurrent.trackId, afterCurrent.albumId, trackSummaryWaitMs);
+          }
           // iOS reloads a widget once its button's intent is answered: it should find the change.
-          await writeWidgets.current();
+          await writeWidgets.current(true);
         }
         native.respond(id, outcome.result, null);
       } catch (error) {
@@ -116,43 +268,90 @@ function Surfaces({ native }: { native: Native }) {
     };
   }, [holdOpen, native, waiters]);
 
-  // The widgets: written when what they show changes, Home's Jump back in included.
-  const { current, playing, positionMs, context, remoteDevice } = playback;
-  const signedIn = state.status === 'signedIn';
-  const written = useRef<string | null>(null);
-  const writeWidgets = useRef(async () => undefined as void);
-  writeWidgets.current = async () => {
-    if (state.status === 'restoring' || !native.hasWidgets) return;
-    const built = surfaceSnapshot({
-      signedIn, serverUrl, now: Date.now(), home,
-      playing: {
-        current, track, playing,
-        positionMs: live.current.runtime?.positionMs() ?? positionMs,
-        device: remoteDevice,
-      },
-      keptArtwork: artworkId => downloads?.artworkUri(artworkId) ?? cache?.artworkUri(artworkId) ?? null,
-    });
-    const key = snapshotKey(built);
-    if (key === written.current) return;
-    written.current = key;
-    await native.setSnapshot(built.snapshot, built.artwork).catch(() => {
-      written.current = null;
-    });
-  };
   useEffect(() => {
-    const timer = setTimeout(() => void writeWidgets.current(), writeDelayMs);
-    return () => clearTimeout(timer);
-  }, [cache, current, downloads, home, native, playback, playing, positionMs, remoteDevice, serverUrl, signedIn, state.status, track]);
+    clearTimeout(writeTimer.current);
+    writeTimer.current = setTimeout(() => {
+      writeTimer.current = undefined;
+      void writeWidgets.current();
+    }, writeDelayMs);
+    return () => {
+      clearTimeout(writeTimer.current);
+      writeTimer.current = undefined;
+    };
+  }, [anchorAt, cache, current, downloads, home, native, offline, playing, positionMs, remoteDevice, serverUrl, signedIn, stalled, state.status, track]);
+
+  // Flush any pending debounced snapshot when the app leaves the foreground so widgets stay current.
+  useEffect(() => {
+    if (!native.hasWidgets) return;
+    const subscription = AppState.addEventListener('change', status => {
+      if (status !== 'active') {
+        clearTimeout(writeTimer.current);
+        writeTimer.current = undefined;
+        void writeWidgets.current();
+      }
+    });
+    return () => subscription.remove();
+  }, [native.hasWidgets]);
+
+  // Re-try artwork fetches when coming back online after a transient failure.
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    const recovered = wasOffline.current && !offline;
+    wasOffline.current = offline;
+    if (recovered && native.hasWidgets) {
+      written.current = null;
+      void writeWidgets.current(true);
+    }
+  }, [native.hasWidgets, offline]);
+
+  // Refresh widgets when local artwork is cached/downloaded (especially for external servers).
+  useEffect(() => {
+    if (!native.hasWidgets) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let downloadArtVersion = downloads?.getArtVersion?.();
+    let cacheArtVersion = cache?.getArtVersion?.();
+    const schedule = () => {
+      if (!hadMissingArtwork.current) return;
+      const nextDownloadArt = downloads?.getArtVersion?.();
+      const nextCacheArt = cache?.getArtVersion?.();
+      const versionTracked = nextDownloadArt !== undefined || nextCacheArt !== undefined;
+      if (versionTracked && nextDownloadArt === downloadArtVersion && nextCacheArt === cacheArtVersion) return;
+      downloadArtVersion = nextDownloadArt;
+      cacheArtVersion = nextCacheArt;
+      clearTimeout(timer);
+      timer = setTimeout(() => void writeWidgets.current(), writeDelayMs);
+    };
+    const stopDownloads = downloads?.subscribeState?.(schedule) ?? downloads?.subscribe(schedule);
+    const stopCache = cache?.subscribe?.(schedule);
+    return () => {
+      clearTimeout(timer);
+      stopDownloads?.();
+      stopCache?.();
+    };
+  }, [cache, downloads, native.hasWidgets]);
 
   // What the session plays from, for Siri's suggestions; not what a relaunch restored.
   const donated = useRef<string | null | undefined>(undefined);
-  const donationMeta = useRef({ track, home, serverUrl, downloads, cache });
-  donationMeta.current = { track, home, serverUrl, downloads, cache };
+  const donationMeta = useRef({ current, track, home, serverUrl, downloads, cache });
+  donationMeta.current = { current, track, home, serverUrl, downloads, cache };
+  const sessionHydrated = Boolean(runtime && (connection === 'online' || offline));
   useEffect(() => {
-    if (!signedIn) return;
-    const { track: currentTrack, home: currentHome, serverUrl: currentServerUrl, downloads: currentDownloads, cache: currentCache } = donationMeta.current;
-    const item = donationFor(context, {
+    if (!signedIn) {
+      donated.current = undefined;
+      return;
+    }
+    if (!sessionHydrated) return;
+    const {
+      current: currentEntry,
       track: currentTrack,
+      home: currentHome,
+      serverUrl: currentServerUrl,
+      downloads: currentDownloads,
+      cache: currentCache,
+    } = donationMeta.current;
+    const matchingTrack = currentEntry && currentTrack?.id === currentEntry.trackId ? currentTrack : undefined;
+    const item = donationFor(context, {
+      track: matchingTrack,
       home: currentHome,
       serverUrl: currentServerUrl,
       keptArtwork: artworkId => currentDownloads?.artworkUri(artworkId) ?? currentCache?.artworkUri(artworkId) ?? null,
@@ -165,7 +364,7 @@ function Surfaces({ native }: { native: Native }) {
       native.donate(item).catch(() => undefined);
       if (suggestionsEnabled) native.donateMediaSuggestion?.(item).catch(() => undefined);
     }
-  }, [context, native, signedIn, suggestionsEnabled]);
+  }, [context, native, sessionHydrated, signedIn, suggestionsEnabled]);
 
   // SiriKit Lock Screen and Control Center media suggestions: Jump back in and Made for you when
   // opted in from Settings; cleared whenever turned off or signed out.
@@ -213,9 +412,10 @@ function Surfaces({ native }: { native: Native }) {
   }, [downloads, native, state.status]);
 
   // Links from the widgets and the Live Activity, followed once the app is signed in and its
-  // screens are up: a tile's page in the Home tab, Downloads, or Now Playing.
-  const navigationReady = Boolean(useRootNavigationState()?.key);
-  const pendingLink = useRef<{ link: WidgetLink; expiresAt?: number } | null>(null);
+  // screens are up: a tile's page in the Home tab, Downloads, Now Playing, or bare home.
+  const rootNavState = useRootNavigationState() as NavState | null | undefined;
+  const navigationReady = Boolean(rootNavState?.key);
+  const pendingLink = useRef<PendingWidgetLink | null>(null);
   const linkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const followLink = useRef(() => undefined as void);
   followLink.current = () => {
@@ -227,15 +427,26 @@ function Surfaces({ native }: { native: Native }) {
       return;
     }
     const { link } = pending;
+    const nav = inspectRootNav(rootNavState);
     if (link.kind === 'nowPlaying') {
       if (pending.expiresAt !== undefined && Date.now() >= pending.expiresAt) {
         clearTimeout(linkTimer.current);
         pendingLink.current = null;
         return;
       }
-      if (!live.current.current) return;
+      const liveCurrent = live.current.runtime?.snapshot().session.current ?? live.current.current;
+      if (!liveCurrent) {
+        // If the session is already hydrated and empty, drop immediately instead of popping open later.
+        const hydrated = Boolean(live.current.runtime && (live.current.runtime.snapshot().connection === 'online' || live.current.offline));
+        if (hydrated) {
+          clearTimeout(linkTimer.current);
+          pendingLink.current = null;
+        }
+        return;
+      }
       clearTimeout(linkTimer.current);
       pendingLink.current = null;
+      if (nav.hasOpenModal) router.dismissAll?.();
       scheduleOnUI(() => {
         'worklet';
         if (!motion.active.value) present(motion, null);
@@ -247,33 +458,139 @@ function Surfaces({ native }: { native: Native }) {
     pendingLink.current = null;
     // Now Playing would cover the page.
     close();
-    router.push(link.kind === 'downloads' ? '/downloads' : pageHref('home', link.page, link.id));
+    if (link.kind === 'home') {
+      if (nav.hasOpenModal) router.dismissAll?.();
+      return;
+    }
+    if (link.kind === 'downloads') {
+      if (nav.topModalName === 'downloads') return;
+      if (nav.hasOpenModal) router.dismissAll?.();
+      router.push('/downloads');
+      return;
+    }
+    if (nav.hasOpenModal) router.dismissAll?.();
+    if (nav.homeTop?.page === link.page && nav.homeTop.id === link.id) {
+      if (nav.activeTab && nav.activeTab !== '(home)') router.navigate?.(pageHref('home', link.page, link.id));
+      return;
+    }
+    router.push(pageHref('home', link.page, link.id));
   };
-  useEffect(() => followLink.current(), [navigationReady, state.status, current]);
+  useEffect(() => followLink.current(), [navigationReady, state.status, current, connection, runtime, offline]);
+
+  const lastIncomingSeq = useRef(0);
   useEffect(() => {
-    const take = (url: string | null) => {
-      const link = url ? widgetLink(url) : null;
-      if (!link) return;
-      clearTimeout(linkTimer.current);
-      if (link.kind === 'nowPlaying') {
-        pendingLink.current = { link, expiresAt: Date.now() + nowPlayingLinkWaitMs };
-        linkTimer.current = setTimeout(() => {
-          if (pendingLink.current?.link === link) pendingLink.current = null;
-        }, nowPlayingLinkWaitMs);
-      } else {
-        pendingLink.current = { link };
-      }
-      followLink.current();
-    };
-    void Linking.getInitialURL().then(take);
-    const subscription = Linking.addEventListener('url', ({ url }) => take(url));
-    return () => {
-      clearTimeout(linkTimer.current);
-      subscription.remove();
-    };
-  }, []);
+    if (!incomingLink || incomingLink.seq === lastIncomingSeq.current) return;
+    lastIncomingSeq.current = incomingLink.seq;
+    const { link, seq } = incomingLink;
+    onConsumeIncomingLink(seq);
+    clearTimeout(linkTimer.current);
+    if (link.kind === 'nowPlaying') {
+      pendingLink.current = { link, expiresAt: Date.now() + nowPlayingLinkWaitMs };
+      linkTimer.current = setTimeout(() => {
+        if (pendingLink.current?.link === link) pendingLink.current = null;
+      }, nowPlayingLinkWaitMs);
+    } else {
+      pendingLink.current = { link };
+    }
+    followLink.current();
+  }, [incomingLink, onConsumeIncomingLink]);
+
+  useEffect(() => () => clearTimeout(linkTimer.current), []);
 
   return null;
+}
+
+type RootNavInspection = {
+  hasOpenModal: boolean;
+  topModalName: string | null;
+  activeTab: string | null;
+  homeTop: { page: string; id: string } | null;
+};
+
+/** Inspects Expo Router's root navigation state to avoid stacking modals or duplicate pages. */
+export function inspectRootNav(state: NavState | null | undefined): RootNavInspection {
+  const routes = state?.routes;
+  if (!routes?.length) return { hasOpenModal: false, topModalName: null, activeTab: null, homeTop: null };
+  // Expo Router may wrap the app stack in a `__root` container route.
+  const rootTop = routes[state?.index ?? routes.length - 1];
+  const unwrapped = rootTop?.name === '__root' && rootTop.state?.routes?.length ? rootTop.state : state;
+  const stackRoutes = unwrapped?.routes ?? routes;
+  const stackIndex = unwrapped?.index ?? stackRoutes.length - 1;
+  const top = stackRoutes[stackIndex];
+  const topName = top?.name ?? null;
+  const hasOpenModal = Boolean(topName && topName !== '(tabs)');
+  const tabsRoute = stackRoutes.find(route => route.name === '(tabs)');
+  const tabRoutes = tabsRoute?.state?.routes;
+  const activeTab = tabRoutes?.length ? (tabRoutes[tabsRoute?.state?.index ?? 0]?.name ?? null) : null;
+  const homeRoute = tabRoutes?.find(route => route.name === '(home)');
+  const homeRoutes = homeRoute?.state?.routes;
+  const homeTopRoute = homeRoutes?.length ? homeRoutes[homeRoute?.state?.index ?? homeRoutes.length - 1] : undefined;
+  const match = homeTopRoute?.name.match(/^(album|artist|playlist|songs)\/\[id\]$/);
+  const homeTop = match && typeof homeTopRoute?.params?.id === 'string'
+    ? { page: match[1]!, id: homeTopRoute.params.id }
+    : null;
+  return {
+    hasOpenModal,
+    topModalName: hasOpenModal ? topName : null,
+    activeTab,
+    homeTop,
+  };
+}
+
+function waitForSessionOnline(
+  session: NonNullable<ReturnType<typeof useSessionRuntime>>,
+  isOffline: () => boolean,
+  waiters: Waiters,
+  timeoutMs: number,
+): Promise<void> {
+  const ready = () => isOffline() || session.snapshot().connection === 'online';
+  if (ready()) return Promise.resolve();
+  return new Promise(resolve => {
+    let finished = false;
+    let stopSession: (() => void) | undefined;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      stopSession?.();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    stopSession = session.subscribe?.(() => {
+      if (ready()) finish();
+    });
+    if (!stopSession) {
+      finish();
+      return;
+    }
+    void waiters.until(() => finished || ready(), timeoutMs).then(() => finish());
+  });
+}
+
+function waitForTrackSummary(
+  tracks: ReturnType<typeof useTrackStore>,
+  trackId: string,
+  albumId: string | null,
+  timeoutMs: number,
+): Promise<TrackSummary | undefined> {
+  const existing = tracks.get(trackId, albumId);
+  if (existing) return Promise.resolve(existing);
+  const read = () => (tracks.peek ? tracks.peek(trackId, albumId) : tracks.get(trackId, albumId));
+  return new Promise(resolve => {
+    let finished = false;
+    const finish = (found: TrackSummary | undefined) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      stop();
+      resolve(found);
+    };
+    const timer = setTimeout(() => finish(read()), timeoutMs);
+    const stop = tracks.subscribe(() => {
+      const found = read();
+      if (found) finish(found);
+    });
+  });
 }
 
 type Live = {
@@ -287,9 +604,27 @@ type Live = {
   actions: PlaybackActions;
 };
 
-function intentDeps({ api, serverUrl, offline, viewer, canPlay, playing, tracks, actions }: Live): IntentDeps {
+function intentDeps(
+  { api, serverUrl, offline, viewer, canPlay, playing, tracks, actions }: Live,
+  snapshot: ReturnType<NonNullable<ReturnType<typeof useSessionRuntime>>['snapshot']> | undefined,
+): IntentDeps {
+  const hasCurrent = snapshot ? Boolean(snapshot.session.current) : undefined;
+  const hasQueue = snapshot
+    ? Boolean(
+      snapshot.queue.manual.length
+      || snapshot.queue.queue.length
+      || (snapshot.session.autoplay && snapshot.queue.autoplayQueue.length),
+    )
+    : undefined;
   return {
-    api, serverUrl, offline, viewer, canPlay, playing,
+    api,
+    serverUrl,
+    offline,
+    viewer,
+    canPlay,
+    playing: snapshot ? snapshot.session.playing : playing,
+    hasCurrent,
+    hasQueue,
     prime: list => tracks.prime(list),
     actions,
   };

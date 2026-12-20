@@ -1,7 +1,5 @@
-import {
-  createExternalClient, externalUser, registerExternalArtwork,
-  type ExternalAccount, type ExternalAuth,
-} from '@squirmy/client-core'
+import { registerExternalArtwork } from '@squirmy/client-core/api-unvalidated'
+import type { ExternalAccount, ExternalAuth } from '@squirmy/client-core/external'
 import type { SetupStatus } from '@squirmy/contracts'
 import { notifyManager, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -10,7 +8,6 @@ import { ServicesContext, type Services } from '@/api/services'
 import { randomDeviceId } from '@/lib/device'
 import { clearLoadedArt } from '@/lib/artwork'
 import { ExternalSessionContext, type ExternalController, type ExternalSession } from './external-context'
-import { createAccountStorage } from './external-storage'
 import { createExternalFetch } from './external-url'
 import { externalSetupStatusKey, setCachedUser, type SignInNotice } from './session'
 
@@ -41,8 +38,10 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const [session, setSession] = useState<ExternalSession | null>(null)
   const activeRef = useRef<{ session: ExternalSession; unregisterArtwork: () => void } | null>(null)
+  const connectSeq = useRef(0)
 
   const clearSession = useCallback(async (notice?: SignInNotice, { skipRemoteLogout = false } = {}) => {
+    connectSeq.current += 1
     const active = activeRef.current
     if (!active) return
     activeRef.current = null
@@ -59,15 +58,13 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback((notice?: SignInNotice) => clearSession(notice), [clearSession])
 
-  const connect = useCallback((baseUrl: string, auth: ExternalAuth, options?: { fetch?: typeof fetch }): ExternalSession => {
-    const previous = activeRef.current
-    if (previous) {
-      activeRef.current = null
-      previous.unregisterArtwork()
-      clearLoadedArt()
-      void previous.session.api.auth.logout().catch(() => {})
-    }
-
+  const connect = useCallback(async (baseUrl: string, auth: ExternalAuth, options?: { fetch?: typeof fetch }): Promise<ExternalSession> => {
+    const seq = ++connectSeq.current
+    await import('@/zod-config')
+    const [{ createExternalClient, externalUser }, { createAccountStorage }] = await Promise.all([
+      import('@squirmy/client-core/external'),
+      import('./external-storage'),
+    ])
     const user = externalUser(baseUrl, auth.account)
     const storage = createAccountStorage(user.id)
     let created: ExternalSession | null = null
@@ -85,6 +82,16 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
     })
     const next: ExternalSession = { baseUrl, account: auth.account, user, api, storage }
     created = next
+    if (seq !== connectSeq.current) return next
+
+    const previous = activeRef.current
+    if (previous) {
+      activeRef.current = null
+      previous.unregisterArtwork()
+      clearLoadedArt()
+      void previous.session.api.auth.logout().catch(() => {})
+    }
+
     const unregisterArtwork = registerExternalArtwork('', api.external)
     activeRef.current = { session: next, unregisterArtwork }
     setExternalPersistPaused(true)
@@ -99,6 +106,7 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
   }, [clearSession, queryClient])
 
   useEffect(() => () => {
+    connectSeq.current += 1
     const active = activeRef.current
     if (!active) return
     activeRef.current = null

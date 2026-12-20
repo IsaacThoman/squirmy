@@ -18,11 +18,14 @@ const recentTileMin = 100;
  * iPad's fits all eight, a little larger, rather than leave two columns empty at its end, and a
  * row one short of them takes the last one too while the tiles stay a fair size.
  */
-export function recentGrid(width: number, fontScale: number): { columns: number; size: number; limit: number } {
+export function recentGrid(width: number, fontScale: number): { columns: number; size: number; gap: number; limit: number } {
   const room = width - gutter * 2;
   const fit = wrapGridScale(fontScale) >= largeTextScale ? 2 : Math.max(3, Math.floor((room + tileGap) / (recentTileWidth + tileGap)));
   const rows = fit * 2 <= recentLimit ? 2 : 1;
   const sized = (count: number) => Math.floor((room - tileGap * (count - 1)) / count);
   const columns = rows === 1 && (fit > recentLimit || sized(recentLimit) >= recentTileMin) ? recentLimit : fit;
-  return { columns, size: sized(columns), limit: Math.min(recentLimit, columns * rows) };
+  const size = sized(columns);
+  // As in gridLayout, put the remainder between whole-point tiles so the last one ends on the gutter.
+  const gap = (room - columns * size) / (columns - 1);
+  return { columns, size, gap, limit: Math.min(recentLimit, columns * rows) };
 }

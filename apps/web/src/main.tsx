@@ -1,62 +1,82 @@
-// First: it configures zod before any schema is built.
-import './zod-config'
-import { QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, matchPath } from 'react-router'
-import { restoreBeforeRender, startPersisting } from '@/api/persist'
-import { homeQuery } from '@/api/queries'
-import { createQueryClient } from '@/api/query-client'
-import { createServices, ServicesContext } from '@/api/services'
-import { ExternalSessionProvider } from '@/auth/external'
-import { ErrorBoundary } from '@/components/layout/ErrorBoundary'
-import { TooltipProvider } from '@/components/ui/tooltip'
+import { BrowserRouter, matchPath, Route, Routes } from 'react-router'
 import { startAppearance } from '@/lib/appearance'
 import { startDensity } from '@/lib/density'
-import { registerServiceWorker } from '@/lib/service-worker'
-import { claimTabDevice } from '@/lib/device'
-import { EngineProvider } from '@/player/engine/EngineProvider'
-import { AppRoutes, JAM_PATH } from './App'
 import '@fontsource-variable/inter'
 import './index.css'
 
+const JAM_PATH = '/jam/:id'
+const SHARE_PATH = '/s/:token'
+
+function scheduleServiceWorker() {
+  const register = () => {
+    const run = () => { void import('@/lib/service-worker').then(module => module.registerServiceWorker()) }
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 5000 })
+    else setTimeout(run, 1000)
+  }
+  if (document.readyState === 'complete') register()
+  else window.addEventListener('load', register, { once: true })
+}
+
 startAppearance()
 startDensity()
-// An invite can open in a browser already signed in as someone else. The remote has
-// its own services and memory-only cache. Never claim a device, warm an audio output,
-// restore the account's queries or prefetch Home in that tab.
+
+// Public invites and share pages stay independent of the signed-in app: they never download
+// the signed-in shell, register the service worker, claim a Web Lock, open IndexedDB or mount
+// an audio engine.
 async function application() {
-  if (matchPath(JAM_PATH, location.pathname)) return <AppRoutes />
+  if (import.meta.env.DEV) await import('./zod-config')
 
-  void registerServiceWorker()
-  void claimTabDevice()
-  const queryClient = createQueryClient()
-  const services = createServices()
-  await restoreBeforeRender(queryClient, () => void queryClient.prefetchQuery(homeQuery(services.api)))
-  startPersisting(queryClient)
+  if (matchPath(JAM_PATH, location.pathname)) {
+    const [{ TooltipProvider }, { ErrorBoundary }, { JoinJamPage }] = await Promise.all([
+      import('@/components/ui/tooltip'),
+      import('@/components/layout/ErrorBoundary'),
+      import('@/pages/jam'),
+    ])
+    return (
+      <TooltipProvider delayDuration={500} skipDelayDuration={200}>
+        <ErrorBoundary className="min-h-dvh justify-center">
+          <Routes><Route path={JAM_PATH} element={<JoinJamPage />} /></Routes>
+        </ErrorBoundary>
+      </TooltipProvider>
+    )
+  }
 
-  return (
-    <ServicesContext value={services}>
-      <QueryClientProvider client={queryClient}>
-        <ExternalSessionProvider>
-          <EngineProvider>
-            <AppRoutes />
-          </EngineProvider>
-        </ExternalSessionProvider>
-      </QueryClientProvider>
-    </ServicesContext>
-  )
+  if (matchPath(SHARE_PATH, location.pathname)) {
+    const [{ QueryClientProvider }, { createQueryClient }, { createPublicServices, ServicesContext }, { TooltipProvider }, { ErrorBoundary }, { SharePage }] = await Promise.all([
+      import('@tanstack/react-query'),
+      import('@/api/query-client'),
+      import('@/api/services'),
+      import('@/components/ui/tooltip'),
+      import('@/components/layout/ErrorBoundary'),
+      import('@/pages/share'),
+    ])
+    const queryClient = createQueryClient()
+    const services = await createPublicServices()
+    return (
+      <TooltipProvider delayDuration={500} skipDelayDuration={200}>
+        <ErrorBoundary className="min-h-dvh justify-center">
+          <ServicesContext value={services}>
+            <QueryClientProvider client={queryClient}>
+              <Routes><Route path={SHARE_PATH} element={<SharePage />} /></Routes>
+            </QueryClientProvider>
+          </ServicesContext>
+        </ErrorBoundary>
+      </TooltipProvider>
+    )
+  }
+
+  scheduleServiceWorker()
+  const { createSignedInApp } = await import('./SignedInApp')
+  return createSignedInApp()
 }
 
 const app = await application()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
-      <TooltipProvider delayDuration={500} skipDelayDuration={200}>
-        <ErrorBoundary className="min-h-dvh justify-center">
-          {app}
-        </ErrorBoundary>
-      </TooltipProvider>
+      {app}
     </BrowserRouter>
   </StrictMode>,
 )

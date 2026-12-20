@@ -109,17 +109,21 @@ export async function listPlaylists(userId: string, query: PageQuery, options: {
 
 /** A playlist with its items. Visible to its owner, collaborators and, when public, all users. */
 export async function getPlaylist(userId: string, id: string): Promise<PlaylistDetail> {
-  const [row] = await db.execute<{ collaborative: boolean }>(sql`
-    select exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
-    from playlists p where p.id = ${id} and ${playlistVisibleTo(userId)}`)
-  if (!row) throw playlistNotFound()
-  const [summary] = await playlistSummaries([id], userId)
-  if (!summary) throw playlistNotFound()
-  const items = await db.execute<{ id: string; recordingId: string; albumId: string | null; addedAt: string; addedByName: string | null }>(sql`
-    select i.id, i.recording_id as "recordingId", i.album_id as "albumId", ${isoTime('i.added_at')} as "addedAt",
-      coalesce(u.display_name, u.username) as "addedByName"
-    from playlist_items i left join users u on u.id = i.added_by
-    where i.playlist_id = ${id} order by i.position, i.id`)
+  const [[row], [summary], items] = await Promise.all([
+    db.execute<{ collaborative: boolean }>(sql`
+      select exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
+      from playlists p where p.id = ${id} and ${playlistVisibleTo(userId)}`),
+    playlistSummaries([id], userId),
+    db.execute<{ id: string; recordingId: string; albumId: string | null; addedAt: string; addedByName: string | null }>(sql`
+      select i.id, i.recording_id as "recordingId", i.album_id as "albumId", ${isoTime('i.added_at')} as "addedAt",
+        coalesce(u.display_name, u.username) as "addedByName"
+      from playlist_items i
+      join playlists p on p.id = i.playlist_id
+      left join users u on u.id = i.added_by
+      where i.playlist_id = ${id} and ${playlistVisibleTo(userId)}
+      order by i.position, i.id`),
+  ])
+  if (!row || !summary) throw playlistNotFound()
   const tracks = await alignedTrackSummaries(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })))
   return {
     ...summary,

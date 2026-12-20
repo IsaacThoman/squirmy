@@ -27,34 +27,44 @@ export function usePairing(attempt: number) {
 
     function schedule() {
       const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        setPairing({ error: 'This code has expired. Request a new one to try again.' });
+        return;
+      }
       timer = setTimeout(() => {
         if (Date.now() >= deadline) {
           setPairing({ error: 'This code has expired. Request a new one to try again.' });
         } else {
           void poll();
         }
-      }, Math.min(interval * 1000, remaining));
+      }, Math.max(0, Math.min(interval * 1000, remaining)));
     }
 
     async function poll() {
+      let response;
       try {
-        const response = await api!.auth.pollTvPairing({ deviceCode: code.deviceCode }, { signal });
-        if (signal.aborted) return;
-        if (response.status === 'approved') {
-          setPairing({ finishing: true });
-          await accept(response.session);
-          return;
-        }
-        interval = response.intervalSeconds;
+        response = await api!.auth.pollTvPairing({ deviceCode: code.deviceCode }, { signal });
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof ApiError && (error.status === 0 || error.status === 429 || error.status >= 500)) {
-          interval = error.status === 429 ? 60 : Math.min(60, interval * 2);
-        } else {
-          failed(error);
+          interval = error.status === 429 ? 60 : Math.min(60, Math.max(1, interval) * 2);
+          schedule();
           return;
         }
+        failed(error);
+        return;
       }
+      if (signal.aborted) return;
+      if (response.status === 'approved') {
+        setPairing({ finishing: true });
+        try {
+          await accept(response.session);
+        } catch (error) {
+          failed(error);
+        }
+        return;
+      }
+      interval = Math.max(1, response.intervalSeconds || interval || 5);
       schedule();
     }
 
@@ -64,7 +74,7 @@ export function usePairing(attempt: number) {
       if (signal.aborted) return;
       code = await api.auth.startTvPairing({ device: { ...device, kind: 'tv' } }, { signal });
       if (signal.aborted) return;
-      interval = code.intervalSeconds;
+      interval = Math.max(1, code.intervalSeconds || 5);
       deadline = Date.now() + code.expiresInSeconds * 1000;
       setPairing({ code });
       schedule();

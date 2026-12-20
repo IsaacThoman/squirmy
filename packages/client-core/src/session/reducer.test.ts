@@ -6,15 +6,18 @@ import {
   CYCLE_LIMIT,
   HISTORY_LIMIT,
   joinSession,
+  peekNextEntry,
   positionAt,
   PREVIOUS_DISPLAY_LIMIT,
   queueBehind,
   queueChanged,
+  reduceParsedSession,
   reduceSession,
   type Session,
   splitSession,
 } from './reducer.js'
 import { sleepRemainingMs } from './sleep.js'
+import { applyUndo, undoStepFor } from './undo.js'
 
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const album = track(999)
@@ -1427,5 +1430,135 @@ describe('reduceSession under random commands', () => {
       session = reduceSession(session, { command: { type: 'setShuffle', value: false, seed: 0 }, now: 3, commandId: `u${run}` })
       expect(session.queue).toEqual(original)
     }
+  })
+})
+
+describe('peekNextEntry', () => {
+  const mkEntry = (n: number, extra: Partial<QueueEntry> = {}): QueueEntry => ({
+    id: `e.${n}`,
+    trackId: track(n),
+    albumId: album,
+    durationMs: 200_000,
+    state: 'ready',
+    ...extra,
+  })
+
+  function expectMatchesReducer(session: Session, endCommandId = 'end-cmd') {
+    const peeked = peekNextEntry(session, endCommandId)
+    if (!session.current) {
+      expect(peeked).toBeNull()
+      return
+    }
+    const predicted = reduceParsedSession(session, {
+      command: { type: 'trackEnded', entryId: session.current.id },
+      now: 10_000,
+      commandId: endCommandId,
+      deviceId: session.activeDeviceId ?? 'phone',
+    })
+    const expectedNext = predicted.playing && predicted.current && predicted.current.id !== session.current.id
+      ? { entry: predicted.current, fromManual: predicted.fromManual, playing: predicted.playing }
+      : null
+    const actualNext = peeked && peeked.playing && peeked.entry.id !== session.current.id ? peeked : null
+    expect(actualNext).toEqual(expectedNext)
+  }
+
+  it('matches reduceParsedSession(trackEnded) across repeat modes, manual queue, autoplay, unavailable entries and sleep timers', () => {
+    const base = { ...createInitialSession(), activeDeviceId: 'phone' }
+    const currents: (QueueEntry | null)[] = [
+      null,
+      mkEntry(1),
+      mkEntry(1, { state: 'preparing' }),
+      mkEntry(1, { state: 'failed' }),
+      mkEntry(1, { blocked: true }),
+    ]
+    const manuals: QueueEntry[][] = [
+      [],
+      [mkEntry(10, { state: 'failed' }), mkEntry(11, { blocked: true })],
+      [mkEntry(10, { state: 'failed' }), mkEntry(12)],
+      [mkEntry(13, { state: 'preparing' }), mkEntry(14)],
+    ]
+    const queues: QueueEntry[][] = [
+      [],
+      [mkEntry(20, { state: 'failed' }), mkEntry(21, { blocked: true })],
+      [mkEntry(20, { blocked: true }), mkEntry(22)],
+    ]
+    const cycles: QueueEntry[][] = [
+      [],
+      [mkEntry(30, { state: 'failed' }), mkEntry(31, { blocked: true })],
+      [mkEntry(30, { state: 'failed' }), mkEntry(32)],
+    ]
+    const autoplays: QueueEntry[][] = [
+      [],
+      [mkEntry(40, { state: 'failed' }), mkEntry(41)],
+    ]
+    const timers: Session['sleepTimer'][] = [
+      undefined,
+      { kind: 'track' },
+      { kind: 'queue' },
+      { kind: 'time', endsAt: 999_999, durationMs: 60_000 },
+    ]
+
+    for (const current of currents) {
+      for (const repeat of ['off', 'all', 'one'] as const) {
+        for (const playingState of [true, false]) {
+          for (const fromManual of [false, true]) {
+            for (const manual of manuals) {
+              for (const queue of queues) {
+                for (const playedInCycle of cycles) {
+                  for (const autoplay of [false, true]) {
+                    for (const autoplayQueue of autoplays) {
+                      for (const sleepTimer of timers) {
+                        expectMatchesReducer({
+                          ...base,
+                          current,
+                          repeat,
+                          playing: playingState,
+                          fromManual,
+                          manual,
+                          queue,
+                          playedInCycle,
+                          autoplay,
+                          autoplayQueue,
+                          ...(sleepTimer ? { sleepTimer } : {}),
+                        })
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  })
+})
+
+describe('applyUndo(clearQueue)', () => {
+  it('restores cleared entries while skipping any already held anywhere in the session', () => {
+    let session = playing(4)
+    session = run(session, { type: 'enqueue', tracks: seeds(10, 11, 12, 13, 14), placement: 'last' })
+    const beforeClear = session
+    const cleared = run(beforeClear, { type: 'clearQueue' })
+    const step = undoStepFor({ type: 'clearQueue' }, 'clear-1', beforeClear, cleared, 2000)!
+    expect(step.type).toBe('clearQueue')
+
+    const [e0, e1, e2, e3, e4] = beforeClear.manual
+    // Reintroduce some cleared entries across current, manual, queue, history and playedInCycle.
+    const overlapping: Session = {
+      ...cleared,
+      current: e0!,
+      manual: [e1!, ...cleared.manual],
+      queue: [...cleared.queue, e2!],
+      history: [...cleared.history, e3!],
+    }
+    const undone = applyUndo(overlapping, step, 2500, 'undo-1')
+    expect(typeof undone).not.toBe('string')
+    const restored = undone as Session
+    expect(restored.manual.map(entry => entry.id)).toEqual([e4!.id, e1!.id])
+
+    // When every cleared entry is already held, undo reports nothing_to_undo.
+    const allHeld: Session = { ...overlapping, playedInCycle: [...overlapping.playedInCycle, e4!] }
+    expect(applyUndo(allHeld, step, 2600, 'undo-2')).toBe('nothing_to_undo')
   })
 })

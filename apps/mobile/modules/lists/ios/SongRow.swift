@@ -7,7 +7,7 @@ import UIKit
  * The layout's height and the cell's frames both come from here, so they always agree. It is the
  * SwiftUI row the cell replaced laid out by hand:
  * the number or the cover, 12 pt, the title (then the explicit badge and the download's mark) over the second line, at least
- * 5 pt, then "Continue from here", the heart and the ⋯, each 44 pt tall.
+ * 5 pt, then "Continue from here", the heart and the ⋯, each 44 pt square.
  */
 struct SongRowLayout {
   /** A cover's side, and a number's least width (it is centred in a column at least this wide). */
@@ -15,10 +15,11 @@ struct SongRowLayout {
   static let numberColumn: CGFloat = 26
   static let gap: CGFloat = 12
   static let spacer: CGFloat = 5
-  static let continueWidth: CGFloat = 38
-  static let heartWidth: CGFloat = 38
-  static let menuWidth: CGFloat = 44
   static let buttonHeight: CGFloat = 44
+  static let continueWidth = buttonHeight
+  static let heartWidth = buttonHeight
+  static let menuWidth = buttonHeight
+  static let separatorHeight: CGFloat = 1
   static let minHeight: CGFloat = 56
   /** At accessibility text sizes the row pads its song 8 pt above and below. */
   static let largePadding: CGFloat = 8
@@ -478,7 +479,7 @@ final class SongRowCell: UICollectionViewListCell {
   private var continueButton: IconControl?
   private let heartButton = IconControl()
   private let menuButton = IconControl()
-  /** The separator: a hairline under the title to the row's end (or `separatorTrailing` short of it), none under the song playing. */
+  /** The separator runs from under the title to the row's end (or `separatorTrailing` short of it). */
   private let separator = UIView()
   private var separatorTrailing: CGFloat = 0
   /** VoiceOver's actions for the row: its swipe actions. */
@@ -760,7 +761,8 @@ final class SongRowCell: UICollectionViewListCell {
     // Over the row's last point, as the system list's separator is (a point, not a pixel, since
     // iOS 26), from under the title.
     let start = contentView.frame.minX + layout.separatorX
-    separator.frame = CGRect(x: start, y: self.bounds.height - 1, width: max(0, self.bounds.width - separatorTrailing - start), height: 1)
+    let thickness = SongRowLayout.separatorHeight
+    separator.frame = CGRect(x: start, y: self.bounds.height - thickness, width: max(0, self.bounds.width - separatorTrailing - start), height: thickness)
     if subviews.last !== separator { bringSubviewToFront(separator) }
   }
 

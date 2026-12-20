@@ -1,5 +1,5 @@
-import { HStack, NavigationLink, RNHostView, Section, Slider, Spacer, Text, VStack } from '@expo/ui/swift-ui';
-import { accessibilityLabel, font, foregroundStyle, lineLimit, tint } from '@expo/ui/swift-ui/modifiers';
+import { HStack, RNHostView, Section, Slider, Spacer, Text, VStack } from '@expo/ui/swift-ui';
+import { accessibilityLabel, font, foregroundStyle, lineLimit, listRowInsets, tint } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { View, useWindowDimensions } from 'react-native';
@@ -16,7 +16,7 @@ import { guestCount, jamDescription, useJamRun } from './player/jam';
 import { whereItPlays } from './player/session';
 import { useVolumeSlider } from './player/volume';
 import { RouteRow, SeparateDevices, useDeviceMoves } from './SessionSheets';
-import { SheetPage, SheetRowLabel, SheetStack, useSheetNavigation } from './SheetStack';
+import { SheetLink, SheetPage, SheetStack, useSheetNavigation } from './SheetStack';
 import { SheetInfo, SheetNote, SheetRow, SheetRows } from './SheetUI';
 import { radii, useColors } from './theme';
 import { deviceNoun } from './thisDevice';
@@ -134,7 +134,7 @@ function VolumeRow({ label, value, onChange }: { label: string; value: number; o
 function SystemVolumeRow({ label }: { label: string }) {
   const colors = useColors();
   if (!SystemVolumeSlider) return null;
-  return <HStack spacing={10} modifiers={[accessibilityLabel(label)]}>
+  return <HStack spacing={10} modifiers={[accessibilityLabel(label), listRowInsets({ top: 5, leading: 20, bottom: 5, trailing: 20 })]}>
     <Symbol name="speaker.fill" size={13} color={colors.muted} />
     {/* Keep the 44 pt touch height and take the width the row leaves. */}
     <RNHostView matchContents={{ vertical: true }}>
@@ -151,9 +151,7 @@ function ListenTogetherRows() {
   const { push } = useSheetNavigation();
   const { busy, failure, run } = useJamRun();
   if (jam) return <SheetRows title="Listen Together">
-    <NavigationLink value="listen-together">
-      <SheetRowLabel title="Listening Together" icon="person.2.fill" subtitle={titleCase(guestCount(jam))} />
-    </NavigationLink>
+    <SheetLink page="listen-together" title="Listening Together" icon="person.2.fill" subtitle={titleCase(guestCount(jam))} />
   </SheetRows>;
   return <>
     <SheetRows title="Listen Together" footer={jamDescription}>

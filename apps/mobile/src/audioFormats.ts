@@ -1,5 +1,6 @@
 import { audioTierLabel } from '@squirmy/client-core';
-import { DEFAULT_AUDIO_FORMATS, normalizeAudioFormats, type AudioFormatRule, type AudioTier, type UserSettings } from '@squirmy/contracts';
+import type { AudioFormatRule, AudioTier, UserSettings } from '@squirmy/contracts';
+import { DEFAULT_AUDIO_FORMATS, normalizeAudioFormats } from '@squirmy/contracts/runtime';
 
 /*
  * The account's audio format priority (`UserSettings.audioFormats`) on the phone and the TV: the

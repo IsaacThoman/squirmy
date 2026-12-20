@@ -134,14 +134,17 @@ export async function makeHomePicks(userId: string) {
  * no mixes over an hour ago and played since. Only a user with a completed play has any.
  */
 export async function homePicksDue(userId: string, picks: HomePicks | undefined, mixCount: number): Promise<boolean> {
+  if (picks) {
+    const staleDay = picks.generatedAt.toISOString().slice(0, 10) < today()
+    const retryEmpty = mixCount === 0 && Date.now() - picks.generatedAt.getTime() > RETRY_EMPTY_MS
+    if (!staleDay && !retryEmpty) return false
+  }
   const [row] = await db.execute<{ due: boolean }>(sql`
     select exists (
       select 1 from plays p where p.user_id = ${userId} and ${tastePlay('p')}
         ${picks ? sql`and p.started_at > ${picks.generatedAt.toISOString()}::timestamptz` : sql``}
     ) as due`)
-  if (!row?.due || !picks) return Boolean(row?.due)
-  if (picks.generatedAt.toISOString().slice(0, 10) < today()) return true
-  return mixCount === 0 && Date.now() - picks.generatedAt.getTime() > RETRY_EMPTY_MS
+  return Boolean(row?.due)
 }
 
 /** Queues the user's run when it is due. A process without the job system leaves it to the daily run. */

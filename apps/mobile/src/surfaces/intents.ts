@@ -9,6 +9,7 @@ import type { Artwork, HomeResponse, PlaybackContext, TrackSummary } from '@squi
 import type { IntentItem, MediaSuggestionItem } from '../../modules/app-intents';
 import type { Api } from '../account/AccountProvider';
 import { homeItemCollection } from '../library/collections';
+import { mixSubtitle } from '../library/customMix';
 import { loadRest, maxPlayed } from '../library/loadAll';
 
 export type IntentDeps = {
@@ -16,8 +17,12 @@ export type IntentDeps = {
   serverUrl: string;
   viewer: Viewer | null;
   offline: boolean;
-  /** Whether playback is currently active, so `togglePlayback` waits for audio when resuming. */
+  /** Whether playback is currently active, so `togglePlayback`, `next` and `previous` wait for audio when playing. */
   playing?: boolean;
+  /** Whether a current entry is loaded in the session; when explicitly false, playback controls refuse. */
+  hasCurrent?: boolean;
+  /** Whether the queue has any entries that can start on resume. */
+  hasQueue?: boolean;
   canPlay: (track: TrackSummary) => boolean;
   prime: (tracks: readonly TrackSummary[]) => void;
   actions: {
@@ -70,15 +75,26 @@ export async function runIntent(action: string, payload: Record<string, unknown>
   };
   switch (action) {
     case 'togglePlayback': {
+      if (deps.hasCurrent === false && deps.hasQueue === false) throw new IntentRefusal(intentText.nothingPlaying);
       const resuming = deps.playing === false;
       deps.actions.playPause();
       return { wait: resuming ? 'playback' : 'command', result: {} };
     }
-    case 'pause': return command(deps.actions.pause);
-    case 'resume': return { ...command(deps.actions.play), wait: 'playback' };
-    case 'resumeHere': return { ...command(deps.actions.resumeHere ?? deps.actions.play), wait: 'playback' };
-    case 'next': return command(deps.actions.next);
-    case 'previous': return command(deps.actions.previous);
+    case 'pause':
+      if (deps.hasCurrent === false) throw new IntentRefusal(intentText.nothingPlaying);
+      return command(deps.actions.pause);
+    case 'resume':
+      if (deps.hasCurrent === false && deps.hasQueue === false) throw new IntentRefusal(intentText.nothingPlaying);
+      return { ...command(deps.actions.play), wait: 'playback' };
+    case 'resumeHere':
+      if (deps.hasCurrent === false && deps.hasQueue === false) throw new IntentRefusal(intentText.nothingPlaying);
+      return { ...command(deps.actions.resumeHere ?? deps.actions.play), wait: 'playback' };
+    case 'next':
+      if (deps.hasCurrent === false) throw new IntentRefusal(intentText.nothingPlaying);
+      return { ...command(deps.actions.next), wait: deps.playing ? 'playback' : 'command' };
+    case 'previous':
+      if (deps.hasCurrent === false) throw new IntentRefusal(intentText.nothingPlaying);
+      return { ...command(deps.actions.previous), wait: deps.playing ? 'playback' : 'command' };
     case 'play': return play(itemOf(payload.item), payload.shuffle === true, deps);
     case 'playSuggestion': return play(itemOf(payload.item), payload.shuffle === true, deps, true);
     case 'shuffleLibrary': return shuffleLibrary(deps);
@@ -223,15 +239,28 @@ export function intentItem(item: SearchItem, serverUrl: string): IntentItem {
 async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentItem[]> {
   const api = online(deps);
   const found = await Promise.all(ids.slice(0, 20).map(async (id): Promise<IntentItem | null> => {
-    const [kind] = id.split(':');
-    const key = idOf(id);
+    if (id === 'liked') return { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
+    const colon = id.indexOf(':');
+    if (colon <= 0 || colon === id.length - 1) return null;
+    const kind = id.slice(0, colon);
+    const key = id.slice(colon + 1);
     try {
       switch (kind) {
-        case 'liked': return { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
         case 'album': return intentItem({ type: 'album', album: await api.catalog.album(key) }, deps.serverUrl);
         case 'artist': return intentItem({ type: 'artist', artist: await api.catalog.artist(key) }, deps.serverUrl);
         case 'playlist': return intentItem({ type: 'playlist', playlist: await api.userdata.playlist(key) }, deps.serverUrl);
         case 'track': return intentItem({ type: 'track', track: await api.catalog.track(key) }, deps.serverUrl);
+        case 'mix': {
+          const mix = await api.radio.mix(key);
+          const url = publicArtworkUrl(deps.serverUrl, mix.artworks[0], artworkSize);
+          return {
+            id: `mix:${mix.id}`,
+            kind: 'mix',
+            title: mix.name,
+            subtitle: mixSubtitle(mix),
+            ...(url ? { artworkUrl: url } : {}),
+          };
+        }
         default: return null;
       }
     } catch {

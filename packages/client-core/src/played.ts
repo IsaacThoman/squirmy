@@ -1,8 +1,8 @@
-import {
-  LIKED_SONGS_ID,
-  type AlbumSummary, type ArtistSummary, type HomeItem, type HomeResponse, type HomeSection,
-  type LibraryItem, type MixSummary, type Page, type PlaybackContext, type PlaylistSummary,
+import type {
+  AlbumSummary, ArtistSummary, HomeItem, HomeResponse, HomeSection,
+  LibraryItem, MixSummary, Page, PlaybackContext, PlaylistSummary,
 } from '@squirmy/contracts'
+import { LIKED_SONGS_ID } from '@squirmy/contracts/runtime'
 import { JUMP_BACK_IN } from './home.js'
 
 /** Most items Home's Jump back in rail keeps, matching the server's `JUMP_BACK_IN`. */

@@ -1,9 +1,8 @@
 import { ShieldOff } from 'lucide-react'
-import { Suspense, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { Link, Navigate, Outlet, useLocation, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { SplashView, UnreachableView } from '@/components/auth/AuthShell'
-import { ExternalLoginView } from '@/components/auth/ExternalLoginView'
 import { Page } from '@/components/layout/Page'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/feedback'
@@ -15,6 +14,8 @@ import { PlayerProvider } from '@/player/PlayerProvider'
 import { RealtimeProvider } from '@/realtime/RealtimeProvider'
 import { useExternalActions, useExternalSession, useIsExternal } from './external'
 import { CurrentUserContext, safeNext, useCurrentUser, useMe, useSetupStatus } from './session'
+
+const ExternalLoginView = lazy(() => import('@/components/auth/ExternalLoginView').then(module => ({ default: module.ExternalLoginView })))
 
 const SQUIRMY_ONLY_PREFIXES = ['/admin', '/imports', '/uploads', '/pair', '/jam', '/wantlist', '/mix']
 
@@ -34,14 +35,16 @@ export function Bootstrap() {
     if (!error) return <SplashView />
     if (externalMode) {
       return (
-        <ExternalLoginView
-          onConnected={(baseUrl, auth) => {
-            setExternalMode(false)
-            connect(baseUrl, auth)
-          }}
-          onBack={() => setExternalMode(false)}
-          backLabel="Back"
-        />
+        <Suspense fallback={<SplashView />}>
+          <ExternalLoginView
+            onConnected={(baseUrl, auth) => {
+              setExternalMode(false)
+              void connect(baseUrl, auth)
+            }}
+            onBack={() => setExternalMode(false)}
+            backLabel="Back"
+          />
+        </Suspense>
       )
     }
     return (

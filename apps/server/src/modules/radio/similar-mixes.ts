@@ -26,7 +26,7 @@ import { AppError, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { canonicalRelease } from '../catalog/availability.js'
-import { albumByBlockedArtist, blockedRecordingsFor, recordingBlockedFor } from '../catalog/blocked.js'
+import { albumByBlockedArtist, blockedRecordingsFor, isArtistBlockedFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
@@ -272,6 +272,32 @@ function remake(userId: string, key: SeedKey, seed: Seed, day: string): Promise<
 }
 
 /**
+ * Checks whether a seed that already has today's stored mix can still be started by `userId`
+ * without running full seed scoring on the hot cache-hit path.
+ */
+async function assertCachedSeedPlayable(userId: string, key: SeedKey, stored: SimilarMixRow, detail: MixDetail): Promise<void> {
+  if (key.type === 'track') {
+    if (await recordingBlockedFor(userId, key.id)) throw new AppError(409, 'not_playable', 'This track cannot be played')
+    if (detail.tracks[0]?.id === key.id) return
+    await startableTrack(userId, key.id)
+    return
+  }
+  const openerId = stored.tracks[0]?.id
+  const [entityBlocked, openerBlocked] = await Promise.all([
+    key.type === 'album'
+      ? db.execute<{ blocked: boolean }>(sql`
+          select ${albumByBlockedArtist(sql`a.id`, sql`a.primary_artist_id`, userId)} as blocked
+          from albums a where a.id = ${key.id}`).then(([row]) => !row || row.blocked)
+      : isArtistBlockedFor(userId, key.id),
+    openerId ? recordingBlockedFor(userId, openerId) : true,
+  ])
+  if (entityBlocked) throw notPlayable()
+  if (openerId && !openerBlocked && detail.tracks.some((track) => track.id === openerId)) return
+  // Opener is no longer playable or blocked; verify whether any other track of the album/artist can start.
+  await seedOf(userId, key)
+}
+
+/**
  * The user's Similar songs mix of a song, album or artist (`GET /mixes/track/:id`,
  * `/mixes/album/:id`, `/mixes/artist/:id`): today's when there is one, else made now. 404
  * for an unknown seed, 409 `not_playable` for one the user cannot start.
@@ -280,7 +306,6 @@ export async function openSimilarMix(userId: string, type: SeedKey['type'], seed
   const id = await resolveOne(tableOf(type), seedId)
   if (!id) throw notFound(type === 'track' ? 'No such track' : type === 'album' ? 'No such album' : 'No such artist')
   const key = { type, id }
-  const seed = await seedOf(userId, key)
   const day = today()
   const [stored] = await db.update(similarMixes).set({ openedAt: sql`now()` })
     .where(and(
@@ -288,19 +313,17 @@ export async function openSimilarMix(userId: string, type: SeedKey['type'], seed
       sql`${similarMixes.generatedAt} >= ${`${day}T00:00:00Z`}::timestamptz`,
     ))
     .returning()
-  return mixDetailOf(userId, stored ?? await remake(userId, key, seed, day))
+  if (stored) {
+    const detail = await mixDetailOf(userId, stored)
+    await assertCachedSeedPlayable(userId, key, stored, detail)
+    return detail
+  }
+  const seed = await seedOf(userId, key)
+  return mixDetailOf(userId, await remake(userId, key, seed, day))
 }
 
-/**
- * The user's Similar songs mix by its id, for `GET /mixes/:id`, marked opened; made again
- * first when it was made on an earlier day. A seed that is gone, or that the user can no
- * longer start, keeps the stored list. Null when the user has no such mix.
- */
-export async function openedSimilarMix(userId: string, id: string): Promise<SimilarMixRow | null> {
-  const [row] = await db.update(similarMixes).set({ openedAt: sql`now()` })
-    .where(and(eq(similarMixes.id, id), eq(similarMixes.userId, userId)))
-    .returning()
-  if (!row) return null
+/** Refreshes a loaded Similar songs mix when it was made on an earlier day, keeping its id. */
+export async function refreshSimilarMix(userId: string, row: SimilarMixRow): Promise<SimilarMixRow> {
   const day = today()
   if (dayOf(row.generatedAt) >= day) return row
   const current = await resolveOne(tableOf(row.seedType), row.seedId)
@@ -321,6 +344,19 @@ export async function openedSimilarMix(userId: string, id: string): Promise<Simi
     if (error instanceof AppError && error.status === 409) return row
     throw error
   }
+}
+
+/**
+ * The user's Similar songs mix by its id, for `GET /mixes/:id`, marked opened; made again
+ * first when it was made on an earlier day. A seed that is gone, or that the user can no
+ * longer start, keeps the stored list. Null when the user has no such mix.
+ */
+export async function openedSimilarMix(userId: string, id: string): Promise<SimilarMixRow | null> {
+  const [row] = await db.update(similarMixes).set({ openedAt: sql`now()` })
+    .where(and(eq(similarMixes.id, id), eq(similarMixes.userId, userId)))
+    .returning()
+  if (!row) return null
+  return refreshSimilarMix(userId, row)
 }
 
 /**

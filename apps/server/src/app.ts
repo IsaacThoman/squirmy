@@ -6,7 +6,7 @@ import helmet from '@fastify/helmet'
 import multipart from '@fastify/multipart'
 import rateLimit from '@fastify/rate-limit'
 import fastifyStatic from '@fastify/static'
-import { API_PREFIX } from '@squirmy/contracts'
+import { API_PREFIX, StreamProfile } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { ZodError } from 'zod'
@@ -20,6 +20,7 @@ import { headerAddress, trustFunction } from './lib/proxy.js'
 import { modules } from './modules/index.js'
 import { authenticateApiToken, authenticateToken } from './modules/auth/service.js'
 import { allowedApiToken } from './modules/auth/scopes.js'
+import { verifyStreamToken } from './modules/streaming/playback.js'
 
 /** Paths the web app's SPA fallback must never answer. */
 const reservedPrefixes = ['/api', '/rest', '/socket.io', '/health', '/ready']
@@ -120,8 +121,21 @@ export async function buildApp(options: { logStream?: { write(line: string): voi
   // static files need no session.
   app.addHook('onRequest', async (request) => {
     if (!request.url.startsWith(`${API_PREFIX}/`)) return
+    // Artwork is unauthenticated on purpose (unguessable immutable asset ids).
+    if (request.url.startsWith(`${API_PREFIX}/art/`)) return
     // A remote always has its own authority, even in a browser signed in to this server.
     if (request.routeOptions.url?.startsWith(`${API_PREFIX}/jam/`)) return
+    // Signed stream requests verify their HMAC and user status inside the stream route;
+    // skip the session lookup only when the signature itself is intact and unexpired so
+    // expired/invalid links can still fall back to an active session cookie or bearer token.
+    if ((request.method === 'GET' || request.method === 'HEAD') && request.url.startsWith(`${API_PREFIX}/stream/`)) {
+      const params = request.params as { fileId?: unknown; profile?: unknown } | undefined
+      const query = request.query as { exp?: unknown; uid?: unknown; sig?: unknown } | undefined
+      if (typeof params?.fileId === 'string' && typeof query?.sig === 'string' && typeof query?.exp === 'string' && typeof query?.uid === 'string') {
+        const profile = StreamProfile.safeParse(typeof params.profile === 'string' ? params.profile : 'original')
+        if (profile.success && verifyStreamToken(params.fileId, profile.data, { exp: query.exp, uid: query.uid, sig: query.sig })) return
+      }
+    }
     const bearer = bearerToken(request)
     if (bearer?.startsWith('sq_')) {
       const token = await authenticateApiToken(bearer)

@@ -17,8 +17,9 @@
  * in a loop.
  */
 import { createHash } from 'node:crypto'
-import { access, readFile } from 'node:fs/promises'
+import { access, open, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { Readable } from 'node:stream'
 import { parseFile } from 'music-metadata'
 import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
@@ -35,6 +36,7 @@ const SWEEP_PRIORITY = -10
 /** A `missing` asset is tried again after this long. */
 const retryMissingAfterMs = 7 * 24 * 60 * 60 * 1000
 const sweepPage = 1000
+const sweepAccessConcurrency = 24
 /** Files read per asset when looking for an embedded picture. */
 const fileCandidates = 5
 
@@ -104,6 +106,32 @@ export async function readOriginal(assetId: string): Promise<{ asset: StoredAsse
 }
 
 /**
+ * Opens an asset's original for streaming when it is on disk, falling back to rebuilding
+ * a lost file from disk or queueing download recovery just like `readOriginal`.
+ */
+export async function openOriginal(assetId: string): Promise<{ asset: StoredAsset; body: Readable | Buffer; size: number }> {
+  const asset = await ensureStored(assetId)
+  try {
+    const handle = await open(dataPath(asset.storagePath), 'r')
+    try {
+      const stats = await handle.stat()
+      return { asset, body: handle.createReadStream(), size: stats.size }
+    } catch (error) {
+      await handle.close().catch(() => {})
+      throw error
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+  }
+  const bytes = await recoverFromDisk(asset)
+  if (bytes) return { asset, body: bytes, size: bytes.byteLength }
+  if (sourceUrl(asset)) await enqueue<RecoverJob>('artwork.recover', { assetId }, { singletonKey: assetId })
+  else await markMissing(assetId)
+  throw notFound('The artwork file is missing')
+}
+
+/**
  * `artwork.recover`: makes a stored asset's file whole again, or marks the asset
  * `missing`. Does nothing for an asset whose file is there, except to clear `missing`.
  */
@@ -141,10 +169,17 @@ export async function sweepArtwork(): Promise<void> {
       .orderBy(asc(assets.id))
       .limit(sweepPage)
     if (rows.length === 0) return
-    const due = await Promise.all(rows.map(async (row) => {
-      const present = await exists(dataPath(row.storagePath!))
-      if (row.status === 'ready') return !present
-      return present || !row.checkedAt || Date.now() - row.checkedAt.getTime() >= retryMissingAfterMs
+    const due = new Array<boolean>(rows.length)
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(sweepAccessConcurrency, rows.length) }, async () => {
+      while (next < rows.length) {
+        const index = next++
+        const row = rows[index]!
+        const present = await exists(dataPath(row.storagePath!))
+        due[index] = row.status === 'ready'
+          ? !present
+          : present || !row.checkedAt || Date.now() - row.checkedAt.getTime() >= retryMissingAfterMs
+      }
     }))
     await enqueueMany<RecoverJob>('artwork.recover', rows.filter((_, index) => due[index])
       .map((row) => ({ data: { assetId: row.id }, singletonKey: row.id, priority: SWEEP_PRIORITY })))

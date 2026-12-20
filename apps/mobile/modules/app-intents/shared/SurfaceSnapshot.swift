@@ -53,6 +53,9 @@ struct SurfaceItem: Codable, Equatable, Identifiable {
 }
 
 enum SurfacePaths {
+  private static let missingGroupLock = NSLock()
+  private static var loggedMissingGroup = false
+
   /// Set on the app's and the extension's Info.plist by the config plugin; missing in a build without widgets.
   static var appGroup: String? {
     Bundle.main.object(forInfoDictionaryKey: "SquirmyAppGroup") as? String
@@ -61,9 +64,28 @@ enum SurfacePaths {
   /// The App Group container, or the app's own Application Support where there is none (the
   /// snapshot then only serves Siri's suggestions).
   static var root: URL? {
-    let base = appGroup.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
-      ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    let base: URL?
+    if let group = appGroup {
+      if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+        base = container
+      } else {
+        logMissingGroupOnce(group)
+        base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      }
+    } else {
+      base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    }
     return base?.appendingPathComponent("Squirmy", isDirectory: true)
+  }
+
+  private static func logMissingGroupOnce(_ group: String) {
+    missingGroupLock.lock()
+    let shouldLog = !loggedMissingGroup
+    loggedMissingGroup = true
+    missingGroupLock.unlock()
+    if shouldLog {
+      NSLog("[surfaces] Could not open App Group container %@; check signing and entitlements", group)
+    }
   }
 
   static var snapshot: URL? { root?.appendingPathComponent("surfaces.json") }

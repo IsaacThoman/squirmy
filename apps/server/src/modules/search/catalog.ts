@@ -62,7 +62,17 @@ export const ranked = (list: Ranked[]) => list.map(({ type, id, score }) => ({ t
 const emptyPage = { result: empty, more: [] as SearchKind[], status: 'ready' } as const
 
 /** Counts before deduplication and availability filtering determine which provider lists can continue. */
-export async function catalogPage(userId: string, query: SearchQuery, options: { shown?: Promise<StubIds>; types?: SearchKind[]; interactive?: boolean; allowsExplicit?: boolean } = {}) {
+export async function catalogPage(
+  userId: string,
+  query: SearchQuery,
+  options: {
+    shown?: Promise<StubIds>
+    types?: SearchKind[]
+    interactive?: boolean
+    allowsExplicit?: boolean | Promise<boolean>
+    librarySummaries?: Promise<Found>
+  } = {},
+) {
   const { q, limit, type, offset, scope, ...facets } = query
   const key = matchKey(q)
   if (tooShort(q, key)) return emptyPage
@@ -94,7 +104,7 @@ export async function catalogPage(userId: string, query: SearchQuery, options: {
   // The library answer's page is ranked here too, with what the provider knows about it
   // (fans, plays), so the client can place its rows among these on one scale.
   const page = { artists: library.artists.slice(offset, offset + limit), albums: library.albums.slice(offset, offset + limit), tracks: library.tracks.slice(offset, offset + limit) }
-  const libraryPage = await summaries(userId, page, allowsExplicit)
+  const libraryPage = await (options.librarySummaries ?? summaries(userId, page, allowsExplicit))
   own.albums = oncePerTitle(own.albums, libraryPage.albums)
   const list = await rankFound(q, {
     artists: [...own.artists, ...libraryPage.artists],

@@ -11,7 +11,8 @@ import { tabletArtworkLimit } from './layout';
 import { StripPage, useSkipEntries, useSwipePage, type SkipSwipe } from './SwipeStrip';
 
 const imageSize = Platform.OS === 'ios' && Platform.isPad ? tabletArtworkLimit : 440;
-const transition = Platform.OS === 'ios' ? 160 : { duration: 280, effect: 'cross-dissolve' as const };
+// The mini-player already showed this cover. Fade subsequent changes, never a cached first frame.
+const transition = Platform.OS === 'ios' ? { duration: 160, skipOnCacheHit: 'all' as const } : { duration: 280, effect: 'cross-dissolve' as const };
 
 /**
  * The neighbouring pages double as the decoded artwork cache. Move the strip, leaving each

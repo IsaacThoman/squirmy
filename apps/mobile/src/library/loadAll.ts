@@ -1,4 +1,5 @@
-import { COMMAND_TRACK_LIMIT, type Page, type TrackSummary } from '@squirmy/contracts';
+import type { Page, TrackSummary } from '@squirmy/contracts';
+import { COMMAND_TRACK_LIMIT } from '@squirmy/contracts/runtime';
 
 /** The most tracks one play command takes (the session's seed limit). */
 export const maxPlayed = COMMAND_TRACK_LIMIT;

@@ -263,7 +263,7 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
       subtitle={subtitle === 'year'
         ? releaseSubtitle(album)
         : subtitle === 'artist-year' ? [album.artistCredit, album.year].filter(Boolean).join(' · ') : album.artistCredit}
-      art={<Cover artwork={album.artwork} size={compact ? 96 : undefined} dimmed={dimmed} />}
+      art={<Cover artwork={album.artwork} size={compact ? 96 : 160} dimmed={dimmed} />}
       onPlay={dimmed ? undefined : onPlay}
       want={dimmed && !blockedReason && onWant ? { id: album.id, wanted, onChange: onWant } : undefined}
       dimmed={dimmed}
@@ -296,7 +296,7 @@ export function ArtistCard({ artist, pin, compact }: { compact?: boolean; artist
       pin={pin}
       menu={menu}
       contextOnly
-      art={artist.image ? <Cover artwork={artist.image} size={compact ? 96 : undefined} round dimmed={dimmed} /> : <Monogram name={artist.name} className={cn(compact && 'text-lg', dimmed && 'opacity-55')} />}
+      art={artist.image ? <Cover artwork={artist.image} size={compact ? 96 : 160} round dimmed={dimmed} /> : <Monogram name={artist.name} className={cn(compact && 'text-lg', dimmed && 'opacity-55')} />}
     />
   )
 }
@@ -345,7 +345,7 @@ export function PlaylistCard({ playlist, onPlay, pin, compact }: { compact?: boo
       title={playlist.name}
       download={{ kind: 'playlist', summary: playlist }}
       subtitle={<PlaylistKind playlist={playlist} />}
-      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} size={compact ? 96 : undefined} />}
+      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} size={compact ? 96 : 160} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
       pin={pin}
       menu={menu}

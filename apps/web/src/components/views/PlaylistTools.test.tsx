@@ -1,4 +1,5 @@
-import { queryKeys, type PlaylistDetail } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { PlaylistDetail } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -199,5 +200,6 @@ describe('optimistic playlist edits and Library All invalidation', () => {
     const deleteDialog = await screen.findByRole('dialog', { name: new RegExp(`Delete “${own.name}”`) })
     await userEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(hasLibraryItems()).toBe(true))
+    await screen.findByRole('heading', { level: 1, name: 'Library' })
   })
 })

@@ -23,11 +23,11 @@ import { weakEtag } from './conditional.js'
 
 /** The first element of a `queryKeys` key: what changed. */
 export type CacheTag =
-  | 'home' | 'library' | 'album' | 'artist' | 'track' | 'search' | 'likes' | 'playlists' | 'history' | 'wants' | 'blocked-artists'
+  | 'home' | 'library' | 'album' | 'artist' | 'track' | 'search' | 'likes' | 'playlists' | 'history' | 'wants' | 'blocked-artists' | 'mixes'
 
 /** Key roots that never change what a cached read returns. */
-const unrelated = new Set(['admin', 'settings', 'scrobbling', 'me', 'lyrics', 'uploads', 'mixes'])
-const known = new Set<string>(['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants', 'blocked-artists'])
+const unrelated = new Set(['admin', 'settings', 'scrobbling', 'me', 'lyrics', 'uploads'])
+const known = new Set<string>(['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants', 'blocked-artists', 'mixes'])
 
 const ttlMs = 5 * 60_000
 /** A dropped entry that was read this recently is computed again in the background. */
@@ -45,6 +45,7 @@ type Entry = {
   /** The ids the body names, so a catalog change is checked without scanning every body. */
   ids: ReadonlySet<string>
   body: string
+  bytes: number
   etag: string
   expiresAt: number
   readAt: number
@@ -73,21 +74,29 @@ const pageRead = /\|\/api\/v1\/(?:artists|albums)\/([^/?]+)(\/releases)?(?:\?|$)
 const entityRoots = new Set(['album', 'artist', 'track'])
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const quotedId = /"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/g
-const idsIn = (body: string): ReadonlySet<string> => new Set(Array.from(body.matchAll(quotedId), (match) => match[1]!))
+
+function idsIn(body: string): ReadonlySet<string> {
+  const ids = new Set<string>()
+  quotedId.lastIndex = 0
+  for (let match = quotedId.exec(body); match !== null; match = quotedId.exec(body)) {
+    ids.add(match[1]!)
+  }
+  return ids
+}
 
 function remove(key: string) {
   const entry = entries.get(key)
   if (!entry) return
   entries.delete(key)
-  storedBytes -= entry.body.length
+  storedBytes -= entry.bytes
 }
 
 function store(key: string, entry: Entry) {
   remove(key)
   const limit = maxBytes()
-  if (entry.body.length > limit / 8) return
+  if (entry.bytes > limit / 8) return
   entries.set(key, entry)
-  storedBytes += entry.body.length
+  storedBytes += entry.bytes
   for (const [oldest] of entries) {
     if (storedBytes <= limit) break
     remove(oldest)
@@ -103,6 +112,7 @@ async function load(key: string, userId: string, tags: readonly CacheTag[], comp
   const pending = (async () => {
     const result = await compute()
     const body = JSON.stringify(result)
+    const bytes = Buffer.byteLength(body)
     const etag = weakEtag(body)
     const page = pageRead.exec(key)
     // A detail page supplies the resolved id when the URL named a redirect.
@@ -110,7 +120,7 @@ async function load(key: string, userId: string, tags: readonly CacheTag[], comp
     const ids = idsIn(body)
     if (generationOf(userId) === generation && !showsCatalogChanges(ids, owner, catalogChanges) && (keep?.(result) ?? true)) {
       const now = Date.now()
-      store(key, { userId, tags, owner, ids, body, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
+      store(key, { userId, tags, owner, ids, body, bytes, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
     }
     return { body, etag }
   })().finally(() => inFlight.delete(flightKey))

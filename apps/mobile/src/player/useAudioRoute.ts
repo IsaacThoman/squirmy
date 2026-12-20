@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
-import NowPlaying from '../../modules/now-playing';
+import NowPlaying, { type AudioOutput } from '../../modules/now-playing';
 import { deviceNoun } from '../thisDevice';
 import type { OutputPort } from './engine/equalizerStore';
 import { audioRoute, type AudioRoute } from './audioRoute';
@@ -8,6 +8,7 @@ import { audioRoute, type AudioRoute } from './audioRoute';
 let route: AudioRoute | null = null;
 let port: OutputPort | null = null;
 let read = false;
+let pending: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 const symbolCache = new Map<string, boolean>();
 let stopNative: (() => void) | null = null;
@@ -20,9 +21,7 @@ function hasSymbol(name: string): boolean {
   return available;
 }
 
-function load(): boolean {
-  const native = NowPlaying;
-  const outputs = native?.currentOutputs();
+function applyOutputs(outputs: AudioOutput[] | undefined): boolean {
   const next = audioRoute(outputs, hasSymbol, Platform.isTV);
   const output = outputs?.find(o => o.type !== 'Speaker' && o.type !== 'Receiver') ?? outputs?.[0];
   const uid = !Platform.isTV && output?.uid;
@@ -34,9 +33,40 @@ function load(): boolean {
   return true;
 }
 
-function refresh() {
-  if (!load()) return;
+function notify() {
   for (const listener of listeners) listener();
+}
+
+function loadSync(): boolean {
+  return applyOutputs(NowPlaying?.currentOutputs());
+}
+
+/**
+ * Reads the current audio route off the JS thread when the async native API is available so cold
+ * launch never blocks on AVAudioSession XPC; falls back to the synchronous call otherwise.
+ */
+function loadAsync(): void {
+  const native = NowPlaying;
+  if (!native?.currentOutputsAsync) {
+    if (loadSync()) notify();
+    return;
+  }
+  if (pending) return;
+  pending = native.currentOutputsAsync().then(outputs => {
+    pending = null;
+    if (applyOutputs(outputs)) notify();
+  }, () => {
+    pending = null;
+  });
+}
+
+function refresh() {
+  if (NowPlaying?.currentOutputsAsync) {
+    loadAsync();
+    return;
+  }
+  if (!loadSync()) return;
+  notify();
 }
 
 function startListening() {
@@ -49,12 +79,14 @@ function startListening() {
     app.remove();
     stopNative = null;
     read = false;
+    pending = null;
   };
 }
 
 function subscribe(changed: () => void): () => void {
   if (listeners.size === 0) startListening();
   listeners.add(changed);
+  if (!read) loadAsync();
   return () => {
     listeners.delete(changed);
     if (listeners.size === 0) stopNative?.();
@@ -62,7 +94,7 @@ function subscribe(changed: () => void): () => void {
 }
 
 function snapshot(): AudioRoute | null {
-  if (!read) load();
+  if (!read && !NowPlaying?.currentOutputsAsync) loadSync();
   return route;
 }
 
@@ -74,7 +106,6 @@ export function useAudioRoute(): AudioRoute | null {
 /** Includes the built-in speaker. Only a real port identifier is safe to bind an EQ to. */
 export function followOutputPort(apply: (output: OutputPort | null) => void) {
   const stop = subscribe(() => apply(port));
-  snapshot();
-  apply(port);
+  if (read) apply(port);
   return stop;
 }

@@ -8,7 +8,7 @@ import { db } from '../database/client.js'
 import { httpCache, rateLimits } from '../database/schema.js'
 import { useTestDatabase } from '../test/database.js'
 import { inLane } from './lane.js'
-import { cachedFetch, ProviderError, publicDispatcher, rateLimit, RefusedUrlError, requestPublic, userAgent } from './http.js'
+import { cachedFetch, ProviderError, pruneHttpCache, publicDispatcher, rateLimit, RefusedUrlError, requestPublic, userAgent } from './http.js'
 
 vi.mock('node:timers/promises', { spy: true })
 
@@ -228,6 +228,52 @@ describe('lib/http', () => {
 
     stubFetch(() => new Response('y'.repeat(limit)))
     expect((await cachedFetch('test', url, { ttlSeconds: 60 })).text).toHaveLength(limit)
+  })
+
+  it('deduplicates concurrent default-mode cachedFetch calls for the same key', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const calls = stubFetch(async () => {
+      await gate
+      return json({ value: 42 })
+    })
+    const url = 'https://example.test/single-flight'
+    const pending = Promise.all([
+      cachedFetch('test', url, { ttlSeconds: 60 }),
+      cachedFetch('test', url, { ttlSeconds: 60 }),
+      cachedFetch('test', url, { ttlSeconds: 60 }),
+    ])
+    await sleep(20)
+    release()
+    const results = await pending
+    expect(calls).toHaveLength(1)
+    expect(results.map((result) => result.json)).toEqual([{ value: 42 }, { value: 42 }, { value: 42 }])
+  })
+
+  it('prunes expired http_cache rows in batches while keeping fresh rows', async () => {
+    await db.delete(httpCache)
+    const past = new Date(Date.now() - 60_000)
+    const future = new Date(Date.now() + 60_000)
+    await db.insert(httpCache).values([
+      { key: 'expired-1', provider: 'test', url: 'https://example.test/e1', status: 200, body: '{}', expiresAt: past },
+      { key: 'expired-2', provider: 'test', url: 'https://example.test/e2', status: 200, body: '{}', expiresAt: past },
+      { key: 'expired-3', provider: 'test', url: 'https://example.test/e3', status: 200, body: '{}', expiresAt: past },
+      { key: 'fresh-1', provider: 'test', url: 'https://example.test/f1', status: 200, body: '{}', expiresAt: future },
+    ])
+    expect(await pruneHttpCache(2)).toBe(3)
+    const remaining = await db.select({ key: httpCache.key }).from(httpCache)
+    expect(remaining).toEqual([{ key: 'fresh-1' }])
+  })
+
+  it('coalesces concurrent in-process background rateLimit waiters in order', async () => {
+    const interval = 100
+    const started = Date.now()
+    const finished: number[] = []
+    await inLane('background', () => Promise.all(
+      Array.from({ length: 3 }, () => rateLimit('test:bg-coalesce', interval).then(() => finished.push(Date.now()))),
+    ))
+    finished.sort((a, b) => a - b)
+    for (const [index, at] of finished.entries()) expect(at - started).toBeGreaterThanOrEqual(interval * index - 5)
   })
 
   describe('requestPublic', () => {

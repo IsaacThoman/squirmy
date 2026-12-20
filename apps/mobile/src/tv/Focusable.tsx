@@ -47,16 +47,33 @@ export function Focusable(
   // from whatever opens later, such as the sidebar or a menu.
   const [placed, setPlaced] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const growth = useRef(new Animated.Value(1)).current;
-  const target = pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
+  const scales = scale !== 1;
+  const growth = useRef<Animated.Value | null>(null);
+  if (scales && !growth.current) growth.current = new Animated.Value(1);
+  const didMount = useRef(false);
+  const target = !scales ? 1 : pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
 
   useEffect(() => {
-    if (pressed) {
-      Animated.timing(growth, { toValue: target, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
-    } else {
-      Animated.spring(growth, { toValue: target, speed: 18, bounciness: 4, useNativeDriver: true }).start();
+    if (props.disabled) setPressed(false);
+  }, [props.disabled]);
+
+  useEffect(() => () => {
+    if (focusMemory.last && focusMemory.last === node.current) focusMemory.last = null;
+  }, []);
+
+  useEffect(() => {
+    if (!scales || !growth.current) return;
+    if (!didMount.current) {
+      didMount.current = true;
+      if (target === 1) return;
     }
-  }, [growth, pressed, target]);
+    if (pressed) {
+      Animated.timing(growth.current, { toValue: target, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+    } else {
+      Animated.spring(growth.current, { toValue: target, speed: 18, bounciness: 4, useNativeDriver: true }).start();
+    }
+  }, [pressed, scales, target]);
+  useEffect(() => () => growth.current?.stopAnimation(), []);
 
   const state = { focused, pressed };
   const lift = typeof liftStyle === 'function' ? liftStyle(state) : liftStyle;
@@ -96,7 +113,7 @@ export function Focusable(
     // The system's parallax would scale the whole box; the lift here scales only `liftStyle`.
     tvParallaxProperties={{ enabled: false }}
   >
-    <Animated.View style={[lift, { transform: [{ scale: growth }] }, shadow && focused && styles.shadow]}>
+    <Animated.View style={[lift, scales && growth.current ? { transform: [{ scale: growth.current }] } : undefined, shadow && focused && styles.shadow]}>
       {typeof children === 'function' ? children(state) : children}
     </Animated.View>
   </Pressable>;

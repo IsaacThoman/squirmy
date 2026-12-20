@@ -1,5 +1,6 @@
-import { CYCLE_LIMIT, HISTORY_LIMIT, queuedCount, reduceSession, type Session } from './reducer.js'
-import { QUEUE_LIMIT, type QueueEntry, type QueueMoveList, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
+import { CYCLE_LIMIT, HISTORY_LIMIT, queuedCount, reduceParsedSession, type Session } from './core.js'
+import type { QueueEntry, QueueMoveList, SessionCommand } from '@squirmy/contracts'
+import { QUEUE_LIMIT, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts/runtime'
 
 /**
  * What undoing one queue edit needs, kept from the sessions before and after it (see "Undo"
@@ -135,13 +136,13 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
         // Its index once it has moved: right after the anchor, which shifts down when the entry came before it.
         const toIndex = anchor < 0 ? 0 : anchor < from ? anchor + 1 : anchor
         if (toIndex === from) return 'nothing_to_undo'
-        const next = reduceSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
+        const next = reduceParsedSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
         return next === session ? 'nothing_to_undo' : next
       }
       if (currentList === 'autoplayQueue' && queuedCount(session) >= QUEUE_LIMIT) return 'queue_full'
       if (step.list === 'autoplayQueue' && session.autoplayQueue.length >= QUEUE_LIMIT) return 'queue_full'
       const toIndex = anchor < 0 ? 0 : anchor + 1
-      const next = reduceSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
+      const next = reduceParsedSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
       if (next === session) return 'nothing_to_undo'
       if (step.list === 'queue' && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entryId)) {
         return { ...next, playOrder: insertAfter(session.playOrder, step.orderAfter, step.entryId, id => id) }
@@ -149,12 +150,23 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       return next
     }
     case 'clearQueue': {
-      const entries = step.entries.filter(entry => !holds(session, entry.id))
+      const held = heldIds(session)
+      const entries = step.entries.filter(entry => !held.has(entry.id))
       if (!entries.length) return 'nothing_to_undo'
       if (queuedCount(session) + entries.length > QUEUE_LIMIT) return 'queue_full'
       return { ...session, manual: [...entries, ...session.manual] }
     }
   }
+}
+
+/** Collects every entry id held anywhere in the session once for O(1) membership checks. */
+function heldIds(session: Session): Set<string> {
+  const ids = new Set<string>()
+  if (session.current) ids.add(session.current.id)
+  for (const list of [session.manual, session.queue, session.autoplayQueue, session.history, session.playedInCycle]) {
+    for (let i = 0; i < list.length; i += 1) ids.add(list[i]!.id)
+  }
+  return ids
 }
 
 /** Whether the session holds an entry with this id anywhere. */

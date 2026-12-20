@@ -10,8 +10,9 @@
  * oldest. Its files are normally one master, so they measure the same.
  */
 import type { SonicFileTiming, SonicProgress, SonicSource, TrackSonic } from '@squirmy/contracts'
-import { sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { sonicAnalyses } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { uuidArray } from '../catalog/sql.js'
@@ -131,6 +132,20 @@ const timing = (file: FileRow): SonicFileTiming => ({
 /** Timing of each present file of the recordings, for transitions; by file id. */
 export async function fileTimings(recordingIds: readonly string[]): Promise<Map<string, SonicFileTiming>> {
   return new Map((await fileRows(recordingIds)).map((file) => [file.fileId, timing(file)]))
+}
+
+/** Single-file timing by primary key lookup on `sonic_analyses`, or null when not analysed. */
+export async function fileTiming(fileId: string): Promise<SonicFileTiming | null> {
+  const [row] = await db.select({
+    fileId: sonicAnalyses.fileId,
+    bpm: sonicAnalyses.bpm,
+    beatOffsetMs: sonicAnalyses.beatOffsetMs,
+    audibleStartMs: sonicAnalyses.audibleStartMs,
+    audibleEndMs: sonicAnalyses.audibleEndMs,
+    introEndMs: sonicAnalyses.introEndMs,
+    outroStartMs: sonicAnalyses.outroStartMs,
+  }).from(sonicAnalyses).where(and(eq(sonicAnalyses.fileId, fileId), isNotNull(sonicAnalyses.version), isNull(sonicAnalyses.error)))
+  return row ?? null
 }
 
 /** `GET /tracks/:id/sonic`. */

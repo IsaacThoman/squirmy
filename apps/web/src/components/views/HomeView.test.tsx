@@ -1,5 +1,6 @@
 import { ApiError } from '@squirmy/client-core'
-import { queryKeys, type HomeResponse, type MixDetail } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import type { HomeResponse, MixDetail } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'

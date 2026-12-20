@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import androidx.media3.common.C
+import android.system.Os
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
@@ -20,7 +20,10 @@ import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /** Both playback and prefetch use the same cache-key and hole locks. The JS cache owns exported files. */
@@ -59,7 +62,7 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
     var job: CacheWriter? = null
     var exportPending = false
     var exportDirty = false
-    var exported = false
+    @Volatile var exported = false
     var lastError = "Stream left the playback queue before its cache was complete"
     lateinit var listener: Cache.Listener
 
@@ -135,6 +138,7 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
     requests[key] = request
     request.listener = object : Cache.Listener {
       override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        if (request.exported || !isComplete(cache, key)) return
         main.post { if (requests[key] === request) export(request) }
       }
       override fun onSpanRemoved(cache: Cache, span: CacheSpan) = Unit
@@ -142,9 +146,16 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
     }
     exportQueue.execute {
       cache.addListener(key, request.listener)
-      main.post { if (requests[key] === request) export(request) }
+      if (!request.exported && isComplete(cache, key)) {
+        main.post { if (requests[key] === request) export(request) }
+      }
     }
     return request
+  }
+
+  private fun isComplete(targetCache: Cache, key: String): Boolean {
+    val length = ContentMetadata.getContentLength(targetCache.getContentMetadata(key))
+    return length in 1..limit && targetCache.getCachedBytes(key, 0, length) == length
   }
 
   private fun settle(request: Request) {
@@ -173,9 +184,15 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
     request.exportPending = true
     val spec = request.spec()
     exportQueue.execute {
-      val result = runCatching { exportComplete(spec, request.key) }.getOrNull()
+      val result = if (request.exported) null
+        else runCatching { exportComplete(spec, request.key) }.getOrNull()
       main.post {
         request.exportPending = false
+        if (request.exported) {
+          result?.delete()
+          if (!request.active) remove(request)
+          return@post
+        }
         if (result != null) {
           request.exported = true
           emit("cacheComplete", mapOf("cacheKey" to request.key,
@@ -194,18 +211,55 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
 
   private fun exportComplete(spec: DataSpec, key: String): File? {
     val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-    if (length !in 1..limit || !cache.isCached(key, 0, length)) return null
+    if (length !in 1..limit || cache.getCachedBytes(key, 0, length) != length) return null
+    val singleSpanFile = cache.getCachedSpans(key)
+      .singleOrNull()
+      ?.takeIf { it.isCached && it.position == 0L && it.length == length }
+      ?.file
+      ?.takeIf { it.isFile && it.length() == length }
+    if (singleSpanFile != null) {
+      exportSingleSpan(singleSpanFile, length)?.let { return it }
+    }
     val file = File.createTempFile("stream-", ".audio", directory)
     try {
       val source = CacheDataSource.Factory().setCache(cache).setCacheWriteDataSinkFactory(null).createDataSource()
       DataSourceInputStream(source, spec.subrange(0, length)).use { input ->
-        val written = file.outputStream().use { output -> input.copyTo(output) }
+        val written = file.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
         if (written != length) throw IOException("Incomplete cache export")
       }
       return file
     } catch (error: IOException) {
       file.delete()
       throw error
+    }
+  }
+
+  /** Hard-links a single contiguous cache span on the same volume, falling back to channel transfer. */
+  private fun exportSingleSpan(sourceFile: File, length: Long): File? {
+    val linked = File(directory, "stream-${UUID.randomUUID()}.audio")
+    val hardLinked = runCatching {
+      Os.link(sourceFile.absolutePath, linked.absolutePath)
+      linked.length() == length
+    }.getOrDefault(false)
+    if (hardLinked) return linked
+    linked.delete()
+    val copied = File.createTempFile("stream-", ".audio", directory)
+    try {
+      FileInputStream(sourceFile).channel.use { src ->
+        FileOutputStream(copied).channel.use { dst ->
+          var position = 0L
+          while (position < length) {
+            val count = src.transferTo(position, length - position, dst)
+            if (count <= 0L) throw IOException("Incomplete span export")
+            position += count
+          }
+        }
+      }
+      if (copied.length() != length) throw IOException("Incomplete span export")
+      return copied
+    } catch (_: IOException) {
+      copied.delete()
+      return null
     }
   }
 }

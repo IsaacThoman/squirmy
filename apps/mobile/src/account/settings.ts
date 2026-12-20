@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { useSyncExternalStore } from 'react';
+import { Platform } from 'react-native';
 import { loadFailure } from '../data/errors';
 import { useScrobbling, useUpdateSettings, useUserSettings } from '../data/queries';
 import { announce } from '../inlineFeedback';
@@ -102,16 +103,24 @@ function boostNote(boosts: boolean): string {
     : 'Squirmy turns loud songs down to it but never turns quiet ones up.';
 }
 
-/** Under the normalization settings. */
+const ios = Platform.OS === 'ios' && !Platform.isTV;
+
+/** The iOS sheet explains the target separately, only while normalization is on. */
 export function normalizationNote(boosts: boolean): string {
+  if (ios) return 'Automatic uses Per Album for albums played in order and Per Song otherwise.';
   return `Plays every song at a similar volume. Automatic keeps an album’s own dynamics when you play it in order. Target Loudness sets that volume: Loud is about as loud as most streaming services. ${boostNote(boosts)}`;
 }
 
-/** The target's own word, where it has one (the TV's). */
+/** Under Target Loudness. */
 export function targetNote(boosts: boolean): string {
+  if (ios) return boosts
+    ? 'Squirmy adjusts songs to this volume and limits peaks to prevent distortion.'
+    : 'Squirmy turns loud songs down to this volume but leaves quieter songs alone.';
   return `How loud songs play with volume normalization on. Loud is about as loud as most streaming services; Quiet leaves the most room for loud moments. ${boostNote(boosts)}`;
 }
-export const lastFmAdminNote = 'Last.fm scrobbling isn’t set up on this server. As an admin, you can add a Last.fm API key in the web app’s server settings.';
+export const lastFmAdminNote = ios
+  ? 'Add a Last.fm API key in the web app’s server settings.'
+  : 'Last.fm scrobbling isn’t set up on this server. As an admin, you can add a Last.fm API key in the web app’s server settings.';
 
 /** Where a ListenBrainz user finds the token to paste. */
 export const listenBrainzSettingsUrl = 'https://listenbrainz.org/settings/';
@@ -304,7 +313,7 @@ export function useSettingsScreen() {
     /** Asks first, as plays still waiting to be sent are dropped with the connection. */
     disconnect: (target: ScrobbleService['target']) => {
       const { title, message } = disconnectConfirmation(target);
-      void Haptics.selectionAsync();
+      if (!Platform.isTV) void Promise.resolve(Haptics.selectionAsync()).catch(() => undefined);
       showAlert(title, message, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Disconnect', style: 'destructive', onPress: () => disconnect.mutate(target) },

@@ -1,7 +1,7 @@
 import { utf8ToBytes } from '@noble/hashes/utils.js'
 import type { LyricLine, Lyrics } from '@squirmy/contracts'
 import { z } from 'zod'
-import { ApiError, type ApiClient } from '../api/client.js'
+import { ApiError, type ApiClient } from '../api/unvalidated.js'
 import { parseLrc, stripWordStamps, withLyricAlternates } from '../lyrics.js'
 import { optional, read, type SubsonicApi } from './subsonic-api.js'
 import { list, type Metadata } from './subsonic-metadata.js'

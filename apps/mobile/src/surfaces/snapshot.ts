@@ -29,19 +29,26 @@ export type SnapshotInput = {
   keptArtwork: (artworkId: string) => string | null;
 };
 
-export type SnapshotOutput = { snapshot: SurfaceSnapshot; artwork: Record<string, string> };
+export type SnapshotOutput = {
+  snapshot: SurfaceSnapshot;
+  artwork: Record<string, string>;
+  /** True when at least one item has artwork metadata whose URL/file was unavailable. */
+  missingArtwork: boolean;
+};
 
 export function surfaceSnapshot(input: SnapshotInput): SnapshotOutput {
   const artwork: Record<string, string> = {};
+  let missingArtwork = false;
   const cover = (art: Artwork | null | undefined): Pick<SurfaceItem, 'artwork' | 'color'> => {
     if (!art) return {};
     const name = `${art.id}.jpg`;
     const source = input.keptArtwork(art.id) ?? publicArtworkUrl(input.serverUrl, art, artworkSize);
     if (source) artwork[name] = source;
+    else missingArtwork = true;
     return { ...(source ? { artwork: name } : {}), ...(art.color ? { color: art.color } : {}) };
   };
   if (!input.signedIn) {
-    return { snapshot: { version: 1, signedIn: false, nowPlaying: null, recent: [], updatedAt: input.now }, artwork };
+    return { snapshot: { version: 1, signedIn: false, nowPlaying: null, recent: [], updatedAt: input.now }, artwork, missingArtwork };
   }
   return {
     snapshot: {
@@ -52,6 +59,7 @@ export function surfaceSnapshot(input: SnapshotInput): SnapshotOutput {
       updatedAt: input.now,
     },
     artwork,
+    missingArtwork,
   };
 }
 
@@ -77,16 +85,22 @@ type RecentItem = Omit<SurfaceItem, 'artwork' | 'color'> & { art: Artwork | null
 export function recentItems(home: HomeResponse | undefined): RecentItem[] {
   const section = home?.sections.find(candidate => candidate.kind === 'items' && candidate.id === 'jump-back-in');
   if (section?.kind !== 'items') return [];
-  const link = (page: string, id: string) => `${page}/${id}`;
-  return section.items.flatMap((item): RecentItem[] => {
+  const seen = new Set<string>();
+  const link = (page: string, id: string) => `${page}/${encodeURIComponent(id)}`;
+  const results: RecentItem[] = [];
+  for (const item of section.items) {
     const collection = homeItemCollection(item, link);
-    if (!collection || collection.kind === 'recent') return [];
+    if (!collection || collection.kind === 'recent') continue;
     const id = collection.kind === 'liked' ? collection.key : `${collection.kind}:${collection.key}`;
-    return [{
+    if (seen.has(id)) continue;
+    seen.add(id);
+    results.push({
       id, kind: collection.kind, title: collection.title, subtitle: collection.subtitle,
       link: String(collection.href), art: collection.artwork ?? collection.artworks?.[0],
-    }];
-  }).slice(0, recentLimit);
+    });
+    if (results.length >= recentLimit) break;
+  }
+  return results;
 }
 
 /**

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlbumSummary } from '@squirmy/contracts';
-import { GenreScreen } from './Pages';
+import { GenreScreen, PlaylistScreen, SongsScreen } from './Pages';
 
 const harness = vi.hoisted(() => ({
   albums: {
@@ -41,6 +41,7 @@ vi.mock('expo-image', () => ({ Image: () => null }));
 vi.mock('expo-linking', () => ({ createURL: () => '' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }));
+vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
 vi.mock('../data/albums', () => ({ awaitsTrackList: () => false }));
 vi.mock('../data/artists', () => ({ isArtistSectionKey: () => false, releaseGroups: () => [] }));
 vi.mock('./BrowseControls', () => ({ TitleMenu: () => null }));
@@ -66,6 +67,7 @@ vi.mock('../data/library', () => ({
 vi.mock('../data/queries', () => ({
   useAlbum: () => ({}),
   useArtist: () => ({}),
+  useArtistSongs: () => ({ data: { id: 'mix', name: 'my new artist · Top songs', artistSongs: { kind: 'top' }, tracks: [] } }),
   useArtistReleases: () => ({}),
   useGenreAlbums: () => harness.albums,
   useGenreCovers: () => [],
@@ -76,12 +78,20 @@ vi.mock('../data/queries', () => ({
   useLikedTracks: () => ({}),
   useMix: () => ({}),
   usePagePrefetch: () => vi.fn(),
-  usePlaylist: () => ({}),
+  usePlaylist: () => {
+    const updated = new Date();
+    updated.setDate(updated.getDate() - 4);
+    return { data: {
+      id: 'p1', name: 'Favorites', ownerId: 'u1', updatedAt: updated.toISOString(), artworks: [],
+      items: ['one', 'two'].map(itemId => ({ itemId, track: { durationMs: 60000 } })),
+    } };
+  },
   useSimilarMix: () => ({}),
   useUserSettings: () => ({ data: undefined }),
 }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
-vi.mock('../tabBarHidden', () => ({ useHideTabBarWhile: vi.fn() }));
+vi.mock('../tabChrome', async () => ({ TabWindowInsets: (await import('react')).createContext({ bottom: 34 }) }));
+vi.mock('./useOfflineView', () => ({ useOfflineView: () => ({}) }));
 vi.mock('./shareLink', () => ({ useShareChoices: () => () => [], useShareItem: () => vi.fn() }));
 vi.mock('../downloads/DownloadsProvider', () => ({
   useAnyPlayable: () => false,
@@ -138,7 +148,15 @@ vi.mock('./PageChrome', () => ({
       </div>
     );
   },
-  DetailPage: () => null,
+  DetailPage: ({ title, info, bottomInset, nav }: {
+    title: string; info: string; bottomInset: number; nav: { role?: string; onPress?: () => void; label: string }[];
+  }) => {
+    const reorder = nav.find(item => item?.role === 'reorder');
+    return <main data-bottom={bottomInset}>
+      <h1>{title}</h1><p>{info}</p>
+      {reorder && <button type="button" onClick={reorder.onPress}>{reorder.label}</button>}
+    </main>;
+  },
   DiscHeading: () => null,
   ExpandableText: () => null,
   LookingUp: () => null,
@@ -161,6 +179,24 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('iOS collection pages', () => {
+  it('keeps the artist’s spelling and attaches the separator to the name before the title-cased heading', () => {
+    render(<SongsScreen id="top~a1" onBack={vi.fn()} onOpen={vi.fn()} onTrackMenu={vi.fn()} link={link} />);
+    expect(screen.getByRole('heading').textContent).toBe('my new artist\u00a0· Top Songs');
+  });
+
+  it('keeps the relative date together and reserves just the safe area while reordering', () => {
+    render(<PlaylistScreen id="p1" bottomInset={155} onBack={vi.fn()} onOpen={vi.fn()} onTrackMenu={vi.fn()} link={link} />);
+    expect(screen.getByText(/Updated/).textContent).toContain('4\u00a0days\u00a0ago');
+    const bottom = () => screen.getByRole('main').getAttribute('data-bottom');
+    expect(bottom()).toBe('155');
+    fireEvent.click(screen.getByText('Reorder songs'));
+    expect(bottom()).toBe('34');
+    fireEvent.click(screen.getByText('Finish reordering'));
+    expect(bottom()).toBe('155');
+  });
+});
 
 describe('GenreScreen loading and empty states', () => {
   it('does not flash "No albums yet" while recommendations are still loading', () => {

@@ -3,7 +3,7 @@
  * (non-`.ios`) files only; iOS and tvOS never load it. The rulebook is docs/android-design.md.
  */
 export { ChromeScheme, ContentScheme, MaterialThemeProvider, prepareContentScheme, ShownPageScheme, useArtworkScheme, useM3Colors, useM3Scheme, useShowPageScheme, useShowPlayerScheme, useShownPageSeed, useChromeColors, useChromeFront, useChromePage, type SchemeSource } from './MaterialTheme';
-export { coverSwatches, pageMesh, readableUnder, tileColor, type PageMesh, type Swatch } from './coverPalette';
+export { cachedPageMesh, coverSwatches, pageGround, pageMesh, readableUnder, tileColor, type CachedPageMesh, type PageMesh, type Swatch } from './coverPalette';
 export { artworkSeed, brandSeed, contrast, inkTone, schemeFromSeed, sheetSurface, withAlpha, type M3Colors, type M3Role } from './scheme';
 export { appBar, buttonSizes, floatingMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, listPressDelay, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
 export { haptics } from './haptics';

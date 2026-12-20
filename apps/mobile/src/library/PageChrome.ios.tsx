@@ -19,7 +19,10 @@ import { NavDone, NavGroup, navGroupSlot } from './NavGroup';
 import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
-import { CollectionCover, EmptyState, gutter, nearEnd, songListInset, OfflineBadge, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection } from './shared';
+import {
+  CollectionCover, contentUnderTitle, EmptyState, gutter, nearEnd, OfflineBadge, pushedNavGap, QueryState, SectionTitle,
+  songListInset, tapFeedback, titleRowHeight, useCollectionDim, type Collection,
+} from './shared';
 import { useCollectionActions } from './collectionActions';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import { scrollEdgeFade } from '../edgeFade';
@@ -131,7 +134,7 @@ function DetailPageContent({
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
-  const floatingNav = useFloatingNav(6);
+  const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
   const { height: windowHeight, fontScale } = useWindowDimensions();
   // The page's width: the window's (`useContentWidth`).
@@ -144,7 +147,7 @@ function DetailPageContent({
   // them if its buttons cannot fit entirely on their side.
   const actionsWidth = navPlan.done ? albumNavSize : navPlan.group.length * navGroupSlot;
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
-  const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
+  const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + pushedNavGap;
   const banner = hero && Boolean(item.artwork);
   const bannerHeight = heroBannerHeight(width, windowHeight);
   // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
@@ -363,11 +366,11 @@ export function ExpandableText({ text, lines, flush, beside, link }: { text: str
 /** A page whose data has not arrived: the back button, then loading or the failure. */
 export function PageFallback({ query, what, onBack }: { query: Parameters<typeof QueryState>[0]['query']; what: string; onBack: () => void }) {
   const styles = useStyles();
-  const floatingNav = useFloatingNav(8);
+  const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
   const back = <><BrowseBackButton onPress={onBack} /><OfflineBadge /></>;
   // In the tab bar's row on iPad; above the message everywhere else.
-  return <View style={[styles.page, { paddingTop: top + 8 }]}>
+  return <View style={[styles.page, { paddingTop: top + pushedNavGap }]}>
     {floatingNav.inTabBar
       ? <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}><View pointerEvents="box-none" style={styles.navStart}>{back}</View></View>
       : <View style={[styles.fallbackNav, styles.navStart]}>{back}</View>}
@@ -487,9 +490,9 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
   bottomInset: number;
 }) {
   const styles = useStyles();
-  const floatingNav = useFloatingNav(8);
+  const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
-  const contentGap = floatingNav.inTabBar ? 12 : 8 + albumNavSize;
+  const contentGap = floatingNav.inTabBar ? 12 : pushedNavGap + albumNavSize;
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
   const { fontScale } = useWindowDimensions();
@@ -517,7 +520,9 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
       onEndReached={onEndReached} onEndReachedThreshold={1.5}
       ListHeaderComponent={<>
         {detail && <Text style={styles.gridDetail} numberOfLines={1}>{detail}</Text>}
-        <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.genreTitle, detail ? styles.gridTitleUnderDetail : null]}>{title}</Text>
+        <View style={[styles.gridTitleRow, detail ? styles.gridTitleUnderDetail : null]}>
+          <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.genreTitle}>{title}</Text>
+        </View>
         {header}
         {showSkeleton && <SkeletonGrid columns={columns} size={size} expected={expected} />}
       </>}
@@ -667,7 +672,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   heroFacts: { flexDirection: 'row', paddingHorizontal: gutter, marginTop: 1 },
   heroStatus: { paddingHorizontal: gutter },
   genreBody: { paddingHorizontal: gutter },
-  genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
+  gridTitleRow: { justifyContent: 'center', minHeight: titleRowHeight, marginBottom: contentUnderTitle },
+  genreTitle: { color: colors.text, fontSize: 34, fontWeight: '700' },
   // On the grid's gutters already. A later section's heading keeps the gap a page's sections
   // have: the row above it leaves 19 of its own, and a little more under its text.
   gridHeading: { marginHorizontal: 0 },

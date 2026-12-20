@@ -5,7 +5,8 @@ import {
   ApiError, createApiClient, createExternalClient, externalUser, loginExternal, registerExternalArtwork, startJellyfinConnect,
   type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary, type PlexServerChoice,
 } from '@squirmy/client-core';
-import { queryKeys, TwoFactorChallenge, type User, type DeleteAccountRequest } from '@squirmy/contracts';
+import { TwoFactorChallenge, type User, type DeleteAccountRequest } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
@@ -82,8 +83,21 @@ function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUn
  * offline instead of holding the splash screen until a request times out.
  */
 async function restore(queryClient: QueryClient, store: AccountStore): Promise<AuthEvent> {
-  const stored = await store.load();
-  if (stored.token) await restoreCache(queryClient, accountKey(stored.server.url, stored.user.id));
+  // Overlap Keychain token lookup with the async SQLite read of the persisted list cache.
+  let cacheKey: string | null = null;
+  let cachePromise: Promise<void> | null = null;
+  const stored = await store.load({
+    notify: false,
+    onCurrent: key => {
+      cacheKey = key;
+      cachePromise = restoreCache(queryClient, key);
+    },
+  });
+  if (stored.token) {
+    const key = accountKey(stored.server.url, stored.user.id);
+    if (cachePromise && cacheKey === key) await cachePromise;
+    else await restoreCache(queryClient, key);
+  }
   return { type: 'restored', ...stored };
 }
 
@@ -156,9 +170,13 @@ export function AccountProvider({ children }: PropsWithChildren) {
   }, [serverUrl]);
   const token = hasSession(state) ? state.token : null;
 
+  // Start reading Keychain + persisted lists immediately on first render rather than waiting for post-commit useEffect.
+  const [restorePromise] = useState(() => restore(queryClient, store));
   useEffect(() => {
-    void restore(queryClient, store).then(dispatch);
-  }, [queryClient, store]);
+    let active = true;
+    void restorePromise.then(event => { if (active) dispatch(event); });
+    return () => { active = false; };
+  }, [restorePromise]);
 
   // A keychain that refuses keeps the session for this launch only. The account sheet says so
   // (and sign-in, if it happens there); VoiceOver hears it once, when it happens.

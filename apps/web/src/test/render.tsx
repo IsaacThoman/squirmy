@@ -21,7 +21,8 @@ export function renderWithApp(ui: ReactElement, route = '/', services: Services 
     <ServicesContext value={services}>
       <QueryClientProvider client={queryClient}>
         <ExternalSessionProvider>
-          <MemoryRouter initialEntries={[route]}>
+          {/* React 19 stalls suspended transitions inside synchronous test-library act(); disable transitions in tests only. */}
+          <MemoryRouter initialEntries={[route]} useTransitions={false}>
             <TooltipProvider>
               <EngineProvider>
                 <FixtureProviders>{ui}</FixtureProviders>

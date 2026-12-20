@@ -1,14 +1,15 @@
 import {
-  Button, Form, Group, Host, HStack, Image, NavigationDestination, NavigationLink, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
+  Button, Form, Group, Host, HStack, Image, NavigationDestination, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, layoutPriority, lineLimit, listRowBackground,
-  listSectionSpacing, navigationTitle, onGeometryChange, scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
+  accessibilityHidden, accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, layoutPriority, lineLimit, listRowBackground,
+  listSectionSpacing, navigationTitle, onDisappear, onGeometryChange, scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useReducer, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
 import { isAccessibilitySize } from './fontScale';
-import { hitShape, Symbol } from './native/Controls';
+import { hitShape, plainButton, Symbol } from './native/Controls';
+import { changeSheetPath } from './sheetPath';
 import { iosSheetColors, useAppearance, useColors, type Palette } from './theme';
 
 /*
@@ -51,22 +52,25 @@ export function useSheetNavigation(): SheetNavigation {
 /**
  * A sheet's navigation stack in its host. `pages` draws each page pushed inside the sheet (the
  * account sheet's Settings, a setting's own page), so closing the sheet is one tap, never a
- * second sheet to close. Only the pages on the path are built.
+ * second sheet to close. Keep the outgoing destination mounted until SwiftUI has slid it away.
  */
 export function SheetStack({ pages, children }: { pages?: (page: string) => ReactNode; children: ReactNode }) {
-  const [path, setPath] = useState<string[]>([]);
+  const [{ path, leaving }, dispatch] = useReducer(changeSheetPath, { path: [] });
   const [navigation] = useState(() => ({
-    push: (page: string) => setPath(current => [...current, page]),
-    pop: () => setPath(current => current.slice(0, -1)),
+    push: (page: string) => dispatch({ type: 'push', page }),
+    pop: () => dispatch({ type: 'pop' }),
   }));
+  const destinations = leaving ? [...path, leaving] : path;
   const navValue = useMemo(() => ({ ...navigation, path }), [navigation, path]);
   // The form is hosted in a React Native view, which is what has to make room for the keyboard.
   return <KeyboardAvoidingView behavior="padding" style={styles.page}>
     <Host style={styles.page}>
       <SheetNav.Provider value={navValue}>
-        <NavigationStack path={path} onPathChange={setPath}>
+        <NavigationStack path={path} onPathChange={to => dispatch({ type: 'pop', to })}>
           {children}
-          {pages && path.map(page => <NavigationDestination key={page} value={page}>{pages(page)}</NavigationDestination>)}
+          {pages && destinations.map(page => <NavigationDestination key={page} value={page}>
+            <Group modifiers={[onDisappear(() => dispatch({ type: 'disappear', page }))]}>{pages(page)}</Group>
+          </NavigationDestination>)}
         </NavigationStack>
       </SheetNav.Provider>
     </Host>
@@ -75,14 +79,15 @@ export function SheetStack({ pages, children }: { pages?: (page: string) => Reac
 
 /**
  * One page of a sheet with an optional fixed header above the form and a trailing toolbar action.
+ * A standalone empty state uses `centered` to fill the page outside the form.
  * A confirmation takes precedence over the trailing action. `onClose` puts the system
  * close button in the toolbar: trailing on its own, leading when a `SheetAction` that `confirms`
  * puts its ✓ trailing. A pushed page leaves it out and gets the system back button. `reorders`
  * keeps the form in edit mode, so a list that moves (`List.ForEach` with `onMove`) shows its
  * rows' reorder handles for as long as the page is open, as Settings' ordered lists do.
  */
-export function SheetPage({ title, onClose, trailing, header, reorders = false, children }: {
-  title: string; onClose?: () => void; trailing?: ReactNode; header?: ReactNode; reorders?: boolean; children?: ReactNode;
+export function SheetPage({ title, onClose, trailing, header, centered = false, reorders = false, children }: {
+  title: string; onClose?: () => void; trailing?: ReactNode; header?: ReactNode; centered?: boolean; reorders?: boolean; children?: ReactNode;
 }) {
   const colors = useColors();
   const prominent = useProminentTint();
@@ -92,17 +97,19 @@ export function SheetPage({ title, onClose, trailing, header, reorders = false, 
   const appearance = useAppearance();
   const [confirm, setConfirm] = useState<SheetConfirm | null>(null);
   const close = onClose && <Button role="close" onPress={onClose} />;
-  const form = <Form modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), scrollDismissesKeyboard('interactively'),
-    listSectionSpacing('compact'), scrollContentBackground('hidden'), background(iosSheetColors.background[appearance]), tint(colors.accent),
-    ...reorders ? [environment('editMode', 'active')] : []]}>
-    <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
-      <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
-    </Group>
-  </Form>;
+  const page = [navigationTitle(title), toolbarTitleDisplayMode('inline'), background(iosSheetColors.background[appearance]), tint(colors.accent)];
+  const content = centered
+    ? <VStack modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity }), ...page]}>{children}</VStack>
+    : <Form modifiers={[scrollDismissesKeyboard('interactively'), listSectionSpacing('compact'), scrollContentBackground('hidden'), ...page,
+      ...reorders ? [environment('editMode', 'active')] : []]}>
+      <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
+        <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
+      </Group>
+    </Form>;
   return <Toolbar>
-    {header === undefined ? form : <VStack spacing={0} modifiers={[background(iosSheetColors.background[appearance])]}>
+    {header === undefined ? content : <VStack spacing={0} modifiers={[background(iosSheetColors.background[appearance])]}>
       {header}
-      {form}
+      {content}
     </VStack>}
     <Toolbar.Content>
       {confirm
@@ -152,13 +159,19 @@ export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value
   </HStack>;
 }
 
-/** A row that pushes `page` inside the sheet, with the system's chevron. */
-export function SheetLink({ page, title, subtitle, icon, value, destructive }: {
-  page: string; title: string; subtitle?: string; icon?: string; value?: string; destructive?: boolean;
+/**
+ * A NavigationLink starts its push before React has mounted the destination, sliding in a blank
+ * page. Push from the row's button so SwiftUI gets the path and its content in the same commit.
+ */
+export function SheetLink({ page, title, subtitle, icon, value, destructive, cover }: {
+  page: string; title: string; subtitle?: string; icon?: string; value?: string; destructive?: boolean; cover?: ReactNode;
 }) {
-  return <NavigationLink value={page}>
-    <SheetRowLabel title={title} subtitle={subtitle} icon={icon} value={value} destructive={destructive} />
-  </NavigationLink>;
+  const { push } = useSheetNavigation();
+  return <Button onPress={() => push(page)} modifiers={[plainButton]}>
+    <SheetRowLabel title={title} subtitle={subtitle} icon={icon} value={value} destructive={destructive} cover={cover}
+      trailing={<Image systemName="chevron.forward" modifiers={[accessibilityHidden(true), font({ textStyle: 'footnote', weight: 'semibold' }),
+        foregroundStyle({ type: 'hierarchical', style: 'tertiary' })]} />} />
+  </Button>;
 }
 
 const styles = StyleSheet.create({

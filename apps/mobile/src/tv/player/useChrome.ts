@@ -26,7 +26,7 @@ export type ChromeMotion = {
  * fades and the covers settle lower; Menu hides the controls but leaves the scrubber. Any press
  * brings everything back, and that press does nothing else (`awake`). All of it on the native driver.
  */
-export function useChrome(idle: boolean): ChromeMotion {
+export function useChrome(active: boolean, idle: boolean): ChromeMotion {
   const [chrome, setChrome] = useState<Chrome>('shown');
   const controls = useRef(new Animated.Value(1)).current;
   const scrubber = useRef(new Animated.Value(1)).current;
@@ -34,8 +34,11 @@ export function useChrome(idle: boolean): ChromeMotion {
   const now = useRef<Chrome>('shown');
   const wokeAt = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const allowed = useRef(idle);
-  allowed.current = idle;
+  const canIdle = active && idle;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const allowed = useRef(canIdle);
+  allowed.current = canIdle;
 
   const show = useCallback((next: Chrome) => {
     if (now.current === next) return;
@@ -64,14 +67,17 @@ export function useChrome(idle: boolean): ChromeMotion {
   }, [restart, show]);
 
   // Menu is the one press that does not bring them back: its first press is what hides them.
-  useTVEventHandler(useCallback((event: TVRemoteEvent) => { if (event.eventType !== 'menu') wake(); }, [wake]));
+  useTVEventHandler(useCallback((event: TVRemoteEvent) => {
+    if (!activeRef.current) return;
+    if (event.eventType !== 'menu') wake();
+  }, [wake]));
 
   // Paused, or with the queue open, the controls come back and stay; playing again starts the count.
   useEffect(() => {
-    if (idle) restart();
+    if (canIdle) restart();
     else if (now.current === 'idle') wake();
     else clearTimeout(timer.current);
-  }, [idle, restart, wake]);
+  }, [canIdle, restart, wake]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const awake = useCallback(() => now.current === 'shown' && Date.now() - wokeAt.current > wakeGraceMs, []);
