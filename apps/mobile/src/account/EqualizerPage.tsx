@@ -1,4 +1,4 @@
-import { Button, HStack, Section, Text } from '@expo/ui/swift-ui';
+import { Button, HStack, Section, Text, VStack } from '@expo/ui/swift-ui';
 import { accessibilityAddTraits, accessibilityLabel, background, disabled, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import { parametricResponseDb } from '@squirmy/client-core';
 import { isParametricEqualizerProfile, type EqualizerProfile } from '@squirmy/contracts';
@@ -109,9 +109,16 @@ function EqualizerPage() {
   </SheetPage>;
 }
 
+const iconColumns = 6;
 const icons = [
-  ['headphones', 'Headphones'], ['airpods', 'Earbuds'], ['car.fill', 'Car'], ['hifispeaker.fill', 'Speaker'],
-  ['iphone', 'Phone'], ['tv', 'TV'],
+  ['headphones', 'Headphones'], ['airpods.max', 'Over-Ear Headphones'], ['airpods', 'AirPods'],
+  ['airpods.pro', 'AirPods Pro'], ['earbuds.stemless', 'Wireless Earbuds'], ['beats.powerbeats.pro', 'Sport Earbuds'],
+  ['hifispeaker.fill', 'Speaker'], ['hifispeaker.2.fill', 'Stereo Speakers'], ['homepod.fill', 'HomePod'],
+  ['homepodmini.fill', 'HomePod mini'], ['beats.pill.fill', 'Portable Speaker'], ['hifireceiver.fill', 'Receiver'],
+  ['amplifier', 'Amplifier'], ['audio.jack.stereo', 'Aux'], ['radio.fill', 'Radio'],
+  ['tv.and.hifispeaker.fill', 'Home Theater'], ['tv', 'TV'], ['gamecontroller.fill', 'Gaming'],
+  ['car.fill', 'Car'], ['iphone', 'Phone'], ['ipad', 'iPad'],
+  ['laptopcomputer', 'Laptop'], ['desktopcomputer', 'Desktop'], ['hearingdevice.ear', 'Hearing Device'],
 ] as const;
 const swatches = [
   ['#7052BE', 'Purple'], ['#276CC6', 'Blue'], ['#138370', 'Teal'], ['#C6651F', 'Orange'],
@@ -151,7 +158,11 @@ function OutputPage({ uid }: { uid: string }) {
     { text: 'Cancel', style: 'cancel' },
     { text: 'Forget', style: 'destructive', onPress: () => { forgetOutput(uid); pop(); } },
   ]);
-  const choices = icons.some(([id]) => id === original.icon) ? icons : [[original.icon, 'Original'], ...icons.slice(0, 5)];
+  const choices: readonly (readonly [string, string])[] = icons.some(([id]) => id === original.icon)
+    ? icons
+    : [[original.icon, 'Original'], ...icons];
+  const iconRows: (readonly [string, string])[][] = [];
+  for (let i = 0; i < choices.length; i += iconColumns) iconRows.push(choices.slice(i, i + iconColumns));
   return <SheetPage title={saved ? 'Edit Device' : 'Save Device'}
     header={value === 'custom' ? <Curve pinned bands={setting.custom.bandsDb} /> : null}>
     <Section title="Name">
@@ -161,14 +172,19 @@ function OutputPage({ uid }: { uid: string }) {
       </HStack>
     </Section>
     <Section title="Icon">
-      <HStack spacing={0}>
-        {choices.map(([id, label]) => <Button key={id} onPress={() => setIcon(id)}
-          modifiers={[plainButton, accessibilityLabel(label), ...id === icon ? [accessibilityAddTraits(['isSelected'])] : []]}>
-          <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape]}>
-            {icon === id ? <Badge icon={id} color={color} /> : <Symbol name={id} size={21} color={colors.muted} />}
-          </HStack>
-        </Button>)}
-      </HStack>
+      <VStack spacing={10}>
+        {iconRows.map((row, rowIndex) => <HStack key={rowIndex} spacing={0}>
+          {row.map(([id, label]) => <Button key={id} onPress={() => setIcon(id)}
+            modifiers={[plainButton, accessibilityLabel(label), ...id === icon ? [accessibilityAddTraits(['isSelected'])] : []]}>
+            <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape]}>
+              {icon === id ? <Badge icon={id} color={color} /> : <Symbol name={id} size={21} color={colors.muted} />}
+            </HStack>
+          </Button>)}
+          {Array.from({ length: iconColumns - row.length }, (_, empty) => (
+            <HStack key={`empty-${empty}`} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 })]}>{null}</HStack>
+          ))}
+        </HStack>)}
+      </VStack>
     </Section>
     <Section title="Color">
       <HStack spacing={0}>
