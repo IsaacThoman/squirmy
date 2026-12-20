@@ -62,8 +62,8 @@ export function BackBreadcrumb() {
   if (!detail || !label) return null
 
   return (
-    <nav data-back-breadcrumb aria-label="Back navigation" className="absolute left-(--gutter) top-2.5 z-10 max-md:left-13 max-md:right-56 short-landscape:right-56">
-      <button type="button" onClick={() => void navigate(-1)} className="relative -ml-1 inline-flex min-h-8 pointer-coarse:min-w-11 max-w-full items-center gap-1 rounded-md pr-1.5 touch-target text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <nav data-back-breadcrumb aria-label="Back navigation" className="pointer-events-none absolute left-(--gutter) right-(--gutter) top-2.5 z-10 max-md:left-13 max-md:right-56 short-landscape:right-56">
+      <button type="button" onClick={() => void navigate(-1)} className="pointer-events-auto relative -ml-1 inline-flex min-h-8 pointer-coarse:min-w-11 max-w-full items-center gap-1 rounded-md pr-1.5 touch-target text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <ChevronLeft aria-hidden className="size-4 shrink-0" /><span className="truncate max-[360px]:sr-only">Back<span className="max-[395px]:sr-only"> to {label}</span></span>
       </button>
     </nav>

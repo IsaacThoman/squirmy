@@ -1,11 +1,11 @@
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { Page as ListPage } from '@squirmy/contracts'
-import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { usePlaylistFolders } from '@/api/playlist-folders'
 import {
-  itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists,
+  itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, useUserSettings,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useExternalSession, useIsExternal } from '@/auth/external'
@@ -222,6 +222,22 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
           : filter === 'playlists' && items ? plural(items.length, 'playlist') : undefined
   const api = useApi()
   const queryClient = useQueryClient()
+  const userSettings = useUserSettings()
+  const emptyPersonalLibrary = !isExternal
+    && !query.trim()
+    && !genre
+    && !listFailed
+    && userSettings.data?.libraryIncludesServerMusic !== true
+    && (
+      (filter === 'all' && items !== undefined && items.length === 1 && items[0]?.kind === 'liked' && liked.data !== undefined && itemsOf(liked.data).length === 0)
+      || ((filter === 'albums' || filter === 'artists' || filter === 'songs') && (filter === 'songs' ? tracks?.length === 0 : items?.length === 0))
+    )
+  const serverHasMusic = useQuery({
+    queryKey: [...queryKeys.library(), 'collection', 'has-music'],
+    queryFn: async () => (await api.catalog.collectionAlbums({ limit: 1 })).items.length > 0,
+    enabled: emptyPersonalLibrary,
+    staleTime: 60_000,
+  }).data === true
   // The list moves once the server has the pin, so the menu waits for both.
   const pinItem = async (item: LibraryItem, pinned: boolean) => {
     const [kind, id] = pinTarget(item)
@@ -282,6 +298,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       moreFailure={moreFailure}
       onEndReached={onEndReached}
       canAddMusic={user.role === 'admin'}
+      showServerMusicHint={emptyPersonalLibrary && serverHasMusic}
       onPlayAlbum={album => void playAlbum(album)}
       onPlayPlaylist={playlist => void playPlaylist(playlist)}
       onPlayMix={mix => void playMix(mix)}

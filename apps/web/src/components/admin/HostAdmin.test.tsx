@@ -1,6 +1,9 @@
+import { ApiError } from '@squirmy/client-core'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { SetupLibraryView } from '@/components/auth/AuthViews'
 import { FolderPicker } from '@/components/auth/FolderPicker'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -17,10 +20,19 @@ describe('ConnectAdmin', () => {
     expect(await screen.findByText('Bonjour: advertising on LAN')).toBeInTheDocument()
     expect(screen.getByText('This computer')).toBeInTheDocument()
     expect(screen.getByText('Local network')).toBeInTheDocument()
-    expect(screen.getByAltText('QR code for This computer')).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+')
+    expect(screen.queryByAltText('QR code for This computer')).toBeNull()
+    expect(screen.getByAltText('QR code for Local network')).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+')
     expect(screen.getByText('http://localhost:4000')).toBeInTheDocument()
     expect(screen.getByText(/squirmy-relay connect/)).toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: 'Enable remote access' })).toBeNull()
+  })
+
+  it('shows Off badge on Remote access (Relay) when relay is disabled', async () => {
+    const { services } = fakeServices({ status: { supervised: true } })
+    renderWithApp(<ConnectAdmin />, '/admin/connect', services)
+
+    expect(await screen.findByText('Off')).toBeInTheDocument()
+    expect(screen.queryByText('Disconnected')).toBeNull()
   })
 
   it('renders supervised relay controls, traffic stats, claim form, and key rotation confirmation', async () => {
@@ -169,10 +181,21 @@ describe('HostAdmin', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Restart server' }))
     expect(api.admin.restartHost).toHaveBeenCalledTimes(1)
   })
+
+  it('presents a clear message when checking for updates on an unsigned development build', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    api.admin.hostCheckUpdates.mockRejectedValue(
+      new ApiError(502, 'update_check_failed', 'this build has no update signing key; install updates from a release build'),
+    )
+    renderWithApp(<HostAdmin />, '/admin/host', services)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Check for updates' }))
+    expect(await screen.findByText(/Automatic updates are unavailable in this development build/i)).toBeInTheDocument()
+  })
 })
 
 describe('BackupsAdmin', () => {
-  it('lists local backups with download links and creates a new backup', async () => {
+  it('lists local backups with download and delete controls and creates a new backup', async () => {
     const { services, api } = fakeServices({ status: { supervised: true } })
     renderWithApp(<BackupsAdmin />, '/admin/backups', services)
 
@@ -182,6 +205,12 @@ describe('BackupsAdmin', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Create backup' }))
     expect(api.admin.hostCreateBackup).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('squirmy-backup-2026-11-20.tar.gz')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete backup' }))
+    expect(api.admin.hostDeleteBackup).toHaveBeenCalledWith('squirmy-backup-2026-11-20.tar.gz')
   })
 
   it('requires confirmation before restoring an uploaded backup archive', async () => {
@@ -229,6 +258,25 @@ describe('LogsAdmin', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Relay' }))
     expect(api.admin.hostLogs).toHaveBeenLastCalledWith({ source: 'relay', limit: 500 })
   })
+
+  it('offers filter chips for managed provider adapter:* log sources with a distinct color', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    api.admin.hostLogs.mockResolvedValue({
+      items: [
+        { timestamp: '2026-12-01T10:00:00Z', source: 'tray', line: 'Supervisor started' },
+        { timestamp: '2026-12-01T10:00:02Z', source: 'adapter:cold-storage', line: 'Indexed 12 albums' },
+      ],
+    })
+    renderWithApp(<LogsAdmin />, '/admin/logs', services)
+
+    const adapterTag = await screen.findByText('[adapter:cold-storage]')
+    expect(adapterTag).toHaveClass('text-fuchsia-600')
+
+    const adapterChip = await screen.findByRole('button', { name: 'adapter:cold-storage' })
+    await userEvent.click(adapterChip)
+    expect(screen.getByText('Indexed 12 albums')).toBeInTheDocument()
+    expect(screen.queryByText('Supervisor started')).toBeNull()
+  })
 })
 
 describe('FolderPicker native picker', () => {
@@ -244,5 +292,44 @@ describe('FolderPicker native picker', () => {
     renderWithApp(<FolderPicker path="/Users/alex" listing={listing} onBrowse={vi.fn()} onPickNative={onPickNative} />)
     await userEvent.click(screen.getByRole('button', { name: 'Choose folder…' }))
     expect(onPickNative).toHaveBeenCalledTimes(1)
+  })
+
+  it('submits the typed path on the very first click of Add and scan without blur swallowing the click', async () => {
+    const onAddFolder = vi.fn(async () => ({}))
+    function Harness() {
+      const [path, setPath] = useState<string>('/Users/alex')
+      const [currentListing, setCurrentListing] = useState<typeof listing | undefined>(listing)
+      return (
+        <SetupLibraryView
+          roots={[]}
+          alreadyAdded={null}
+          path={path}
+          listing={currentListing}
+          listingError={undefined}
+          onBrowse={next => {
+            setPath(next)
+            // Simulate an in-flight folder query clearing listing on browse.
+            setCurrentListing(undefined)
+          }}
+          onAddFolder={onAddFolder}
+          onMakeManaged={vi.fn(async () => ({}))}
+          onContinue={vi.fn()}
+        />
+      )
+    }
+
+    renderWithApp(<Harness />, '/setup/library')
+    const input = screen.getByLabelText('Folder path')
+    await userEvent.clear(input)
+    await userEvent.type(input, '/Users/alex/test-music')
+    await userEvent.click(screen.getByRole('button', { name: 'Add and scan' }))
+
+    expect(onAddFolder).toHaveBeenCalledTimes(1)
+    expect(onAddFolder).toHaveBeenCalledWith({
+      name: 'Music',
+      path: '/Users/alex/test-music',
+      mode: 'read_only',
+      watch: true,
+    })
   })
 })

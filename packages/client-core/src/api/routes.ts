@@ -74,6 +74,7 @@ export const apiRoutes = {
   'admin.hostRelayRotateKey': 'POST /admin/host/relay/rotate-key',
   'admin.hostBackups': 'GET /admin/host/backups',
   'admin.hostCreateBackup': 'POST /admin/host/backups',
+  'admin.hostDeleteBackup': 'DELETE /admin/host/backups/:name',
   'admin.hostRestoreBackup': 'POST /admin/host/restore',
   'admin.hostCheckUpdates': 'POST /admin/host/updates/check',
   'admin.hostInstallUpdate': 'POST /admin/host/updates/install',

@@ -162,6 +162,7 @@ export function AdminLibraryPage() {
           onBrowse: setBrowsePath,
           onPickNative: nativePicker.onPickNative,
           pickingNative: nativePicker.pickingNative,
+          checkingNative: nativePicker.checkingNative,
         }}
         onScan={id => scan.mutateAsync(id)}
         onAdd={request => add.mutateAsync(request)}
