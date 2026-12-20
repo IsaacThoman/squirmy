@@ -33,6 +33,9 @@ const harness = vi.hoisted(() => ({
   pop: vi.fn(),
   crossfadeAvailable: false,
   backdropStyleAvailable: false,
+  outputButtonActionsAvailable: false,
+  outputButtonActions: { tap: 'devices' as 'devices' | 'airplay' | 'none', longPress: 'airplay' as 'devices' | 'airplay' | 'none' },
+  setOutputButtonActions: vi.fn(),
   tabBarMinimizeAvailable: false,
   mediaSuggestionsAvailable: false,
   watchPaired: false,
@@ -155,6 +158,20 @@ vi.mock('../player/engine/output', () => ({
   useEqualizerSetting: () => [{ preset: 'flat', custom: { bandsDb: [], preampDb: null } }, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
+vi.mock('../player/outputButtonActions', () => ({
+  outputButtonActionOptions: [
+    { value: 'devices', label: 'Squirmy Playback Menu' },
+    { value: 'airplay', label: 'AirPlay Menu' },
+    { value: 'none', label: 'Do Nothing' },
+  ],
+  outputButtonActionsAvailable: () => harness.outputButtonActionsAvailable,
+  outputButtonLongPressLabel: 'Long Press',
+  outputButtonNote: (device: string) => `Chooses what happens when you tap or touch and hold the output button between Lyrics and Queue on Now Playing. AirPlay Menu applies while this ${device} plays; while another device plays, it opens the Squirmy playback menu.`,
+  outputButtonSectionTitle: 'Now Playing Output Button',
+  outputButtonTapLabel: 'Tap',
+  setOutputButtonActions: (...args: unknown[]) => harness.setOutputButtonActions(...args),
+  useOutputButtonActions: () => harness.outputButtonActions,
+}));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
 }));
@@ -244,6 +261,9 @@ beforeEach(() => {
   harness.equalizerAvailable = false;
   harness.crossfadeAvailable = false;
   harness.backdropStyleAvailable = false;
+  harness.outputButtonActionsAvailable = false;
+  harness.outputButtonActions = { tap: 'devices', longPress: 'airplay' };
+  harness.setOutputButtonActions.mockReset();
   harness.tabBarMinimizeAvailable = false;
   harness.mediaSuggestionsAvailable = false;
   harness.watchPaired = false;
@@ -585,6 +605,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     harness.equalizerAvailable = true;
     harness.crossfadeAvailable = true;
     harness.backdropStyleAvailable = true;
+    harness.outputButtonActionsAvailable = true;
     harness.tabBarMinimizeAvailable = true;
     harness.mediaSuggestionsAvailable = true;
     harness.watchPaired = true;
@@ -647,10 +668,24 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     const iface = wrap(<InterfaceSettingsPage />);
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
+    expect(screen.getByLabelText('Now Playing Output Button')).toBeTruthy();
+    expect((screen.getByLabelText('Tap') as HTMLSelectElement).value).toBe('devices');
+    expect((screen.getByLabelText('Long Press') as HTMLSelectElement).value).toBe('airplay');
+    expect(screen.getByText(/between Lyrics and Queue on Now Playing/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Tap'), { target: { value: 'airplay' } });
+    expect(harness.setOutputButtonActions).toHaveBeenCalledWith({ tap: 'airplay' });
+    fireEvent.change(screen.getByLabelText('Long Press'), { target: { value: 'none' } });
+    expect(harness.setOutputButtonActions).toHaveBeenCalledWith({ longPress: 'none' });
     expect(screen.queryByText('Headers')).toBeNull();
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
     expect(screen.getByText('Media Suggestions')).toBeTruthy();
     iface.unmount();
+
+    harness.outputButtonActionsAvailable = false;
+    const ifaceUnavailable = wrap(<InterfaceSettingsPage />);
+    expect(screen.queryByLabelText('Now Playing Output Button')).toBeNull();
+    ifaceUnavailable.unmount();
+    harness.outputButtonActionsAvailable = true;
 
     const scrobbling = wrap(<ScrobblingPage />);
     expect(screen.getByLabelText('ListenBrainz')).toBeTruthy();
@@ -698,6 +733,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     const iface = wrap(<InterfaceSettingsPage />);
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
+    expect(screen.getByLabelText('Now Playing Output Button')).toBeTruthy();
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
     expect(screen.queryByText('Media Suggestions')).toBeNull();
     iface.unmount();
