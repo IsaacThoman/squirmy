@@ -32,6 +32,7 @@ import { queueHandoff } from './player/queueHandoff';
 import { coversScreen } from './player/covers';
 import { useShowTransportModes } from './player/transportModes';
 import { useVolumeSlider } from './player/volume';
+import { PlayerSystemVolume } from './player/PlayerSystemVolume.ios';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { StreamFormat } from './player/StreamFormat.ios';
@@ -588,7 +589,9 @@ function NowPlaying() {
                     {queueShowsNowPlaying && queuePanel}
                   </Animated.View>}
                 </View>
-                <Animated.View style={transportLiftStyle}>
+                {/* Expanded lyrics occupy this space. Only the controls themselves may
+                    intercept a touch here, never the transparent view that positions them. */}
+                <Animated.View pointerEvents="box-none" style={transportLiftStyle}>
                   <GestureDetector gesture={transportDismiss}>
                     {/* Lyrics left to play hide the transport; a touch on it keeps it up. */}
                     <Animated.View style={transportStyle} pointerEvents={controlsHidden ? 'none' : 'auto'}
@@ -807,19 +810,6 @@ function QueueScope({ active, children }: PropsWithChildren<{ active: boolean }>
     setScreenShown(screenShown, live);
   }, [live, screenShown]);
   return <ScreenShownContext value={screenShown}>{children}</ScreenShownContext>;
-}
-
-/**
- * This phone's volume slider. Collapsed, Now Playing stays mounted but unseen, so the native
- * volume view is detached until Now Playing has settled open: side buttons show the system's
- * volume indicator while collapsed, and suppress it once Now Playing is on screen.
- */
-function PlayerSystemVolume() {
-  const styles = useStyles();
-  const colors = useColors();
-  const settled = usePlayerSettled();
-  if (!SystemVolumeSlider) return null;
-  return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={settled} style={styles.systemVolume} />;
 }
 
 /**
@@ -1121,8 +1111,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   volumeLow: { marginLeft: -2, marginRight: 10 },
   volumeHigh: { marginLeft: 11, marginRight: -1 },
   volumeSlider: { flex: 1 },
-  // The whole bar takes touches, 44pt tall, laid out as the 28pt the other sliders take.
-  systemVolume: { height: 44, marginVertical: -8 },
   // Mirror the four equal gaps around Previous, Play and Next. The output gets Play's width
   // plus both inner gaps. Shuffle and Repeat each take 44 pt, extending 4 pt beyond the edge.
   footer: { flexDirection: 'row', alignItems: 'flex-start' },
