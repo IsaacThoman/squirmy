@@ -41,7 +41,8 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 - **Gapless playback** works in Chromium browsers (Chrome, Edge); Firefox and Safari have a short gap between tracks.
 - **Browser-local sound** in **Settings → Playback** includes **Crossfade** (2–12 s), **Smart transitions**, a 10-band **Equalizer**, and an **Output** picker (Chrome/Edge). The loudness true-peak limiter requires **HTTPS** or `localhost`.
 - **Continue from here**: when the playing song appears in another list, choose **Continue from here** to play that list next without interrupting playback.
-- **Pop-out player**: in Chrome and Edge, click **Pop out player** in the player bar for an always-on-top mini window (unavailable in Safari and Firefox).
+- **Pop-out player**: in Chrome and Edge, click **Pop out player** in the player bar for an always-on-top mini window with an optional live oscilloscope strip (unavailable in Safari and Firefox).
+- **Visualizers**: press `V` (or click the waveform button in Now Playing or Full screen) to open GPU visualizers themed from the album cover and locked to the song's beat grid and key across six modes (**Liquid Aura**, **Feedback Warp**, **Studio Scope**, **Sonic Ridge**, **Harmonic Cymatics**, and **Cover Stage**). Press `[` / `]` to switch modes, `Y` to toggle synced lyrics over the visualizer, and configure defaults—including the optional **Reactive Liquid Aura** Now Playing backdrop—in **Settings → Appearance**. When controlling another device, a Squirmy speaker, or joining **Listen together**, the visualizer dances in sync over live audio telemetry.
 - **Multi-select and drag-and-drop**: select tracks with `Click`, `Ctrl/⌘-click`, `Shift-click`, or `Ctrl/⌘+A` to use the bottom action bar. Drag songs, albums, playlists, or mixes onto a sidebar playlist, **Liked Songs**, the queue, or the player bar (**Drop to play next**).
 - **Undo**: queue removals, clears, and reordering show **Undo** under the player.
 
@@ -92,6 +93,8 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `S` / `R` | Toggle shuffle / cycle repeat |
 | `L` | Save or remove current song from library |
 | `Q` / `Y` | Show or hide queue / lyrics |
+| `V` | Toggle full-screen visualizer |
+| `[` / `]` | Previous / next visualizer mode |
 | `F` | Toggle full screen (in Now Playing) |
 | `Escape` | Exit full screen, close Now Playing, or clear selection |
 | `Ctrl+K`, `/` or `Ctrl+F` | Search and commands (`Ctrl+F` again for browser Find) |

@@ -92,6 +92,7 @@ With PulseAudio or PipeWire, set `SQUIRMY_SPEAKER_OUTPUT=pulse` and list sinks w
 At **Original** quality, the speaker plays original files directly for FLAC, ALAC, WAV, AIFF, MP3, AAC, Opus, and Vorbis (and lossless FLAC in fragmented MP4 otherwise).
 
 - **Bit-perfect checklist**: Use a `hw:` device supporting the track's rate (up to `SQUIRMY_SPEAKER_MAX_RATE`) and format (`s32`, or `s16` for 16-bit DACs); keep `SQUIRMY_SPEAKER_RATE=source`; turn **Volume normalization** off (**Settings → Playback**); and keep volume at 100% or use `SQUIRMY_SPEAKER_MIXER`.
+- **Live visualizer telemetry**: When a browser, Apple TV, phone, or **Listen together** guest opens a visualizer while the speaker plays, the speaker taps the heard PCM playout window in pure JavaScript (leaving the bit-perfect audio path untouched) and streams ~1.4 KB/s binary spectrum frames over Socket.IO, stopping automatically when no screen is watching.
 - **Gapless playback**: Consecutive tracks play continuously. Sample-rate changes reopen the DAC with a short pause; set a fixed `SQUIRMY_SPEAKER_RATE` to avoid it.
 - **Volume and `SQUIRMY_SPEAKER_MIXER`**: By default, app volume and normalization scale samples in software (normalization only attenuates, never boosts above peak). Setting `SQUIRMY_SPEAKER_MIXER` (list controls with `amixer -c <card> scontrols`, such as `Digital`) uses the DAC's hardware mixer via `amixer`, leaving software scaling only for normalization.
 

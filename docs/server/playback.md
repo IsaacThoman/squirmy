@@ -10,7 +10,7 @@ This guide covers Squirmy's shared playback session, device transfers, listening
 
 Each user has **one playback session** on the server—queue, current track and position, shuffle, repeat, and active player. Every signed-in browser, phone, tablet, TV, or [Squirmy speaker](./speaker.md) connects to it.
 
-- **One player, other devices as remotes.** Open Squirmy on another device while music plays to see live progress and control playback remotely. Pressing Play when idle starts audio on that device.
+- **One player, other devices as remotes.** Open Squirmy on another device while music plays to see live progress and control playback remotely. Pressing Play when idle starts audio on that device. Remote visualizers subscribe over Socket.IO to a lightweight ~1.4 KB/s binary audio telemetry stream from the active device (browser, phone, Apple TV, or Squirmy speaker) so screens across the room—and **Listen together** guests—dance in sync with the heard music.
 - **Transferring playback.** Open **Devices** (web) or **Playback device** (mobile) and pick another device to move playback at the same position. Each device keeps its own volume.
 - **Browsers and disconnects.** Each browser counts as one device across tabs (rename in **Settings → Playback → This browser's name**; click **Play** or **Enable audio** if autoplay is blocked). Only open, responding devices are listed; if the active player disconnects, other devices pause and show **Reconnecting** so another can take over.
 

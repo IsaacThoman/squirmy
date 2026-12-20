@@ -14,6 +14,7 @@ apps/relay             Go module              optional HTTPS/WebSocket remote ac
 apps/watch             (Swift, not npm)       Apple Watch app, embedded in the iOS app (XcodeGen spec in project.json)
 apps/clip              Swift + static bridge  optional Listen Together App Clip, installed iOS guest remote, and static launch bridge (`apps/clip/bridge`)
 packages/contracts     @squirmy/contracts     zod schemas and types for every API
+packages/visualizers   @squirmy/visualizers   single-source GPU visualizer shaders (GLSL ES 3.00 & Metal MSL), audio features, beat grid, 48-byte telemetry codec, WebGL2 renderer
 packages/client-core   @squirmy/client-core   session reducer, session client, API client
 packages/relay-go      Go module              shared relay wire protocol, Ed25519 identity and yamux tunnel client
 adapters/kit           @squirmy/provider-kit  the provider side of the acquisition protocol
@@ -25,7 +26,7 @@ npm workspaces, Node 22.13 or newer, TypeScript 6, ESM everywhere except the Exp
 
 | Command | What it does |
 |---|---|
-| `npm run build:packages` | Build contracts, then client-core |
+| `npm run build:packages` | Build contracts, visualizers, then client-core |
 | `npm run typecheck` | Typecheck every workspace |
 | `npm test` | Run every workspace's tests |
 | `npm run lint` | oxlint, warnings are errors |

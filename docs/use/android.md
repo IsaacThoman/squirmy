@@ -18,6 +18,8 @@ Install the app, then enter the same server address you use in a browser—such 
 
 Tap a song to play it, and tap the mini-player for **Now Playing**, the queue, lyrics, and playback controls. Pause, seek, or skip from Android's media notification or lock screen—and after a phone restart, tap **Play** on Android's media card to resume your last song.
 
+Tap the visualizer button in Now Playing—or rotate your phone sideways—for a full-screen OpenGL ES 3.0 visualizer across six cover-themed modes (**Liquid Aura**, **Feedback Warp**, **Studio Scope**, **Sonic Ridge**, **Harmonic Cymatics**, and **Cover Stage**). Swipe left or right to switch modes, toggle synced lyrics, or enable the **Liquid Aura backdrop** in **Settings → Now Playing**.
+
 Use **Playback device** to transfer playback or control another active device (see [Playback](../server/playback.md)). In the account menu, **Sign in a device…** approves sign-in codes from an Apple TV, Apple Watch, or Squirmy speaker.
 
 ## Audio format

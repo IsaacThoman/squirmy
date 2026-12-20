@@ -38,6 +38,7 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 - **Lyrics**: scroll through timed lyrics and press Select to jump; toggle translation or romanization buttons above the lyrics when available.
 - **Queue**: scrolls horizontally (history left, upcoming right). Select to play, or hold click to reorder or remove (**Undo** restores removals).
 - **Track info & Sleep timer**: open the playing song's menu for **Track info** (codec, **Versions**, BPM/key) and **Sleep timer**.
+- **Visualizer**: choose **Visualizer** at the bottom right for full-screen Metal visuals across six cover-themed modes (**Liquid Aura**, **Feedback Warp**, **Studio Scope**, **Sonic Ridge**, **Harmonic Cymatics**, and **Cover Stage**), synced with local playback or live telemetry from a phone, browser, or Squirmy speaker. Swipe left or right on the Siri Remote to cycle modes, overlay synced lyrics, or turn on **Liquid Aura Backdrop** under **Settings → Now Playing**.
 - **Return to Now Playing**: under **Settings → Now Playing**, choose how long Apple TV waits during idle playback before returning to Now Playing (30 seconds to 5 minutes, default 2 minutes, or **Never**). Open menus, the sidebar, the search keyboard, and paused playback hold your place.
 
 ## Phone remote, AirPlay and volume
