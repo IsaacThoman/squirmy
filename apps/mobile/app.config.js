@@ -1,7 +1,20 @@
-const { withMod, withPodfileProperties } = require('expo/config-plugins');
+const { withMod, withPodfileProperties, withXcodeProject } = require('expo/config-plugins');
 
+const iosDeploymentTarget = '26.0';
 // The TV app's system context menus and menu buttons need tvOS 17, which every Apple TV that ran 16 can run.
 const tvosDeploymentTarget = '17.0';
+const withIosProjectDeploymentTarget = config => withXcodeProject(config, mod => {
+  const project = mod.modResults;
+  const root = project.hash.project.objects.PBXProject?.[project.hash.project.rootObject];
+  const configs = project.hash.project.objects.XCConfigurationList?.[root?.buildConfigurationList]?.buildConfigurations ?? [];
+  for (const { value } of configs) {
+    const buildSettings = project.hash.project.objects.XCBuildConfiguration?.[value]?.buildSettings;
+    if (buildSettings?.IPHONEOS_DEPLOYMENT_TARGET) {
+      buildSettings.IPHONEOS_DEPLOYMENT_TARGET = iosDeploymentTarget;
+    }
+  }
+  return mod;
+});
 const withTvPods = config => withPodfileProperties(config, mod => {
   mod.modResults['ios.deploymentTarget'] = tvosDeploymentTarget;
   return mod;
@@ -93,6 +106,8 @@ module.exports = ({ config }) => {
     };
   }
 
+  const ios = { ...config.ios, deploymentTarget: iosDeploymentTarget };
+
   // Siri, Shortcuts and Spotlight, the widgets and the Live Activity, on the phone only.
   // SQUIRMY_IOS_WIDGETS=0 leaves out the widget extension and its App Group; SQUIRMY_IOS_SIRI=0
   // leaves out the SiriKit media entitlement when CarPlay is also off.
@@ -100,6 +115,7 @@ module.exports = ({ config }) => {
   const carplay = process.env.SQUIRMY_IOS_CARPLAY === '1';
   const siri = process.env.SQUIRMY_IOS_SIRI !== '0' || carplay;
   plugins.unshift(withCleanPlainIosSplash);
+  plugins.push(withIosProjectDeploymentTarget);
   plugins.push(['./modules/app-intents/app.plugin.js', { widgets, siri }]);
   plugins.push(['./modules/carplay/app.plugin.js', { enabled: carplay }]);
   // Squirmy for Apple Watch (apps/watch), embedded in the phone app. SQUIRMY_IOS_WATCH=0 leaves it
@@ -114,9 +130,9 @@ module.exports = ({ config }) => {
       ...config,
       scheme: 'squirmy-bench',
       ios: {
-        ...config.ios,
+        ...ios,
         bundleIdentifier: 'com.isaacthoman.squirmy.bench',
-        infoPlist: { ...config.ios.infoPlist, CFBundleDisplayName: 'Squirmy Bench' },
+        infoPlist: { ...ios.infoPlist, CFBundleDisplayName: 'Squirmy Bench' },
       },
       android: { ...config.android, package: 'com.isaacthoman.squirmy.bench' },
       plugins,
@@ -128,8 +144,8 @@ module.exports = ({ config }) => {
       ...config,
       version: process.env.SQUIRMY_IOS_VERSION ?? config.version,
       ios: {
-        ...config.ios,
-        buildNumber: process.env.SQUIRMY_IOS_BUILD_NUMBER ?? config.ios.buildNumber,
+        ...ios,
+        buildNumber: process.env.SQUIRMY_IOS_BUILD_NUMBER ?? ios.buildNumber,
       },
       plugins,
     };
@@ -140,10 +156,10 @@ module.exports = ({ config }) => {
     name: 'Squirmy Dev',
     scheme: 'squirmy-dev',
     ios: {
-      ...config.ios,
+      ...ios,
       bundleIdentifier: 'com.isaacthoman.music.dev',
       infoPlist: {
-        ...config.ios.infoPlist,
+        ...ios.infoPlist,
         NSLocalNetworkUsageDescription: 'Squirmy Dev connects to your music server, and to Metro on your Mac to load the latest app code.',
       },
     },

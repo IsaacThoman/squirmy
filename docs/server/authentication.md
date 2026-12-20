@@ -94,7 +94,7 @@ An admin resetting someone's password or disabling their account removes their p
 
 ### iOS associated domains
 
-On iOS 16 or later, a build linked to your server’s domain can register and use passkeys. Connect to the public HTTPS address in `PUBLIC_URL` on port 443.
+An iOS build linked to your server’s domain can register and use passkeys. Connect to the public HTTPS address in `PUBLIC_URL` on port 443.
 
 1. Enable Associated Domains for your app identifier in the Apple Developer portal and sign the app with a provisioning profile that includes that capability.
 2. In the Expo iOS configuration in `apps/mobile/app.json`, set `ios.associatedDomains` to include `webcredentials:music.example.com`. Use your server's host without a scheme, port, or path. Generate and sign the iOS project.

@@ -341,8 +341,7 @@ function syncExtensionTarget(project, target, mod) {
       CURRENT_PROJECT_VERSION: quoteBuildSetting(buildNumber),
       GENERATE_INFOPLIST_FILE: 'NO',
       INFOPLIST_FILE: `"${extensionName}/Info.plist"`,
-      // The widgets' buttons and backgrounds need iOS 17; on iOS 16 the app runs without its widgets.
-      IPHONEOS_DEPLOYMENT_TARGET: '17.0',
+      IPHONEOS_DEPLOYMENT_TARGET: quoteBuildSetting(mod.ios?.deploymentTarget ?? unquote(appConfig.IPHONEOS_DEPLOYMENT_TARGET) ?? '26.0'),
       LD_RUNPATH_SEARCH_PATHS: '"$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"',
       MARKETING_VERSION: quoteBuildSetting(marketingVersion),
       PRODUCT_BUNDLE_IDENTIFIER: `"${bundleId}"`,
