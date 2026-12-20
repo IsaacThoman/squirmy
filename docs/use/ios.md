@@ -69,7 +69,7 @@ The app keeps your sign-in in the iPhone's keychain. If the keychain refuses it 
 
 The app keeps every account you sign in to on the phone: on other servers, or someone else's on the same one. Open the account sheet (your picture in the Library header) to switch:
 
-- The other accounts are listed under yours. Tap one to open it straight away, still signed in. One you signed out of says **Signed out** and opens at its sign-in, with the username filled in.
+- The other accounts are listed under yours. Tap one to open it straight away, still signed in, or touch and hold one and choose **Remove Account** to remove it from the phone with its downloads, streaming cache and saved library. One you signed out of says **Signed out** and opens at its sign-in, with the username filled in.
 - **Add Account** goes to **Connect to your server**, where you can enter another server's address, or the same one to sign in as someone else. The account you were using stays signed in. **Connect to your server** also lists the accounts on the phone, so you can go back to one instead, and **Cancel** goes back to the account you were using.
 - Each account keeps its own downloads, streaming cache, saved library, hearts waiting to be sent and queue. Switching away leaves them on the phone, and switching back finds them as they were, playable offline. Music plays for one account at a time: switching stops what the phone was playing.
 - **Sign Out** signs out of the account you are using and opens its sign-in. Its downloads and the rest stay on the phone, so signing in again as the same person on the same server finds them; another person's account never sees them. To remove them, use **Settings** → **Storage**.

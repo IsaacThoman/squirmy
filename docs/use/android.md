@@ -58,7 +58,7 @@ Tapping the current song in Search restarts it, keeps the queue, and closes the 
 
 **Offline search** finds names in your downloads, cached songs, synced library and pages already loaded in the app. In Search and Library, **Downloaded** means you saved the song for offline use. **Cached** means it plays now, but the phone may reclaim that space. **Not downloaded** means the song needs a connection. For a playlist, a count such as **1 of 24 playable** tells you how much is ready. **Songs on device** means at least one song can play. Open the playlist for the full count. A playlist marked **Can’t play offline** can still open if the phone has its song list. Searching **Lyrics** or **Credits** needs the server. Tap **Search everything** to try the same words as a name.
 
-Choose **Add account** in the account menu to use another account on this server or a different one. Switch back from the same menu to use that account’s downloads.
+Choose **Add account** in the account menu to use another account on this server or a different one. Switch back from the same menu to use that account’s downloads, or touch and hold another account and choose **Remove account** to remove it and its local data from the phone.
 
 ## Building from source
 

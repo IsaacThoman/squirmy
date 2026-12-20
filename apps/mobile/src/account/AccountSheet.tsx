@@ -5,6 +5,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { Platform } from 'react-native';
+import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
 import { plainButton } from '../native/Controls';
 import { SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
@@ -53,11 +54,13 @@ export function AccountSheet() {
         </HStack>
       </Section>
       {unsaved && <SheetNote error>{unsavedSignIn}</SheetNote>}
-      {/* The other accounts saved on this phone, to open without signing in again. */}
+      {/* The other accounts saved on this phone, to open without signing in again; hold to remove. */}
       <SheetRows>
-        {others.map(account => <SheetRow key={account.key} title={accountTitle(account)} icon="person.crop.circle"
-          subtitle={account.signedIn ? serverSummary(account.server) : `${serverSummary(account.server)} · Signed Out`}
-          onPress={sheet.switchTo(account.key)} />)}
+        {others.map(account => <ActionMenu key={account.key} trigger="longPress" entries={accountMenu}
+          onSelect={() => sheet.removeAccount(account)}
+          anchor={<SheetRow title={accountTitle(account)} icon="person.crop.circle"
+            subtitle={account.signedIn ? serverSummary(account.server) : `${serverSummary(account.server)} · Signed Out`}
+            onPress={sheet.switchTo(account.key)} />} />)}
         <SheetRow title="Add Account" icon="person.crop.circle.badge.plus" onPress={sheet.addAccount} />
       </SheetRows>
       <Section>
@@ -74,6 +77,10 @@ export function AccountSheet() {
     </SheetPage>
   </AccountPagesSheet>;
 }
+
+const accountMenu: readonly MenuEntry[] = [
+  { id: 'remove', title: 'Remove Account', icon: 'person.crop.circle.badge.minus', destructive: true },
+];
 
 /** Server name with protocol and selected library for external servers, for the card and switcher. */
 function serverSummary(server: Server): string {
