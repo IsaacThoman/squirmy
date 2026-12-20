@@ -395,6 +395,9 @@ export class SessionClient {
   private snapshot: SessionClientSnapshot
   private readonly listeners = new Set<() => void>()
   private readonly commandListeners = new Set<() => void>()
+  private readonly visualizerDemandListeners = new Set<(active: boolean) => void>()
+  private readonly visualizerFrameListeners = new Set<(frame: ArrayBuffer | Uint8Array) => void>()
+  private visualizerDemand = false
   private readonly cleanup: (() => void)[] = []
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
@@ -509,6 +512,12 @@ export class SessionClient {
         this.setDevices(devices)
         this.publish()
       }),
+      transport.on('visualizer:demand', ({ active }) => {
+        this.setVisualizerDemand(active)
+      }),
+      transport.on('visualizer:frame', frame => {
+        for (const listener of this.visualizerFrameListeners) listener(frame)
+      }),
       transport.on('event', event => {
         if (event.type === 'playback.failed') {
           this.failures.delete(event.trackId)
@@ -536,6 +545,12 @@ export class SessionClient {
 
   /** Unsubscribes everything and stops the engine. */
   dispose(): void {
+    if (this.visualizerFrameListeners.size > 0 && this.transport.isConnected()) {
+      this.transport.subscribeVisualizer?.(false)
+    }
+    this.visualizerFrameListeners.clear()
+    this.setVisualizerDemand(false)
+    this.visualizerDemandListeners.clear()
     for (const undo of this.cleanup.splice(0)) undo()
     this.attempt += 1
     this.transport.dispose?.()
@@ -1008,6 +1023,10 @@ export class SessionClient {
     // The server may have restarted, or this device moved session: it hears it again.
     this.sentSignal = null
     this.lastReport = null
+    this.setVisualizerDemand(reply.visualizerDemand === true)
+    if (this.visualizerFrameListeners.size > 0) {
+      this.transport.subscribeVisualizer?.(true)
+    }
   }
 
   /**
@@ -1102,7 +1121,55 @@ export class SessionClient {
   private disconnected(): void {
     if (this.preparation) this.stopEngine()
     this.attempt += 1
+    this.setVisualizerDemand(false)
     this.setConnection('offline')
+  }
+
+  /**
+   * Subscribes to live binary visualizer telemetry frames from the session's active device.
+   * Ref-counted: emits `visualizer:subscribe` on first watcher and `visualizer:unsubscribe` on last.
+   */
+  watchVisualizer(listener: (frame: ArrayBuffer | Uint8Array) => void): () => void {
+    const wasEmpty = this.visualizerFrameListeners.size === 0
+    this.visualizerFrameListeners.add(listener)
+    if (wasEmpty && this.connection === 'online') {
+      this.transport.subscribeVisualizer?.(true)
+    }
+    return () => {
+      if (!this.visualizerFrameListeners.delete(listener)) return
+      if (this.visualizerFrameListeners.size === 0 && this.transport.isConnected()) {
+        this.transport.subscribeVisualizer?.(false)
+      }
+    }
+  }
+
+  /**
+   * Notifies the active playback device when remote/guest watchers subscribe to live visualizer
+   * telemetry. Invokes `listener` immediately with the current demand state.
+   */
+  onVisualizerDemand(listener: (active: boolean) => void): () => void {
+    this.visualizerDemandListeners.add(listener)
+    listener(this.visualizerDemand)
+    return () => {
+      this.visualizerDemandListeners.delete(listener)
+    }
+  }
+
+  /** True when at least one remote or Listen Together watcher wants live visualizer telemetry. */
+  hasVisualizerDemand(): boolean {
+    return this.visualizerDemand
+  }
+
+  /** Sends a 48-byte binary telemetry frame while this device is active, online, and demanded. */
+  sendVisualizerFrame(frame: Uint8Array): void {
+    if (this.connection !== 'online' || !this.visualizerDemand || !this.isActive()) return
+    this.transport.visualizerFrame?.(frame)
+  }
+
+  private setVisualizerDemand(active: boolean): void {
+    if (this.visualizerDemand === active) return
+    this.visualizerDemand = active
+    for (const listener of this.visualizerDemandListeners) listener(active)
   }
 
   /** Takes `remaining` more samples, one after another. */

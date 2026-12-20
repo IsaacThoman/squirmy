@@ -14,6 +14,7 @@ import { limiter } from '../auth/routes.js'
 import { albumDetail, artistDetail, artistReleases, trackDetail, trackLyrics } from '../catalog/pages.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { searchMusic } from '../search/routes.js'
+import { trackSonic } from '../sonic/profile.js'
 import { browse, remote } from './jam-access.js'
 import { jamLibrary } from './jam-library.js'
 import { guestCommand, remotes } from './service.js'
@@ -128,6 +129,8 @@ async function guestCatalog(app: FastifyInstance) {
   }))
   app.get('/tracks/:id/lyrics', async request => browse(request, async () =>
     trackLyrics(IdParams.parse(request.params).id, { waitMs: DetailQuery.parse(request.query).wait })))
+  app.get('/tracks/:id/sonic', async request => browse(request, async () =>
+    trackSonic(IdParams.parse(request.params).id)))
   app.post('/tracks/summaries', async (request): Promise<TrackSummariesResponse> => browse(request, async (hostId, show) => {
     const { tracks } = TrackSummariesRequest.parse(request.body)
     const summaries = await alignedTrackSummaries(hostId, tracks)

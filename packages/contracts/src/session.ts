@@ -758,8 +758,19 @@ export const SessionHelloAck = z.object({
   detachedEnded: z.enum(['expired', 'missing']).optional(),
   /** The session's latest signal path while its entry is current and its device active. Absent otherwise. */
   signal: SignalPath.optional(),
+  /** True when at least one remote or Listen Together watcher is currently subscribed to live visualizer telemetry. */
+  visualizerDemand: z.boolean().optional(),
 })
 export type SessionHelloAck = z.infer<typeof SessionHelloAck>
+
+/** Fixed byte size and leading magic byte for binary live visualizer telemetry frames. */
+export const VISUALIZER_FRAME_BYTES = 48
+export const VISUALIZER_FRAME_MAGIC = 0x51
+
+export const VisualizerDemand = z.object({
+  active: z.boolean(),
+})
+export type VisualizerDemand = z.infer<typeof VisualizerDemand>
 
 /** `session:detach` takes no options yet. */
 export const SessionDetach = z.object({})
@@ -955,6 +966,11 @@ export interface ClientToServerEvents {
   'session:sync': (request: Record<string, never>, ack: (reply: SessionSyncAck) => void) => void
   /** See "Listen together". */
   'session:jam': (request: JamRequest, ack: (reply: JamAck) => void) => void
+  /** Opt in/out of live 48-byte binary visualizer telemetry from the session's active device. */
+  'visualizer:subscribe': () => void
+  'visualizer:unsubscribe': () => void
+  /** Binary 48-byte telemetry frame emitted by the active device while demand is active. */
+  'visualizer:frame': (frame: ArrayBuffer | Uint8Array) => void
 }
 
 /**
@@ -988,4 +1004,19 @@ export interface ServerToClientEvents {
   /** What changed about entities, for patching cached answers in place. See `EntityChange`. */
   changes: (update: EntityChanges) => void
   event: (event: ServerEvent) => void
+  /** Tells the active playback device whether remote watchers want live visualizer telemetry. */
+  'visualizer:demand': (demand: VisualizerDemand) => void
+  /** 48-byte binary visualizer telemetry pushed to subscribed remote watchers. */
+  'visualizer:frame': (frame: ArrayBuffer | Uint8Array) => void
+}
+
+/** Isolated `/jam-visualizer` Socket.IO namespace events for Listen Together guests. */
+export interface JamVisualizerClientToServerEvents {
+  'time:sync': (clientTime: number, ack: (reply: { clientTime: number; serverTime: number }) => void) => void
+  'visualizer:subscribe': () => void
+  'visualizer:unsubscribe': () => void
+}
+
+export interface JamVisualizerServerToClientEvents {
+  'visualizer:frame': (frame: ArrayBuffer | Uint8Array) => void
 }

@@ -3,6 +3,16 @@ import type { Decoder, DecoderFactory } from './decoder.js'
 import { applyGain, framesIn, framesToMs, msToFrames, type PcmFormat, sameFormat, splitAt } from './pcm.js'
 import type { PcmSink } from './sinks.js'
 
+export type PcmTapSlice = {
+  pcm: Buffer
+  frameOffset: number
+  frameCount: number
+  format: PcmFormat
+  playing: boolean
+}
+
+export type PcmTap = (slice: PcmTapSlice) => void
+
 export type PcmEngineOptions = {
   decoder: DecoderFactory
   sink: PcmSink
@@ -103,6 +113,9 @@ export class PcmEngine implements PlayerEngine {
   private segments: Segment[] = []
   /** Seconds buffered before `buffering` goes on: more after a stall than after a seek or resume. */
   private needed = START_SECONDS
+  private pcmTap: PcmTap | null = null
+  /** Output frame up to which `pcmTap` has already received heard PCM since the sink opened. */
+  private tappedOutFrame = 0
 
   constructor(private readonly options: PcmEngineOptions) {
     this.now = options.now ?? Date.now
@@ -231,8 +244,19 @@ export class PcmEngine implements PlayerEngine {
     return () => this.listeners.delete(listener)
   }
 
+  /**
+   * Attaches or detaches a pre-gain PCM tap receiving heard frames from `advance()`.
+   * Passing `null` leaves a single null check in `advance()` with zero overhead.
+   */
+  setPcmTap(tap: PcmTap | null): void {
+    this.pcmTap = tap
+    this.tappedOutFrame = tap ? this.played() : 0
+  }
+
   /** Stops the timer and every decoder; the engine is unusable after. */
   dispose(): void {
+    this.pcmTap = null
+    this.tappedOutFrame = 0
     this.stop()
     this.listeners.clear()
   }
@@ -395,6 +419,7 @@ export class PcmEngine implements PlayerEngine {
     }
     this.sinkFormat = format
     this.written = 0
+    this.tappedOutFrame = 0
     this.clockAt = this.now()
     this.frozen = null
     this.sinkRetryAt = null
@@ -404,6 +429,7 @@ export class PcmEngine implements PlayerEngine {
     if (this.sinkFormat) this.options.sink.close()
     this.sinkFormat = null
     this.written = 0
+    this.tappedOutFrame = 0
     this.frozen = null
   }
 
@@ -412,6 +438,7 @@ export class PcmEngine implements PlayerEngine {
     this.giveBack()
     this.sinkFormat = null
     this.written = 0
+    this.tappedOutFrame = 0
     this.sinkRetryAt = this.now() + SINK_RETRY_MS
     this.needed = START_SECONDS
     if (this.state === 'playing') this.setState('buffering')
@@ -419,10 +446,14 @@ export class PcmEngine implements PlayerEngine {
 
   /** Stops the sound now: closes the sink and gives what it had not played back to its entries. */
   private flush() {
-    if (!this.sinkFormat) return
+    if (!this.sinkFormat) {
+      this.tappedOutFrame = 0
+      return
+    }
     this.advance()
     this.giveBack()
     this.closeSink()
+    this.tappedOutFrame = 0
   }
 
   /** Puts PCM written but not heard back in front of its entry's buffer. */
@@ -476,6 +507,7 @@ export class PcmEngine implements PlayerEngine {
   /** Moves playheads over what the clock says was heard, and switches to the next entry at its first frame. */
   private advance() {
     const played = this.played()
+    if (this.pcmTap !== null) this.tapHeard(played)
     while (this.segments.length) {
       const segment = this.segments[0]!
       if (played <= segment.outStart) break
@@ -490,6 +522,34 @@ export class PcmEngine implements PlayerEngine {
       if (played < segment.outStart + segment.frames) break
       this.segments.shift()
       segment.item.playhead = segment.trackFrame + segment.frames
+    }
+  }
+
+  /** Slices pre-gain heard PCM along `[tappedOutFrame, played]` without copying or touching output samples. */
+  private tapHeard(played: number) {
+    const tap = this.pcmTap
+    if (!tap || played <= this.tappedOutFrame) return
+    const from = this.tappedOutFrame
+    this.tappedOutFrame = played
+    const playing = this.state === 'playing'
+    for (const segment of this.segments) {
+      if (this.pcmTap !== tap) break
+      const segEnd = segment.outStart + segment.frames
+      if (segEnd <= from) continue
+      if (segment.outStart >= played) break
+      if (segment.item !== this.loaded && segment.item !== this.preloaded) continue
+      const start = Math.max(from, segment.outStart)
+      const end = Math.min(played, segEnd)
+      const frameCount = end - start
+      if (frameCount > 0) {
+        tap({
+          pcm: segment.pcm,
+          frameOffset: start - segment.outStart,
+          frameCount,
+          format: segment.item.format,
+          playing,
+        })
+      }
     }
   }
 

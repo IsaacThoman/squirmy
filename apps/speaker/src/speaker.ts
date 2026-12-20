@@ -6,6 +6,7 @@ import { queryKeys } from '@squirmy/contracts/runtime'
 import { io } from 'socket.io-client'
 import type { DiscordPresence } from './discord.js'
 import type { PcmEngine } from './engine.js'
+import { SpeakerTelemetry } from './telemetry.js'
 
 /**
  * Codecs the speaker decodes (everything ffmpeg does). With `containers=fmp4` and the native
@@ -180,6 +181,26 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       discord.update(null)
     })
   }
+
+  const telemetry = new SpeakerTelemetry({
+    onFrame: frame => client.sendVisualizerFrame(frame),
+    serverNow: () => client.serverNow(),
+  })
+  cleanup.push(
+    client.onVisualizerDemand(active => {
+      if (active) {
+        telemetry.reset()
+        engine.setPcmTap(telemetry.tap)
+      } else {
+        engine.setPcmTap(null)
+        telemetry.reset()
+      }
+    }),
+    () => {
+      engine.setPcmTap(null)
+      telemetry.reset()
+    },
+  )
 
   client.start()
   socket.connect()

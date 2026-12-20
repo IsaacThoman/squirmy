@@ -24,7 +24,7 @@ const notForClients = new Set([
   // The standalone remote has no account client, cookie, or user session.
   'POST /jam/join', 'GET /jam/session', 'POST /jam/command', 'POST /jam/name', 'POST /jam/leave',
   'GET /jam/search', 'GET /jam/albums/:', 'GET /jam/artists/:', 'GET /jam/artists/:/releases',
-  'GET /jam/tracks/:', 'GET /jam/tracks/:/lyrics', 'POST /jam/tracks/summaries',
+  'GET /jam/tracks/:', 'GET /jam/tracks/:/lyrics', 'GET /jam/tracks/:/sonic', 'POST /jam/tracks/summaries',
   'GET /jam/library/items', 'GET /jam/library/albums', 'GET /jam/library/artists', 'GET /jam/library/tracks',
   'GET /jam/library/liked', 'GET /jam/library/mixes', 'GET /jam/library/mixes/:',
   'GET /jam/library/playlists', 'GET /jam/library/playlists/:', 'POST /jam/library/playlists',

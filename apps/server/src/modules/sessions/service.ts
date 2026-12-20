@@ -33,6 +33,9 @@ import {
   createOwn, deleteStoredOwn, discardOwn, type FormatHint, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, recordOf, rememberCommand,
   schedulePersist, serial, type SessionRecord, sessionKey, snapshotOf, storedOwn, unloadAll,
 } from './store.js'
+import {
+  clearVisualizerSession, hasVisualizerSubscribers, moveSocketSession, resetVisualizerState, syncVisualizerDemand,
+} from './visualizer.js'
 
 /** A reported position this far from the computed one re-anchors the session. */
 const DRIFT_THRESHOLD_MS = 1000
@@ -247,6 +250,7 @@ function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
     supportsGuestRemotes: true,
     supportsIfPlayback: true,
     ...(signal ? { signal } : {}),
+    visualizerDemand: record.session.activeDeviceId === deviceId && hasVisualizerSubscribers(record.key),
   }
 }
 
@@ -265,10 +269,15 @@ function joinSessionRoom(socketIds: readonly string[], record: SessionRecord): v
     const socket = io?.of('/').sockets.get(socketId)
     if (!socket) continue
     const target = sessionRoom(record)
+    let oldKey: string | null = null
     for (const joined of socket.rooms) {
-      if (joined.startsWith(SESSION_ROOM) && joined !== target) void socket.leave(joined)
+      if (joined.startsWith(SESSION_ROOM) && joined !== target) {
+        oldKey = joined.slice(SESSION_ROOM.length)
+        void socket.leave(joined)
+      }
     }
     void socket.join(target)
+    moveSocketSession(socketId, oldKey, record.key)
   }
 }
 
@@ -321,6 +330,9 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
     if (graceTimers.has(key)) settings.timers.clear(graceTimers.get(key))
     graceTimers.delete(key)
     awayClocks.delete(key)
+  }
+  if (previous.activeDeviceId !== next.activeDeviceId) {
+    syncVisualizerDemand(record, previous.activeDeviceId)
   }
   emitPlaybackWebhook(record.userId, previous, next, now)
   if (next.current?.state === 'ready') {
@@ -914,6 +926,7 @@ async function discard(record: SessionRecord): Promise<void> {
     failHandoff(record, moving, 'output_changed')
   }
   disarmSleepTimer(record.key)
+  clearVisualizerSession(record.key)
   cancelGrace(record.userId, record.deviceId!)
   closePlay(record)
 }
@@ -1134,6 +1147,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
     // The row goes first: if it cannot, nothing has changed.
     await discardOwn(own)
     disarmSleepTimer(own.key)
+    clearVisualizerSession(own.key)
     cancelGrace(userId, device.id)
     let change: Change | null = null
     if (bring) {
@@ -2005,6 +2019,7 @@ async function finishSessions(): Promise<void> {
   sleepTimers.clear()
   awayClocks.clear()
   remotes.stop()
+  resetVisualizerState()
   refreshedFor.clear()
   for (const record of loadedRecords()) {
     if (record.deviceId === null || !connectedDevice(record.userId, record.deviceId)) continue

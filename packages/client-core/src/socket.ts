@@ -32,6 +32,8 @@ export function createSocketTransport(socket: SquirmySocket): SessionTransport {
     },
     report: report => void socket.emit('session:report', report),
     signal: report => void socket.emit('session:signal', report),
+    subscribeVisualizer: active => void socket.emit(active ? 'visualizer:subscribe' : 'visualizer:unsubscribe'),
+    visualizerFrame: frame => void socket.emit('visualizer:frame', frame),
     on(event, listener) {
       socket.on(event, listener as never)
       return () => void socket.off(event, listener as never)

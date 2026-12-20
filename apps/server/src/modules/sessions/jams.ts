@@ -9,6 +9,7 @@ import { newId } from '../../lib/ids.js'
 import { tokenBucket } from '../../lib/token-bucket.js'
 import { connectedDevice } from './presence.js'
 import { forgetUser, loadedOwn, loadedRecord, serial, type SessionRecord } from './store.js'
+import { disconnectJamVisualizerGuest, disconnectJamVisualizerRoom } from './visualizer.js'
 
 // Same lifetime as the in-memory session service. A restart closes every remote,
 // and a session forgotten at the end of a party does not leave a working link.
@@ -113,6 +114,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     byLink.delete(hashToken(room.link))
     clock.timers.clear(room.timer)
     wake(room)
+    disconnectJamVisualizerRoom(room.key)
   }
 
   function end(room: Room) {
@@ -171,6 +173,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
 
   function remove(room: Room, id: string, resetLink: boolean) {
     if (!room.guests.delete(id)) return
+    disconnectJamVisualizerGuest(room.key, id)
     const info = room.record.session.jam!
     const members = info.members.filter(member => member.userId !== id)
     // An anonymous guest could otherwise simply reopen the same link in another tab.

@@ -31,6 +31,10 @@ export interface SessionTransport {
   report(report: EngineReport): void
   /** Fire-and-forget signal path (`session:signal`). Only called while connected, to a server with the `signal` capability. */
   signal(report: SignalReport): void
+  /** Opt in or out of live binary visualizer telemetry frames from the session's active device. */
+  subscribeVisualizer?(active: boolean): void
+  /** Fire-and-forget 48-byte binary visualizer frame emitted by the active playback device while demand is active. */
+  visualizerFrame?(frame: Uint8Array): void
   /** Subscribes to a server event. Returns an unsubscribe function. */
   on<E extends keyof ServerToClientEvents>(event: E, listener: ServerToClientEvents[E]): () => void
 }
