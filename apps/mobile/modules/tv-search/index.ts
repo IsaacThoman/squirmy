@@ -5,6 +5,7 @@ import type { NativeSyntheticEvent, ViewProps } from 'react-native';
 export type TVSearchProps = ViewProps & {
   placeholder?: string;
   onChangeText?: (event: NativeSyntheticEvent<{ text: string }>) => void;
+  onKeyboardFocusChange?: (event: NativeSyntheticEvent<{ focused: boolean }>) => void;
   onSubmit?: (event: NativeSyntheticEvent<{ text: string }>) => void;
 };
 
