@@ -10,13 +10,15 @@ const WINDOWS_ATTR_TIMEOUT_MS = 3_000
 const WINDOWS_ATTR_MAX_BUFFER = 4 * 1024 * 1024
 const EMPTY_SET: ReadonlySet<string> = new Set()
 
-// Queries Win32 Hidden/System attributes for direct child directories in one FindFirstFile pass.
-// Reads the target path from SQUIRMY_FS_DIR (never interpolated) and writes raw UTF-8 directly
-// to stdout to avoid console codepage mangling, 80-column wrapping, and SetConsoleOutputCP
-// errors when running windowless under the desktop tray.
+// Queries Win32 Hidden attributes for direct child directories in one FindFirstFile pass.
+// Filtering Hidden (rather than System-only) matches Explorer: both Hidden and Hidden+System
+// entries (AppData, ProgramData, legacy NTFS junctions) are excluded while visible +S folders
+// with desktop.ini custom icons stay shown. Reads the target path from SQUIRMY_FS_DIR (never
+// interpolated) and writes raw UTF-8 directly to stdout to avoid console codepage mangling,
+// 80-column wrapping, and SetConsoleOutputCP errors when running windowless under the tray.
 const WINDOWS_HIDDEN_DIRS_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
-  '$mask = [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System',
+  '$mask = [System.IO.FileAttributes]::Hidden',
   '$names = [System.Collections.Generic.List[string]]::new()',
   'foreach ($entry in [System.IO.DirectoryInfo]::new($env:SQUIRMY_FS_DIR).EnumerateDirectories()) { if (($entry.Attributes -band $mask) -ne 0) { $names.Add($entry.Name) } }',
   '$bytes = [System.Text.UTF8Encoding]::new($false).GetBytes(($names -join [char]10))',
@@ -52,7 +54,7 @@ export type DirectoryFs = {
 }
 
 export function windowsPowerShellPath(env: NodeJS.ProcessEnv = process.env): string {
-  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.WINDIR
+  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.WINDIR ?? env.windir
   if (!systemRoot) return 'powershell.exe'
   return path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 }
@@ -189,12 +191,15 @@ export async function listDirectories(requested: string, fs: DirectoryFs = {}): 
   let hidden: ReadonlySet<string> = EMPTY_SET
   if (platform === 'win32' && candidates.length > 0) {
     const getHidden = fs.hiddenEntries ?? (process.platform === 'win32' ? listWindowsHiddenDirectories : async () => EMPTY_SET)
-    hidden = await getHidden(directory).catch(() => EMPTY_SET)
+    const rawHidden = await getHidden(directory).catch(() => EMPTY_SET)
+    hidden = rawHidden.size > 0
+      ? new Set(Array.from(rawHidden, (name) => name.toLowerCase()))
+      : EMPTY_SET
   }
 
   const directories: DirectoryListing['directories'] = []
   for (const entry of candidates) {
-    if (platform === 'win32' && hidden.has(entry.name)) continue
+    if (platform === 'win32' && hidden.has(entry.name.toLowerCase())) continue
     const full = pathApi.join(directory, entry.name)
     if (entry.isDirectory()) {
       directories.push({ name: entry.name, path: full })

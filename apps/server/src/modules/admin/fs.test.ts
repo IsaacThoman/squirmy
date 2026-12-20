@@ -368,8 +368,30 @@ describe('admin fs: Windows attribute helper', () => {
     // Path must never be interpolated into the command arguments.
     expect(call.args.join(' ')).not.toContain('Rock & Roll')
     expect(call.args.join(' ')).not.toContain('calc')
+    // Must filter Hidden only (not System-only folders with custom icons).
+    const cmdArg = call.args[call.args.indexOf('-Command') + 1] ?? ''
+    expect(cmdArg).toContain('[System.IO.FileAttributes]::Hidden')
+    expect(cmdArg).not.toContain('[System.IO.FileAttributes]::System')
 
     expect([...hidden]).toEqual(['AppData', 'Application Data', ' LeadingSpace', 'Música', '日本語'])
+  })
+
+  it('matches Windows hidden folder names case-insensitively', async () => {
+    const winFs = makeWindowsFs(
+      {
+        'C:\\Users\\Alice': [
+          { name: 'AppData', kind: 'dir' },
+          { name: 'Music', kind: 'dir' },
+        ],
+      },
+      new Set(),
+      {
+        hiddenEntries: async () => new Set(['appdata']),
+      },
+    )
+
+    const listing = await listDirectories('C:\\Users\\Alice', winFs)
+    expect(listing.directories).toEqual([{ name: 'Music', path: 'C:\\Users\\Alice\\Music' }])
   })
 
   it('returns an empty set when PowerShell fails or times out', async () => {
