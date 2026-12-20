@@ -95,6 +95,12 @@ At **Original** quality, the speaker plays original files directly for FLAC, ALA
 - **Gapless playback**: Consecutive tracks play continuously. Sample-rate changes reopen the DAC with a short pause; set a fixed `SQUIRMY_SPEAKER_RATE` to avoid it.
 - **Volume and `SQUIRMY_SPEAKER_MIXER`**: By default, app volume and normalization scale samples in software (normalization only attenuates, never boosts above peak). Setting `SQUIRMY_SPEAKER_MIXER` (list controls with `amixer -c <card> scontrols`, such as `Digital`) uses the DAC's hardware mixer via `amixer`, leaving software scaling only for normalization.
 
+## Visualizers
+
+Select the speaker for playback, then open a [visualizer on another device](./playback.md#visualizers-on-other-devices). The speaker uses its existing connection to Squirmy. No additional ports or configuration are needed.
+
+The speaker measures the stereo samples queued for the sound card after software volume and normalization. It reads slightly ahead to compensate for buffering on the screen. The measurements leave the audio unchanged, including during bit-perfect playback. The speaker stops analyzing when the last remote visualizer closes.
+
 ## Troubleshooting
 
 - **Missing from device list**: Check logs for `Connected to …`; devices appear only while connected.

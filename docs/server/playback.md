@@ -14,6 +14,14 @@ Each user has **one playback session** on the server—queue, current track and 
 - **Transferring playback.** Open **Devices** (web) or **Playback device** (mobile) and pick another device to move playback at the same position. Each device keeps its own volume.
 - **Browsers and disconnects.** Each browser counts as one device across tabs (rename in **Settings → Playback → This browser's name**; click **Play** or **Enable audio** if autoplay is blocked). Only open, responding devices are listed; if the active player disconnects, other devices pause and show **Reconnecting** so another can take over.
 
+### Visualizers on other devices
+
+Leave music playing on one device and open a visualizer in **Now Playing** on another. For example, you can watch on Apple TV while a [Squirmy speaker](./speaker.md#visualizers) plays through your stereo. Opening a visualizer keeps playback on the selected device.
+
+While a remote screen is watching, a compatible player sends 32 frequency levels, stereo levels and other sound measurements through the server about 25 times a second. Each update fits in 48 bytes before transport overhead. The server forwards these measurements to the watching screens and keeps no recording. The audio samples stay on the player, so a remote screen can't show the original stereo waveform.
+
+The display buffers about 100 ms of updates to smooth out network delays. If the player can't send levels or the connection drops, the visualizer can still follow the session clock and the song's [beat grid](#sonic-analysis) when available. The live feed follows playback transfers and stops when playback pauses or the last viewer closes. A device playing separately stays out of this feed.
+
 ### Playing separately
 
 A device can step out of the shared session to play its own queue—handy for two rooms or two people sharing an account. Choose **Play separately on this tab** (web) or **Play Separately on This iPhone** (iOS) in the devices picker:
@@ -36,6 +44,8 @@ Playing separately survives reloads and automatically rejoins after a week away.
 **Privacy and permissions:** Only share the link with people you trust—guests can browse your Library (including Liked Songs, saved mixes, and private playlists) and search the server catalog. Your listening history, ratings, other devices, and account settings stay private. **Allow guests to edit library** is on by default for each session and can be switched off at any time for view-only access. The host's playback rules (explicit content, blocked music, editions, and [music providers](./acquisition.md)) apply, and only the host records listening history and scrobbles.
 
 For guests on another network, set `PUBLIC_URL` to your public HTTPS address, forward `/jam/*` and `/api/v1/jam/*` through your [reverse proxy](./reverse-proxy.md), and exclude `/jam/` paths and the `X-Jam-Token` header from proxy logs.
+
+Guests can open **Show visualizer** in the browser remote. Removing a guest or ending the session also closes their visualizer stream. If the display lags or updates in bursts, disable response buffering for `/api/v1/jam/visualizer` on the reverse proxy. This route uses the same guest credential as the other remote controls.
 
 ### iOS App Clip
 

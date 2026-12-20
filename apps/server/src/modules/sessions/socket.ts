@@ -1,6 +1,7 @@
 import { SessionHello } from '@squirmy/contracts'
 import { tokenBucket } from '../../lib/token-bucket.js'
 import type { Realtime } from '../../realtime/index.js'
+import { registerVisualizer, visualizerMembership } from './visualizer.js'
 import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, remotes, setRealtimeServer, sync } from './service.js'
 
 /**
@@ -33,6 +34,7 @@ export function registerSessionSockets(realtime: Realtime): void {
   realtime.onConnection((socket) => {
     const { userId } = socket.data
     let deviceId: string | null = null
+    registerVisualizer(socket, () => deviceId)
     const commands = tokenBucket(budgets.command)
     const reports = tokenBucket(budgets.report)
     const signals = tokenBucket(budgets.signal)
@@ -46,7 +48,10 @@ export function registerSessionSockets(realtime: Realtime): void {
       const hello = SessionHello.safeParse(raw)
       // An unanswered hello times out on the client, which retries.
       if (!hello.success || typeof ack !== 'function' || !hellos.take()) return
-      if (deviceId && deviceId !== hello.data.device.id) leave(userId, socket.id, deviceId)
+      if (deviceId && deviceId !== hello.data.device.id) {
+        visualizerMembership(socket, false)
+        leave(userId, socket.id, deviceId)
+      }
       deviceId = hello.data.device.id
       void greet(userId, socket.id, hello.data, (reply) => {
         ack(reply)

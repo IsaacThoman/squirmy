@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { AlbumSummary, ArtistSummary } from './catalog.js'
 import { Id, page } from './common.js'
 import { SearchQuery } from './search.js'
+import { PlaybackTiming } from './playback.js'
 import { DeviceInfo, JamCommand, JamMember, SessionQueue, SessionState } from './session.js'
 import { CreatePlaylistRequest, MixDetail, MixSummary, PlaylistItem, PlaylistSummary } from './userdata.js'
 
@@ -45,6 +46,8 @@ export const JamSnapshot = z.object({
   deviceKind: DeviceInfo.shape.kind.nullable().optional(),
   /** Opaque within this session, even when two outputs have the same display name. */
   outputId: z.string().nullable(),
+  /** Timing of the current entry only. The host's full signal path remains private. */
+  timing: PlaybackTiming.optional(),
   volume: z.number().min(0).max(1),
   state: SessionState.pick({
     current: true, playing: true, positionMs: true, anchorAt: true, rate: true, stalled: true,

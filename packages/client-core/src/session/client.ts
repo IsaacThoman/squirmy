@@ -2124,6 +2124,13 @@ function shallowEqual<T extends object>(a: T, b: T): boolean {
 function sameSignalPath(a: SignalPath, b: SignalPath): boolean {
   if (a === b) return true
   if (a.deviceId !== b.deviceId || a.entryId !== b.entryId || a.trackId !== b.trackId) return false
+  const ta = a.timing
+  const tb = b.timing
+  if (ta !== tb && (
+    ta?.bpm !== tb?.bpm || ta?.beatOffsetMs !== tb?.beatOffsetMs
+    || ta?.introEndMs !== tb?.introEndMs || ta?.outroStartMs !== tb?.outroStartMs
+    || ta?.audibleStartMs !== tb?.audibleStartMs || ta?.audibleEndMs !== tb?.audibleEndMs
+  )) return false
   const sa = a.source
   const sb = b.source
   if (sa !== sb && (

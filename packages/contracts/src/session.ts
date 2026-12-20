@@ -1,15 +1,15 @@
 import { z } from 'zod'
 import { ClientDevice } from './auth.js'
 import { Id } from './common.js'
-import { NormalizationMode, PlaybackSource, StreamProfile, TranscodeReason } from './playback.js'
+import { NormalizationMode, PlaybackSource, PlaybackTiming, StreamProfile, TranscodeReason } from './playback.js'
 import type { EntityChanges } from './realtime.js'
 import {
   COMMAND_TRACK_LIMIT, DEVICE_GRACE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS,
-  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, queryKeys,
+  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, VISUALIZER_FRAME_BYTES, queryKeys,
 } from './runtime.js'
 export {
   COMMAND_TRACK_LIMIT, DEVICE_GRACE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS,
-  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, queryKeys,
+  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, VISUALIZER_FRAME_BYTES, queryKeys,
 }
 
 /**
@@ -591,6 +591,8 @@ export type EngineReport = z.infer<typeof EngineReport>
 export const SignalReport = z.object({
   entryId: z.string(),
   trackId: Id,
+  /** The playing copy's beat grid and sections. Other versions of this song may have different edits. */
+  timing: PlaybackTiming.optional(),
   /** The file. */
   source: PlaybackSource,
   /** What reaches the device. */
@@ -937,8 +939,24 @@ export const ServerEvent = z.discriminatedUnion('type', [
 ])
 export type ServerEvent = z.infer<typeof ServerEvent>
 
+/**
+ * Visualizers. A frame holds 32 log-spaced levels (20 Hz–16 kHz), then bass,
+ * mid, high, onset, left/right RMS, stereo width and centroid, each 0–1
+ * quantized to a byte. The last eight bytes (big-endian float64) hold the
+ * requested generation on upload. The server rejects stale generations and
+ * replaces the field with its reception time in epoch milliseconds.
+ * No audio samples or device ids.
+ * The same frames stream to guests over GET /jam/visualizer. Zero time clears
+ * a receiver's buffer on source changes. Frames are disposable, never stored.
+ */
+export type VisualizerFrame = Uint8Array | ArrayBuffer
+export type VisualizerDemand = { generation: number; entryId: string } | null
+
 /** socket.io event maps. Use these to type both ends. */
 export interface ClientToServerEvents {
+  'visualizer:subscribe': (enabled: boolean) => void
+  'visualizer:source': (available: boolean) => void
+  'visualizer:frame': (frame: VisualizerFrame) => void
   'session:hello': (hello: SessionHello, ack: (reply: SessionHelloAck) => void) => void
   'time:sync': (clientTime: number, ack: (reply: { clientTime: number; serverTime: number }) => void) => void
   'session:command': (envelope: CommandEnvelope, ack: (reply: CommandAck) => void) => void
@@ -965,6 +983,9 @@ export interface ClientToServerEvents {
  * shared session's to everyone else.
  */
 export interface ServerToClientEvents {
+  /** Only the active device, while playing and another screen is watching. */
+  'visualizer:demand': (request: VisualizerDemand) => void
+  'visualizer:frame': (frame: VisualizerFrame) => void
   'session:handoffPrepare': (request: SessionHandoffPrepare) => void
   /** Sent to the receiver after the state on success, or to discard its silent player on failure. */
   'session:handoffEnd': (request: { id: string }) => void

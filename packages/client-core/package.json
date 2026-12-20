@@ -23,6 +23,11 @@
       "import": "./dist/external/index.js",
       "default": "./dist/external/index.js"
     },
+    "./fft": {
+      "types": "./dist/fft.d.ts",
+      "import": "./dist/fft.js",
+      "default": "./dist/fft.js"
+    },
     "./socket": {
       "types": "./dist/socket.d.ts",
       "import": "./dist/socket.js",
