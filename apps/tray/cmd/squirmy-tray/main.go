@@ -138,7 +138,7 @@ func main() {
 	}()
 
 	go func() {
-		if err := sup.Start(sigCtx); err != nil && !errors.Is(err, context.Canceled) {
+		if err := sup.Start(sigCtx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, supervisor.ErrClosed) {
 			sup.Logs().Append("tray", fmt.Sprintf("startup error: %v", err))
 		}
 	}()
@@ -157,8 +157,14 @@ func main() {
 		shutdownOnce.Do(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			_ = uiServer.Close(ctx)
+			// Stop managed processes (relay, Node, adapters, embedded Postgres)
+			// before closing the Control UI HTTP server: an open /api/events SSE
+			// tab keeps http.Server.Shutdown waiting until its deadline, which
+			// would otherwise starve Postgres teardown on SIGTERM / launchd stop.
 			sup.Close(ctx)
+			uiCtx, uiCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer uiCancel()
+			_ = uiServer.Close(uiCtx)
 		})
 	}
 	// On macOS, fyne.io/systray's Quit stops NSApp without firing

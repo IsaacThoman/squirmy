@@ -182,6 +182,20 @@ func (m *Manager) Start(ctx context.Context) error {
 	cmd := exec.Command(bundle.Postgres, args...)
 	cmd.Env = pgEnv(bundle, os.Environ())
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	cleanupToken, err := configureRestrictedToken(cmd, m.logger)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cleanupToken != nil {
+			cleanupToken()
+		}
+	}()
+
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("postgres stdout pipe: %w", err)
@@ -191,16 +205,9 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("postgres stderr pipe: %w", err)
 	}
 
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	cleanupToken, err := configureRestrictedToken(cmd, m.logger)
-	if err != nil {
-		return err
-	}
 	p, err := proc.Start(cmd)
 	cleanupToken()
+	cleanupToken = nil
 	if err != nil {
 		return fmt.Errorf("start postgres: %w", err)
 	}
