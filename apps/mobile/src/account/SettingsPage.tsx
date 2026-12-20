@@ -8,6 +8,7 @@ import {
 import { audioTierLabel, canFetch } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import {
   backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
@@ -27,6 +28,9 @@ import {
   outputButtonTapLabel, setOutputButtonActions, useOutputButtonActions,
 } from '../player/outputButtonActions';
 import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
+import {
+  setAmbientBackdrop, setLandscapeVisualizer, setVisualizerMode, useVisualizerSettings,
+} from '../player/visualizerSettings';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
 import { StorageSection } from '../streamingCache/StorageSection';
@@ -45,7 +49,7 @@ import { serviceNames } from './scrobbling';
 import {
   adaptiveQualityNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationSummary, normalizationTarget,
   openListenBrainzSettings, privacySummary, qualityOptions, scrobbleDetail, scrobbleFooter, scrobblingSummary, shareActivityNote, shareNowPlayingNote,
-  streamingQualitySummary, targetNote, targetOptions, useSettingsScreen,
+  streamingQualitySummary, targetNote, targetOptions, useSettingsScreen, visualizerModeOptions, visualizerNote,
 } from './settings';
 
 /*
@@ -301,6 +305,8 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const { state } = useAccount();
   const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
   const backdropStyle = useBackdropStyle();
+  const visualizer = useVisualizerSettings();
+  const isPhone = Platform.OS === 'ios' && !Platform.isPad && !Platform.isTV;
   const showTransportModes = useShowTransportModes();
   const outputButtonActions = useOutputButtonActions();
   const tabBarMinimizes = useTabBarMinimizes();
@@ -316,6 +322,16 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
         <Text>{backdropVibrantLabel}</Text>
       </Toggle>}
     </Section>}
+    <Section title="Visualizer" footer={<Footer>{visualizerNote(isPhone)}</Footer>}>
+      <SheetPickerRow label="Visualizer Mode" value={visualizer.mode} options={visualizerModeOptions}
+        onChange={setVisualizerMode} />
+      <Toggle isOn={visualizer.ambientBackdrop} onIsOnChange={setAmbientBackdrop} modifiers={toggle}>
+        <Text>Liquid Aura Backdrop</Text>
+      </Toggle>
+      {isPhone && <Toggle isOn={visualizer.landscapeVisualizer} onIsOnChange={setLandscapeVisualizer} modifiers={toggle}>
+        <Text>Landscape Desk Visualizer</Text>
+      </Toggle>}
+    </Section>
     <Section title="Now Playing" footer={<Footer>{transportModesNote}</Footer>}>
       <Toggle isOn={showTransportModes} onIsOnChange={setShowTransportModes} modifiers={toggle}>
         <Text>{transportModesLabel}</Text>

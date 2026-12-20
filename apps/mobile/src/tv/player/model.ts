@@ -1,5 +1,6 @@
-import { contextLabel } from '@squirmy/client-core';
-import type { PlaybackContext, QueueEntry, SessionQueue, SessionState } from '@squirmy/contracts';
+import { contextLabel, formatGain, formatSampleRate, streamFormat } from '@squirmy/client-core';
+import type { PlaybackContext, QueueEntry, SessionQueue, SessionState, SignalPath, TrackSonic } from '@squirmy/contracts';
+import { getVisualizerMode, VISUALIZER_MODES, type VisualizerModeId } from '@squirmy/visualizers';
 import { STILL_LOADING_LABEL } from '../../player/loading';
 import type { QueuePosition } from '../../player/session';
 
@@ -57,10 +58,10 @@ export function browsedOffset(slots: readonly Slot[], browsedId: string | null):
  * Whether the cover `offset` places from the song playing can take focus. With the queue shown,
  * the one in the middle and its neighbours can, as the system's music app allows; the ones further
  * out are cut off by the screen's edges until focus moves on. With neither panel only the song
- * playing is shown, and with the lyrics, focus stays on them and the controls.
+ * playing is shown; with the lyrics or the full-screen visualizer, the carousel hides or gives way.
  */
 export function canFocusCover(offset: number, centre: number, view: Panel = 'queue'): boolean {
-  if (view === 'lyrics') return false;
+  if (view === 'lyrics' || view === 'visualizer') return false;
   if (view === 'none') return offset === 0;
   return Math.abs(offset - centre) <= 1;
 }
@@ -185,12 +186,13 @@ export const idleAfterMs = 6000;
 export type Chrome = 'shown' | 'menu' | 'idle';
 
 /**
- * What Now Playing shows, chosen with the Lyrics and Queue buttons: the lyrics beside the cover,
- * the queue as covers from left to right, or neither (the song playing alone, in the middle).
+ * What Now Playing shows, chosen with the Visualizer, Lyrics and Queue buttons: the full-screen
+ * Metal visualizer, the lyrics beside the cover, the queue as covers from left to right, or
+ * neither (the song playing alone, in the middle).
  */
-export type Panel = 'none' | 'lyrics' | 'queue';
+export type Panel = 'none' | 'lyrics' | 'queue' | 'visualizer';
 
-/** The Lyrics and Queue buttons choose their view, and go back to neither when it is the one shown. */
+/** The Visualizer, Lyrics and Queue buttons choose their view, and go back to neither when it is the one shown. */
 export function togglePanel(open: Panel, pressed: Exclude<Panel, 'none'>): Panel {
   return open === pressed ? 'none' : pressed;
 }
@@ -198,4 +200,79 @@ export function togglePanel(open: Panel, pressed: Exclude<Panel, 'none'>): Panel
 /** Whether the controls may fade by themselves: only while music plays and nothing is wrong. */
 export function canIdle({ playing, failed }: { playing: boolean; failed: boolean }): boolean {
   return playing && !failed;
+}
+
+/** Smooth dimming behind overlays in visualizer mode so controls and lyrics stay legible. */
+export function visualizerOverlayDim({ chrome, showLyrics }: { chrome: Chrome; showLyrics: boolean }): number {
+  if (chrome === 'shown') return 0.42;
+  return showLyrics ? 0.34 : 0;
+}
+
+const modeSteps: Readonly<Record<string, -1 | 1>> = {
+  left: -1,
+  swipeLeft: -1,
+  right: 1,
+  swipeRight: 1,
+};
+
+/** Direction a Siri Remote event cycles visualizer modes, or null for any other event. */
+export function visualizerModeStep(eventType: string): -1 | 1 | null {
+  return modeSteps[eventType] ?? null;
+}
+
+/** Mode banner heading, e.g. "Feedback Warp · 2/6". */
+export function visualizerModeBannerTitle(mode: VisualizerModeId): string {
+  const info = getVisualizerMode(mode);
+  const index = Math.max(0, VISUALIZER_MODES.findIndex(item => item.id === mode));
+  return `${info.name} · ${index + 1}/${VISUALIZER_MODES.length}`;
+}
+
+export type StudioScopeReadout = {
+  /** Audio path pieces: codec, sample rate, bit depth, normalization. */
+  format: string[];
+  /** Sonic analysis pieces: BPM and musical key / Camelot. */
+  sonic: string[];
+  /** Output device name (when known) and DSP / telemetry source tag. */
+  sourceLabel: string;
+  deviceName: string | null;
+  liveSync: boolean;
+};
+
+/**
+ * Formatted monospace signal-path and sonic telemetry for the Studio Scope HUD.
+ */
+export function studioScopeReadout({ signal, sonic, deviceName, remote, liveTelemetry }: {
+  signal: SignalPath | null;
+  sonic: Pick<TrackSonic, 'bpm' | 'key' | 'camelot'> | null | undefined;
+  deviceName?: string | null;
+  remote: boolean;
+  liveTelemetry: boolean;
+}): StudioScopeReadout {
+  const codec = streamFormat(signal)?.label ?? null;
+  const sampleRate = signal?.delivery.sampleRate ?? (!signal?.delivery.transcoded ? signal?.source?.sampleRate : null) ?? null;
+  const bitDepth = signal?.delivery.bitDepth ?? (!signal?.delivery.transcoded ? signal?.source?.bitDepth : null) ?? null;
+  const norm = signal?.normalization;
+  const normLabel = norm?.applied && norm.gainDb !== null ? `NORM ${formatGain(norm.gainDb)}` : null;
+
+  const format = [
+    codec,
+    sampleRate ? formatSampleRate(sampleRate) : null,
+    bitDepth ? `${bitDepth}-bit` : null,
+    normLabel,
+  ].filter((part): part is string => Boolean(part));
+
+  const bpmLabel = sonic?.bpm != null ? `${Math.round(sonic.bpm)} BPM` : null;
+  const keyLabel = sonic?.camelot
+    ? (sonic.key ? `${sonic.camelot} · ${sonic.key}` : sonic.camelot)
+    : sonic?.key ?? null;
+  const sonicParts = [bpmLabel, keyLabel].filter((part): part is string => Boolean(part));
+
+  const sourceLabel = liveTelemetry ? 'LIVE SYNC' : remote ? 'BEAT GRID' : 'LIVE DSP';
+  return {
+    format,
+    sonic: sonicParts,
+    sourceLabel,
+    deviceName: deviceName?.trim() ? deviceName.trim() : null,
+    liveSync: liveTelemetry,
+  };
 }

@@ -2,7 +2,7 @@ import type { ScrobbleService, UserSettings } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { chooseEqualizer, defaultEqualizer, equalizerChoices, equalizerCurve, equalizerLabel } from '../player/engine/equalizer';
 import {
-  canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue,
+  ambientBackdropNote, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, visualizerModeNote,
 } from './settingsModel';
 
 const normalization = [{ value: 'auto', label: 'Automatic' }, { value: 'off', label: 'Off' }] as const;
@@ -81,7 +81,13 @@ describe('isChoice', () => {
     expect(isDeviceChoice('equalizer')).toBe(true);
     expect(isDeviceChoice('crossfade')).toBe(true);
     expect(isDeviceChoice('idleReturn')).toBe(true);
+    expect(isDeviceChoice('visualizer')).toBe(true);
     expect(isDeviceChoice('quality')).toBe(false);
+  });
+
+  it('describes visualizer mode and ambient backdrop settings', () => {
+    expect(visualizerModeNote({ name: 'Liquid Aura', description: 'Fluid silk.' })).toContain('Liquid Aura: Fluid silk.');
+    expect(ambientBackdropNote).toContain('live GPU fluid silk');
   });
 });
 

@@ -1,11 +1,18 @@
+import { getVisualizerMode, VISUALIZER_MODES, type VisualizerModeId } from '@squirmy/visualizers';
 import { useRouter } from 'expo-router';
+import { useRef, useState, type ComponentRef } from 'react';
+import type { View } from 'react-native';
 import { audioFormatRules, audioFormatSummary } from '../audioFormats';
 import { closeSheet } from '../closeSheet';
+import { DropdownMenu, haptics, ListItem, MenuAnchor, useM3Colors, type ListItemProps } from '../material';
 import { useCrossfadeAvailable, useEqualizerAvailable } from '../playback';
 import { crossfadeOptions } from '../player/engine/crossfade';
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting } from '../player/engine/output';
 import { setShowTransportModes, useShowTransportModes } from '../player/transportModes';
+import {
+  setAmbientBackdrop, setLandscapeVisualizer, setVisualizerMode, useVisualizerSettings,
+} from '../player/visualizerSettings';
 import { useAccount } from './AccountProvider';
 import { ActionItem, NavigationItem, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
 import { normalizationSummary, privacySummary, scrobblingSummary, streamingQualitySummary, useSettingsScreen } from './settings';
@@ -29,6 +36,7 @@ export function SettingsScreen() {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
   const showTransportModes = useShowTransportModes();
+  const visualizer = useVisualizerSettings();
   const scrobblingValue = scrobblingSummary([screen.listenBrainz, screen.lastFm], screen.scrobbleEnabled, Boolean(screen.scrobblingFailure), screen.scrobblingLoaded);
   const showPlayback = Boolean(settings || equalizerAvailable || crossfadeAvailable);
   const accountError = screen.errors.privacy ?? screen.errors.listenbrainz ?? screen.errors.lastfm;
@@ -57,6 +65,11 @@ export function SettingsScreen() {
     <SettingsSection title="Now Playing">
       <SwitchItem headline="Show shuffle and repeat" icon="shuffle" supporting="On Now Playing beside previous and next"
         value={showTransportModes} onChange={setShowTransportModes} />
+      <VisualizerModeItem value={visualizer.mode} onChange={setVisualizerMode} />
+      <SwitchItem headline="Liquid Aura backdrop" icon="sparkles" supporting="Animate the cover palette behind Now Playing"
+        value={visualizer.ambientBackdrop} onChange={setAmbientBackdrop} />
+      <SwitchItem headline="Landscape desk visualizer" icon="iphone" supporting="Open full-screen visualizer when rotating sideways"
+        value={visualizer.landscapeVisualizer} onChange={setLandscapeVisualizer} />
     </SettingsSection>
 
     <SettingsSection title="General" error={screen.errors.library}>
@@ -80,4 +93,44 @@ export function SettingsScreen() {
       <ActionItem headline="Delete account" icon="trash" destructive onPress={() => router.push('/delete-account')} />
     </SettingsSection>}
   </SettingsPage>;
+}
+
+/** Material 3 anchored dropdown selector for the active full-screen visualizer mode. */
+function VisualizerModeItem({ value, onChange, segment }: {
+  value: VisualizerModeId;
+  onChange: (mode: VisualizerModeId) => void;
+  segment?: ListItemProps['segment'];
+}) {
+  const colors = useM3Colors();
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const [open, setOpen] = useState(false);
+  const current = getVisualizerMode(value);
+  return <>
+    <MenuAnchor anchorRef={anchor}>
+      <ListItem
+        headline="Visualizer mode"
+        headlineLines={0}
+        supporting={current.name}
+        segment={segment}
+        leading={{ icon: 'waveform', color: colors.onSurfaceVariant }}
+        accessibilityLabel={`Visualizer mode, ${current.name}`}
+        accessibilityHint="Opens the visualizer modes"
+        onPress={() => { haptics.segmentTick(); setOpen(true); }}
+      />
+    </MenuAnchor>
+    <DropdownMenu
+      anchor={anchor}
+      visible={open}
+      onDismiss={() => setOpen(false)}
+      matchAnchorWidth
+      entries={VISUALIZER_MODES.map(mode => ({
+        title: mode.name,
+        selected: mode.id === value,
+        onPress: () => {
+          if (mode.id !== value) haptics.segmentTick();
+          onChange(mode.id);
+        },
+      }))}
+    />
+  </>;
 }

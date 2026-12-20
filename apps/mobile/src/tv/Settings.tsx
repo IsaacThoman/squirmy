@@ -1,4 +1,5 @@
 import type { ScrobbleService } from '@squirmy/contracts';
+import { getVisualizerMode, isVisualizerMode, VISUALIZER_MODES } from '@squirmy/visualizers';
 import Constants from 'expo-constants';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -18,14 +19,15 @@ import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } 
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { chooseEqualizer, equalizerChoices, equalizerLabel, equalizerNote } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
+import { setAmbientBackdrop, setVisualizerMode, useVisualizerSettings } from '../player/visualizerSettings';
 import { cacheNote, limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
 import { Focusable } from './Focusable';
 import { Menu, type MenuAction } from './Menu';
 import { Backdrop, PageState, QueryPageState } from './Page';
 import {
-  canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, tvQualityNote,
-  type Choice, type DeviceChoice,
+  ambientBackdropLabel, ambientBackdropNote, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, tvQualityNote,
+  visualizerModeLabel, visualizerModeNote, type Choice, type DeviceChoice,
 } from './settingsModel';
 import { colors, tv, type } from './theme';
 import { idleReturnLabel, idleReturnNote, idleReturnOptions, useIdleReturnSetting } from './idleReturn';
@@ -125,6 +127,8 @@ export function TvSettingsScreen() {
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   const [idleReturn] = useIdleReturnSetting();
+  const visualizer = useVisualizerSettings();
+  const activeVisualizerMode = getVisualizerMode(visualizer.mode);
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const { settings } = screen;
@@ -206,6 +210,10 @@ export function TvSettingsScreen() {
 
     {/* This Apple TV's own, so it is there whether or not the account's settings have loaded. */}
     <Section title="Now Playing">
+      <Row title={visualizerModeLabel} value={activeVisualizerMode.name} chevron note={visualizerModeNote(activeVisualizerMode)} onNote={setNote}
+        onPress={() => open('visualizer')} />
+      <Row title={ambientBackdropLabel} value={onOff(visualizer.ambientBackdrop)} note={ambientBackdropNote} onNote={setNote}
+        onPress={() => setAmbientBackdrop(!visualizer.ambientBackdrop)} />
       <Row title={idleReturnLabel} value={optionLabel(idleReturnOptions, idleReturn)} chevron note={idleReturnNote} onNote={setNote}
         onPress={() => open('idleReturn')} />
     </Section>
@@ -329,8 +337,8 @@ function TvCacheLimitScreen() {
 
 /**
  * A list of choices for a setting of this Apple TV's own: the equalizer's presets (the TV has
- * no band editor), the crossfade's length, or how long before Now Playing comes back. Choosing
- * one applies it at once and goes back.
+ * no band editor), the crossfade's length, the visualizer's mode, or how long before Now Playing
+ * comes back. Choosing one applies it at once and goes back.
  */
 function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
   const router = useRouter();
@@ -338,10 +346,24 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
   const profiles = useUserSettings().data?.equalizerProfiles;
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   const [idleReturn, setIdleReturn] = useIdleReturnSetting();
-  const spec = choice === 'idleReturn' ? {
+  const visualizer = useVisualizerSettings();
+  const [focusedNote, setFocusedNote] = useState<string | null>(null);
+  const spec: {
+    title: string;
+    note: string;
+    current: string;
+    options: readonly { value: string; label: string; note?: string }[];
+    choose: (value: string) => void;
+  } = choice === 'idleReturn' ? {
     title: idleReturnLabel, note: idleReturnNote, current: String(idleReturn),
     options: idleReturnOptions.map(option => ({ value: String(option.value), label: option.label })),
     choose: (value: string) => setIdleReturn(Number(value)),
+  } : choice === 'visualizer' ? {
+    title: visualizerModeLabel,
+    note: visualizerModeNote(getVisualizerMode(visualizer.mode)),
+    current: visualizer.mode,
+    options: VISUALIZER_MODES.map(preset => ({ value: preset.id, label: preset.name, note: preset.description })),
+    choose: (value: string) => { if (isVisualizerMode(value)) setVisualizerMode(value); },
   } : choice === 'equalizer'
     ? {
       title: 'Equalizer', note: equalizerNote, current: equalizer.profileId ?? equalizer.preset,
@@ -355,10 +377,11 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
       choose: (value: string) => setCrossfade(Number(value)),
     };
   const hasCurrent = spec.options.some(option => option.value === spec.current);
-  return <SettingsLayout title={spec.title} note={spec.note}>
+  return <SettingsLayout title={spec.title} note={focusedNote ?? spec.note}>
     <Section>
       {spec.options.map((option, index) => <Row key={option.value} title={option.label} checked={option.value === spec.current}
-        hasTVPreferredFocus={hasCurrent ? option.value === spec.current : index === 0} onNote={() => undefined}
+        note={option.note} hasTVPreferredFocus={hasCurrent ? option.value === spec.current : index === 0}
+        onNote={setFocusedNote}
         onPress={() => { spec.choose(option.value); if (router.canGoBack()) router.back(); }} />)}
     </Section>
   </SettingsLayout>;

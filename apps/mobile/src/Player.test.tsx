@@ -122,6 +122,11 @@ vi.mock('./player/WavyScrubber', () => ({
   },
 }));
 vi.mock('./player/PlaybackSheets', () => ({ PlaybackSpeedSheet: () => null, SleepTimerSheet: () => null, speedLabel: () => '1×' }));
+vi.mock('./player/VisualizerModal', () => ({
+  AmbientVisualizerBackdrop: () => null,
+  AutoLandscapeVisualizerWatcher: () => null,
+  VisualizerModal: () => null,
+}));
 vi.mock('./player/useCurrentTrackHeart', () => ({ useCurrentTrackHeart: () => ({ heart: { icon: 'heart', selected: false, label: 'Like', failed: false }, toggle: vi.fn() }) }));
 vi.mock('./player/SwipeStrip', () => ({ useSkipSwipe: () => ({ gesture: {} }) }));
 vi.mock('./material', () => {

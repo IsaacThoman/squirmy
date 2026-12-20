@@ -586,6 +586,30 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const stopFollowing = client.subscribe(followPlaying);
       const stopFollowingEngine = engine.subscribe(followPlaying);
 
+      // Push live 48-byte binary telemetry frames only when a remote or Listen Together watcher demands them.
+      let demandActive = false;
+      let telemetrySub: { remove(): void } | null = null;
+      const syncTelemetryDemand = () => {
+        const { isActiveDevice, session, connection } = client.getSnapshot();
+        const shouldStream = demandActive && connection === 'online' && isActiveDevice && session.playing;
+        if (shouldStream && !telemetrySub && NativeAudio?.setVisualizerTelemetryDemand) {
+          telemetrySub = NativeAudio.addListener('onVisualizerFrame', ({ data }) => {
+            const bytes = decodeBase64Bytes(data);
+            if (bytes) client.sendVisualizerFrame(bytes);
+          });
+          NativeAudio.setVisualizerTelemetryDemand(true, client.serverNow() - Date.now());
+        } else if (!shouldStream && telemetrySub) {
+          telemetrySub.remove();
+          telemetrySub = null;
+          NativeAudio?.setVisualizerTelemetryDemand?.(false, 0);
+        }
+      };
+      const stopTelemetryDemand = client.onVisualizerDemand?.(active => {
+        demandActive = active;
+        syncTelemetryDemand();
+      }) ?? (() => undefined);
+      const stopTelemetrySession = client.subscribe(syncTelemetryDemand);
+
       const android = engine.androidNowPlaying;
       android?.attachMediaSession(account);
       client.start();
@@ -603,6 +627,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         // opening it again offline finds the queue as it was.
         if (saveTimer !== undefined || external) save();
         appState.remove();
+        stopTelemetryDemand();
+        stopTelemetrySession();
+        if (telemetrySub) {
+          telemetrySub.remove();
+          telemetrySub = null;
+          NativeAudio?.setVisualizerTelemetryDemand?.(false, 0);
+        }
         stopFollowing();
         stopFollowingEngine();
         setPlayingHere(false);
@@ -1058,6 +1089,15 @@ export function useSessionRuntime() {
   }, [runtime]);
 }
 
+/** Remote visualizer telemetry bridge for native GPU views while another device is active. */
+export function useVisualizerRemoteBridge() {
+  const runtime = useContext(RuntimeContext);
+  return useMemo(() => runtime && {
+    watchVisualizer: (listener: (frame: ArrayBuffer | Uint8Array) => void) => runtime.client.watchVisualizer(listener),
+    serverOffsetMs: () => runtime.client.serverNow() - Date.now(),
+  }, [runtime]);
+}
+
 export type SettleRuntime = {
   client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'> & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
@@ -1444,4 +1484,34 @@ export function useCurrentDurationMs(): number {
   const albumId = useSessionValue(({ session }) => session.current?.albumId);
   const track = useTrack(trackId, albumId);
   return durationMs || track?.durationMs || 0;
+}
+
+const BASE64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < chars.length; i++) table[chars.charCodeAt(i)] = i;
+  return table;
+})();
+
+function decodeBase64Bytes(input: string): Uint8Array | null {
+  const clean = input.replace(/=+$/, '');
+  if (clean.length === 0 || clean.length % 4 === 1) return null;
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let pos = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = clean.charCodeAt(i);
+    const c1 = clean.charCodeAt(i + 1);
+    const c2 = i + 2 < clean.length ? clean.charCodeAt(i + 2) : -1;
+    const c3 = i + 3 < clean.length ? clean.charCodeAt(i + 3) : -1;
+    const v0 = c0 < 128 ? BASE64_LOOKUP[c0]! : -1;
+    const v1 = c1 < 128 ? BASE64_LOOKUP[c1]! : -1;
+    const v2 = c2 >= 0 ? (c2 < 128 ? BASE64_LOOKUP[c2]! : -1) : 0;
+    const v3 = c3 >= 0 ? (c3 < 128 ? BASE64_LOOKUP[c3]! : -1) : 0;
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+    const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    out[pos++] = (triple >> 16) & 0xff;
+    if (c2 >= 0) out[pos++] = (triple >> 8) & 0xff;
+    if (c3 >= 0) out[pos++] = triple & 0xff;
+  }
+  return out;
 }

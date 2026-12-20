@@ -2,6 +2,7 @@ import {
   isLastFmReturn, queryKeys, type DolbyAtmosMode, type NormalizationMode, type NormalizationTarget, type ScrobbleService, type ScrobblingStatus, type StreamQuality,
   type UpdateUserSettings, type UserSettings,
 } from '@squirmy/contracts';
+import { VISUALIZER_MODES, type VisualizerModeId } from '@squirmy/visualizers';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
@@ -41,6 +42,17 @@ export const qualityOptions: readonly { value: StreamQuality; label: string }[] 
   { value: 'high', label: 'High' },
   { value: 'data_saver', label: 'Data Saver' },
 ];
+
+export const visualizerModeOptions: readonly { value: VisualizerModeId; label: string }[] = VISUALIZER_MODES.map(mode => ({
+  value: mode.id,
+  label: mode.name,
+}));
+
+export function visualizerNote(landscapeAvailable: boolean): string {
+  return landscapeAvailable
+    ? 'Liquid Aura Backdrop animates the cover palette behind Now Playing. Landscape Desk Visualizer opens full screen when you rotate sideways in Now Playing.'
+    : 'Liquid Aura Backdrop animates the cover palette behind Now Playing.';
+}
 
 /** Summary of Wi-Fi and cellular streaming quality for a Settings row, naming networks when they differ. */
 export function streamingQualitySummary(

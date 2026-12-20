@@ -18,6 +18,10 @@ const harness = vi.hoisted(() => ({
   createProfile: vi.fn(),
   crossfadeAvailable: true,
   push: vi.fn(),
+  visualizerSettings: { mode: 'liquid-aura' as string, ambientBackdrop: false, landscapeVisualizer: true, showLyrics: true },
+  setVisualizerMode: vi.fn(),
+  setAmbientBackdrop: vi.fn(),
+  setLandscapeVisualizer: vi.fn(),
   settingsScreen: {
     isAdmin: false,
     settings: null as Record<string, unknown> | null,
@@ -93,9 +97,18 @@ vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat',
   transportModesSupporting: 'Show shuffle and repeat controls on Now Playing', useShowTransportModes: () => false,
 }));
+vi.mock('../player/visualizerSettings', () => ({
+  useVisualizerSettings: () => harness.visualizerSettings,
+  setVisualizerMode: (...args: unknown[]) => harness.setVisualizerMode(...args),
+  setAmbientBackdrop: (...args: unknown[]) => harness.setAmbientBackdrop(...args),
+  setLandscapeVisualizer: (...args: unknown[]) => harness.setLandscapeVisualizer(...args),
+}));
 vi.mock('../material', () => ({
   Button: ({ label, onPress, disabled }: Props) => <button type="button" disabled={Boolean(disabled)} onClick={onPress as () => void}>{label as string}</button>,
   BottomSheet: ({ children }: Props) => <div role="dialog">{children}</div>,
+  DropdownMenu: ({ visible, entries }: { visible: boolean; entries: { title: string; onPress: () => void }[] }) =>
+    visible ? <div role="menu">{entries.map(entry => <button key={entry.title} type="button" role="menuitem" onClick={entry.onPress}>{entry.title}</button>)}</div> : null,
+  MenuAnchor: ({ children }: Props) => <div>{children}</div>,
   LoadingIndicator: () => <span role="progressbar" />,
   SegmentedButtons: ({ options, onChange }: { options: { key: string; label: string }[]; onChange: (key: string) => void }) =>
     options.map(option => <button key={option.key} onClick={() => onChange(option.key)}>{option.label}</button>),
@@ -147,7 +160,11 @@ vi.mock('./SettingsList', () => ({
   SettingsSection: ({ title, footer, error, children }: { title?: string; footer?: string | null; error?: string | null; children?: ReactNode }) => (
     <section aria-label={title}>{children}{error ? <p>{error}</p> : null}{footer ? <p>{footer}</p> : null}</section>
   ),
-  SwitchItem: ({ headline, supporting }: { headline: string; supporting?: string | null }) => <div><span>{headline}</span>{supporting && <span>{supporting}</span>}</div>,
+  SwitchItem: ({ headline, supporting, value, onChange }: { headline: string; supporting?: string | null; value?: boolean; onChange?: (next: boolean) => void }) => (
+    <button type="button" role="switch" aria-checked={Boolean(value)} onClick={() => onChange?.(!value)}>
+      <span>{headline}</span>{supporting && <span>{supporting}</span>}
+    </button>
+  ),
 }));
 vi.mock('./settings', async original => ({
   ...await original<typeof import('./settings')>(),
@@ -192,6 +209,10 @@ beforeEach(() => {
   harness.equalizerAvailable = true;
   harness.crossfadeAvailable = true;
   harness.push.mockReset();
+  harness.visualizerSettings = { mode: 'liquid-aura', ambientBackdrop: false, landscapeVisualizer: true, showLyrics: true };
+  harness.setVisualizerMode.mockReset();
+  harness.setAmbientBackdrop.mockReset();
+  harness.setLandscapeVisualizer.mockReset();
   harness.settingsScreen.isAdmin = true;
   harness.settingsScreen.settings = fullSettings;
   harness.settingsScreen.settingsFailure = null;
@@ -266,12 +287,23 @@ describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', 
     expect(screen.getByRole('button', { name: /Equalizer/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Crossfade/ })).toBeTruthy();
     expect(screen.getByText('Show shuffle and repeat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Visualizer mode.*Liquid Aura/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: /Liquid Aura backdrop/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: /Landscape desk visualizer/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Library/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Storage/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Scrobbling.*Off/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Privacy.*Not Sharing/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Passkeys/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Delete account' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Visualizer mode/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Studio Scope' }));
+    expect(harness.setVisualizerMode).toHaveBeenCalledWith('studio-scope');
+    fireEvent.click(screen.getByRole('switch', { name: /Liquid Aura backdrop/ }));
+    expect(harness.setAmbientBackdrop).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole('switch', { name: /Landscape desk visualizer/ }));
+    expect(harness.setLandscapeVisualizer).toHaveBeenCalledWith(false);
 
     fireEvent.click(screen.getByRole('button', { name: /Streaming quality/ }));
     expect(harness.push).toHaveBeenCalledWith('/settings/streaming-quality');

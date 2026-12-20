@@ -1,7 +1,7 @@
-import type { QueueEntry } from '@squirmy/contracts';
+import type { QueueEntry, SignalPath } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  browsedOffset, canFocusCover, canIdle, carouselSlots, carouselWindow, containerTitle, coverPick, elapsedLeft, queuePlace, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
+  browsedOffset, canFocusCover, canIdle, carouselSlots, carouselWindow, containerTitle, coverPick, elapsedLeft, queuePlace, progressOf, seekStep, slideFrom, statusLine, steppedPosition, studioScopeReadout, togglePanel, visualizerModeBannerTitle, visualizerModeStep, visualizerOverlayDim,
 } from './model';
 
 const entry = (id: string): QueueEntry => ({ id, trackId: `t-${id}`, albumId: null, durationMs: 1000, state: 'ready' });
@@ -46,9 +46,10 @@ describe('browsing the carousel', () => {
     expect([2, 3, 4, 5].map(offset => canFocusCover(offset, 4))).toEqual([false, true, true, true]);
   });
 
-  it('lets focus reach only the song playing without the queue, and no cover beside the lyrics', () => {
+  it('lets focus reach only the song playing without the queue, and no cover beside the lyrics or visualizer', () => {
     expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'none'))).toEqual([false, true, false]);
     expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'lyrics'))).toEqual([false, false, false]);
+    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'visualizer'))).toEqual([false, false, false]);
   });
 
   it('places a cover ahead among the songs queued by hand, the rest of the context, then the suggestions', () => {
@@ -143,6 +144,9 @@ describe('panels and idling', () => {
   it('opens a panel, switches to the other, and closes the one open', () => {
     expect(togglePanel('none', 'lyrics')).toBe('lyrics');
     expect(togglePanel('lyrics', 'queue')).toBe('queue');
+    expect(togglePanel('queue', 'visualizer')).toBe('visualizer');
+    expect(togglePanel('visualizer', 'visualizer')).toBe('none');
+    expect(togglePanel('visualizer', 'lyrics')).toBe('lyrics');
     expect(togglePanel('queue', 'queue')).toBe('none');
   });
 
@@ -150,5 +154,82 @@ describe('panels and idling', () => {
     expect(canIdle({ playing: true, failed: false })).toBe(true);
     expect(canIdle({ playing: false, failed: false })).toBe(false);
     expect(canIdle({ playing: true, failed: true })).toBe(false);
+  });
+});
+
+describe('visualizer model helpers', () => {
+  it('dims the visualizer cleanly for controls or lyrics overlays', () => {
+    expect(visualizerOverlayDim({ chrome: 'shown', showLyrics: false })).toBe(0.42);
+    expect(visualizerOverlayDim({ chrome: 'shown', showLyrics: true })).toBe(0.42);
+    expect(visualizerOverlayDim({ chrome: 'idle', showLyrics: true })).toBe(0.34);
+    expect(visualizerOverlayDim({ chrome: 'menu', showLyrics: true })).toBe(0.34);
+    expect(visualizerOverlayDim({ chrome: 'idle', showLyrics: false })).toBe(0);
+    expect(visualizerOverlayDim({ chrome: 'menu', showLyrics: false })).toBe(0);
+  });
+
+  it('maps left/right remote clicks and swipes to visualizer mode steps', () => {
+    expect(visualizerModeStep('right')).toBe(1);
+    expect(visualizerModeStep('swipeRight')).toBe(1);
+    expect(visualizerModeStep('left')).toBe(-1);
+    expect(visualizerModeStep('swipeLeft')).toBe(-1);
+    expect(visualizerModeStep('up')).toBeNull();
+    expect(visualizerModeStep('select')).toBeNull();
+  });
+
+  it('formats the top-center mode banner heading with its index', () => {
+    expect(visualizerModeBannerTitle('liquid-aura')).toBe('Liquid Aura · 1/6');
+    expect(visualizerModeBannerTitle('feedback-warp')).toBe('Feedback Warp · 2/6');
+    expect(visualizerModeBannerTitle('cover-stage')).toBe('Cover Stage · 6/6');
+  });
+
+  it('formats the Studio Scope signal-path, sonic analysis and source tag', () => {
+    const flacSignal = {
+      trackId: 't1',
+      source: { codec: 'flac', container: 'flac', bitrate: 1_411_000, sampleRate: 96_000, bitDepth: 24, channels: 2, lossless: true },
+      delivery: { profile: 'original', transcoded: false, codec: 'flac', lossless: true, bitrate: 1_411_000, sampleRate: 96_000, bitDepth: 24 },
+      normalization: { mode: 'track', applied: 'track', gainDb: -4.2, targetLufs: -18 },
+    } as unknown as SignalPath;
+
+    expect(studioScopeReadout({
+      signal: flacSignal,
+      sonic: { bpm: 123.6, camelot: '8A', key: 'A minor' },
+      deviceName: 'Living Room Pi',
+      remote: true,
+      liveTelemetry: true,
+    })).toEqual({
+      format: ['FLAC', '96 kHz', '24-bit', 'NORM −4.2 dB'],
+      sonic: ['124 BPM', '8A · A minor'],
+      sourceLabel: 'LIVE SYNC',
+      deviceName: 'Living Room Pi',
+      liveSync: true,
+    });
+
+    expect(studioScopeReadout({
+      signal: null,
+      sonic: undefined,
+      deviceName: 'Apple TV',
+      remote: false,
+      liveTelemetry: false,
+    })).toEqual({
+      format: [],
+      sonic: [],
+      sourceLabel: 'LIVE DSP',
+      deviceName: 'Apple TV',
+      liveSync: false,
+    });
+
+    expect(studioScopeReadout({
+      signal: null,
+      sonic: { bpm: null, camelot: null, key: 'C major' },
+      deviceName: 'Phone',
+      remote: true,
+      liveTelemetry: false,
+    })).toEqual({
+      format: [],
+      sonic: ['C major'],
+      sourceLabel: 'BEAT GRID',
+      deviceName: 'Phone',
+      liveSync: false,
+    });
   });
 });

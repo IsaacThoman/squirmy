@@ -1,4 +1,5 @@
 import type { DolbyAtmosMode, NormalizationMode, NormalizationTarget, ScrobbleService, StreamQuality, UpdateUserSettings, UserSettings } from '@squirmy/contracts';
+import type { VisualizerModeInfo } from '@squirmy/visualizers';
 
 /** A setting chosen from a list, opened on its own page as the system's Settings does. */
 export type Choice = 'normalization' | 'target' | 'quality' | 'dolby-atmos';
@@ -75,11 +76,21 @@ export function isChoice(value: unknown): value is Choice {
 }
 
 /** A setting of this Apple TV's own, kept on it rather than in the account. */
-export type DeviceChoice = 'equalizer' | 'crossfade' | 'idleReturn';
+export type DeviceChoice = 'equalizer' | 'crossfade' | 'idleReturn' | 'visualizer';
 
 export function isDeviceChoice(value: unknown): value is DeviceChoice {
-  return value === 'equalizer' || value === 'crossfade' || value === 'idleReturn';
+  return value === 'equalizer' || value === 'crossfade' || value === 'idleReturn' || value === 'visualizer';
 }
+
+export const visualizerModeLabel = 'Visualizer Mode';
+
+export function visualizerModeNote(mode: Pick<VisualizerModeInfo, 'name' | 'description'>): string {
+  return `${mode.name}: ${mode.description} Swipe left or right on the Siri Remote while watching to switch modes. This setting belongs to this Apple TV.`;
+}
+
+export const ambientBackdropLabel = 'Liquid Aura Backdrop';
+
+export const ambientBackdropNote = 'Replace the turning cover colors behind Now Playing with live GPU fluid silk. Stands still under Reduce Motion. This setting belongs to this Apple TV.';
 
 /** The label of the chosen option, or nothing for a value this app doesn't know. */
 export function optionLabel<T extends string | number>(options: readonly Option<T>[], value: T): string {

@@ -22,6 +22,7 @@ type Props = { children?: ReactNode; [key: string]: unknown };
 
 const harness = vi.hoisted(() => ({
   fontScale: 1,
+  isPad: false,
   passkeysAvailable: false,
   supportsPasskeys: false,
   external: undefined as ExternalAccount | undefined,
@@ -36,6 +37,10 @@ const harness = vi.hoisted(() => ({
   outputButtonActionsAvailable: false,
   outputButtonActions: { tap: 'devices' as 'devices' | 'airplay' | 'none', longPress: 'airplay' as 'devices' | 'airplay' | 'none' },
   setOutputButtonActions: vi.fn(),
+  visualizerSettings: { mode: 'liquid-aura' as string, ambientBackdrop: false, landscapeVisualizer: true, showLyrics: true },
+  setVisualizerMode: vi.fn(),
+  setAmbientBackdrop: vi.fn(),
+  setLandscapeVisualizer: vi.fn(),
   tabBarMinimizeAvailable: false,
   mediaSuggestionsAvailable: false,
   watchPaired: false,
@@ -76,7 +81,11 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() },
-  Platform: { OS: 'ios', isTV: false },
+  Platform: {
+    OS: 'ios',
+    isTV: false,
+    get isPad() { return harness.isPad; },
+  },
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children }: Props) => <div>{children}</div>,
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: harness.fontScale, scale: 3 }),
@@ -175,6 +184,12 @@ vi.mock('../player/outputButtonActions', () => ({
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
 }));
+vi.mock('../player/visualizerSettings', () => ({
+  useVisualizerSettings: () => harness.visualizerSettings,
+  setVisualizerMode: (...args: unknown[]) => harness.setVisualizerMode(...args),
+  setAmbientBackdrop: (...args: unknown[]) => harness.setAmbientBackdrop(...args),
+  setLandscapeVisualizer: (...args: unknown[]) => harness.setLandscapeVisualizer(...args),
+}));
 vi.mock('../SheetUI', () => ({
   SheetPickerRow: ({ label, value, options, onChange }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (next: string) => void }) =>
     <label>{label}<select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
@@ -255,6 +270,7 @@ function wrap(node: ReactNode) {
 
 beforeEach(() => {
   harness.fontScale = 1;
+  harness.isPad = false;
   harness.passkeysAvailable = false;
   harness.supportsPasskeys = false;
   harness.external = undefined;
@@ -264,6 +280,10 @@ beforeEach(() => {
   harness.outputButtonActionsAvailable = false;
   harness.outputButtonActions = { tap: 'devices', longPress: 'airplay' };
   harness.setOutputButtonActions.mockReset();
+  harness.visualizerSettings = { mode: 'liquid-aura', ambientBackdrop: false, landscapeVisualizer: true, showLyrics: true };
+  harness.setVisualizerMode.mockReset();
+  harness.setAmbientBackdrop.mockReset();
+  harness.setLandscapeVisualizer.mockReset();
   harness.tabBarMinimizeAvailable = false;
   harness.mediaSuggestionsAvailable = false;
   harness.watchPaired = false;
@@ -667,6 +687,14 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
 
     const iface = wrap(<InterfaceSettingsPage />);
     expect(screen.getByText('Blur')).toBeTruthy();
+    expect(screen.getByLabelText('Visualizer')).toBeTruthy();
+    expect((screen.getByLabelText('Visualizer Mode') as HTMLSelectElement).value).toBe('liquid-aura');
+    fireEvent.change(screen.getByLabelText('Visualizer Mode'), { target: { value: 'studio-scope' } });
+    expect(harness.setVisualizerMode).toHaveBeenCalledWith('studio-scope');
+    fireEvent.click(screen.getByRole('switch', { name: 'Liquid Aura Backdrop' }));
+    expect(harness.setAmbientBackdrop).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole('switch', { name: 'Landscape Desk Visualizer' }));
+    expect(harness.setLandscapeVisualizer).toHaveBeenCalledWith(false);
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Now Playing Output Button')).toBeTruthy();
     expect((screen.getByLabelText('Tap') as HTMLSelectElement).value).toBe('devices');
@@ -680,6 +708,13 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
     expect(screen.getByText('Media Suggestions')).toBeTruthy();
     iface.unmount();
+
+    harness.isPad = true;
+    const ifaceIpad = wrap(<InterfaceSettingsPage />);
+    expect(screen.getByRole('switch', { name: 'Liquid Aura Backdrop' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Landscape Desk Visualizer' })).toBeNull();
+    ifaceIpad.unmount();
+    harness.isPad = false;
 
     harness.outputButtonActionsAvailable = false;
     const ifaceUnavailable = wrap(<InterfaceSettingsPage />);

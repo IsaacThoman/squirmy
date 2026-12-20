@@ -34,6 +34,7 @@ import { useShowTransportModes } from './player/transportModes';
 import { useVolumeSlider } from './player/volume';
 import { PlayerSystemVolume } from './player/PlayerSystemVolume.ios';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
+import { AmbientVisualizerBackdrop, AutoLandscapeVisualizerWatcher, VisualizerModal } from './player/VisualizerModal';
 import { Icon } from './ui';
 import { StreamFormat } from './player/StreamFormat.ios';
 import NowPlayingModule, { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
@@ -145,6 +146,21 @@ function NowPlaying() {
   const { motion, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
   const [seenQueue, setSeenQueue] = useState(false);
+  const [visualizerOpen, setVisualizerOpen] = useState(false);
+  const [visualizerByRotation, setVisualizerByRotation] = useState(false);
+  const openVisualizer = useCallback(() => {
+    selectionFeedback();
+    setVisualizerByRotation(false);
+    setVisualizerOpen(true);
+  }, []);
+  const openVisualizerByRotation = useCallback(() => {
+    setVisualizerByRotation(true);
+    setVisualizerOpen(true);
+  }, []);
+  const closeVisualizer = useCallback(() => {
+    setVisualizerOpen(false);
+    setVisualizerByRotation(false);
+  }, []);
   // Lyrics left to play untouched hide the transport and take the screen down to its bottom edge.
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
   const lyricsPage = useRef<LyricsHandle>(null);
@@ -543,6 +559,14 @@ function NowPlaying() {
       {/* Outside the panel, which is laid out again on every frame of the morph. */}
       <PrefetchAhead size={artSize} />
       <ArtworkPause scale={artScale} />
+      <AutoLandscapeVisualizerWatcher
+        enabled={Platform.OS === 'ios' && !Platform.isPad}
+        open={visualizerOpen}
+        openedByRotation={visualizerByRotation}
+        onOpenByRotation={openVisualizerByRotation}
+        onClose={closeVisualizer}
+      />
+      <VisualizerModal visible={visualizerOpen} track={track} onClose={closeVisualizer} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Glass tint="systemThinMaterial" animatedProps={glassProps} style={[StyleSheet.absoluteFill, glassStyle]} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
@@ -551,6 +575,7 @@ function NowPlaying() {
             * as in Dark: the text over them takes the dark artwork palette. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
             <ArtworkBackdrop artwork={artwork} dark />
+            <AmbientVisualizerBackdrop track={track} suppressed={visualizerOpen} overlayDim={page !== 'player' ? 0.35 : 0} />
           </Animated.View>
           {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
           <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
@@ -602,7 +627,8 @@ function NowPlaying() {
                       <Transport compact={smallScreen || (tablet && !large)} large={large}
                         tabletWidth={tabletTransport ? Math.max(348, shownArtSize + 48) : undefined}
                         rhythm={rhythm} page={page} onToggle={togglePage}
-                        onDevices={() => router.push('/devices')} />
+                        onDevices={() => router.push('/devices')}
+                        onVisualizer={openVisualizer} />
                     </Animated.View>
                   </GestureDetector>
                 </Animated.View>
@@ -917,7 +943,7 @@ function Scrubber({ large }: { large: boolean }) {
   );
 }
 
-function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevices }: {
+function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevices, onVisualizer }: {
   compact: boolean;
   /** A regular-width iPad's: larger buttons, times and volume glyphs. */
   large: boolean;
@@ -926,6 +952,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
   page: PlayerPage;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
+  onVisualizer: () => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -989,8 +1016,8 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
         </View>
         <Icon name="speaker.wave.3.fill" size={large ? 19 : 15} color={colors.muted} style={styles.volumeHigh} />
       </View>
-      <View style={[styles.footer, showModes && styles.footerWithModes, { paddingTop: rhythm.footerTop }]}>
-        <View style={styles.footerLeading}>
+      <View style={[styles.footer, { paddingTop: rhythm.footerTop }]}>
+        <View style={styles.footerSlot}>
           <PlayerButton icon="quote.bubble"
             label={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'}
             selected={page === 'lyrics'}
@@ -999,11 +1026,18 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
             color={colors.muted}
             onPress={() => onToggle('lyrics')} />
         </View>
-        <View style={[styles.output, { flexBasis: primary.width }]}>
+        <View style={styles.output}>
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
             anchorRef={deviceButton} {...outputButton} />
         </View>
-        <View style={styles.footerTrailing}>
+        <View style={styles.footerSlot}>
+          <PlayerButton icon="waveform"
+            label="Visualizer"
+            size={large ? 26 : 22}
+            color={colors.muted}
+            onPress={onVisualizer} />
+        </View>
+        <View style={styles.footerSlot}>
           <PlayerButton icon="list.bullet"
             label={page === 'queue' ? 'Hide queue' : 'Show queue'}
             selected={page === 'queue'}
@@ -1115,11 +1149,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   volumeLow: { marginLeft: -2, marginRight: 10 },
   volumeHigh: { marginLeft: 11, marginRight: -1 },
   volumeSlider: { flex: 1 },
-  // Mirror the four equal gaps around Previous, Play and Next. The output gets Play's width
-  // plus both inner gaps. Shuffle and Repeat each take 44 pt, extending 4 pt beyond the edge.
+  // Balanced four-control footer row: Lyrics, Output/Devices, Visualizer, Queue.
   footer: { flexDirection: 'row', alignItems: 'flex-start' },
-  footerWithModes: { marginHorizontal: 44 - 4 },
-  footerLeading: { flexGrow: 1, alignItems: 'flex-end' },
-  footerTrailing: { flexGrow: 1, alignItems: 'flex-start' },
-  output: { flexGrow: 2, minWidth: 0 },
+  footerSlot: { flex: 1, alignItems: 'center' },
+  output: { flex: 1.4, minWidth: 56 },
 }));

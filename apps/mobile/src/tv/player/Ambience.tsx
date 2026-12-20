@@ -1,4 +1,4 @@
-import type { Artwork } from '@squirmy/contracts';
+import type { Artwork, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { useIsFocused } from 'expo-router';
 import { memo, useEffect, useMemo, useRef } from 'react';
@@ -7,7 +7,9 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { backdropColor } from '@squirmy/client-core';
 import { backdropImage } from '../../backdrop';
 import { fallbackTint } from '../../data/color';
+import { VisualizerSurface } from '../../native/VisualizerSurface';
 import { useIsPlaying } from '../../playback';
+import { useVisualizerSettings } from '../../player/visualizerSettings';
 
 /** Wider than the screen's diagonal, so a turned layer always covers its corners. */
 const layer = 2400;
@@ -24,8 +26,20 @@ const fadeMs = 900;
  * directions; they stand still while it is paused, under Reduce Motion, and while Now Playing
  * is not on screen (the tab stays mounted), and go on from where they were. The turning is two
  * transforms on the native driver: nothing is redrawn while it moves.
+ *
+ * When Liquid Aura Backdrop is enabled (and Reduce Motion is off), the rotating ThumbHash layers
+ * give way to the live GPU Liquid Aura shader over the same flat cover base.
  */
-export const Ambience = memo(function Ambience({ artwork }: { artwork: Artwork | null | undefined }) {
+export const Ambience = memo(function Ambience({
+  artwork,
+  track,
+  active = true,
+}: {
+  artwork: Artwork | null | undefined;
+  track?: TrackSummary | undefined;
+  /** False while a full-screen visualizer owns the stage, avoiding two concurrent GPU surfaces. */
+  active?: boolean;
+}) {
   const tint = artwork?.color ?? fallbackTint;
   const thumbhash = artwork?.thumbhash;
   const { color, uri } = useMemo(() => ({
@@ -37,7 +51,9 @@ export const Ambience = memo(function Ambience({ artwork }: { artwork: Artwork |
   const onScreen = useIsFocused();
   const playing = useIsPlaying();
   const reduceMotion = useReducedMotion();
-  const moving = onScreen && playing && !reduceMotion;
+  const { ambientBackdrop } = useVisualizerSettings();
+  const liveAura = active && ambientBackdrop && !reduceMotion && Boolean(track);
+  const moving = active && !liveAura && onScreen && playing && !reduceMotion;
   useEffect(() => {
     if (!moving) return;
     let running = true;
@@ -56,15 +72,17 @@ export const Ambience = memo(function Ambience({ artwork }: { artwork: Artwork |
   const forward = turn.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
   const back = turn.interpolate({ inputRange: [0, 1], outputRange: ['180deg', '-180deg'] });
   return <View pointerEvents="none" style={[styles.fill, { backgroundColor: color }]}>
-    {uri && <>
-      <Animated.View style={[styles.layer, { transform: [{ rotate: forward }, { scale: 1.1 }] }]}>
-        <Image source={{ uri }} contentFit="cover" transition={fadeMs} accessible={false} style={StyleSheet.absoluteFill} />
-      </Animated.View>
-      {/* Both layers stay under the ceiling, so what shows through one of the other does too. */}
-      <Animated.View style={[styles.layer, styles.second, { transform: [{ rotate: back }, { scaleX: -1 }] }]}>
-        <Image source={{ uri }} contentFit="cover" transition={fadeMs} accessible={false} style={StyleSheet.absoluteFill} />
-      </Animated.View>
-    </>}
+    {liveAura && track
+      ? <VisualizerSurface mode="liquid-aura" track={track} visible={onScreen} ambient />
+      : uri && <>
+        <Animated.View style={[styles.layer, { transform: [{ rotate: forward }, { scale: 1.1 }] }]}>
+          <Image source={{ uri }} contentFit="cover" transition={fadeMs} accessible={false} style={StyleSheet.absoluteFill} />
+        </Animated.View>
+        {/* Both layers stay under the ceiling, so what shows through one of the other does too. */}
+        <Animated.View style={[styles.layer, styles.second, { transform: [{ rotate: back }, { scaleX: -1 }] }]}>
+          <Image source={{ uri }} contentFit="cover" transition={fadeMs} accessible={false} style={StyleSheet.absoluteFill} />
+        </Animated.View>
+      </>}
   </View>;
 });
 

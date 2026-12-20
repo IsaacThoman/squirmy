@@ -24,9 +24,11 @@ export type ChromeMotion = {
  * The controls of Now Playing come and go as the system's music app's do. After `idleAfterMs`
  * without a press while `idle` is allowed (music playing), everything but the covers and titles
  * fades and the covers settle lower; Menu hides the controls but leaves the scrubber. Any press
- * brings everything back, and that press does nothing else (`awake`). All of it on the native driver.
+ * brings everything back, and that press does nothing else (`awake`), unless `ignoreWake` claims
+ * that event while chrome is hidden (such as left/right mode cycling in the visualizer). All of it
+ * on the native driver.
  */
-export function useChrome(active: boolean, idle: boolean): ChromeMotion {
+export function useChrome(active: boolean, idle: boolean, ignoreWake?: (eventType: string) => boolean): ChromeMotion {
   const [chrome, setChrome] = useState<Chrome>('shown');
   const controls = useRef(new Animated.Value(1)).current;
   const scrubber = useRef(new Animated.Value(1)).current;
@@ -39,6 +41,8 @@ export function useChrome(active: boolean, idle: boolean): ChromeMotion {
   activeRef.current = active;
   const allowed = useRef(canIdle);
   allowed.current = canIdle;
+  const ignoreWakeRef = useRef(ignoreWake);
+  ignoreWakeRef.current = ignoreWake;
 
   const show = useCallback((next: Chrome) => {
     if (now.current === next) return;
@@ -69,7 +73,9 @@ export function useChrome(active: boolean, idle: boolean): ChromeMotion {
   // Menu is the one press that does not bring them back: its first press is what hides them.
   useTVEventHandler(useCallback((event: TVRemoteEvent) => {
     if (!activeRef.current) return;
-    if (event.eventType !== 'menu') wake();
+    if (event.eventType === 'menu') return;
+    if (now.current !== 'shown' && ignoreWakeRef.current?.(event.eventType)) return;
+    wake();
   }, [wake]));
 
   // Paused, or with the queue open, the controls come back and stay; playing again starts the count.

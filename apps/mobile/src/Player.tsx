@@ -44,6 +44,7 @@ import QueuePage from './player/QueuePage';
 import { PlayPauseButton } from './player/PlayPauseButton';
 import { WavyScrubber } from './player/WavyScrubber';
 import { PlaybackSpeedSheet, SleepTimerSheet, speedLabel } from './player/PlaybackSheets';
+import { AmbientVisualizerBackdrop, AutoLandscapeVisualizerWatcher, VisualizerModal } from './player/VisualizerModal';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock } from './player/clock';
@@ -173,6 +174,21 @@ function NowPlaying() {
   const [page, setPage] = useState<PlayerPage>('player');
   const [seenQueue, setSeenQueue] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
+  const [visualizerOpen, setVisualizerOpen] = useState(false);
+  const [visualizerByRotation, setVisualizerByRotation] = useState(false);
+  const openVisualizer = useCallback(() => {
+    haptics.segmentTick();
+    setVisualizerByRotation(false);
+    setVisualizerOpen(true);
+  }, []);
+  const openVisualizerByRotation = useCallback(() => {
+    setVisualizerByRotation(true);
+    setVisualizerOpen(true);
+  }, []);
+  const closeVisualizer = useCallback(() => {
+    setVisualizerOpen(false);
+    setVisualizerByRotation(false);
+  }, []);
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
   // The song's row over the lyrics and the queue: the lyrics run up under it.
   const [songRowHeight, setSongRowHeight] = useState(0);
@@ -472,17 +488,26 @@ function NowPlaying() {
   return (
     <Overlay onPageBack={page === 'player' ? null : () => setPage('player')}>
       <PrefetchAhead size={artSize} />
+      <AutoLandscapeVisualizerWatcher
+        enabled
+        open={visualizerOpen}
+        openedByRotation={visualizerByRotation}
+        onOpenByRotation={openVisualizerByRotation}
+        onClose={closeVisualizer}
+      />
+      <VisualizerModal visible={visualizerOpen} track={track} onClose={closeVisualizer} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
           {/* Everything on the page takes the cover's scheme; the mini-player it grows out of keeps the app's. */}
           <ContentScheme artwork={artwork}><BackdropContext value={shownBackdrop}>
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
               <Backdrop backdrop={shownBackdrop} />
+              <AmbientVisualizerBackdrop track={track} suppressed={visualizerOpen} lightMode={!dark} overlayDim={page !== 'player' ? 0.35 : 0} />
             </Animated.View>
             <Animated.View {...layerAccess(sheet === null)} style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
               <GestureDetector gesture={topBarDismiss}>
                 <Animated.View style={[styles.topBar, topBarStyle]}>
-                  <TopBar onCollapse={close} onSheet={setSheet} settled={settled} title={title} artist={track?.artistCredit} />
+                  <TopBar onCollapse={close} onSheet={setSheet} onVisualizer={openVisualizer} settled={settled} title={title} artist={track?.artistCredit} />
                 </Animated.View>
               </GestureDetector>
               <View style={styles.stage}>
@@ -596,9 +621,9 @@ function BackdropFill({ backdrop }: { backdrop: BackdropColors }) {
   </>;
 }
 
-/** Collapse, where the music plays from, and the sleep timer and speed, which iOS keeps in its ⋯ menu. */
-const TopBar = memo(function TopBar({ onCollapse, onSheet, settled, title, artist }: {
-  onCollapse: () => void; onSheet: (sheet: Sheet) => void; settled: boolean; title: string; artist?: string;
+/** Collapse, where the music plays from, and the visualizer, speed and sleep timer. */
+const TopBar = memo(function TopBar({ onCollapse, onSheet, onVisualizer, settled, title, artist }: {
+  onCollapse: () => void; onSheet: (sheet: Sheet) => void; onVisualizer: () => void; settled: boolean; title: string; artist?: string;
 }) {
   const colors = useM3Colors();
   const { context } = usePlaybackModes();
@@ -621,6 +646,7 @@ const TopBar = memo(function TopBar({ onCollapse, onSheet, settled, title, artis
       </>}
     </View>
     <View style={styles.topActions}>
+      <IconButton icon="waveform" accessibilityLabel="Visualizer" onPress={onVisualizer} color={colors.onSurfaceVariant} />
       {speed.available && (rate !== 1
         ? <Button size="xs" variant="tonal" label={speedLabel(rate)} accessibilityLabel={`Playback speed, ${rate} times`}
           onPress={() => onSheet('speed')} />
