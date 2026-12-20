@@ -5,7 +5,7 @@ import {
   DEFAULT_EQUALIZER, EQ_BANDS, EQ_PRESETS, eqGains, equalizerCurve, FLAT, isFlatParametric, parseEqualizer, preampDb, resolvePreampDb,
   type EqualizerCurve,
 } from './equalizer'
-import { EngineOutput, OutputChain } from './output'
+import { EngineOutput, OutputChain, STEREO_ANALYSER_FFT_SIZE } from './output'
 
 type Event = [kind: string, value: number, at: number]
 
@@ -22,12 +22,25 @@ class FakeParam {
 
 class FakeNode {
   readonly outputs = new Set<FakeNode>()
+  readonly channelOutputs = new Map<number, Set<FakeNode>>()
   readonly name: string
   constructor(name: string) { this.name = name }
-  connect(next: FakeNode) { this.outputs.add(next); return next }
+  connect(next: FakeNode, output?: number) {
+    this.outputs.add(next)
+    if (output !== undefined) {
+      if (!this.channelOutputs.has(output)) this.channelOutputs.set(output, new Set())
+      this.channelOutputs.get(output)!.add(next)
+    }
+    return next
+  }
   disconnect(next?: FakeNode) {
-    if (next) this.outputs.delete(next)
-    else this.outputs.clear()
+    if (next) {
+      this.outputs.delete(next)
+      for (const set of this.channelOutputs.values()) set.delete(next)
+    } else {
+      this.outputs.clear()
+      this.channelOutputs.clear()
+    }
   }
 }
 
@@ -57,10 +70,20 @@ class FakeAnalyser extends FakeNode {
   smoothingTimeConstant = 0.8
 }
 
+class FakeSplitter extends FakeNode {
+  readonly channelCount: number
+  constructor(name: string, channels: number) {
+    super(name)
+    this.channelCount = channels
+  }
+}
+
 class FakeContext {
   currentTime = 5
   sampleRate = 48_000
   analyser: FakeAnalyser | null = null
+  readonly analysers: FakeAnalyser[] = []
+  readonly splitters: FakeSplitter[] = []
   readonly destination = new FakeNode('destination')
   readonly gains: FakeGain[] = []
   readonly filters: FakeFilter[] = []
@@ -82,8 +105,15 @@ class FakeContext {
     return node
   }
   createAnalyser() {
-    this.analyser = new FakeAnalyser('analyser')
-    return this.analyser
+    const node = new FakeAnalyser(`analyser ${this.analysers.length}`)
+    this.analysers.push(node)
+    this.analyser = node
+    return node
+  }
+  createChannelSplitter(channels = 2) {
+    const node = new FakeSplitter(`splitter ${this.splitters.length}`, channels)
+    this.splitters.push(node)
+    return node
   }
 }
 
@@ -227,6 +257,58 @@ describe('OutputChain', () => {
     const without = new FakeContext() as Partial<FakeContext>
     delete without.setSinkId
     await expect(chainOn(without as FakeContext).setSink('speakers')).rejects.toThrow(/cannot choose/)
+  })
+
+  it('attaches stereo L/R analysers lazily on demand with ref counting and disconnects on final release', () => {
+    const context = new FakeContext()
+    const chain = chainOn(context, null)
+    const [, bus] = context.gains
+    // Default bus outputs are untouched until stereo analysers are acquired.
+    expect([...bus!.outputs]).toEqual([chain.analyser, context.destination])
+    expect(context.splitters).toHaveLength(0)
+
+    const first = chain.acquireStereoAnalysers()
+    expect(first).not.toBeNull()
+    expect(context.splitters).toHaveLength(1)
+    const splitter = context.splitters[0]!
+    expect(splitter.channelCount).toBe(2)
+    expect([...bus!.outputs]).toEqual([chain.analyser, context.destination, splitter])
+    expect((first!.left as unknown as FakeAnalyser).fftSize).toBe(STEREO_ANALYSER_FFT_SIZE)
+    expect((first!.left as unknown as FakeAnalyser).smoothingTimeConstant).toBe(0)
+    expect((first!.right as unknown as FakeAnalyser).fftSize).toBe(STEREO_ANALYSER_FFT_SIZE)
+    expect((first!.right as unknown as FakeAnalyser).smoothingTimeConstant).toBe(0)
+    expect([...(splitter.channelOutputs.get(0) ?? [])]).toEqual([first!.left])
+    expect([...(splitter.channelOutputs.get(1) ?? [])]).toEqual([first!.right])
+
+    // Concurrent acquire reuses the same nodes.
+    const second = chain.acquireStereoAnalysers()
+    expect(second).not.toBeNull()
+    expect(context.splitters).toHaveLength(1)
+    expect(second!.left).toBe(first!.left)
+    expect(second!.right).toBe(first!.right)
+
+    // Releasing the first handle (even twice) keeps the splitter connected for the second holder.
+    first!.release()
+    first!.release()
+    expect(bus!.outputs.has(splitter)).toBe(true)
+
+    // Final release cleanly disconnects the splitter and restores default bus outputs.
+    second!.release()
+    expect([...bus!.outputs]).toEqual([chain.analyser, context.destination])
+    expect(splitter.outputs.size).toBe(0)
+
+    // Disposing while acquired disconnects everything and refuses further acquires.
+    const third = chain.acquireStereoAnalysers()
+    expect(third).not.toBeNull()
+    expect(context.splitters).toHaveLength(2)
+    chain.dispose()
+    expect(context.splitters[1]!.outputs.size).toBe(0)
+    expect(chain.acquireStereoAnalysers()).toBeNull()
+
+    // Contexts without createChannelSplitter gracefully return null.
+    const noSplitter = new FakeContext() as Partial<FakeContext>
+    noSplitter.createChannelSplitter = undefined
+    expect(chainOn(noSplitter as FakeContext, null).acquireStereoAnalysers()).toBeNull()
   })
 
   describe('parametric mode', () => {

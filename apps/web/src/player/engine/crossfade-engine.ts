@@ -1,7 +1,7 @@
 import { crossfadePlan, type EngineEvent, type EngineLoad, type EngineMedia, type EnginePreload, type EngineStatus, type TransitionPlan } from '@squirmy/client-core'
-import type { PlaybackQuery } from '@squirmy/contracts'
+import type { PlaybackQuery, PlaybackTiming } from '@squirmy/contracts'
 import type { EqGains, EqualizerCurve } from './equalizer'
-import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
+import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions, type StereoAnalysers } from './output'
 import type { BrowserEngine } from './types'
 
 /** What `CrossfadeEngine` needs of the two engines it plays on. */
@@ -191,6 +191,7 @@ export class CrossfadeEngine implements BrowserEngine {
     this.settle()
     this.dropStandby()
     this.preloaded = null
+    this.media = undefined
     this.other(this.active).engine.stop()
     this.active.engine.stop()
     this.sync()
@@ -219,6 +220,14 @@ export class CrossfadeEngine implements BrowserEngine {
 
   analyser(): AnalyserNode | null {
     return this.output.analyser()
+  }
+
+  acquireStereoAnalysers(): StereoAnalysers | null {
+    return this.output.acquireStereoAnalysers()
+  }
+
+  activeTiming(): PlaybackTiming | null {
+    return this.media?.timing ?? null
   }
 
   setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void {

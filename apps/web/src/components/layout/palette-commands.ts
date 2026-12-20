@@ -1,4 +1,5 @@
 import { listedDevices, sleepTimerChoices } from '@squirmy/client-core'
+import { nextVisualizerMode, VISUALIZER_MODES } from '@squirmy/visualizers'
 import {
   AudioLines, AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Repeat,
   Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Users, Volume2, VolumeX, Maximize2,
@@ -10,6 +11,7 @@ import { isApple } from '@/lib/platform'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { labelDevice, usePlayer } from '@/player/player-context'
+import { getVisualizerSettings, setVisualizerSettings } from '@/player/visualizer-settings'
 import { useOpenJam } from '@/components/player/listen-together'
 import { toggleMute } from '@/components/player/mute'
 import type { SettingsSection } from '@/components/settings/settings-dialog'
@@ -87,6 +89,28 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     { id: 'queue', label: shell.queueOpen ? 'Hide queue' : 'Show queue', icon: ListMusic, keywords: ['up next'], shortcut: 'Q', run: shell.toggleQueue },
     { id: 'lyrics', label: shell.lyricsOpen ? 'Hide lyrics' : 'Show lyrics', icon: MessageSquareQuote, keywords: ['words', 'karaoke'], shortcut: 'Y', disabled: none, run: shell.toggleLyrics },
     { id: 'now-playing', label: 'Open Now Playing', icon: Maximize2, keywords: ['full screen', 'player'], disabled: none, run: shell.openNowPlaying },
+    { id: 'visualizer-toggle', label: shell.visualizerOpen ? 'Exit visualizer' : 'Toggle visualizer', icon: AudioWaveform, keywords: ['visualizer', 'visuals', 'shader', 'gpu', 'spectrum', 'scope'], shortcut: 'V', run: shell.toggleVisualizer },
+    {
+      id: 'visualizer-next',
+      label: 'Next visualizer mode',
+      icon: AudioWaveform,
+      keywords: ['visualizer', 'visuals', 'cycle', 'mode', 'shader'],
+      shortcut: ']',
+      run: () => {
+        setVisualizerSettings({ mode: nextVisualizerMode(getVisualizerSettings().mode) })
+        shell.openVisualizer()
+      },
+    },
+    ...VISUALIZER_MODES.map(mode => ({
+      id: `visualizer-mode:${mode.id}`,
+      label: `Visualizer: ${mode.name}`,
+      icon: AudioWaveform,
+      keywords: ['visualizer', 'visuals', 'shader', mode.shortName.toLowerCase(), ...mode.name.toLowerCase().split(' ')],
+      run: () => {
+        setVisualizerSettings({ mode: mode.id })
+        shell.openVisualizer()
+      },
+    })),
     ...(shell.togglePopOut ? [{ id: 'pop-out', label: shell.poppedOut ? 'Close pop-out player' : 'Pop out player', icon: PictureInPicture2, keywords: ['picture in picture', 'mini player', 'window'], run: shell.togglePopOut }] : []),
     ...(!isExternal && state.canJam && !state.detached && openJam ? [{
       id: 'listen-together', label: state.jam ? 'Listening together' : 'Listen together', icon: Users,

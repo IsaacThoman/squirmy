@@ -5,6 +5,15 @@ import { LIMITER_PROCESSOR } from './limiter-worklet.js'
 
 /** The analyser's window, in frames, as the native engines' (`SpectrumMeter`): about 43 ms at 48 kHz. */
 export const ANALYSER_FFT_SIZE = 2048
+/** The stereo waveform analysers' window, used lazily by stereo visualizers (vectorscope / dual scope). */
+export const STEREO_ANALYSER_FFT_SIZE = 512
+
+/** Ref-counted handle to stereo L/R analysers tapped off the post-EQ output bus. */
+export type StereoAnalysers = {
+  readonly left: AnalyserNode
+  readonly right: AnalyserNode
+  release: () => void
+}
 
 /** An equalizer change, or one between the filters and none, settles over this long instead of clicking. */
 const EQ_RAMP_SECONDS = 0.01
@@ -83,6 +92,7 @@ export class OutputChain {
   private parametric: ParametricBranch | null = null
   private parametricKey: string | null = null
   private readonly retiring = new Set<RetiringBranch>()
+  private stereo: { splitter: ChannelSplitterNode; left: AnalyserNode; right: AnalyserNode; refs: number } | null = null
   private disposed = false
 
   constructor(context: BaseAudioContext, destination: AudioNode, options: OutputOptions = {}) {
@@ -207,8 +217,45 @@ export class OutputChain {
     await this.context.setSinkId(sinkId)
   }
 
+  /**
+   * Lazily taps a 2-channel splitter and L/R analysers off the post-EQ bus while acquired.
+   * Leaves `bus` untouched when not in use and disconnects cleanly on the final `release()`.
+   */
+  acquireStereoAnalysers(): StereoAnalysers | null {
+    if (this.disposed) return null
+    if (typeof this.context.createChannelSplitter !== 'function' || typeof this.context.createAnalyser !== 'function') return null
+    if (!this.stereo) {
+      const splitter = this.context.createChannelSplitter(2)
+      const left = this.context.createAnalyser()
+      const right = this.context.createAnalyser()
+      left.fftSize = STEREO_ANALYSER_FFT_SIZE
+      left.smoothingTimeConstant = 0
+      right.fftSize = STEREO_ANALYSER_FFT_SIZE
+      right.smoothingTimeConstant = 0
+      this.bus.connect(splitter)
+      splitter.connect(left, 0)
+      splitter.connect(right, 1)
+      this.stereo = { splitter, left, right, refs: 0 }
+    }
+    const handle = this.stereo
+    handle.refs += 1
+    let released = false
+    return {
+      left: handle.left,
+      right: handle.right,
+      release: () => {
+        if (released) return
+        released = true
+        if (this.stereo !== handle) return
+        handle.refs -= 1
+        if (handle.refs <= 0) this.disconnectStereo()
+      },
+    }
+  }
+
   dispose(): void {
     this.disposed = true
+    this.disconnectStereo()
     if (this.graphicRetireTimer !== null) {
       clearTimeout(this.graphicRetireTimer)
       this.graphicRetireTimer = null
@@ -225,6 +272,20 @@ export class OutputChain {
       this.parametricKey = null
     }
     for (const node of [this.input, this.bus, this.dry, this.wet, this.preamp, ...this.filters, this.analyser, this.limiter]) node?.disconnect()
+  }
+
+  private disconnectStereo(): void {
+    const stereo = this.stereo
+    if (!stereo) return
+    this.stereo = null
+    try {
+      this.bus.disconnect(stereo.splitter)
+    } catch {
+      // Already disconnected (e.g. during dispose).
+    }
+    stereo.splitter.disconnect()
+    stereo.left.disconnect()
+    stereo.right.disconnect()
   }
 
   private fadeToDry(now: number): void {
@@ -407,6 +468,11 @@ export class EngineOutput {
   /** The chain's analyser, once the chain exists; null for an engine that plays into another's graph. */
   analyser(): AnalyserNode | null {
     return this.chain?.analyser ?? null
+  }
+
+  /** Lazily acquires stereo L/R analysers from the output chain; null until the chain exists. */
+  acquireStereoAnalysers(): StereoAnalysers | null {
+    return this.chain?.acquireStereoAnalysers() ?? null
   }
 
   async setSink(sinkId: string, unavailable?: () => void): Promise<void> {

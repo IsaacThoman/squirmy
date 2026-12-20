@@ -51,6 +51,7 @@ function preview(snapshot: Snapshot, pending: Pending[]) {
  */
 export class JamRemote {
   readonly api: ReturnType<typeof guestApi>
+  readonly guestToken: string
   readonly participantId: string
   readonly tracks: TrackStore
   readonly queries = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })
@@ -76,6 +77,7 @@ export class JamRemote {
 
   constructor(token: string, joined: JamJoined, onExit: (reason: Exit) => void) {
     this.api = guestApi(token, joined.guestToken)
+    this.guestToken = joined.guestToken
     this.participantId = joined.participantId
     this.onExit = onExit
     this.last = checkpoint(joined.snapshot)

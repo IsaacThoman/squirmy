@@ -1,7 +1,7 @@
 import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, reduceSession, splitSession, type AnySessionCommand, type ApiClient, type Session } from '@squirmy/client-core'
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import { applyDolbyAtmosMode, DEFAULT_ORGANIZE_TEMPLATE, dolbyAtmosFromFormats, ORGANIZE_TEMPLATE_TOKENS } from '@squirmy/contracts/runtime'
-import type { AcquireResponse, AcquisitionPolicy, AlbumAcquirableFormats, AlbumPage, AlbumSummary, CommandEnvelope, ConnectInfo, DeviceInfo, HostBackupEntry, HostBackupList, HostConfig, HostLogList, HostPickFolderResponse, HostRelayRegisterResponse, HostStatus, HostUpdateCheckResult, Import, LibraryItemPage, LibraryRoot, LibraryStats, OrganizeTemplateInfo, PairingDeviceKind, PlaylistSummary, DuplicatePage, HealthPage, HistoryImport, HistoryImports, HistoryImportSource, QualityPage, RemoveDuplicate, TagEdit, TagEditResult, TagEditor, CreateCustomMixRequest, CustomMixConfig, CustomMixRunList, MixDetail, MixPage, MixPreview, MixSnapshotRequest, MixSummary, UpdateCustomMixRequest, ScrobblingStatus, SearchResponse, SearchResultKind, SearchResults, SessionHello, SetupStatus, TrackSummariesRequest, TrackVersions, UpdateHostConfigRequest, UpdateUserSettings, UploadAlbum, UploadFile, User, WantItem } from '@squirmy/contracts'
+import type { AcquireResponse, AcquisitionPolicy, AlbumAcquirableFormats, AlbumPage, AlbumSummary, CommandEnvelope, ConnectInfo, DeviceInfo, HostBackupEntry, HostBackupList, HostConfig, HostLogList, HostPickFolderResponse, HostRelayRegisterResponse, HostStatus, HostUpdateCheckResult, Import, LibraryItemPage, LibraryRoot, LibraryStats, OrganizeTemplateInfo, PairingDeviceKind, PlaylistSummary, DuplicatePage, HealthPage, HistoryImport, HistoryImports, HistoryImportSource, QualityPage, RemoveDuplicate, TagEdit, TagEditResult, TagEditor, CreateCustomMixRequest, CustomMixConfig, CustomMixRunList, MixDetail, MixPage, MixPreview, MixSnapshotRequest, MixSummary, UpdateCustomMixRequest, ScrobblingStatus, SearchResponse, SearchResultKind, SearchResults, SessionHello, SetupStatus, TrackSonic, TrackSummariesRequest, TrackVersions, UpdateHostConfigRequest, UpdateUserSettings, UploadAlbum, UploadFile, User, WantItem } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
 import {
@@ -477,6 +477,18 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       artistReleases: vi.fn(async (id: string, { section }: { section: string; cursor?: string }): Promise<AlbumPage> => list(found(artistDetail(id)).sections.find(item => item.key === section)?.items ?? [])),
       track: vi.fn(async (id: string) => found(allTracks.find(track => track.id === id))),
       lyrics: vi.fn(async (id: string) => found(lyricsFor(id))),
+      sonic: vi.fn(async (_id: string): Promise<TrackSonic> => ({
+        analyzed: true,
+        bpm: 120,
+        bpmSource: 'analysis',
+        key: 'A minor',
+        camelot: '8A',
+        keySource: 'analysis',
+        energy: 0.65,
+        danceability: 0.72,
+        moods: [],
+        files: [],
+      })),
       trackSummaries: vi.fn(async ({ tracks }: TrackSummariesRequest) => {
         const found = tracks.flatMap(({ id }) => allTracks.filter(track => track.id === id).slice(0, 1))
         return { tracks: found, requestedIds: found.map(track => track.id) }

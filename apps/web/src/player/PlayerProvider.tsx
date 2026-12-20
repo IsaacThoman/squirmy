@@ -32,8 +32,9 @@ import { externalPlaybackReports } from './external-playback'
 import { Listening, type Audible } from './listening'
 import { markPlayedOptimistically } from './played'
 import {
-  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState,
+  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, playingElsewhere, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState,
 } from './player-context'
+import { VisualizerTelemetryContext, type VisualizerTelemetrySource } from './visualizer-telemetry'
 import { seedOf, useHydratedQueue } from './queue-items'
 import { useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
@@ -595,6 +596,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const waiting = audible === 'waiting'
   const blocked = audible === 'blocked'
   const volume = session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
+  useVisualizerPublisher(client, engine, playing, !playingElsewhere({ activeDeviceId: session.activeDeviceId, thisDeviceId }))
   useShortcuts(controls, clock, session.current, volume)
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
@@ -642,13 +644,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   ])
   const playerValue = useMemo(() => ({ state, controls }), [state, controls])
   const nowPlaying = useNowPlayingStore(state)
+  const visualizerTelemetry = useMemo<VisualizerTelemetrySource>(() => ({
+    watchVisualizer: listener => client.watchVisualizer(listener),
+    serverNow,
+  }), [client, serverNow])
 
   return (
     <PlayerControlsContext value={controls}>
       <PlayerContext value={playerValue}>
         <NowPlayingContext value={nowPlaying}>
           <JamContext value={session.jam}>
-            <PositionContext value={clock}>{children}</PositionContext>
+            <VisualizerTelemetryContext value={visualizerTelemetry}>
+              <PositionContext value={clock}>{children}</PositionContext>
+            </VisualizerTelemetryContext>
           </JamContext>
         </NowPlayingContext>
       </PlayerContext>
@@ -802,4 +810,77 @@ function useMediaSession(dispatch: (command: SessionCommand) => void, controls: 
       playbackRate: session.rate,
     })
   }, [clock, metadata, session, audible])
+}
+
+/** How often the active playback device streams 48-byte visualizer telemetry frames when remote watchers are listening (~25 Hz). */
+const TELEMETRY_PUBLISH_MS = 40
+
+/**
+ * Publishes live 48-byte binary visualizer frames from the active browser engine whenever at
+ * least one remote device or Listen Together guest subscribes (`visualizer:demand`). Runs zero
+ * timers and loads zero visualizer code while demand is false or playback is paused/remote.
+ */
+function useVisualizerPublisher(client: SessionClient, engine: BrowserEngine, playing: boolean, localActive: boolean) {
+  const [demand, setDemand] = useState(() => client.hasVisualizerDemand())
+  useEffect(() => client.onVisualizerDemand(setDemand), [client])
+
+  const shouldPublish = demand && playing && localActive
+  useEffect(() => {
+    if (!shouldPublish) return
+    let cancelled = false
+    let timer: ReturnType<typeof setInterval> | null = null
+    let stereo = engine.acquireStereoAnalysers?.() ?? null
+
+    void import('@squirmy/visualizers').then(({ AudioFeatureExtractor, createVisualizerFrame, encodeVisualizerFrame, TELEMETRY_FRAME_BYTES }) => {
+      if (cancelled) return
+      const extractor = new AudioFeatureExtractor()
+      const frame = createVisualizerFrame()
+      const payload = new Uint8Array(TELEMETRY_FRAME_BYTES)
+      let freqDb = new Float32Array(0)
+      let waveL = new Float32Array(0)
+      let waveR = new Float32Array(0)
+      let lastMs = performance.now()
+
+      timer = setInterval(() => {
+        const analyser = engine.analyser?.() ?? null
+        if (!analyser || engine.getStatus().state !== 'playing') return
+        if (!stereo) stereo = engine.acquireStereoAnalysers?.() ?? null
+
+        if (freqDb.length !== analyser.frequencyBinCount) freqDb = new Float32Array(analyser.frequencyBinCount)
+        analyser.getFloatFrequencyData(freqDb)
+
+        let leftBuf: Float32Array | null = null
+        let rightBuf: Float32Array | null = null
+        if (stereo) {
+          if (waveL.length !== stereo.left.fftSize) waveL = new Float32Array(stereo.left.fftSize)
+          if (waveR.length !== stereo.right.fftSize) waveR = new Float32Array(stereo.right.fftSize)
+          stereo.left.getFloatTimeDomainData(waveL)
+          stereo.right.getFloatTimeDomainData(waveR)
+          leftBuf = waveL
+          rightBuf = waveR
+        } else {
+          if (waveL.length !== analyser.fftSize) waveL = new Float32Array(analyser.fftSize)
+          analyser.getFloatTimeDomainData(waveL)
+          leftBuf = waveL
+        }
+
+        const nowMs = performance.now()
+        const dtSec = (nowMs - lastMs) / 1000
+        lastMs = nowMs
+
+        extractor.updateFromDb(freqDb, analyser.context.sampleRate, leftBuf, rightBuf, dtSec, frame)
+        const timing = engine.activeTiming?.() ?? null
+        const beatLocked = Boolean(timing && timing.bpm != null && timing.beatOffsetMs != null)
+        const bytes = encodeVisualizerFrame(frame, client.serverNow(), true, beatLocked, payload)
+        client.sendVisualizerFrame(bytes)
+      }, TELEMETRY_PUBLISH_MS)
+    })
+
+    return () => {
+      cancelled = true
+      if (timer !== null) clearInterval(timer)
+      stereo?.release()
+      stereo = null
+    }
+  }, [shouldPublish, client, engine])
 }

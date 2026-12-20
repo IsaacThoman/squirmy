@@ -127,7 +127,7 @@ export function guestApi(token: string, guestToken: string) {
         const path = url.slice(API_PREFIX.length)
         const route = path.split('?')[0]
         if (method === 'POST' ? route !== '/tracks/summaries' :
-          method !== 'GET' || !/^\/(search|artists\/[\w-]+(\/releases)?|albums\/[\w-]+|tracks\/[\w-]+(\/lyrics)?)$/.test(route)) unsupported()
+          method !== 'GET' || !/^\/(search|artists\/[\w-]+(\/releases)?|albums\/[\w-]+|tracks\/[\w-]+(\/lyrics|\/sonic)?)$/.test(route)) unsupported()
         return guestFetch(path, guestToken, { method, headers, body, signal: signal as AbortSignal | undefined }, catalog)
       },
     }),

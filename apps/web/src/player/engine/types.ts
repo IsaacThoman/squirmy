@@ -1,6 +1,7 @@
 import type { PlayerEngine } from '@squirmy/client-core'
-import type { PlaybackQuery } from '@squirmy/contracts'
+import type { PlaybackQuery, PlaybackTiming } from '@squirmy/contracts'
 import type { EqGains, EqualizerCurve } from './equalizer'
+import type { StereoAnalysers } from './output'
 
 /** What the page needs of its audio engine on top of the client-core contract. */
 export interface BrowserEngine extends PlayerEngine {
@@ -32,6 +33,13 @@ export interface BrowserEngine extends PlayerEngine {
    * play (the context is made then) and for an engine that plays into another's graph.
    */
   analyser?(): AnalyserNode | null
+  /**
+   * Lazily attaches a stereo ChannelSplitterNode + L/R AnalyserNodes to the post-EQ output bus
+   * while acquired (ref-counted). Disconnects cleanly on the final `release()`.
+   */
+  acquireStereoAnalysers?(): StereoAnalysers | null
+  /** Beat/section timing metadata of the active entry, when supplied by the playback descriptor. */
+  activeTiming?(): PlaybackTiming | null
   /** Stops playback and releases the elements and the audio context. */
   dispose(): void
 }

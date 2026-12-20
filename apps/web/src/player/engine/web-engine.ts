@@ -1,12 +1,12 @@
 import type { EngineEvent, EngineLoad, EnginePreload, EngineState, EngineStatus } from '@squirmy/client-core'
-import type { PlaybackQuery } from '@squirmy/contracts'
+import type { PlaybackQuery, PlaybackTiming } from '@squirmy/contracts'
 import { playableCodecs } from '@/lib/codecs'
 import type { EqGains, EqualizerCurve } from './equalizer'
 import { AUDIO_BLOCKED_MESSAGE, clampPosition, mediaErrorMessage, playFailure } from './errors'
-import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
+import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions, type StereoAnalysers } from './output'
 import type { BrowserEngine } from './types'
 
-type Entry = { entryId: string; url: string; gain: number }
+type Entry = { entryId: string; url: string; gain: number; timing?: PlaybackTiming | null }
 
 /** Gain changes on a playing voice settle (to 95%) over this long instead of jumping. */
 const GAIN_RAMP_SECONDS = 0.01
@@ -112,7 +112,7 @@ export class WebPlayerEngine implements BrowserEngine {
       this.current.audio.pause()
     }
     const voice = this.current
-    voice.entry = { entryId: request.entryId, url: request.url, gain: request.gain }
+    voice.entry = { entryId: request.entryId, url: request.url, gain: request.gain, timing: request.media?.timing ?? voice.entry?.timing ?? null }
     this.applyGain(voice)
     this.target = Math.max(0, request.startMs)
     this.targetPending = true
@@ -133,11 +133,12 @@ export class WebPlayerEngine implements BrowserEngine {
     const spare = this.spare
     if (request && spare.entry?.entryId === request.entryId && spare.entry.url === request.url) {
       spare.entry.gain = request.gain
+      if (request.media?.timing !== undefined) spare.entry.timing = request.media.timing
       return this.applyGain(spare)
     }
     this.cancelHandoff()
     if (!request) return this.clear(spare)
-    spare.entry = { ...request }
+    spare.entry = { entryId: request.entryId, url: request.url, gain: request.gain, timing: request.media?.timing ?? null }
     this.applyGain(spare)
     spare.audio.src = request.url
     spare.audio.load()
@@ -247,6 +248,14 @@ export class WebPlayerEngine implements BrowserEngine {
 
   analyser(): AnalyserNode | null {
     return this.output.analyser()
+  }
+
+  acquireStereoAnalysers(): StereoAnalysers | null {
+    return this.output.acquireStereoAnalysers()
+  }
+
+  activeTiming(): PlaybackTiming | null {
+    return this.current.entry?.timing ?? null
   }
 
   setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void {

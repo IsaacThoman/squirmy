@@ -46,6 +46,9 @@ export type ShellCommands = {
   toggleLyrics: () => void
   lyricsOpen: boolean
   openNowPlaying: () => void
+  toggleVisualizer: () => void
+  openVisualizer: () => void
+  visualizerOpen: boolean
   toggleSidebar: () => void
   openSettings: (section?: SettingsSection) => void
   showShortcuts: () => void
@@ -69,7 +72,7 @@ type AppShellProps = {
   renderSettings: (state: SettingsDialogState) => ReactNode
 }
 
-type NowPlayingView = { open: boolean; pane: NowPlayingPane }
+type NowPlayingView = { open: boolean; pane: NowPlayingPane; visualizer: boolean }
 
 const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -156,7 +159,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [settings, setSettings] = useState<{ open: boolean; section: SettingsSection; lastFm?: string; sso?: string }>({ open: false, section: 'playback' })
-  const [nowPlaying, setNowPlaying] = useState<NowPlayingView>({ open: false, pane: 'art' })
+  const [nowPlaying, setNowPlaying] = useState<NowPlayingView>({ open: false, pane: 'art', visualizer: false })
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const popOut = usePopOut()
 
@@ -192,7 +195,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   if (shownPath !== pathname) {
     setShownPath(pathname)
     setDrawerOpen(false)
-    setNowPlaying(now => (now.open ? { ...now, open: false } : now))
+    setNowPlaying(now => (now.open ? { ...now, open: false, visualizer: false } : now))
   }
   const currentPath = useRef(pathname)
   useEffect(() => { currentPath.current = pathname })
@@ -274,9 +277,13 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [openSettings, openSearch])
 
-  const toggleQueue = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'queue'), pane: 'queue' })), [])
-  const toggleLyrics = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' })), [])
+  const toggleQueue = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'queue'), pane: 'queue', visualizer: false })), [])
+  const toggleLyrics = useCallback(() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics', visualizer: false })), [])
   const openNowPlaying = useCallback(() => setNowPlaying(now => ({ ...now, open: true })), [])
+  const toggleVisualizer = useCallback(() => setNowPlaying(now => (now.open && now.visualizer
+    ? { ...now, visualizer: false }
+    : { ...now, open: true, visualizer: true })), [])
+  const openVisualizer = useCallback(() => setNowPlaying(now => ({ ...now, open: true, visualizer: true })), [])
   const showShortcuts = useCallback(() => {
     setSearchOpen(false)
     setShortcutsOpen(true)
@@ -288,12 +295,15 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
     toggleLyrics,
     lyricsOpen: nowPlaying.open && nowPlaying.pane === 'lyrics',
     openNowPlaying,
+    toggleVisualizer,
+    openVisualizer,
+    visualizerOpen: nowPlaying.open && nowPlaying.visualizer,
     toggleSidebar,
     openSettings,
     showShortcuts,
     togglePopOut: popOutSupported ? popOut.toggle : undefined,
     poppedOut: popOut.popped !== null,
-  }), [toggleQueue, nowPlaying, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
+  }), [toggleQueue, nowPlaying, toggleLyrics, openNowPlaying, toggleVisualizer, openVisualizer, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
 
   // The open drawer is modal: it takes focus, keeps Tab inside it, closes on Escape and gives focus back.
   const drawerShown = mobile && drawerOpen
@@ -539,6 +549,7 @@ function ShellShortcuts({ commands, onSearch }: { commands: ShellCommands; onSea
         l: track && (() => void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)),
         q: commands.toggleQueue,
         y: track && commands.toggleLyrics,
+        v: commands.toggleVisualizer,
         '/': onSearch,
         '?': commands.showShortcuts,
       }
@@ -575,9 +586,9 @@ function ShellPlayer({ mobile, nowPlaying, setNowPlaying, onTogglePopOut, popped
       liked={liked}
       onToggleLike={toggleLike}
       queueOpen={nowPlaying.open && nowPlaying.pane === 'queue'}
-      onToggleQueue={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'queue'), pane: 'queue' }))}
+      onToggleQueue={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'queue'), pane: 'queue', visualizer: false }))}
       lyricsOpen={nowPlaying.open && nowPlaying.pane === 'lyrics'}
-      onToggleLyrics={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics' }))}
+      onToggleLyrics={() => setNowPlaying(now => ({ open: !(now.open && now.pane === 'lyrics'), pane: 'lyrics', visualizer: false }))}
       onOpenNowPlaying={openNowPlaying}
       onTogglePopOut={onTogglePopOut}
       poppedOut={poppedOut}
@@ -601,9 +612,11 @@ function ShellNowPlaying({ nowPlaying, setNowPlaying }: Pick<ShellPlayerProps, '
       <Suspense fallback={null}>
         <NowPlaying
           open={nowPlaying.open}
-          onOpenChange={open => setNowPlaying(now => ({ ...now, open }))}
+          onOpenChange={open => setNowPlaying(now => ({ ...now, open, visualizer: open ? now.visualizer : false }))}
           pane={nowPlaying.pane}
           onPaneChange={pane => setNowPlaying(now => ({ ...now, pane }))}
+          visualizer={nowPlaying.visualizer}
+          onVisualizerChange={visualizer => setNowPlaying(now => ({ ...now, visualizer }))}
         />
       </Suspense>
     </ErrorBoundary>

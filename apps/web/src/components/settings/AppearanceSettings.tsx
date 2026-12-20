@@ -1,10 +1,26 @@
+import { VISUALIZER_MODES, type VisualizerModeId } from '@squirmy/visualizers'
 import { Check, Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react'
 import { useId } from 'react'
+import { Separator } from '@/components/ui/feedback'
 import { Row } from '@/components/ui/section'
+import { Select, type SelectOption } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { setAppearanceMode, setColorTheme, useAppearance, type AppearanceMode } from '@/lib/appearance'
 import { COLOR_THEMES, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
 import { setDensity, useDensitySetting, type Density } from '@/lib/density'
 import { cn } from '@/lib/utils'
+import { setVisualizerSettings, useVisualizerSettings, type VisualizerQuality } from '@/player/visualizer-settings'
+
+const visualizerModeOptions: SelectOption<VisualizerModeId>[] = VISUALIZER_MODES.map(mode => ({
+  value: mode.id,
+  label: mode.name,
+}))
+
+const visualizerQualityOptions: SelectOption<VisualizerQuality>[] = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'high', label: 'High' },
+  { value: 'low', label: 'Low (battery saver)' },
+]
 
 const modes: { id: AppearanceMode; label: string; icon: typeof Sun }[] = [
   { id: 'light', label: 'Light', icon: Sun },
@@ -31,6 +47,7 @@ export function AppearanceSettings() {
   const themeLabel = useId()
   const densityLabel = useId()
   const density = useDensitySetting()
+  const visualizer = useVisualizerSettings()
   return (
     <>
       <Row label={<span id={modeLabel}>Theme</span>} description="System follows your device between light and dark.">
@@ -83,6 +100,55 @@ export function AppearanceSettings() {
             )
           })}
         </div>
+      </div>
+      <Separator />
+      <div className="flex flex-col gap-4">
+        <div>
+          <h3 className="text-sm font-medium">Visualizer</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">Real-time GPU visuals driven by live audio and song rhythm. Kept in this browser.</p>
+        </div>
+        <Row htmlFor="visualizer-default-mode" label="Default mode" description="The shader opened when you launch the full-screen visualizer (V).">
+          <Select
+            id="visualizer-default-mode"
+            label="Default mode"
+            value={visualizer.mode}
+            options={visualizerModeOptions}
+            onValueChange={mode => setVisualizerSettings({ mode })}
+            className="w-48"
+          />
+        </Row>
+        <Row
+          htmlFor="visualizer-ambient-backdrop"
+          label="Reactive Liquid Aura backdrop"
+          description="Upgrades Now Playing’s turning cover colors to an audio-reactive WebGL2 fluid shader."
+        >
+          <Switch
+            id="visualizer-ambient-backdrop"
+            checked={visualizer.ambientBackdrop}
+            onCheckedChange={ambientBackdrop => setVisualizerSettings({ ambientBackdrop })}
+          />
+        </Row>
+        <Row
+          htmlFor="visualizer-popout-scope"
+          label="Mini oscilloscope in pop-out player"
+          description="Shows a live waveform and spectrum strip inside the pop-out player window."
+        >
+          <Switch
+            id="visualizer-popout-scope"
+            checked={visualizer.popOutScope}
+            onCheckedChange={popOutScope => setVisualizerSettings({ popOutScope })}
+          />
+        </Row>
+        <Row htmlFor="visualizer-quality" label="Render quality" description="Low caps pixel density and frame rate to save battery.">
+          <Select
+            id="visualizer-quality"
+            label="Render quality"
+            value={visualizer.quality}
+            options={visualizerQualityOptions}
+            onValueChange={quality => setVisualizerSettings({ quality })}
+            className="w-48"
+          />
+        </Row>
       </div>
     </>
   )

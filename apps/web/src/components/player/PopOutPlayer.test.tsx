@@ -11,6 +11,8 @@ function pictureInPicture() {
   const frame = document.createElement('iframe')
   document.body.append(frame)
   const target = frame.contentWindow!
+  // jsdom has no canvas implementation inside iframes; avoid noisy "Not implemented" logs.
+  vi.spyOn((target as unknown as { HTMLCanvasElement: typeof HTMLCanvasElement }).HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   const requestWindow = vi.fn(async () => target)
   Object.defineProperty(window, 'documentPictureInPicture', { configurable: true, value: { requestWindow, window: null } })
   return { target, requestWindow, frame }

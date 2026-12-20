@@ -1,10 +1,10 @@
 import { offlineAudioBlob } from '@/offline/playback'
 import type { EngineEvent, EngineLoad, EngineMedia, EnginePreload, EngineState, EngineStatus } from '@squirmy/client-core'
-import type { PlaybackQuery, StreamIntent, StreamProfile } from '@squirmy/contracts'
+import type { PlaybackQuery, PlaybackTiming, StreamIntent, StreamProfile } from '@squirmy/contracts'
 import { mseTypesFor } from '@/lib/codecs'
 import type { EqGains, EqualizerCurve } from './equalizer'
 import { AUDIO_BLOCKED_MESSAGE, clampPosition, mediaErrorMessage, playFailure } from './errors'
-import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
+import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions, type StereoAnalysers } from './output'
 import type { BrowserEngine } from './types'
 
 export type MseEngineOptions = {
@@ -391,6 +391,14 @@ export class MseEngine implements BrowserEngine {
 
   analyser(): AnalyserNode | null {
     return this.output.analyser()
+  }
+
+  acquireStereoAnalysers(): StereoAnalysers | null {
+    return this.output.acquireStereoAnalysers()
+  }
+
+  activeTiming(): PlaybackTiming | null {
+    return this.current?.media?.timing ?? null
   }
 
   setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void {

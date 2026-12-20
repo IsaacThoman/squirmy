@@ -1,8 +1,8 @@
 import { ApiError, LYRICS_FOLLOW_MS } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { TrackSummary } from '@squirmy/contracts'
-import { AudioLines, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
-import { useEffect, useMemo, useReducer, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { AudioLines, AudioWaveform, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useReducer, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useApi } from '@/api/services'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
@@ -38,6 +38,8 @@ import { GuestHeart, QueueHeart } from './GuestHeart'
 import { PlaylistPicker } from './PlaylistPicker'
 import type { JamRemote } from './remote'
 import { useDetail } from './use-detail'
+
+const GuestVisualizerOverlay = lazy(() => import('./GuestVisualizerOverlay').then(module => ({ default: module.GuestVisualizerOverlay })))
 
 const empty: QueueItem[] = []
 type Snapshot = ReturnType<JamRemote['getSnapshot']>
@@ -103,8 +105,8 @@ function MiniPlayer({ player: { state, controls }, expand, actions }: { player: 
   )
 }
 
-function NowPlaying({ actions, player, snapshot, findMusic }: {
-  actions: MusicActions; player: Player; snapshot: Snapshot; findMusic: () => void
+function NowPlaying({ actions, player, snapshot, findMusic, onOpenVisualizer }: {
+  actions: MusicActions; player: Player; snapshot: Snapshot; findMusic: () => void; onOpenVisualizer: () => void
 }) {
   const [lyrics, setLyrics] = useState(false)
   const compact = useMediaQuery('(orientation: landscape) and (max-height: 22rem)')
@@ -157,6 +159,7 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
         <TransportButtons player={player} large />
         <div className="flex items-center gap-3">
           <IconButton label={lyrics ? 'Hide lyrics' : 'Show lyrics'} pressed={lyrics} className="size-11" onClick={() => setLyrics(!lyrics)}><MessageSquareQuote /></IconButton>
+          <IconButton label="Visualizer" className="size-11" onClick={onOpenVisualizer}><AudioWaveform /></IconButton>
           <VolumeControl key={outputId} deviceId={'guest:' + outputId} volume={state.volume} onChange={controls.setVolume} fill className="min-w-0 flex-1" />
           <SleepTimerButton player={player} className="size-11" />
         </div>
@@ -232,6 +235,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   })
   const back = useEventCallback(() => void navigate(-1))
   const [adding, addToPlaylist] = useState<TrackSummary[] | null>(null)
+  const [visualizerOpen, setVisualizerOpen] = useState(false)
   const actions: MusicActions = useMemo(() => ({
     open: select, controls,
     library: supported ? {
@@ -263,12 +267,12 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
     <NowPlayingContext value={nowPlaying}>
       <LibraryFailuresContext value={remote.libraryFailures}>
         <main className="relative isolate h-dvh overflow-hidden bg-background text-foreground" style={palette}>
-          <div aria-hidden className="absolute inset-0 -z-10"><AmbientArtwork artwork={art} appearance={resolved} playing={state.playing && connected} /></div>
+          <div aria-hidden className="absolute inset-0 -z-10"><AmbientArtwork artwork={art} appearance={resolved} playing={state.playing && connected} localAudio={false} /></div>
           <div className="mx-auto flex h-full max-w-6xl flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
             <GuestHeader remote={remote} snapshot={snapshot} />
             <div inert={!connected} className={cn('min-h-0 flex-1', wide && 'grid grid-cols-2 gap-6 px-4 pb-4 pt-2')}>
               <section aria-label="Now playing" hidden={!wide && tab !== 'now'} className="h-full min-h-0 min-w-0">
-                <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
+                <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} onOpenVisualizer={() => setVisualizerOpen(true)} />
               </section>
               <div hidden={!wide && tab === 'now'} className={cn('h-full min-h-0 min-w-0', wide && 'px-2 pb-2 pr-4')}>
                 <div className="flex h-full flex-col gap-2">
@@ -291,6 +295,19 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
           </div>
           {adding && actions.library?.edit && (
             <PlaylistPicker library={actions.library} edit={actions.library.edit} tracks={adding} close={() => addToPlaylist(null)} />
+          )}
+          {visualizerOpen && (
+            <Suspense fallback={null}>
+              <GuestVisualizerOverlay
+                remote={remote}
+                playing={state.playing}
+                connected={connected}
+                entry={session.current}
+                track={track}
+                player={player}
+                onClose={() => setVisualizerOpen(false)}
+              />
+            </Suspense>
           )}
         </main>
       </LibraryFailuresContext>
