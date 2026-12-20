@@ -3,6 +3,7 @@
   const MAX_LOGS = 200;
   let logs = [];
   let logsLoaded = false;
+  let logsFetching = false;
   let logsFetchSeq = 0;
   let recoveryVisible = false;
   let redirected = false;
@@ -29,6 +30,36 @@
     return base ? base + nextPath : '';
   }
 
+  function mergeLogs(existing, incoming) {
+    const bySeq = new Map();
+    const unkeyed = [];
+    for (const list of [existing, incoming]) {
+      for (const entry of list) {
+        if (!entry) continue;
+        if (typeof entry.seq === 'number') {
+          bySeq.set(entry.seq, entry);
+        } else {
+          unkeyed.push(entry);
+        }
+      }
+    }
+    const ordered = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    return ordered.concat(unkeyed).slice(-MAX_LOGS);
+  }
+
+  function appendLog(entry) {
+    if (!entry) return;
+    if (typeof entry.seq === 'number') {
+      const idx = logs.findIndex((e) => e && e.seq === entry.seq);
+      if (idx >= 0) {
+        logs[idx] = entry;
+        return;
+      }
+    }
+    logs.push(entry);
+    if (logs.length > MAX_LOGS) logs.shift();
+  }
+
   function renderLogs() {
     const filter = $('log-filter').value;
     const view = $('log-view');
@@ -41,7 +72,9 @@
   }
 
   async function loadRecentLogs() {
+    if (logsFetching) return;
     const seq = ++logsFetchSeq;
+    logsFetching = true;
     renderLogs();
     try {
       const res = await fetch('/api/logs?source=all&limit=200', { credentials: 'same-origin' });
@@ -49,10 +82,13 @@
       const data = await res.json();
       if (seq !== logsFetchSeq) return;
       logsLoaded = true;
-      logs = Array.isArray(data.items) ? data.items.slice(-MAX_LOGS) : [];
+      const fetched = Array.isArray(data.items) ? data.items : [];
+      logs = mergeLogs(fetched, logs);
       renderLogs();
     } catch {
       // Keep any logs already received via SSE visible.
+    } finally {
+      if (seq === logsFetchSeq) logsFetching = false;
     }
   }
 
@@ -78,6 +114,8 @@
       openBtn.href = url;
       openBtn.classList.remove('hidden');
       recoveryVisible = false;
+      logsFetchSeq++;
+      logsFetching = false;
       $('recovery').classList.add('hidden');
       if (!redirected) {
         redirected = true;
@@ -91,12 +129,16 @@
     const wasVisible = recoveryVisible;
     recoveryVisible = showRecovery;
     $('recovery').classList.toggle('hidden', !showRecovery);
-    if (showRecovery) {
-      if (!wasVisible || !logsLoaded) {
-        loadRecentLogs();
-      } else {
-        renderLogs();
-      }
+    if (!showRecovery) {
+      // Invalidate any in-flight recovery fetch so it cannot overwrite newer SSE logs.
+      logsFetchSeq++;
+      logsFetching = false;
+      return;
+    }
+    if (!wasVisible || !logsLoaded) {
+      loadRecentLogs();
+    } else {
+      renderLogs();
     }
   }
 
@@ -138,8 +180,7 @@
     });
     es.addEventListener('log', (ev) => {
       try {
-        logs.push(JSON.parse(ev.data));
-        if (logs.length > MAX_LOGS) logs.shift();
+        appendLog(JSON.parse(ev.data));
         if (!$('recovery').classList.contains('hidden')) renderLogs();
       } catch {}
     });

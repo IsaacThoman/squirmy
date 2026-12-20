@@ -93,30 +93,30 @@ func onReady(ctx context.Context, opts Options) {
 		switch snap.State {
 		case supervisor.StateRunning:
 			if snap.RelayEnabled && snap.RelayStatus.State == relay.StateConnected {
-				mStatus.SetTitle("Squirmy — Running (Remote)")
+				mStatus.SetTitle(menuLabel("Squirmy — Running (Remote)"))
 			} else {
-				mStatus.SetTitle("Squirmy — Running")
+				mStatus.SetTitle(menuLabel("Squirmy — Running"))
 			}
-			mStartStop.SetTitle("Stop Server")
+			mStartStop.SetTitle(menuLabel("Stop Server"))
 			mStartStop.Enable()
 			mRestart.Enable()
 		case supervisor.StateStartingPG, supervisor.StateStartingServer:
-			mStatus.SetTitle("Squirmy — Starting…")
-			mStartStop.SetTitle("Stop Server")
+			mStatus.SetTitle(menuLabel("Squirmy — Starting…"))
+			mStartStop.SetTitle(menuLabel("Stop Server"))
 			mStartStop.Enable()
 			mRestart.Disable()
 		case supervisor.StateStopping:
-			mStatus.SetTitle("Squirmy — Stopping…")
+			mStatus.SetTitle(menuLabel("Squirmy — Stopping…"))
 			mStartStop.Disable()
 			mRestart.Disable()
 		case supervisor.StateError:
-			mStatus.SetTitle("Squirmy — Error")
-			mStartStop.SetTitle("Start Server")
+			mStatus.SetTitle(menuLabel("Squirmy — Error"))
+			mStartStop.SetTitle(menuLabel("Start Server"))
 			mStartStop.Enable()
 			mRestart.Enable()
 		default:
-			mStatus.SetTitle("Squirmy — Stopped")
-			mStartStop.SetTitle("Start Server")
+			mStatus.SetTitle(menuLabel("Squirmy — Stopped"))
+			mStartStop.SetTitle(menuLabel("Start Server"))
 			mStartStop.Enable()
 			mRestart.Disable()
 		}

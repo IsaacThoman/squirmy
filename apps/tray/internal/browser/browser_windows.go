@@ -4,18 +4,17 @@ package browser
 
 import (
 	"fmt"
-	"path/filepath"
 	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/windows"
 )
 
-// shellOpen delegates to Win32 ShellExecuteW with SW_SHOWNORMAL instead of
+// shellExec delegates to Win32 ShellExecuteW with SW_SHOWNORMAL instead of
 // spawning explorer.exe/rundll32.exe with HideWindow=true, so Explorer and
 // browser windows open cleanly in the foreground without a console flash.
-func shellOpen(target string) error {
-	verb, err := windows.UTF16PtrFromString("open")
+func shellExec(verbName, target string) error {
+	verb, err := windows.UTF16PtrFromString(verbName)
 	if err != nil {
 		return err
 	}
@@ -42,14 +41,16 @@ func shellOpen(target string) error {
 }
 
 func openURLPlatform(target string) error {
-	if err := shellOpen(target); err != nil {
+	if err := shellExec("open", target); err != nil {
 		return fmt.Errorf("open url %s: %w", target, err)
 	}
 	return nil
 }
 
 func openFolderPlatform(dir string) error {
-	if err := shellOpen(filepath.Clean(dir)); err != nil {
+	// Use "explore" for validated directories so Windows Explorer always opens
+	// the folder instead of resolving executables.
+	if err := shellExec("explore", dir); err != nil {
 		return fmt.Errorf("open folder %s: %w", dir, err)
 	}
 	return nil

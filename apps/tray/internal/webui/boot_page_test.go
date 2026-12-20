@@ -32,4 +32,9 @@ func TestBootPageScriptCopyAndRecoveryRefresh(t *testing.T) {
 	if !strings.Contains(src, "Initializing local database…") {
 		t.Errorf("/app.js missing booting subtitle %q", "Initializing local database…")
 	}
+	for _, snippet := range []string{"function mergeLogs", "function appendLog", "logsFetchSeq++"} {
+		if !strings.Contains(src, snippet) {
+			t.Errorf("/app.js missing recovery log merge/invalidation logic %q", snippet)
+		}
+	}
 }
