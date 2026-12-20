@@ -3,6 +3,9 @@
   const MAX_LOGS = 200;
   let logs = [];
   let logsLoaded = false;
+  let logsFetching = false;
+  let logsFetchSeq = 0;
+  let recoveryVisible = false;
   let redirected = false;
 
   function safeNextPath() {
@@ -14,7 +17,7 @@
   const nextPath = safeNextPath();
 
   const STATE_META = {
-    starting_pg: ['Starting embedded PostgreSQL…', 'badge-boot', 'Initializing local database…'],
+    starting_pg: ['Starting database…', 'badge-boot', 'Initializing local database…'],
     starting_server: ['Starting Squirmy server…', 'badge-boot', 'Launching server and waiting for readiness…'],
     stopping: ['Stopping…', 'badge-stop', 'Shutting down Squirmy cleanly…'],
     running: ['Running', 'badge-ok', 'Squirmy is ready. Opening now…'],
@@ -25,6 +28,36 @@
   function targetURL(snap) {
     const base = (snap.localUrl || '').replace(/\/+$/, '');
     return base ? base + nextPath : '';
+  }
+
+  function mergeLogs(existing, incoming) {
+    const bySeq = new Map();
+    const unkeyed = [];
+    for (const list of [existing, incoming]) {
+      for (const entry of list) {
+        if (!entry) continue;
+        if (typeof entry.seq === 'number') {
+          bySeq.set(entry.seq, entry);
+        } else {
+          unkeyed.push(entry);
+        }
+      }
+    }
+    const ordered = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    return ordered.concat(unkeyed).slice(-MAX_LOGS);
+  }
+
+  function appendLog(entry) {
+    if (!entry) return;
+    if (typeof entry.seq === 'number') {
+      const idx = logs.findIndex((e) => e && e.seq === entry.seq);
+      if (idx >= 0) {
+        logs[idx] = entry;
+        return;
+      }
+    }
+    logs.push(entry);
+    if (logs.length > MAX_LOGS) logs.shift();
   }
 
   function renderLogs() {
@@ -39,16 +72,23 @@
   }
 
   async function loadRecentLogs() {
-    if (logsLoaded) return;
-    logsLoaded = true;
+    if (logsFetching) return;
+    const seq = ++logsFetchSeq;
+    logsFetching = true;
+    renderLogs();
     try {
       const res = await fetch('/api/logs?source=all&limit=200', { credentials: 'same-origin' });
-      if (!res.ok) return;
+      if (!res.ok || seq !== logsFetchSeq) return;
       const data = await res.json();
-      logs = Array.isArray(data.items) ? data.items.slice(-MAX_LOGS) : [];
+      if (seq !== logsFetchSeq) return;
+      logsLoaded = true;
+      const fetched = Array.isArray(data.items) ? data.items : [];
+      logs = mergeLogs(fetched, logs);
       renderLogs();
     } catch {
-      logsLoaded = false;
+      // Keep any logs already received via SSE visible.
+    } finally {
+      if (seq === logsFetchSeq) logsFetching = false;
     }
   }
 
@@ -73,6 +113,9 @@
     if (snap.state === 'running' && url) {
       openBtn.href = url;
       openBtn.classList.remove('hidden');
+      recoveryVisible = false;
+      logsFetchSeq++;
+      logsFetching = false;
       $('recovery').classList.add('hidden');
       if (!redirected) {
         redirected = true;
@@ -83,8 +126,20 @@
 
     openBtn.classList.add('hidden');
     const showRecovery = snap.state === 'error' || snap.state === 'stopped';
+    const wasVisible = recoveryVisible;
+    recoveryVisible = showRecovery;
     $('recovery').classList.toggle('hidden', !showRecovery);
-    if (showRecovery) loadRecentLogs();
+    if (!showRecovery) {
+      // Invalidate any in-flight recovery fetch so it cannot overwrite newer SSE logs.
+      logsFetchSeq++;
+      logsFetching = false;
+      return;
+    }
+    if (!wasVisible || !logsLoaded) {
+      loadRecentLogs();
+    } else {
+      renderLogs();
+    }
   }
 
   async function postAction(path) {
@@ -125,8 +180,7 @@
     });
     es.addEventListener('log', (ev) => {
       try {
-        logs.push(JSON.parse(ev.data));
-        if (logs.length > MAX_LOGS) logs.shift();
+        appendLog(JSON.parse(ev.data));
         if (!$('recovery').classList.contains('hidden')) renderLogs();
       } catch {}
     });
