@@ -10,6 +10,7 @@ WORKDIR /app
 # Native modules (argon2) compile here when no prebuilt binary matches the platform.
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
+COPY apps/desktop/vendor/appdmg-image-size apps/desktop/vendor/appdmg-image-size
 COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
@@ -32,6 +33,7 @@ FROM node:24-trixie-slim AS dependencies
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
+COPY apps/desktop/vendor/appdmg-image-size apps/desktop/vendor/appdmg-image-size
 COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/mobile/package.json apps/mobile/package.json

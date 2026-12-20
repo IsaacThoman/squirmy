@@ -6,6 +6,7 @@ FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
+COPY apps/desktop/vendor/appdmg-image-size apps/desktop/vendor/appdmg-image-size
 # Install only root devDependencies (VitePress); workspace packages and mobile patches
 # are not needed to build the docs.
 RUN npm ci --ignore-scripts --include=dev --workspaces=false \

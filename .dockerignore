@@ -14,5 +14,9 @@ data
 apps/mobile/app
 apps/mobile/assets
 apps/mobile/src
+apps/desktop/out
+apps/desktop/.vite
+apps/desktop/src
+apps/desktop/assets
 apps/web/.screenshots
 apps/web/.dev-audio
