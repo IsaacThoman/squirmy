@@ -3553,3 +3553,28 @@ describe('SessionClient hosting a shared remote', () => {
     expect(server.session.current?.trackId).toBe(track(2))
   })
 })
+
+describe('SessionClient command settlement notifications', () => {
+  it('notifies onCommandSettled and clears hasUnackedCommands even when the ack leaves the visible snapshot unchanged', async () => {
+    const server = new FakeServer()
+    server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 }, PHONE)
+    server.apply({ type: 'pause' }, PHONE)
+    const { client, settle } = setup({ server })
+    await settle()
+    expect(client.hasUnackedCommands()).toBe(false)
+
+    const snapshotListener = vi.fn()
+    const commandListener = vi.fn()
+    client.subscribe(snapshotListener)
+    client.onCommandSettled(commandListener)
+
+    // Pausing an already paused session is a no-op on the visible snapshot, so `subscribe`
+    // stays quiet while `onCommandSettled` still fires once the server acknowledges it.
+    expect(client.dispatch({ type: 'pause' })).not.toBeNull()
+    expect(client.hasUnackedCommands()).toBe(true)
+    await settle()
+    expect(client.hasUnackedCommands()).toBe(false)
+    expect(commandListener).toHaveBeenCalled()
+    expect(snapshotListener).not.toHaveBeenCalled()
+  })
+})

@@ -127,13 +127,14 @@ module.exports = (config, { widgets = true, siri = true } = {}) => {
       }
     }
 
-    const existing = project.pbxTargetByName(extensionName);
+    const existing = findExtensionTarget(project);
     if (!widgets) {
       if (existing) throw new Error(`Run prebuild with --clean to remove the ${extensionName} target.`);
       return mod;
     }
     writeExtensionFiles(path.join(iosRoot, extensionName), mod);
-    if (!existing) addExtensionTarget(project, mod);
+    const target = existing ?? addExtensionTarget(project, mod);
+    syncExtensionTarget(project, target, mod);
     return mod;
   });
 };
@@ -145,7 +146,8 @@ function writeExtensionFiles(folder, mod) {
   for (const source of sources.widgets) {
     for (const name of swiftIn(source)) fs.copyFileSync(path.join(__dirname, source, name), path.join(folder, name));
   }
-  const { version, ios } = mod;
+  const rawScheme = Array.isArray(mod.scheme) ? mod.scheme[0] : mod.scheme;
+  const scheme = typeof rawScheme === 'string' && rawScheme.trim() ? rawScheme.trim() : 'squirmy';
   fs.writeFileSync(path.join(folder, 'Info.plist'), plist({
     CFBundleDevelopmentRegion: '$(DEVELOPMENT_LANGUAGE)',
     CFBundleDisplayName: mod.name,
@@ -154,20 +156,60 @@ function writeExtensionFiles(folder, mod) {
     CFBundleInfoDictionaryVersion: '6.0',
     CFBundleName: '$(PRODUCT_NAME)',
     CFBundlePackageType: '$(PRODUCT_BUNDLE_PACKAGE_TYPE)',
-    // An extension's versions must be the app's, which prebuild writes into the app's Info.plist.
-    CFBundleShortVersionString: version,
-    CFBundleVersion: ios.buildNumber ?? '1',
+    // Follow the target's build settings so Xcode/EAS version bumps never drift from the app.
+    CFBundleShortVersionString: '$(MARKETING_VERSION)',
+    CFBundleVersion: '$(CURRENT_PROJECT_VERSION)',
     NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' },
     [appGroupKey]: appGroupOf(mod),
-    [schemeKey]: Array.isArray(mod.scheme) ? mod.scheme[0] : mod.scheme,
+    [schemeKey]: scheme,
   }));
   fs.writeFileSync(path.join(folder, `${extensionName}.entitlements`), plist({ [groupEntitlement]: [appGroupOf(mod)] }));
+  // Provide Squirmy's brand purple as AccentColor so .tint / .accentColor in widgets and Live Activities match the app.
+  const accentDir = path.join(folder, 'Assets.xcassets', 'AccentColor.colorset');
+  fs.mkdirSync(accentDir, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'Assets.xcassets', 'Contents.json'), JSON.stringify({
+    info: { author: 'xcode', version: 1 },
+  }, null, 2));
+  fs.writeFileSync(path.join(accentDir, 'Contents.json'), JSON.stringify({
+    colors: [
+      {
+        color: { 'color-space': 'srgb', components: { alpha: '1.000', blue: '0.706', green: '0.384', red: '0.471' } },
+        idiom: 'universal',
+      },
+      {
+        appearances: [{ appearance: 'luminosity', value: 'dark' }],
+        color: { 'color-space': 'srgb', components: { alpha: '1.000', blue: '0.878', green: '0.549', red: '0.616' } },
+        idiom: 'universal',
+      },
+    ],
+    info: { author: 'xcode', version: 1 },
+  }, null, 2));
+}
+
+function unquote(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/^"(.*)"$/, '$1');
+}
+
+function quoteBuildSetting(value) {
+  const str = String(value);
+  return /^[A-Za-z0-9._]+$/.test(str) ? str : `"${str.replace(/"/g, '\\"')}"`;
+}
+
+function findExtensionTarget(project) {
+  const nativeTargets = project.hash.project.objects.PBXNativeTarget ?? {};
+  for (const [uuid, target] of Object.entries(nativeTargets)) {
+    if (typeof target === 'object' && unquote(target.name) === extensionName) {
+      return { uuid, pbxNativeTarget: target };
+    }
+  }
+  return null;
 }
 
 /**
- * Adds the extension target: its sources, its build settings, and the app's dependency on it
- * and copy of it into `PlugIns/`. The `xcode` package's `addTarget` makes the configuration
- * list, the product, the target and the copy phase; the rest is filled in here.
+ * Adds the extension target shell: the product reference, the app's dependency on it,
+ * and its copy phase into `PlugIns/`. Sources, resources and build settings are synced
+ * by `syncExtensionTarget` for both new and existing targets.
  */
 function addExtensionTarget(project, mod) {
   const objects = project.hash.project.objects;
@@ -199,57 +241,121 @@ function addExtensionTarget(project, mod) {
     }
   }
 
-  const files = [...new Set(sources.widgets.flatMap(swiftIn))];
   const group = project.addPbxGroup([], extensionName, extensionName);
-  const children = group.pbxGroup.children;
-  const buildFiles = [];
-  for (const name of [...files, 'Info.plist', `${extensionName}.entitlements`]) {
-    const ref = project.generateUuid();
-    const type = name.endsWith('.swift') ? 'sourcecode.swift' : name.endsWith('.plist') ? 'text.plist.xml' : 'text.plist.entitlements';
-    objects.PBXFileReference[ref] = { isa: 'PBXFileReference', lastKnownFileType: type, path: `"${name}"`, sourceTree: '"<group>"' };
-    objects.PBXFileReference[`${ref}_comment`] = name;
-    children.push({ value: ref, comment: name });
-    if (!name.endsWith('.swift')) continue;
-    const buildFile = project.generateUuid();
-    objects.PBXBuildFile[buildFile] = { isa: 'PBXBuildFile', fileRef: ref, fileRef_comment: name };
-    objects.PBXBuildFile[`${buildFile}_comment`] = `${name} in Sources`;
-    buildFiles.push({ value: buildFile, comment: `${name} in Sources` });
-  }
   const mainGroup = objects.PBXProject[project.hash.project.rootObject].mainGroup;
   objects.PBXGroup[mainGroup].children.push({ value: group.uuid, comment: extensionName });
 
-  const sourcesPhase = project.addBuildPhase([], 'PBXSourcesBuildPhase', 'Sources', target.uuid);
-  sourcesPhase.buildPhase.files.push(...buildFiles);
+  project.addBuildPhase([], 'PBXSourcesBuildPhase', 'Sources', target.uuid);
   project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', target.uuid);
   project.addBuildPhase([], 'PBXResourcesBuildPhase', 'Resources', target.uuid);
+
+  return target;
+}
+
+/**
+ * Keeps the extension target's files, resource catalog, and build settings in sync on
+ * both clean and incremental prebuilds so version numbers, accent colors, and new files
+ * never drift from the app target.
+ */
+function syncExtensionTarget(project, target, mod) {
+  const objects = project.hash.project.objects;
+  const bundleId = `${mod.ios.bundleIdentifier}.widgets`;
+
+  let groupEntry = Object.entries(objects.PBXGroup ?? {}).find(
+    ([, g]) => typeof g === 'object' && (unquote(g.name) === extensionName || unquote(g.path) === extensionName),
+  );
+  if (!groupEntry) {
+    const added = project.addPbxGroup([], extensionName, extensionName);
+    const mainGroup = objects.PBXProject[project.hash.project.rootObject].mainGroup;
+    objects.PBXGroup[mainGroup].children.push({ value: added.uuid, comment: extensionName });
+    groupEntry = [added.uuid, added.pbxGroup];
+  }
+  const children = groupEntry[1].children;
+
+  const findPhase = isa => {
+    const phaseRefs = target.pbxNativeTarget.buildPhases ?? [];
+    for (const ref of phaseRefs) {
+      const phase = objects[isa]?.[ref.value];
+      if (phase) return phase;
+    }
+    return null;
+  };
+  const sourcesPhase = findPhase('PBXSourcesBuildPhase')
+    ?? project.addBuildPhase([], 'PBXSourcesBuildPhase', 'Sources', target.uuid).buildPhase;
+  const resourcesPhase = findPhase('PBXResourcesBuildPhase')
+    ?? project.addBuildPhase([], 'PBXResourcesBuildPhase', 'Resources', target.uuid).buildPhase;
+
+  const existingFileRefByPath = new Map();
+  for (const child of children) {
+    const refObj = objects.PBXFileReference?.[child.value];
+    if (refObj) existingFileRefByPath.set(unquote(refObj.path), child.value);
+  }
+  const phaseHasFileRef = (phase, fileRef) => phase.files.some(
+    entry => objects.PBXBuildFile?.[entry.value]?.fileRef === fileRef,
+  );
+
+  const swiftFiles = [...new Set(sources.widgets.flatMap(swiftIn))];
+  for (const name of [...swiftFiles, 'Assets.xcassets', 'Info.plist', `${extensionName}.entitlements`]) {
+    let ref = existingFileRefByPath.get(name);
+    if (!ref) {
+      ref = project.generateUuid();
+      const type = name.endsWith('.swift')
+        ? 'sourcecode.swift'
+        : name.endsWith('.xcassets')
+          ? 'folder.assetcatalog'
+          : name.endsWith('.plist')
+            ? 'text.plist.xml'
+            : 'text.plist.entitlements';
+      objects.PBXFileReference[ref] = { isa: 'PBXFileReference', lastKnownFileType: type, path: `"${name}"`, sourceTree: '"<group>"' };
+      objects.PBXFileReference[`${ref}_comment`] = name;
+      children.push({ value: ref, comment: name });
+      existingFileRefByPath.set(name, ref);
+    }
+    if (name.endsWith('.swift') && !phaseHasFileRef(sourcesPhase, ref)) {
+      const buildFile = project.generateUuid();
+      objects.PBXBuildFile[buildFile] = { isa: 'PBXBuildFile', fileRef: ref, fileRef_comment: name };
+      objects.PBXBuildFile[`${buildFile}_comment`] = `${name} in Sources`;
+      sourcesPhase.files.push({ value: buildFile, comment: `${name} in Sources` });
+    } else if (name.endsWith('.xcassets') && !phaseHasFileRef(resourcesPhase, ref)) {
+      const buildFile = project.generateUuid();
+      objects.PBXBuildFile[buildFile] = { isa: 'PBXBuildFile', fileRef: ref, fileRef_comment: name };
+      objects.PBXBuildFile[`${buildFile}_comment`] = `${name} in Resources`;
+      resourcesPhase.files.push({ value: buildFile, comment: `${name} in Resources` });
+    }
+  }
 
   const app = IOSConfig.XcodeUtils.getApplicationNativeTarget({ project, projectName: IOSConfig.XcodeUtils.getProjectName(mod.modRequest.projectRoot) });
   const appSettings = buildSettingsOf(project, app.target.buildConfigurationList);
   const configurationList = objects.XCConfigurationList[target.pbxNativeTarget.buildConfigurationList];
   for (const { value } of configurationList.buildConfigurations) {
     const configuration = objects.XCBuildConfiguration[value];
-    const app = appSettings[configuration.name] ?? {};
+    const configName = unquote(configuration.name);
+    const appConfig = appSettings[configuration.name] ?? appSettings[configName] ?? {};
+    const marketingVersion = mod.ios?.version ?? mod.version ?? unquote(appConfig.MARKETING_VERSION) ?? '1.0.0';
+    const buildNumber = mod.ios?.buildNumber ?? unquote(appConfig.CURRENT_PROJECT_VERSION) ?? '1';
     Object.assign(configuration.buildSettings, {
       APPLICATION_EXTENSION_API_ONLY: 'YES',
+      ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: 'AccentColor',
       CODE_SIGN_ENTITLEMENTS: `"${extensionName}/${extensionName}.entitlements"`,
       CODE_SIGN_STYLE: 'Automatic',
-      CURRENT_PROJECT_VERSION: app.CURRENT_PROJECT_VERSION ?? 1,
+      CURRENT_PROJECT_VERSION: quoteBuildSetting(buildNumber),
       GENERATE_INFOPLIST_FILE: 'NO',
       INFOPLIST_FILE: `"${extensionName}/Info.plist"`,
       // The widgets' buttons and backgrounds need iOS 17; on iOS 16 the app runs without its widgets.
       IPHONEOS_DEPLOYMENT_TARGET: '17.0',
       LD_RUNPATH_SEARCH_PATHS: '"$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"',
-      MARKETING_VERSION: app.MARKETING_VERSION ?? '1.0',
+      MARKETING_VERSION: quoteBuildSetting(marketingVersion),
       PRODUCT_BUNDLE_IDENTIFIER: `"${bundleId}"`,
       PRODUCT_NAME: '"$(TARGET_NAME)"',
       SDKROOT: 'iphoneos',
       SKIP_INSTALL: 'YES',
+      SUPPORTS_MACCATALYST: 'NO',
       // The playback intents compile here too, for the widgets' buttons, but run in the app.
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: configuration.name === 'Debug' ? '"DEBUG SQUIRMY_WIDGETS"' : 'SQUIRMY_WIDGETS',
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: /debug/i.test(String(configName)) ? '"DEBUG SQUIRMY_WIDGETS"' : 'SQUIRMY_WIDGETS',
       SWIFT_EMIT_LOC_STRINGS: 'YES',
-      SWIFT_VERSION: '5.0',
+      SWIFT_VERSION: '5.9',
       TARGETED_DEVICE_FAMILY: '"1,2"',
-      ...(app.DEVELOPMENT_TEAM ? { DEVELOPMENT_TEAM: app.DEVELOPMENT_TEAM } : {}),
+      ...(appConfig.DEVELOPMENT_TEAM ? { DEVELOPMENT_TEAM: appConfig.DEVELOPMENT_TEAM } : {}),
     });
     delete configuration.buildSettings.GCC_PREPROCESSOR_DEFINITIONS;
   }

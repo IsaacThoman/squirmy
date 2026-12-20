@@ -394,6 +394,7 @@ export class SessionClient {
   private told: { outage: SessionOutage; shown: boolean } | null = null
   private snapshot: SessionClientSnapshot
   private readonly listeners = new Set<() => void>()
+  private readonly commandListeners = new Set<() => void>()
   private readonly cleanup: (() => void)[] = []
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
@@ -542,6 +543,7 @@ export class SessionClient {
     this.stopEngine()
     this.followFade(false)
     for (const pending of this.pending) this.settle(pending, false)
+    this.notifyCommandSettled()
   }
 
   /**
@@ -634,6 +636,25 @@ export class SessionClient {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** Whether any dispatched command is still waiting for a server acknowledgement. */
+  hasUnackedCommands(): boolean {
+    return this.pending.some(pending => pending.ackVersion === null)
+  }
+
+  /**
+   * Runs `listener` whenever a pending command is acknowledged, dropped, or cleared by a
+   * session reconnect/move — even when the visible snapshot did not change (e.g. a no-op
+   * command or an ack matching the optimistic state).
+   */
+  onCommandSettled(listener: () => void): () => void {
+    this.commandListeners.add(listener)
+    return () => this.commandListeners.delete(listener)
+  }
+
+  private notifyCommandSettled(): void {
+    for (const listener of [...this.commandListeners]) listener()
   }
 
   /**
@@ -923,6 +944,7 @@ export class SessionClient {
     }
     this.recompute()
     this.flush()
+    this.notifyCommandSettled()
     if (!moved && active === this.device.id && !lastPlayback && this.isActive()) {
       const status = this.player?.engine.getStatus()
       if (status && status.entryId === this.local.current?.id) this.report(status, false)
@@ -999,6 +1021,7 @@ export class SessionClient {
     this.pending = this.pending.filter(pending => pending.ackVersion === null && !pending.pausedEntry)
     this.recompute()
     this.flush()
+    this.notifyCommandSettled()
   }
 
   private requestMove(event: 'session:detach' | 'session:attach', request: { bringQueue?: boolean }, detached: boolean): Promise<SessionMoveResult> {
@@ -1243,12 +1266,14 @@ export class SessionClient {
     const count = this.pending.length
     this.prune()
     if (this.pending.length !== count) this.recompute()
+    this.notifyCommandSettled()
   }
 
   private drop(pending: Pending): void {
     const playback = PLAYBACK_COMMANDS.has(pending.command.type)
     this.discardCommands(item => item === pending || (playback && !!item.pausedEntry && item.command.type === 'seek'))
     this.recompute()
+    this.notifyCommandSettled()
   }
 
   private settle(pending: Pending, ok: boolean): void {

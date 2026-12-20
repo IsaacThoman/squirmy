@@ -26,23 +26,55 @@ public final class SquirmyIntentBridge {
   private var emit: Emit?
   private var queued: [Request] = []
   private var waiting: [String: CheckedContinuation<[String: Any], Error>] = [:]
+  /// URLs opened while React Native was started headlessly and JS was not yet listening.
+  private var pendingURLs: [String] = []
+  /// Whether JavaScript's `SystemSurfaces` URL listener has mounted and drained pending URLs.
+  public private(set) var isURLHandlerReady = false
 
   /// Whether JavaScript is listening now.
   public var isListening: Bool { emit != nil }
 
   public func request(_ action: String, _ payload: [String: Any] = [:], timeout: TimeInterval) async throws -> [String: Any] {
     let request = Request(id: UUID().uuidString, action: action, payload: payload)
-    return try await withCheckedThrowingContinuation { continuation in
-      waiting[request.id] = continuation
-      if let emit {
-        emit(request.id, request.action, request.payload)
-      } else {
-        queued.append(request)
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        waiting[request.id] = continuation
+        if let emit {
+          emit(request.id, request.action, request.payload)
+        } else {
+          queued.append(request)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+          self?.finish(request.id, .failure(SquirmyIntentFailure(message: "Squirmy didn’t respond in time. Open the app and try again.")))
+        }
       }
-      DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-        self?.finish(request.id, .failure(SquirmyIntentFailure(message: "Squirmy didn’t respond in time. Open the app and try again.")))
+    } onCancel: {
+      Task { @MainActor in
+        self.finish(request.id, .failure(CancellationError()))
       }
     }
+  }
+
+  /// Buffers a deep-link URL when the scene connects before JS finishes booting from a headless launch.
+  public func bufferURL(_ url: URL) {
+    pendingURLs.append(url.absoluteString)
+  }
+
+  /// Drains any deep-link URLs buffered before JS mounted and marks the live URL handler ready.
+  public func takePendingURLs() -> [String] {
+    isURLHandlerReady = true
+    let urls = pendingURLs
+    pendingURLs.removeAll()
+    return urls
+  }
+
+  /// Marks the JS URL handler unavailable again (e.g. during module reload/teardown).
+  public func resetURLHandler() {
+    isURLHandlerReady = false
   }
 
   func listen(_ emit: @escaping Emit) {
