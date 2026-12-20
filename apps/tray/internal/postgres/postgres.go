@@ -130,6 +130,9 @@ func (m *Manager) Password() string {
 
 // Start initializes (if needed), configures, starts, and verifies the embedded Postgres instance.
 func (m *Manager) Start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.Running() {
 		return nil
 	}
@@ -188,7 +191,16 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("postgres stderr pipe: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	cleanupToken, err := configureRestrictedToken(cmd, m.logger)
+	if err != nil {
+		return err
+	}
 	p, err := proc.Start(cmd)
+	cleanupToken()
 	if err != nil {
 		return fmt.Errorf("start postgres: %w", err)
 	}
@@ -241,7 +253,11 @@ func (m *Manager) Stop(ctx context.Context) error {
 
 	m.logger("stopping embedded postgres (fast shutdown)")
 	if bundle.PGCtl != "" {
-		stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		stopParent := ctx
+		if stopParent == nil || stopParent.Err() != nil {
+			stopParent = context.Background()
+		}
+		stopCtx, cancel := context.WithTimeout(stopParent, 15*time.Second)
 		cmd := exec.CommandContext(stopCtx, bundle.PGCtl, "-D", m.pgDataDir, "-m", "fast", "-w", "stop")
 		cmd.Env = pgEnv(bundle, os.Environ())
 		proc.ConfigureHidden(cmd)
@@ -344,7 +360,7 @@ func (m *Manager) ensureInitialized(ctx context.Context, bundle runtime.Bundle) 
 		}
 		return nil
 	}
-	return fmt.Errorf("initdb failed: %w: %s", lastErr, lastOut)
+	return formatCmdError("initdb failed", lastErr, lastOut)
 }
 
 func (m *Manager) writeConfigs(port int) error {
@@ -451,7 +467,7 @@ func (m *Manager) ensureDatabase(ctx context.Context, bundle runtime.Bundle, por
 		cOut, cErr := createCmd.CombinedOutput()
 		cancelCreate()
 		if cErr != nil && !strings.Contains(string(cOut), "already exists") {
-			return fmt.Errorf("create database %s: %w: %s", DBName, cErr, strings.TrimSpace(string(cOut)))
+			return formatCmdError("create database "+DBName, cErr, string(cOut))
 		}
 		return nil
 	}
@@ -471,12 +487,20 @@ func (m *Manager) ensureDatabase(ctx context.Context, bundle runtime.Bundle, por
 		proc.ConfigureHidden(cmd)
 		out, err := cmd.CombinedOutput()
 		if err != nil && !strings.Contains(string(out), "already exists") {
-			return fmt.Errorf("createdb %s: %w: %s", DBName, err, strings.TrimSpace(string(out)))
+			return formatCmdError("createdb "+DBName, err, string(out))
 		}
 		return nil
 	}
 
 	return errors.New("neither psql nor createdb found in postgres bin directory")
+}
+
+func formatCmdError(op string, err error, output string) error {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return fmt.Errorf("%s: %w: %s", op, err, trimmed)
 }
 
 func findSibling(dir, base string) string {
