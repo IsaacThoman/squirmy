@@ -22,6 +22,7 @@ const definitions = new Map<string, Definition>()
 const schedules = new Map<string, string>()
 const queues = new Set<string>()
 let boss: PgBoss | undefined
+let stopController: AbortController | undefined
 let workerIds: string[] = []
 /** This process's worker ids per queue, to wake them for a deferred job. */
 const workersByQueue = new Map<string, string[]>()
@@ -180,6 +181,9 @@ export async function startJobs({ work }: { work: boolean }) {
   }
   if (!work) return
 
+  const stopping = new AbortController()
+  stopController = stopping
+
   for (const [name, { options, handler }] of definitions) {
     // One pg-boss worker per slot, so each can be woken by id. With LISTEN/NOTIFY on, a
     // worker otherwise waits out the 30 second notify backstop after every job, and a
@@ -188,9 +192,10 @@ export async function startJobs({ work }: { work: boolean }) {
       let id = ''
       id = await instance.work<object>(name, { localConcurrency: 1 }, async ([job]) => {
         if (!job) return
+        const signal = job.signal ? AbortSignal.any([stopping.signal, job.signal]) : stopping.signal
         try {
           // Nobody waits on a job: its provider requests give way to pages' (lib/lane.ts).
-          await inLane('background', () => handler(job.data, { id: job.id, attempt: job.retryCount + 1 }))
+          await inLane('background', () => handler(job.data, { id: job.id, attempt: job.retryCount + 1, signal }))
         } finally {
           instance.notifyWorker(id)
         }
@@ -212,6 +217,8 @@ export async function startJobs({ work }: { work: boolean }) {
 export async function stopJobs() {
   const instance = boss
   boss = undefined
+  stopController?.abort()
+  stopController = undefined
   workerIds = []
   workersByQueue.clear()
   queues.clear()
