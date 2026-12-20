@@ -1,3 +1,7 @@
+---
+description: Reach your home Squirmy server over HTTPS without port forwarding. Connect the desktop app or Docker to a relay, or host your own relay.
+---
+
 # Remote access
 
 Give your home Squirmy server a public HTTPS address (`https://<slug>.<domain>`) without port forwarding, dynamic DNS, or a home reverse proxy by connecting it to a `squirmy-relay` server over an outbound tunnel.

@@ -1,3 +1,7 @@
+---
+description: Share a Squirmy song, album, or playlist with a public link. Let guests listen in a browser without an account and revoke access at any time.
+---
+
 # Share music
 
 Create public share links for albums, playlists, or songs so anyone can view the tracklist and listen in a browser without an account.

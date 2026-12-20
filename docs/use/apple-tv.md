@@ -1,3 +1,7 @@
+---
+description: Play music on Apple TV with Squirmy. Sign in from your phone, browse with the Siri Remote, and send audio to AirPlay speakers.
+---
+
 # Apple TV
 
 Use the Squirmy Apple TV app to play music through your TV or speakers in your shared playback session, controlled with the Siri Remote or your phone.

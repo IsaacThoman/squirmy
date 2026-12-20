@@ -1,3 +1,7 @@
+---
+description: Connect Squirmy to cold storage or another Squirmy server to fetch music on demand. Choose who can request tracks and how much audio to cache.
+---
+
 # Music providers
 
 Connect an optional external service—or another Squirmy server—to supply audio files on demand for tracks not yet in your local library. When a user plays a track a provider can supply, Squirmy fetches it in the background, verifies and imports it, and starts playback once it arrives.

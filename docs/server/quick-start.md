@@ -1,3 +1,7 @@
+---
+description: Run the Squirmy music server and PostgreSQL with Docker Compose. Connect your music folder, create an admin account, and start your first scan.
+---
+
 # Install with Docker
 
 Run Squirmy and its PostgreSQL database in Docker, start scanning your music library, and create your admin account in a few minutes.

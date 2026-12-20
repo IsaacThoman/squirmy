@@ -1,3 +1,7 @@
+---
+description: Find Squirmy logs and check server health. Fix startup errors, missing albums and artwork, failed uploads, and playback stalls.
+---
+
 # Troubleshooting
 
 Diagnose and fix common Squirmy issues. Start with server logs, health endpoints, and **Admin → Jobs**—most problems show their cause right away.

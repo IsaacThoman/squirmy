@@ -1,3 +1,7 @@
+---
+description: Turn a Raspberry Pi or Linux computer into a Squirmy speaker. Pair it with your server, choose an audio output, and control playback from your phone.
+---
+
 # Set up a speaker
 
 Turn a Raspberry Pi or any Linux computer with a sound card into a headless Squirmy playback device. Once paired, it appears in every Squirmy app's device list with full remote control and signal path reporting ([Playback](./playback.md)).

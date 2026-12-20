@@ -1,3 +1,7 @@
+---
+description: Scrobble Squirmy plays to Last.fm or ListenBrainz, connect Home Assistant over MQTT, and automate tasks with webhooks and API tokens.
+---
+
 # Scrobbling and integrations
 
 Send listening history to ListenBrainz or Last.fm, connect automations with webhooks and MQTT/Home Assistant, and create scoped API tokens for scripts and external tools.

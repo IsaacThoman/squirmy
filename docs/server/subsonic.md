@@ -1,3 +1,7 @@
+---
+description: Stream your Squirmy library in Subsonic and OpenSubsonic apps. Create an app password or API key and connect your favorite player.
+---
+
 # Subsonic apps
 
 Connect Subsonic, OpenSubsonic, and Navidrome-compatible clients to stream your Squirmy library over the `/rest` API. Android listeners can also use the native [Squirmy Android app](../use/android.md).

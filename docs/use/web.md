@@ -1,3 +1,7 @@
+---
+description: Play music in your browser with the Squirmy web app. Build playlists and custom mixes, listen offline, and invite friends to control the queue.
+---
+
 # Web app
 
 Use the Squirmy web app in any browser to browse your library, play music, build playlists and mixes, listen offline, and control playback across your devices.

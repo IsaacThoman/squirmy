@@ -1,3 +1,7 @@
+---
+description: Add music to Squirmy from a folder, web upload, or inbox. Preview file moves, organize albums, and write tags in managed folders.
+---
+
 # Add and organize music
 
 This guide covers the three ways to add music—copying into a library folder, web uploads, and the inbox folder—plus organizing files and writing tags in managed folders.
