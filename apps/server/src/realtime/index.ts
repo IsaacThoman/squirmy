@@ -3,7 +3,7 @@ import { fastifyCookie } from '@fastify/cookie'
 import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
 import { Server } from 'socket.io'
-import { devOrigins, getConfig } from '../config.js'
+import { allowedCorsOrigins, devOrigins, getConfig } from '../config.js'
 import { getSql } from '../database/client.js'
 import { SESSION_COOKIE } from '../lib/auth.js'
 import { dropCachedReads } from '../lib/read-cache.js'
@@ -313,7 +313,7 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
     // `session:queue` carries the whole queue (about 150 bytes an entry) on every queue
     // change; compressed it is a tenth of that. Small messages are not worth deflating.
     perMessageDeflate: { threshold: 1024 },
-    cors: config.devCors ? { origin: devOrigins, credentials: true } : undefined,
+    cors: { origin: allowedCorsOrigins(config), credentials: true },
     // Socket.io's default, stated: the largest session command (5000 queue seeds) is
     // about 750 KB of JSON.
     maxHttpBufferSize: 1_000_000,

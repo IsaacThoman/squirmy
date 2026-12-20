@@ -99,6 +99,56 @@ describe('server kernel', () => {
     expect(await preflight()).toBeUndefined()
   })
 
+  it('allows CORS from the packaged desktop client origin for all API methods and rejects foreign origins in production', async () => {
+    const environment = process.env.NODE_ENV
+    try {
+      process.env.NODE_ENV = 'production'
+      resetConfig()
+      const app = await buildApp()
+      try {
+        for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+          const preflight = await app.inject({
+            method: 'OPTIONS',
+            url: '/api/v1/me/settings',
+            headers: {
+              origin: 'https://desktop.squirmy.invalid',
+              'access-control-request-method': method,
+              'access-control-request-headers': 'authorization, content-type, x-squirmy-client, x-squirmy-request',
+            },
+          })
+          expect(preflight.statusCode).toBe(204)
+          expect(preflight.headers['access-control-allow-origin']).toBe('https://desktop.squirmy.invalid')
+          expect(String(preflight.headers['access-control-allow-methods'] ?? '')).toContain(method)
+        }
+        const status = await app.inject({
+          url: '/api/v1/setup/status',
+          headers: { origin: 'https://desktop.squirmy.invalid' },
+        })
+        expect(status.headers['access-control-allow-origin']).toBe('https://desktop.squirmy.invalid')
+        expect(status.headers['access-control-expose-headers']).toContain('Content-Disposition')
+
+        // Foreign origins and dev origins remain rejected in production.
+        for (const rejectedOrigin of ['https://evil.example', 'http://localhost:5174']) {
+          const rejected = await app.inject({
+            method: 'OPTIONS',
+            url: '/api/v1/me/settings',
+            headers: {
+              origin: rejectedOrigin,
+              'access-control-request-method': 'PATCH',
+            },
+          })
+          expect(rejected.headers['access-control-allow-origin']).toBeUndefined()
+        }
+      } finally {
+        await app.close()
+      }
+    } finally {
+      if (environment === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = environment
+      resetConfig()
+    }
+  })
+
   it('compresses JSON and answers unchanged reads with 304', async () => {
     const app = await buildApp()
     const user = await signIn()
