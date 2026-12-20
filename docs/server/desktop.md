@@ -22,10 +22,12 @@ Download `Squirmy-<version>-darwin-arm64.dmg` (Apple Silicon) or `Squirmy-<versi
 
 ### Windows
 
-Download `Squirmy-Setup-<version>-windows-x64.exe` (or the portable archive `Squirmy-<version>-windows-x64-portable.zip`). Runtime bundles also support native `windows-arm64` via `theseus-rs/postgresql-binaries` PostgreSQL 17.12.0.
+Download `Squirmy-Setup-<version>-windows-x64.exe` (or the portable archive `Squirmy-<version>-windows-x64-portable.zip`). Runtime bundles also support native `windows-arm64` via `theseus-rs/postgresql-binaries` PostgreSQL 17.12.0, and include the Visual C++ runtime DLLs required by embedded PostgreSQL so clean Windows 11 installations need no extra prerequisites.
 
 1. Run the installer. It installs per-user by default (no administrator prompt required) and places Squirmy in the Start menu.
 2. Launch **Squirmy**. Its icon appears in the system tray notification area, embedded PostgreSQL and the server start automatically, and your browser opens straight into Squirmy.
+
+If you connect from phones or Apple TVs on your local Wi-Fi, allow `node.exe` on **Private networks** if Windows Defender Firewall prompts after setup (or run the installer as administrator with `/ALLUSERS` to create the private-network firewall rule during installation).
 
 If you use the portable `.zip`, extract it anywhere and run `squirmy-tray.exe`. Data is still stored under `%LOCALAPPDATA%\Squirmy` unless you pass `--data-dir`.
 

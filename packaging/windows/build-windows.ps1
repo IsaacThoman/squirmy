@@ -105,6 +105,21 @@ try {
   New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
   Write-Host "Staging Windows bundle (v$CleanVersion, windows-$Arch)..."
+  $RequiredRuntimeFiles = @(
+    "bin\node.exe",
+    "postgres\bin\initdb.exe",
+    "postgres\bin\postgres.exe",
+    "postgres\bin\vcruntime140.dll",
+    "postgres\bin\vcruntime140_1.dll",
+    "postgres\bin\msvcp140.dll"
+  )
+  foreach ($relFile in $RequiredRuntimeFiles) {
+    $fullPath = Join-Path $RuntimePath $relFile
+    if (-not (Test-Path -LiteralPath $fullPath)) {
+      throw "Runtime directory is missing required Windows file: $relFile ($fullPath)"
+    }
+  }
+
   $StageTray = Join-Path $StageDir "squirmy-tray.exe"
   Copy-Item -LiteralPath $BinaryPath -Destination $StageTray -Force
   Copy-Item -LiteralPath $RuntimePath -Destination $StageRuntime -Recurse -Force
