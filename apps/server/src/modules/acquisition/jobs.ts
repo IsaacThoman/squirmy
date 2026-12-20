@@ -977,13 +977,14 @@ export async function completeDelivery(jobId: string) {
  * rest of what was not asked for, so a current entry already playing it stops when the
  * device next reads the stream and is skipped.
  */
-export async function finishDelivery(jobId: string) {
+export async function finishDelivery(jobId: string, signal?: AbortSignal) {
   const announced = new Set<string>()
   const seen = new Set<string>()
   let pollDelay = timing.pollMs
   let lastStep: string | null | undefined
   let lastAudioFiles: number | undefined
   for (;;) {
+    if (signal?.aborted) return
     const maxPollMs = Math.max(timing.pollMs, Math.min(2000, timing.pollMs * 8))
     const prevAnnounced = announced.size
     const prevSeen = seen.size
@@ -1065,7 +1066,12 @@ export async function finishDelivery(jobId: string) {
     lastStep = done.step
     lastAudioFiles = done.counts?.audioFiles
     pollDelay = progressed ? timing.pollMs : Math.min(maxPollMs, pollDelay * 2)
-    await sleep(pollDelay)
+    try {
+      await sleep(pollDelay, undefined, { signal })
+    } catch (error) {
+      if (signal?.aborted) return
+      throw error
+    }
   }
 }
 

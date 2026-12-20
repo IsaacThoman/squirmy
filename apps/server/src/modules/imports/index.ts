@@ -62,10 +62,11 @@ export const importsModule: ServerModule = {
     // systems, so a run can take hours; a second run of one import waits on its lock.
     // Runs mostly wait, and an on-demand track plays only once its import runs: playing an
     // album fetches the current track and the next two at once, so they must not queue.
-    jobs.define<ImportProcessJob>('imports.process', { concurrency: 4, retryLimit, timeoutSeconds: 6 * 60 * 60 }, async ({ importId }, { attempt }) => {
+    jobs.define<ImportProcessJob>('imports.process', { concurrency: 4, retryLimit, timeoutSeconds: 6 * 60 * 60 }, async ({ importId }, { attempt, signal }) => {
       try {
-        await processImport(importId)
+        await processImport(importId, { signal })
       } catch (error) {
+        if (signal.aborted) return
         if (!(error instanceof ImportFailure) && attempt <= retryLimit) throw error
         await markFailed(importId, failureMessage(error))
       }

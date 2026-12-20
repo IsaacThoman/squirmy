@@ -25,7 +25,7 @@ export type EnqueueOptions = {
   tx?: Executor
 }
 
-export type JobContext = { id: string; attempt: number }
+export type JobContext = { id: string; attempt: number; signal: AbortSignal }
 
 export type JobHandler<T> = (data: T, context: JobContext) => Promise<void>
 

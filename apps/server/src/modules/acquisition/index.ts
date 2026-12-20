@@ -34,7 +34,14 @@ export const acquisitionModule: ServerModule = {
     jobs.define<ResolveJob>('acquisition.resolve', { concurrency: 2, retryLimit: 1, timeoutSeconds: 120 }, runResolveJob)
     jobs.define<StartJob>('acquisition.start', { concurrency: 4, timeoutSeconds: 300 }, async ({ jobId, attempt, upcoming }) => startJob(jobId, attempt, upcoming))
     // Waits on the import, which waits on identification: allow as long as that may take.
-    jobs.define<StartJob>('acquisition.finish', { concurrency: 4, timeoutSeconds: 3 * 60 * 60 }, async ({ jobId }) => finishDelivery(jobId))
+    jobs.define<StartJob>('acquisition.finish', { concurrency: 4, timeoutSeconds: 3 * 60 * 60 }, async ({ jobId }, { signal }) => {
+      try {
+        await finishDelivery(jobId, signal)
+      } catch (error) {
+        if (signal.aborted) return
+        throw error
+      }
+    })
     jobs.define<ServeJob>('acquisition.serve', { concurrency: 8, retryLimit: 0, timeoutSeconds: 15 * 60 }, runServeJob)
     jobs.define('acquisition.sweep', { retryLimit: 1 }, async () => sweepJobs())
     jobs.define('acquisition.check', { retryLimit: 0, timeoutSeconds: 5 * 60 }, async () => checkProviders())

@@ -97,9 +97,9 @@ describe('sessions with on-demand tracks', () => {
     await sessionsModule.stop!()
   })
   afterAll(async () => {
+    await mock.close()
     await acquisitionModule.stop!()
     await stopJobs()
-    await mock.close()
     await app.close()
     await rm(rootDir, { recursive: true, force: true })
   })
