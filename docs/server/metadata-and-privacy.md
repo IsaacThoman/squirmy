@@ -1,3 +1,7 @@
+---
+description: See what Squirmy sends to music metadata services, turn off external lookups, and set up a local MusicBrainz search index.
+---
+
 # Metadata and privacy
 
 Squirmy queries public services to identify albums and fetch artwork, biographies, and lyrics. This guide explains what leaves your server, how to run local-only, optional API keys, MusicBrainz rate limits, and the optional local search index.

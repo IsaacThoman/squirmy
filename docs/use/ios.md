@@ -1,3 +1,7 @@
+---
+description: Stream and download music on iPhone and iPad with Squirmy. Listen in the car with CarPlay and start playback with Siri or widgets.
+---
+
 # iPhone and iPad
 
 Use the Squirmy iOS app to stream and download music from your server, stay in sync across devices, and listen with CarPlay, Apple Watch, Widgets, and Siri.

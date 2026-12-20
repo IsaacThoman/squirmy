@@ -1,3 +1,7 @@
+---
+description: Scan your music folders in Squirmy, fix album matches, edit tags and cover art, and check your library for duplicates and missing files.
+---
+
 # Your library
 
 This guide covers adding and scanning music folders, album grouping and identification, missing files, tag editing, duplicates, file health, and the wantlist. Manage folders and identification in **Admin → Library** and **Admin → Review queue**.

@@ -1,3 +1,7 @@
+---
+description: Back up your Squirmy database, music, artwork, and secret key. Restore a Docker installation or move your server to a new machine.
+---
+
 # Back up and restore
 
 Back up a Docker Squirmy server, restore or move it to a new host, and upgrade safely. Commands below assume the repository's `compose.yaml` (`app` and `postgres` services) run from the folder containing it.

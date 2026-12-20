@@ -1,3 +1,7 @@
+---
+description: Set up HTTPS for Squirmy with Caddy, nginx, Traefik, Cloudflare Tunnel, or Coolify. Check that streaming, uploads, and live updates work.
+---
+
 # HTTPS and reverse proxies
 
 Put Squirmy on an HTTPS address such as `https://music.example.com` behind Caddy, nginx, Traefik, Cloudflare Tunnel, or Coolify with live updates, uploads, and audio streaming working reliably.

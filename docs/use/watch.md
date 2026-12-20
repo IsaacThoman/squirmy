@@ -1,3 +1,7 @@
+---
+description: Download music to Apple Watch with Squirmy and listen offline without your iPhone. Pair your watch and control playback on other devices.
+---
+
 # Apple Watch
 
 Use Squirmy on Apple Watch to play music over Bluetooth headphones or the watch speaker, control playback on other devices, and listen to downloaded music without your iPhone.

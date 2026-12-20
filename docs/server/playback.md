@@ -1,3 +1,7 @@
+---
+description: Move music between devices in Squirmy, share your queue with guests, and adjust streaming quality, volume normalization, and crossfades.
+---
+
 # Playback and devices
 
 This guide covers Squirmy's shared playback session, device transfers, listening together, the queue, streaming quality, audio format priority, loudness normalization, gapless and smart crossfades, sleep timers, and local sonic analysis.

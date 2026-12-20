@@ -1,3 +1,7 @@
+---
+description: Set up passkeys, two-factor authentication, or OpenID Connect single sign-on for Squirmy. Pair devices and manage active sessions.
+---
+
 # Sign-in and security
 
 Configure sign-in methods, sessions, device pairing, two-factor authentication, passkeys, and single sign-on across Squirmy's web, mobile, TV, speaker, and Subsonic apps. For roles and account management, see [Users and permissions](./users.md).

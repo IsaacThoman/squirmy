@@ -1,3 +1,7 @@
+---
+description: Install the Squirmy music server on macOS, Windows, or Linux without Docker. Use the desktop app to manage backups, updates, and logs.
+---
+
 # Install the desktop app
 
 Run Squirmy on macOS, Windows, or Linux without Docker. The desktop app installs a native menu bar / system tray controller (`squirmy-tray`) with Node.js 24, PostgreSQL 17, FFmpeg, and Chromaprint (`fpcalc`) bundled—no external dependencies required.

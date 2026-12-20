@@ -1,3 +1,7 @@
+---
+description: Configure Squirmy with environment variables and admin settings. Find defaults, adjust background maintenance, and run the worker separately.
+---
+
 # Configuration
 
 Squirmy is configured in three places:
