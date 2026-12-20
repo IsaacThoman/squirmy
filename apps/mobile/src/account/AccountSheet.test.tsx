@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ExternalAccount } from '@squirmy/client-core';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSheet as AndroidAccountSheet } from './AccountSheet.android';
@@ -28,11 +28,17 @@ const harness = vi.hoisted(() => ({
   showsUploadsCalls: [] as boolean[],
   listeningNowCalls: 0,
   listeningNowItems: [{ username: 'bob', displayName: 'Bob', track: { title: 'Song', artistCredit: 'Artist' }, albumTitle: 'Album' }],
+  removeAccount: vi.fn(),
+  longPressHaptic: vi.fn(),
+  openMenu: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios', isTV: false },
-  Pressable: ({ children, onPress }: Props) => <button type="button" onClick={onPress as (() => void) | undefined}>{children}</button>,
+  Pressable: ({ children, onPress, onLongPress }: Props) => (
+    <button type="button" onClick={onPress as (() => void) | undefined}
+      onContextMenu={onLongPress as (() => void) | undefined}>{children}</button>
+  ),
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children, accessibilityLabel }: Props) => <div aria-label={accessibilityLabel as string | undefined}>{children}</div>,
 }));
@@ -61,13 +67,33 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     lineLimit: mod, minimumScaleFactor: mod, truncationMode: mod,
   };
 });
+vi.mock('../native/ActionMenu', () => ({
+  ActionMenu: ({ anchor, entries, onSelect, trigger }: {
+    anchor: ReactNode;
+    entries: readonly { id: string; title: string; icon?: string; destructive?: boolean }[];
+    onSelect: (id: string) => void;
+    trigger: string;
+  }) => (
+    <div data-trigger={trigger}>
+      {anchor}
+      {entries.map(entry => (
+        <button key={entry.id} type="button" data-destructive={entry.destructive ? 'true' : undefined}
+          onClick={() => onSelect(entry.id)}>{entry.title}</button>
+      ))}
+    </div>
+  ),
+}));
 vi.mock('../native/Controls', () => ({ plainButton: {} }));
+vi.mock('../MenuSheet', () => ({
+  useMenuSheet: () => ({ open: harness.openMenu, sheet: null }),
+}));
 vi.mock('../dev/gallery', () => ({ materialGalleryEnabled: false }));
 vi.mock('../theme', () => ({ useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }) }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('../material', () => ({
   Text: ({ children }: Props) => <span>{children}</span>,
   gutter: 16,
+  haptics: { longPress: () => harness.longPressHaptic() },
   list: { avatar: 40, height: { two: 64 } },
   shape: { medium: 12, extraLarge: 28 },
   state: { pressed: 0.12 },
@@ -112,6 +138,7 @@ vi.mock('./accountSheetModel', () => ({
     keptSongs: harness.keptSongs,
     close: vi.fn(),
     switchTo: () => vi.fn(),
+    removeAccount: harness.removeAccount,
     addAccount: vi.fn(),
     confirmSignOut: vi.fn(),
     signOutPrompt: () => ({ title: 'Sign out?', message: 'Bye', signOut: vi.fn() }),
@@ -191,6 +218,9 @@ beforeEach(() => {
   harness.keptSongs = undefined;
   harness.showsUploadsCalls = [];
   harness.listeningNowCalls = 0;
+  harness.removeAccount.mockClear();
+  harness.longPressHaptic.mockClear();
+  harness.openMenu.mockClear();
 });
 
 afterEach(() => {
@@ -291,5 +321,49 @@ describe('AccountSheet external account gating (iOS & Android)', () => {
     expect(screen.queryByText('Sign in a device…')).toBeNull();
     expect(screen.getByText('alice · Jellyfin')).toBeTruthy();
     expect(screen.getByText((_, node) => node?.tagName === 'P' && node.textContent === 'Squirmy for Test 1.0.0\nJellyfin')).toBeTruthy();
+  });
+
+  it('offers Remove Account on long press for other accounts on iOS and Android', () => {
+    const signedOutAccount = {
+      key: 'signed-out',
+      id: 'signed-out',
+      server: harness.server,
+      user: { id: 'u3', username: 'apple-demo', displayName: null },
+      usedAt: 0,
+      signedIn: false,
+      current: false,
+    };
+    harness.others = [...harness.others, signedOutAccount];
+
+    const ios = render(<IosAccountSheet />);
+    const removeButtons = screen.getAllByRole('button', { name: 'Remove Account' });
+    expect(removeButtons).toHaveLength(2);
+    expect(removeButtons[0]?.getAttribute('data-destructive')).toBe('true');
+    fireEvent.click(removeButtons[1]!);
+    expect(harness.removeAccount).toHaveBeenCalledWith(signedOutAccount);
+    ios.unmount();
+
+    harness.removeAccount.mockClear();
+    render(<AndroidAccountSheet />);
+    const row = screen.getByText('apple-demo').closest('button')!;
+    fireEvent.contextMenu(row);
+    expect(harness.longPressHaptic).toHaveBeenCalledTimes(1);
+    expect(harness.openMenu).toHaveBeenCalledWith(
+      'apple-demo',
+      [expect.objectContaining({
+        title: 'Remove account',
+        icon: 'person.crop.circle.badge.minus',
+        destructive: true,
+      })],
+      'Home · Signed out',
+    );
+    const choices = harness.openMenu.mock.calls[0]![1] as { onPress: () => void }[];
+    choices[0]!.onPress();
+    expect(harness.removeAccount).toHaveBeenCalledWith(signedOutAccount);
+
+    // Add account row has no long-press menu.
+    harness.openMenu.mockClear();
+    fireEvent.contextMenu(screen.getByText('Add account').closest('button')!);
+    expect(harness.openMenu).not.toHaveBeenCalled();
   });
 });
