@@ -533,6 +533,12 @@ final class SongRowCell: UICollectionViewListCell {
   private var configured = false
   private var configuredSwipes: [SwipeSpec] = []
 
+  /** RNSScreenStack's full-screen back gesture yields to the row's Add to Queue swipe. */
+  @objc var squirmyHasLeadingSwipe: Bool {
+    guard configured, !editing, let leading = song?.leading else { return false }
+    return configuredSwipes.contains { leading.contains($0.id) }
+  }
+
   /**
    * `reorders`: the row shows the reorder handle while the list is editing. `separatorTrailing`:
    * how far before the row's end its separator stops. `swipes`: VoiceOver's names for its swipe
