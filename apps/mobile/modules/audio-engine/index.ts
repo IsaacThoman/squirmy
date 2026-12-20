@@ -1,7 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule, type EventSubscription } from 'expo';
 import type { EngineState } from '@squirmy/client-core';
 import type { ComponentType } from 'react';
-import type { ColorValue, ViewStyle } from 'react-native';
+import type { ColorValue, StyleProp, ViewStyle } from 'react-native';
 
 /** The exact numbers of a delivered stream, from the playback descriptor. */
 export type NativeGapless = { sampleRate: number; primingFrames: number; frames: number };
@@ -112,6 +112,14 @@ export type SquirmyAudio = {
   cancelPrefetch(cacheKey: string): void;
   /** Removes cached streams on Android (matching `prefix`, or all when omitted/null). */
   clearCache?(prefix?: string | null): void;
+  /** Starts or stops 25 Hz 48-byte binary telemetry capture while remote watchers demand live visualizer frames. */
+  setVisualizerTelemetryDemand?(active: boolean, serverOffsetMs?: number): void;
+  /** Feeds an incoming 48-byte binary telemetry frame (base64 encoded) into the native visualizer jitter buffer. */
+  pushRemoteVisualizerFrame?(base64: string): void;
+  /** Watches physical device orientation (landscape/portrait) for auto-landscape visualizer on phones. */
+  setOrientationWatchEnabled?(enabled: boolean): void;
+  /** Android only: unlocks landscape orientation while the full-screen visualizer is open on phones. */
+  setLandscapeUnlocked?(unlocked: boolean): void;
   addListener(event: 'status', listener: (status: NativeStatus) => void): EventSubscription;
   addListener(event: 'ended' | 'interrupted' | 'resumed', listener: (event: { entryId: string }) => void): EventSubscription;
   addListener(event: 'error', listener: (event: { entryId: string; message: string }) => void): EventSubscription;
@@ -120,6 +128,10 @@ export type SquirmyAudio = {
   addListener(event: 'cacheComplete', listener: (event: NativeCacheComplete) => void): EventSubscription;
   /** A keyed stream was given up before it was whole (skipped, cancelled or failed); there is no file. */
   addListener(event: 'cacheDropped', listener: (event: { cacheKey: string; message: string }) => void): EventSubscription;
+  /** Live 48-byte binary visualizer frame (base64) emitted at ~25 Hz when demanded by remote watchers. */
+  addListener(event: 'onVisualizerFrame', listener: (event: { data: string }) => void): EventSubscription;
+  /** Device orientation transitions (`'landscape'` | `'portrait'`) while orientation watch is active. */
+  addListener(event: 'onDeviceOrientation', listener: (event: { orientation: 'landscape' | 'portrait' }) => void): EventSubscription;
 };
 
 export type NativeCacheComplete = { cacheKey: string; uri: string; bytes: number };
@@ -167,4 +179,47 @@ export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {
   } catch {
     return null;
   }
+}
+
+export type VisualizerViewProps = {
+  mode: string;
+  playing: boolean;
+  overlayDim?: number;
+  reducedMotion?: boolean;
+  ambient?: boolean;
+  lightMode?: boolean;
+  palette?: string[];
+  thumbhash?: string | null;
+  coverUri?: string | null;
+  bpm?: number | null;
+  beatOffsetMs?: number | null;
+  energy?: number | null;
+  danceability?: number | null;
+  introEndMs?: number | null;
+  outroStartMs?: number | null;
+  keyIndex?: number | null;
+  positionMs?: number;
+  positionAt?: number;
+  playbackRate?: number;
+  remote?: boolean;
+  covered?: boolean;
+  serverOffsetMs?: number;
+  style?: StyleProp<ViewStyle>;
+};
+
+let visualizerView: ComponentType<VisualizerViewProps> | null | undefined;
+
+/**
+ * Native GPU visualizer view (Metal `MTKView` on iOS/tvOS, OpenGL ES 3.0 `TextureView` on Android)
+ * reading directly from the clock-synced audio engine spectrum or remote jitter buffer.
+ */
+export function nativeVisualizerView(): ComponentType<VisualizerViewProps> | null {
+  if (visualizerView === undefined) {
+    try {
+      visualizerView = NativeAudio ? requireNativeView<VisualizerViewProps>('SquirmyAudioEngine', 'VisualizerView') : null;
+    } catch {
+      visualizerView = null;
+    }
+  }
+  return visualizerView;
 }

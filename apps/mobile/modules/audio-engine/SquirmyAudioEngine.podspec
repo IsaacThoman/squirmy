@@ -16,7 +16,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.source_files = ['ios/**/*.swift', 'core/Sources/**/*.swift']
-  s.frameworks = 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'Accelerate'
+  s.frameworks = 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'Accelerate', 'Metal', 'MetalKit'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'SWIFT_COMPILATION_MODE' => 'wholemodule'

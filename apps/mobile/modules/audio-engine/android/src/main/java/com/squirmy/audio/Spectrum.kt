@@ -10,13 +10,53 @@ import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.log10
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Full-resolution, clock-synced audio telemetry snapshot for the GPU visualizer and remote
+ * telemetry streamer: 64 log-spaced dB bins (20 Hz..16 kHz, tilt-compensated), 128-sample
+ * zero-crossing-stabilized L/R waveforms, visual L/R RMS (0..1), and M/S stereo width (0..1).
+ */
+internal data class RichSpectrumSnapshot(
+  val bandsDb: FloatArray,
+  val waveL: FloatArray,
+  val waveR: FloatArray,
+  val rmsL: Float,
+  val rmsR: Float,
+  val stereoWidth: Float,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is RichSpectrumSnapshot) return false
+    return bandsDb.contentEquals(other.bandsDb) &&
+      waveL.contentEquals(other.waveL) &&
+      waveR.contentEquals(other.waveR) &&
+      rmsL == other.rmsL &&
+      rmsR == other.rmsR &&
+      stereoWidth == other.stereoWidth
+  }
+
+  override fun hashCode(): Int {
+    var result = bandsDb.contentHashCode()
+    result = 31 * result + waveL.contentHashCode()
+    result = 31 * result + waveR.contentHashCode()
+    result = 31 * result + rmsL.hashCode()
+    result = 31 * result + rmsR.hashCode()
+    result = 31 * result + stereoWidth.hashCode()
+    return result
+  }
+}
 
 /**
  * What the playing bars hear: the loudness of six bands of what a deck's sink is handed, kept
@@ -24,6 +64,11 @@ import kotlin.math.sin
  * frame being heard, however far ahead ExoPlayer buffers. The sink hands it every buffer
  * (`analyze`) and where its playout position is whenever the renderer asks (`setClock`); the
  * bars read it from the main thread (`levels`).
+ *
+ * When a GPU visualizer or remote telemetry streamer registers via `Spectrum.addRichObserver()`,
+ * the same FFT power spectrum also produces 64 log-spaced bins (20 Hz..16 kHz with +2.2 dB/octave
+ * tilt above 200 Hz) and 128-sample zero-crossing-stabilized stereo L/R waveforms + RMS + stereo
+ * width in a lazily-allocated clock-synced ring buffer.
  *
  * As the Apple engine's `SpectrumMeter` and the web app's analyser (`apps/web/src/player/visualizer.ts`):
  * each step of `HOP` frames is a 2048-frame Hann window of the mono mix, summed as power
@@ -33,6 +78,20 @@ internal class SpectrumMeter {
   companion object {
     const val WINDOW = 2048
     const val HOP = 1024
+    const val RICH_BINS = 64
+    const val RICH_WAVEFORM_SAMPLES = 128
+    private const val RICH_MIN_FREQ_HZ = 20.0
+    private const val RICH_MAX_FREQ_HZ = 16_000.0
+    private const val RICH_FLOOR_DB = -88.0
+    private val RICH_FLOOR_POWER = 10.0.pow(RICH_FLOOR_DB / 10.0)
+    private val RICH_LOG_RATIO = ln(RICH_MAX_FREQ_HZ / RICH_MIN_FREQ_HZ)
+    val RICH_EDGES_HZ = DoubleArray(RICH_BINS + 1) { i ->
+      RICH_MIN_FREQ_HZ * exp((i.toDouble() / RICH_BINS) * RICH_LOG_RATIO)
+    }
+    private val RICH_TILT_DB = DoubleArray(RICH_BINS) { i ->
+      val centerHz = sqrt(RICH_EDGES_HZ[i] * RICH_EDGES_HZ[i + 1])
+      if (centerHz > 200.0) log2(centerHz / 200.0) * 2.2 else 0.0
+    }
     /** About 20 seconds of steps at 48 kHz: far more than ExoPlayer buffers ahead. */
     private const val CAPACITY = 1024
     private val hann = DoubleArray(WINDOW) { 0.5 - 0.5 * cos(2 * PI * it / WINDOW) }
@@ -46,12 +105,32 @@ internal class SpectrumMeter {
   private val real = DoubleArray(WINDOW)
   private val imaginary = DoubleArray(WINDOW)
 
+  // Lazily allocated on the playback thread only when a rich observer is active.
+  private var pendingL: FloatArray? = null
+  private var pendingR: FloatArray? = null
+  private var richPendingReady = false
+  private var richBandsScratch: FloatArray? = null
+  private var richWaveLScratch: FloatArray? = null
+  private var richWaveRScratch: FloatArray? = null
+
   // Under the lock: steps by the time (µs) each ends at, oldest first, and the clock.
   private val lock = Any()
   private val times = LongArray(CAPACITY)
   private val bands = Array(CAPACITY) { FloatArray(PlayingBarsMotion.BARS) }
   private var start = 0
   private var count = 0
+
+  // Lazily allocated under the lock only when rich snapshots are stored.
+  private var richTimes: LongArray? = null
+  private var richBands: FloatArray? = null
+  private var richWaveL: FloatArray? = null
+  private var richWaveR: FloatArray? = null
+  private var richRmsL: FloatArray? = null
+  private var richRmsR: FloatArray? = null
+  private var richStereoWidth: FloatArray? = null
+  private var richStart = 0
+  private var richCount = 0
+
   private var clockUs = 0L
   private var clockNanos = 0L
   private var clockSpeed = 0f
@@ -67,22 +146,93 @@ internal class SpectrumMeter {
    * there on is dropped and the window starts over.
    */
   fun analyze(samples: DoubleArray, frames: Int, timeUs: Long, sampleRate: Int) {
+    analyzeInternal(samples, null, null, frames, timeUs, sampleRate, captureRich = false)
+  }
+
+  /**
+   * Mono + L/R stereo samples from the sink: computes both the 6-band bars levels and the
+   * 64-band tilt-compensated spectrum + stabilized L/R waveform snapshot from a single FFT.
+   */
+  fun analyzeRich(
+    samples: DoubleArray,
+    left: FloatArray,
+    right: FloatArray,
+    frames: Int,
+    timeUs: Long,
+    sampleRate: Int,
+  ) {
+    analyzeInternal(samples, left, right, frames, timeUs, sampleRate, captureRich = true)
+  }
+
+  private fun analyzeInternal(
+    samples: DoubleArray,
+    left: FloatArray?,
+    right: FloatArray?,
+    frames: Int,
+    timeUs: Long,
+    sampleRate: Int,
+    captureRich: Boolean,
+  ) {
     if (frames <= 0 || sampleRate <= 0) return
     val expected = nextTimeUs
     // Decoders round their timestamps; a flush resets the meter, so this catches only gaps.
     if (expected == null || kotlin.math.abs(timeUs - expected) > 5_000) {
       filled = 0
+      richPendingReady = false
       synchronized(lock) {
         while (count > 0 && times[(start + count - 1) % CAPACITY] > timeUs) count--
+        val rTimes = richTimes
+        if (rTimes != null) {
+          while (richCount > 0 && rTimes[(richStart + richCount - 1) % CAPACITY] > timeUs) richCount--
+        }
       }
     }
     nextTimeUs = timeUs + frames * 1_000_000L / sampleRate
+
+    if (!captureRich || left == null || right == null) {
+      richPendingReady = false
+      for (index in 0 until frames) {
+        pending[filled++] = samples[index]
+        if (filled == WINDOW) {
+          val end = timeUs + (index + 1) * 1_000_000L / sampleRate
+          runFft()
+          store(measureBasic(sampleRate), end, sampleRate)
+          System.arraycopy(pending, HOP, pending, 0, WINDOW - HOP)
+          filled = WINDOW - HOP
+        }
+      }
+      return
+    }
+
+    val pL = pendingL ?: FloatArray(WINDOW).also { pendingL = it }
+    val pR = pendingR ?: FloatArray(WINDOW).also { pendingR = it }
+    val bandsOut = richBandsScratch ?: FloatArray(RICH_BINS).also { richBandsScratch = it }
+    val waveLOut = richWaveLScratch ?: FloatArray(RICH_WAVEFORM_SAMPLES).also { richWaveLScratch = it }
+    val waveROut = richWaveRScratch ?: FloatArray(RICH_WAVEFORM_SAMPLES).also { richWaveRScratch = it }
+
+    if (!richPendingReady) {
+      for (i in 0 until filled) {
+        val m = pending[i].toFloat()
+        pL[i] = m
+        pR[i] = m
+      }
+      richPendingReady = true
+    }
+
     for (index in 0 until frames) {
-      pending[filled++] = samples[index]
+      pending[filled] = samples[index]
+      pL[filled] = left[index]
+      pR[filled] = right[index]
+      filled++
       if (filled == WINDOW) {
         val end = timeUs + (index + 1) * 1_000_000L / sampleRate
-        store(measure(sampleRate), end, sampleRate)
+        runFft()
+        store(measureBasic(sampleRate), end, sampleRate)
+        measureRichBins(sampleRate, bandsOut)
+        extractRichWaveform(pL, pR, waveLOut, waveROut, end, sampleRate, bandsOut)
         System.arraycopy(pending, HOP, pending, 0, WINDOW - HOP)
+        System.arraycopy(pL, HOP, pL, 0, WINDOW - HOP)
+        System.arraycopy(pR, HOP, pR, 0, WINDOW - HOP)
         filled = WINDOW - HOP
       }
     }
@@ -101,8 +251,10 @@ internal class SpectrumMeter {
   fun reset() {
     filled = 0
     nextTimeUs = null
+    richPendingReady = false
     synchronized(lock) {
       count = 0
+      richCount = 0
       clockSpeed = 0f
     }
   }
@@ -141,22 +293,160 @@ internal class SpectrumMeter {
     return FloatArray(power.size) { (10 * log10(power[it] + 1e-12)).toFloat() }
   }
 
-  private fun measure(sampleRate: Int): FloatArray {
+  /**
+   * Clock-synced 64-band + stereo waveform snapshot as heard at `nanos`, or null when stopped,
+   * stale, or no rich telemetry has been captured for this timeline position.
+   */
+  fun richSnapshot(nanos: Long): RichSpectrumSnapshot? {
+    synchronized(lock) {
+      if (clockSpeed <= 0f || richCount == 0) return null
+      val rTimes = richTimes ?: return null
+      val rBands = richBands ?: return null
+      val rWaveL = richWaveL ?: return null
+      val rWaveR = richWaveR ?: return null
+      val rRmsL = richRmsL ?: return null
+      val rRmsR = richRmsR ?: return null
+      val rStereo = richStereoWidth ?: return null
+
+      val elapsed = nanos - clockNanos
+      if (elapsed > 500_000_000L) return null
+      val heard = clockUs + (elapsed / 1000.0 * clockSpeed).toLong()
+
+      var low = 0
+      var high = richCount
+      while (low < high) {
+        val middle = (low + high) / 2
+        if (rTimes[(richStart + middle) % CAPACITY] <= heard) low = middle + 1 else high = middle
+      }
+      if (low == 0) return null
+      val slot = (richStart + low - 1) % CAPACITY
+      if (heard - rTimes[slot] > staleUs) return null
+
+      val bandsCopy = FloatArray(RICH_BINS)
+      val waveLCopy = FloatArray(RICH_WAVEFORM_SAMPLES)
+      val waveRCopy = FloatArray(RICH_WAVEFORM_SAMPLES)
+      System.arraycopy(rBands, slot * RICH_BINS, bandsCopy, 0, RICH_BINS)
+      System.arraycopy(rWaveL, slot * RICH_WAVEFORM_SAMPLES, waveLCopy, 0, RICH_WAVEFORM_SAMPLES)
+      System.arraycopy(rWaveR, slot * RICH_WAVEFORM_SAMPLES, waveRCopy, 0, RICH_WAVEFORM_SAMPLES)
+      var rmsLOut = rRmsL[slot]
+      var rmsROut = rRmsR[slot]
+      val stereoOut = rStereo[slot]
+
+      val gain = volume.coerceAtLeast(0f)
+      if (gain < 0.9999f || gain > 1.0001f) {
+        val dbOffset = if (gain > 1e-4f) (20.0 * log10(gain.toDouble())).toFloat() else -120f
+        for (i in 0 until RICH_BINS) {
+          bandsCopy[i] = max(RICH_FLOOR_DB.toFloat(), bandsCopy[i] + dbOffset)
+        }
+        for (i in 0 until RICH_WAVEFORM_SAMPLES) {
+          waveLCopy[i] = (waveLCopy[i] * gain).coerceIn(-1f, 1f)
+          waveRCopy[i] = (waveRCopy[i] * gain).coerceIn(-1f, 1f)
+        }
+        rmsLOut = (rmsLOut * gain).coerceIn(0f, 1f)
+        rmsROut = (rmsROut * gain).coerceIn(0f, 1f)
+      }
+
+      return RichSpectrumSnapshot(
+        bandsDb = bandsCopy,
+        waveL = waveLCopy,
+        waveR = waveRCopy,
+        rmsL = rmsLOut,
+        rmsR = rmsROut,
+        stereoWidth = stereoOut,
+      )
+    }
+  }
+
+  private fun runFft() {
     for (index in 0 until WINDOW) {
       real[index] = pending[index] * hann[index]
       imaginary[index] = 0.0
     }
     fft.transform(real, imaginary)
+  }
+
+  private fun measureBasic(sampleRate: Int): FloatArray {
     val binHz = sampleRate.toDouble() / WINDOW
     val half = WINDOW / 2
     val scale = 1.0 / (WINDOW.toDouble() * WINDOW)
     return FloatArray(PlayingBarsMotion.BARS) { band ->
       val from = max(1, (PlayingBarsMotion.EDGES_HZ[band] / binHz).toInt())
-      val to = min(half, kotlin.math.ceil(PlayingBarsMotion.EDGES_HZ[band + 1] / binHz).toInt())
+      val to = min(half, ceil(PlayingBarsMotion.EDGES_HZ[band + 1] / binHz).toInt())
       var sum = 0.0
       for (bin in from until to) sum += real[bin] * real[bin] + imaginary[bin] * imaginary[bin]
       (10 * log10(sum * scale + 1e-12)).toFloat()
     }
+  }
+
+  private fun measureRichBins(sampleRate: Int, out: FloatArray) {
+    val binHz = sampleRate.toDouble() / WINDOW
+    val half = WINDOW / 2
+    val scale = 1.0 / (WINDOW.toDouble() * WINDOW)
+    for (i in 0 until RICH_BINS) {
+      val fLo = RICH_EDGES_HZ[i]
+      val fHi = RICH_EDGES_HZ[i + 1]
+      val k0 = max(1, floor(fLo / binHz).toInt())
+      val k1 = min(half - 1, max(k0, ceil(fHi / binHz).toInt()))
+      var maxP = 0.0
+      var sumP = 0.0
+      var n = 0
+      for (k in k0..k1) {
+        val p = (real[k] * real[k] + imaginary[k] * imaginary[k]) * scale
+        if (p > maxP) maxP = p
+        sumP += max(p, RICH_FLOOR_POWER)
+        n++
+      }
+      val maxDb = if (maxP > RICH_FLOOR_POWER) 10.0 * log10(maxP) else RICH_FLOOR_DB
+      val avgDb = if (n > 0) 10.0 * log10(sumP / n + 1e-12) else RICH_FLOOR_DB
+      out[i] = (maxDb * 0.55 + avgDb * 0.45 + RICH_TILT_DB[i]).toFloat()
+    }
+  }
+
+  private fun extractRichWaveform(
+    pL: FloatArray,
+    pR: FloatArray,
+    waveLOut: FloatArray,
+    waveROut: FloatArray,
+    endUs: Long,
+    sampleRate: Int,
+    bandsOut: FloatArray,
+  ) {
+    // Rising zero-crossing trigger in the freshest half of the window so oscilloscopes hold steady.
+    val searchStart = WINDOW - 1024
+    val searchEnd = WINDOW - 512
+    var trigger = searchEnd
+    for (i in (searchStart + 1)..searchEnd) {
+      if (pL[i - 1] <= 0f && pL[i] > 0f) {
+        trigger = i
+        break
+      }
+    }
+    var sumL2 = 0.0
+    var sumR2 = 0.0
+    var sumMid2 = 0.0
+    var sumSide2 = 0.0
+    for (i in 0 until RICH_WAVEFORM_SAMPLES) {
+      val idx = trigger + i * 4
+      val l = pL[idx].coerceIn(-1f, 1f)
+      val r = pR[idx].coerceIn(-1f, 1f)
+      waveLOut[i] = l
+      waveROut[i] = r
+      val ld = l.toDouble()
+      val rd = r.toDouble()
+      sumL2 += ld * ld
+      sumR2 += rd * rd
+      val mid = (ld + rd) * 0.5
+      val side = (ld - rd) * 0.5
+      sumMid2 += mid * mid
+      sumSide2 += side * side
+    }
+    val rmsL = (sqrt(sumL2 / RICH_WAVEFORM_SAMPLES) * 2.15).toFloat().coerceIn(0f, 1f)
+    val rmsR = (sqrt(sumR2 / RICH_WAVEFORM_SAMPLES) * 2.15).toFloat().coerceIn(0f, 1f)
+    val m = sqrt(sumMid2 / RICH_WAVEFORM_SAMPLES)
+    val s = sqrt(sumSide2 / RICH_WAVEFORM_SAMPLES)
+    val stereoWidth = if (m + s > 1e-5) ((s / (m + s)) * 2.0).toFloat().coerceIn(0f, 1f) else 0f
+
+    storeRich(bandsOut, waveLOut, waveROut, rmsL, rmsR, stereoWidth, endUs, sampleRate)
   }
 
   private fun store(levels: FloatArray, endUs: Long, sampleRate: Int) {
@@ -170,6 +460,42 @@ internal class SpectrumMeter {
       times[slot] = endUs
       levels.copyInto(bands[slot])
       count++
+    }
+  }
+
+  private fun storeRich(
+    bandsDb: FloatArray,
+    waveL: FloatArray,
+    waveR: FloatArray,
+    rmsL: Float,
+    rmsR: Float,
+    stereoWidth: Float,
+    endUs: Long,
+    sampleRate: Int,
+  ) {
+    synchronized(lock) {
+      staleUs = HOP * 2 * 1_000_000L / sampleRate
+      val rTimes = richTimes ?: LongArray(CAPACITY).also { richTimes = it }
+      val rBands = richBands ?: FloatArray(CAPACITY * RICH_BINS).also { richBands = it }
+      val rWaveL = richWaveL ?: FloatArray(CAPACITY * RICH_WAVEFORM_SAMPLES).also { richWaveL = it }
+      val rWaveR = richWaveR ?: FloatArray(CAPACITY * RICH_WAVEFORM_SAMPLES).also { richWaveR = it }
+      val rRmsL = richRmsL ?: FloatArray(CAPACITY).also { richRmsL = it }
+      val rRmsR = richRmsR ?: FloatArray(CAPACITY).also { richRmsR = it }
+      val rStereo = richStereoWidth ?: FloatArray(CAPACITY).also { richStereoWidth = it }
+
+      if (richCount == CAPACITY) {
+        richStart = (richStart + 1) % CAPACITY
+        richCount--
+      }
+      val slot = (richStart + richCount) % CAPACITY
+      rTimes[slot] = endUs
+      System.arraycopy(bandsDb, 0, rBands, slot * RICH_BINS, RICH_BINS)
+      System.arraycopy(waveL, 0, rWaveL, slot * RICH_WAVEFORM_SAMPLES, RICH_WAVEFORM_SAMPLES)
+      System.arraycopy(waveR, 0, rWaveR, slot * RICH_WAVEFORM_SAMPLES, RICH_WAVEFORM_SAMPLES)
+      rRmsL[slot] = rmsL
+      rRmsR[slot] = rmsR
+      rStereo[slot] = stereoWidth
+      richCount++
     }
   }
 }
@@ -222,6 +548,7 @@ internal class Fft(private val size: Int) {
 internal object Spectrum {
   val meters = CopyOnWriteArraySet<SpectrumMeter>()
   val activeObservers = AtomicInteger(0)
+  val activeRichObservers = AtomicInteger(0)
 
   fun addObserver() {
     activeObservers.incrementAndGet()
@@ -231,6 +558,14 @@ internal object Spectrum {
     activeObservers.updateAndGet { current -> if (current > 0) current - 1 else 0 }
   }
 
+  fun addRichObserver() {
+    activeRichObservers.incrementAndGet()
+  }
+
+  fun removeRichObserver() {
+    activeRichObservers.updateAndGet { current -> if (current > 0) current - 1 else 0 }
+  }
+
   /** Each band's level in dB, as heard at `nanos` (`System.nanoTime`); null when nothing plays here. */
   fun levels(nanos: Long): FloatArray? {
     val power = DoubleArray(PlayingBarsMotion.BARS)
@@ -238,6 +573,23 @@ internal object Spectrum {
     for (meter in meters) heard = meter.addPower(nanos, power) || heard
     if (!heard) return null
     return FloatArray(power.size) { (10 * log10(power[it] + 1e-12)).toFloat() }
+  }
+
+  /**
+   * Rich 64-band + stereo waveform snapshot from the active (highest-volume) live meter at
+   * `nanos`, or null when no live meter has rich telemetry within `staleUs`.
+   */
+  fun richSnapshot(nanos: Long): RichSpectrumSnapshot? {
+    var bestVolume = Float.NEGATIVE_INFINITY
+    var bestSnapshot: RichSpectrumSnapshot? = null
+    for (meter in meters) {
+      val vol = meter.volume
+      if (bestSnapshot != null && vol <= bestVolume) continue
+      val snap = meter.richSnapshot(nanos) ?: continue
+      bestVolume = vol
+      bestSnapshot = snap
+    }
+    return bestSnapshot
   }
 }
 
@@ -257,6 +609,9 @@ internal class MeteredAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
   private var playing = false
   private var lastBufferUs = C.TIME_UNSET
   private var mono = DoubleArray(0)
+  // Kept empty until a rich observer is active so PlayingBarsView pays zero stereo overhead.
+  private var left = FloatArray(0)
+  private var right = FloatArray(0)
 
   init {
     Spectrum.meters.add(meter)
@@ -273,14 +628,15 @@ internal class MeteredAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
     // A buffer the sink could not take whole comes back with the rest of it, at the same time.
     if (presentationTimeUs != lastBufferUs) {
       lastBufferUs = presentationTimeUs
-      if (Spectrum.activeObservers.get() > 0) {
-        measure(buffer, presentationTimeUs)
+      val rich = Spectrum.activeRichObservers.get() > 0
+      if (rich || Spectrum.activeObservers.get() > 0) {
+        measure(buffer, presentationTimeUs, rich)
       }
     }
     return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
   }
 
-  private fun measure(buffer: ByteBuffer, timeUs: Long) {
+  private fun measure(buffer: ByteBuffer, timeUs: Long, rich: Boolean) {
     val bytes = when (encoding) {
       C.ENCODING_PCM_16BIT -> 2
       C.ENCODING_PCM_FLOAT -> 4
@@ -288,18 +644,85 @@ internal class MeteredAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
     }
     if (channels <= 0 || sampleRate <= 0) return
     val frames = buffer.remaining() / (bytes * channels)
+    if (frames <= 0) return
     if (mono.size < frames) mono = DoubleArray(frames)
     val view = buffer.duplicate().order(ByteOrder.nativeOrder())
     var position = view.position()
-    for (frame in 0 until frames) {
-      var sum = 0.0
-      for (channel in 0 until channels) {
-        sum += if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
-        position += bytes
+
+    if (!rich) {
+      for (frame in 0 until frames) {
+        var sum = 0.0
+        for (channel in 0 until channels) {
+          sum += if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
+          position += bytes
+        }
+        mono[frame] = sum / channels
       }
-      mono[frame] = sum / channels
+      meter.analyze(mono, frames, timeUs, sampleRate)
+      return
     }
-    meter.analyze(mono, frames, timeUs, sampleRate)
+
+    if (left.size < frames) left = FloatArray(frames)
+    if (right.size < frames) right = FloatArray(frames)
+
+    when (channels) {
+      1 -> {
+        for (frame in 0 until frames) {
+          val s = if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
+          position += bytes
+          mono[frame] = s
+          val sf = s.toFloat()
+          left[frame] = sf
+          right[frame] = sf
+        }
+      }
+      2 -> {
+        for (frame in 0 until frames) {
+          val l = if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
+          val r = if (bytes == 2) view.getShort(position + bytes) / 32768.0 else view.getFloat(position + bytes).toDouble()
+          position += bytes * 2
+          mono[frame] = (l + r) * 0.5
+          left[frame] = l.toFloat()
+          right[frame] = r.toFloat()
+        }
+      }
+      else -> {
+        // Standard ITU layout: ch0 = FL, ch1 = FR, ch2 = FC, ch3 = LFE, ch4+ = even L / odd R surrounds.
+        val centerWeight = 0.70710678
+        var wL = 1.0 + centerWeight
+        var wR = 1.0 + centerWeight
+        for (c in 4 until channels) {
+          if (c % 2 == 0) wL += centerWeight else wR += centerWeight
+        }
+        val invWL = 1.0 / wL
+        val invWR = 1.0 / wR
+        for (frame in 0 until frames) {
+          var sum = 0.0
+          var lAcc = 0.0
+          var rAcc = 0.0
+          for (channel in 0 until channels) {
+            val s = if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
+            position += bytes
+            sum += s
+            when {
+              channel == 0 -> lAcc += s
+              channel == 1 -> rAcc += s
+              channel == 2 -> {
+                lAcc += s * centerWeight
+                rAcc += s * centerWeight
+              }
+              channel >= 4 -> {
+                if (channel % 2 == 0) lAcc += s * centerWeight else rAcc += s * centerWeight
+              }
+            }
+          }
+          mono[frame] = sum / channels
+          left[frame] = (lAcc * invWL).toFloat().coerceIn(-1f, 1f)
+          right[frame] = (rAcc * invWR).toFloat().coerceIn(-1f, 1f)
+        }
+      }
+    }
+    meter.analyzeRich(mono, left, right, frames, timeUs, sampleRate)
   }
 
   override fun getCurrentPositionUs(sourceEnded: Boolean): Long {

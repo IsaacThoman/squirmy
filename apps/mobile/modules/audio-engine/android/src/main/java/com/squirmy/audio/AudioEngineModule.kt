@@ -1,8 +1,10 @@
 package com.squirmy.audio
 
+import android.content.pm.ActivityInfo
 import android.media.MediaCodecList
 import android.os.Handler
 import android.os.Looper
+import android.view.OrientationEventListener
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.jstasks.HeadlessJsTaskConfig
@@ -13,7 +15,11 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.types.ColorCompat
+import expo.modules.kotlin.types.EitherOfThree
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -108,6 +114,126 @@ class AudioEngineModule : Module() {
   private val eventSink: AudioEventSink = { event, payload -> sendEvent(event, payload) }
   @Volatile private var attached: AndroidAudioEngine? = null
 
+  // On-demand 25 Hz remote visualizer telemetry emitter (active only while demanded).
+  private val telemetryLock = Any()
+  @Volatile private var telemetryActive = false
+  @Volatile private var telemetryServerOffsetMs = 0.0
+  private var telemetryExecutor: ScheduledExecutorService? = null
+  private var telemetryTask: ScheduledFuture<*>? = null
+  private val telemetryProcessor = VisualizerAudioProcessor()
+  private val telemetryFrame = VisualizerFrame()
+  private val telemetryBytes = ByteArray(VisualizerConstants.TELEMETRY_FRAME_BYTES)
+  private var telemetryLastNanos = 0L
+
+  // Device orientation listener (main thread only).
+  private var orientationListener: OrientationEventListener? = null
+  private var orientationWatching = false
+  private var lastReportedOrientation: String? = null
+
+  private fun setTelemetryDemand(active: Boolean, serverOffsetMs: Double) {
+    telemetryServerOffsetMs = if (serverOffsetMs.isFinite()) serverOffsetMs else 0.0
+    synchronized(telemetryLock) {
+      if (active) {
+        if (telemetryActive) return
+        telemetryActive = true
+        telemetryLastNanos = 0L
+        telemetryProcessor.reset()
+        telemetryFrame.reset()
+        Spectrum.addRichObserver()
+        val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
+          Thread(runnable, "squirmy-visualizer-telemetry").apply { isDaemon = true }
+        }
+        telemetryExecutor = executor
+        telemetryTask = executor.scheduleAtFixedRate(::emitTelemetryTick, 0L, 40L, TimeUnit.MILLISECONDS)
+      } else {
+        if (!telemetryActive) return
+        telemetryActive = false
+        telemetryTask?.cancel(false)
+        telemetryTask = null
+        telemetryExecutor?.shutdownNow()
+        telemetryExecutor = null
+        telemetryLastNanos = 0L
+        Spectrum.removeRichObserver()
+      }
+    }
+  }
+
+  private fun emitTelemetryTick() {
+    try {
+      if (!telemetryActive) return
+      val nowNanos = System.nanoTime()
+      val snapshot = Spectrum.richSnapshot(nowNanos)
+      if (snapshot == null) {
+        telemetryLastNanos = 0L
+        return
+      }
+      val dtSec = if (telemetryLastNanos == 0L) {
+        0.04f
+      } else {
+        ((nowNanos - telemetryLastNanos) / 1e9).toFloat().coerceIn(0.004f, 0.1f)
+      }
+      telemetryLastNanos = nowNanos
+      telemetryProcessor.updateFromSnapshot(snapshot, dtSec, telemetryFrame)
+      val serverTimeMs = System.currentTimeMillis().toDouble() + telemetryServerOffsetMs
+      val playing = (attached ?: AndroidAudioEngine.existing())?.currentStatus()?.get("playing") as? Boolean ?: true
+      VisualizerTelemetry.encodeVisualizerFrame(
+        frame = telemetryFrame,
+        serverTimeMs = serverTimeMs,
+        playing = playing,
+        beatLocked = false,
+        out = telemetryBytes,
+      )
+      val base64 = VisualizerTelemetry.encodeBase64(telemetryBytes)
+      sendEvent("onVisualizerFrame", mapOf("data" to base64))
+    } catch (_: Throwable) {
+      // Keep scheduled telemetry executor alive across transient errors.
+    }
+  }
+
+  private fun setOrientationWatch(enabled: Boolean) {
+    lifecycleOnMain {
+      if (enabled) {
+        if (orientationWatching) return@lifecycleOnMain
+        val context = appContext.reactContext?.applicationContext ?: return@lifecycleOnMain
+        val listener = object : OrientationEventListener(context) {
+          override fun onOrientationChanged(orientation: Int) {
+            val next = classifyOrientationDegrees(orientation, lastReportedOrientation)
+            if (next != null && next != lastReportedOrientation) {
+              lastReportedOrientation = next
+              sendEvent("onDeviceOrientation", mapOf("orientation" to next))
+            }
+          }
+        }
+        if (listener.canDetectOrientation()) {
+          orientationListener = listener
+          orientationWatching = true
+          listener.enable()
+        }
+      } else {
+        if (!orientationWatching) return@lifecycleOnMain
+        orientationWatching = false
+        orientationListener?.disable()
+        orientationListener = null
+        lastReportedOrientation = null
+      }
+    }
+  }
+
+  private fun setLandscapeUnlocked(unlocked: Boolean) {
+    lifecycleOnMain {
+      val activity = appContext.currentActivity ?: return@lifecycleOnMain
+      try {
+        activity.requestedOrientation = if (unlocked) {
+          ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        } else {
+          ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+      } catch (_: Throwable) {
+        // Ignore translucent-activity orientation restrictions on older Android builds.
+      }
+    }
+  }
+
   private fun engine(): AndroidAudioEngine {
     attached?.let { return it }
     synchronized(this) {
@@ -155,8 +281,37 @@ class AudioEngineModule : Module() {
       Prop("scale") { view: PlayingBarsView, scale: Double? -> view.scale = scale ?: 1.0 }
       Prop("covered") { view: PlayingBarsView, covered: Boolean? -> view.covered = covered ?: false }
     }
-    Events("status", "ended", "interrupted", "resumed", "error", "log",
-      "cacheComplete", "cacheDropped", "onRemoteCommand")
+
+    View(VisualizerView::class) {
+      Prop("mode") { view: VisualizerView, mode: String? -> view.setMode(mode) }
+      Prop("playing") { view: VisualizerView, playing: Boolean? -> view.setPlaying(playing ?: false) }
+      Prop("overlayDim") { view: VisualizerView, dim: Double? -> view.setOverlayDim((dim ?: 0.0).toFloat()) }
+      Prop("reducedMotion") { view: VisualizerView, reduced: Boolean? -> view.setReducedMotion(reduced ?: false) }
+      Prop("ambient") { view: VisualizerView, ambient: Boolean? -> view.setAmbient(ambient ?: false) }
+      Prop("lightMode") { view: VisualizerView, light: Boolean? -> view.setLightMode(light ?: false) }
+      Prop("palette") { view: VisualizerView, palette: Any? -> view.setPalette(palette) }
+      Prop("thumbhash") { view: VisualizerView, hash: String? -> view.setThumbhash(hash) }
+      Prop("coverUri") { view: VisualizerView, uri: String? -> view.setCoverUri(uri) }
+      Prop("bpm") { view: VisualizerView, bpm: Double? -> view.setBpm(bpm) }
+      Prop("beatOffsetMs") { view: VisualizerView, ms: Double? -> view.setBeatOffsetMs(ms) }
+      Prop("energy") { view: VisualizerView, energy: Double? -> view.setEnergy(energy) }
+      Prop("danceability") { view: VisualizerView, danceability: Double? -> view.setDanceability(danceability) }
+      Prop("introEndMs") { view: VisualizerView, ms: Double? -> view.setIntroEndMs(ms) }
+      Prop("outroStartMs") { view: VisualizerView, ms: Double? -> view.setOutroStartMs(ms) }
+      Prop("keyIndex") { view: VisualizerView, index: Double? -> view.setKeyIndex(index?.toInt()) }
+      Prop("positionMs") { view: VisualizerView, ms: Double? -> view.setPositionMs(ms ?: 0.0) }
+      Prop("positionAt") { view: VisualizerView, at: Double? -> view.setPositionAt(at ?: 0.0) }
+      Prop("playbackRate") { view: VisualizerView, rate: Double? -> view.setPlaybackRate(rate ?: 1.0) }
+      Prop("remote") { view: VisualizerView, remote: Boolean? -> view.setRemote(remote ?: false) }
+      Prop("covered") { view: VisualizerView, covered: Boolean? -> view.setCovered(covered ?: false) }
+      Prop("serverOffsetMs") { view: VisualizerView, offset: Double? -> view.setServerOffsetMs(offset ?: 0.0) }
+    }
+
+    Events(
+      "status", "ended", "interrupted", "resumed", "error", "log",
+      "cacheComplete", "cacheDropped", "onRemoteCommand",
+      "onVisualizerFrame", "onDeviceOrientation",
+    )
 
     // Makes the engine and warms the codec list off JavaScript; ExoPlayer itself stays lazy until playback.
     AsyncFunction("start") {
@@ -184,6 +339,27 @@ class AudioEngineModule : Module() {
     Function("prefetch") { key: String, url: String -> postToEngine { it.prefetch(key, url) } }
     Function("cancelPrefetch") { key: String -> postToEngine { it.cancelPrefetch(key) } }
     Function("clearCache") { prefix: String? -> postToEngine { it.clearCache(prefix) } }
+
+    Function("setVisualizerTelemetryDemand") { active: Boolean, serverOffsetMs: Double? ->
+      setTelemetryDemand(active, serverOffsetMs ?: 0.0)
+    }
+    Function("pushRemoteVisualizerFrame") { payload: EitherOfThree<String, ByteArray, IntArray> ->
+      when {
+        payload.`is`(String::class) -> RemoteVisualizerBus.pushBase64(payload.first())
+        payload.`is`(ByteArray::class) -> RemoteVisualizerBus.push(payload.second())
+        payload.`is`(IntArray::class) -> {
+          val ints = payload.third()
+          RemoteVisualizerBus.push(ByteArray(ints.size) { ints[it].toByte() })
+        }
+      }
+      Unit
+    }
+    Function("setOrientationWatchEnabled") { enabled: Boolean ->
+      setOrientationWatch(enabled)
+    }
+    Function("setLandscapeUnlocked") { unlocked: Boolean ->
+      setLandscapeUnlocked(unlocked)
+    }
 
     Function("startMediaResumeTask") {
       val context = appContext.reactContext as? ReactContext ?: return@Function Unit
@@ -235,6 +411,8 @@ class AudioEngineModule : Module() {
     AsyncFunction("clearNowPlaying") { engine().clearMetadata() }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
+      setTelemetryDemand(false, 0.0)
+      setOrientationWatch(false)
       val current = synchronized(this) { attached.also { attached = null } }
       current?.listeners?.remove(eventSink)
     }

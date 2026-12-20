@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import UIKit
 
 struct GaplessRecord: Record {
   @Field var sampleRate: Double = 0
@@ -80,14 +81,92 @@ struct EqualizerRecord: Record {
  */
 public class AudioEngineModule: Module {
   private var listener: UUID?
+  private var telemetryDemandActive = false
+#if os(iOS)
+  private var orientationWatching = false
+  private var orientationObserver: NSObjectProtocol?
+  private var lastReportedOrientation: String?
+#endif
 
   public func definition() -> ModuleDefinition {
     Name("SquirmyAudioEngine")
 
     View(PlayingBarsView.self)
     View(EqualizerPlot.self)
+    View(VisualizerView.self) {
+      Prop("mode") { (view: VisualizerView, mode: String?) in
+        view.setMode(mode ?? VisualizerMode.liquidAura.rawValue)
+      }
+      Prop("playing") { (view: VisualizerView, playing: Bool?) in
+        view.playing = playing ?? false
+      }
+      Prop("overlayDim") { (view: VisualizerView, dim: Double?) in
+        view.overlayDim = dim ?? 0
+      }
+      Prop("reducedMotion") { (view: VisualizerView, reduced: Bool?) in
+        view.reducedMotion = reduced ?? false
+      }
+      Prop("ambient") { (view: VisualizerView, ambient: Bool?) in
+        view.ambient = ambient ?? false
+      }
+      Prop("lightMode") { (view: VisualizerView, light: Bool?) in
+        view.lightMode = light ?? false
+      }
+      Prop("palette") { (view: VisualizerView, palette: [String]?) in
+        view.paletteHex = palette
+      }
+      Prop("thumbhash") { (view: VisualizerView, hash: String?) in
+        view.thumbhash = hash
+      }
+      Prop("coverUri") { (view: VisualizerView, uri: String?) in
+        view.coverUri = uri
+      }
+      Prop("bpm") { (view: VisualizerView, bpm: Double?) in
+        view.bpm = bpm
+      }
+      Prop("beatOffsetMs") { (view: VisualizerView, ms: Double?) in
+        view.beatOffsetMs = ms
+      }
+      Prop("energy") { (view: VisualizerView, energy: Double?) in
+        view.energy = energy
+      }
+      Prop("danceability") { (view: VisualizerView, danceability: Double?) in
+        view.danceability = danceability
+      }
+      Prop("introEndMs") { (view: VisualizerView, ms: Double?) in
+        view.introEndMs = ms
+      }
+      Prop("outroStartMs") { (view: VisualizerView, ms: Double?) in
+        view.outroStartMs = ms
+      }
+      Prop("keyIndex") { (view: VisualizerView, index: Int?) in
+        view.keyIndex = index
+      }
+      Prop("positionMs") { (view: VisualizerView, ms: Double?) in
+        view.positionMs = ms ?? 0
+      }
+      Prop("positionAt") { (view: VisualizerView, at: Double?) in
+        view.positionAt = at ?? 0
+      }
+      Prop("playbackRate") { (view: VisualizerView, rate: Double?) in
+        view.playbackRate = rate ?? 1
+      }
+      Prop("remote") { (view: VisualizerView, remote: Bool?) in
+        view.remote = remote ?? false
+      }
+      Prop("covered") { (view: VisualizerView, covered: Bool?) in
+        view.covered = covered ?? false
+      }
+      Prop("serverOffsetMs") { (view: VisualizerView, offset: Double?) in
+        view.serverOffsetMs = offset ?? 0
+      }
+    }
 
-    Events("status", "ended", "error", "interrupted", "resumed", "log", "cacheComplete", "cacheDropped")
+    Events(
+      "status", "ended", "error", "interrupted", "resumed", "log",
+      "cacheComplete", "cacheDropped",
+      "onVisualizerFrame", "onDeviceOrientation"
+    )
 
     // TestFlight builds show the engine setting, as development builds do; App Store builds don't.
     Constant("isTestFlight") {
@@ -105,8 +184,16 @@ public class AudioEngineModule: Module {
       self.listener = SharedEngine.shared.addListener { [weak self] event in self?.forward(event) }
     }
 
-    OnDestroy {
+    OnDestroy { [weak self] in
+      guard let self else { return }
       if let listener = self.listener { SharedEngine.shared.removeListener(listener) }
+      if self.telemetryDemandActive {
+        self.telemetryDemandActive = false
+        SharedEngine.shared.setVisualizerTelemetryDemand(active: false)
+      }
+#if os(iOS)
+      self.setOrientationWatch(false)
+#endif
     }
 
     // Makes the engine on the module's queue, not the JavaScript thread: the first use of the
@@ -150,7 +237,80 @@ public class AudioEngineModule: Module {
     Function("cancelPrefetch") { (cacheKey: String) in
       SharedEngine.shared.store.cancelPrefetch(cacheKey: cacheKey)
     }
+    Function("setVisualizerTelemetryDemand") { [weak self] (active: Bool, serverOffsetMs: Double?) in
+      guard let self else { return }
+      self.telemetryDemandActive = active
+      SharedEngine.shared.setVisualizerTelemetryDemand(active: active, serverOffsetMs: serverOffsetMs ?? 0) { [weak self] data in
+        self?.sendEvent("onVisualizerFrame", ["data": data.base64EncodedString()])
+      }
+    }
+    Function("pushRemoteVisualizerFrame") { (payload: EitherOfThree<String, Data, [UInt8]>) in
+      if let base64: String = payload.get() {
+        SharedEngine.shared.remoteVisualizer.push(base64: base64)
+      } else if let data: Data = payload.get() {
+        SharedEngine.shared.remoteVisualizer.push(data)
+      } else if let bytes: [UInt8] = payload.get() {
+        SharedEngine.shared.remoteVisualizer.push(Data(bytes))
+      }
+    }
+    Function("setOrientationWatchEnabled") { [weak self] (enabled: Bool) in
+#if os(iOS)
+      self?.setOrientationWatch(enabled)
+#else
+      _ = enabled
+#endif
+    }
   }
+
+#if os(iOS)
+  private func setOrientationWatch(_ enabled: Bool) {
+    let apply = { [weak self] in
+      guard let self else { return }
+      if enabled {
+        guard !self.orientationWatching else { return }
+        self.orientationWatching = true
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        self.orientationObserver = NotificationCenter.default.addObserver(
+          forName: UIDevice.orientationDidChangeNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in
+          self?.reportDeviceOrientation()
+        }
+        self.reportDeviceOrientation()
+      } else {
+        guard self.orientationWatching else { return }
+        self.orientationWatching = false
+        if let observer = self.orientationObserver {
+          NotificationCenter.default.removeObserver(observer)
+          self.orientationObserver = nil
+        }
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        self.lastReportedOrientation = nil
+      }
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
+    }
+  }
+
+  private func reportDeviceOrientation() {
+    let orientation: String?
+    switch UIDevice.current.orientation {
+    case .landscapeLeft, .landscapeRight:
+      orientation = "landscape"
+    case .portrait, .portraitUpsideDown:
+      orientation = "portrait"
+    default:
+      orientation = nil
+    }
+    guard let orientation, orientation != lastReportedOrientation else { return }
+    lastReportedOrientation = orientation
+    sendEvent("onDeviceOrientation", ["orientation": orientation])
+  }
+#endif
 
   private static func payload(_ status: EngineStatus) -> [String: Any] {
     ["entryId": status.entryId ?? NSNull(), "state": status.state.rawValue, "positionMs": status.positionMs, "playing": status.playing, "airPlay": status.airPlay, "rate": status.rate]

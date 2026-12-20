@@ -15,14 +15,28 @@ final class SharedEngine {
   /// for JavaScript.
   static let clockNotification = Notification.Name("SquirmyAudioClockDidChange")
 
-  /// What the playing bars hear (`PlayingBarsView`). Made with the process, so reading it never starts the engine.
+  /// What the playing bars and Metal visualizer hear (`PlayingBarsView`, `VisualizerView`).
+  /// Made with the process, so reading it never starts the engine.
   let spectrum = SpectrumMeter(requireObserver: true)
+
+  /// Clock-synced jitter buffer fed by remote/Listen Together telemetry packets.
+  let remoteVisualizer = RemoteTelemetryBuffer()
 
   private let lock = NSLock()
   private var listeners: [UUID: (EngineEvent) -> Void] = [:]
   private var made: Engine?
   private var madeStore: StreamStore?
   private var session: AudioSessionController?
+
+  // On-demand 25 Hz visualizer telemetry emitter (active ONLY while remote listeners watch).
+  private let telemetryQueue = DispatchQueue(label: "squirmy.visualizer.telemetry", qos: .utility)
+  private var telemetryTimer: DispatchSourceTimer?
+  private var telemetryActive = false
+  private var telemetryOnFrame: ((Data) -> Void)?
+  private var telemetryServerOffsetMs: Double = 0
+  private var telemetryProcessor = VisualizerAudioProcessor()
+  private var telemetryFrame = VisualizerFrame()
+  private var telemetryLastUptime: TimeInterval?
 
   /// Where streams are downloaded to. Emptied when the store is made: files of an earlier
   /// run that the app never took are of no use.
@@ -71,6 +85,61 @@ final class SharedEngine {
     lock.lock()
     listeners.removeValue(forKey: id)
     lock.unlock()
+  }
+
+  /// Starts or stops the 25 Hz rich telemetry emitter. Registers a rich spectrum observer
+  /// ONLY while active so idle playback incurs zero extra FFT/stereo work.
+  func setVisualizerTelemetryDemand(
+    active: Bool,
+    serverOffsetMs: Double = 0,
+    onFrame: ((Data) -> Void)? = nil
+  ) {
+    telemetryQueue.async { [weak self] in
+      guard let self else { return }
+      self.telemetryServerOffsetMs = serverOffsetMs.isFinite ? serverOffsetMs : 0
+      if active {
+        self.telemetryOnFrame = onFrame
+        guard !self.telemetryActive else { return }
+        self.telemetryActive = true
+        self.spectrum.beginRichObserving()
+        self.telemetryProcessor.reset()
+        self.telemetryFrame = VisualizerFrame()
+        self.telemetryLastUptime = nil
+        let timer = DispatchSource.makeTimerSource(queue: self.telemetryQueue)
+        timer.schedule(deadline: .now() + .milliseconds(40), repeating: .milliseconds(40), leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self] in
+          self?.emitTelemetryTick()
+        }
+        self.telemetryTimer = timer
+        timer.resume()
+      } else {
+        self.telemetryOnFrame = nil
+        guard self.telemetryActive else { return }
+        self.telemetryActive = false
+        self.telemetryTimer?.cancel()
+        self.telemetryTimer = nil
+        self.telemetryLastUptime = nil
+        self.spectrum.endRichObserving()
+      }
+    }
+  }
+
+  /// Runs on `telemetryQueue`.
+  private func emitTelemetryTick() {
+    guard telemetryActive, let onFrame = telemetryOnFrame else { return }
+    let uptime = ProcessInfo.processInfo.systemUptime
+    let dt = telemetryLastUptime.map { min(max(uptime - $0, 1.0 / 240.0), 0.1) } ?? (1.0 / 25.0)
+    telemetryLastUptime = uptime
+    guard let snapshot = spectrum.richSnapshot(at: uptime) else { return }
+    telemetryProcessor.update(from: snapshot, dtSec: dt, into: &telemetryFrame)
+    let serverTimeMs = Date().timeIntervalSince1970 * 1000.0 + telemetryServerOffsetMs
+    let payload = VisualizerTelemetry.encode(
+      frame: telemetryFrame,
+      serverTimeMs: serverTimeMs,
+      playing: true,
+      beatLocked: false
+    )
+    onFrame(payload)
   }
 
   /// With the lock held.
