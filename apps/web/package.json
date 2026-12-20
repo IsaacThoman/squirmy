@@ -22,6 +22,7 @@
     "@simplewebauthn/browser": "^14.0.0",
     "@squirmy/client-core": "0.0.0",
     "@squirmy/contracts": "0.0.0",
+    "@squirmy/visualizers": "0.0.0",
     "@tanstack/react-query": "^5.108.2",
     "@tanstack/react-virtual": "^3.14.26",
     "class-variance-authority": "^0.7.1",

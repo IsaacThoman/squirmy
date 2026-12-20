@@ -14,12 +14,13 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/visualizers/package.json packages/visualizers/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 # Only the server, the web app and the shared packages: the mobile app's dependencies
 # are not needed to build the image. The root postinstall patches a mobile-only package,
 # so scripts are skipped and the native modules are rebuilt explicitly.
 RUN npm ci --ignore-scripts --include=dev --include-workspace-root \
-      -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/server -w @squirmy/web \
+      -w @squirmy/contracts -w @squirmy/visualizers -w @squirmy/client-core -w @squirmy/server -w @squirmy/web \
  && npm rebuild argon2 esbuild
 COPY packages packages
 COPY apps/server apps/server
@@ -36,6 +37,7 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/visualizers/package.json packages/visualizers/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 COPY scripts/prune-node-modules.mjs scripts/prune-node-modules.mjs
 # npm also installs what other workspaces hoisted to the root; keep only what the server uses.

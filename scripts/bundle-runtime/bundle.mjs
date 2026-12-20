@@ -1062,6 +1062,7 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
     'package.json',
     'package-lock.json',
     'packages/contracts/package.json',
+    'packages/visualizers/package.json',
     'packages/client-core/package.json',
     'apps/server/package.json',
     'apps/web/package.json',

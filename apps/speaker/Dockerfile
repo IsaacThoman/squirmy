@@ -10,14 +10,17 @@ FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/visualizers/package.json packages/visualizers/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 COPY apps/speaker/package.json apps/speaker/package.json
 # Only the speaker and what it needs; the root postinstall patches a mobile-only package.
-RUN npm ci --ignore-scripts --include=dev --include-workspace-root -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/speaker
+RUN npm ci --ignore-scripts --include=dev --include-workspace-root -w @squirmy/contracts -w @squirmy/visualizers -w @squirmy/client-core -w @squirmy/speaker
 COPY packages/contracts packages/contracts
+COPY packages/visualizers packages/visualizers
 COPY packages/client-core packages/client-core
 COPY apps/speaker apps/speaker
 RUN npm run build -w @squirmy/contracts \
+ && npm run build -w @squirmy/visualizers \
  && npm run build -w @squirmy/client-core \
  && npm run build -w @squirmy/speaker
 
@@ -26,6 +29,7 @@ FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/visualizers/package.json packages/visualizers/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 COPY apps/speaker/package.json apps/speaker/package.json
 RUN npm ci --ignore-scripts --omit=dev -w @squirmy/speaker
@@ -42,6 +46,8 @@ COPY --from=dependencies /app/node_modules node_modules
 COPY --from=build /app/package.json package.json
 COPY --from=build /app/packages/contracts/package.json packages/contracts/package.json
 COPY --from=build /app/packages/contracts/dist packages/contracts/dist
+COPY --from=build /app/packages/visualizers/package.json packages/visualizers/package.json
+COPY --from=build /app/packages/visualizers/dist packages/visualizers/dist
 COPY --from=build /app/packages/client-core/package.json packages/client-core/package.json
 COPY --from=build /app/packages/client-core/dist packages/client-core/dist
 COPY --from=build /app/apps/speaker/package.json apps/speaker/package.json
