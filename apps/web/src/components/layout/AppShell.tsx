@@ -1,3 +1,6 @@
+import { useDesktop } from '@/desktop/context'
+import { desktopBridge, isDesktopRuntime, type DesktopCommand } from '@/lib/desktop'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { House, Library, PanelLeftOpen, Search } from 'lucide-react'
@@ -159,6 +162,17 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const [nowPlaying, setNowPlaying] = useState<NowPlayingView>({ open: false, pane: 'art' })
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const popOut = usePopOut()
+  const desktop = useDesktop()
+  const setChrome = desktop?.setChrome
+  useLayoutEffect(() => {
+    setChrome?.(previous => ({
+      ...previous, sidebarWidth, collapsed, mobile, drawerOpen, transitions: transitions && !tracking, onArtwork,
+      modalOpen: previous?.modalOpen ?? false, nowPlayingOpen: nowPlaying.open,
+      queueOpen: nowPlaying.open && nowPlaying.pane === 'queue',
+      lyricsOpen: nowPlaying.open && nowPlaying.pane === 'lyrics',
+    }))
+  }, [setChrome, sidebarWidth, collapsed, mobile, drawerOpen, transitions, tracking, onArtwork, nowPlaying])
+  useLayoutEffect(() => () => setChrome?.(undefined), [setChrome])
 
   // One dialog at a time: each shortcut closes the others.
   const openSettings = useCallback((section: SettingsSection = 'playback', options: SettingsOpenOptions = {}) => {
@@ -249,6 +263,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   useEffect(() => { searchOpenRef.current = searchOpen })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isDesktopRuntime()) return
       // Shift and Alt combinations belong to the browser (⌘⇧B shows the bookmarks bar).
       if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
       const key = shortcutKey(event)
@@ -292,8 +307,31 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
     openSettings,
     showShortcuts,
     togglePopOut: popOutSupported ? popOut.toggle : undefined,
-    poppedOut: popOut.popped !== null,
-  }), [toggleQueue, nowPlaying, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped])
+    poppedOut: desktop?.miniPlayerOpen ?? popOut.popped !== null,
+  }), [toggleQueue, nowPlaying, toggleLyrics, openNowPlaying, toggleSidebar, openSettings, showShortcuts, popOutSupported, popOut.toggle, popOut.popped, desktop?.miniPlayerOpen])
+
+  const nativeCommand = useEventCallback((command: DesktopCommand) => {
+    if (desktop?.selecting) return
+    switch (command) {
+      case 'settings': return openSettings()
+      case 'search': return openSearch()
+      case 'toggle-sidebar': return toggleSidebar()
+      case 'toggle-now-playing': return setNowPlaying(now => ({ ...now, open: !now.open }))
+      case 'toggle-lyrics': return toggleLyrics()
+      case 'toggle-queue': return toggleQueue()
+      case 'toggle-mini-player': return popOut.toggle()
+      case 'shortcuts': return showShortcuts()
+    }
+  })
+  useEffect(() => desktopBridge()?.onCommand(nativeCommand), [nativeCommand])
+  const showingShortcuts = shortcutsOpen || !!desktop?.returnToDesktop
+  const changeShortcuts = (open: boolean) => {
+    setShortcutsOpen(open)
+    if (!open && desktop?.returnToDesktop) {
+      desktop.setReturnToDesktop(false)
+      openSettings('desktop')
+    }
+  }
 
   // The open drawer is modal: it takes focus, keeps Tab inside it, closes on Escape and gives focus back.
   const drawerShown = mobile && drawerOpen
@@ -378,6 +416,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
             onPlayPlaylist={onPlayPlaylist}
             onPlayLiked={onPlayLiked}
             onLogout={onLogout}
+            onToggleMini={desktop ? popOut.toggle : undefined}
           />
           {!mobile && (
             <SidebarResizeHandle
@@ -457,9 +496,9 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
           <ShellNowPlaying nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} />
           <ShellNotices />
         </div>
-        <ShellShortcuts commands={commands} onSearch={openSearch} />
-        <LazyDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard shortcuts">
-          <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        <ShellShortcuts commands={commands} onSearch={openSearch} miniFailed={popOut.failure} />
+        <LazyDialog open={showingShortcuts} onClose={() => changeShortcuts(false)} title="Keyboard shortcuts">
+          <ShortcutsDialog open={showingShortcuts} onOpenChange={changeShortcuts} />
         </LazyDialog>
         {popOut.popped && <PopOutMount target={popOut.popped} />}
         {renderSearch({ open: searchOpen, onOpenChange: onSearchOpenChange, commands })}
@@ -518,9 +557,17 @@ function useCurrentLike() {
  * queue and lyrics, / searches and ? lists them all. It renders nothing; it reads the session
  * to know the song and the volume.
  */
-function ShellShortcuts({ commands, onSearch }: { commands: ShellCommands; onSearch: () => void }) {
+function ShellShortcuts({ commands, onSearch, miniFailed }: { miniFailed: boolean; commands: ShellCommands; onSearch: () => void }) {
   const { state, controls } = usePlayer()
   const library = useLibraryCommands()
+  const like = useEventCallback((command: DesktopCommand) => {
+    const track = state.current?.track
+    if (command === 'toggle-like' && track) void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)
+  })
+  useEffect(() => desktopBridge()?.onCommand(like), [like])
+  useEffect(() => {
+    if (miniFailed) controls.tell({ tone: 'error', message: 'Couldn’t open Mini Player. Try again.' })
+  }, [controls, miniFailed])
   const latest = useRef({ state, commands, onSearch })
   useEffect(() => { latest.current = { state, commands, onSearch } })
   useEffect(() => {

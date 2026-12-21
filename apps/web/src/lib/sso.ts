@@ -1,3 +1,4 @@
+import { isDesktopRuntime, openExternalUrl, runtimeServerUrl } from '@/lib/desktop'
 /** What the server's single sign-on redirects mean, by the code it puts in `sso_error`. */
 const ssoMessages: Record<string, string> = {
   sso_unavailable: 'Single sign-on isn’t set up on this server.',
@@ -17,6 +18,25 @@ export function ssoMessage(code: string): string {
 }
 
 /** Sends the browser to the provider, to come back signed in at `next`. */
-export function startSso(next: string) {
+export function startSso(next: string, server = runtimeServerUrl()) {
+  if (isDesktopRuntime()) return startDesktopSso(server, next)
   window.location.assign(`/api/v1/auth/sso/start?next=${encodeURIComponent(next)}`)
+}
+
+const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+
+async function startDesktopSso(server: string, next: string) {
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)))
+  const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))))
+  sessionStorage.setItem('squirmy.desktop.sso', JSON.stringify({ server, verifier, next }))
+  const params = new URLSearchParams({ client: 'native', redirect: 'squirmy://auth/sso', challenge })
+  await openExternalUrl(`${server}/api/v1/auth/sso/start?${params}`)
+}
+
+export function takeDesktopSso(server: string) {
+  const key = 'squirmy.desktop.sso'
+  const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null') as { server: string; verifier: string; next: string } | null
+  if (saved?.server !== server) return null
+  sessionStorage.removeItem(key)
+  return saved
 }

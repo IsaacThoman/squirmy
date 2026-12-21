@@ -4,6 +4,7 @@ import { Row } from '@/components/ui/section'
 import { setAppearanceMode, setColorTheme, useAppearance, type AppearanceMode } from '@/lib/appearance'
 import { COLOR_THEMES, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
 import { setDensity, useDensitySetting, type Density } from '@/lib/density'
+import { localStorageLocation } from '@/lib/device'
 import { cn } from '@/lib/utils'
 
 const modes: { id: AppearanceMode; label: string; icon: typeof Sun }[] = [
@@ -59,7 +60,7 @@ export function AppearanceSettings() {
       </Row>
       <div>
         <div id={themeLabel} className="text-sm font-medium">Color theme</div>
-        <p className="mt-0.5 text-xs text-muted-foreground">Each theme has light and dark colors. Your choice is kept in this browser.</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">Each theme has light and dark colors. Your choice is kept {localStorageLocation()}.</p>
         <div role="group" aria-labelledby={themeLabel} className="mt-3 grid grid-cols-2 gap-2 @md:grid-cols-3">
           {COLOR_THEMES.map(theme => {
             const selected = theme.id === appearance.theme

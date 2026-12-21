@@ -1,3 +1,4 @@
+import { isDesktopRuntime, runtimeServerUrl } from '@/lib/desktop'
 import { audioTierLabel, providerSettingErrors } from '@squirmy/client-core'
 import {
   AcquisitionJobStatus, CreateAcquisitionProviderRequest, CreateCustomProviderRequest, CreateManagedProviderRequest, CreateProviderPeerKeyRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest, UpdateProviderServerSettings,
@@ -48,9 +49,9 @@ type ProvidersAdminProps = {
   onDelete: (providerId: string) => Promise<unknown>
   /** Asks the provider for its capabilities; resolves to the provider as it answered. */
   onTest: (providerId: string) => Promise<AcquisitionProvider>
-  /** The adapters the desktop app can run for this server. Empty or undefined everywhere else, where only custom providers are added. */
+  /** The adapters Squirmy Server can run. Empty or undefined everywhere else, where only custom providers are added. */
   catalog?: AcquisitionCatalogItem[]
-  /** Restarts the process of a provider the desktop app runs; resolves to the provider afterwards. */
+  /** Restarts the process of a provider Squirmy Server runs; resolves to the provider afterwards. */
   onRestart?: (providerId: string) => Promise<AcquisitionProvider>
   /** Reads everything a provider in the collection holds again ("Sync now"); resolves to the provider afterwards. */
   onSyncHoldings: (providerId: string) => Promise<AcquisitionProvider>
@@ -92,7 +93,7 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
     <div>
       <AdminHeader
         title="Providers"
-        description={`${builtIn ? 'A provider can supply music this server does not have: one built in, which the desktop app runs, or a separate service you run.' : 'A provider is a separate service you run that can supply music this server does not have.'} With one connected, missing songs play on demand. What it delivers is kept as a cache, apart from your own music: it is not added to anyone’s library, and the least recently played files make room once the cache reaches its limit. Until you add one, nothing is ever fetched.`}
+        description={`${builtIn ? 'A provider can supply music this server does not have: one built in, which Squirmy Server runs, or a separate service you run.' : 'A provider is a separate service you run that can supply music this server does not have.'} With one connected, missing songs play on demand. What it delivers is kept as a cache, apart from your own music: it is not added to anyone’s library, and the least recently played files make room once the cache reaches its limit. Until you add one, nothing is ever fetched.`}
       >
         <Button size="sm" variant="primary" onClick={() => setDialog({ kind: 'add' })}><Plus />Add provider</Button>
       </AdminHeader>
@@ -213,7 +214,7 @@ function ProviderRow({ provider, onToggle, onTest, onRestart, onIncludeInCollect
       setTesting(false)
     }
   }
-  // The desktop app runs a managed provider: its address and secret are not the admin's, and
+  // Squirmy Server runs a managed provider: its address and secret are not the admin's, and
   // its process has a state of its own, said only when it is not simply running.
   const managed = provider.managed
   const restart = async () => {
@@ -432,7 +433,7 @@ const NO_FIELDS: readonly { key: string }[] = []
 type AddChoice = { kind: 'custom' } | { kind: 'adapter'; adapter: AcquisitionCatalogItem }
 
 type AddProviderProps = {
-  /** The adapters the desktop app can run. With none there is nothing to choose: the dialog is the custom provider's form. */
+  /** The adapters Squirmy Server can run. With none there is nothing to choose: the dialog is the custom provider's form. */
   catalog: AcquisitionCatalogItem[]
   onOpenChange: (open: boolean) => void
   onAdd: (request: z.input<typeof CreateAcquisitionProviderRequest>) => Promise<unknown>
@@ -543,7 +544,7 @@ type EditProviderProps = {
 
 /**
  * Edits a provider. A custom one has its address and secret (write-only: left alone unless a
- * new one is typed); one the desktop app runs has neither. Either has the settings it declares.
+ * new one is typed); one Squirmy Server runs has neither. Either has the settings it declares.
  */
 function EditProviderDialog({ provider, onOpenChange, onSave }: EditProviderProps) {
   const settings = provider.settings
@@ -942,7 +943,7 @@ function ProviderServerSection({ settings, peerKeys, hasUpstreamProviders, hasMa
   const [revokingKey, setRevokingKey] = useState<ProviderPeerKey | null>(null)
   if (!settings) return failure ? <Section title="Share this server as a provider">{failure}</Section> : <Skeleton className="h-44 rounded-xl" />
   const draft = { schema: UpdateProviderServerSettings, onSave }
-  const address = settings.providerUrl ?? (typeof window === 'undefined' ? '/api/v1/acquisition/provider' : `${window.location.origin}/api/v1/acquisition/provider`)
+  const address = settings.providerUrl ?? (typeof window === 'undefined' ? '/api/v1/acquisition/provider' : `${runtimeServerUrl() || window.location.origin}/api/v1/acquisition/provider`)
   return (
     <Section
       title="Share this server as a provider"
@@ -958,7 +959,8 @@ function ProviderServerSection({ settings, peerKeys, hasUpstreamProviders, hasMa
         <>
           <Row
             label="Provider address"
-            description={settings.providerUrl ? 'Enter this base URL when adding this server on another Squirmy instance.' : 'PUBLIC_URL is not set; using this browser’s address.'}
+            description={settings.providerUrl ? 'Enter this base URL when adding this server on another Squirmy instance.'
+              : isDesktopRuntime() ? 'PUBLIC_URL is not set. Using the connected server’s address.' : 'PUBLIC_URL is not set; using this browser’s address.'}
           >
             <div className="w-80 max-w-full">
               <CopyField label="Provider address" value={address} />

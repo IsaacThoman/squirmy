@@ -1,3 +1,4 @@
+import { desktopBridge, isDesktopRuntime, type SquirmyDesktopApi } from '@/lib/desktop'
 import type { ExternalKind, FetchLike } from '@squirmy/client-core'
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
@@ -31,7 +32,7 @@ export function normalizeExternalUrl(
   if (parsed.search || parsed.hash) {
     return { ok: false, error: 'Remove query parameters and fragments from the server address.' }
   }
-  if (pageOrigin.startsWith('https:') && parsed.protocol === 'http:' && !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+  if (!isDesktopRuntime() && pageOrigin.startsWith('https:') && parsed.protocol === 'http:' && !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
     return { ok: false, error: 'This page uses HTTPS, so your music server must also use https://.' }
   }
   let pathname = parsed.pathname.replace(/\/+$/, '')
@@ -78,8 +79,9 @@ export function createExternalMediaFetch(
 /**
  * Direct CORS `FetchLike` bound to one external server origin for `@squirmy/client-core`.
  */
-export function createExternalFetch(baseUrl: string, baseFetch?: typeof fetch): FetchLike {
-  const mediaFetch = createExternalMediaFetch(baseUrl, baseFetch)
+export function createExternalFetch(baseUrl: string, baseFetch?: typeof fetch, transportUrl?: string): FetchLike {
+  const bridge = desktopBridge()
+  const mediaFetch = createExternalMediaFetch(baseUrl, baseFetch ?? (bridge ? desktopFetch(baseUrl, bridge, transportUrl) : undefined))
   return async (url, init) => {
     const response = await mediaFetch(url, {
       method: init.method,
@@ -109,4 +111,20 @@ export function hasQueryCredentials(url: string): boolean {
 
 export function externalServerLabel(kind: ExternalKind): string {
   return { subsonic: 'OpenSubsonic', jellyfin: 'Jellyfin', plex: 'Plex', emby: 'Emby' }[kind]
+}
+
+/** Login and Plex discovery still address the canonical host. Identity and opaque
+ * IDs must stay stable even when the loopback port changes after a restart. */
+export function externalMediaUrl(url: string, base: string, transport: string) {
+  if (!url) return ''
+  if (!url.startsWith(base + '/')) throw new Error('Invalid server path')
+  return transport + url.slice(base.length)
+}
+
+function desktopFetch(base: string, bridge: SquirmyDesktopApi, resolved?: string): typeof fetch {
+  let transport: Promise<string> | undefined
+  return async (input, init) => {
+    transport ??= resolved ? Promise.resolve(resolved) : bridge.servers.resolveTransportUrl(base, { external: true })
+    return fetch(externalMediaUrl(String(input), base, await transport), init)
+  }
 }

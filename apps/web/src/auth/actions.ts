@@ -1,3 +1,4 @@
+import { useDesktop } from '@/desktop/context'
 import { ApiError } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { DeleteAccountRequest, User } from '@squirmy/contracts'
@@ -19,6 +20,7 @@ import { setSignedInUser, setSigningOut, setSignOutPending } from './session'
  */
 export function useLogout(): () => void {
   const api = useApi()
+  const desktop = useDesktop()
   const queryClient = useQueryClient()
   const external = useIsExternal()
   const { disconnect } = useExternalActions()
@@ -31,6 +33,12 @@ export function useLogout(): () => void {
       return reached
     },
     onSuccess: reached => {
+      if (desktop) {
+        setSigningOut(false)
+        resumePersisting()
+        void desktop.clearAuthSession()
+        return
+      }
       if (reached) return window.location.replace('/login')
       setSigningOut(false)
       setSignOutPending(true)
@@ -55,6 +63,7 @@ export function useLogout(): () => void {
  */
 export function useAccountDeletion(open: boolean): Pick<DeleteAccountProps, 'deletion' | 'failure' | 'onDelete'> {
   const api = useApi()
+  const desktop = useDesktop()
   const queryClient = useQueryClient()
   const deletion = useQuery({ queryKey: [...queryKeys.me(), 'deletion'], queryFn: () => api.auth.deletion(), enabled: open, gcTime: 0 })
   return {
@@ -71,6 +80,7 @@ export function useAccountDeletion(open: boolean): Pick<DeleteAccountProps, 'del
         throw error
       }
       await forgetPersistedCache(userId)
+      if (desktop) await desktop.clearAuthSession()
       setSignedInUser(queryClient, null, 'deleted')
       resumePersisting()
       setSigningOut(false)

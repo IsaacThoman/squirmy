@@ -1,3 +1,5 @@
+import { useDesktop } from '@/desktop/context'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import { AudioWaveform, ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
@@ -87,6 +89,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
           aria-describedby={undefined}
           // The player's own keys (Space, arrows) still work here, unlike in other dialogs.
           data-player-keys=""
+          data-fullscreen={lean.fullscreen || undefined}
           onWheel={open && !lean.open ? onWheel : undefined}
           onKeyDown={onKeyDown}
           // In lean-back mode Escape leaves it, where the browser did not take the key to leave its full screen.
@@ -126,7 +129,8 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const { state, controls } = player
   const root = useRef<HTMLDivElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !leanBack || !state.playing || pickerOpen)
+  const [keyboardFocus, setKeyboardFocus] = useState(false)
+  const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !leanBack || !state.playing || pickerOpen || keyboardFocus)
   useLayoutEffect(() => {
     if (leanBack) root.current?.focus({ preventScroll: true })
   }, [leanBack])
@@ -165,6 +169,11 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   }
   const appearance = visual ? 'dark' : resolved
   const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
+  const setChrome = useDesktop()?.setChrome
+  useLayoutEffect(() => {
+    setChrome?.(value => value && { ...value, nowPlayingArtwork: onArtwork })
+    return () => setChrome?.(value => value && { ...value, nowPlayingArtwork: undefined })
+  }, [setChrome, onArtwork])
   const close = useEventCallback(() => onOpenChange(false))
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={close}>{children}</SongContextMenu> : children)
   const onToggleLike = () => {
@@ -221,7 +230,12 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       </div>
 
       <DialogPrimitive.Title className="sr-only">Now Playing</DialogPrimitive.Title>
-      <div onKeyDown={leanBack ? onRowKeyDown : undefined} className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5">
+      <div
+        onKeyDown={leanBack ? onRowKeyDown : undefined}
+        onFocusCapture={event => { if (isDesktopRuntime()) setKeyboardFocus(event.target.matches(':focus-visible')) }}
+        onBlurCapture={() => { if (isDesktopRuntime()) setKeyboardFocus(false) }}
+        className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5"
+      >
         <DialogPrimitive.Close asChild>
           <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
         </DialogPrimitive.Close>
@@ -249,7 +263,12 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         song or a long queue.
       */}
       <div className="relative flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:items-center">
-        <div data-pane={pane} className="now-playing-controls relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[clamp(17.75rem,50%,24rem)] short-landscape:px-3! short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div
+          data-pane={pane}
+          onFocusCapture={event => { if (isDesktopRuntime()) setKeyboardFocus(event.target.matches(':focus-visible')) }}
+          onBlurCapture={() => { if (isDesktopRuntime()) setKeyboardFocus(false) }}
+          className="now-playing-controls relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[clamp(17.75rem,50%,24rem)] short-landscape:px-3! short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
           {!caption && trackInfo}
           <div className="now-playing-playback">
             <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item} center={<FormatPill format={streamFormat(state.signal)} onOpen={() => setInfo(true)} />} />

@@ -10,7 +10,7 @@ import { API_PREFIX, StreamProfile } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { ZodError } from 'zod'
-import { devOrigins, getConfig } from './config.js'
+import { allowedCorsOrigins, getConfig } from './config.js'
 import { db } from './database/client.js'
 import { SESSION_COOKIE } from './lib/auth.js'
 import { conditionalGet } from './lib/conditional.js'
@@ -93,8 +93,10 @@ export async function buildApp(options: { logStream?: { write(line: string): voi
   await app.register(compress, { encodings: ['br', 'gzip'], threshold: 1024, customTypes: compressibleTypes })
   await app.register(cookie)
   await app.register(cors, {
-    origin: config.devCors ? devOrigins : false,
+    origin: allowedCorsOrigins(config),
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
     credentials: true,
+    exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag'],
   })
   // Opt-in per route: login, setup, register, password changes and provider deliveries. Counters are per process.
   // A larger store than the default 5000 keys, so a flood of new keys cannot evict the

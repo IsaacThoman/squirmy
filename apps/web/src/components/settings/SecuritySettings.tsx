@@ -12,6 +12,7 @@ import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from 
 import { Badge, Separator, Skeleton } from '@/components/ui/feedback'
 import { Field, FormError, Input } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { formatDate, formatRelative, plural } from '@/lib/format'
 import { ssoMessage } from '@/lib/sso'
 import { cn } from '@/lib/utils'
@@ -142,7 +143,7 @@ export function SecuritySettings({
       </div>
       {!passkeys.server
         ? <p className="text-xs text-muted-foreground">Passkeys need this server’s public address to use HTTPS. Ask whoever runs it to set PUBLIC_URL.</p>
-        : !passkeys.browser && <p className="text-xs text-muted-foreground">This browser can’t make passkeys.</p>}
+        : !passkeys.browser && <p className="text-xs text-muted-foreground">{isDesktopRuntime() ? 'This app can’t make passkeys.' : 'This browser can’t make passkeys.'}</p>}
       {security?.passkeys.length === 0 && passkeys.server && <p className="text-xs text-muted-foreground">No passkeys yet.</p>}
       {!!security?.passkeys.length && (
         <ul aria-label="Passkeys" className="flex flex-col gap-4">
@@ -384,6 +385,7 @@ function AddPasskeyDialog({ open, onOpenChange, defaultName, hasPassword, onAdd 
   hasPassword: boolean
   onAdd: SecuritySettingsProps['onAddPasskey']
 }) {
+  const prompt = isDesktopRuntime() ? 'the prompt on your computer' : 'your browser’s prompt'
   const [value, setValue] = useState({ currentPassword: '', name: defaultName })
   const clear = () => setValue({ currentPassword: '', name: defaultName })
   const form = useFormSubmit(AddPasskeyForm, async request => {
@@ -400,7 +402,7 @@ function AddPasskeyDialog({ open, onOpenChange, defaultName, hasPassword, onAdd 
   }
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent title="Add a passkey" description={hasPassword ? 'Enter your password, then follow your browser’s prompt. The passkey is kept by your device or password manager.' : 'Follow your browser’s prompt. The passkey is kept by your device or password manager.'}>
+      <DialogContent title="Add a passkey" description={`${hasPassword ? 'Enter your password, then follow' : 'Follow'} ${prompt}. The passkey is kept by your device or password manager.`}>
         <form onSubmit={(event: FormEvent) => { event.preventDefault(); void form.submit(hasPassword ? value : { name: value.name }) }} className="flex flex-col gap-4" noValidate>
           {hasPassword && (
             <Field label="Your password" htmlFor="passkey-password" error={form.errors.currentPassword}>

@@ -4,7 +4,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 1. Foundations
 
-- [x] Monorepo: `apps/mobile`, `apps/server`, `apps/web`, `apps/watch`, `apps/speaker`, `packages/contracts`, `packages/client-core`
+- [x] Monorepo: `apps/desktop`, `apps/mobile`, `apps/server`, `apps/web`, `apps/watch`, `apps/speaker`, `packages/contracts`, `packages/client-core`
 - [x] Contracts for auth, catalog, playback, sessions, search, user data, settings, library
 - Search supports composite catalog queries, fuzzy non-Latin names, visible playlist names, stored lyric excerpts and composer or producer credits. The web results can filter by file quality, release decade and likes.
 - [x] Database schema for every milestone, initial migration, test harness
@@ -184,11 +184,12 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] The watchOS app itself: browsing, Now Playing, Connect, standalone playback and downloads
 - [ ] First TestFlight build with the watch app
 
-## 12. Desktop tray apps and optional relay
+## 12. Desktop apps and optional relay
 
-Designed in [tray-and-relay.md](./tray-and-relay.md); operator guides in [desktop.md](./server/desktop.md) and [relay.md](./server/relay.md).
+Server supervisor designed in [tray-and-relay.md](./tray-and-relay.md); guides in [Install Squirmy Server](./server/desktop.md), [Desktop app](./use/desktop.md) and [Remote access](./server/relay.md).
 
-- [x] Native desktop tray controller (`apps/tray`) for macOS, Windows and Linux, with `--headless` mode and `systemd --user` support
+- [x] Electron desktop client (`apps/desktop`) for macOS (`arm64`, `x64`) and Windows (`x64`, `arm64`): Bonjour server discovery, saved server switcher, OS keychain session storage, loopback LAN proxy for mixed-content HTTP servers, native Mini Player window, platform menus/Dock/system tray/Windows taskbar thumbar controls, background playback preference, `squirmy://` deep links, signed & notarized macOS builds, Azure Artifact Signed Windows builds, and auto-updates
+- [x] Native Squirmy Server tray controller (`apps/tray`) for macOS, Windows and Linux, with `--headless` mode and `systemd --user` support
 - [x] Self-contained runtime bundler (`scripts/bundle-runtime`) packaging Node 24, PostgreSQL 17 (`pg_trgm`), FFmpeg/FFprobe, `fpcalc`, server and web app
 - [x] Cross-platform process supervision (Win32 Job Objects, Unix process groups, `SQUIRMY_SUPERVISED=1` stdin shutdown, crash backoff, sleep inhibition and wake reconnect)
 - [x] Loopback-only authenticated control panel with first-run onboarding, LAN/QR Connect view, Backup & Restore, live Logs & Diagnostics, Start at Login and external `DATABASE_URL` override

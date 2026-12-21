@@ -155,8 +155,16 @@ export type Config = z.infer<typeof Env> & {
   devCors: boolean
 }
 
-/** Origins of the Vite dev server, the only cross-origin callers allowed in development. */
-export const devOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173']
+/** Origin of the packaged Electron desktop client (`apps/desktop`). */
+export const DESKTOP_ORIGIN = 'https://desktop.squirmy.invalid'
+
+/** Origins of the Vite dev servers (web and desktop), the only local cross-origin callers allowed in development. */
+export const devOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:5174', 'http://127.0.0.1:5174']
+
+/** Cross-origin callers allowed to talk to the API and Socket.IO over CORS. */
+export function allowedCorsOrigins(config: { devCors: boolean }): string[] {
+  return config.devCors ? [...devOrigins, DESKTOP_ORIGIN] : [DESKTOP_ORIGIN]
+}
 
 let cached: Config | undefined
 

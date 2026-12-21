@@ -48,19 +48,50 @@ func SetEnabled(enabled bool, exePath string) error {
 			return err
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	return writeDesktopEntry(p, exePath)
+}
+
+// RefreshIfEnabled updates an existing autostart entry when the binary path or
+// desktop display name has changed.
+func RefreshIfEnabled() error {
+	p, err := desktopPath()
+	if err != nil {
 		return err
 	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read desktop entry: %w", err)
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	expected := renderDesktopEntry(exePath)
+	if string(data) == expected {
+		return nil
+	}
+	return writeDesktopEntry(p, exePath)
+}
+
+func renderDesktopEntry(exePath string) string {
 	escaped := strings.ReplaceAll(exePath, `"`, `\"`)
-	entry := fmt.Sprintf(`[Desktop Entry]
+	return fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Version=1.0
-Name=Squirmy
+Name=Squirmy Server
 Comment=Self-hosted music server
 Exec="%s" --no-open
 Terminal=false
 X-GNOME-Autostart-enabled=true
 `, escaped)
+}
 
-	return os.WriteFile(p, []byte(entry), 0o644)
+func writeDesktopEntry(p, exePath string) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(renderDesktopEntry(exePath)), 0o644)
 }

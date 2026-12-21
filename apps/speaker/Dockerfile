@@ -9,6 +9,7 @@
 FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY apps/desktop/vendor/appdmg-image-size apps/desktop/vendor/appdmg-image-size
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 COPY apps/speaker/package.json apps/speaker/package.json
@@ -25,6 +26,7 @@ RUN npm run build -w @squirmy/contracts \
 FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY apps/desktop/vendor/appdmg-image-size apps/desktop/vendor/appdmg-image-size
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 COPY apps/speaker/package.json apps/speaker/package.json

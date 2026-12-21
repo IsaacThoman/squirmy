@@ -1,6 +1,7 @@
+import { useDesktop } from '@/desktop/context'
 import { CreateLibraryRootRequest, LoginRequest, SecondFactorCode, SetupRequest, SignupRequest, UpdateLibraryRootRequest, type DirectoryListing, type LibraryRoot, type NewAccounts } from '@squirmy/contracts'
 import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, Server, Trash2 } from 'lucide-react'
-import { Fragment, useState, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { z } from 'zod'
 import { errorMessage, useFormSubmit, type FormErrors } from '@/api/errors'
@@ -24,13 +25,15 @@ type Credentials = { username: string; password: string }
 // The forms below are `noValidate`: the contract schemas check them, worded like the rest of the app.
 
 function CredentialFields({ value, onChange, errors, newPassword }: { value: Credentials; onChange: (value: Credentials) => void; errors: FormErrors; newPassword?: boolean }) {
+  const usernameId = useId()
+  const passwordId = useId()
   return (
     <>
-      <Field label="Username" htmlFor="username" error={errors.username} hint={newPassword ? 'Letters, numbers, dots, dashes and underscores.' : undefined}>
-        <Input id="username" autoComplete="username" autoCapitalize="none" spellCheck={false} value={value.username} onChange={event => onChange({ ...value, username: event.target.value })} aria-invalid={!!errors.username} aria-describedby="username-message" required autoFocus />
+      <Field label="Username" htmlFor={usernameId} error={errors.username} hint={newPassword ? 'Letters, numbers, dots, dashes and underscores.' : undefined}>
+        <Input id={usernameId} autoComplete="username" autoCapitalize="none" spellCheck={false} value={value.username} onChange={event => onChange({ ...value, username: event.target.value })} aria-invalid={!!errors.username} aria-describedby={errors.username || newPassword ? `${usernameId}-message` : undefined} required autoFocus />
       </Field>
-      <Field label="Password" htmlFor="password" error={errors.password} hint={newPassword ? 'At least 8 characters.' : undefined}>
-        <Input id="password" type="password" autoComplete={newPassword ? 'new-password' : 'current-password'} value={value.password} onChange={event => onChange({ ...value, password: event.target.value })} aria-invalid={!!errors.password} aria-describedby="password-message" required />
+      <Field label="Password" htmlFor={passwordId} error={errors.password} hint={newPassword ? 'At least 8 characters.' : undefined}>
+        <Input id={passwordId} type="password" autoComplete={newPassword ? 'new-password' : 'current-password'} value={value.password} onChange={event => onChange({ ...value, password: event.target.value })} aria-invalid={!!errors.password} aria-describedby={errors.password || newPassword ? `${passwordId}-message` : undefined} required />
       </Field>
     </>
   )
@@ -54,10 +57,11 @@ type LoginProps = {
   ssoError?: string | null
   /** Opens direct browser sign-in for OpenSubsonic/Subsonic or Jellyfin servers. */
   onExternal?: () => void
+  initialUsername?: string
 }
 
-export function LoginView({ serverName, version, newAccounts, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError, onExternal }: LoginProps) {
-  const [value, setValue] = useState<Credentials>({ username: '', password: '' })
+export function LoginView({ serverName, version, newAccounts, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError, onExternal, initialUsername }: LoginProps) {
+  const [value, setValue] = useState<Credentials>({ username: initialUsername ?? '', password: '' })
   const form = useFormSubmit(LoginRequest, onSubmit)
   const [passkeyPending, setPasskeyPending] = useState(false)
   const [passkeyError, setPasskeyError] = useState<string>()
@@ -257,10 +261,11 @@ function SetupFrame({ step, title, description, wide, children }: { step: number
 
 /** First run, step one: the admin account. */
 export function SetupAccountView({ onCreateAdmin }: { onCreateAdmin: (credentials: Credentials) => Promise<unknown> }) {
+  const desktop = useDesktop()
   const [account, setAccount] = useState<Credentials>({ username: '', password: '' })
   const form = useFormSubmit(SetupRequest, onCreateAdmin, { username_taken: 'username' })
   return (
-    <SetupFrame step={0} title="Welcome to Squirmy" description="Create the admin account. Everyone else can sign up once you’re done.">
+    <SetupFrame step={0} title={desktop ? `Set up ${desktop.serverName}` : 'Welcome to Squirmy'} description={desktop ? 'Create the administrator account on this Squirmy Server.' : 'Create the admin account. Everyone else can sign up once you’re done.'}>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void form.submit(account) }} noValidate>
         <CredentialFields value={account} onChange={setAccount} errors={form.errors} newPassword />
         <FormError message={form.errors.form} />
@@ -289,6 +294,7 @@ type SetupLibraryProps = {
 
 /** Step two: the folders the server already scans, and another one picked by browsing the server. */
 export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onPickNative, pickingNative, checkingNative, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
+  const desktop = useDesktop()
   const [adding, setAdding] = useState(false)
   const [managing, setManaging] = useState<LibraryRoot | null>(null)
   const hasRoots = !!roots?.length
@@ -297,7 +303,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
       step={1}
       wide
       title="Where is your music?"
-      description={hasRoots
+      description={desktop ? `Choose folders on ${desktop.serverName}. The picker shows the server’s filesystem.` : hasRoots
         ? 'Squirmy already scans these folders and watches them for changes. Add another, or carry on.'
         : 'Pick a folder on this server. Squirmy scans it now and watches for changes.'}
     >

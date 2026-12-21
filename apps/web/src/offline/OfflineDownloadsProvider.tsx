@@ -1,10 +1,11 @@
+import { runtimeTransportUrl } from '@/lib/desktop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useExternalSession } from '@/auth/external'
 import { createExternalMediaFetch } from '@/auth/external-url'
 import { useEngine } from '@/player/engine/engine-context'
-import { OfflineDownloadStore, offlineStorageAvailable } from '@/lib/offline-downloads'
+import { OfflineDownloadStore, offlineAccount, offlineStorageAvailable } from '@/lib/offline-downloads'
 import { OfflineDownloadsContext, type OfflineDownloads } from './context'
 
 export function OfflineDownloadsProvider({ userId, canDownload = true, children }: { userId: string; canDownload?: boolean; children: ReactNode }) {
@@ -12,7 +13,7 @@ export function OfflineDownloadsProvider({ userId, canDownload = true, children 
   const external = useExternalSession()
   const engine = useEngine()
   const quality = useUserSettings().data?.downloadQuality ?? 'original'
-  const [store] = useState(() => offlineStorageAvailable() ? new OfflineDownloadStore(userId, undefined, external?.storage) : null)
+  const [store] = useState(() => offlineStorageAvailable() ? new OfflineDownloadStore(offlineAccount(userId), undefined, external?.storage) : null)
   const [error, setError] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => {
@@ -34,7 +35,7 @@ export function OfflineDownloadsProvider({ userId, canDownload = true, children 
       window.removeEventListener('focus', refresh)
     }
   }, [store])
-  const fetchImpl = useMemo(() => (external ? createExternalMediaFetch(external.baseUrl) : undefined), [external])
+  const fetchImpl = useMemo(() => (external ? createExternalMediaFetch(runtimeTransportUrl() || external.baseUrl) : undefined), [external])
   const value = useMemo<OfflineDownloads | null>(() => store && ({
     store,
     canDownload,

@@ -1,34 +1,46 @@
-# Squirmy Desktop Server Releases
+# Squirmy Server Releases
 #
 # Builds the native tray controller (apps/tray), bundles the self-contained runtime
 # (Node.js 24, PostgreSQL 17, FFmpeg/FFprobe, fpcalc, Squirmy server + web UI),
 # packages native installers for macOS, Windows, and Linux, and publishes a signed
 # auto-update manifest.
 #
-# Required / optional repository secrets:
-#   macOS signing & notarization (optional; builds unsigned DMG when unset):
-#     - APPLE_DEVELOPER_ID_APP          Developer ID Application identity name
-#     - APPLE_DEVELOPER_ID_P12_BASE64   Base64-encoded Developer ID .p12 certificate
-#     - APPLE_DEVELOPER_ID_P12_PASSWORD Password for the .p12 certificate
-#     - APPLE_NOTARY_ISSUER_ID          App Store Connect API issuer UUID
-#     - APPLE_NOTARY_KEY_ID             App Store Connect API key ID
-#     - APPLE_NOTARY_PRIVATE_KEY        App Store Connect API .p8 private key (PEM)
+# This workflow builds **Squirmy Server** (distinct from the **Squirmy** Electron
+# desktop client built in ci.yml).
 #
-#   Windows Authenticode signing (optional; builds unsigned installer/ZIP when unset):
-#     - WINDOWS_SIGN_CERT_BASE64        Base64-encoded PKCS#12 (.pfx) code-signing certificate
-#     - WINDOWS_SIGN_CERT_PASSWORD      Password for the .pfx certificate
+# Required `desktop-release` GitHub Environment secrets (macOS signing & notarization):
+#   - MACOS_CERTIFICATE_P12_BASE64       Base64-encoded Developer ID Application .p12 certificate
+#   - MACOS_CERTIFICATE_PASSWORD         Password for the .p12 certificate
+#   - APP_STORE_CONNECT_API_ISSUER_ID    App Store Connect API issuer UUID
+#   - APP_STORE_CONNECT_API_KEY_ID       App Store Connect API key ID
+#   - APP_STORE_CONNECT_API_PRIVATE_KEY  App Store Connect API .p8 private key (PEM)
 #
-#   Auto-update manifest signing (Ed25519; generate via `node scripts/bundle-runtime/sign-manifest.mjs --generate-keypair`):
-#     - SQUIRMY_UPDATE_SIGNING_KEY      Base64 Ed25519 private signing key
+# Required `desktop-release` GitHub Environment variables (Windows Azure Artifact Signing via OIDC):
+#   - AZURE_CLIENT_ID                    Microsoft Entra application (client) ID
+#   - AZURE_TENANT_ID                    Microsoft Entra tenant ID
+#   - AZURE_SUBSCRIPTION_ID              Azure subscription ID
+#   - AZURE_ARTIFACT_SIGNING_ENDPOINT    Artifact Signing endpoint URL
+#   - AZURE_ARTIFACT_SIGNING_ACCOUNT     Artifact Signing account name
+#   - AZURE_CERTIFICATE_PROFILE          Artifact Signing certificate profile name
 #
-# Optional repository variables:
-#     - SQUIRMY_UPDATE_PUBLIC_KEY       Base64 Ed25519 public key embedded into squirmy-tray via -ldflags
+# Auto-update manifest signing (`desktop-release` environment; generate via `node scripts/bundle-runtime/sign-manifest.mjs --generate-keypair`):
+#   - Secret:   SQUIRMY_UPDATE_SIGNING_KEY   Base64 Ed25519 private signing key
+#   - Variable: SQUIRMY_UPDATE_PUBLIC_KEY    Base64 Ed25519 public key embedded into squirmy-tray via -ldflags
 
-name: Desktop release
+name: Server desktop release
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.2.3)'
+        required: true
+        type: string
+      publish_release:
+        description: 'Upload built artifacts to the matching GitHub Release'
+        required: false
+        default: true
+        type: boolean
   push:
     tags:
       - 'v*'
@@ -48,44 +60,47 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: server-desktop-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    name: Prepare release metadata
+    name: Prepare server release metadata
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
     steps:
       - name: Determine release version and tag
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
           SHORT_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          checkout_ref=""
           if [[ -n "$INPUT_VERSION" ]]; then
             version="${INPUT_VERSION#v}"
             tag="v${version}"
-          elif [[ -n "$RELEASE_TAG" ]]; then
-            tag="$RELEASE_TAG"
-            version="${RELEASE_TAG#v}"
+            if [[ "$EVENT_NAME" == "workflow_call" ]]; then
+              checkout_ref="$tag"
+            fi
           elif [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]]; then
             tag="$REF_NAME"
             version="${REF_NAME#v}"
+            checkout_ref="$tag"
           else
             version="0.0.0-dev.${SHORT_SHA:0:7}"
             tag="v${version}"
           fi
 
           should_publish="false"
-          if [[ "$EVENT_NAME" == "release" ]] || [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]] || [[ "$INPUT_PUBLISH" == "true" ]]; then
+          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]] || [[ "$INPUT_PUBLISH" == "true" ]]; then
             should_publish="true"
           fi
 
@@ -93,58 +108,38 @@ jobs:
             echo "version=${version}"
             echo "tag=${tag}"
             echo "should_publish=${should_publish}"
+            echo "checkout_ref=${checkout_ref}"
           } >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build desktop (${{ matrix.target }})
+  build-macos:
+    name: Build Squirmy Server (${{ matrix.target }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 120
+    environment:
+      name: desktop-release
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: darwin-arm64
-            os: darwin
             arch: arm64
-            goos: darwin
             goarch: arm64
-            runner: macos-15
-            ext: ''
+            runner: macos-26
           - target: darwin-x64
-            os: darwin
             arch: x64
-            goos: darwin
             goarch: amd64
-            runner: macos-15-intel
-            ext: ''
-          - target: windows-x64
-            os: windows
-            arch: x64
-            goos: windows
-            goarch: amd64
-            runner: windows-latest
-            ext: '.exe'
-          - target: linux-x64
-            os: linux
-            arch: x64
-            goos: linux
-            goarch: amd64
-            runner: ubuntu-24.04
-            ext: ''
-          - target: linux-arm64
-            os: linux
-            arch: arm64
-            goos: linux
-            goarch: arm64
-            runner: ubuntu-24.04-arm
-            ext: ''
+            runner: macos-26-intel
     env:
       SQUIRMY_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -154,31 +149,22 @@ jobs:
           cache: npm
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: apps/tray/go.mod
           cache-dependency-path: |
             apps/tray/go.sum
             packages/relay-go/go.sum
 
-      - name: Install Linux tray build libraries
-        if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            pkg-config \
-            rpm
-
       - name: Build Go tray binary
         shell: bash
         env:
-          GOOS: ${{ matrix.goos }}
+          GOOS: darwin
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '1'
           UPDATE_PUBKEY: ${{ vars.SQUIRMY_UPDATE_PUBLIC_KEY }}
         run: |
+          set -euo pipefail
           mkdir -p dist/bin
           pkg_dir="./cmd/squirmy-tray"
           if [[ ! -d "apps/tray/cmd/squirmy-tray" ]]; then
@@ -189,20 +175,17 @@ jobs:
           if [[ -n "$UPDATE_PUBKEY" ]]; then
             ldflags="${ldflags} -X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=${UPDATE_PUBKEY}"
           fi
-          if [[ "${{ matrix.os }}" == "windows" ]]; then
-            ldflags="${ldflags} -H=windowsgui"
-          fi
 
           (
             cd apps/tray
-            go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray${{ matrix.ext }}" "${pkg_dir}"
+            go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray" "${pkg_dir}"
           )
 
       - name: Install npm dependencies
         run: npm clean-install --ignore-scripts
 
       - name: Cache downloaded runtime toolchains
-        uses: actions/cache@v4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/squirmy-runtime
           key: runtime-cache-${{ matrix.target }}-${{ hashFiles('scripts/bundle-runtime/versions.json') }}
@@ -215,52 +198,103 @@ jobs:
           --version ${{ needs.prepare.outputs.version }}
           --cache-dir .cache/squirmy-runtime
 
-      - name: Archive portable runtime update bundle (Unix)
-        if: matrix.os != 'windows'
+      - name: Archive portable runtime update bundle
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist/release
           # Dereference symlinks so apps/tray/internal/updater's strict tar.gz extractor unpacks cleanly.
           COPYFILE_DISABLE=1 tar -czhf "dist/release/squirmy-runtime-${SQUIRMY_VERSION}-${{ matrix.target }}.tar.gz" -C dist/runtime .
 
-      - name: Archive portable runtime update bundle (Windows)
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
-          Compress-Archive -Path "dist/runtime/*" -DestinationPath "dist/release/squirmy-runtime-$env:SQUIRMY_VERSION-${{ matrix.target }}.zip" -CompressionLevel Optimal
-
-      - name: Import macOS Developer ID certificate
-        if: matrix.os == 'darwin'
+      - name: Validate macOS signing credentials
+        id: signing
         env:
-          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
-          if [[ -z "${APPLE_DEVELOPER_ID_P12_BASE64:-}" ]]; then
-            echo "APPLE_DEVELOPER_ID_P12_BASE64 is not set; skipping keychain certificate import."
+          set -euo pipefail
+          missing=()
+          for variable in \
+            APP_STORE_CONNECT_API_ISSUER_ID \
+            APP_STORE_CONNECT_API_KEY_ID \
+            APP_STORE_CONNECT_API_PRIVATE_KEY \
+            MACOS_CERTIFICATE_P12_BASE64 \
+            MACOS_CERTIFICATE_PASSWORD; do
+            if [[ -z "${!variable}" ]]; then
+              missing+=("${variable}")
+            fi
+          done
+
+          if (( ${#missing[@]} > 0 )); then
+            if [[ "${SHOULD_PUBLISH}" == "true" ]]; then
+              for variable in "${missing[@]}"; do
+                echo "The ${variable} desktop-release environment secret is not configured." >&2
+              done
+              exit 1
+            fi
+            echo "::warning::macOS signing secrets missing (${missing[*]}); building unsigned dry-run DMG."
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          keychain="${RUNNER_TEMP}/squirmy-signing.keychain-db"
-          keychain_pass="$(openssl rand -hex 24)"
-          cert_file="${RUNNER_TEMP}/developer-id.p12"
 
-          printf '%s' "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$cert_file"
-          security create-keychain -p "$keychain_pass" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_pass" "$keychain"
-          security import "$cert_file" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$keychain_pass" "$keychain"
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm -f "$cert_file"
-          echo "SIGNING_KEYCHAIN=${keychain}" >> "$GITHUB_ENV"
+          echo "enabled=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Import Developer ID identity
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          auth_key_path="${RUNNER_TEMP}/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
+          certificate_path="${RUNNER_TEMP}/Squirmy-Server-Developer-ID.p12"
+          keychain_path="${RUNNER_TEMP}/squirmy-server-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+
+          printf '%s' "${APP_STORE_CONNECT_API_PRIVATE_KEY}" > "${auth_key_path}"
+          printf '%s' "${MACOS_CERTIFICATE_P12_BASE64}" | base64 --decode > "${certificate_path}"
+          chmod 600 "${auth_key_path}" "${certificate_path}"
+
+          security create-keychain -p "${keychain_password}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${keychain_password}" "${keychain_path}"
+          security import "${certificate_path}" \
+            -k "${keychain_path}" \
+            -P "${MACOS_CERTIFICATE_PASSWORD}" \
+            -A \
+            -t cert \
+            -f pkcs12
+
+          if ! security find-identity -v -p codesigning "${keychain_path}" | grep -q 'Developer ID Application'; then
+            echo 'The imported PKCS#12 does not contain a Developer ID Application identity and private key.' >&2
+            exit 1
+          fi
+
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -k "${keychain_password}" \
+            "${keychain_path}"
+          security list-keychains -d user -s "${keychain_path}"
+          security default-keychain -d user -s "${keychain_path}"
+
+          {
+            echo "APPLE_API_KEY_PATH=${auth_key_path}"
+            echo "SIGNING_KEYCHAIN=${keychain_path}"
+            echo "DESKTOP_CERTIFICATE_PATH=${certificate_path}"
+          } >> "${GITHUB_ENV}"
 
       - name: Package macOS DMG
-        if: matrix.os == 'darwin'
         env:
-          APPLE_DEVELOPER_ID_APP: ${{ secrets.APPLE_DEVELOPER_ID_APP }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+          SQUIRMY_SIGN_MACOS: ${{ steps.signing.outputs.enabled == 'true' && '1' || '0' }}
+          SQUIRMY_NOTARIZE_MACOS: ${{ steps.signing.outputs.enabled == 'true' && '1' || '0' }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
         run: |
           bash packaging/macos/build-dmg.sh \
             --binary dist/bin/squirmy-tray \
@@ -269,16 +303,228 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --out dist/release
 
-      - name: Clean up macOS signing keychain
-        if: always() && matrix.os == 'darwin' && env.SIGNING_KEYCHAIN != ''
-        run: security delete-keychain "$SIGNING_KEYCHAIN" || true
+      - name: Clean up macOS signing credentials
+        if: always()
+        run: |
+          if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
+            security delete-keychain "${SIGNING_KEYCHAIN}" 2>/dev/null || true
+          fi
+          rm -f "${APPLE_API_KEY_PATH:-}" "${DESKTOP_CERTIFICATE_PATH:-}"
 
-      - name: Package Windows installer and portable ZIP
-        if: matrix.os == 'windows'
+      - name: Upload platform release artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: squirmy-server-${{ matrix.target }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Squirmy Server (${{ matrix.target }})
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 60
+    environment:
+      name: desktop-release
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            arch: x64
+            goarch: amd64
+          - target: windows-arm64
+            arch: arm64
+            goarch: arm64
+    env:
+      SQUIRMY_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/tray/go.mod
+          cache-dependency-path: |
+            apps/tray/go.sum
+            packages/relay-go/go.sum
+
+      - name: Build Go tray binary
+        shell: bash
+        env:
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+          # Windows tray uses pure Win32 syscalls (no CGO), enabling native x64 and arm64 compilation on windows-2025.
+          CGO_ENABLED: '0'
+          UPDATE_PUBKEY: ${{ vars.SQUIRMY_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/bin
+          pkg_dir="./cmd/squirmy-tray"
+          if [[ ! -d "apps/tray/cmd/squirmy-tray" ]]; then
+            pkg_dir="."
+          fi
+
+          ldflags="-s -w -H=windowsgui -X main.Version=${SQUIRMY_VERSION}"
+          if [[ -n "$UPDATE_PUBKEY" ]]; then
+            ldflags="${ldflags} -X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=${UPDATE_PUBKEY}"
+          fi
+
+          (
+            cd apps/tray
+            go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray.exe" "${pkg_dir}"
+          )
+
+      - name: Verify Go tray PE architecture
+        shell: pwsh
+        run: |
+          $binaryPath = Join-Path $env:GITHUB_WORKSPACE 'dist/bin/squirmy-tray.exe'
+          $stream = [System.IO.File]::OpenRead($binaryPath)
+          $reader = [System.IO.BinaryReader]::new($stream)
+          try {
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset + 4
+            $machine = $reader.ReadUInt16()
+          } finally {
+            $reader.Dispose()
+            $stream.Dispose()
+          }
+          $expectedMachine = if ('${{ matrix.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
+          if ($machine -ne $expectedMachine) {
+            throw ('squirmy-tray.exe has PE machine 0x{0:x4}; expected 0x{1:x4} for ${{ matrix.arch }}.' -f $machine, $expectedMachine)
+          }
+
+      - name: Install npm dependencies
+        run: npm clean-install --ignore-scripts
+
+      - name: Cache downloaded runtime toolchains
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/squirmy-runtime
+          key: runtime-cache-${{ matrix.target }}-${{ hashFiles('scripts/bundle-runtime/versions.json') }}
+
+      - name: Bundle self-contained runtime
+        run: >-
+          node scripts/bundle-runtime/bundle.mjs
+          --target ${{ matrix.target }}
+          --out dist/runtime
+          --version ${{ needs.prepare.outputs.version }}
+          --cache-dir .cache/squirmy-runtime
+
+      - name: Archive portable runtime update bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+          Compress-Archive -Path "dist/runtime/*" -DestinationPath "dist/release/squirmy-runtime-$env:SQUIRMY_VERSION-${{ matrix.target }}.zip" -CompressionLevel Optimal
+
+      - name: Validate Artifact Signing configuration
+        id: signing
         shell: pwsh
         env:
-          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
-          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+        run: |
+          $requiredVariables = @(
+            'AZURE_CLIENT_ID',
+            'AZURE_TENANT_ID',
+            'AZURE_SUBSCRIPTION_ID',
+            'AZURE_ARTIFACT_SIGNING_ENDPOINT',
+            'AZURE_ARTIFACT_SIGNING_ACCOUNT',
+            'AZURE_CERTIFICATE_PROFILE'
+          )
+          $missing = @()
+          foreach ($name in $requiredVariables) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ([string]::IsNullOrWhiteSpace($value)) {
+              $missing += $name
+            }
+          }
+          if ($missing.Count -gt 0) {
+            if ($env:SHOULD_PUBLISH -eq 'true') {
+              throw "Missing desktop-release environment variables: $($missing -join ', ')."
+            }
+            Write-Warning "Azure Artifact Signing variables missing ($($missing -join ', ')); building unsigned dry-run installer."
+            'enabled=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            return
+          }
+          'enabled=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Log in to Azure with GitHub OIDC
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up .NET 8 for Windows signing
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '8.0.x'
+          architecture: x64
+
+      - name: Prepare Windows signing tools
+        if: steps.signing.outputs.enabled == 'true'
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./.github/scripts/setup-windows-signing.ps1
+
+      - name: Configure Artifact Signing metadata
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+        run: |
+          $toolDirectory = Split-Path $env:AZURE_CODE_SIGNING_DLIB
+          $metadataPath = Join-Path $toolDirectory 'metadata.json'
+          @{
+            Endpoint = $env:AZURE_ARTIFACT_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:AZURE_ARTIFACT_SIGNING_ACCOUNT
+            CertificateProfileName = $env:AZURE_CERTIFICATE_PROFILE
+            CorrelationId = "$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            ExcludeCredentials = @(
+              'EnvironmentCredential',
+              'WorkloadIdentityCredential',
+              'ManagedIdentityCredential',
+              'SharedTokenCacheCredential',
+              'VisualStudioCredential',
+              'VisualStudioCodeCredential',
+              'AzurePowerShellCredential',
+              'AzureDeveloperCliCredential',
+              'InteractiveBrowserCredential'
+            )
+          } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 $metadataPath
+
+          @(
+            "AZURE_ARTIFACT_SIGNING_METADATA=$metadataPath"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package Windows installer and portable ZIP
+        shell: pwsh
+        env:
+          SQUIRMY_SIGN_WINDOWS: ${{ steps.signing.outputs.enabled == 'true' && '1' || '0' }}
+          WINDOWS_SIGN_EXPECTED_SUBJECT: ${{ steps.signing.outputs.enabled == 'true' && 'CN=Isaac Thoman' || '' }}
         run: |
           if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --no-progress -y
@@ -290,14 +536,122 @@ jobs:
             -Arch "${{ matrix.arch }}" `
             -Out "dist/release"
 
-      - name: Install nfpm on Linux
-        if: matrix.os == 'linux'
+      - name: Upload platform release artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: squirmy-server-${{ matrix.target }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Squirmy Server (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    environment:
+      name: desktop-release
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            arch: x64
+            goarch: amd64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            arch: arm64
+            goarch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      SQUIRMY_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/tray/go.mod
+          cache-dependency-path: |
+            apps/tray/go.sum
+            packages/relay-go/go.sum
+
+      - name: Install Linux tray build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            pkg-config \
+            rpm
+
+      - name: Build Go tray binary
+        shell: bash
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '1'
+          UPDATE_PUBKEY: ${{ vars.SQUIRMY_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/bin
+          pkg_dir="./cmd/squirmy-tray"
+          if [[ ! -d "apps/tray/cmd/squirmy-tray" ]]; then
+            pkg_dir="."
+          fi
+
+          ldflags="-s -w -X main.Version=${SQUIRMY_VERSION}"
+          if [[ -n "$UPDATE_PUBKEY" ]]; then
+            ldflags="${ldflags} -X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=${UPDATE_PUBKEY}"
+          fi
+
+          (
+            cd apps/tray
+            go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray" "${pkg_dir}"
+          )
+
+      - name: Install npm dependencies
+        run: npm clean-install --ignore-scripts
+
+      - name: Cache downloaded runtime toolchains
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/squirmy-runtime
+          key: runtime-cache-${{ matrix.target }}-${{ hashFiles('scripts/bundle-runtime/versions.json') }}
+
+      - name: Bundle self-contained runtime
+        run: >-
+          node scripts/bundle-runtime/bundle.mjs
+          --target ${{ matrix.target }}
+          --out dist/runtime
+          --version ${{ needs.prepare.outputs.version }}
+          --cache-dir .cache/squirmy-runtime
+
+      - name: Archive portable runtime update bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          # Dereference symlinks so apps/tray/internal/updater's strict tar.gz extractor unpacks cleanly.
+          COPYFILE_DISABLE=1 tar -czhf "dist/release/squirmy-runtime-${SQUIRMY_VERSION}-${{ matrix.target }}.tar.gz" -C dist/runtime .
+
+      - name: Install nfpm
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Package Linux packages (.deb, .rpm, .tar.gz)
-        if: matrix.os == 'linux'
         run: |
           bash packaging/linux/build-linux.sh \
             --binary dist/bin/squirmy-tray \
@@ -307,22 +661,25 @@ jobs:
             --out dist/release
 
       - name: Upload platform release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: desktop-${{ matrix.target }}
+          name: squirmy-server-${{ matrix.target }}
           path: dist/release/*
           if-no-files-found: error
 
   publish-manifest:
-    name: Generate signed update manifest & publish release
-    needs: [prepare, build]
+    name: Generate signed update manifest & publish server release
+    needs: [prepare, build-macos, build-windows, build-linux]
     runs-on: ubuntu-24.04
+    environment:
+      name: desktop-release
     permissions:
       contents: write
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -330,28 +687,34 @@ jobs:
         with:
           node-version: 24.23.0
 
-      - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+      - name: Download all server platform artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: desktop-*
+          pattern: squirmy-server-*
           path: dist-release
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist-release
         run: |
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Generate and sign update manifest
         env:
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
           SQUIRMY_UPDATE_SIGNING_KEY: ${{ secrets.SQUIRMY_UPDATE_SIGNING_KEY }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          set -euo pipefail
           extra_args=()
           if [[ -z "${SQUIRMY_UPDATE_SIGNING_KEY:-}" ]]; then
-            echo "::warning::SQUIRMY_UPDATE_SIGNING_KEY secret is not configured; manifest will not be signed."
+            if [[ "${SHOULD_PUBLISH}" == "true" ]]; then
+              echo "The SQUIRMY_UPDATE_SIGNING_KEY desktop-release environment secret is not configured." >&2
+              exit 1
+            fi
+            echo "::warning::SQUIRMY_UPDATE_SIGNING_KEY secret is not configured; generating unsigned dry-run manifest."
             extra_args+=(--allow-unsigned)
           fi
 
@@ -364,9 +727,9 @@ jobs:
             "${extra_args[@]}"
 
       - name: Upload signed manifest bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: desktop-manifest-${{ needs.prepare.outputs.version }}
+          name: squirmy-server-manifest-${{ needs.prepare.outputs.version }}
           path: |
             dist-release/manifest.json
             dist-release/manifest.json.sig

@@ -1,3 +1,4 @@
+import { isDesktopRuntime, runtimeSessionToken, runtimeTransportUrl } from '@/lib/desktop'
 import { streamUrl, type ApiClient, type ExternalBackend } from '@squirmy/client-core'
 import { API_PREFIX } from '@squirmy/contracts/runtime'
 import type { TrackSummary } from '@squirmy/contracts'
@@ -54,11 +55,15 @@ export function trackDownloadUrl(track: Pick<TrackSummary, 'id' | 'album'>): str
  * Checks that the track can be downloaded as a file, then starts a same-origin attachment
  * download so the browser streams the original audio file straight to disk.
  */
-export async function downloadTrackFile(track: Pick<TrackSummary, 'id' | 'album'>): Promise<void> {
+export async function downloadTrackFile(track: Pick<TrackSummary, 'id' | 'album'> & Partial<Pick<TrackSummary, 'title' | 'artistCredit'>>): Promise<void> {
   const url = trackDownloadUrl(track)
+  const token = runtimeSessionToken()
+  if (isDesktopRuntime() && !token) throw new ActionError('Your session ended. Sign in again.')
   let response: Response
   try {
-    response = await fetch(url, { method: 'HEAD', credentials: 'same-origin' })
+    response = isDesktopRuntime()
+      ? await fetch(runtimeTransportUrl() + url, { credentials: 'omit', redirect: 'error', headers: { Authorization: `Bearer ${token}` } })
+      : await fetch(url, { method: 'HEAD', credentials: 'same-origin' })
   } catch (error) {
     throw new ActionError('Can’t reach the server. Check your connection and try again.', { cause: error })
   }
@@ -68,6 +73,12 @@ export async function downloadTrackFile(track: Pick<TrackSummary, 'id' | 'album'
     if (response.status === 404) throw new ActionError('This file is not available on the server.')
     if (response.status === 503) throw new ActionError('This music folder is unavailable right now.')
     throw new ActionError('Couldn’t download this file. Try again.')
+  }
+  if (isDesktopRuntime()) {
+    const blob = await response.blob()
+    if (!blob.size) throw new ActionError('The download was incomplete. Try again.')
+    const name = { title: track.title ?? track.id, artistCredit: track.artistCredit ?? '' }
+    return saveBlob(blob, safeDownloadFilename(name, blob.type, response.headers.get('content-disposition')))
   }
   const link = document.createElement('a')
   link.href = url
@@ -116,11 +127,15 @@ export async function downloadExternalTrackFile(
     throw new ActionError('The server did not return an audio file.')
   }
   const filenameMime = blobMime.startsWith('audio/') || blobMime === 'application/ogg' ? blobMime : descriptor.mime
+  saveBlob(blob, safeDownloadFilename(track, filenameMime, response.headers.get('content-disposition')))
+}
+
+function saveBlob(blob: Blob, filename: string) {
   const objectUrl = URL.createObjectURL(blob)
   try {
     const link = document.createElement('a')
     link.href = objectUrl
-    link.download = safeDownloadFilename(track, filenameMime, response.headers.get('content-disposition'))
+    link.download = filename
     link.rel = 'noopener'
     document.body.append(link)
     link.click()

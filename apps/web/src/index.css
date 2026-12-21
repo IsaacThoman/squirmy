@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source '.';
 
 /* Dark is a class on <html>, set from the appearance setting (lib/appearance.ts). */
 @custom-variant dark (&:is(.dark *));
@@ -295,4 +296,55 @@
     animation-duration: 1.6s !important;
     animation-iteration-count: infinite !important;
   }
+}
+:root {
+  --desktop-top: 0px;
+  --desktop-left: 0px;
+  --desktop-right: 0px;
+}
+html[data-desktop="true"][data-desktop-window="main"] {
+  --desktop-top: 38px;
+}
+html[data-desktop-os="darwin"][data-desktop-window="main"] { --desktop-left: 84px; }
+html[data-desktop-os="win32"][data-desktop-window="main"] { --desktop-right: 138px; }
+html[data-desktop="true"][data-desktop-fullscreen="true"][data-desktop-window="main"] {
+  --desktop-top: 0px;
+  --desktop-left: 0px;
+  --desktop-right: 0px;
+}
+html[data-desktop="true"] .desktop-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+html[data-desktop="true"] :is(
+  .desktop-no-drag, button, a, input, select, textarea, label, summary,
+  [contenteditable="true"], [draggable="true"], [role="button"], [role="link"],
+  [role="tab"], [role="tablist"], [role="menu"], [role="slider"],
+  [role="separator"], [data-back-breadcrumb], [data-radix-scroll-area-viewport]
+) { -webkit-app-region: no-drag; }
+
+html[data-desktop="true"] :is([data-shell-frame], .now-playing-slide) {
+  padding-top: calc(env(safe-area-inset-top) + var(--desktop-top));
+}
+html[data-desktop="true"] [data-shell-frame] > :is(aside.fixed, button.fixed),
+html[data-desktop="true"] .dialog-overlay {
+  top: var(--desktop-top);
+  height: auto;
+}
+html[data-desktop="true"] [href="#main-content"]:focus { top: calc(var(--desktop-top) + 8px); }
+html[data-desktop="true"] [data-shell-frame] [data-slot="artwork-backdrop"] {
+  top: calc(-1 * var(--desktop-top));
+}
+html[data-desktop="true"] .dialog-centered {
+  top: calc(50% + var(--desktop-top) / 2);
+  max-height: calc(100dvh - var(--desktop-top) - 32px);
+}
+.command-palette {
+  --palette-top: max(18dvh, calc(var(--desktop-top) + 1rem));
+  top: var(--palette-top);
+  max-height: min(34rem, calc(100dvh - var(--palette-top) - 1rem));
+}
+html[data-desktop="true"] :is([data-desktop-titlebar], .desktop-drag) { user-select: none; }
+html[data-desktop="true"] [data-caption-underlay] {
+  background: linear-gradient(to right, transparent, var(--background) 32px);
 }

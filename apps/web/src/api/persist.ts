@@ -1,3 +1,4 @@
+import { runtimeServerUrl } from '@/lib/desktop'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { SetupStatus, User } from '@squirmy/contracts'
 import { defaultShouldDehydrateQuery, dehydrate, hydrate, onlineManager, type DehydratedState, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
@@ -62,10 +63,10 @@ export function snapshot(client: QueryClient): DehydratedState {
   return { mutations: [], queries }
 }
 
-const origin = () => (typeof location === 'undefined' ? '' : location.origin)
-const recordKey = (userId: string) => `${origin()}|user:${userId}`
+const origin = () => runtimeServerUrl() || (typeof location === 'undefined' ? '' : location.origin)
+const recordKey = (userId: string, server = origin()) => `${server}|user:${userId}`
 // Which user's record to open on the next start, before the server says who is signed in.
-const pointerKey = () => `${origin()}|current`
+const pointerKey = (server = origin()) => `${server}|current`
 
 let opening: Promise<IDBDatabase> | undefined
 
@@ -96,10 +97,10 @@ const get = <T>(key: string) => transaction<T>('readonly', store => store.get(ke
 
 type Stored = { userId?: string; record?: CacheRecord }
 
-async function readStored(): Promise<Stored> {
-  const userId = await get<string>(pointerKey())
+async function readStored(server = origin()): Promise<Stored> {
+  const userId = await get<string>(pointerKey(server))
   if (!userId) return {}
-  const record = await get<CacheRecord>(recordKey(userId))
+  const record = await get<CacheRecord>(recordKey(userId, server))
   if (!record || signOutPending()) return { userId }
   if (record.build !== BUILD || Date.now() - record.savedAt > MAX_AGE_MS) {
     // Downloads can outlive the browsing cache. Restore only the identity and setup
@@ -110,11 +111,12 @@ async function readStored(): Promise<Stored> {
   return { userId, record }
 }
 
-async function restore(client: QueryClient): Promise<Stored> {
+async function restore(client: QueryClient, expectedUserId?: string, server = origin()): Promise<Stored> {
   if (typeof indexedDB === 'undefined') return {}
   const timeout = new Promise<Stored>(resolve => setTimeout(() => resolve({}), RESTORE_TIMEOUT_MS))
-  const stored = await Promise.race([readStored().catch((): Stored => ({})), timeout])
+  const stored = await Promise.race([readStored(server).catch((): Stored => ({})), timeout])
   const { record } = stored
+  if (expectedUserId && stored.userId !== expectedUserId) return {}
   if (!record) return stored
   // If an overlapped session check already resolved signed-out, never restore the previous user's cache.
   const meState = client.getQueryState(queryKeys.me())
@@ -134,8 +136,8 @@ async function restore(client: QueryClient): Promise<Stored> {
  * status come back stale, so the guards render at once and ask the server again; if the
  * session has ended, the persister drops the record and the app shows sign-in.
  */
-export async function restoreQueryCache(client: QueryClient): Promise<boolean> {
-  return Boolean((await restore(client)).record)
+export async function restoreQueryCache(client: QueryClient, expectedUserId?: string, server?: string): Promise<boolean> {
+  return Boolean((await restore(client, expectedUserId, server)).record)
 }
 
 /**
@@ -164,11 +166,11 @@ export function setExternalPersistPaused(paused: boolean): void {
   }
 }
 
-async function deleteRecord(userId: string | undefined): Promise<void> {
+async function deleteRecord(userId: string | undefined, server = origin()): Promise<void> {
   if (typeof indexedDB === 'undefined') return
   await transaction('readwrite', store => {
-    store.delete(pointerKey())
-    if (userId) store.delete(recordKey(userId))
+    store.delete(pointerKey(server))
+    if (userId) store.delete(recordKey(userId, server))
   }).catch(() => undefined)
 }
 
@@ -184,7 +186,7 @@ export function resumePersisting(): void {
   stopped = false
 }
 
-async function save(client: QueryClient): Promise<void> {
+async function save(client: QueryClient, server: string): Promise<void> {
   const user = client.getQueryData<User | null>(queryKeys.me())
   if (stopped || externalPaused || !user) return
   const record: CacheRecord = {
@@ -195,8 +197,8 @@ async function save(client: QueryClient): Promise<void> {
     state: snapshot(client),
   }
   await transaction('readwrite', store => {
-    store.put(record, recordKey(user.id))
-    store.put(user.id, pointerKey())
+    store.put(record, recordKey(user.id, server))
+    store.put(user.id, pointerKey(server))
   })
 }
 
@@ -214,13 +216,14 @@ const whenIdle = (task: () => void) => {
 export function startPersisting(client: QueryClient): () => void {
   if (typeof indexedDB === 'undefined') return () => {}
   let timer: ReturnType<typeof setTimeout> | undefined
+  const server = origin()
   let pending = false
   let lastUserId = client.getQueryData<User | null>(queryKeys.me())?.id
   const flush = () => {
     clearTimeout(timer)
     if (!pending) return
     pending = false
-    void save(client).catch(() => undefined)
+    void save(client, server).catch(() => undefined)
   }
   const cancel = () => {
     clearTimeout(timer)
@@ -242,7 +245,7 @@ export function startPersisting(client: QueryClient): () => void {
           lastUserId = undefined
           return
         }
-        void deleteRecord(lastUserId)
+        void deleteRecord(lastUserId, server)
         lastUserId = undefined
         return
       }
