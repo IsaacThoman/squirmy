@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { accountItem } from '../data/accountStorage';
 import type { DeviceNoun } from '../thisDevice';
 
-/** What tapping or touching and holding Now Playing's bottom-center output button does on iOS. */
+/** What tapping or touching and holding the iOS output button (in the mini-player and Now Playing) does. */
 export type OutputButtonAction = 'devices' | 'airplay' | 'none';
 
 export type OutputButtonActions = {
@@ -11,7 +11,7 @@ export type OutputButtonActions = {
   longPress: OutputButtonAction;
 };
 
-/** Default gesture actions on iOS Now Playing: tap opens Squirmy's playback menu, long press opens AirPlay. */
+/** Default gesture actions on iOS: tap opens Squirmy's playback menu, long press opens AirPlay. */
 export const defaultOutputButtonActions: OutputButtonActions = {
   tap: 'devices',
   longPress: 'airplay',
@@ -46,7 +46,7 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-/** Tap and long-press actions for iOS Now Playing's bottom-center output button. Kept on this device only. */
+/** Tap and long-press actions for the iOS mini-player and Now Playing output button. Kept on this device only. */
 export function useOutputButtonActions(): OutputButtonActions {
   return useSyncExternalStore(subscribe, current);
 }
@@ -57,7 +57,7 @@ export function setOutputButtonActions(change: Partial<OutputButtonActions>): vo
   for (const listener of listeners) listener();
 }
 
-/** Only iPhone and iPad have Now Playing's AirPlay/output button (Android has no AirPlay; Apple TV has its own picker). */
+/** Only iPhone and iPad have the AirPlay/output button (Android has no AirPlay; Apple TV has its own picker). */
 export function outputButtonActionsAvailable(): boolean {
   return Platform.OS === 'ios' && !Platform.isTV;
 }
@@ -68,10 +68,10 @@ export const outputButtonActionOptions: readonly { value: OutputButtonAction; la
   { value: 'none', label: 'Do Nothing' },
 ];
 
-export const outputButtonSectionTitle = 'Now Playing Output Button';
+export const outputButtonSectionTitle = 'Output Button';
 export const outputButtonTapLabel = 'Tap';
 export const outputButtonLongPressLabel = 'Long Press';
 
 export function outputButtonNote(device: DeviceNoun): string {
-  return `Chooses what happens when you tap or touch and hold the output button between Lyrics and Queue on Now Playing. AirPlay Menu applies while this ${device} plays; while another device plays, it opens the Squirmy playback menu.`;
+  return `Chooses what happens when you tap or touch and hold the output button in the mini-player and on Now Playing. AirPlay Menu applies while this ${device} plays; while another device plays, it opens the Squirmy playback menu.`;
 }
