@@ -1,5 +1,7 @@
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { packFrame, visualizerBuffer, type VisualizerSample } from './visualizer.js'
+import type { SquirmySocket } from './socket.js'
+import { packFrame, publishVisualizer, subscribeVisualizerSync, visualizerBuffer, type VisualizerSample } from './visualizer.js'
 
 describe('visualizer telemetry', () => {
   afterEach(() => vi.useRealTimers())
@@ -57,5 +59,45 @@ describe('visualizer telemetry', () => {
     clear()
     expect(listener).toHaveBeenLastCalledWith(null)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('publishes only sync beacons when timeline viewers watch, and starts frames only for legacy demand', () => {
+    const wire = new EventEmitter()
+    const socket = Object.assign(wire, { connected: true, volatile: wire }) as unknown as SquirmySocket
+    const startSync = vi.fn(() => () => {})
+    const startFrames = vi.fn(() => () => {})
+    const stop = publishVisualizer(socket, { sync: startSync, frames: startFrames })
+
+    wire.emit('visualizer:demand', { entryId: 'e1', generation: 1, mode: 'sync' })
+    expect(startSync).toHaveBeenCalledOnce()
+    expect(startFrames).not.toHaveBeenCalled()
+
+    wire.emit('visualizer:demand', { entryId: 'e1', generation: 2, mode: 'frames' })
+    expect(startSync).toHaveBeenCalledTimes(2)
+    expect(startFrames).toHaveBeenCalledOnce()
+    stop()
+  })
+
+  it('subscribes with timeline: true and delivers sync beacons immediately', () => {
+    const wire = new EventEmitter()
+    const emitted: unknown[] = []
+    const origEmit = wire.emit.bind(wire)
+    const socket = Object.assign(wire, {
+      connected: true,
+      volatile: wire,
+      emit: (event: string, ...args: unknown[]) => {
+        emitted.push([event, ...args])
+        return origEmit(event, ...args)
+      },
+    }) as unknown as SquirmySocket
+
+    const received: unknown[] = []
+    const unsub = subscribeVisualizerSync(socket, sync => received.push(sync))
+    expect(emitted).toContainEqual(['visualizer:subscribe', { enabled: true, timeline: true }])
+    const beacon = { entryId: 'e1', positionMs: 5000, at: 1000, rate: 1 }
+    origEmit('visualizer:sync', beacon)
+    expect(received).toEqual([beacon])
+    unsub()
+    expect(emitted.at(-1)).toEqual(['visualizer:subscribe', false])
   })
 })

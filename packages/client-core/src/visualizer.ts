@@ -1,4 +1,4 @@
-import type { VisualizerDemand, VisualizerFrame } from '@squirmy/contracts'
+import type { VisualizerDemand, VisualizerFrame, VisualizerSync } from '@squirmy/contracts'
 import { VISUALIZER_FRAME_BYTES } from '@squirmy/contracts/runtime'
 import type { SquirmySocket } from './socket.js'
 import { clearTimer, setTimer } from './timers.js'
@@ -6,7 +6,14 @@ import { clearTimer, setTimer } from './timers.js'
 const levels = ['bass', 'mid', 'high', 'onset', 'leftRms', 'rightRms', 'width', 'centroid'] as const
 export type VisualizerSample = { bands: ArrayLike<number> } & Partial<Record<typeof levels[number], number>>
 export type VisualizerListener = (sample: VisualizerSample | null) => void
+export type VisualizerSyncListener = (sync: VisualizerSync | null) => void
 type Source = (send: (sample: VisualizerSample) => void, entryId: string) => () => void
+export type VisualizerPublisherOptions = {
+  /** Legacy 25 Hz audio tap, only started when a viewer without timeline support is watching. */
+  frames?: Source
+  /** Lightweight playhead sync beacon, started whenever any remote visualizer is watching. */
+  sync?: (send: (sync: VisualizerSync) => void, entryId: string) => () => void
+}
 
 function byte(value: number) {
   return Math.round(Math.max(0, Math.min(1, value)) * 255)
@@ -34,20 +41,37 @@ function unpack(bytes: Uint8Array): VisualizerSample {
   return sample
 }
 
-/** Start the audio tap on demand. A reconnect must ask again, even on the same device. */
-export function publishVisualizer(socket: SquirmySocket, start: Source): () => void {
-  let stop: (() => void) | undefined
+/**
+ * Start visualizer publishing on demand. A reconnect must ask again, even on the same device.
+ * Accepts either a legacy frame source callback or `{ frames, sync }` so timeline viewers
+ * receive precision playhead beacons without running a 25 Hz FFT loop on the active device.
+ */
+export function publishVisualizer(socket: SquirmySocket, source: Source | VisualizerPublisherOptions): () => void {
+  const options: VisualizerPublisherOptions = typeof source === 'function' ? { frames: source } : source
+  let stopFrames: (() => void) | undefined
+  let stopSync: (() => void) | undefined
   const announce = () => { socket.emit('visualizer:source', true) }
   const release = () => {
-    stop?.()
-    stop = undefined
+    stopFrames?.()
+    stopFrames = undefined
+    stopSync?.()
+    stopSync = undefined
   }
   const demand = (request: VisualizerDemand) => {
     release()
     if (!request) return
-    stop = start(sample => {
-      if (socket.connected) socket.volatile.emit('visualizer:frame', packFrame(sample, request.generation))
-    }, request.entryId)
+    if (options.sync) {
+      stopSync = options.sync(sync => {
+        if (socket.connected) socket.volatile.emit('visualizer:sync', sync)
+      }, request.entryId)
+    }
+    // Only run the 25 Hz live FFT tap when legacy frame viewers demand it (or when no sync source exists).
+    const needFrames = request.mode === 'frames' || (!request.mode && !options.sync)
+    if (needFrames && options.frames) {
+      stopFrames = options.frames(sample => {
+        if (socket.connected) socket.volatile.emit('visualizer:frame', packFrame(sample, request.generation))
+      }, request.entryId)
+    }
   }
   socket.on('connect', announce)
   socket.on('disconnect', release)
@@ -108,33 +132,120 @@ export function visualizerBuffer(listener: VisualizerListener) {
   return { push, clear }
 }
 
+type ViewerHub = {
+  frameListeners: Set<VisualizerListener>
+  syncListeners: Set<VisualizerSyncListener>
+  lastSync: VisualizerSync | null
+  timelineOnly: boolean
+  updateSubscription: () => void
+  remove: () => void
+}
+
 // Artwork, an expanded viewer and a pop-out may share one session socket.
-const viewers = new WeakMap<SquirmySocket, { listeners: Set<VisualizerListener>; remove: () => void }>()
-export function subscribeVisualizer(socket: SquirmySocket, listener: VisualizerListener): () => void {
-  let viewer = viewers.get(socket)
-  if (!viewer) {
-    const listeners = new Set<VisualizerListener>()
-    const buffer = visualizerBuffer(sample => listeners.forEach(receive => receive(sample)))
-    const subscribe = () => { socket.emit('visualizer:subscribe', true) }
-    socket.on('connect', subscribe)
-    socket.on('disconnect', buffer.clear)
-    socket.on('visualizer:frame', buffer.push)
-    if (socket.connected) subscribe()
-    const remove = () => {
-      socket.off('connect', subscribe)
-      socket.off('disconnect', buffer.clear)
-      socket.off('visualizer:frame', buffer.push)
-      if (socket.connected) socket.emit('visualizer:subscribe', false)
-      buffer.clear()
-      viewers.delete(socket)
+const viewers = new WeakMap<SquirmySocket, ViewerHub>()
+
+function ensureViewerHub(socket: SquirmySocket): ViewerHub {
+  let hub = viewers.get(socket)
+  if (hub) return hub
+  const frameListeners = new Set<VisualizerListener>()
+  const syncListeners = new Set<VisualizerSyncListener>()
+  const buffer = visualizerBuffer(sample => frameListeners.forEach(receive => receive(sample)))
+  let lastSync: VisualizerSync | null = null
+  let timelineOnly = true
+  let subscribed = false
+
+  const emitSubscription = () => {
+    if (!socket.connected) return
+    const wantFrames = frameListeners.size > 0
+    const wantSync = syncListeners.size > 0
+    if (!wantFrames && !wantSync) {
+      if (subscribed) {
+        subscribed = false
+        socket.emit('visualizer:subscribe', false)
+      }
+      return
     }
-    viewer = { listeners, remove }
-    viewers.set(socket, viewer)
+    const nextTimeline = !wantFrames
+    if (subscribed && nextTimeline === timelineOnly) return
+    subscribed = true
+    timelineOnly = nextTimeline
+    // Send boolean `true` when frames are needed for compatibility with older servers.
+    socket.emit('visualizer:subscribe', timelineOnly ? { enabled: true, timeline: true } : true)
   }
-  const { listeners, remove } = viewer
+
+  const onConnect = () => {
+    subscribed = false
+    emitSubscription()
+  }
+  const onDisconnect = () => {
+    subscribed = false
+    buffer.clear()
+    if (lastSync !== null) {
+      lastSync = null
+      syncListeners.forEach(receive => receive(null))
+    }
+  }
+  const onSync = (sync: VisualizerSync | null) => {
+    lastSync = sync
+    syncListeners.forEach(receive => receive(sync))
+  }
+
+  socket.on('connect', onConnect)
+  socket.on('disconnect', onDisconnect)
+  socket.on('visualizer:frame', buffer.push)
+  socket.on('visualizer:sync', onSync)
+
+  const remove = () => {
+    socket.off('connect', onConnect)
+    socket.off('disconnect', onDisconnect)
+    socket.off('visualizer:frame', buffer.push)
+    socket.off('visualizer:sync', onSync)
+    if (socket.connected && subscribed) socket.emit('visualizer:subscribe', false)
+    subscribed = false
+    buffer.clear()
+    viewers.delete(socket)
+  }
+
+  hub = {
+    frameListeners,
+    syncListeners,
+    get lastSync() { return lastSync },
+    get timelineOnly() { return timelineOnly },
+    updateSubscription: emitSubscription,
+    remove,
+  }
+  viewers.set(socket, hub)
+  return hub
+}
+
+/** Legacy live-frame subscription (requests `mode: 'frames'` on the active device). */
+export function subscribeVisualizer(socket: SquirmySocket, listener: VisualizerListener): () => void {
+  const hub = ensureViewerHub(socket)
   const receive: VisualizerListener = sample => listener(sample)
-  listeners.add(receive)
+  hub.frameListeners.add(receive)
+  hub.updateSubscription()
   return () => {
-    if (listeners.delete(receive) && !listeners.size) remove()
+    hub.frameListeners.delete(receive)
+    if (!hub.frameListeners.size && !hub.syncListeners.size) hub.remove()
+    else hub.updateSubscription()
   }
 }
+
+/**
+ * Precision playhead sync subscription for timeline visualizers.
+ * Tells the server this viewer reads pre-computed envelopes, so the active device only
+ * sends lightweight playhead beacons instead of 25 Hz FFT frames.
+ */
+export function subscribeVisualizerSync(socket: SquirmySocket, listener: VisualizerSyncListener): () => void {
+  const hub = ensureViewerHub(socket)
+  const receive: VisualizerSyncListener = sync => listener(sync)
+  hub.syncListeners.add(receive)
+  hub.updateSubscription()
+  if (hub.lastSync) receive(hub.lastSync)
+  return () => {
+    hub.syncListeners.delete(receive)
+    if (!hub.frameListeners.size && !hub.syncListeners.size) hub.remove()
+    else hub.updateSubscription()
+  }
+}
+

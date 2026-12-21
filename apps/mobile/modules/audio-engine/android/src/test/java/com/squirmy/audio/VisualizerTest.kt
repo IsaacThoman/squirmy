@@ -76,4 +76,31 @@ class VisualizerTest {
       Spectrum.removeObserver()
     }
   }
+
+  @Test fun remoteEnvelopeInterpolatesFramesAtSubHopPositions() {
+    val bytes = ByteArray(16 + 40 * 2)
+    bytes[0] = 'S'.code.toByte()
+    bytes[1] = 'V'.code.toByte()
+    bytes[2] = 'I'.code.toByte()
+    bytes[3] = 'S'.code.toByte()
+    bytes[4] = 1
+    bytes[5] = 20
+    bytes[6] = 40
+    // Frame 0: zero; Frame 1: full band 0 and onset.
+    bytes[16 + 40] = 255.toByte()
+    bytes[16 + 40 + 35] = 255.toByte()
+    bytes[16 + 40 + 38] = 200.toByte()
+    RemoteVisualizer.setEnvelope(bytes)
+    RemoteVisualizer.setSync(null, null, null)
+    try {
+      val (pos, frame) = RemoteVisualizer.sample(System.nanoTime(), 10.0, 0.0)
+      assertEquals(10.0, pos, 0.001)
+      assertNotNull(frame)
+      assertEquals(0.5f, frame!!.sub, 0.02f)
+      assertEquals(0.5f, frame.onset, 0.02f)
+      assertEquals(100f / 255f, frame.width, 0.02f)
+    } finally {
+      RemoteVisualizer.setEnvelope(null)
+    }
+  }
 }

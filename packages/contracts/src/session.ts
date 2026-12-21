@@ -5,11 +5,15 @@ import { NormalizationMode, PlaybackSource, PlaybackTiming, StreamProfile, Trans
 import type { EntityChanges } from './realtime.js'
 import {
   COMMAND_TRACK_LIMIT, DEVICE_GRACE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS,
-  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, VISUALIZER_FRAME_BYTES, queryKeys,
+  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT,
+  VISUALIZER_ENVELOPE_HEADER_BYTES, VISUALIZER_ENVELOPE_HOP_MS, VISUALIZER_ENVELOPE_MAGIC,
+  VISUALIZER_ENVELOPE_STRIDE, VISUALIZER_ENVELOPE_VERSION, VISUALIZER_FRAME_BYTES, queryKeys,
 } from './runtime.js'
 export {
   COMMAND_TRACK_LIMIT, DEVICE_GRACE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS,
-  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT, VISUALIZER_FRAME_BYTES, queryKeys,
+  QUEUE_LIMIT, SLEEP_FADE_MS, SLEEP_TIMER_MAX_MS, UNDO_KEEP_MS, UNDO_LIMIT,
+  VISUALIZER_ENVELOPE_HEADER_BYTES, VISUALIZER_ENVELOPE_HOP_MS, VISUALIZER_ENVELOPE_MAGIC,
+  VISUALIZER_ENVELOPE_STRIDE, VISUALIZER_ENVELOPE_VERSION, VISUALIZER_FRAME_BYTES, queryKeys,
 }
 
 /**
@@ -594,6 +598,8 @@ export type EngineReport = z.infer<typeof EngineReport>
 export const SignalReport = z.object({
   entryId: z.string(),
   trackId: Id,
+  /** The exact file being played, so remote visualizers can fetch its matching envelope. */
+  fileId: Id.optional(),
   /** The playing copy's beat grid and sections. Other versions of this song may have different edits. */
   timing: PlaybackTiming.optional(),
   /** The file. */
@@ -943,23 +949,52 @@ export const ServerEvent = z.discriminatedUnion('type', [
 export type ServerEvent = z.infer<typeof ServerEvent>
 
 /**
- * Visualizers. A frame holds 32 log-spaced levels (20 Hz–16 kHz), then bass,
- * mid, high, onset, left/right RMS, stereo width and centroid, each 0–1
- * quantized to a byte. The last eight bytes (big-endian float64) hold the
- * requested generation on upload. The server rejects stale generations and
- * replaces the field with its reception time in epoch milliseconds.
- * No audio samples or device ids.
- * The same frames stream to guests over GET /jam/visualizer. Zero time clears
- * a receiver's buffer on source changes. Frames are disposable, never stored.
+ * Visualizers.
+ *
+ * Modern visualizers fetch the track's pre-computed 50 Hz binary feature timeline (`SVIS` v1,
+ * `GET /tracks/:id/visualizer` or `GET /jam/visualizer/envelope`) and lock to the active
+ * device's heard audio position via lightweight `visualizer:sync` beacons, eliminating
+ * network transit latency and jitter.
+ *
+ * Legacy / fallback live frames (`visualizer:frame`) hold 32 log-spaced levels (20 Hz–16 kHz),
+ * then bass, mid, high, onset, left/right RMS, stereo width and centroid, each 0–1 quantized to
+ * a byte, followed by an 8-byte big-endian float64 (requested generation on upload, server
+ * reception epoch milliseconds on broadcast). Zero time clears a receiver's buffer on source
+ * changes. Frames and sync beacons are disposable, never stored.
  */
 export type VisualizerFrame = Uint8Array | ArrayBuffer
-export type VisualizerDemand = { generation: number; entryId: string } | null
+export type VisualizerDemand = { generation: number; entryId: string; mode?: 'sync' | 'frames' } | null
+export type VisualizerSubscribe = boolean | { enabled: boolean; timeline?: boolean }
+
+export const VisualizerCrossfade = z.object({
+  fileId: Id,
+  positionMs: z.number().nonnegative(),
+  /** 0..1 weight of the outgoing track during a crossfade. */
+  mix: z.number().min(0).max(1),
+})
+export type VisualizerCrossfade = z.infer<typeof VisualizerCrossfade>
+
+/** Precision heard-position beacon sent by the active device while remote visualizers watch. */
+export const VisualizerSync = z.object({
+  entryId: z.string(),
+  fileId: Id.optional(),
+  /** Track position currently reaching the speakers, in milliseconds. */
+  positionMs: z.number().nonnegative(),
+  /** Server epoch milliseconds when `positionMs` was heard. */
+  at: z.number(),
+  /** Playback rate (0 when paused or stalled). */
+  rate: z.number().min(0).max(2),
+  /** Optional outgoing track during a crossfade, so viewers can blend envelopes seamlessly. */
+  crossfade: VisualizerCrossfade.optional(),
+})
+export type VisualizerSync = z.infer<typeof VisualizerSync>
 
 /** socket.io event maps. Use these to type both ends. */
 export interface ClientToServerEvents {
-  'visualizer:subscribe': (enabled: boolean) => void
+  'visualizer:subscribe': (request: VisualizerSubscribe) => void
   'visualizer:source': (available: boolean) => void
   'visualizer:frame': (frame: VisualizerFrame) => void
+  'visualizer:sync': (sync: VisualizerSync) => void
   'session:hello': (hello: SessionHello, ack: (reply: SessionHelloAck) => void) => void
   'time:sync': (clientTime: number, ack: (reply: { clientTime: number; serverTime: number }) => void) => void
   'session:command': (envelope: CommandEnvelope, ack: (reply: CommandAck) => void) => void
@@ -989,6 +1024,7 @@ export interface ServerToClientEvents {
   /** Only the active device, while playing and another screen is watching. */
   'visualizer:demand': (request: VisualizerDemand) => void
   'visualizer:frame': (frame: VisualizerFrame) => void
+  'visualizer:sync': (sync: VisualizerSync | null) => void
   'session:handoffPrepare': (request: SessionHandoffPrepare) => void
   /** Sent to the receiver after the state on success, or to discard its silent player on failure. */
   'session:handoffEnd': (request: { id: string }) => void

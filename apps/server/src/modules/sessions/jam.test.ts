@@ -1,4 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
@@ -14,10 +17,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { blockedTracks, likes, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
+import { blockedTracks, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { startRealtime } from '../../realtime/index.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
+import { makeTone } from '../../test/audio.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createUser } from '../../test/factories.js'
@@ -205,6 +209,72 @@ describe('listen together', () => {
     } finally {
       await reader.cancel()
       stop()
+    }
+  })
+
+  it('serves track visualizer envelopes and NDJSON playhead sync to guests without leaking file IDs', async () => {
+    const { speaker, token } = await start()
+    const { guestToken, participantId } = body(await join(token), JamJoined)
+    expect((await get(token, '/visualizer/envelope')).statusCode).toBe(401)
+    expect((await get(token, '/visualizer/sync')).statusCode).toBe(401)
+    await send(guestToken, playAlbum())
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+
+    // Attach a real short audio fixture to the playing recording so ffmpeg generates a valid SVIS envelope.
+    const dir = await mkdtemp(path.join(tmpdir(), 'squirmy-jam-vis-'))
+    const trackId = speaker.client.getSnapshot().session.current!.trackId
+    const [existingFile] = await db.select().from(mediaFiles).where(eq(mediaFiles.recordingId, trackId))
+    const prevRootId = existingFile!.rootId
+    const prevRelPath = existingFile!.relPath
+    const relPath = 'jam-vis.flac'
+    const realRootId = newId()
+    await makeTone(dir, { path: relPath, durationSec: 2, frequency: 440 })
+    await db.insert(libraryRoots).values({ id: realRootId, name: 'JamVis', path: dir, mode: 'read_only', watch: false })
+    await db.update(mediaFiles).set({ rootId: realRootId, relPath }).where(eq(mediaFiles.id, existingFile!.id))
+
+    let sendSync: ((sync: { entryId: string; fileId?: string; positionMs: number; at: number; rate: number }) => void) | null = null
+    const stop = publishVisualizer(speaker.socket, {
+      sync: (emit, entryId) => {
+        sendSync = sync => emit({ ...sync, entryId })
+        return () => { sendSync = null }
+      },
+    })
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    try {
+      const envRes = await liveFetch(url + '/api/v1/jam/visualizer/envelope', { headers: headers(guestToken), signal: AbortSignal.timeout(8000) })
+      expect(envRes.status).toBe(200)
+      const envBytes = new Uint8Array(await envRes.arrayBuffer())
+      expect(envBytes.byteLength).toBeGreaterThan(16)
+      expect(new DataView(envBytes.buffer).getUint32(0, true)).toBe(0x53495653)
+
+      const syncRes = await liveFetch(url + '/api/v1/jam/visualizer/sync', { headers: headers(guestToken), signal: AbortSignal.timeout(8000) })
+      reader = syncRes.body!.getReader()
+      await eventually(() => expect(sendSync).not.toBeNull())
+      const entryId = speaker.client.getSnapshot().session.current!.id
+      sendSync!({ entryId, fileId: '00000000-0000-4000-8000-000000000001', positionMs: 1234, at: Date.now(), rate: 1 })
+      const decoder = new TextDecoder()
+      let text = ''
+      let found: Record<string, unknown> | null = null
+      while (!found) {
+        const { value, done } = await reader.read()
+        expect(done).toBe(false)
+        text += decoder.decode(value, { stream: true })
+        for (const line of text.split('\n')) {
+          if (!line.trim()) continue
+          const parsed = JSON.parse(line) as Record<string, unknown> | null
+          if (parsed && parsed.positionMs === 1234) found = parsed
+        }
+      }
+      expect(found).toMatchObject({ entryId, positionMs: 1234, rate: 1 })
+      expect(found).not.toHaveProperty('fileId')
+      expect(await speaker.client.jam({ action: 'remove', userId: participantId })).toMatchObject({ ok: true })
+      while (!(await reader.read()).done) { /* drain */ }
+    } finally {
+      await reader?.cancel()
+      stop()
+      await db.update(mediaFiles).set({ rootId: prevRootId, relPath: prevRelPath }).where(eq(mediaFiles.id, existingFile!.id))
+      await db.delete(libraryRoots).where(eq(libraryRoots.id, realRootId))
+      await rm(dir, { recursive: true, force: true })
     }
   })
 

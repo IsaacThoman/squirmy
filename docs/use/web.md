@@ -53,7 +53,7 @@ Press **F** for a larger version of the same layout. On wide screens, the title 
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. To see lyrics and the queue side by side, select **Compact** or **Hidden** on a wide screen and turn on both panes. On smaller screens, the buttons switch between panes.
 
-Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote.
+Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote, and use **Sync offset** in the artwork menu if a Bluetooth speaker or receiver adds extra audio delay.
 
 ## Playlists and custom mixes
 

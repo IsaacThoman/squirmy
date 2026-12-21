@@ -145,6 +145,7 @@ Operator settings that change at runtime (provider toggles, API keys, thresholds
 <data>/transcodes/<fileId>/<profile>.<source>.<ext>  transcodes; <source> is the file's size and mtime
 <data>/staging/<importId>/            files being imported
 <data>/previews/<fileId>/<size>-<mtime>.mp3  30 second share previews, safe to delete
+<data>/visualizers/<key>.vis          cached 50 Hz binary visualizer feature timelines (LRU, safe to delete)
 ```
 
 ### Artwork
@@ -292,6 +293,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `GET /me/scrobbling`, `PUT/DELETE /me/scrobbling/listenbrainz`, `POST /me/scrobbling/lastfm/start`, `DELETE /me/scrobbling/lastfm` | scrobble | the PUT and DELETE routes return `ScrobblingStatus`; `lastfm/start` returns the approval `url` (409 `lastfm_not_configured` without an API key) |
 | `GET /scrobbling/lastfm/callback` | scrobble | no session needed: the signed `state` names the user; redirects to `/settings?lastfm=…`, or to the app's `returnTo` |
 | `GET /tracks/:id/sonic` | sonic | `TrackSonic`: tempo, key, energy, moods and each file's timings |
+| `GET /tracks/:id/visualizer` | sonic | `SVIS` v1 50 Hz binary audio-feature timeline (32 bands + scalars), streamed progressively on first request and cached on disk |
 | `GET /admin/reviews`, `GET /admin/reviews/:id`, `POST /admin/reviews/:id/resolve`, `GET /admin/albums/:id/candidates`, `POST /admin/albums/:id/rematch`, `/unmatch` | matching | resolve, rematch with a release and unmatch lock the files; candidates come with the album's files |
 | `GET /admin/organize/template`, `POST /admin/organize/preview`, `GET /admin/organize/batches`, `GET /admin/organize/batches/:id`, `POST /admin/organize/batches/:id/apply`, `/revert` | organize | apply and revert run as jobs and answer 202 |
 | `GET/POST /imports`, `GET /imports/options`, `GET/DELETE /imports/:id`, `GET /imports/:id/albums`, `POST /imports/:id/files`, `POST /imports/:id/commit` | imports | admins and members with `canUpload`; multipart upload; `DELETE` cancels while receiving; a list shows your own imports, or all for an admin, and leaves out acquisition deliveries unless `kind=acquisition`; `options` says whether uploads can be filed and gives the size limits |

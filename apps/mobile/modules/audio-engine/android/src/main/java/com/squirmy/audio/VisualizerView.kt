@@ -30,8 +30,11 @@ internal class VisualizerScene : Record {
   @Field val energy = 0.5
   @Field val introEndMs = 0.0
   @Field val outroStartMs = 0.0
+  @Field val bpm = 0.0
+  @Field val beatOffsetMs = 0.0
+  @Field val syncOffsetMs = 0.0
 
-  fun uniforms(position: Double, frame: VisualizerFrame): FloatArray {
+  fun uniforms(position: Double, motion: VisualizerMotion): FloatArray {
     val section = when {
       position < introEndMs -> 0f
       outroStartMs > 0 && position >= outroStartMs -> 2f
@@ -41,9 +44,9 @@ internal class VisualizerScene : Record {
       0f, 0f, (position / 1000).toFloat(), dim.toFloat(),
       0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
       0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
-      frame.sub, frame.bass, frame.mid, frame.high,
-      frame.onset, frame.centroid, frame.vocal, energy.toFloat(),
-      section, 0f, 0f, 0f
+      motion.sub, motion.bass, motion.mid, motion.high,
+      motion.onset, motion.centroid, motion.vocal, energy.toFloat(),
+      section, motion.width, motion.beatPulse, motion.flowPhase
     )
     if (palette.size == 12) {
       for (i in palette.indices) u[4 + i + i / 3] = palette[i].toFloat()

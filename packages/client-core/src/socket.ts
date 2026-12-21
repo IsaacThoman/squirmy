@@ -39,4 +39,13 @@ export function createSocketTransport(socket: SquirmySocket): SessionTransport {
   }
 }
 
-export { publishVisualizer, subscribeVisualizer, visualizerBuffer, type VisualizerSample, type VisualizerListener } from './visualizer.js'
+export {
+  publishVisualizer,
+  subscribeVisualizer,
+  subscribeVisualizerSync,
+  visualizerBuffer,
+  type VisualizerSample,
+  type VisualizerListener,
+  type VisualizerSyncListener,
+  type VisualizerPublisherOptions,
+} from './visualizer.js'

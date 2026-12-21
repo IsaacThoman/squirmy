@@ -161,9 +161,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!pageEngine || (!socket && !external)) throw new Error('PlayerProvider needs an engine and a session transport')
     return pageEngine
   })
-  useEffect(() => {
-    if (socket && engine.analyser) return publishAudio(socket, engine)
-  }, [socket, engine])
   // The engine outlives sign-in. Only the signed-in player can resolve a saved profile.
   const outputKey = readOutputKey(viewer.id, useOutputDevice())
   const profiles = settings?.equalizerProfiles
@@ -189,6 +186,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
   const [{ client, reports, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, offlinePlayback, settings, queryClient))
+  useEffect(() => {
+    if (!socket) return
+    return publishAudio(socket, engine, {
+      serverNow: () => client.serverNow(),
+      getRate: () => client.getSnapshot().session.rate ?? 1,
+      getFileId: () => client.getSnapshot().signal?.fileId,
+      resyncClock: () => client.resyncClock(),
+    })
+  }, [socket, engine, client])
   const [listening] = useState(() => new Listening(client, engine))
   const [clock] = useState(() => new PositionClock(() => listening.position()))
   const serverNow = useMemo(() => () => client.serverNow(), [client])

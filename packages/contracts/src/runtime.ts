@@ -14,6 +14,18 @@ import type { AudioFormatRule, DolbyAtmosMode, EqualizerProfile, EqualizerProfil
 /** 32 log bands, 8 scalar levels and the server clock. See session.ts. */
 export const VISUALIZER_FRAME_BYTES = 48
 
+/**
+ * Compact binary audio-feature timeline (`SVIS` v1) served by `GET /tracks/:id/visualizer`
+ * and `GET /jam/visualizer/envelope`. 16-byte header followed by 40-byte frames at 50 Hz
+ * (20 ms hop): 32 log-spaced bands (20 Hz–16 kHz) plus bass, mid, high, onset, left/right
+ * RMS, stereo width and spectral centroid, each quantized 0..255.
+ */
+export const VISUALIZER_ENVELOPE_MAGIC = 0x53495653
+export const VISUALIZER_ENVELOPE_VERSION = 1
+export const VISUALIZER_ENVELOPE_HEADER_BYTES = 16
+export const VISUALIZER_ENVELOPE_HOP_MS = 20
+export const VISUALIZER_ENVELOPE_STRIDE = 40
+
 /** Every native route lives under this prefix. */
 export const API_PREFIX = '/api/v1'
 
