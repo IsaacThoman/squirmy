@@ -283,8 +283,9 @@ describe('library membership', () => {
     for (const limit of [1, 2, 10]) {
       const tracks = await walk(owner, '/library/tracks?sort=recent', TrackPage, limit)
       expect(ids(tracks), `by ${limit}`).toEqual([two, one, three, four])
-      // Each is shown in the album that put it there: the collection file's, the saved one.
-      expect(tracks.map((track) => track.album?.id)).toEqual([other1.albumId, album.albumId, album.albumId, other1.albumId])
+      // Each is shown in the album that put it there: the collection file's, the saved one,
+      // or (saved alone without a collection file) the summary's choice (its own artist's album).
+      expect(tracks.map((track) => track.album?.id)).toEqual([other1.albumId, album.albumId, album.albumId, album.albumId])
     }
     expect(await trackIds(other)).toEqual([two, one])
   })

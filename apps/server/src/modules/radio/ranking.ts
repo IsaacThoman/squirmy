@@ -51,6 +51,7 @@ import { remoteRecordings } from '../acquisition/holdings.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
+import { albumForTrackNoContext } from '../catalog/summaries.js'
 import { artistRadioTracks } from '../enrichment/detail.js'
 import { sonicPoints, type SonicPoint } from '../sonic/index.js'
 import { seedSound, similarity, transitionCost, type SeedSound } from './sonic.js'
@@ -189,13 +190,6 @@ type Profile = {
 
 const genreKey = (genre: string) => genre.trim().toLowerCase()
 
-/** The album a recording is shown with: an owned file's album, else one it appears on. */
-export function albumOf(recording: string): SQL {
-  return sql.raw(`coalesce(
-    (select mf.album_id from media_files mf where mf.recording_id = ${recording} and (mf.missing_since is null or mf.remote) and mf.album_id is not null order by mf.added_at, mf.id limit 1),
-    (select rel.album_id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = ${recording} order by rel.album_id limit 1))`)
-}
-
 /** Puts the lead artist among the credited ones, for rows that have no credit rows for it. */
 function withLead<T extends { artistIds: string[]; primaryArtistId: string | null }>(row: T): T {
   const lead = row.primaryArtistId
@@ -235,7 +229,8 @@ async function describe(ids: readonly string[]): Promise<Seed[]> {
       coalesce(al.genres, '{}') || coalesce(ar.genres, '{}') as genres
     from unnest(${uuidArray(ids)}) with ordinality s(id, n)
     join recordings r on r.id = s.id
-    left join albums al on al.id = ${albumOf('r.id')}
+    left join lateral (${albumForTrackNoContext}) chosen on true
+    left join albums al on al.id = chosen.album_id
     left join artists ar on ar.id = r.primary_artist_id
     order by s.n`)
   return rows.map(withLead)
@@ -402,10 +397,11 @@ async function features(userId: string, ids: readonly string[], owned: boolean):
     from unnest(${uuidArray(ids)}) c(id)
     join recordings r on r.id = c.id and r.merged_into_id is null
     left join lateral (
-      select mf.id, mf.album_id, mf.duration_ms from media_files mf
-      where mf.recording_id = r.id and (mf.missing_since is null or mf.remote) order by mf.album_id is null, mf.added_at, mf.id limit 1
+      select mf.id, mf.duration_ms from media_files mf
+      where mf.recording_id = r.id and (mf.missing_since is null or mf.remote) order by mf.added_at, mf.id limit 1
     ) f on true
-    left join albums al on al.id = coalesce(f.album_id, ${albumOf('r.id')})
+    left join lateral (${albumForTrackNoContext}) chosen on true
+    left join albums al on al.id = chosen.album_id
     left join artists ar on ar.id = r.primary_artist_id
     where (f.id is not null) = ${owned}
     order by r.id`)
