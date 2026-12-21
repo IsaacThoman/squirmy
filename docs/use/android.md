@@ -18,8 +18,6 @@ Install the app, then enter the same server address you use in a browser—such 
 
 Tap a song to play it, and tap the mini-player for **Now Playing**, the queue, lyrics, and playback controls. Pause, seek, or skip from Android's media notification or lock screen—and after a phone restart, tap **Play** on Android's media card to resume your last song.
 
-Tap the waveform in **Now Playing** to open [Liquid](./web.md#visualizers). Toggle lyrics or tap the background to hide or show the controls. Under **Settings → Now Playing**, turn on **Liquid background** or **Landscape visualizer** to open the scene when you turn the device sideways in Now Playing. The scene holds still when animations are disabled.
-
 Use **Playback device** to transfer playback or control another active device (see [Playback](../server/playback.md)). In the account menu, **Sign in a device…** approves sign-in codes from an Apple TV, Apple Watch, or Squirmy speaker.
 
 ## Audio format

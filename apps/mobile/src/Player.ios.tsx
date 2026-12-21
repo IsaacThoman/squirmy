@@ -903,16 +903,13 @@ function Scrubber({ large }: { large: boolean }) {
           scrubbing.set(withTiming(scrubs ? 1 : 0, { duration: scrubs ? 160 : 260 }));
         }}
       />
-      <View style={styles.timeRow}>
-        {ScrubberTimes ? <View style={styles.timeLabels} pointerEvents="none">
-          {/* The native times draw from the top, so centre a line at the system text size. */}
-          <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeSpacer]}
-            accessibilityElementsHidden importantForAccessibility="no-hide-descendants">0:00</Text>
-          <ScrubberTimes clock={clock} running={shownPlayer} active={active} style={StyleSheet.absoluteFill}
+      <View style={styles.timeRow} pointerEvents="box-none">
+        {ScrubberTimes ? (
+          <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.timeLabels}
             fontSize={timeSize} color={colors.quiet} activeColor={colors.text} />
-        </View> : <>
-          <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-          <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
+        ) : <>
+          <Animated.Text pointerEvents="none" accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
+          <Animated.Text pointerEvents="none" accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
             {formatRemaining(shown, duration)}
           </Animated.Text>
         </>}
@@ -958,7 +955,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
   const loading = useLoading();
   const showModes = useShowTransportModes();
   const primary = large ? styles.primaryButtonLarge : compact ? styles.primaryButtonCompact : styles.primaryButton;
-  // The 44 pt time row already includes about 14 pt below the labels at the default text size.
+  // The format button already leaves 14 pt below the badge at the default text size.
   const buttonsTop = Math.max(0, rhythm.buttonsTop - 14);
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   const control = (run: () => void) => () => {
@@ -1098,15 +1095,15 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   transport: { width: '100%', maxWidth: 500, alignSelf: 'center', paddingHorizontal: edgeInset, paddingTop: 8, paddingBottom: 6 },
   transportCompact: { paddingTop: 2, paddingBottom: 2 },
   tabletTransport: { paddingHorizontal: artworkInset },
-  // TransportSlider's 44 pt target extends 8 pt past its layout on each side.
-  timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 44, marginTop: 8, paddingHorizontal: 1 },
+  // Times sit directly under the track. Only the format button needs to clear the
+  // 8 pt that the slider's touch target extends below its layout.
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', height: 8 + 44, paddingHorizontal: 1 },
   time: { color: colors.quiet, fontVariant: ['tabular-nums'], fontSize: 12, fontWeight: '600' },
   // Each time grows from the end it sits at.
   timeStart: { transformOrigin: 'left top' },
-  timeSpacer: { opacity: 0 },
   timeLabels: { flex: 1 },
   timeEnd: { transformOrigin: 'right top' },
-  timeCenter: { position: 'absolute', top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  timeCenter: { position: 'absolute', top: 8, bottom: 0, alignItems: 'center', justifyContent: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
   // Aligns the outer 36 pt active circles flush with the scrubber edges while keeping 44 pt targets.
   transportButtonsWithModes: { justifyContent: 'space-between', marginHorizontal: -4 },
@@ -1123,9 +1120,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   volumeLow: { marginLeft: -2, marginRight: 10 },
   volumeHigh: { marginLeft: 11, marginRight: -1 },
   volumeSlider: { flex: 1 },
-  // With shuffle and repeat shown, leave room for the waveform beside the output even on small phones.
+  // Mirror the four equal gaps around Previous, Play and Next. The output gets Play's width
+  // plus both inner gaps. Shuffle and Repeat each take 44 pt, extending 4 pt beyond the edge.
   footer: { flexDirection: 'row', alignItems: 'flex-start' },
-  footerWithModes: { marginHorizontal: 18 },
+  footerWithModes: { marginHorizontal: 44 - 4 },
   footerLeading: { flexGrow: 1, alignItems: 'flex-end' },
   footerTrailing: { flexGrow: 1, alignItems: 'flex-start' },
   output: { flexGrow: 2, minWidth: 0 },
