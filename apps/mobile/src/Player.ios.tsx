@@ -21,7 +21,7 @@ import {
   useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes, usePlaybackOutput,
   usePosition, usePositionClock, useSlowLoading,
 } from './playback';
-import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
+import { DETACHED_LABEL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { PrefetchAhead, SwipeArtwork } from './player/SwipeArtwork';
@@ -47,7 +47,7 @@ import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, LyricsAlternatesButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
 import { holdFeedback, selectionFeedback } from './player/design';
-import { buildOutputButtonBehavior, playbackRoutePicker } from './player/destination';
+import { buildOutputButtonBehavior, playbackDestination, playbackRoutePicker } from './player/destination';
 import { useOutputButtonActions } from './player/outputButtonActions';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
@@ -948,11 +948,11 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
     onTapFeedback: selectionFeedback,
     onLongPressFeedback: holdFeedback,
   });
-  // Apple Music's route button: AirPlay's symbol while this phone plays on its own speaker, the
-  // output's own (AirPods, a car, another of the user's devices) and its name once it plays elsewhere.
+  // Show the active playback device's icon: this phone/iPad on its built-in speaker, the active
+  // audio route (AirPods, a car, AirPlay) when routed, another Connect device, or the detached mark.
   const route = useAudioRoute();
   const routed = !remote && !detached && route !== null;
-  const outputIcon = detached ? DETACHED_SYMBOL : remote ? output.icon : route ? route.icon : 'airplay.audio';
+  const destination = playbackDestination(playback, route);
   const outputName = detached ? DETACHED_LABEL : routed ? route.name : output.name;
   const actions = usePlaybackActions();
   const loading = useLoading();
@@ -1006,7 +1006,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
             onPress={() => onToggle('lyrics')} />
         </View>
         <View style={[styles.output, { flexBasis: primary.width }]}>
-          <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
+          <DeviceButton highlighted={remote || detached || routed} icon={destination.icon} name={outputName}
             anchorRef={deviceButton} {...outputButton} />
         </View>
         {nativeVisualizer() && <PlayerButton icon="waveform" label="Open visualizer" size={large ? 26 : 22}

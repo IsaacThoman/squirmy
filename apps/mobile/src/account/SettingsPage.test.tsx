@@ -172,8 +172,8 @@ vi.mock('../player/outputButtonActions', () => ({
   ],
   outputButtonActionsAvailable: () => harness.outputButtonActionsAvailable,
   outputButtonLongPressLabel: 'Long Press',
-  outputButtonNote: (device: string) => `Chooses what happens when you tap or touch and hold the output button between Lyrics and Queue on Now Playing. AirPlay Menu applies while this ${device} plays; while another device plays, it opens the Squirmy playback menu.`,
-  outputButtonSectionTitle: 'Now Playing Output Button',
+  outputButtonNote: (device: string) => `Chooses what happens when you tap or touch and hold the output button in the mini-player and on Now Playing. AirPlay Menu applies while this ${device} plays; while another device plays, it opens the Squirmy playback menu.`,
+  outputButtonSectionTitle: 'Output Button',
   outputButtonTapLabel: 'Tap',
   setOutputButtonActions: (...args: unknown[]) => harness.setOutputButtonActions(...args),
   useOutputButtonActions: () => harness.outputButtonActions,
@@ -700,10 +700,10 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     const iface = wrap(<InterfaceSettingsPage />);
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
-    expect(screen.getByLabelText('Now Playing Output Button')).toBeTruthy();
+    expect(screen.getByLabelText('Output Button')).toBeTruthy();
     expect((screen.getByLabelText('Tap') as HTMLSelectElement).value).toBe('devices');
     expect((screen.getByLabelText('Long Press') as HTMLSelectElement).value).toBe('airplay');
-    expect(screen.getByText(/between Lyrics and Queue on Now Playing/)).toBeTruthy();
+    expect(screen.getByText(/in the mini-player and on Now Playing/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Tap'), { target: { value: 'airplay' } });
     expect(harness.setOutputButtonActions).toHaveBeenCalledWith({ tap: 'airplay' });
     fireEvent.change(screen.getByLabelText('Long Press'), { target: { value: 'none' } });
@@ -715,7 +715,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
 
     harness.outputButtonActionsAvailable = false;
     const ifaceUnavailable = wrap(<InterfaceSettingsPage />);
-    expect(screen.queryByLabelText('Now Playing Output Button')).toBeNull();
+    expect(screen.queryByLabelText('Output Button')).toBeNull();
     ifaceUnavailable.unmount();
     harness.outputButtonActionsAvailable = true;
 
@@ -765,7 +765,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     const iface = wrap(<InterfaceSettingsPage />);
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
-    expect(screen.getByLabelText('Now Playing Output Button')).toBeTruthy();
+    expect(screen.getByLabelText('Output Button')).toBeTruthy();
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
     expect(screen.queryByText('Media Suggestions')).toBeNull();
     iface.unmount();
