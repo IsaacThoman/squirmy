@@ -63,9 +63,11 @@ export function QueuePane({ awake, idle, live }: Props) {
         </Focusable>
       </Animated.View>}
     </View>
-    <FlatList key={past ? 'history' : 'upcoming'} ref={list} data={past ? history : upcoming}
-      getItemLayout={itemLayout} renderItem={render} windowSize={5} initialNumToRender={8}
-      showsVerticalScrollIndicator={false} contentContainerStyle={styles.list} />
+    <View style={styles.viewport}>
+      <FlatList key={past ? 'history' : 'upcoming'} ref={list} data={past ? history : upcoming}
+        getItemLayout={itemLayout} renderItem={render} windowSize={5} initialNumToRender={8}
+        showsVerticalScrollIndicator={false} contentContainerStyle={styles.list} />
+    </View>
   </View>;
 }
 
@@ -126,6 +128,8 @@ const Song = memo(function Song({ item, awake, idle }: { item: SongItem; awake: 
 
 const styles = StyleSheet.create({
   pane: { flex: 1 },
+  // tvOS lets focused list children draw outside a scroll view, across the transport below.
+  viewport: { flex: 1, overflow: 'hidden' },
   bar: { height: 78, paddingLeft: 24, paddingRight: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     borderBottomColor: 'rgba(255,255,255,0.16)', borderBottomWidth: 1 },
   title: { ...type.title3, color: ink.text },

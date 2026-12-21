@@ -200,7 +200,7 @@ function SyncedLyrics({ lines, credit, live, middle, idle, controls, awake, onEx
         accessibilityLabel={`${label}, ${shown[field] ? 'shown' : 'hidden'}`} selected={shown[field]}
         onPress={() => { if (awake()) setShown(current => ({ ...current, [field]: !current[field] })); }} />)}
     </Animated.View>}
-    <Animated.ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={[styles.synced, { paddingTop: centre, paddingBottom: Math.max(0, frame.viewport - centre) }]}
+    <Animated.ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={styles.synced}
       showsVerticalScrollIndicator={false} removeClippedSubviews={false} scrollEventThrottle={16}
       onScroll={frame.onScroll} onLayout={frame.onLayout}>
       {lines.map((line, index) => {
@@ -339,7 +339,8 @@ const styles = StyleSheet.create({
   page: { width: '100%' },
   scroll: { flex: 1 },
   alternates: { paddingHorizontal: lyricInset, flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 16, paddingBottom: 12 },
-  synced: { gap: 14, paddingHorizontal: lyricInset },
+  // Stable insets keep line coordinates unchanged as the controls fade and the viewport expands.
+  synced: { gap: 14, paddingHorizontal: lyricInset, paddingTop: 540, paddingBottom: 720 },
   lyricRow: { borderRadius: 18, paddingHorizontal: lyricInset, paddingVertical: 4 },
   lyricFocused: { backgroundColor: ink.selection },
   host: { width: '100%' },

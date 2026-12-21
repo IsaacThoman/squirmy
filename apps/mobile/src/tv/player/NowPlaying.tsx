@@ -35,8 +35,8 @@ export function NowPlayingScreen() {
   return <TabRoot pill={!current}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
 }
 
-const coverSize = 580;
-const coverTop = 114;
+const coverSize = 558;
+const coverTop = 136;
 const coverMiddle = coverTop + coverSize / 2;
 const paneWidth = 830;
 const columnCenter = tv.gutter + paneWidth / 2;
@@ -237,7 +237,7 @@ function NothingPlaying() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  header: { position: 'absolute', top: 40, height: 62, left: 200, right: 200, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 18 },
+  header: { position: 'absolute', top: 40, height: 62, left: 320, right: 320, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 18 },
   source: { ...type.caption, color: ink.muted, flexShrink: 1 },
   album: { position: 'absolute', top: coverTop, width: coverSize },
   shadow: { shadowColor: colors.shadow, shadowOpacity: 0.38, shadowOffset: { width: 0, height: 20 }, shadowRadius: 32 },
@@ -250,7 +250,7 @@ const styles = StyleSheet.create({
   smallTitle: { fontSize: 34 },
   smallArtist: { fontSize: 26 },
   lyrics: { position: 'absolute', width: paneWidth },
-  queue: { position: 'absolute', width: paneWidth, top: 112, height: 700 },
+  queue: { position: 'absolute', width: paneWidth, top: 112, height: 702 },
   right: { right: tv.gutter },
   left: { left: tv.gutter },
   soloLyrics: { left: 400, width: 1120 },
