@@ -84,9 +84,14 @@ vi.mock('react-native', () => ({
 vi.mock('@expo/ui/swift-ui', () => {
   const Pass = ({ children }: Props) => <div>{children}</div>;
   return {
-    Button: ({ label, children, onPress, systemImage }: Props) => (
-      <button type="button" data-icon={systemImage as string} onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
-    ),
+    Button: ({ label, children, onPress, systemImage, modifiers }: Props) => {
+      const mods = modifiers as { label?: string; selected?: boolean }[] | undefined;
+      return (
+        <button type="button" data-icon={systemImage as string} data-label={mods?.find(m => m.label)?.label}
+          data-selected={mods?.some(m => m.selected) ? 'true' : undefined}
+          onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
+      );
+    },
     Divider: () => <hr />,
     ContentUnavailableView: ({ title, description, actions }: Props) => <div>{title as string}{description as string}{actions as ReactNode}</div>,
     HStack: ({ children }: Props) => <div data-stack="horizontal">{children}</div>,
@@ -114,7 +119,7 @@ vi.mock('@expo/ui/swift-ui', () => {
 vi.mock('@expo/ui/swift-ui/modifiers', () => {
   const mod = () => ({});
   return {
-    accessibilityAddTraits: mod, accessibilityElement: mod, accessibilityLabel: (label: string) => ({ label }), accessibilityValue: mod, keyboardType: mod, lineLimit: mod,
+    accessibilityAddTraits: (traits: string[]) => ({ selected: traits.includes('isSelected') }), accessibilityElement: mod, accessibilityLabel: (label: string) => ({ label }), accessibilityValue: mod, keyboardType: mod, lineLimit: mod,
     autocorrectionDisabled: mod, buttonStyle: mod, disabled: mod, font: mod, foregroundStyle: mod, frame: mod,
     listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, onSubmit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
     background: mod, shapes: { circle: mod }, multilineTextAlignment: (alignment: string) => ({ alignment }),
@@ -472,6 +477,31 @@ describe('iOS equalizer', () => {
     fireEvent.click(save);
     expect(equalizerState().devices[0]).toMatchObject({ uid: 'car', name: 'Roadster', setting: { preset: 'custom' } });
     expect(storedEqualizer()).toEqual(defaultEqualizer);
+  });
+
+  it('offers the expanded device icon grid and preserves an unrecognized route icon without dropping presets', () => {
+    connectEqualizer('icons');
+    setOutputPort({ uid: 'dac', name: 'USB DAC', icon: 'headphones' });
+    const standard = wrap(accountPage('eq-output/dac'));
+    const iconSection = screen.getByRole('region', { name: 'Icon' });
+    const iconButtons = iconSection.querySelectorAll('button');
+    expect(iconButtons).toHaveLength(24);
+    const aux = iconSection.querySelector('button[data-label="Aux"]') as HTMLButtonElement;
+    expect(aux).toBeTruthy();
+    fireEvent.click(aux);
+    expect(aux.dataset.selected).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Save Device' }));
+    expect(equalizerState().devices[0]).toMatchObject({ uid: 'dac', name: 'USB DAC', icon: 'audio.jack.stereo' });
+    standard.unmount();
+
+    setOutputPort({ uid: 'beats', name: 'Powerbeats Pro 2', icon: 'beats.powerbeats.pro.2' });
+    wrap(accountPage('eq-output/beats'));
+    const customSection = screen.getByRole('region', { name: 'Icon' });
+    const customButtons = customSection.querySelectorAll('button');
+    expect(customButtons).toHaveLength(25);
+    expect((customButtons[0] as HTMLButtonElement).dataset.label).toBe('Original');
+    expect((customButtons[0] as HTMLButtonElement).dataset.selected).toBe('true');
+    expect(customSection.querySelector('button[data-label="Hearing Device"]')).toBeTruthy();
   });
 
   it('checks duplicate names and never assigns a new profile to an output that connected during editing', async () => {
