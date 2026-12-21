@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { useIsFocused, useRouter, type Href } from 'expo-router';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, StyleSheet, Text, View } from 'react-native';
 import { useAddedBy, useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
@@ -8,7 +8,7 @@ import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
 import { usePlaybackStatus } from '../../player/usePlaybackStatus';
 import { Icon } from '../../ui';
 import { Button, SystemButton } from '../Button';
-import { TabRoot, useSidebarChrome } from '../Sidebar';
+import { SidebarPill, TabRoot, useSidebarChrome } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { nativeVisualizer } from '../../../modules/audio-engine';
 import { Visualizer } from '../../player/Visualizer';
@@ -23,7 +23,7 @@ import { ink } from './ink';
 import { Controls } from './Controls';
 import { Lyrics } from './Lyrics';
 import { canIdle, containerTitle, displayView, statusLine, togglePanel } from './model';
-import { Scrubber, type ScrubberHandle } from './Scrubber';
+import { Scrubber, type ScrubberRef } from './Scrubber';
 import { QualityBadge } from './TrackInfo';
 import { useChrome } from './useChrome';
 import { useMenuKey } from './useMenuKey';
@@ -32,7 +32,7 @@ import { useNowPlayingView } from './viewSetting';
 /** One stage for the current song, lyrics and queue. Changing the layout leaves Liquid mounted. */
 export function NowPlayingScreen() {
   const { current } = usePlaybackState();
-  return <TabRoot pill={false}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
+  return <TabRoot pill={!current}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
 }
 
 const coverSize = 580;
@@ -53,10 +53,15 @@ function Playing() {
   const sidebar = useSidebarChrome();
   const visible = focused && !sidebar?.isOpen;
   const failed = session.current?.state === 'failed';
-  const { chrome, controls, scrubber, awake, hide } = useChrome(visible, canIdle({ playing: session.playing, failed }));
+  const { chrome, controls, scrubber, awake, scrubberAwake, wake, hide } = useChrome(visible, canIdle({ playing: session.playing, failed }));
   const idle = chrome === 'idle';
   const shift = useIdleShift(visible && idle);
-  const position = useRef<ScrubberHandle>(null);
+  const position = useRef<ScrubberRef>(null);
+  const focusScrubber = useCallback(() => position.current?.requestTVFocus(), []);
+  const exitLyrics = useCallback(() => {
+    wake();
+    focusScrubber();
+  }, [wake, focusScrubber]);
   const inStage = useRef(false);
   const menu = useTrackMenu(track);
   const addedBy = useAddedBy(session.current ?? {});
@@ -67,12 +72,12 @@ function Playing() {
 
   // Back leaves long lists in one press. Back again dismisses the buttons, then opens the sidebar.
   useMenuKey(focused && chrome === 'shown', () => {
-    if (inStage.current) position.current?.focus();
+    if (inStage.current) focusScrubber();
     else hide();
   });
   useEffect(() => {
-    if (visible && idle) position.current?.focus();
-  }, [visible, idle]);
+    if (visible && chrome !== 'shown') focusScrubber();
+  }, [visible, chrome, focusScrubber]);
 
   const split = centered && panel !== 'none';
   const showCaption = compact || (!centered && panel === 'none');
@@ -87,7 +92,7 @@ function Playing() {
       : <Ambience artwork={track?.album?.artwork} />}
     <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
       <Animated.View style={[styles.header, { opacity: controls }]}>
-        <Status remote={elsewhere} where={where} detached={detached}
+        <Status awake={awake} remote={elsewhere} where={where} detached={detached}
           fallback={source} song={!centered && !showCaption ? [track?.title, artist].filter(Boolean).join(' · ') : undefined} />
         <QualityBadge signal={signal} />
       </Animated.View>
@@ -108,15 +113,16 @@ function Playing() {
           <Caption track={track} artist={artist} small />
         </Animated.View>}
         {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : queue ? styles.left : styles.soloLyrics]}>
-          <Lyrics track={track} live={visible} idle={idle} height={lyricBottom - lyricTop} middle={lyricCenter - lyricTop} />
+          <Lyrics track={track} live={visible} idle={idle} controls={controls} awake={awake} onExitToControls={exitLyrics} height={lyricBottom - lyricTop} middle={lyricCenter - lyricTop} />
         </View>}
         {queue && <View style={[styles.queue, centered || lyrics || compact ? styles.right : styles.soloQueue]}>
           <QueuePane awake={awake} idle={chrome !== 'shown'} live={visible} />
         </View>}
       </View>
     </Animated.View>
+    <SidebarPill fixed hidden={chrome !== 'shown'} />
     <View style={styles.controls}>
-      <Scrubber ref={position} opacity={scrubber} awake={awake} disabled={failed} live={visible} hasTVPreferredFocus />
+      <Scrubber ref={position} opacity={scrubber} awake={scrubberAwake} disabled={failed} live={visible} hasTVPreferredFocus />
       <Animated.View style={[styles.buttons, { opacity: controls }]}>
         <Controls track={track} playing={session.playing} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
@@ -200,7 +206,7 @@ function useAlbumOffset(left: number, animate: boolean) {
  * A notice that can be taken back (a song removed from the queue, the queue cleared) has its
  * button beside it, as on the phone.
  */
-const Status = memo(function Status({ remote, where, detached, fallback, song }: { song?: string; remote: boolean; where: string; detached: boolean; fallback: string }) {
+const Status = memo(function Status({ awake, remote, where, detached, fallback, song }: { awake: () => boolean; song?: string; remote: boolean; where: string; detached: boolean; fallback: string }) {
   const notice = usePlaybackStatus();
   const loading = useLoading();
   const line = statusLine({ notice, slow: loading === 'slow', remote, where, detached });
@@ -211,7 +217,7 @@ const Status = memo(function Status({ remote, where, detached, fallback, song }:
     <Text numberOfLines={2} style={[styles.statusText, line.tone === 'notice' && styles.notice]}>
       {line.text}{line.detail ? <Text style={styles.statusDetail}>{`\n${line.detail}`}</Text> : null}
     </Text>
-    {line.tone === 'notice' && notice?.action && <SystemButton label={notice.action.label} onPress={notice.action.run} />}
+    {line.tone === 'notice' && notice?.action && <SystemButton label={notice.action.label} onPress={() => { if (awake()) notice.action?.run(); }} />}
   </View>;
 });
 
@@ -252,7 +258,7 @@ const styles = StyleSheet.create({
   controls: { position: 'absolute', left: 0, right: 0, top: 836 },
   buttons: { marginTop: 18 },
   statusLine: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  statusText: { ...type.callout, fontSize: 27, color: ink.muted, textAlign: 'center' },
+  statusText: { ...type.callout, flexShrink: 1, fontSize: 27, color: ink.muted, textAlign: 'center' },
   notice: { color: ink.text, fontWeight: '600' },
   statusDetail: { color: ink.muted, fontWeight: '500' },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },

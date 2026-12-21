@@ -14,10 +14,10 @@ const barHeight = 14;
 const restingScale = 0.3;
 const timeWidth = 120;
 
-export type ScrubberHandle = { focus: () => void };
+export type ScrubberRef = { requestTVFocus: () => void };
 
 type Props = {
-  ref?: Ref<ScrubberHandle>;
+  ref?: Ref<ScrubberRef>;
   opacity?: Animated.Value;
   /** False while the controls are faded away: the first press only brings them back. */
   awake: () => boolean;
@@ -42,7 +42,7 @@ export const Scrubber = memo(function Scrubber({ ref, opacity, awake, disabled, 
   // Release preferred focus once placed so 4 Hz position updates do not pull focus back from other controls or the sidebar.
   const [placed, setPlaced] = useState(false);
   const hit = useRef<ComponentRef<typeof Pressable> & { requestTVFocus?: () => void }>(null);
-  useImperativeHandle(ref, () => ({ focus: () => hit.current?.requestTVFocus?.() }), []);
+  useImperativeHandle(ref, () => ({ requestTVFocus: () => hit.current?.requestTVFocus?.() }), []);
   // Where the remote has moved the playhead, before playback seeks there.
   const [preview, setPreview] = useState<number | null>(null);
   // Where playback was sent, shown until it reports a position near it.

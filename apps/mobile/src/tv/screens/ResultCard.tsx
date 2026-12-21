@@ -67,11 +67,11 @@ export const ResultCard = memo(function ResultCard({
   >
     {({ focused }) => <View style={[styles.card, { height }, !compact && styles.inset, focused && styles.focused]}>
       <Artwork artwork={artwork} size={cover} circle={circle} radius={compact ? 0 : 10} focusEffect={false} icon={icon} color={color} dim={dim} />
-      <View style={styles.words}>
+      <View style={[styles.words, dim && !focused && styles.dimWords]}>
         <View style={styles.titleLine}>
           {current && <NowIndicator playing={current.playing} loading={current.loading} color={focused ? colors.text : colors.accent} />}
-          <Text numberOfLines={compact || detail ? 1 : 2} style={[styles.title, dim && !focused && styles.dimText, current && !focused && styles.current]}>{title}</Text>
-          {explicit && <ExplicitMark color={focused ? colors.text : colors.secondary} />}
+          <Text numberOfLines={compact || detail ? 1 : 2} style={[styles.title, current && !focused && styles.current]}>{title}</Text>
+          {explicit && <View style={styles.explicit}><ExplicitMark color={focused ? colors.text : colors.secondary} /></View>}
         </View>
         {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, focused && styles.subtitleFocused]}>{subtitle}</Text> : null}
         {detail ? <Text numberOfLines={1} style={[styles.detail, focused && styles.subtitleFocused]}>{detail}</Text> : null}
@@ -115,7 +115,8 @@ const styles = StyleSheet.create({
   words: { flex: 1, gap: 2, paddingRight: 20 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { ...type.body, fontWeight: '500', flexShrink: 1 },
-  dimText: { color: colors.tertiary },
+  dimWords: { opacity: 0.56 },
+  explicit: { alignSelf: 'flex-start', marginTop: 4 },
   current: { color: colors.accent },
   subtitle: { ...type.body, color: colors.secondary },
   subtitleFocused: { color: 'rgba(255,255,255,0.78)' },

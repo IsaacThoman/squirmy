@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MenuAction } from './Menu';
 
 const mocks = vi.hoisted(() => ({
   disconnect: vi.fn(),
+  switchProfile: vi.fn(),
+  profiles: vi.fn((): unknown[] => []),
   menus: new Map<string, { actions: MenuAction[]; onAction: (id: string) => void }>(),
 }));
 
@@ -23,13 +25,14 @@ vi.mock('react-native', () => {
 });
 
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('expo-linking', () => ({ createURL: () => 'squirmy://settings' }));
 vi.mock('../dialog', () => ({ showAlert: vi.fn() }));
 vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '1.0.0' }, platform: { ios: { buildNumber: '1' } } } }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn(), canGoBack: () => true }),
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => ({ choice: 'equalizer' }),
 }));
 vi.mock('../BrandMark', () => ({ BrandMark: () => null }));
 vi.mock('../ui', () => ({ Icon: () => null }));
@@ -40,8 +43,19 @@ vi.mock('./Page', () => ({
   QueryPageState: () => null,
 }));
 vi.mock('./Focusable', () => ({
-  Focusable: ({ children }: { children?: ReactNode | ((state: { focused: boolean; pressed: boolean }) => ReactNode) }) =>
-    createElement('div', null, typeof children === 'function' ? children({ focused: false, pressed: false }) : children),
+  Focusable: ({ children, onFocusChange, accessibilityState, accessibilityLabel, onPress }: {
+    children: (state: { focused: boolean; pressed: boolean }) => ReactNode;
+    onFocusChange: (focused: boolean) => void;
+    accessibilityState: { selected?: boolean; disabled?: boolean };
+    accessibilityLabel: string;
+    onPress?: () => void;
+  }) => createElement('button', {
+    'aria-label': accessibilityLabel,
+    'aria-pressed': accessibilityState.selected,
+    'aria-disabled': accessibilityState.disabled,
+    onFocus: () => onFocusChange(true),
+    onClick: onPress,
+  }, children({ focused: false, pressed: false })),
 }));
 vi.mock('./Menu', () => ({
   Menu: ({ title, actions, onAction, children }: { title?: string; actions: MenuAction[]; onAction: (id: string) => void; children?: ReactNode }) => {
@@ -54,7 +68,7 @@ vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({
     state: {
       status: 'signedIn',
-      server: { name: 'Home', url: 'https://music.example', version: '1.0.0' },
+      server: { name: 'Home', url: 'https://music.example', version: 'dev+ad5cf83af' },
       user: { id: 'u1', username: 'alex', displayName: 'Alex', role: 'admin' },
     },
     unsaved: false,
@@ -63,7 +77,8 @@ vi.mock('../account/AccountProvider', () => ({
     switchTo: vi.fn(),
   }),
 }));
-vi.mock('../account/storageUsage', () => ({ useAccountStorage: () => [] }));
+vi.mock('./Auth', () => ({ switchProfile: mocks.switchProfile }));
+vi.mock('../account/storageUsage', () => ({ useAccountStorage: mocks.profiles }));
 vi.mock('../streamingCache/settings', () => ({
   cacheNote: '',
   limitOptions: [{ value: 1024, label: '1 GB' }],
@@ -79,7 +94,7 @@ vi.mock('../playback', () => ({
   useCrossfadeAvailable: () => false,
 }));
 vi.mock('../player/engine/output', () => ({
-  useEqualizerSetting: () => [{ preset: 'off' }, vi.fn()] as const,
+  useEqualizerSetting: () => [{ preset: 'off', profileId: 'deleted' }, vi.fn()] as const,
   useCrossfadeSetting: () => [0, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
@@ -97,7 +112,8 @@ vi.mock('../account/settings', async () => {
     ...actual,
     useSettingsScreen: () => ({
       isAdmin: true,
-      settings: undefined,
+      settings: { normalization: 'off' },
+      explicitRestricted: true,
       settingsFailure: null,
       scrobblingLoaded: true,
       scrobblingFailure: null,
@@ -119,22 +135,57 @@ vi.mock('../account/settings', async () => {
   };
 });
 
-import { TvSettingsScreen } from './Settings';
+import { TvSettingsChoiceScreen, TvSettingsScreen } from './Settings';
 
-describe('TV Settings scrobbling', () => {
+describe('TV Settings', () => {
   afterEach(() => {
     cleanup();
     mocks.menus.clear();
     mocks.disconnect.mockClear();
+    mocks.switchProfile.mockClear();
+    mocks.profiles.mockReset();
+  });
+
+  it('only mentions other profiles on Sign Out when there are any', () => {
+    const view = render(createElement(TvSettingsScreen));
+    fireEvent.focus(view.getByRole('button', { name: 'Sign Out' }));
+    expect(view.getByText('Sign out of Home on this Apple TV.')).toBeDefined();
+    const account = { key: 'b', signedIn: false, server: { name: 'Home', url: 'https://music.example' }, user: { username: 'sam' } };
+    mocks.profiles.mockReturnValue([{ account, title: 'Sam', cacheLine: 'None' }]);
+    view.rerender(createElement(TvSettingsScreen));
+    fireEvent.focus(view.getByRole('button', { name: 'Sign Out' }));
+    expect(view.getByText('Sign out of Home on this Apple TV. The other profiles stay.')).toBeDefined();
+    fireEvent.click(view.getByRole('button', { name: 'Sam, Signed Out' }));
+    expect(mocks.switchProfile).toHaveBeenCalledWith(account, expect.any(Function));
   });
 
   it('offers Disconnect in the context menu even when a connected service needs attention', () => {
-    render(createElement(TvSettingsScreen));
+    const view = render(createElement(TvSettingsScreen));
+    fireEvent.focus(view.getByRole('button', { name: 'ListenBrainz, Connect Again' }));
+    expect(view.getAllByText(/Connect ListenBrainz or Last.fm/)).toHaveLength(1);
     const menu = mocks.menus.get('ListenBrainz');
     expect(menu).toBeDefined();
     expect(menu?.actions.map(action => action.id)).toEqual(['disconnect']);
 
     menu?.onAction('disconnect');
     expect(mocks.disconnect).toHaveBeenCalledWith('listenbrainz');
+  });
+
+  it('shows a development build and keeps unavailable settings reachable for their notes', () => {
+    const view = render(createElement(TvSettingsScreen));
+    expect(view.getByText('Development build')).toBeDefined();
+    const cache = view.getByRole('button', { name: 'Clear Streaming Cache' });
+    expect(cache.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.focus(cache);
+    expect(view.getByText('This profile has no cached songs.')).toBeDefined();
+    const explicit = view.getByRole('button', { name: 'Allow Explicit Content, Off' });
+    expect(explicit.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.focus(explicit);
+    expect(view.getByText(/An admin turned explicit content off/)).toBeDefined();
+  });
+
+  it('checks the fallback preset after the selected equalizer profile is deleted', () => {
+    const view = render(createElement(TvSettingsChoiceScreen));
+    expect(view.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed')).toBe('true');
   });
 });

@@ -25,15 +25,13 @@ export function latestRelease(groups: readonly ReleaseGroup[]): AlbumSummary | n
 
 /** What the row beside the latest release holds: the top songs two to a column, then See all. */
 export type TopRowItem =
-  | { kind: 'latest'; key: string; album: AlbumSummary }
-  | { kind: 'songs'; key: string; tracks: readonly TrackSummary[]; start: number; first: boolean }
+  | { kind: 'songs'; key: string; tracks: readonly TrackSummary[]; start: number }
   | { kind: 'all'; key: string };
 
-export function topRow(latest: AlbumSummary | null, top: readonly TrackSummary[]): TopRowItem[] {
+export function topRow(top: readonly TrackSummary[]): TopRowItem[] {
   const shown = top.slice(0, topSongLimit);
   return [
-    ...(latest ? [{ kind: 'latest' as const, key: `latest:${latest.id}`, album: latest }] : []),
-    ...chunk(shown, 2).map((tracks, column) => ({ kind: 'songs' as const, key: `songs:${column}`, tracks, start: column * 2, first: column === 0 })),
+    ...chunk(shown, 2).map((tracks, column) => ({ kind: 'songs' as const, key: `songs:${column}`, tracks, start: column * 2 })),
     ...(top.length > shown.length ? [{ kind: 'all' as const, key: 'all' }] : []),
   ];
 }

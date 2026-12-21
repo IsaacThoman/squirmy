@@ -61,6 +61,8 @@ it('leaves the scrubber visible after Back until playback idles', () => {
   act(() => result.current.hide());
   act(() => remote.press({ eventType: 'menu' }));
   expect(result.current.chrome).toBe('menu');
+  expect(result.current.scrubberAwake()).toBe(true);
+  expect(result.current.awake()).toBe(false);
   wait(idleAfterMs);
   expect(result.current.chrome).toBe('idle');
 });

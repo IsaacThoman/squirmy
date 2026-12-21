@@ -8,8 +8,9 @@ export const genreColumns = 4;
 
 /** A row of Search's list: a heading, a row of result cards, or a row of genre tiles. */
 export type SearchRow =
-  | { kind: 'heading'; key: string; title: string; clear?: boolean }
-  | { kind: 'results'; key: string; items: readonly SearchItem[] }
+  | { kind: 'heading'; key: string; title: string }
+  | { kind: 'clear'; key: 'clear' }
+  | { kind: 'results'; key: string; first: boolean; items: readonly SearchItem[] }
   | { kind: 'genres'; key: string; names: readonly string[]; start: number };
 
 /**
@@ -26,10 +27,14 @@ export function searchRows({ active, title, items, recents, genres }: {
   genres: readonly string[];
 }): SearchRow[] {
   const cards = (list: readonly SearchItem[], prefix: string) => chunk(list, resultColumns)
-    .map((row): SearchRow => ({ kind: 'results', key: `${prefix}:${searchItemKey(row[0]!)}`, items: row }));
+    .map((row, index): SearchRow => ({ kind: 'results', first: index === 0, key: `${prefix}:${searchItemKey(row[0]!)}`, items: row }));
   if (active) return items.length ? [{ kind: 'heading', key: 'h:results', title }, ...cards(items, 'r')] : [];
   return [
-    ...(recents.length ? [{ kind: 'heading' as const, key: 'h:recent', title: 'Recently viewed', clear: true }, ...cards(recents, 'v')] : []),
+    ...(recents.length ? [
+      { kind: 'heading' as const, key: 'h:recent', title: 'Recently viewed' },
+      ...cards(recents, 'v'),
+      { kind: 'clear', key: 'clear' } as const,
+    ] : []),
     ...(genres.length ? [
       { kind: 'heading' as const, key: 'h:genres', title: 'Browse by genre' },
       ...chunk(genres, genreColumns).map((names, index): SearchRow => ({ kind: 'genres', key: `g:${names[0]}`, names, start: index * genreColumns })),

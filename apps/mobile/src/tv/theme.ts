@@ -10,7 +10,7 @@ export const tv = {
   /** Left and right page margin; content starts here and shelves scroll from here. */
   gutter: 80,
   /** Where a tab's first page begins, under the sidebar's pill (at 60–112). */
-  top: 140,
+  top: 156,
   /** Where a page pushed over a tab's first page begins; it has no pill. */
   pushedTop: 80,
   /** Space between shelves. */

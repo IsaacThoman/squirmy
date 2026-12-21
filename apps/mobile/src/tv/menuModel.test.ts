@@ -1,7 +1,7 @@
 import type { PlaylistSummary, TrackSummary } from '@squirmy/contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sleepTimerChoices } from '@squirmy/client-core';
-import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, chosenSleepTimer, creditsSubmenu, playlistSubmenu, rowMenu, sleepTimerSubmenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, chosenSleepTimer, creditsSubmenu, playlistSubmenu, rowMenu, sleepTimerSubmenu, tileMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 const playlist = (id: string, name: string) => ({ id, name }) as PlaylistSummary;
 
@@ -89,6 +89,41 @@ describe('rowMenu', () => {
     expect(menu.map(item => item.id)).toEqual(['0', '1', 'playlist', '3']);
     expect(menu[1]).toMatchObject({ title: 'Similar songs', image: 'waveform' });
     expect(menu[2]!.children?.[0]?.title).toBe('Late Night');
+  });
+});
+
+describe('tileMenu', () => {
+  const item = { key: 'id', title: 'Test', subtitle: '', href: '/' as const };
+  const online = { offline: false, viewer: null };
+  const runners = () => ({
+    playAlbum: vi.fn(), enqueueAlbum: vi.fn(), addAlbumToPlaylist: vi.fn(), open: vi.fn(), pin: vi.fn(),
+    quick: { play: vi.fn(), enqueue: vi.fn() },
+  });
+
+  it.each(['playlist', 'artist', 'mix'] as const)('plays or queues a %s directly from the tile', kind => {
+    const run = runners();
+    const tile = { ...item, kind };
+    const menu = tileMenu(tile, online, run, [], vi.fn());
+    expect(menu.actions.map(action => action.title)).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Open']);
+    menu.actions.forEach(action => menu.onAction(action.id));
+    expect(run.quick.play.mock.calls).toEqual([[tile, false], [tile, true]]);
+    expect(run.quick.enqueue.mock.calls).toEqual([[tile, 'next'], [tile, 'last']]);
+    expect(run.open).toHaveBeenCalledWith(tile.href);
+  });
+
+  it('keeps a mix snapshot separate from an album’s playlist picker', () => {
+    const commands = { refresh: vi.fn(), snapshot: vi.fn() };
+    const run = { ...runners(), mix: { play: vi.fn(), actions: () => commands } };
+    const add = vi.fn();
+    const lists = [playlist('p', 'Night')];
+    const mix = tileMenu({ ...item, kind: 'mix', custom: true }, online, run, lists, add);
+    expect(mix.actions.slice(-2).map(action => action.title)).toEqual(['Refresh now', 'Save as playlist']);
+    mix.onAction(mix.actions.at(-1)!.id);
+    expect(commands.snapshot).toHaveBeenCalledOnce();
+    expect(add).not.toHaveBeenCalled();
+    const album = tileMenu({ ...item, kind: 'album' }, online, run, lists, add);
+    album.onAction(album.actions.find(action => action.id === 'playlist')!.children![0]!.id);
+    expect(add).toHaveBeenCalledWith(lists[0]);
   });
 });
 

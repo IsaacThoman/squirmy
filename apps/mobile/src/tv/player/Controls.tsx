@@ -59,7 +59,7 @@ export const Controls = memo(function Controls({
     actions: [
       ...songMenu.actions,
       ...(speed.available ? [{
-        id: 'speed', title: `Playback speed, ${speed.rate}×`,
+        id: 'speed', image: 'gauge.with.dots.needle.67percent', title: `Playback speed, ${speed.rate}×`,
         children: PLAYBACK_SPEEDS.map(rate => ({ id: `speed:${rate}`, title: `${rate}×`, checked: rate === speed.rate })),
       }] : []),
       ...(sleep.canSet ? [sleepTimerSubmenu({ ...sleep, on: sleep.timer !== undefined })] : []),
@@ -112,7 +112,7 @@ export const Controls = memo(function Controls({
         tint={heart.failed ? colors.danger : undefined} onPress={guard(onHeart)} />
       <SystemButton icon="ellipsis" accessibilityLabel={track ? `More options for ${track.title}` : 'More options'}
         disabled={!track || !menu.actions.length} menu={menu} />
-      <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" prominent={elsewhere}
+      <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" selected={elsewhere}
         onPress={guard(() => router.push('/devices' as Href))} />
     </View>
   </View>;

@@ -39,6 +39,7 @@ export function Button({ label, icon, accessibilityLabel, onPress, onLongPress, 
     onPress={disabled ? undefined : onPress}
     onLongPress={onLongPress}
     disabled={disabled}
+    focusable={!disabled}
     hasTVPreferredFocus={hasTVPreferredFocus}
     onFocusChange={focused => { if (focused) onFocus?.(); }}
     scale={round ? 1.12 : 1.07}

@@ -2,8 +2,8 @@ import { streamFormat, type TrackInfoSection } from '@squirmy/client-core';
 import type { SignalPath } from '@squirmy/contracts';
 import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, TVFocusGuideView, TVTextScrollView, View, type ScrollViewProps } from 'react-native';
 import { useTrackSonic, useTrackVersions } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { announce } from '../../inlineFeedback';
@@ -20,11 +20,12 @@ import { useMenuKey } from './useMenuKey';
 const panelWidth = 1120;
 /** Wider with a third column, the versions to pick from. */
 const panelWithVersions = 1640;
+const TextScroll = TVTextScrollView as unknown as ComponentType<ScrollViewProps>;
 
 /**
  * Track info, in a glass panel at the side of the screen as the devices panel opens: the song,
  * where it plays, its file, how it reaches that device and the normalization applied, in two
- * columns so it fits without scrolling (the remote scrolls only between focusable things).
+ * columns beside a scrolling list of versions, when available.
  * The song's menu in Now Playing opens it; Menu or Done closes it.
  */
 export function TrackInfoScreen() {
@@ -46,9 +47,7 @@ export function TrackInfoScreen() {
   }, [appear]);
   const where = { signal, output: session.activeDeviceId ? output : null };
   const sections = trackInfoSections(where);
-  const note = trackInfoNote(where);
-  // The file beside where it plays, then the stream and normalization: two columns of about the same height.
-  const columns = [sections.slice(0, 2), sections.slice(2)];
+  const note = trackInfoNote({ ...where, playing: session.playing, entryState: current?.state });
 
   return <View style={styles.screen}>
     <Animated.View style={[styles.dim, { opacity: appear }]} />
@@ -61,10 +60,8 @@ export function TrackInfoScreen() {
         {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
         {/* Across the panel, so up from Done (at the left) reaches the versions at the right. */}
         <TVFocusGuideView autoFocus style={styles.columns}>
-          {columns.map((column, index) => <View key={index} style={styles.column}>
-            {column.map(section => <Section key={section.title} section={section} />)}
-          </View>)}
-          {current && versionRows.length > 0 && <View style={styles.column}>
+          <Metadata sections={sections} />
+          {current && versionRows.length > 0 && <View style={styles.versionColumn}>
             <Versions key={current.trackId} trackId={current.trackId} rows={versionRows} />
           </View>}
         </TVFocusGuideView>
@@ -73,6 +70,22 @@ export function TrackInfoScreen() {
       </View>
     </Animated.View>
   </View>;
+}
+
+/** Only add a stop for the remote if wrapped rows need scrolling. Versions scroll independently. */
+function Metadata({ sections }: { sections: readonly TrackInfoSection[] }) {
+  const [height, setHeight] = useState(0);
+  const [content, setContent] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const scrollable = height > 0 && content > height;
+  const Scroll = scrollable ? TextScroll : ScrollView;
+  return <Scroll style={[styles.metadata, scrollable && focused && styles.metadataFocused]} contentContainerStyle={styles.metadataColumns}
+    onLayout={event => setHeight(event.nativeEvent.layout.height)} onContentSizeChange={(_, size) => setContent(size)}
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+    {[sections.slice(0, 2), sections.slice(2)].map((column, index) => <View key={index} style={styles.column}>
+      {column.map(section => <Section key={section.title} section={section} />)}
+    </View>)}
+  </Scroll>;
 }
 
 /**
@@ -103,24 +116,26 @@ function Versions({ trackId, rows }: { trackId: string; rows: readonly VersionRo
       announce(versionPickFailure);
     });
   };
-  return <View style={styles.section}>
+  return <>
     <Text style={styles.sectionTitle}>Versions</Text>
-    {rows.map(row => <Focusable key={row.key} accessibilityRole="button" accessibilityState={{ selected: row.picked, busy: picking === row.key }}
-      accessibilityLabel={`${row.title}, ${row.subtitle}`} scale={1.02} onPress={() => choose(row)}
-      liftStyle={({ focused }) => [styles.version, focused && styles.versionFocused]}>
-      {({ focused }) => <>
-        <Icon name={row.icon} size={26} color={focused ? colors.onFocused : colors.secondary} />
-        <View style={styles.versionWords}>
-          <Text numberOfLines={1} style={[styles.versionTitle, focused && styles.onFocused]}>{row.title}</Text>
-          <Text numberOfLines={1} style={[styles.versionSubtitle, focused && styles.onFocused]}>{row.subtitle}</Text>
-        </View>
-        {picking === row.key
-          ? <ActivityIndicator color={focused ? colors.onFocused : colors.text} />
-          : row.picked ? <Icon name="checkmark" size={24} color={focused ? colors.onFocused : colors.text} /> : null}
-      </>}
-    </Focusable>)}
+    <ScrollView style={styles.versions} contentContainerStyle={styles.versionList}>
+      {rows.map(row => <Focusable key={row.key} accessibilityRole="button" accessibilityState={{ selected: row.picked, busy: picking === row.key }}
+        accessibilityLabel={`${row.title}, ${row.subtitle}`} scale={1.02} onPress={() => choose(row)}
+        liftStyle={({ focused }) => [styles.version, focused && styles.versionFocused]}>
+        {({ focused }) => <>
+          <Icon name={row.icon} size={26} color={focused ? colors.onFocused : colors.secondary} />
+          <View style={styles.versionWords}>
+            <Text numberOfLines={1} style={[styles.versionTitle, focused && styles.onFocused]}>{row.title}</Text>
+            <Text numberOfLines={1} style={[styles.versionSubtitle, focused && styles.onFocused]}>{row.subtitle}</Text>
+          </View>
+          {picking === row.key
+            ? <ActivityIndicator color={focused ? colors.onFocused : colors.text} />
+            : row.picked ? <Icon name="checkmark" size={24} color={focused ? colors.onFocused : colors.text} /> : null}
+        </>}
+      </Focusable>)}
+    </ScrollView>
     <Text style={[styles.versionsNote, failure !== null && styles.failure]}>{failure ?? versionsNote}</Text>
-  </View>;
+  </>;
 }
 
 function Section({ section }: { section: TrackInfoSection }) {
@@ -148,7 +163,10 @@ const styles = StyleSheet.create({
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
   analysis: { ...type.caption, color: colors.secondary, marginTop: 8 },
-  columns: { flexDirection: 'row', gap: 56, marginTop: 34 },
+  columns: { flex: 1, flexDirection: 'row', gap: 56, marginTop: 34 },
+  metadata: { flex: 2, overflow: 'hidden', borderLeftWidth: 4, borderColor: 'transparent', paddingLeft: 14, marginLeft: -18 },
+  metadataFocused: { borderColor: colors.accent },
+  metadataColumns: { flexDirection: 'row', gap: 56 },
   column: { flex: 1, gap: 34 },
   section: { gap: 4 },
   sectionTitle: { ...type.headline, fontSize: 29, color: colors.secondary, marginBottom: 6 },
@@ -156,6 +174,9 @@ const styles = StyleSheet.create({
   label: { ...type.caption, color: colors.secondary },
   value: { ...type.caption, color: colors.text, flexShrink: 1, textAlign: 'right' },
   note: { ...type.body, color: colors.secondary, marginTop: 30 },
+  versionColumn: { flex: 1 },
+  versions: { flexShrink: 1, marginHorizontal: -14 },
+  versionList: { padding: 14, gap: 4 },
   version: { flexDirection: 'row', alignItems: 'center', gap: 18, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 16 },
   versionFocused: { backgroundColor: colors.focused },
   versionWords: { flex: 1, gap: 2 },
@@ -164,5 +185,5 @@ const styles = StyleSheet.create({
   onFocused: { color: colors.onFocused },
   versionsNote: { ...type.footnote, color: colors.secondary, marginTop: 10 },
   failure: { color: colors.danger },
-  done: { position: 'absolute', left: 44, bottom: 44 },
+  done: { marginTop: 24, alignSelf: 'flex-start' },
 });

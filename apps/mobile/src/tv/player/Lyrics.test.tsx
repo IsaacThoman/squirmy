@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from '@testing-library/react';
-import { createElement, type ReactNode } from 'react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { createElement, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -27,6 +27,11 @@ const mocks = vi.hoisted(() => ({
     isError: false,
     refetch: vi.fn(),
   },
+  plain: '',
+  layouts: [] as ((event: { nativeEvent: { layout: { y: number; height: number } } }) => void)[],
+  scrollTo: vi.fn(),
+  tvHandler: null as ((event: { eventType: string }) => void) | null,
+  exit: vi.fn(),
   activeLine: 0,
   wordsStartedCalls: [] as boolean[],
   seek: vi.fn(),
@@ -46,12 +51,23 @@ vi.mock('react-native', () => {
     ActivityIndicator: host('div'),
     Animated: {
       Value: AnimatedValue,
-      ScrollView: host('div'),
-      View: host('div'),
+      ScrollView: ({ children, ref }: { children: ReactNode; ref: Ref<{ scrollTo: typeof mocks.scrollTo }> }) => {
+        useImperativeHandle(ref, () => ({ scrollTo: mocks.scrollTo }), []);
+        return createElement('div', null, children);
+      },
+      View: ({ children, onLayout }: { children: ReactNode; onLayout?: typeof mocks.layouts[number] }) => {
+        if (onLayout) mocks.layouts.push(onLayout);
+        return createElement('div', null, children);
+      },
       event: () => () => undefined,
       createAnimatedComponent: (component: unknown) => component,
     },
-    Pressable: host('button'),
+    Pressable: ({ children, accessibilityLabel, onFocus, onBlur, onPress, style }: {
+      children: ReactNode; accessibilityLabel: string; onFocus: () => void; onBlur: () => void; onPress: () => void; style: unknown[];
+    }) => createElement('button', {
+      'aria-label': accessibilityLabel, onFocus, onBlur, onClick: onPress, 'data-highlight': Boolean(style[1]),
+    }, children),
+    useTVEventHandler: (handler: typeof mocks.tvHandler) => { mocks.tvHandler = handler; },
     ScrollView: host('div'),
     StyleSheet: { create: <T,>(styles: T) => styles },
     Text: host('span'),
@@ -61,7 +77,8 @@ vi.mock('react-native', () => {
 });
 
 vi.mock('@expo/ui/swift-ui', () => ({
-  Host: ({ children }: { children?: ReactNode }) => createElement('div', { 'data-swift': 'host' }, children),
+  Host: ({ children, ignoreSafeArea }: { children?: ReactNode; ignoreSafeArea?: string }) =>
+    createElement('div', { 'data-swift': 'host', 'data-ignore': ignoreSafeArea }, children),
   VStack: ({ children }: { children?: ReactNode }) => createElement('div', { 'data-swift': 'vstack' }, children),
   Text: ({ children }: { children?: ReactNode }) => createElement('span', {
     'data-swift': 'text',
@@ -81,7 +98,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
 }));
 
 vi.mock('../../data/queries', () => ({
-  useLyrics: () => mocks.lyrics,
+  useLyrics: () => mocks.plain ? { ...mocks.lyrics, data: { plain: mocks.plain } } : mocks.lyrics,
 }));
 
 vi.mock('../../playback', () => ({
@@ -95,24 +112,109 @@ vi.mock('../../playback', () => ({
 
 vi.mock('../../ui', () => ({ Icon: () => null }));
 vi.mock('../Button', () => ({
-  Button: ({ label, onPress }: { label: string; onPress?: () => void }) =>
-    createElement('button', { onClick: onPress }, label),
+  Button: ({ label }: { label: string }) => createElement('button', null, label),
+  SystemButton: ({ label, onPress, selected }: { label: string; onPress?: () => void; selected?: boolean }) =>
+    createElement('button', { onClick: onPress, 'aria-pressed': selected }, label),
 }));
 
 import { Lyrics } from './Lyrics';
 
 const track = { id: 'track-1', title: 'Song', artistCredit: 'Artist', durationMs: 60_000, hasLyrics: true } as never;
 
+const props = { track, live: true, height: 800, middle: 400, controls: {} as never, awake: () => true, onExitToControls: mocks.exit };
+const remote = (eventType: string) => act(() => { mocks.tvHandler?.({ eventType }); });
+
 describe('TV Lyrics', () => {
   afterEach(() => {
     cleanup();
+    mocks.plain = '';
+    mocks.lyrics.isError = false;
+    mocks.layouts = [];
+    mocks.scrollTo.mockClear();
+    mocks.exit.mockClear();
+    mocks.seek.mockClear();
+    mocks.tvHandler = null;
     mocks.activeLine = 0;
     mocks.wordsStartedCalls = [];
   });
 
+  it('exits with Left on a lyric or Down on the last line only', () => {
+    const screen = render(createElement(Lyrics, props));
+    remote('left');
+    const first = screen.getByRole('button', { name: 'Hello world' });
+    fireEvent.focus(first);
+    remote('down');
+    expect(mocks.exit).not.toHaveBeenCalled();
+    remote('left');
+    expect(mocks.exit).toHaveBeenCalledTimes(1);
+    fireEvent.blur(first);
+    remote('down');
+    expect(mocks.exit).toHaveBeenCalledTimes(1);
+    fireEvent.focus(screen.getByRole('button', { name: 'Plain line' }));
+    remote('down');
+    expect(mocks.exit).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes follow and drops the browsing highlight immediately after seeking', () => {
+    const screen = render(createElement(Lyrics, props));
+    const line = screen.getByRole('button', { name: 'Plain line' });
+    fireEvent.focus(line);
+    expect(line.dataset.highlight).toBe('true');
+    fireEvent.click(line);
+    expect(mocks.seek).toHaveBeenCalledWith(3000);
+    expect(line.dataset.highlight).toBe('false');
+  });
+
+  it('ignores overscan in each timed host and consumes a wake press on toggles and lines', () => {
+    const screen = render(createElement(Lyrics, { ...props, awake: () => false }));
+    expect(screen.container.querySelectorAll('[data-swift="host"][data-ignore="all"]')).toHaveLength(2);
+    const toggle = screen.getByRole('button', { name: 'Translation' });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    const line = screen.getByRole('button', { name: 'Plain line' });
+    fireEvent.focus(line);
+    fireEvent.click(line);
+    expect(mocks.seek).not.toHaveBeenCalled();
+    expect(line.dataset.highlight).toBe('true');
+    remote('down');
+    expect(mocks.exit).toHaveBeenCalledOnce();
+  });
+
+  it('animates the next sung line even when focus is following playback', () => {
+    const screen = render(createElement(Lyrics, props));
+    act(() => mocks.layouts.forEach((layout, index) => layout({ nativeEvent: { layout: { y: 400 + index * 100, height: 80 } } })));
+    expect(mocks.scrollTo).toHaveBeenLastCalledWith({ y: 40, animated: false });
+    const first = screen.getByRole('button', { name: 'Hello world' });
+    fireEvent.focus(first);
+    fireEvent.click(first);
+    mocks.activeLine = 1;
+    screen.rerender(createElement(Lyrics, { ...props, height: 810 }));
+    expect(mocks.scrollTo).toHaveBeenLastCalledWith({ y: 140, animated: true });
+  });
+
+  it('reports when Up can reach lyrics or a retry button instead of the cover', () => {
+    const onFocusableChange = vi.fn();
+    const screen = render(createElement(Lyrics, { ...props, onFocusableChange }));
+    expect(onFocusableChange).toHaveBeenLastCalledWith(true);
+    mocks.plain = ' ';
+    screen.rerender(createElement(Lyrics, { ...props, height: 810, onFocusableChange }));
+    expect(onFocusableChange).toHaveBeenLastCalledWith(false);
+    mocks.lyrics.isError = true;
+    screen.rerender(createElement(Lyrics, { ...props, height: 820, onFocusableChange }));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(onFocusableChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('renders unsynced lyrics without SwiftUI hosts', () => {
+    mocks.plain = 'First verse\nSecond verse';
+    const screen = render(createElement(Lyrics, props));
+    expect(screen.getByText('Second verse')).toBeTruthy();
+    expect(screen.container.querySelector('[data-swift]')).toBeNull();
+  });
+
   it('keeps word-timed lines as runs and plain lines as plain text across sung and alternate toggles', () => {
     mocks.activeLine = 1;
-    const screen = render(createElement(Lyrics, { track, live: true, height: 800, middle: 400 }));
+    const screen = render(createElement(Lyrics, props));
 
     // With translation shown, both lines stack inside a VStack.
     expect(screen.container.querySelectorAll('[data-swift="vstack"]')).toHaveLength(2);
@@ -132,12 +234,11 @@ describe('TV Lyrics', () => {
 
     // Move sung line to line 0: line 0 remains runs.
     mocks.activeLine = 0;
-    screen.rerender(createElement(Lyrics, { track, live: true, height: 800, middle: 400 }));
+    screen.rerender(createElement(Lyrics, props));
     expect(getMainLineKinds()).toEqual(['runs', 'plain']);
   });
 
   it('hides only the translation control when the lyrics expand, keeping the chosen lines', () => {
-    const props = { track, live: true, height: 714, middle: 300 };
     const screen = render(createElement(Lyrics, props));
     const translation = () => screen.queryByRole('button', { name: 'Translation' });
     expect(translation()).toBeTruthy();
@@ -150,7 +251,7 @@ describe('TV Lyrics', () => {
 
   it('passes live to useWordsStarted so off-screen lyrics do not tick timers', () => {
     mocks.activeLine = 0;
-    render(createElement(Lyrics, { track, live: false, height: 800, middle: 400 }));
+    render(createElement(Lyrics, { ...props, live: false }));
     expect(mocks.wordsStartedCalls).toEqual([false]);
   });
 });

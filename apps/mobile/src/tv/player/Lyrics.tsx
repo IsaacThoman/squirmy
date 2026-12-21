@@ -4,7 +4,8 @@ import { Host, Text as SwiftText, VStack } from '@expo/ui/swift-ui';
 import { animation, Animation, blur, fixedSize, font, foregroundStyle, frame, opacity } from '@expo/ui/swift-ui/modifiers';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from 'react';
 import {
-  AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, View, type ScrollViewProps,
+  AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, useTVEventHandler, View,
+  type ScrollViewProps, type TVRemoteEvent,
 } from 'react-native';
 import { useLyrics } from '../../data/queries';
 import { useActiveLyricLine, usePlaybackActions, useWordsStarted } from '../../playback';
@@ -13,7 +14,7 @@ import {
 } from '../../player/lyrics';
 import { lyricsEmptyState } from '../../player/lyricsEmptyState';
 import { Icon } from '../../ui';
-import { Button } from '../Button';
+import { Button, SystemButton } from '../Button';
 import { ink } from './ink';
 
 // The TV fork types this wrapper with the ScrollView class rather than its props.
@@ -21,16 +22,25 @@ const TextScroll = Animated.createAnimatedComponent(TVTextScrollView as unknown 
 
 /** Lines fade out over this much of the page at its top and bottom edges, instead of being cut. */
 const edge = 150;
-/** The phone's lyrics, scaled for a screen across the room: keep the blur proportional to the type. */
+/** Extend the scroll view beyond the text so a row's rounded focus platter fits inside it. */
+export const lyricInset = 14;
+/** The phone's lyrics, scaled for a screen across the room: its 34 pt lines are 44 pt here, so its blur is too. */
 const lineSize = 44;
 const tvScale = lineSize / 34;
 // Pressable forwards its View ref, whose tvOS method is missing from the generated Pressable type.
 type LyricRowRef = ComponentRef<typeof Pressable> & { requestTVFocus(): void };
 
-type Props = {
+type Interaction = {
+  idle?: boolean;
+  controls: Animated.Value;
+  awake: () => boolean;
+  onExitToControls: () => void;
+};
+
+type Props = Interaction & {
   track: TrackSummary | undefined;
   live: boolean;
-  idle?: boolean;
+  onFocusableChange?: (focusable: boolean) => void;
   /** How far down the screen the lyrics may go: to the controls while they show, near the bottom once they fade. */
   height: number;
   /** The middle of the cover beside them, in points from the page's top: the sung line is centred on it. */
@@ -45,15 +55,18 @@ type Props = {
  * few seconds after it rests the lyrics follow the song again. Lines fade out at the page's edges rather than being cut through.
  * Unsynced lyrics are a page the remote scrolls. Without lyrics it says why, in the phone's words.
  */
-export const Lyrics = memo(function Lyrics({ track, live, idle, height, middle }: Props) {
+export const Lyrics = memo(function Lyrics({ track, live, height, middle, onFocusableChange, ...interaction }: Props) {
   const lyrics = useLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credit = lyricCredits(lyrics.data);
-  return <View style={[styles.page, { height }]}>
+  const empty = lines.length ? null : lyricsEmptyState(lyrics, track?.hasLyrics);
+  const focusable = lines.length > 0 || Boolean(empty?.retry);
+  useEffect(() => onFocusableChange?.(focusable), [focusable, onFocusableChange]);
+  return <View style={[styles.page, { height: lines.length ? height : middle * 2 }]}>
     {lines.length
-      ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} idle={idle} middle={middle} />
+      ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} middle={middle} {...interaction} />
         : <PlainLyrics key={track?.id} lines={lines} credit={credit} />
-      : <NoLyrics lyrics={lyrics} hasLyrics={track?.hasLyrics} />}
+      : <NoLyrics empty={empty} retry={() => void lyrics.refetch()} />}
   </View>;
 });
 
@@ -85,7 +98,9 @@ function useScrollFrame() {
   };
 }
 
-function SyncedLyrics({ lines, credit, live, idle, middle }: { idle?: boolean; lines: readonly LyricLine[]; credit: string | null; live: boolean; middle: number }) {
+function SyncedLyrics({ lines, credit, live, middle, idle, controls, awake, onExitToControls }: Interaction & {
+  lines: readonly LyricLine[]; credit: string | null; live: boolean; middle: number;
+}) {
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shown, setShown] = useState({ translation: true, romanized: false });
   // The page draws again only when the sung line changes; the sung line itself follows its words (`SungText`).
@@ -119,12 +134,27 @@ function SyncedLyrics({ lines, credit, live, idle, middle }: { idle?: boolean; l
   const onBlur = useCallback((index: number) => {
     if (focused.current === index) focused.current = null;
   }, []);
+  const resume = useCallback(() => {
+    clearTimeout(timer.current);
+    setReading(null);
+  }, []);
   const onSelect = useCallback((index: number) => {
+    if (!awake()) return;
     const line = lines[index];
     if (line?.startMs == null) return;
-    browse(index);
     seek(line.startMs);
-  }, [browse, lines, seek]);
+    resume();
+  }, [awake, lines, resume, seek]);
+
+  // UIKit may keep scrolling into the space needed to centre the last line instead of leaving.
+  useTVEventHandler(useCallback(({ eventType }: TVRemoteEvent) => {
+    if (!live || focused.current === null) return;
+    const left = eventType === 'left' || eventType === 'swipeLeft';
+    const down = eventType === 'down' || eventType === 'swipeDown';
+    if (!left && !(down && focused.current === lines.length - 1)) return;
+    onExitToControls();
+    resume();
+  }, [lines.length, live, onExitToControls, resume]));
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     if (boxes.current.length > lines.length) boxes.current.length = lines.length;
@@ -133,6 +163,7 @@ function SyncedLyrics({ lines, credit, live, idle, middle }: { idle?: boolean; l
   const target = reading ?? Math.max(0, sung);
   const following = reading === null;
   const targetRef = useRef(target);
+  const lastTarget = useRef<number | null>(null);
   targetRef.current = target;
   // The cover's middle from the top of the scroll view, which starts lower under the translation toggles.
   const centre = middle - frame.top;
@@ -145,9 +176,10 @@ function SyncedLyrics({ lines, credit, live, idle, middle }: { idle?: boolean; l
     const box = boxes.current[target];
     if (!box) return;
     const moveFocus = following && focused.current !== null && focused.current !== target;
-    // Put the sung line in place before giving focus back to it, so the remote can still move to
-    // the lines beside it and Select never acts on a line that has scrolled away.
-    scroll.current?.scrollTo({ y: Math.max(0, box.top - sungLineTop(box.height, 0, centre)), animated: blurs && !moveFocus });
+    // Adjacent lines are already visible. Only snap on first placement or a long jump back to the song.
+    const animated = blurs && lastTarget.current !== null && (!moveFocus || Math.abs(target - lastTarget.current) <= 1);
+    lastTarget.current = target;
+    scroll.current?.scrollTo({ y: Math.max(0, box.top - sungLineTop(box.height, 0, centre)), animated });
     if (!moveFocus) return;
     const previous = focused.current;
     const next = requestAnimationFrame(() => {
@@ -163,18 +195,18 @@ function SyncedLyrics({ lines, credit, live, idle, middle }: { idle?: boolean; l
   }, [blurs, centre, following, live, placed, target]);
 
   return <>
-    {!idle && alternates.length > 0 && <View style={styles.alternates}>
-      {alternates.map(({ field, label }) => <Button key={field} label={label}
-        accessibilityLabel={`${label}, ${shown[field] ? 'shown' : 'hidden'}`} active={shown[field]}
-        onPress={() => setShown(current => ({ ...current, [field]: !current[field] }))} />)}
-    </View>}
-    <Animated.ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={[styles.synced, { paddingTop: centre, paddingBottom: Math.max(frame.viewport, 600) }]}
+    {!idle && alternates.length > 0 && <Animated.View style={[styles.alternates, { opacity: controls }]}>
+      {alternates.map(({ field, label }) => <SystemButton key={field} label={label}
+        accessibilityLabel={`${label}, ${shown[field] ? 'shown' : 'hidden'}`} selected={shown[field]}
+        onPress={() => { if (awake()) setShown(current => ({ ...current, [field]: !current[field] })); }} />)}
+    </Animated.View>}
+    <Animated.ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={[styles.synced, { paddingTop: centre, paddingBottom: Math.max(0, frame.viewport - centre) }]}
       showsVerticalScrollIndicator={false} removeClippedSubviews={false} scrollEventThrottle={16}
       onScroll={frame.onScroll} onLayout={frame.onLayout}>
       {lines.map((line, index) => {
         const look = lineLook(index - sung, { browsing: !following, blur: blurs, reach });
         return <Line key={index} index={index} line={line} alternate={shownLyricAlternates(line, shown).join('\n')}
-          dim={look.opacity} blurred={look.blur} sung={index === sung} live={live}
+          browsing={!following} dim={look.opacity} blurred={look.blur} sung={index === sung} live={live}
           scrollY={frame.scrollY} viewport={frame.viewport}
           rows={rows.current} onLayout={onLineLayout} onFocus={onFocus} onBlur={onBlur} onSelect={onSelect} />;
       })}
@@ -203,21 +235,21 @@ function Fading({ scrollY, viewport, onPlace, children }: {
 }
 
 /** The sung line and the remote's focus are shown independently: a focused line is clear and on a platter. */
-const Line = memo(function Line({ index, line, alternate, dim, blurred, sung, live, scrollY, viewport, rows, onLayout, onFocus, onBlur, onSelect }: {
+const Line = memo(function Line({ index, line, alternate, browsing, dim, blurred, sung, live, scrollY, viewport, rows, onLayout, onFocus, onBlur, onSelect }: {
   index: number; line: LyricLine; alternate: string;
   /** The line's look (`lineLook`) as two numbers, so a line whose look holds does not draw again. */
-  dim: number; blurred: number; sung: boolean; live: boolean;
+  browsing: boolean; dim: number; blurred: number; sung: boolean; live: boolean;
   scrollY: Animated.Value; viewport: number; rows: Map<number, LyricRowRef>;
   onLayout: (index: number, box: LineBox) => void;
   onFocus: (index: number) => void; onBlur: (index: number) => void; onSelect: (index: number) => void;
 }) {
   const [focused, setFocused] = useState(false);
-  const shown = focused ? { opacity: 1, blur: 0 } : { opacity: dim, blur: blurred };
+  const shown = browsing && focused ? { opacity: 1, blur: 0 } : { opacity: dim, blur: blurred };
   return <Fading scrollY={scrollY} viewport={viewport} onPlace={box => onLayout(index, box)}>
     <Pressable ref={row => { if (row) rows.set(index, row as LyricRowRef); else rows.delete(index); }}
       accessibilityRole="button" accessibilityLabel={line.text} accessibilityHint="Seek to this line" tvParallaxProperties={{ enabled: false }}
       onFocus={() => { setFocused(true); onFocus(index); }} onBlur={() => { setFocused(false); onBlur(index); }}
-      onPress={() => onSelect(index)} style={[styles.lyricRow, focused && styles.lyricFocused]}>
+      onPress={() => onSelect(index)} style={[styles.lyricRow, browsing && focused && styles.lyricFocused]}>
       {sung && line.words?.length
         ? <SungText text={line.text} words={line.words} live={live} alternate={alternate} look={shown} />
         : <LineText text={line.text} words={line.words} alternate={alternate} look={shown} />}
@@ -266,18 +298,18 @@ function LineText({ text, words, sung = false, lit = 0, alternate, look }: {
       <SwiftText modifiers={[font({ size: 34, weight: 'semibold' }), foregroundStyle(ink.muted), verticalWrap]}>{alternate}</SwiftText>
     </VStack>
     : <SwiftText modifiers={[...lineModifiers, ...lookModifiers]}>{runs}</SwiftText>;
-  return <Host matchContents={{ vertical: true }} style={styles.host}>{body}</Host>;
+  // Disable the hosting controller's overscan insets even as a row crosses the top 60 pt.
+  return <Host ignoreSafeArea="all" matchContents={{ vertical: true }} style={styles.host}>{body}</Host>;
 }
-
-/** Plain lyrics have no sung line: all of them bright and sharp, as on the phone. */
-const bright: LineLook = { opacity: 1, blur: 0 };
 
 function PlainLyrics({ lines, credit }: { lines: readonly LyricLine[]; credit: string | null }) {
   const frame = useScrollFrame();
-  return <TextScroll style={styles.scroll} contentContainerStyle={styles.plain} showsVerticalScrollIndicator={false}
+  const [focused, setFocused] = useState(false);
+  return <TextScroll style={[styles.scroll, styles.reader, focused && styles.readerFocused]} contentContainerStyle={styles.plain} showsVerticalScrollIndicator
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     scrollEventThrottle={16} onScroll={frame.onScroll} onLayout={frame.onLayout}>
     {lines.map((line, index) => <Fading key={index} scrollY={frame.scrollY} viewport={frame.viewport}>
-      <LineText text={line.text} alternate="" look={bright} />
+      <Text style={styles.plainText}>{line.text}</Text>
     </Fading>)}
     {credit && <Fading scrollY={frame.scrollY} viewport={frame.viewport}>
       <Text style={[styles.credit, { opacity: 0.62 }]}>{writtenBy(credit)}</Text>
@@ -289,8 +321,7 @@ function PlainLyrics({ lines, credit }: { lines: readonly LyricLine[]; credit: s
  * No lines to show. Loading, none and failed look different: a failed request is not a song
  * without lyrics, and a request waiting for the connection has failed for now, too.
  */
-function NoLyrics({ lyrics, hasLyrics }: { lyrics: ReturnType<typeof useLyrics>; hasLyrics: boolean | null | undefined }) {
-  const empty = lyricsEmptyState(lyrics, hasLyrics);
+function NoLyrics({ empty, retry }: { empty: ReturnType<typeof lyricsEmptyState>; retry: () => void }) {
   if (!empty) {
     return <View style={styles.empty} accessible accessibilityLabel="Loading lyrics">
       <ActivityIndicator size="large" color={ink.muted} />
@@ -300,21 +331,24 @@ function NoLyrics({ lyrics, hasLyrics }: { lyrics: ReturnType<typeof useLyrics>;
     <Icon name={empty.icon} size={64} color={ink.muted} />
     <Text style={styles.emptyTitle}>{empty.title}</Text>
     {empty.detail ? <Text style={styles.emptyDetail}>{empty.detail}</Text> : null}
-    {empty.retry && <Button label="Try again" icon="arrow.clockwise" onPress={() => void lyrics.refetch()} />}
+    {empty.retry && <Button label="Try again" icon="arrow.clockwise" onPress={retry} />}
   </View>;
 }
 
 const styles = StyleSheet.create({
   page: { width: '100%' },
   scroll: { flex: 1 },
-  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 16, paddingBottom: 12 },
-  synced: { gap: 14 },
-  lyricRow: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 4, marginHorizontal: -14 },
+  alternates: { paddingHorizontal: lyricInset, flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 16, paddingBottom: 12 },
+  synced: { gap: 14, paddingHorizontal: lyricInset },
+  lyricRow: { borderRadius: 18, paddingHorizontal: lyricInset, paddingVertical: 4 },
   lyricFocused: { backgroundColor: ink.selection },
   host: { width: '100%' },
-  plain: { paddingTop: edge, paddingBottom: edge, gap: 18 },
+  reader: { borderLeftWidth: 4, borderColor: 'transparent' },
+  readerFocused: { borderColor: ink.selection },
+  plainText: { fontSize: lineSize, fontWeight: '800', color: ink.text },
+  plain: { paddingHorizontal: lyricInset, paddingTop: edge, paddingBottom: edge, gap: 18 },
   credit: { fontSize: 29, fontWeight: '600', color: ink.text, marginTop: 30 },
-  empty: { flex: 1, alignItems: 'flex-start', justifyContent: 'center', gap: 20 },
+  empty: { paddingHorizontal: lyricInset, flex: 1, alignItems: 'flex-start', justifyContent: 'center', gap: 20 },
   emptyTitle: { fontSize: 48, fontWeight: '700', color: ink.text },
   emptyDetail: { fontSize: 29, color: ink.muted, maxWidth: 820 },
 });
