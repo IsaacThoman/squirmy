@@ -6,8 +6,8 @@ description: Back up your Squirmy database, music, artwork, and secret key. Rest
 
 Back up a Docker Squirmy server, restore or move it to a new host, and upgrade safely. Commands below assume the repository's `compose.yaml` (`app` and `postgres` services) run from the folder containing it.
 
-::: tip Using the desktop app?
-Create and restore `.tar.gz` backups directly from **Admin → Backups**—and use the same archives to migrate between the desktop app and Docker. See [Install the desktop app](./desktop.md).
+::: tip Running Squirmy Server without Docker?
+Create and restore `.tar.gz` backups directly from **Admin → Backups**—and use the same archives to migrate between Squirmy Server and Docker. See [Install Squirmy Server](./desktop.md).
 :::
 
 ## What to back up

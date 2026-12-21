@@ -100,6 +100,75 @@ describe('summaries', () => {
     expect(exes).toMatchObject({ disc: 1, position: 2 })
   })
 
+  it('prefers the standard release group over an alternative edition row or compilation, even when cached there', async () => {
+    const user = await createUser()
+    const slayyyter = await createArtist({ name: 'Slayyyter' })
+    // Edition row written first (earlier releaseTrackId and albumId) with a cached provider file.
+    const japanese = await createAlbum({
+      artist: slayyyter, title: 'アメリカで最低の女子', year: 2026, owned: true, source: 'provider:test',
+      tracks: [{ title: 'UNKNOWN LOVERZ' }],
+    })
+    const standard = await createAlbum({
+      artist: slayyyter, title: 'WOR$T GIRL IN AMERICA', year: 2026, mbid: newId(),
+      tracks: [{ title: 'DANCE...' }, { title: 'UNKNOWN LOVERZ' }],
+    })
+    await db.update(albums).set({ editionOfId: standard.albumId }).where(eq(albums.id, japanese.albumId))
+    const recordingId = japanese.tracks[0]!.recordingId
+    await db.update(releaseTracks).set({ recordingId }).where(eq(releaseTracks.id, standard.tracks[1]!.releaseTrackId))
+
+    const [loverz] = await trackSummaries(user.id, [{ id: recordingId }])
+    expect(loverz!.album).toMatchObject({ id: standard.albumId, title: 'WOR$T GIRL IN AMERICA' })
+    expect(loverz).toMatchObject({ disc: 1, position: 2 })
+
+    // A bonus track only on the edition's canonical release still resolves to the edition.
+    const bonus = await createAlbum({
+      artist: slayyyter, title: 'WOR$T GIRL IN AMERICA (Bonus)', year: 2026,
+      tracks: [{ title: 'Secret Bonus' }],
+    })
+    await db.update(albums).set({ editionOfId: standard.albumId }).where(eq(albums.id, bonus.albumId))
+    const [bonusSummary] = await trackSummaries(user.id, [{ id: bonus.tracks[0]!.recordingId }])
+    expect(bonusSummary!.album).toMatchObject({ id: bonus.albumId })
+
+    // A mixtape/album beats a later compilation even if a cached file sits on the compilation.
+    const charli = await createArtist({ name: 'Charli XCX' })
+    const compilation = await createAlbum({
+      artist: charli, title: 'Number 1 Angel / Pop 2', type: 'compilation', year: 2018, mbid: newId(),
+      owned: true, source: 'provider:test', tracks: [{ title: 'Unlock It' }],
+    })
+    const mixtape = await createAlbum({
+      artist: charli, title: 'Pop 2', type: 'album', year: 2017, mbid: newId(),
+      tracks: [{ title: 'Backseat' }, { title: 'Unlock It' }],
+    })
+    await db.update(albums).set({ secondaryTypes: ['Mixtape/Street'] }).where(eq(albums.id, mixtape.albumId))
+    const unlockId = compilation.tracks[0]!.recordingId
+    await db.update(releaseTracks).set({ recordingId: unlockId }).where(eq(releaseTracks.id, mixtape.tracks[1]!.releaseTrackId))
+
+    const [unlock] = await trackSummaries(user.id, [{ id: unlockId }])
+    expect(unlock!.album).toMatchObject({ id: mixtape.albumId, title: 'Pop 2' })
+    expect(unlock).toMatchObject({ disc: 1, position: 2 })
+
+    // Explicit album context still shows the compilation when asked for directly.
+    const [unlockInComp] = await trackSummaries(user.id, [{ id: unlockId, albumId: compilation.albumId }])
+    expect(unlockInComp!.album).toMatchObject({ id: compilation.albumId, title: 'Number 1 Angel / Pop 2' })
+  })
+
+  it('prefers the standard album when collection files exist on both a compilation and the album', async () => {
+    const user = await createUser()
+    const artist = await createArtist({ name: 'Double Owned' })
+    const compilation = await createAlbum({
+      artist, title: 'Greatest Hits', type: 'compilation', year: 2024, owned: true, tracks: [{ title: 'Anthem' }],
+    })
+    const album = await createAlbum({
+      artist, title: 'Debut', type: 'album', year: 2020, owned: true, tracks: [{ title: 'Anthem' }],
+    })
+    const recordingId = compilation.tracks[0]!.recordingId
+    await db.update(mediaFiles).set({ recordingId }).where(eq(mediaFiles.id, album.tracks[0]!.fileId!))
+    await db.update(releaseTracks).set({ recordingId }).where(eq(releaseTracks.id, album.tracks[0]!.releaseTrackId))
+
+    const [anthem] = await trackSummaries(user.id, [{ id: recordingId }])
+    expect(anthem!.album).toMatchObject({ id: album.albumId, title: 'Debut' })
+  })
+
   it('follows merge redirects for tracks, album contexts, albums and artists', async () => {
     const user = await createUser()
     const winner = await createAlbum({ owned: true })

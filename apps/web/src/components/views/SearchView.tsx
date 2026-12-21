@@ -27,6 +27,7 @@ import { LoadError } from '@/components/ui/query-state'
 import { SearchField } from '@/components/ui/search-field'
 import { Select } from '@/components/ui/select'
 import { genreColor, UNAVAILABLE_LABEL } from '@/lib/catalog'
+import { localStorageLocation } from '@/lib/device'
 import { formatDuration } from '@/lib/format'
 import { downloadedTrack } from '@/lib/offline-downloads'
 import { useEventCallback } from '@/lib/use-event-callback'
@@ -134,7 +135,7 @@ export function SearchView(props: SearchViewProps) {
           {localOnly ? (
             <EmptyState
               icon={<WifiOff />} title="You’re offline" headingLevel={2}
-              description={canBrowse ? 'Find and play music downloaded in this browser.' : 'Reconnect to search music on the server.'}
+              description={canBrowse ? `Find and play music downloaded ${localStorageLocation()}.` : 'Reconnect to search music on the server.'}
               action={canBrowse && <DownloadsLink term={term} primary />}
             />
           ) : canBrowse && (offline || down) && !list.failed && (
@@ -286,7 +287,7 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
     )
   }
   if (tooShortToSearch(term) && filter !== 'playlist') return <p className="text-sm text-muted-foreground">Keep typing: search needs at least two letters or digits.</p>
-  if (!items) return <ResultsSkeleton />
+  if (!items || (!items.length && !creditItems?.length && pending && !stale && !catalogFailed)) return <ResultsSkeleton />
   const kind = filter === 'all' ? 'results' : filterLabels[filter].toLowerCase()
   // A catalog that could not be searched is no answer: "No results" would say there is nothing to find.
   if (!items.length && !creditItems?.length && !pending && !stale && !catalogFailed) {

@@ -1,3 +1,4 @@
+import { collisionPadding, isDesktopRuntime } from '@/lib/desktop'
 import { Check, ChevronDown } from 'lucide-react'
 import { Select as SelectPrimitive } from 'radix-ui'
 import type { ReactNode } from 'react'
@@ -43,7 +44,7 @@ export function Select<T extends string>({ value, onValueChange, options, label,
         <SelectPrimitive.Icon><ChevronDown className="size-4 text-muted-foreground" /></SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
-        <SelectPrimitive.Content position="popper" sideOffset={4} className={cn(menuContentClass, 'max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-y-auto')}>
+        <SelectPrimitive.Content position="popper" sideOffset={4} collisionPadding={isDesktopRuntime() ? collisionPadding() : undefined} className={cn(menuContentClass, 'max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-y-auto')}>
           <SelectPrimitive.Viewport>
             {options.map(option => (
               <SelectPrimitive.Item key={option.value} value={option.value} className={cn(menuItemClass, 'pr-8')}>

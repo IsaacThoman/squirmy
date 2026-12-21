@@ -123,7 +123,7 @@ const noop = () => {};
  * and custom actions matching whichever gestures are active.
  */
 export function DeviceButton({
-  icon, name, highlighted, tapAction, longPressAction, onPress, onLongPress, anchorRef,
+  icon, name, highlighted, size = 21, tapAction, longPressAction, onPress, onLongPress, anchorRef,
 }: DeviceButtonProps) {
   const colors = useColors();
   const color = highlighted ? colors.accent : colors.muted;
@@ -148,7 +148,7 @@ export function DeviceButton({
     dynamicTypeSize({ max: 'xxxLarge' }),
     ...gestures,
   ]}>
-    <Symbol name={icon} size={21} color={color} />
+    <Symbol name={icon} size={size} color={color} />
     {/* Named only when the sound goes somewhere other than this phone, as in Apple Music. Shrinks a
         little rather than cut "Only on this device" short at the largest sizes. */}
     {highlighted && <Text modifiers={[foregroundStyle(color), font({ textStyle: 'caption2', weight: 'semibold' }), lineLimit(1),

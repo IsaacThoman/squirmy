@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Linux packages for Squirmy: .tar.gz, .deb, .rpm (via nfpm), and .AppImage (when appimagetool is available).
+# Builds Linux packages for Squirmy Server: .tar.gz, .deb, .rpm (via nfpm), and .AppImage (when appimagetool is available).
 #
 # Usage:
 #   bash packaging/linux/build-linux.sh \
@@ -85,7 +85,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/squirmy-linux-pkg.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # 1. Portable .tar.gz bundle
-TAR_STAGE="${WORK_DIR}/squirmy-${CLEAN_VERSION}-linux-${ARCH}"
+TAR_STAGE="${WORK_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}"
 mkdir -p "$TAR_STAGE"
 cp "$BINARY" "${TAR_STAGE}/squirmy-tray"
 chmod 755 "${TAR_STAGE}/squirmy-tray"
@@ -93,7 +93,7 @@ cp -a "$RUNTIME_DIR" "${TAR_STAGE}/runtime"
 cp "${SCRIPT_DIR}/squirmy.desktop" "${TAR_STAGE}/squirmy.desktop"
 cp "${SCRIPT_DIR}/squirmy.service" "${TAR_STAGE}/squirmy.service"
 
-TAR_PATH="${OUT_DIR}/Squirmy-${CLEAN_VERSION}-linux-${ARCH}.tar.gz"
+TAR_PATH="${OUT_DIR}/Squirmy-Server-${CLEAN_VERSION}-linux-${ARCH}.tar.gz"
 echo "Creating portable tarball: ${TAR_PATH}"
 tar -czf "$TAR_PATH" -C "$WORK_DIR" "$(basename "$TAR_STAGE")"
 
@@ -110,8 +110,8 @@ if command -v nfpm >/dev/null 2>&1; then
     -e "s|__SERVICE_FILE__|${SCRIPT_DIR}/squirmy.service|g" \
     "${SCRIPT_DIR}/nfpm.yaml.template" > "$NFPM_CFG"
 
-  DEB_PATH="${OUT_DIR}/squirmy-${CLEAN_VERSION}-linux-${ARCH}.deb"
-  RPM_PATH="${OUT_DIR}/squirmy-${CLEAN_VERSION}-linux-${ARCH}.rpm"
+  DEB_PATH="${OUT_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}.deb"
+  RPM_PATH="${OUT_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}.rpm"
 
   echo "Building Debian package: ${DEB_PATH}"
   nfpm package --config "$NFPM_CFG" --packager deb --target "$DEB_PATH"
@@ -124,7 +124,7 @@ fi
 
 # 3. AppImage when appimagetool is available
 if command -v appimagetool >/dev/null 2>&1; then
-  APPDIR="${WORK_DIR}/Squirmy.AppDir"
+  APPDIR="${WORK_DIR}/Squirmy-Server.AppDir"
   mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/lib/squirmy" "${APPDIR}/usr/share/squirmy" \
            "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons/hicolor/512x512/apps"
 
@@ -149,7 +149,7 @@ exec "${HERE}/usr/bin/squirmy-tray" --runtime-dir "${HERE}/usr/lib/squirmy/runti
 APPRUN
   chmod 755 "${APPDIR}/AppRun"
 
-  APPIMAGE_PATH="${OUT_DIR}/Squirmy-${CLEAN_VERSION}-linux-${ARCH}.AppImage"
+  APPIMAGE_PATH="${OUT_DIR}/Squirmy-Server-${CLEAN_VERSION}-linux-${ARCH}.AppImage"
   echo "Building AppImage: ${APPIMAGE_PATH}"
   ARCH="${APPIMAGE_ARCH}" appimagetool --no-appstream "$APPDIR" "$APPIMAGE_PATH"
 else

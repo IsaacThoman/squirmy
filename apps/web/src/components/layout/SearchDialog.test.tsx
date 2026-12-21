@@ -93,6 +93,15 @@ const expectActive = (field: HTMLElement, index: number) => {
 }
 
 describe('SearchDialog', () => {
+  it('positions the palette independently of centered desktop dialogs and scrolls the results', () => {
+    renderDialog()
+    const dialog = screen.getByRole('dialog', { name: 'Search' })
+    expect(dialog).toHaveClass('command-palette', 'translate-y-0', 'overflow-hidden')
+    expect(dialog).not.toHaveClass('dialog-centered')
+    expect(dialog).not.toHaveClass('top-1/2')
+    expect(screen.getByRole('listbox').firstElementChild).toHaveClass('overflow-y-auto')
+  })
+
   it('is a dialog named Search with the cursor in its field', () => {
     const { field } = renderDialog()
     expect(screen.getByRole('dialog', { name: 'Search' })).toBeInTheDocument()

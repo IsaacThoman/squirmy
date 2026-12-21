@@ -1,16 +1,20 @@
-name: squirmy
+name: squirmy-server
 arch: __ARCH__
 platform: linux
 version: __VERSION__
 section: sound
 priority: optional
-maintainer: Squirmy <https://github.com/IsaacThoman/squirmy>
+maintainer: Isaac Thoman <https://github.com/IsaacThoman/squirmy>
 description: |
-  Squirmy personal music server
+  Squirmy Server personal music server
   Self-hosted music server with an embedded PostgreSQL database,
   media tools, web interface, and system tray controller.
 homepage: https://github.com/IsaacThoman/squirmy
 license: GPL-3.0-or-later
+replaces:
+  - squirmy
+conflicts:
+  - squirmy
 
 contents:
   - src: __BINARY__

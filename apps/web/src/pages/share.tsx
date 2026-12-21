@@ -1,3 +1,4 @@
+import { runtimeTransportUrl } from '@/lib/desktop'
 import { streamUrl } from '@squirmy/client-core'
 import { SHARE_PREVIEW_MS } from '@squirmy/contracts/runtime'
 import type { PublicShare, PublicShareTrack, ShareKind } from '@squirmy/contracts'
@@ -78,7 +79,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
     try {
       const song = await api.share.trackPlayback(token, track.id, { codecs: playableCodecs().join(',') })
       if (request.current !== seq) return
-      element.src = streamUrl('', song)
+      element.src = streamUrl(runtimeTransportUrl(), song)
       setPlaying({ index, trackId: track.id, paused: false, preview: song.preview })
       await element.play()
     } catch (error) {

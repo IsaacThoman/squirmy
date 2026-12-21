@@ -1,4 +1,4 @@
-import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type ArtistSongKind, type CallOptions, type Viewer } from '@squirmy/client-core';
+import { ApiError, LYRICS_FOLLOW_MS, SEARCH_WAIT_MS, searchPageItems, searchPendingRetryMs, type ArtistSongKind, type CallOptions, type Viewer } from '@squirmy/client-core';
 import type {
   AlbumDetail, AlbumSummary, DetailQuery, ArtistSectionKey, ArtistSummary, LibraryItemsSort, LibrarySort, Lyrics, Page, SearchResultKind, SearchResponse, SearchResults, TrackSummary, UpdateUserSettings,
   MixSeed, UserSettings,
@@ -657,17 +657,21 @@ const searchTracks = ({ library, catalog }: SearchResponse) => [
 export function useSearch(text: string) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
+  const queryClient = useQueryClient();
   const prime = usePrime();
   const queryKey = [...queryKeys.search(), 'combined', q];
   const active = Boolean(api && text.trim() && q);
   useScreenQueries(...active ? [queryKey] : []);
   const query = useQuery({
     queryKey,
-    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.find({ q, limit: 20, scope: 'server' }, { signal }), signal), searchTracks),
+    queryFn: async ({ signal }) => {
+      const wait = queryClient.getQueryData<SearchResponse>(queryKey)?.catalogStatus === 'pending' ? SEARCH_WAIT_MS : undefined;
+      return prime(unlessDropped(await api!.search.find({ q, limit: 20, scope: 'server', ...wait ? { wait } : {} }, { signal }), signal), searchTracks);
+    },
     enabled: active,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
-    refetchInterval: ({ state }) => q === text.trim() && state.data?.catalogStatus === 'pending' && !state.error && searchPollMs,
+    refetchInterval: ({ state }) => q === text.trim() && state.data?.catalogStatus === 'pending' && !state.error && searchPendingRetryMs,
   });
   return { term: q, query };
 }
@@ -682,6 +686,7 @@ type SearchPage = SearchResponse & { offset: number };
 export function useSearchPages(text: string, kind: SearchResultKind | null) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
+  const queryClient = useQueryClient();
   const prime = usePrime();
   const queryKey = [...queryKeys.search(), 'combined-pages', kind, q];
   const active = Boolean(api && text.trim() && q && kind);
@@ -691,7 +696,9 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
     enabled: active,
     initialPageParam: 0,
     queryFn: async ({ pageParam: offset, signal }): Promise<SearchPage> => {
-      const params = { q, limit: searchPageSize, type: kind!, offset, scope: 'server' as const };
+      const existing = queryClient.getQueryData<{ pages: SearchPage[] }>(queryKey)?.pages.find(page => page.offset === offset);
+      const wait = existing?.catalogStatus === 'pending' ? SEARCH_WAIT_MS : undefined;
+      const params = { q, limit: searchPageSize, type: kind!, offset, scope: 'server' as const, ...wait ? { wait } : {} };
       const response = prime(unlessDropped(await api!.search.find(params, { signal }), signal), searchTracks);
       return { ...response, offset };
     },
@@ -702,7 +709,7 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
     },
     placeholderData: keepPreviousData,
     staleTime: 60_000,
-    refetchInterval: ({ state }) => q === text.trim() && state.data?.pages.some(page => page.catalogStatus === 'pending') && !state.error && searchPollMs,
+    refetchInterval: ({ state }) => q === text.trim() && state.data?.pages.some(page => page.catalogStatus === 'pending') && !state.error && searchPendingRetryMs,
   });
   return { term: q, query };
 }

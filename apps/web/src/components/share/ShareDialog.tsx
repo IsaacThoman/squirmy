@@ -1,3 +1,4 @@
+import { runtimeServerUrl } from '@/lib/desktop'
 import '@/zod-config'
 import { CreateShareRequest, type ShareExpiry, type ShareKind, type ShareLink } from '@squirmy/contracts'
 import { Link2 } from 'lucide-react'
@@ -50,7 +51,7 @@ function ShareForm({ target, onCreate }: Omit<ShareDialogProps, 'target' | 'onOp
   if (link?.url) {
     return (
       <DialogContent title="Link created" description={`Anyone with this link can see ${target.title}, without an account.`}>
-        <CopyField value={new URL(link.url, window.location.origin).toString()} label="Share link" />
+        <CopyField value={runtimeServerUrl() && link.url.startsWith('/') ? runtimeServerUrl() + link.url : new URL(link.url, runtimeServerUrl() || window.location.origin).toString()} label="Share link" />
         <p className="text-xs text-muted-foreground">
           Copy it now: for your safety the link is not shown again. Revoke it any time in Settings, under Share links.
         </p>

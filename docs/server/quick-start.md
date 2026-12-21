@@ -7,7 +7,7 @@ description: Run the Squirmy music server and PostgreSQL with Docker Compose. Co
 Run Squirmy and its PostgreSQL database in Docker, start scanning your music library, and create your admin account in a few minutes.
 
 ::: tip Prefer not to use Docker?
-Use the [Desktop app](./desktop.md) on macOS, Windows, or Linux to run Squirmy with PostgreSQL, Node.js, FFmpeg, and `fpcalc` bundled. For remote HTTPS access without port forwarding or a reverse proxy, see [Remote access](./relay.md).
+Use [Squirmy Server](./desktop.md) on macOS, Windows, or Linux to run Squirmy with PostgreSQL, Node.js, FFmpeg, and `fpcalc` bundled. For remote HTTPS access without port forwarding or a reverse proxy, see [Remote access](./relay.md).
 :::
 
 ## Prerequisites

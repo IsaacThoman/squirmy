@@ -1,3 +1,4 @@
+import { popOutLabel } from '@/components/player/pop-out'
 import { ChevronUp, Ellipsis, Heart, ListMusic, ListStart, MessageSquareQuote, MonitorSpeaker, Music2, PictureInPicture2 } from 'lucide-react'
 import { useId, useLayoutEffect, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -151,7 +152,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
   const drop = usePlayNextDrop(player)
   const popOutButton = onTogglePopOut && (
-    <IconButton label={poppedOut ? 'Close pop-out player' : 'Pop out player'} size="sm" pressed={poppedOut} onClick={onTogglePopOut} className={touchTarget}><PictureInPicture2 /></IconButton>
+    <IconButton label={popOutLabel(poppedOut)} size="sm" pressed={poppedOut} onClick={onTogglePopOut} className={touchTarget}><PictureInPicture2 /></IconButton>
   )
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track}>{children}</SongContextMenu> : children)
   return (
@@ -256,7 +257,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
               )}
               {!popOutFits && onTogglePopOut && (
                 <button type="button" aria-pressed={poppedOut} onClick={onTogglePopOut} className={moreRowClass}>
-                  <PictureInPicture2 aria-hidden className={cn('size-4', poppedOut ? 'text-primary' : 'text-muted-foreground')} />{poppedOut ? 'Close pop-out player' : 'Pop out player'}
+                  <PictureInPicture2 aria-hidden className={cn('size-4', poppedOut ? 'text-primary' : 'text-muted-foreground')} />{popOutLabel(poppedOut)}
                 </button>
               )}
               {!lyricsFit && (

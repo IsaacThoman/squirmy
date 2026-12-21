@@ -3,10 +3,10 @@ import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type HostProps = { style?: { width?: number }; ignoreSafeArea?: string; children?: ReactNode };
+type HostProps = { style?: { width?: number; height?: number }; ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
-type RecordedButton = { symbol: string; label: string; width?: number; color?: string; selected?: boolean; onPress?: () => void };
-type RecordedSymbol = { name: string; tintColor?: string };
+type RecordedButton = { symbol: string; label: string; size?: number; width?: number; color?: string; selected?: boolean; onPress?: () => void };
+type RecordedSymbol = { name: string; size?: number; color?: string };
 type RecordedPressable = Record<string, unknown>;
 type RecordedView = Record<string, unknown>;
 
@@ -46,12 +46,6 @@ vi.mock('@expo/ui/swift-ui', () => ({
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   frame: (params?: unknown) => ({ $type: 'frame', params }),
 }));
-vi.mock('expo-symbols', () => ({
-  SymbolView: (props: RecordedSymbol) => {
-    recordedSymbols.push({ name: props.name, tintColor: props.tintColor });
-    return null;
-  },
-}));
 vi.mock('react-native', () => ({
   AccessibilityInfo: {
     isDarkerSystemColorsEnabled: () => Promise.resolve(false),
@@ -78,7 +72,11 @@ vi.mock('react-native-reanimated', () => ({
 vi.mock('../../modules/now-playing', () => ({ default: { showRoutePicker: mocks.showRoutePicker } }));
 vi.mock('../native/Controls', () => ({
   IconButton: (props: RecordedButton) => {
-    recordedButtons.push({ symbol: props.symbol, label: props.label, width: props.width, color: props.color, selected: props.selected, onPress: props.onPress });
+    recordedButtons.push({ symbol: props.symbol, label: props.label, size: props.size, width: props.width, color: props.color, selected: props.selected, onPress: props.onPress });
+    return null;
+  },
+  Symbol: (props: RecordedSymbol) => {
+    recordedSymbols.push({ name: props.name, size: props.size, color: props.color });
     return null;
   },
 }));
@@ -148,9 +146,10 @@ describe('MiniPlayerContent (iOS)', () => {
 
   it('ignores both container and keyboard safe areas so the software keyboard does not shift content inside the tab accessory', () => {
     render(<MiniPlayerContent native />);
-    expect(recordedHosts).toHaveLength(1);
-    expect(recordedHosts[0]?.ignoreSafeArea).toBe('all');
-    expect(recordedHStacks[0]?.modifiers).toContainEqual({ $type: 'frame', params: { maxHeight: Infinity } });
+    expect(recordedHosts).toHaveLength(2);
+    expect(recordedHosts.every(host => host.ignoreSafeArea === 'all')).toBe(true);
+    expect(recordedHStacks).toContainEqual({ modifiers: [{ $type: 'frame', params: { width: 44, height: 44 } }] });
+    expect(recordedHStacks).toContainEqual({ modifiers: [{ $type: 'frame', params: { maxHeight: Infinity } }] });
   });
 
   it('ignores all safe areas in compact inline mode as well', () => {
@@ -183,7 +182,7 @@ describe('MiniPlayerContent (iOS)', () => {
   it('keeps the title outside the fixed button frame as the tab bar minimizes', () => {
     const { getByText, rerender } = render(<MiniPlayerContent native />);
     expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
-    expect(recordedHosts[0]?.style?.width).toBe(88);
+    expect(recordedHosts.map(host => host.style?.width)).toEqual([44, 88]);
     rerender(<MiniPlayerContent native compact />);
     expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
     expect(recordedHosts.at(-1)?.style?.width).toBe(44);
@@ -222,19 +221,20 @@ describe('MiniPlayerContent (iOS)', () => {
     expect(mocks.playPause).toHaveBeenCalledOnce();
   });
 
-  it('shows the active playback device icon rather than AirPlay when playing on the built-in speaker', () => {
+  it('draws the active playback device icon with SwiftUI Symbol at the same size as the heart beside it', () => {
     render(<MiniPlayerContent native />);
-    expect(recordedSymbols).toEqual([{ name: 'iphone', tintColor: palettesFor(false, false).dark.text }]);
+    const heart = recordedButtons.find(button => button.symbol === 'heart.fill');
+    expect(recordedSymbols).toEqual([{ name: 'iphone', size: heart?.size, color: palettesFor(false, false).dark.text }]);
 
     recordedSymbols.length = 0;
     mocks.route = { icon: 'airplay.audio', name: 'Kitchen' };
     render(<MiniPlayerContent native />);
-    expect(recordedSymbols).toEqual([{ name: 'airplay.audio', tintColor: palettesFor(false, false).dark.text }]);
+    expect(recordedSymbols).toEqual([{ name: 'airplay.audio', size: 19, color: palettesFor(false, false).dark.text }]);
 
     recordedSymbols.length = 0;
     mocks.route = { icon: 'airpods.pro', name: 'Isa’s AirPods Pro' };
     render(<MiniPlayerContent native />);
-    expect(recordedSymbols).toEqual([{ name: 'airpods.pro', tintColor: palettesFor(false, false).dark.text }]);
+    expect(recordedSymbols).toEqual([{ name: 'airpods.pro', size: 19, color: palettesFor(false, false).dark.text }]);
 
     recordedSymbols.length = 0;
     mocks.playbackOutput = {
@@ -244,7 +244,7 @@ describe('MiniPlayerContent (iOS)', () => {
       detached: false,
     };
     render(<MiniPlayerContent native />);
-    expect(recordedSymbols).toEqual([{ name: 'laptopcomputer', tintColor: palettesFor(false, false).dark.accent }]);
+    expect(recordedSymbols).toEqual([{ name: 'laptopcomputer', size: 19, color: palettesFor(false, false).dark.accent }]);
   });
 
   it('applies configured tap and long-press output button actions to the pill destination button', () => {

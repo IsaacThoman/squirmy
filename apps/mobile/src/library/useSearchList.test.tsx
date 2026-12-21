@@ -186,3 +186,66 @@ it('replaces the index when switching accounts, even with identical query text, 
   rerender();
   expect(result.current.items).toEqual([]);
 });
+
+it('shows fast synced library hits immediately online and appends broader catalog results underneath without moving them', () => {
+  offline = false;
+  const client = new QueryClient();
+  const songs = Array.from({ length: 7 }, (_, i) => track(`winter-${i + 1}`, 'dawn', { title: `Winter ${i + 1}` }));
+  for (const song of songs) store!.index.putTrack(song);
+  const catalogHit = track('catalog-winter', 'other', { title: 'Winter' });
+
+  let serverAnswer: { term: string; query: Record<string, unknown> } = { term: '', query: {} };
+  search.mockImplementation(() => serverAnswer);
+
+  const { result, rerender } = renderHook((text: string) => useSearchList(text, 'all'), {
+    initialProps: 'winter',
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  // Stage 0: instant on-device synced hits (capped at 5) while server request is still in flight.
+  expect(result.current.stale).toBe(false);
+  expect(result.current.pending).toBe(true);
+  expect(result.current.items).toHaveLength(5);
+  const initialIds = result.current.items!.map(item => item.type === 'track' ? item.track.id : '');
+
+  // Stage 1: server library arrives with catalogStatus pending; shown rows stay locked at the top.
+  serverAnswer = {
+    term: 'winter',
+    query: {
+      data: {
+        library: {
+          artists: [], albums: [], tracks: [...songs].reverse(),
+          ranked: [...songs].reverse().map((s, i) => ({ type: 'track', id: s.id, score: 0.8 - i * 0.01 })),
+        },
+        catalog: null,
+        catalogStatus: 'pending',
+      },
+    },
+  };
+  rerender('winter');
+  expect(result.current.pending).toBe(true);
+  expect(result.current.items!.map(item => item.type === 'track' ? item.track.id : '')).toEqual(initialIds);
+
+  // Stage 2: catalog finishes with a higher-scoring hit; already-shown rows stay anchored and catalog appends underneath.
+  serverAnswer = {
+    term: 'winter',
+    query: {
+      data: {
+        library: {
+          artists: [], albums: [], tracks: [...songs].reverse(),
+          ranked: [...songs].reverse().map((s, i) => ({ type: 'track', id: s.id, score: 0.8 - i * 0.01 })),
+        },
+        catalog: {
+          artists: [], albums: [], tracks: [catalogHit],
+          ranked: [{ type: 'track', id: catalogHit.id, score: 0.99 }],
+        },
+        catalogStatus: 'ready',
+      },
+    },
+  };
+  rerender('winter');
+  expect(result.current.pending).toBe(false);
+  const finalIds = result.current.items!.map(item => item.type === 'track' ? item.track.id : '');
+  expect(finalIds.slice(0, 5)).toEqual(initialIds);
+  expect(finalIds[5]).toBe(catalogHit.id);
+  expect(finalIds).toHaveLength(8);
+});

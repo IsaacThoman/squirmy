@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/autostart"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/browser"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/supervisor"
@@ -96,6 +97,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "squirmy-tray: init supervisor: %v\n", err)
 		os.Exit(1)
+	}
+
+	if !headless {
+		if err := autostart.RefreshIfEnabled(); err != nil {
+			sup.Logs().Append("tray", fmt.Sprintf("warning: refresh start-at-login entry failed: %v", err))
+		}
 	}
 
 	uiServer, err := webui.New(sup, controlAddr)

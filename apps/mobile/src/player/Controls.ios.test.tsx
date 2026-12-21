@@ -10,6 +10,7 @@ type ViewRecord = Record<string, unknown>;
 const recordedTexts: { text: string; modifiers: Modifier[] }[] = [];
 const recordedVStacks: { modifiers: Modifier[] }[] = [];
 const recordedViews: ViewRecord[] = [];
+const recordedSymbols: { name: string; size?: number; color?: string }[] = [];
 
 vi.mock('@expo/ui/swift-ui', () => ({
   Button: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
@@ -64,7 +65,15 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('../library/trackActionList', () => ({ trackActionKey: vi.fn(), trackLinks: () => [] }));
 vi.mock('../library/trackActions', () => ({ useRunTrackAction: () => vi.fn() }));
-vi.mock('../native/Controls', () => ({ IconButton: () => null, Symbol: () => null, hitShape: { $type: 'hitShape' }, plainButton: { $type: 'plainButton' } }));
+vi.mock('../native/Controls', () => ({
+  IconButton: () => null,
+  Symbol: (props: { name: string; size?: number; color?: string }) => {
+    recordedSymbols.push(props);
+    return null;
+  },
+  hitShape: { $type: 'hitShape' },
+  plainButton: { $type: 'plainButton' },
+}));
 vi.mock('../native/ActionMenu', () => ({ ActionMenu: () => null }));
 vi.mock('./useNowPlayingMenu', () => ({ useNowPlayingMenu: () => ({ entries: [], select: vi.fn() }) }));
 vi.mock('../theme', () => ({ useColors: () => ({ text: '#FFFFFF', quiet: '#888888', grabber: '#666666', accent: '#8B74F2', muted: '#999999' }) }));
@@ -73,6 +82,7 @@ beforeEach(() => {
   recordedTexts.length = 0;
   recordedVStacks.length = 0;
   recordedViews.length = 0;
+  recordedSymbols.length = 0;
 });
 
 afterEach(cleanup);
@@ -207,5 +217,14 @@ describe('DeviceButton', () => {
       onAccessibilityTap: undefined,
       accessibilityActions: undefined,
     });
+  });
+
+  it('uses size 21 by default and forwards larger sizes for iPad transport rows', () => {
+    render(<DeviceButton icon="laptopcomputer" name="MacBook Air" highlighted />);
+    expect(recordedSymbols).toEqual([{ name: 'laptopcomputer', size: 21, color: '#8B74F2' }]);
+
+    recordedSymbols.length = 0;
+    render(<DeviceButton icon="laptopcomputer" name="MacBook Air" highlighted size={25} />);
+    expect(recordedSymbols).toEqual([{ name: 'laptopcomputer', size: 25, color: '#8B74F2' }]);
   });
 });

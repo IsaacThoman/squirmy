@@ -1,3 +1,4 @@
+import { isDesktopRuntime } from '@/lib/desktop'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useSetupStatus } from '@/auth/session'
@@ -30,7 +31,7 @@ export function useFolderListing(path: string | undefined, enabled = true) {
  */
 export function useNativeFolderPicker(onBrowse: (path: string) => void) {
   const api = useApi()
-  const supervised = useSetupStatus().data?.supervised ?? false
+  const supervised = useSetupStatus().data?.supervised && !isDesktopRuntime()
   const hostStatus = useQuery({
     queryKey: [...queryKeys.admin(), 'host', 'status'],
     queryFn: () => api.admin.hostStatus(),

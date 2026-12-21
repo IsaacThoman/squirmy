@@ -1,6 +1,7 @@
 import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
 import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, QueueMoveList, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import { thisDeviceLabel } from '@/lib/device'
 import type { PlayerStatus } from './status'
 import { useLoadingSpinner } from './use-still-loading'
 
@@ -168,11 +169,11 @@ export const JamContext = createContext<JamInfo | undefined>(undefined)
 export const PlayerControlsContext = createContext<PlayerControls | null>(null)
 
 /**
- * How `device` is named here: "This browser", "Another tab" for this browser's other tabs,
+ * How `device` is named here: "This computer" or "This browser", "Another tab" for this browser's other tabs,
  * else its own name, with a hint when two listed devices share it.
  */
 export function labelDevice(state: Pick<PlayerState, 'thisDeviceId' | 'devices'>, device: DeviceInfo): DeviceLabel {
-  return deviceLabel(device, listedDevices(state.devices, state.thisDeviceId), state.thisDeviceId, 'This browser')
+  return deviceLabel(device, listedDevices(state.devices, state.thisDeviceId), state.thisDeviceId, thisDeviceLabel())
 }
 
 /** Whether this tab controls playback on another device, including while it reconnects. */

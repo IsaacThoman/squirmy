@@ -1,6 +1,6 @@
 # Squirmy product plan
 
-Squirmy is a self-hosted music server with web, iOS and Apple TV apps. Other people run their own copies.
+Squirmy is a self-hosted music server with desktop (macOS and Windows), web, iOS, Android, Apple TV and Apple Watch apps. Other people run their own copies.
 
 - Your files are identified and organized by the server.
 - Search covers all music, and anything you don't have shows gray.
@@ -21,6 +21,7 @@ The technical conventions that implement this plan live in [architecture.md](./a
 ## Stack and repo
 
 ```
+apps/desktop           Electron desktop client (macOS and Windows)
 apps/mobile            Expo app (iOS and tvOS)
 apps/web               Vite, React, Tailwind, Radix, TanStack Query
 apps/server            Fastify, Drizzle, Postgres, pg-boss, socket.io

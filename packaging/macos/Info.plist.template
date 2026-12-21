@@ -5,7 +5,7 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Squirmy</string>
+  <string>Squirmy Server</string>
   <key>CFBundleExecutable</key>
   <string>squirmy-tray</string>
   <key>CFBundleIconFile</key>
@@ -15,7 +15,7 @@
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Squirmy</string>
+  <string>Squirmy Server</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -31,7 +31,7 @@
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Squirmy advertises your local music server over Bonjour so phones, TVs, and speakers on your network can find it.</string>
+  <string>Squirmy Server advertises your local music server over Bonjour so phones, TVs, and speakers on your network can find it.</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
 </dict>

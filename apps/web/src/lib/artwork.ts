@@ -1,3 +1,4 @@
+import { runtimeTransportUrl } from '@/lib/desktop'
 import { artworkUrl } from '@squirmy/client-core'
 import { ART_SIZES } from '@squirmy/contracts/runtime'
 import type { ArtSize, Artwork } from '@squirmy/contracts'
@@ -7,7 +8,7 @@ import { thumbHashToDataURL } from 'thumbhash'
 export type ArtUrlBuilder = (artwork: Artwork, size: ArtSize) => string
 
 /** The server's art route, in the form both clients ask for. */
-export const serverArtUrl: ArtUrlBuilder = (artwork, size) => artworkUrl('', artwork, size) ?? ''
+export const serverArtUrl: ArtUrlBuilder = (artwork, size) => artworkUrl(runtimeTransportUrl(), artwork, size) ?? ''
 
 /**
  * The art URL for the page: under the service worker, its `/art/…` path, which the worker keeps

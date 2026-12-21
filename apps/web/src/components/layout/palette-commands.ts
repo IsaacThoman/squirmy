@@ -1,3 +1,4 @@
+import { popOutLabel } from '@/components/player/pop-out'
 import { listedDevices, sleepTimerChoices } from '@squirmy/client-core'
 import {
   AudioLines, AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Repeat,
@@ -87,7 +88,7 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     { id: 'queue', label: shell.queueOpen ? 'Hide queue' : 'Show queue', icon: ListMusic, keywords: ['up next'], shortcut: 'Q', run: shell.toggleQueue },
     { id: 'lyrics', label: shell.lyricsOpen ? 'Hide lyrics' : 'Show lyrics', icon: MessageSquareQuote, keywords: ['words', 'karaoke'], shortcut: 'Y', disabled: none, run: shell.toggleLyrics },
     { id: 'now-playing', label: 'Open Now Playing', icon: Maximize2, keywords: ['full screen', 'player'], disabled: none, run: shell.openNowPlaying },
-    ...(shell.togglePopOut ? [{ id: 'pop-out', label: shell.poppedOut ? 'Close pop-out player' : 'Pop out player', icon: PictureInPicture2, keywords: ['picture in picture', 'mini player', 'window'], run: shell.togglePopOut }] : []),
+    ...(shell.togglePopOut ? [{ id: 'pop-out', label: popOutLabel(shell.poppedOut), icon: PictureInPicture2, keywords: ['picture in picture', 'mini player', 'window'], run: shell.togglePopOut }] : []),
     ...(!isExternal && state.canJam && !state.detached && openJam ? [{
       id: 'listen-together', label: state.jam ? 'Listening together' : 'Listen together', icon: Users,
       keywords: ['guests', 'remote', 'QR code', 'invite link', 'jam'], run: openJam,
