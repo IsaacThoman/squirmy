@@ -11,7 +11,7 @@ import { useStagePane, onRowKeyDown } from './use-stage-pane'
 import { SeekBar, TransportButtons } from './Transport'
 import { LEAN_BACK_IDLE_MS, useIdle } from './use-idle'
 import type { VisualizerDisplay } from './use-visualizer-preference'
-import { ScenePicker, PaneButtons } from './VisualizerControls'
+import { ArtworkMenu, PaneButtons } from './VisualizerControls'
 import { Visualizer } from './visualizers/Visualizer'
 
 const onVisuals = artworkVariables('dark', '#08080a') as CSSProperties
@@ -42,13 +42,12 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
       if (!event.repeat) controls.togglePlay()
       return
     }
-    if (!['v', 'l', 'y', 'q', '[', ']'].includes(key)) return
+    if (!['v', 'l', 'y', 'q'].includes(key)) return
     event.preventDefault()
     if (event.repeat) return
     if (key === 'v') onExit()
     else if (key === 'q') toggle('queue')
-    else if (key === 'l' || key === 'y') toggle('lyrics')
-    else display.cycle(key === ']')
+    else toggle('lyrics')
   }
 
   const caption = centered && tv
@@ -71,11 +70,11 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
       className="absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none"
     >
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-        <Visualizer mode={display.mode} dim={pane !== 'art' ? 0.68 : idle ? 0 : 0.12} guest={player} />
+        <Visualizer dim={pane !== 'art' ? 0.68 : idle ? 0 : 0.12} guest={player} />
         <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
       </div>
       <div data-own-keys="" onKeyDown={onRowKeyDown} className="now-playing-toolbar flex h-14 shrink-0 items-center justify-end gap-2 px-4">
-        <ScenePicker display={display} guest onMenuChange={setPickerOpen} />
+        <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
         <IconButton label="Exit full screen" className="size-11" onClick={onExit}><Minimize2 /></IconButton>
       </div>
       <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} guest lines={lines} centered={centered} player={player} open pane={pane} artwork={artwork} onClose={onExit} />

@@ -1,6 +1,6 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
-import { ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
+import { AudioWaveform, ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
@@ -33,7 +33,7 @@ import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
 import { useLeanBack } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
-import { PaneButtons, ScenePicker } from './VisualizerControls'
+import { PaneButtons, ArtworkMenu } from './VisualizerControls'
 import { useVisualizerDisplay, type VisualizerDisplay } from './use-visualizer-preference'
 import { Visualizer } from './visualizers/Visualizer'
 
@@ -66,11 +66,9 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()
-    if (key === 'v' || key === '[' || key === ']') {
+    if (key === 'v') {
       event.preventDefault()
-      if (event.repeat) return
-      if (key === 'v') display.toggle()
-      else display.cycle(key === ']')
+      if (!event.repeat) display.toggle()
     } else if (key === 'f') {
       event.preventDefault()
       if (event.repeat) return
@@ -216,7 +214,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       <div aria-hidden className="absolute inset-0 bg-background">
         {visual
           ? <>
-              <Visualizer mode={display.mode} dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
+              <Visualizer dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
               <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
             </>
           : <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />}
@@ -227,7 +225,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         <DialogPrimitive.Close asChild>
           <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
         </DialogPrimitive.Close>
-        <div className={visual ? 'absolute left-1/2 max-w-[32%] -translate-x-1/2 text-center max-xl:sr-only' : 'min-w-0 text-center'}>
+        <div className="min-w-0 text-center lg:absolute lg:left-1/2 lg:max-w-[40%] lg:-translate-x-1/2">
           {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
           {showSource && label && (
             <>
@@ -238,7 +236,8 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
           {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
         </div>
         <div className="flex min-w-0 items-center gap-1">
-          <ScenePicker compact display={display} onMenuChange={setPickerOpen} />
+          <IconButton label={visual ? 'Hide visualizer' : 'Show visualizer'} aria-keyshortcuts="V" pressed={visual} onClick={display.toggle} shape="round" size="lg" className="size-11 text-foreground"><AudioWaveform /></IconButton>
+          <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
           <IconButton label={leanBack ? 'Exit full screen' : 'Full screen'} aria-keyshortcuts="F" onClick={leanBack ? onLeaveLeanBack : onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11">{leanBack ? <Minimize2 /> : <Maximize2 />}</IconButton>
           {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
         </div>

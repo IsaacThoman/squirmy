@@ -1,4 +1,4 @@
-import { AudioWaveform, Heart, SkipBack, SkipForward } from 'lucide-react'
+import { Heart, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { Cover } from '@/components/music/Cover'
@@ -13,8 +13,6 @@ import { PlayerStatusLine } from './PlayerStatus'
 import { progressPosition } from './progress'
 import { setWindowTitle } from './pop-out'
 import { PlayPauseButton } from './Transport'
-import { useVisualizerPreference } from './use-visualizer-preference'
-import { Visualizer } from './visualizers/Visualizer'
 
 /** The player in its own window: the artwork, the song, the transport and the heart. */
 export function PopOutPlayer({ target }: { target: Window }) {
@@ -35,9 +33,6 @@ function PopOutContent({ target }: { target: Window }) {
   const track = item?.track
   const loading = useLoadingSpinner(item?.entry, state.waiting)
   const transport = Boolean(item)
-  const [scope, saveScope] = useVisualizerPreference('scope')
-  const showScope = scope === 'on' && transport
-  const scopeLabel = showScope ? 'Show album artwork' : 'Show Studio Scope'
 
   // Space plays and pauses there too; the window has no other controls that want it.
   useEffect(() => {
@@ -57,9 +52,7 @@ function PopOutContent({ target }: { target: Window }) {
   return (
     <div className="flex h-dvh select-none flex-col gap-3 bg-sidebar p-3 text-sidebar-foreground [--accent:var(--sidebar-accent)]">
       <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
-        {showScope
-          ? <div aria-hidden className="relative size-full overflow-hidden rounded-lg bg-black"><Visualizer mode={2} /></div>
-          : <Cover artwork={track?.album?.artwork ?? null} size={600} className="size-[min(100cqw,100cqh)] rounded-lg shadow-lg" />}
+        <Cover artwork={track?.album?.artwork ?? null} size={600} className="size-[min(100cqw,100cqh)] rounded-lg shadow-lg" />
       </div>
       <div className="flex min-w-0 items-center gap-2">
         <div className="min-w-0 flex-1">
@@ -69,17 +62,9 @@ function PopOutContent({ target }: { target: Window }) {
         </div>
         {track && (
           <IconButton
-            label={scopeLabel} title={scopeLabel} className="pointer-coarse:size-11"
-            tooltip={false} size="sm" pressed={showScope} onClick={() => saveScope(showScope ? null : 'on')}
-          >
-            <AudioWaveform />
-          </IconButton>
-        )}
-        {track && (
-          <IconButton
             label={track.liked ? `Remove ${track.title} from library` : `Save ${track.title} to library`}
             tooltip={false}
-            size="sm" className="pointer-coarse:size-11"
+            size="sm"
             pressed={track.liked}
             onClick={() => void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)}
           >

@@ -9,34 +9,25 @@ struct VisualizerScene: Record {
   @Field var remote = false
   @Field var keepAwake = false
   @Field var palette: [Double] = []
-  @Field var mode = 0
   @Field var dim = 0.0
   @Field var anchorMs = 0.0
   @Field var positionMs = 0.0
   @Field var rate = 1.0
-  @Field var bpm = 0.0
-  @Field var beatOffsetMs = 0.0
   @Field var energy = 0.5
-  @Field var danceability = 0.5
-  @Field var keyIndex = -1
   @Field var introEndMs = 0.0
   @Field var outroStartMs = 0.0
 
-  func uniforms(position: Double, dt: Double, frame: VisualizerFrame) -> [Float] {
-    let beats = bpm > 0 ? (position - beatOffsetMs) * bpm / 60_000 : -1
+  func uniforms(position: Double, frame: VisualizerFrame) -> [Float] {
     let section: Float = position < introEndMs ? 0 : (outroStartMs > 0 && position >= outroStartMs ? 2 : 1)
-    var u: [Float] = [0, 0, Float(position / 1000), Float(dt), Float(mode), Float(dim), 0, 0]
+    var u: [Float] = [0, 0, Float(position / 1000), Float(dim)]
     for i in 0..<4 {
       if palette.count == 12 { u += palette[(3 * i)..<(3 * i + 3)].map(Float.init) }
       else { u += [0.3, 0.4, 0.8] }
       u.append(0)
     }
-    u[11] = remote ? 1 : 0
     u += [frame.sub, frame.bass, frame.mid, frame.high]
-    u += [frame.onset, frame.centroid, frame.width, frame.vocal]
-    u += [Float(beats - floor(beats)), Float(beats), Float(energy), Float(danceability)]
-    u += [section, Float(keyIndex), frame.leftRms, frame.rightRms]
-    u += frame.studio ?? [0, 0, 0, 0]
+    u += [frame.onset, frame.centroid, frame.vocal, Float(energy)]
+    u += [section, 0, 0, 0]
     return u
   }
 }
@@ -67,9 +58,7 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
   private let surface = MTKView()
   private var renderer: VisualizerRenderer?
   private var anchor = 0.0
-  private var last = 0.0
   private var observing = false
-  private var scope = false
   private var awake = false
   private static var wakeCount = 0
   private static var previousIdleSetting = false
@@ -82,19 +71,11 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     }
   }
 
-  var cover: [UInt8]? {
-    didSet {
-      renderer?.setCover(cover)
-      update()
-    }
-  }
-
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     isUserInteractionEnabled = false
     accessibilityElementsHidden = true
     surface.isPaused = true
-    surface.framebufferOnly = false
     surface.autoResizeDrawable = false
     surface.delegate = self
     addSubview(surface)
@@ -108,7 +89,6 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
         guard let self else { return }
         self.surface.device = pipeline.device
         self.renderer = renderer
-        renderer.setCover(self.cover)
         self.update()
       }
     }
@@ -142,11 +122,6 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
       let meter = SharedEngine.shared.spectrum
       if local { meter.beginObserving(visualizer: true) } else { meter.endObserving(visualizer: true) }
     }
-    let studio = local && scene.mode == 2
-    if studio != scope {
-      scope = studio
-      SharedEngine.shared.spectrum.observeStudio(studio)
-    }
     let wake = visible && scene.playing && scene.keepAwake
     if awake != wake {
       awake = wake
@@ -161,7 +136,6 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     #endif
     surface.isPaused = !moving
     if !moving {
-      last = 0
       if visible { surface.draw() }
     }
   }
@@ -173,11 +147,8 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     let now = ProcessInfo.processInfo.systemUptime
     let elapsed = surface.isPaused ? 0 : max(0, now - anchor)
     let position = scene.positionMs + elapsed * scene.rate * 1000
-    let dt = last == 0 ? 1 / 60 : min(0.1, now - last)
-    last = now
     let frame = scene.remote ? RemoteVisualizer.shared.frame(at: now) : SharedEngine.shared.spectrum.visualizerFrame(at: now)
-    let input = frame ?? VisualizerFrame()
-    let u = scene.uniforms(position: position, dt: dt, frame: input)
-    _ = renderer.draw(to: drawable.texture, drawable: drawable, input: input, uniforms: u)
+    let u = scene.uniforms(position: position, frame: frame ?? VisualizerFrame())
+    renderer.draw(drawable: drawable, uniforms: u)
   }
 }

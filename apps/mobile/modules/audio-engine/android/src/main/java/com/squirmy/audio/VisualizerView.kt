@@ -17,47 +17,37 @@ import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.views.ExpoView
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.floor
 
 internal class VisualizerScene : Record {
   @Field val playing = false
   @Field val remote = false
   @Field val keepAwake = false
   @Field val palette: List<Double> = emptyList()
-  @Field val mode = 0
   @Field val dim = 0.0
   @Field val anchorMs = 0.0
   @Field val positionMs = 0.0
   @Field val rate = 1.0
-  @Field val bpm = 0.0
-  @Field val beatOffsetMs = 0.0
   @Field val energy = 0.5
-  @Field val danceability = 0.5
-  @Field val keyIndex = -1
   @Field val introEndMs = 0.0
   @Field val outroStartMs = 0.0
 
-  fun uniforms(position: Double, dt: Float, frame: VisualizerFrame): FloatArray {
-    val beats = if (bpm > 0) (position - beatOffsetMs) * bpm / 60_000 else -1.0
+  fun uniforms(position: Double, frame: VisualizerFrame): FloatArray {
     val section = when {
       position < introEndMs -> 0f
       outroStartMs > 0 && position >= outroStartMs -> 2f
       else -> 1f
     }
     val u = floatArrayOf(
-      0f, 0f, (position / 1000).toFloat(), dt, mode.toFloat(), dim.toFloat(), 0f, 0f,
+      0f, 0f, (position / 1000).toFloat(), dim.toFloat(),
       0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
       0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
       frame.sub, frame.bass, frame.mid, frame.high,
-      frame.onset, frame.centroid, frame.width, frame.vocal,
-      (beats - floor(beats)).toFloat(), beats.toFloat(), energy.toFloat(), danceability.toFloat(),
-      section, keyIndex.toFloat(), frame.leftRms, frame.rightRms,
-      frame.lufs, frame.peakDb, if (frame.studio) 1f else 0f, 0f
+      frame.onset, frame.centroid, frame.vocal, energy.toFloat(),
+      section, 0f, 0f, 0f
     )
     if (palette.size == 12) {
-      for (i in palette.indices) u[8 + i + i / 3] = palette[i].toFloat()
+      for (i in palette.indices) u[4 + i + i / 3] = palette[i].toFloat()
     }
-    u[11] = if (remote) 1f else 0f
     return u
   }
 }
@@ -74,7 +64,6 @@ internal class VisualizerView(context: Context, appContext: AppContext) : ExpoVi
   private var ready = false
   private var scheduled = false
   private var observing = false
-  private var scope = false
   private var last = 0L
   private var anchor = 0L
   private var dirty = false
@@ -88,12 +77,6 @@ internal class VisualizerView(context: Context, appContext: AppContext) : ExpoVi
       field = value
       val age = if (value.anchorMs > 0) (System.currentTimeMillis() - value.anchorMs).coerceAtLeast(0.0) else 0.0
       anchor = System.nanoTime() - (age * 1e6).toLong()
-      schedule()
-    }
-
-  var cover: ByteArray? = null
-    set(value) {
-      field = value
       schedule()
     }
 
@@ -164,11 +147,6 @@ internal class VisualizerView(context: Context, appContext: AppContext) : ExpoVi
   }
 
   private fun observe(active: Boolean) {
-    val studio = active && scene.mode == 2
-    if (scope != studio) {
-      scope = studio
-      Spectrum.studioObservers.addAndGet(if (studio) 1 else -1)
-    }
     if (active == observing) return
     observing = active
     if (active) Spectrum.addVisualizer() else Spectrum.removeVisualizer()
@@ -209,11 +187,10 @@ internal class VisualizerView(context: Context, appContext: AppContext) : ExpoVi
       last = nanos
       dirty = false
       val time = anchor
-      val rgba = cover
       val w = texture.width
       val h = texture.height
       worker.post {
-        runCatching { gl.draw(state, time, rgba, w, h, moving) }
+        runCatching { gl.draw(state, time, w, h, moving) }
           .onFailure { failure(gl, it) }
         busy.set(false)
       }

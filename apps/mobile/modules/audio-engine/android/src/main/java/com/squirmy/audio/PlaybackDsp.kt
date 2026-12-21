@@ -254,16 +254,6 @@ internal class Equalizer(curve: EqualizerCurve?, rate: Int, channels: Int) {
   }
 }
 
-internal fun truePeakKernels(reach: Int) = List(3) { phase ->
-  val coefficients = DoubleArray(2 * reach) { tap ->
-    val x = tap - (reach - 1) - (phase + 1) / 4.0
-    val window = 0.42 + 0.5 * cos(PI * x / reach) + 0.08 * cos(2 * PI * x / reach)
-    sin(PI * x) / (PI * x) * window
-  }
-  val sum = coefficients.sum()
-  coefficients.map { it / sum }.toDoubleArray()
-}
-
 /** Four-phase windowed sinc peak detection, with headroom for interpolation and PCM rounding. */
 internal class PeakLimiter(rate: Int, private val channels: Int) {
   private val reach = 8
@@ -273,7 +263,15 @@ internal class PeakLimiter(rate: Int, private val channels: Int) {
   private val release = exp(-1.0 / (rate * 0.100))
   private val ceiling = linear(-1.1)
   private val knee = linear(-2.1)
-  private val kernels = truePeakKernels(reach)
+  private val kernels = List(3) { phase ->
+    val coefficients = DoubleArray(2 * reach) { tap ->
+      val x = tap - (reach - 1) - (phase + 1) / 4.0
+      val window = 0.42 + 0.5 * cos(PI * x / reach) + 0.08 * cos(2 * PI * x / reach)
+      sin(PI * x) / (PI * x) * window
+    }
+    val sum = coefficients.sum()
+    coefficients.map { it / sum }.toDoubleArray()
+  }
   /** Upper bound on interpolated magnitude relative to the largest sample in the 16-tap window. */
   private val overshoot = maxOf(1.0, kernels.maxOf { kernel -> kernel.sumOf { abs(it) } })
   private val ring = Array(delay + 1) { DoubleArray(channels) }

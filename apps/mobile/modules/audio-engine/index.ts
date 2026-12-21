@@ -176,29 +176,22 @@ export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {
 
 export type VisualizerProps = {
   style?: StyleProp<ViewStyle>;
-  /** 32 × 32 RGBA bytes, top row first. */
-  cover?: number[];
   /** Four RGB triples, 0 to 1. */
   palette: number[];
-  mode: number;
   dim: number;
   playing: boolean;
   remote: boolean;
   keepAwake?: boolean;
-  /** Epoch milliseconds at positionMs, for reusing a correction across mode changes. */
+  /** Epoch milliseconds at positionMs. */
   anchorMs?: number;
   positionMs: number;
   rate: number;
-  bpm?: number;
-  beatOffsetMs?: number;
   energy?: number;
-  danceability?: number;
-  keyIndex?: number;
   introEndMs?: number;
   outroStartMs?: number;
 };
 
-type VisualizerViewProps = Pick<VisualizerProps, 'style' | 'cover'> & { scene: Omit<VisualizerProps, 'style' | 'cover'> };
+type VisualizerViewProps = Pick<VisualizerProps, 'style'> & { scene: Omit<VisualizerProps, 'style'> };
 
 let visualizer: ComponentType<VisualizerProps> | null | undefined;
 
@@ -208,7 +201,7 @@ export function nativeVisualizer(): ComponentType<VisualizerProps> | null {
     try {
       if (!NativeAudio?.readVisualizer) return null;
       const Surface = requireNativeView<VisualizerViewProps>('SquirmyAudioEngine', 'VisualizerView');
-      visualizer = ({ style, cover, ...scene }) => createElement(Surface, { style, cover, scene });
+      visualizer = ({ style, ...scene }) => createElement(Surface, { style, scene });
     } catch {
       visualizer = null;
     }

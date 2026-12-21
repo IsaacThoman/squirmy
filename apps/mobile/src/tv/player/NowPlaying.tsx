@@ -13,7 +13,6 @@ import { colors, tv, type } from '../theme';
 import { nativeVisualizer } from '../../../modules/audio-engine';
 import { Visualizer } from '../../player/Visualizer';
 import { useVisualizerSettings } from '../../player/visualizerSettings';
-import { VisualizerControls } from './VisualizerControls';
 import { Ambience } from './Ambience';
 import { Carousel, coverMiddle, coverSize, sideLeft, type CoverRef } from './Carousel';
 import { ink } from './ink';
@@ -43,7 +42,7 @@ function Playing() {
   const { session, queue, track, actions, output, remote, detached, signal } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
   const [stored, setPanel] = useNowPlayingView();
-  const { backdrop, mode } = useVisualizerSettings();
+  const { backdrop } = useVisualizerSettings();
   const available = !!nativeVisualizer();
   const panel = !available && showingVisualizer(stored) ? (showingLyrics(stored) ? 'lyrics' : 'none') : stored;
   const visual = showingVisualizer(panel);
@@ -90,11 +89,13 @@ function Playing() {
       ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
         transform: [{ translateX: shift.x }, { translateY: shift.y }, { scale: 1.01 }],
       }]}>
-        <Visualizer mode={visual ? mode : 0} backdrop={!visual} dim={!visual || lyrics ? 1 : chrome === 'idle' ? 0 : 0.6} />
+        <Visualizer backdrop={!visual} dim={!visual || lyrics ? 1 : chrome === 'idle' ? 0 : 0.6} />
       </Animated.View>
       : <Ambience artwork={track?.album?.artwork} />}
     <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
-      {visual ? <VisualizerControls track={track} mode={mode} lyrics={lyrics} live={visible} awake={awake} opacity={controls} /> : <>
+      {visual ? <Animated.Text numberOfLines={1} style={[styles.visualTrack, lyrics && styles.visualAside, { opacity: controls }]}>
+        {[track?.title, track?.artistCredit].filter(Boolean).join(' · ')}
+      </Animated.Text> : <>
         <Animated.Text numberOfLines={1} style={[styles.container, {
           // The lyrics take the top of the screen; the line gives way to them, as in the system's lyrics.
           opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
@@ -120,7 +121,7 @@ function Playing() {
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={focused} />
       </Animated.View>
       <Animated.View style={[styles.scrubber, { opacity: scrubber }]}>
-        <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus={!visual} />
+        <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />
       </Animated.View>
       {/* Centred under the progress bar, in the bottom row's empty middle, where the elapsed time riding the playhead cannot reach it. */}
       <Animated.View pointerEvents="none" style={[styles.badge, { opacity: scrubber }]}>
@@ -227,6 +228,8 @@ function NothingPlaying() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
+  visualTrack: { ...type.callout, position: 'absolute', top: 64, left: tv.gutter, right: tv.gutter, textAlign: 'center', color: ink.text },
+  visualAside: { right: 1060 },
   container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500', color: ink.text },
   status: { position: 'absolute', top: 808, left: (1920 - 640) / 2, width: 640, alignItems: 'center' },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },

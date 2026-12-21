@@ -41,7 +41,6 @@ internal class SpectrumMeter {
   // The playback thread's alone.
   private val pending = DoubleArray(WINDOW)
   private var visualizer: VisualizerAnalyzer? = null
-  private var studio: StudioMeter? = null
   private var filled = 0
   private var nextTimeUs: Long? = null
   private val fft = Fft(WINDOW)
@@ -76,27 +75,22 @@ internal class SpectrumMeter {
     if (expected == null || kotlin.math.abs(timeUs - expected) > 5_000) {
       filled = 0
       visualizer = null
-      studio = null
       synchronized(lock) {
         while (count > 0 && times[(start + count - 1) % CAPACITY] > timeUs) count--
       }
     }
-    if (stereo == null || Spectrum.studioObservers.get() == 0) studio = null
-    else if (studio?.rate != sampleRate) studio = StudioMeter(sampleRate)
     if (stereo == null) visualizer = null
     else if (visualizer == null) visualizer = VisualizerAnalyzer()
     nextTimeUs = timeUs + frames * 1_000_000L / sampleRate
     for (index in 0 until frames) {
       if (stereo != null) {
         visualizer?.append(stereo, index, filled)
-        studio?.append(stereo[index * 2], stereo[index * 2 + 1])
       }
       pending[filled++] = samples[index]
       if (filled == WINDOW) {
         val end = timeUs + (index + 1) * 1_000_000L / sampleRate
         val levels = measure(sampleRate)
         val detail = visualizer?.measure(real, imaginary, sampleRate)
-        if (detail != null) studio?.read(detail)
         store(levels, end, sampleRate, detail)
         System.arraycopy(pending, HOP, pending, 0, WINDOW - HOP)
         filled = WINDOW - HOP
@@ -118,7 +112,6 @@ internal class SpectrumMeter {
     filled = 0
     nextTimeUs = null
     visualizer = null
-    studio = null
     synchronized(lock) {
       details.fill(null)
       count = 0
@@ -258,7 +251,6 @@ internal object Spectrum {
   val activeObservers = AtomicInteger(0)
 
   val visualizerObservers = AtomicInteger(0)
-  val studioObservers = AtomicInteger(0)
 
   fun addVisualizer() {
     visualizerObservers.incrementAndGet()

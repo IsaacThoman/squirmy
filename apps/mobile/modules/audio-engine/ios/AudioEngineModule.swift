@@ -98,9 +98,6 @@ public class AudioEngineModule: Module {
       Prop("scene") { (view: VisualizerView, scene: VisualizerScene?) in
         view.scene = scene ?? VisualizerScene()
       }
-      Prop("cover") { (view: VisualizerView, rgba: [Int]?) in
-        view.cover = rgba?.count == 4096 ? rgba?.map { UInt8(clamping: $0) } : nil
-      }
     }
 
     Function("setVisualizerPublishing") { (enabled: Bool) in self.publish(enabled) }

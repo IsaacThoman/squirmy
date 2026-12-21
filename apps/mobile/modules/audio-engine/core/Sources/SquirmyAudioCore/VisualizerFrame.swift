@@ -3,8 +3,6 @@ import Foundation
 /// One hop of the local meter. Only the normalized summary leaves the device.
 struct VisualizerFrame {
   var bands = [Float](repeating: 0, count: 64)
-  var stereo = [Float](repeating: 0, count: 512)
-  var studio: [Float]?
   var onset: Float = 0
   var centroid: Float = 0
   var width: Float = 0
@@ -36,7 +34,7 @@ struct VisualizerFrame {
 }
 
 /// Lives on the feed queue. Reuse the playing bars' FFT and keep only the latest 256 stereo
-/// pairs of each step for the scope. The circular buffer wraps at every step boundary.
+/// pairs of each step for the stereo summary. The circular buffer wraps at every step boundary.
 final class VisualizerAnalyzer {
   private var stereo = [Float](repeating: 0, count: 512)
   private var ceiling: Float = -50
@@ -88,87 +86,6 @@ final class VisualizerAnalyzer {
     result.leftRms = min(1, sqrt(result.leftRms / 256))
     result.rightRms = min(1, sqrt(result.rightRms / 256))
     result.width = sqrt(side / max(1e-10, mid + side))
-    result.stereo = stereo
     return result
-  }
-}
-
-/// Studio Scope measures the interleaved PCM queued after EQ and limiting. Momentary
-/// loudness is the sum of K-weighted channel powers over a sliding 400 ms. The peak is
-/// measured across the same interval with the limiter's four-phase interpolator.
-final class StudioMeter {
-  let rate: Double
-  private var shelf: WeightingStage
-  private var highPass: WeightingStage
-  private var power: [Double]
-  private var sum = 0.0
-  private var index = 0
-  private let detector: Limiter
-  private var samples = [Float](repeating: 0, count: (SpectrumMeter.hop + 15) * 2)
-  private var cursor = 30
-  private var peaks: [Float]
-  private var lastPeak = 0
-  private var full = false
-
-  init(rate: Double) {
-    self.rate = rate
-    shelf = WeightingStage(rate, 1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585)
-    highPass = WeightingStage(rate, 1, -2, 1, -1.99004745483398, 0.99007225036621)
-    power = [Double](repeating: 0, count: max(1, Int((rate * 0.4).rounded())))
-    detector = Limiter(sampleRate: rate)
-    peaks = [Float](repeating: 0, count: max(1, Int(ceil(rate * 0.4 / Double(SpectrumMeter.hop)))))
-  }
-
-  func append(_ left: Float, _ right: Float) {
-    let filtered = highPass.process(shelf.process(SIMD2(Double(left), Double(right))))
-    let energy = (filtered * filtered).sum()
-    sum += energy - power[index]
-    power[index] = energy
-    index += 1
-    if index == power.count { index = 0; full = true }
-
-    samples[cursor] = left
-    samples[cursor + 1] = right
-    cursor += 2
-    if cursor == samples.count {
-      peaks[lastPeak] = detector.truePeaks(samples, SpectrumMeter.hop).max() ?? 0
-      lastPeak = (lastPeak + 1) % peaks.count
-      // Fifteen preceding frames supply the 16 taps at the boundary without zero padding.
-      for i in 0..<30 { samples[i] = samples[cursor - 30 + i] }
-      cursor = 30
-    }
-  }
-
-  func read() -> [Float]? {
-    guard full else { return nil }
-    let lufs = -0.691 + 10 * log10(max(1e-12, sum / Double(power.count)))
-    let peakDb = 20 * log10(max(1e-6, peaks.max() ?? 0))
-    return [Float(lufs), peakDb, 1, 0]
-  }
-}
-
-/// ITU-R BS.1770 Annex 1, Tables 1 and 2. Transform the 48 kHz reference coefficients
-/// to the output sample rate by substituting the bilinear transform for one sample delay.
-private struct WeightingStage {
-  private let b0, b1, b2, a1, a2: Double
-  private var z1 = SIMD2<Double>.zero
-  private var z2 = SIMD2<Double>.zero
-
-  init(_ rate: Double, _ b0: Double, _ b1: Double, _ b2: Double, _ a1: Double, _ a2: Double) {
-    let t = (48_000 - rate) / (48_000 + rate)
-    let t2 = t * t
-    let denominator = 1 + a1 * t + a2 * t2
-    self.b0 = (b0 + b1 * t + b2 * t2) / denominator
-    self.b1 = (2 * t * (b0 + b2) + b1 * (1 + t2)) / denominator
-    self.b2 = (b0 * t2 + b1 * t + b2) / denominator
-    self.a1 = (2 * t * (1 + a2) + a1 * (1 + t2)) / denominator
-    self.a2 = (t2 + a1 * t + a2) / denominator
-  }
-
-  mutating func process(_ input: SIMD2<Double>) -> SIMD2<Double> {
-    let output = input * b0 + z1
-    z1 = input * b1 - output * a1 + z2
-    z2 = input * b2 - output * a2
-    return output
   }
 }

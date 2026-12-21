@@ -9,7 +9,7 @@ import { NowPlaying } from './NowPlaying'
 import { LEAN_BACK_IDLE_MS } from './use-idle'
 
 vi.mock('./visualizers/Visualizer', () => ({
-  Visualizer: ({ mode, dim }: { mode: number; dim: number }) => <canvas data-mode={mode} data-dim={dim} />,
+  Visualizer: ({ dim }: { dim: number }) => <canvas data-visualizer="" data-dim={dim} />,
 }))
 
 const nowPlaying = () => renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />)
@@ -207,26 +207,21 @@ describe('lean-back mode', () => {
 })
 
 describe('the visualizer', () => {
-  const canvas = () => document.querySelector('canvas[data-mode]')
+  const canvas = () => document.querySelector('canvas[data-visualizer]')
   const button = (name: string) => screen.getByRole('button', { name })
 
-  it('switches between the cover and visuals, wraps both ways, and leaves the cover to Cover Stage', () => {
+  it('toggles Liquid with V and leaves the old scene shortcuts free', () => {
+    localStorage.setItem('squirmy.visualizer.mode', 'retired')
     nowPlaying()
     fireEvent.keyDown(button('Close Now Playing'), { key: 'f' })
     const stage = screen.getByLabelText('Full screen player')
-    expect(screen.queryByRole('listbox')).toBeNull()
     fireEvent.keyDown(stage, { key: 'v' })
-    expect(canvas()).toHaveAttribute('data-mode', '0')
-    expect(screen.queryByRole('listbox')).toBeNull()
-    fireEvent.keyDown(stage, { key: '[' })
-    expect(canvas()).toHaveAttribute('data-mode', '5')
-    expect(stage.querySelector('.now-playing-art')).toBeNull()
-    expect(button('Visualizer mode, Cover Stage')).toBeVisible()
-    fireEvent.keyDown(stage, { key: ']' })
-    expect(canvas()).toHaveAttribute('data-mode', '0')
+    expect(canvas()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Visualizer mode/ })).toBeNull()
+    expect(fireEvent.keyDown(stage, { key: '[' })).toBe(true)
+    expect(fireEvent.keyDown(stage, { key: ']' })).toBe(true)
     fireEvent.keyDown(stage, { key: 'v', repeat: true })
-    fireEvent.keyDown(stage, { key: ']', ctrlKey: true })
-    expect(canvas()).toHaveAttribute('data-mode', '0')
+    expect(canvas()).toBeInTheDocument()
     fireEvent.keyDown(stage, { key: 'v' })
     expect(canvas()).toBeNull()
     expect(stage.querySelector('img')).not.toBeNull()
@@ -250,39 +245,30 @@ describe('the visualizer', () => {
     expect(stage).not.toHaveAttribute('data-idle')
   })
 
-  it('keeps the mode menu awake, reserves its letters and remembers the selected mode', async () => {
+  it('keeps the artwork menu awake and reserves its letters', async () => {
     nowPlaying()
     fireEvent.click(button('Show visualizer'))
     fireEvent.click(button('Full screen'))
     const stage = screen.getByLabelText('Full screen player')
-    const picker = button('Visualizer mode, Liquid')
+    const picker = button('Album artwork')
     fireEvent.keyDown(picker, { key: 'ArrowDown' })
     const choices = await screen.findAllByRole('menuitemradio')
-    expect(choices).toHaveLength(6)
-    expect(choices[0]).toHaveAttribute('aria-checked', 'true')
+    expect(choices).toHaveLength(3)
     act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
     expect(stage).not.toHaveAttribute('data-idle')
     fireEvent.keyDown(choices[0]!, { key: 'v' })
-    fireEvent.keyDown(choices[0]!, { key: ']' })
-    expect(canvas()).toHaveAttribute('data-mode', '0')
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sonic Ridge' }))
-    expect(canvas()).toHaveAttribute('data-mode', '3')
+    expect(canvas()).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Centered' }))
     await act(() => vi.advanceTimersByTimeAsync(50))
-    expect(button('Visualizer mode, Sonic Ridge')).toHaveFocus()
-    fireEvent.click(button('Exit full screen'))
-    expect(button('Visualizer mode, Sonic Ridge')).toBeVisible()
-    fireEvent.click(button('Hide visualizer'))
-    fireEvent.click(button('Show visualizer'))
-    expect(canvas()).toHaveAttribute('data-mode', '3')
+    expect(picker).toHaveFocus()
   })
 
-  it('shares scenes and artwork between Now Playing and full screen without requesting full screen on V', async () => {
+  it('shares Liquid and artwork between Now Playing and full screen without requesting full screen on V', async () => {
     nowPlaying()
     fireEvent.keyDown(button('Close Now Playing'), { key: 'v' })
     expect(screen.queryByLabelText('Full screen player')).toBeNull()
     expect(document.querySelector('.now-playing-art')).toBeNull()
-    fireEvent.keyDown(button('Hide visualizer'), { key: ']' })
-    expect(canvas()).toHaveAttribute('data-mode', '1')
+    expect(canvas()).toBeInTheDocument()
     const place = async (name: string) => {
       fireEvent.keyDown(button('Album artwork'), { key: 'ArrowDown' })
       fireEvent.click(await screen.findByRole('menuitemradio', { name }))
@@ -306,7 +292,7 @@ describe('the visualizer', () => {
     expect(stage.querySelector('img')).not.toBeNull()
     fireEvent.click(button('Exit full screen'))
     expect(document.querySelector('.now-playing-track img')).not.toBeNull()
-    expect(document.querySelectorAll('canvas[data-mode]')).toHaveLength(1)
+    expect(document.querySelectorAll('canvas[data-visualizer]')).toHaveLength(1)
     await place('Hidden')
     expect(document.querySelector('.now-playing-track img')).toBeNull()
     fireEvent.click(button('Hide visualizer'))
@@ -355,7 +341,7 @@ describe('the visualizer', () => {
   it('keeps the large cover for an existing Liquid backdrop', () => {
     localStorage.setItem('squirmy.visualizer.backdrop', 'aura')
     nowPlaying()
-    expect(canvas()).toHaveAttribute('data-mode', '0')
+    expect(canvas()).toBeInTheDocument()
     expect(document.querySelector('.now-playing-art img')).not.toBeNull()
   })
 })

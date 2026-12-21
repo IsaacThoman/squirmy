@@ -1,4 +1,3 @@
-import { visualizerModes } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSegments } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,8 +11,8 @@ import { Icon } from '../ui';
 import { lyricLines, lyricSpans } from './lyrics';
 import { useTrackLyrics } from './useTrackLyrics';
 import { usePlayerSettled } from './visibility';
-import { ScopeLegend, Visualizer } from './Visualizer';
-import { stepVisualizer, useVisualizerSettings } from './visualizerSettings';
+import { Visualizer } from './Visualizer';
+import { useVisualizerSettings } from './visualizerSettings';
 import { deskRotation, type Rotation } from './deskRotation';
 
 type Props = { open: boolean; close: () => void; covered?: boolean; light?: boolean };
@@ -31,7 +30,7 @@ export const PhoneVisualizer = memo(function PhoneVisualizer({ open, close, cove
 });
 
 function Presentation({ open, close, light }: Props) {
-  const { backdrop, landscape, mode } = useVisualizerSettings();
+  const { backdrop, landscape } = useVisualizerSettings();
   const active = useAppActive();
   const [rotation, setRotation] = useState<Rotation>(0);
   const [dismissed, setDismissed] = useState(false);
@@ -48,9 +47,9 @@ function Presentation({ open, close, light }: Props) {
   return <>
     {(landscape || open) && active && <DeskSensor onTurn={turn} />}
     {!full && active && backdrop && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: light ? 0.14 : 0.75 }]}>
-      <Visualizer mode={0} dim={light ? 0 : 1} backdrop />
+      <Visualizer dim={light ? 0 : 1} backdrop />
     </View>}
-    {full && <FullScreen mode={mode} rotation={angle} close={dismiss} />}
+    {full && <FullScreen rotation={angle} close={dismiss} />}
   </>;
 }
 
@@ -66,7 +65,7 @@ function DeskSensor({ onTurn }: { onTurn: (angle: Rotation) => void }) {
   return null;
 }
 
-type FullScreenProps = { mode: number; rotation: Rotation; close: () => void };
+type FullScreenProps = { rotation: Rotation; close: () => void };
 
 function FullScreen(props: FullScreenProps) {
   // The iOS modal controller snapshots the previous status bar and the JS setting at presentation.
@@ -79,7 +78,7 @@ function FullScreen(props: FullScreenProps) {
   </Modal>;
 }
 
-function Theatre({ mode, rotation, close }: FullScreenProps) {
+function Theatre({ rotation, close }: FullScreenProps) {
   const playing = useIsPlaying();
   const track = useCurrentTrack();
   const actions = usePlaybackActions();
@@ -124,7 +123,7 @@ function Theatre({ mode, rotation, close }: FullScreenProps) {
       position: 'absolute', width: height, height: width, top: (height - width) / 2, left: (width - height) / 2,
       transform: [{ rotate: `${rotation}deg` }],
     }}>
-      <Visualizer mode={mode} dim={lyrics ? 0.9 : hidden ? 0 : 0.5} />
+      <Visualizer dim={lyrics ? 0.9 : hidden ? 0 : 0.5} />
       <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={() => {
         if (hidden) wake();
         else if (!reader) setHidden(true);
@@ -138,17 +137,9 @@ function Theatre({ mode, rotation, close }: FullScreenProps) {
           locations={[0, 0.68, 1]} style={[styles.shade, { top: 0, height: (rotation ? 0 : insets.top) + 124 }]} />
         <LinearGradient pointerEvents="none" colors={['transparent', 'rgba(0,0,0,0.66)', 'rgba(0,0,0,0.88)']}
           locations={[0, 0.4, 1]} style={[styles.shade, { bottom: 0, height: (rotation ? 0 : insets.bottom) + (wide ? 112 : 196) }]} />
-        <View>
-          <View style={styles.header}>
-            <Control label="Close visualizer" icon="xmark" onPress={close} />
-            <View style={styles.picker}>
-              <Control label="Previous visualizer" icon="chevron.left" onPress={() => stepVisualizer(-1)} />
-              <Text style={styles.mode} numberOfLines={wide ? 1 : 2} adjustsFontSizeToFit accessibilityLiveRegion="polite">{visualizerModes[mode]}</Text>
-              <Control label="Next visualizer" icon="chevron.right" onPress={() => stepVisualizer(1)} />
-            </View>
-            <Control selected={lyrics} label={lyrics ? 'Hide lyrics' : 'Show lyrics'} icon="quote.bubble" onPress={() => setLyrics(!lyrics)} />
-          </View>
-          {visualizerModes[mode] === 'Studio Scope' && <ScopeLegend />}
+        <View style={styles.header}>
+          <Control label="Close visualizer" icon="xmark" onPress={close} />
+          <Control selected={lyrics} label={lyrics ? 'Hide lyrics' : 'Show lyrics'} icon="quote.bubble" onPress={() => setLyrics(!lyrics)} />
         </View>
         <View style={[styles.footer, wide && styles.row]}>
           <View style={wide && styles.info}>
@@ -195,8 +186,6 @@ const styles = StyleSheet.create({
   chrome: { ...StyleSheet.absoluteFill, justifyContent: 'space-between' },
   shade: { position: 'absolute', left: 0, right: 0 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  picker: { flexShrink: 1, flexDirection: 'row', alignItems: 'center' },
-  mode: { flexShrink: 1, fontSize: 16, fontWeight: '600', textAlign: 'center', color: 'white' },
   footer: { gap: 14, paddingHorizontal: 12 },
   row: { flexDirection: 'row', alignItems: 'center' },
   info: { flex: 1 },

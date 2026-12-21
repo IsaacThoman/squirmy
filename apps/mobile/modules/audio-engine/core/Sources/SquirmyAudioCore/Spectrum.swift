@@ -22,7 +22,6 @@ final class SpectrumMeter {
   // The feed queue's alone (allocated once on first active analysis).
   private var pending: [Float] = []
   private var visualizer: VisualizerAnalyzer?
-  private var studio: StudioMeter?
   private var pendingWrite = 0
   private var pendingCount = 0
   private var nextFrame: Int64?
@@ -36,7 +35,6 @@ final class SpectrumMeter {
   // Under the lock: circular ring buffer of steps by the frame each ends at, oldest first, and the clock.
   private var observerCount = 0
   private var visualizerCount = 0
-  private var studioCount = 0
   private var details: [VisualizerFrame?] = []
   private var frames: [Int64] = []
   private var bands: [Float] = []
@@ -54,13 +52,6 @@ final class SpectrumMeter {
   /// When `requireObserver` is true, `analyze` skips FFT work unless at least one observer is registered.
   init(requireObserver: Bool = false) {
     self.requireObserver = requireObserver
-  }
-
-  /// Expensive K-weighting and oversampling are only needed for a local Studio Scope.
-  func observeStudio(_ enabled: Bool) {
-    lock.lock()
-    studioCount = max(0, studioCount + (enabled ? 1 : -1))
-    lock.unlock()
   }
 
   /// Registers an active observer (e.g., a visible `PlayingBarsLayerView` display link).
@@ -92,10 +83,8 @@ final class SpectrumMeter {
     lock.lock()
     let active = !requireObserver || observerCount > 0
     let detailed = visualizerCount > 0
-    let scope = detailed && studioCount > 0
     lock.unlock()
     if !detailed { visualizer = nil }
-    if !scope { studio = nil }
     guard active else {
       pendingWrite = 0
       pendingCount = 0
@@ -127,7 +116,6 @@ final class SpectrumMeter {
       ringCount = low
       lock.unlock()
     }
-    if scope, studio?.rate != sampleRate || nextFrame != frame { studio = StudioMeter(rate: sampleRate) }
     if detailed, visualizer == nil || nextFrame != frame { visualizer = VisualizerAnalyzer() }
     let count = samples.count / 2
     nextFrame = frame + Int64(count)
@@ -135,7 +123,6 @@ final class SpectrumMeter {
     var end = frame
     let mask = Self.window - 1
     while index + 1 < samples.endIndex {
-      studio?.append(samples[index], samples[index + 1])
       visualizer?.append(samples[index], samples[index + 1], at: pendingWrite)
       pending[pendingWrite] = (samples[index] + samples[index + 1]) * 0.5
       pendingWrite = (pendingWrite + 1) & mask
@@ -144,8 +131,7 @@ final class SpectrumMeter {
       end += 1
       if pendingCount == Self.window {
         measure(sampleRate: sampleRate)
-        var detail = visualizer?.measure(power: power, sampleRate: sampleRate, scale: Self.scale)
-        detail?.studio = studio?.read()
+        let detail = visualizer?.measure(power: power, sampleRate: sampleRate, scale: Self.scale)
         store(endingAt: end, detail: detail)
         pendingCount -= Self.hop
       }
@@ -165,7 +151,6 @@ final class SpectrumMeter {
     pendingCount = 0
     nextFrame = nil
     visualizer = nil
-    studio = nil
     lock.lock()
     ringHead = 0
     ringCount = 0

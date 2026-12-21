@@ -167,9 +167,6 @@ class AudioEngineModule : Module() {
       Prop("scene") { view: VisualizerView, scene: VisualizerScene? ->
         view.scene = scene ?: VisualizerScene()
       }
-      Prop("cover") { view: VisualizerView, cover: List<Int>? ->
-        view.cover = if (cover?.size == 4096) ByteArray(4096) { cover[it].toByte() } else null
-      }
     }
     Function("setVisualizerPublishing") { enabled: Boolean -> publish(enabled) }
     Function("readVisualizer") {

@@ -47,24 +47,13 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-In **Now Playing**, click the waveform or press **V** to turn the visualizer background on or off. Select a scene by name or use **[** and **]**. Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on a visualizer. Once you choose a layout, it stays in place when you switch backgrounds.
+In **Now Playing**, click the waveform or press **V** to toggle **Liquid**. It uses colors from the album artwork and moves with the bass and percussion. Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on Liquid. Once you choose a layout, it stays in place when you switch backgrounds.
 
 Press **F** for a larger version of the same layout. On wide screens, the title and artist sit directly below centered artwork and the queue scales up for TV viewing. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. To see lyrics and the queue side by side, select **Compact** or **Hidden** on a wide screen and turn on both panes. On smaller screens, the buttons switch between panes.
 
-| Scene | What to watch |
-|---|---|
-| Liquid | Folds of color from the album artwork move with the bass and percussion. |
-| Feedback Warp | Ribbons leave twisting trails that change shape over groups of beats. |
-| Studio Scope | Watch the stereo image, left and right waveforms, and frequency peaks. On a remote screen, the two plots show stereo balance and width, then the spectrum and its peaks. |
-| Sonic Ridge | Each line is a slice of the spectrum, with the newest at the front. |
-| Harmonic Cymatics | The song's key sets the symmetry of a pattern that reacts to the frequencies you hear. |
-| Cover Stage | Light spreads out from the album cover. |
-
-In the pop-out player, click the waveform to replace the cover with **Studio Scope**. This setting is independent of Now Playing. Visualizers use WebGL 2 and hold still with reduced motion.
-
-You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote. Only the playing device has the stereo waveforms. In a secure browser context, local Studio Scope measures momentary loudness (LUFS) on the left and true peak (dBTP) on the right after equalization and before limiting.
+Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote.
 
 ## Playlists and custom mixes
 
@@ -113,7 +102,6 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `S` / `R` | Toggle shuffle / cycle repeat |
 | `L` | Toggle lyrics in full screen, or save or remove the current song outside full screen |
 | `V` | Toggle the visualizer background in Now Playing or full screen |
-| `[` / `]` | Previous / next visualizer in Now Playing or full screen |
 | `Q` / `Y` | Show or hide queue / lyrics |
 | `F` | Toggle full screen (in Now Playing) |
 | `Escape` | Exit full screen, close Now Playing, or clear selection |

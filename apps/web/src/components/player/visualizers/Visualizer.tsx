@@ -1,51 +1,33 @@
-import { formatSampleRate, streamFormat, visualizerArtwork } from '@squirmy/client-core'
+import { visualizerPalette } from '@squirmy/client-core'
 import { subscribeVisualizer } from '@squirmy/client-core/socket'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import { useQuery } from '@tanstack/react-query'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { useUserSettings } from '@/api/queries'
 import { ServicesContext } from '@/api/services'
-import { CurrentUserContext } from '@/auth/session'
 import type { GuestPlayer } from '@/jam/RemoteView'
-import { useArtUrl } from '@/lib/artwork'
-import { outputEqualizer, readOutputKey, useAudioSettings } from '@/player/audio-settings'
-import { useEngine, useOutputDevice } from '@/player/engine/engine-context'
-import { EQ_PRESETS } from '@/player/engine/equalizer'
-import { attachScopeMeter } from '@/player/engine/scope-meter'
+import { useEngine } from '@/player/engine/engine-context'
 import { PlaybackVisibilityContext, PlayerContext, playingElsewhere, PositionContext } from '@/player/player-context'
 import { AudioFrame, VisualizerTap } from '@/player/visualizer-audio'
 import { useRealtime } from '@/realtime/realtime-context'
 import type { createRenderer } from './gpu'
 
-type Props = { mode: number; dim?: number; guest?: GuestPlayer; className?: string }
+type Props = { dim?: number; guest?: GuestPlayer }
 type Renderer = ReturnType<typeof createRenderer>
 
-function EqualizerLabel({ userId }: { userId: string }) {
-  const settings = useAudioSettings()
-  const key = readOutputKey(userId, useOutputDevice())
-  const { profile, equalizer, choice } = outputEqualizer(settings, key, useUserSettings().data?.equalizerProfiles)
-  const name = !choice.draft && profile ? profile.name : EQ_PRESETS.find(p => p.id === equalizer.preset)?.label ?? 'Custom'
-  return <> · EQ {name}</>
-}
-
-export function Visualizer({ mode, dim = 0, guest, className = 'pointer-events-none absolute inset-0 size-full' }: Props) {
+export function Visualizer({ dim = 0, guest }: Props) {
   const player = useContext(PlayerContext)
   const clock = useContext(PositionContext)
   const visible = useContext(PlaybackVisibilityContext)
   const services = useContext(ServicesContext)
-  const user = useContext(CurrentUserContext)
   const engine = useEngine()
   const { socket } = useRealtime()
   const state = guest?.state ?? player?.state
   const track = state?.current?.track
   const artwork = track?.album?.artwork
   const signal = guest ? null : player?.state.signal
-  const format = signal?.delivery
   const remote = !!guest || !!player && playingElsewhere(player.state)
   const guestSource = guest?.subscribeVisualizer
-  const artUrl = useArtUrl()
-  const cover = mode === 5 && artwork ? artUrl(artwork, 1200) : ''
-  const { palette } = useMemo(() => visualizerArtwork(artwork), [artwork])
+  const palette = useMemo(() => visualizerPalette(artwork), [artwork])
   const { data: sonic } = useQuery({
     queryKey: [...queryKeys.track(track?.id ?? ''), 'sonic'],
     queryFn: () => services!.api.catalog.sonic(track!.id),
@@ -55,12 +37,11 @@ export function Visualizer({ mode, dim = 0, guest, className = 'pointer-events-n
   })
   const timing = guest?.timing ?? signal?.timing
   const canvas = useRef<HTMLCanvasElement>(null)
-  const level = useRef<HTMLSpanElement>(null)
   const [renderer, setRenderer] = useState<Renderer | null>(null)
   const [active, setActive] = useState(false)
   const [moving, setMoving] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [size, setSize] = useState([0, 0, 0])
+  const [size, setSize] = useState([0, 0])
   const playing = !!state?.playing && !state.waiting && !player?.state.blocked && moving
 
   useEffect(() => {
@@ -74,7 +55,7 @@ export function Visualizer({ mode, dim = 0, guest, className = 'pointer-events-n
       setActive(visible && !doc.hidden && onScreen)
       // Cap fill rate on Retina and 4K displays.
       const scale = Math.min(win.devicePixelRatio, 1920 / Math.max(1, el.clientWidth, el.clientHeight))
-      setSize([Math.round(el.clientWidth * scale), Math.round(el.clientHeight * scale), el.clientWidth])
+      setSize([Math.round(el.clientWidth * scale), Math.round(el.clientHeight * scale)])
     }
     const resize = new ResizeObserver(update)
     const view = new IntersectionObserver(([entry]) => {
@@ -123,25 +104,7 @@ export function Visualizer({ mode, dim = 0, guest, className = 'pointer-events-n
     }
   }, [])
 
-  const [artVersion, setArtVersion] = useState(0)
-  useEffect(() => {
-    if (!renderer) return
-    renderer.artwork(null)
-    if (!cover) return
-    const image = new Image()
-    image.crossOrigin = 'anonymous'
-    image.referrerPolicy = 'no-referrer'
-    image.onload = () => {
-      try {
-        renderer.artwork(image)
-        setArtVersion(v => v + 1)
-      } catch { /* A non-CORS cover still has an Aura and a palette. */ }
-    }
-    image.src = cover
-    return () => { image.onload = null }
-  }, [cover, renderer])
-
-  const [width, height, cssWidth] = size
+  const [width, height] = size
   const enabled = active && !!renderer && !failed && width > 0 && height > 0
   const [frame] = useState(() => new AudioFrame())
   useEffect(() => {
@@ -154,47 +117,29 @@ export function Visualizer({ mode, dim = 0, guest, className = 'pointer-events-n
     }
   }, [enabled, remote, playing, frame, guestSource, socket])
 
-  const meter = useRef(new Float32Array(4))
   const tap = useRef<VisualizerTap | null>(null)
   useEffect(() => {
     if (!enabled || !playing || remote || !engine) return
-    let stopMeter: (() => void) | undefined
-    const release = () => {
-      stopMeter?.()
-      tap.current?.dispose()
-      tap.current = null
-      meter.current.fill(0)
-      if (level.current) level.current.textContent = ''
-    }
     const connect = () => {
       const node = engine.analyser?.()
-      if (node === tap.current?.node) return
-      release()
-      if (!node) return
-      tap.current = new VisualizerTap(node)
-      if (mode === 2) {
-        stopMeter = attachScopeMeter(node, (lufs, peak) => {
-          meter.current.set([lufs, peak, 1])
-          if (level.current) level.current.textContent = lufs.toFixed(1) + ' LUFS · ' + peak.toFixed(1) + ' dBTP'
-        })
-      }
+      if (node !== tap.current?.node) tap.current = node ? new VisualizerTap(node) : null
     }
     connect()
     const unsubscribe = engine.subscribe(connect)
-    return () => { unsubscribe(); release() }
-  }, [engine, enabled, playing, mode, remote])
+    return () => { unsubscribe(); tap.current = null }
+  }, [engine, enabled, playing, remote])
 
   useEffect(() => {
     if (!renderer || !enabled) return
     const win = canvas.current!.ownerDocument.defaultView!
-    const song = { timing, sonic, palette, remote }
+    const song = { timing, sonic, palette }
     let previous = 0, id = 0
     const draw = (now: number) => {
       const dt = previous ? Math.min(.1, (now - previous) / 1000) : 1 / 60
       previous = now
       try {
         renderer.resize(width, height)
-        renderer.draw(mode, dim, dt, clock.get(), song, tap.current?.read(dt) ?? frame, meter.current)
+        renderer.draw(dim, clock.get(), song, tap.current?.read(dt) ?? frame)
         if (playing) id = win.requestAnimationFrame(draw)
       } catch {
         setFailed(true)
@@ -206,20 +151,12 @@ export function Visualizer({ mode, dim = 0, guest, className = 'pointer-events-n
       win.cancelAnimationFrame(id)
       unsubscribe?.()
     }
-  }, [renderer, enabled, playing, timing, sonic, palette, remote, clock, mode, dim, width, height, frame, artVersion])
+  }, [renderer, enabled, playing, timing, sonic, palette, clock, dim, width, height, frame])
 
   return (
-    <div aria-hidden className={className} style={{ background: 'radial-gradient(ellipse at 50% 40%, ' + (artwork?.color || '#513674') + ', #080810)' }}>
-      <canvas ref={canvas} data-visualizer={mode} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
+    <div aria-hidden className="pointer-events-none absolute inset-0 size-full" style={{ background: 'radial-gradient(ellipse at 50% 40%, ' + (artwork?.color || '#513674') + ', #080810)' }}>
+      <canvas ref={canvas} data-visualizer={0} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
       {failed && <span className="absolute inset-x-0 top-1/3 text-center text-sm text-white">Visualizer unavailable · WebGL 2 required</span>}
-      {mode === 2 && cssWidth >= 550 && !failed && dim === 0 && (
-        <div className="absolute inset-x-0 bottom-[2%] flex justify-center gap-6 truncate font-mono text-xs text-white/70">
-          <span>{remote && 'Remote · Stereo balance and spectrum'}{remote && format && ' · '}{[streamFormat(signal)?.label, format?.sampleRate && formatSampleRate(format.sampleRate), format?.bitDepth && format.bitDepth + ' bit'].filter(Boolean).join(' · ')}
-            {!remote && user && <EqualizerLabel userId={user.id} />}
-          </span>
-          <span ref={level} />
-        </div>
-      )}
     </div>
   )
 }

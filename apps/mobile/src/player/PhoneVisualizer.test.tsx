@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
   writeAsync: vi.fn(),
   onShow: () => {},
 }));
-vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ mode: 100, landscape: 'wrong' }), writeAsync: state.writeAsync }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ mode: 5, landscape: 'wrong' }), writeAsync: state.writeAsync }) }));
 vi.mock('../playback', () => ({
   useAppActive: () => state.active,
   useCurrentEntryId: () => 'song',
@@ -53,8 +53,7 @@ vi.mock('../../modules/audio-engine', () => ({ nativeVisualizer: () => true }));
 vi.mock('./visibility', () => ({ usePlayerSettled: () => state.settled }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('./Visualizer', () => ({
-  Visualizer: ({ mode, backdrop }: { mode: number; backdrop: boolean }) => <span>{backdrop ? 'backdrop' : 'scene'} {mode}</span>,
-  ScopeLegend: () => <span>Scope details</span>,
+  Visualizer: ({ backdrop }: { backdrop: boolean }) => <span>{backdrop ? 'backdrop' : 'Liquid'}</span>,
 }));
 vi.mock('./useTrackLyrics', () => ({ useTrackLyrics: () => ({
   data: { lines: [{ text: 'Come along', startMs: 0, words: [{ text: 'Come ' }, { text: 'along' }] }] },
@@ -62,7 +61,7 @@ vi.mock('./useTrackLyrics', () => ({ useTrackLyrics: () => ({
 
 const { PhoneVisualizer } = await import('./PhoneVisualizer');
 
-it('mounts only when open and uncovered, recalls a valid mode, cycles it and layers timed words over it', async () => {
+it('mounts only when open and uncovered, ignores old modes and layers timed words over it', async () => {
   const close = vi.fn();
   const closed = () => <PhoneVisualizer open={false} close={close} />;
   const view = render(closed());
@@ -71,20 +70,17 @@ it('mounts only when open and uncovered, recalls a valid mode, cycles it and lay
   expect(view.container.textContent).toBe('');
   state.settled = true;
   view.rerender(<PhoneVisualizer open={false} close={close} light />);
-  expect(view.getByText('backdrop 0')).toBeTruthy();
+  expect(view.getByText('backdrop')).toBeTruthy();
   view.rerender(<PhoneVisualizer open={false} close={close} covered />);
   expect(view.container.textContent).toBe('');
   await act(async () => view.rerender(<PhoneVisualizer open close={close} />));
   expect(view.queryByText('Bar hidden')).toBeNull();
   act(state.onShow);
   expect(view.getByText('Bar hidden')).toBeTruthy();
-  expect(view.queryByText('backdrop 0')).toBeNull();
+  expect(view.queryByText('backdrop')).toBeNull();
   expect(view.getByText('Liquid')).toBeTruthy();
-  fireEvent.click(view.getByLabelText('Previous visualizer'));
-  expect(view.getByText('Cover Stage')).toBeTruthy();
-  expect(state.writeAsync).toHaveBeenLastCalledWith({ mode: 5, backdrop: true, landscape: false });
-  fireEvent.click(view.getByLabelText('Next visualizer'));
-  expect(view.getByText('scene 0')).toBeTruthy();
+  expect(view.queryByLabelText(/^(Previous|Next) visualizer$/)).toBeNull();
+  expect(state.writeAsync).toHaveBeenLastCalledWith({ backdrop: true, landscape: false });
   fireEvent.click(view.getByLabelText('Show lyrics'));
   expect(view.getByText('along')).toBeTruthy();
   fireEvent.click(view.getByLabelText('Pause'));

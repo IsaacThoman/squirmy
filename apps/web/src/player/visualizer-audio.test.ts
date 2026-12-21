@@ -24,28 +24,16 @@ describe('visualizer audio', () => {
     expect(audio.centroid).toBeGreaterThan(low)
   })
 
-  it('reads a stereo pair through a removable side branch and leaves the output intact', () => {
-    const split = { connect: vi.fn() }
-    const stereo = { connect: vi.fn(), disconnect: vi.fn() }
-    let right = .125
-    const analyser = (read: () => number) => ({ getFloatTimeDomainData: (out: Float32Array) => out.fill(read()) })
+  it('reads the existing FFT without changing the playback graph', () => {
     const node = {
-      frequencyBinCount: 1024, getFloatFrequencyData: (bins: Float32Array) => bins.fill(-Infinity),
+      frequencyBinCount: 1024,
+      getFloatFrequencyData: (bins: Float32Array) => { bins.fill(-Infinity); bins[4] = -14 },
       connect: vi.fn(), disconnect: vi.fn(),
-      context: {
-        sampleRate: 44100,
-        createChannelSplitter: () => split, createGain: () => stereo,
-        createAnalyser: vi.fn().mockReturnValueOnce(analyser(() => .125)).mockReturnValueOnce(analyser(() => right)),
-      },
+      context: { sampleRate: 44100 },
     }
     const tap = new VisualizerTap(node as unknown as AnalyserNode)
-    expect(node.connect).toHaveBeenCalledWith(stereo)
-    expect(tap.read(.01).width).toBe(0)
-    right = -.125
-    expect(tap.read(.01).width).toBeCloseTo(1)
-    expect(tap.frame.rightRms).toBeCloseTo(.125)
-    tap.dispose()
-    expect(node.disconnect).toHaveBeenCalledWith(stereo)
-    expect(stereo.disconnect).toHaveBeenCalledOnce()
+    expect(tap.read(.01).bass).toBeCloseTo(1)
+    expect(node.connect).not.toHaveBeenCalled()
+    expect(node.disconnect).not.toHaveBeenCalled()
   })
 })

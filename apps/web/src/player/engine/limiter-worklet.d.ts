@@ -4,13 +4,6 @@
 export declare const LIMITER_PROCESSOR: string
 /** Its ceiling, in dBTP. */
 export declare const LIMITER_CEILING_DB: number
-export declare const SCOPE_PROCESSOR: string
-
-/** The optional analyser tap reports momentary LUFS and true peak in dBTP. */
-export declare class ScopeMeter {
-  constructor(sampleRate: number, report: (lufs: number, peakDb: number) => void)
-  process(left: Float32Array, right: Float32Array): void
-}
 
 /** The true-peak limiter on a stream of stereo frames; its output lags its input by `delay` frames. */
 export declare class TruePeakLimiter {

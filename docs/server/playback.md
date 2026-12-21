@@ -18,9 +18,9 @@ Each user has **one playback session** on the server—queue, current track and 
 
 Leave music playing on one device and open a visualizer in **Now Playing** on another. For example, you can watch on Apple TV while a [Squirmy speaker](./speaker.md#visualizers) plays through your stereo. Opening a visualizer keeps playback on the selected device.
 
-While a remote screen is watching, a compatible player sends 32 frequency levels, stereo levels and other sound measurements through the server about 25 times a second. Each update fits in 48 bytes before transport overhead. The server forwards these measurements to the watching screens and keeps no recording. The audio samples stay on the player, so a remote screen can't show the original stereo waveform.
+While a remote screen is watching, a compatible player sends 32 frequency levels and other sound measurements through the server about 25 times a second. Each update fits in 48 bytes before transport overhead. The server forwards these measurements to the watching screens and keeps no recording. The audio samples stay on the player.
 
-The display buffers about 100 ms of updates to smooth out network delays. If the player can't send levels or the connection drops, the visualizer can still follow the session clock and the song's [beat grid](#sonic-analysis) when available. The live feed follows playback transfers and stops when playback pauses or the last viewer closes. A device playing separately stays out of this feed.
+The display buffers about 100 ms of updates to smooth out network delays. If the player can't send levels or the connection drops, the visualizer can still follow the session clock and use the song’s intro and outro timings when available. The live feed follows playback transfers and stops when playback pauses or the last viewer closes. A device playing separately stays out of this feed.
 
 ### Playing separately
 

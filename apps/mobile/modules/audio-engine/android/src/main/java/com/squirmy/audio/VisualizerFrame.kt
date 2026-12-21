@@ -10,11 +10,6 @@ import kotlin.math.sqrt
 /** A single hop of SpectrumMeter's optional detail, on the same clock as the playing bars. */
 internal class VisualizerFrame {
   val bands = FloatArray(64)
-  val stereo = FloatArray(512)
-  private var sources = 0
-  var studio = false
-  var lufs = 0f
-  var peakDb = 0f
   var onset = 0f
   var leftRms = 0f
   var rightRms = 0f
@@ -36,15 +31,6 @@ internal class VisualizerFrame {
   /** Crossfading decks contribute in proportion to the volume at the output. */
   fun mix(frame: VisualizerFrame, volume: Float) {
     for (i in bands.indices) bands[i] = max(bands[i], frame.bands[i] * volume)
-    for (i in stereo.indices) stereo[i] += frame.stereo[i] * volume
-    // A simultaneous crossfade has no single input level. The final mix is downstream
-    // of the separate sinks, so neither one's dBTP describes that mix.
-    if (volume > 0f) {
-      sources++
-      studio = sources == 1 && frame.studio
-      lufs = if (studio) frame.lufs else 0f
-      peakDb = if (studio) frame.peakDb else 0f
-    }
     onset = max(onset, frame.onset * volume)
     leftRms = max(leftRms, frame.leftRms * volume)
     rightRms = max(rightRms, frame.rightRms * volume)
@@ -71,7 +57,7 @@ internal class VisualizerFrame {
   }
 }
 
-/** Reuse the bars' FFT. Only the last 256 stereo pairs of each hop are needed for the scope. */
+/** Reuse the bars' FFT. Only the last 256 stereo pairs of each hop are needed for the stereo summary. */
 internal class VisualizerAnalyzer {
   private val stereo = FloatArray(512)
   private var ceiling = -50f
@@ -122,7 +108,6 @@ internal class VisualizerAnalyzer {
     frame.leftRms = min(1f, sqrt(frame.leftRms / 256))
     frame.rightRms = min(1f, sqrt(frame.rightRms / 256))
     frame.width = sqrt(side / max(1e-10f, mid + side))
-    stereo.copyInto(frame.stereo)
     return frame
   }
 }
