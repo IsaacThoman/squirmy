@@ -24,6 +24,10 @@
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
+.now-playing-album {
+  width: min(100cqw, calc(100cqh - var(--caption-height, 0px)), var(--now-cover-limit, 34rem));
+}
+
 .now-playing-art,
 .now-playing-details {
   grid-area: 1 / 1;
@@ -303,24 +307,112 @@
     zoom: clamp(1, min(calc(100vw / 1200px), calc(100vh / 800px)), 1.6);
   }
 
-  /* The virtual queue measures rows in CSS pixels. Scale text without zooming its scroller. */
+  [data-lean-back] .now-playing-stage {
+    --caption-height: clamp(5rem, 11vh, 14rem);
+    --now-cover-limit: 60vh;
+    --pane-gap: 5vw;
+    padding-inline: 5vw;
+  }
+
+  [data-lean-back] .now-playing-album .now-playing-track {
+    height: var(--caption-height);
+    margin: 0;
+    gap: 0.6vw;
+  }
+
+  [data-lean-back] .now-playing-album h2 {
+    font-size: clamp(1.5rem, 3.5vh, 4.5rem);
+    line-height: 1.18;
+    white-space: nowrap;
+    display: block;
+  }
+
+  [data-lean-back] .now-playing-album :is([data-inline-links], h2 + p) {
+    font-size: clamp(1.125rem, 2.35vh, 3rem);
+    line-height: 1.45;
+  }
+
+  [data-lean-back] .now-playing-album .now-playing-track > button {
+    zoom: clamp(1, calc(100vh / 800px), 2);
+  }
+
+  /* The cover's center is half a caption above the center of the whole column. */
+  [data-lean-back] .now-playing-stage[data-centered='true'][data-pane='lyrics'] .now-playing-details {
+    margin-bottom: var(--caption-height);
+  }
+
+  [data-lean-back] .now-playing-stage[data-centered='false'] .now-playing-details {
+    max-width: min(90vw, 82vh);
+  }
+
+  [data-lean-back] .now-playing-stage[data-pane='both'] .now-playing-details {
+    max-width: none;
+  }
+
+  [data-lean-back] .now-playing-queue > * {
+    max-width: min(100%, 72vh);
+  }
+
+  [data-lean-back] .now-playing-queue .queue-toolbar {
+    height: calc(var(--queue-row) * 0.84);
+  }
+
+  [data-lean-back] .now-playing-queue .queue-toolbar h2 {
+    font-size: calc(var(--queue-row) * 0.34);
+    letter-spacing: -0.025em;
+  }
+
   [data-lean-back] .now-playing-queue .text-sm {
-    font-size: clamp(0.875rem, 1.7vh, 1.125rem);
-    line-height: 1.25;
+    font-size: calc(var(--queue-row) * 0.26);
+    line-height: 1.32;
   }
 
   [data-lean-back] .now-playing-queue .text-xs {
-    font-size: clamp(0.75rem, 1.4vh, 0.9375rem);
-    line-height: 1.25;
+    font-size: calc(var(--queue-row) * 0.21);
+    line-height: 1.36;
+  }
+
+  [data-lean-back] .now-playing-queue .queue-row-cover,
+  [data-lean-back] .now-playing-queue .queue-row-cover > div:first-child {
+    width: calc(var(--queue-row) * 0.73);
+    height: calc(var(--queue-row) * 0.73);
+    border-radius: calc(var(--queue-row) * 0.09);
+  }
+
+  [data-lean-back] .now-playing-queue :has(> .queue-row-cover) {
+    gap: calc(var(--queue-row) * 0.2);
+  }
+
+  [data-lean-back] .now-playing-queue [data-radix-scroll-area-viewport] {
+    mask-image: linear-gradient(black calc(100% - var(--queue-row) * 0.6), transparent);
+  }
+
+  [data-lean-back] .now-playing-queue [data-drop-target] {
+    padding-bottom: calc(var(--queue-row) * 0.6);
+  }
+
+  [data-lean-back] .now-playing-queue .queue-song > button:not(:has(.queue-row-cover)) {
+    width: calc(var(--queue-row) * 0.52);
+    height: calc(var(--queue-row) * 0.52);
+  }
+
+  [data-lean-back] .now-playing-queue .queue-heading {
+    padding-block: calc(var(--queue-row) * 0.14);
+  }
+
+  [data-lean-back] .now-playing-queue [role='switch'] {
+    zoom: clamp(1, calc(var(--queue-row) / 64px), 2.5);
+  }
+
+  [data-lean-back] .now-playing-queue .queue-heading svg,
+  [data-lean-back] .now-playing-queue button > svg {
+    width: calc(var(--queue-row) * 0.24);
+    height: calc(var(--queue-row) * 0.24);
   }
 
   [data-lean-back] .now-playing-lyrics [role='option'] {
     font-size: clamp(1.875rem, 3.6vh, 4rem);
     max-width: 100%;
-  }
-
-  [data-lean-back] .now-playing-art {
-    --now-cover-limit: 48rem;
   }
 }
 

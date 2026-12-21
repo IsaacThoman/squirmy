@@ -42,20 +42,18 @@ export function ScenePicker({ display, guest, onMenuChange, compact }: {
             entries={visualizerModes.map((label, index) => ({ label, checked: mode === index, onSelect: () => choose(index) }))}
           />
         )}
-        {enabled && (
-          <DropdownMenu
-            align="end" onOpenChange={onMenuChange}
-            trigger={<IconButton label="Album artwork" shape="round" size="lg" className="size-11 text-foreground"><Image /></IconButton>}
-            entries={[
-              { kind: 'label', label: 'Album artwork' },
-              { label: 'Hidden', checked: artwork === 'hidden', onSelect: () => saveArt('hidden') },
-              { label: 'Centered', checked: artwork === 'center', onSelect: () => saveArt('center') },
-              { label: 'Compact', checked: artwork === 'corner', onSelect: () => saveArt('corner') },
-            ]}
-          />
-        )}
       </div>
-      <span className="sr-only" role="status">{enabled ? name : 'Album artwork'}</span>
+      <DropdownMenu
+        align="end" onOpenChange={onMenuChange}
+        trigger={<IconButton label="Album artwork" shape="round" size="lg" className="size-11 text-foreground"><Image /></IconButton>}
+        entries={[
+          { kind: 'label', label: 'Album artwork' },
+          { label: 'Hidden', checked: artwork === 'hidden', onSelect: () => saveArt('hidden') },
+          { label: 'Centered', checked: artwork === 'center', onSelect: () => saveArt('center') },
+          { label: 'Compact', checked: artwork === 'corner', onSelect: () => saveArt('corner') },
+        ]}
+      />
+      <span className="sr-only" role="status">{enabled ? name : 'Visualizer off'}</span>
     </>
   )
 }

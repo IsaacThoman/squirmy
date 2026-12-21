@@ -8,6 +8,8 @@ export function useStagePane(leanBack: boolean, centered: boolean, desktopPane: 
   const [fullPane, setFullPane] = useState<StagePane | null>(null)
   if (!leanBack && fullPane !== null) setFullPane(null)
   const wide = useMediaQuery('(width >= 64rem)')
+  const tall = useMediaQuery('(height >= 40rem)')
+  const tv = leanBack && wide && tall
   const split = leanBack && wide && !centered
   const selected = fullPane ?? desktopPane
   const pane = selected === 'both' && !split ? 'lyrics' : selected
@@ -19,7 +21,7 @@ export function useStagePane(leanBack: boolean, centered: boolean, desktopPane: 
     else if (pane === next) setFullPane('art')
     else setFullPane(split && pane !== 'art' ? 'both' : next)
   }
-  return { pane, lyrics, queue, toggle }
+  return { pane, lyrics, queue, toggle, tv }
 }
 
 /** Left and right move along either row of buttons, as on a TV remote. */

@@ -150,11 +150,10 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const showSource = !(statusInToolbar && state.status)
   const late = useStillLoading(item?.entry, state.waiting)
   const creditLine = useRef<HTMLParagraphElement>(null)
-  useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, leanBack])
   const { resolved } = useAppearance()
   const visual = display.enabled
-  const centered = !visual || display.artwork === 'center'
-  const { pane, lyrics, queue, toggle } = useStagePane(leanBack, centered, desktopPane, onPaneChange)
+  const centered = display.artwork === 'center'
+  const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, centered, desktopPane, onPaneChange)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()
@@ -176,11 +175,40 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
     void library.setSaved({ type: 'track', id, title }, !liked)
   }
 
+  const caption = centered && tv
+  useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, caption])
+  const trackInfo = (
+    <div className="now-playing-track mb-4 flex items-center gap-3">
+      {centered && <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">
+        <Cover artwork={artwork} size={96} crossfade className="size-12 max-w-none" />
+      </div>}
+      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg shadow-lg" />}
+      {song(<div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight min-[375px]:text-2xl [@media(min-height:35rem)]:line-clamp-2 [@media(min-height:35rem)]:leading-tight [@media(min-height:35rem)]:whitespace-normal [@media(min-height:35rem)]:text-balance [@media(min-height:35rem)]:wrap-anywhere">{item?.track.title ?? 'Nothing playing'}</h2>
+          {item && <DownloadedBadge track={item.track} />}
+        </div>
+        {item && (
+          // The menu also reaches each artist, including links cut off in the credit.
+          <p ref={creditLine} data-inline-links title={late ? undefined : item.track.artistCredit} className="truncate text-base text-muted-foreground">
+            {late
+              ? STILL_LOADING_LABEL
+              : <ArtistLinks credit={item.track} onNavigate={close} />}
+          </p>
+        )}
+        {!statusInToolbar && <PlayerStatusLine status={state.status} className="mt-1 text-sm" />}
+      </div>)}
+      {/* Named after the song, as in the player bar: never the page's own heart. */}
+      {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
+      {item && <SongMenuButton track={item.track} onNavigate={close} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
+    </div>
+  )
+
   return (
     <div
       ref={root} tabIndex={leanBack ? -1 : undefined} aria-label={leanBack ? 'Full screen player' : undefined}
       data-lean-back={leanBack ? '' : undefined} data-idle={idle || undefined}
-      data-no-cover={visual && display.artwork === 'hidden' || undefined}
+      data-no-cover={display.artwork === 'hidden' || undefined}
       className="now-playing-surface flex min-h-0 flex-1 flex-col text-foreground outline-none" style={onArtwork}
       onKeyDown={leanBack ? onKeyDown : undefined}
       onKeyDownCapture={leanBack ? event => {
@@ -229,30 +257,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       */}
       <div className="relative flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:items-center">
         <div data-pane={pane} className="now-playing-controls relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[clamp(17.75rem,50%,24rem)] short-landscape:px-3! short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <div className="now-playing-track mb-4 flex items-center gap-3">
-            {centered && <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">
-              <Cover artwork={artwork} size={96} crossfade className="size-12 max-w-none" />
-            </div>}
-            {visual && display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg shadow-lg" />}
-            {song(<div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-2">
-                <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight min-[375px]:text-2xl [@media(min-height:35rem)]:line-clamp-2 [@media(min-height:35rem)]:leading-tight [@media(min-height:35rem)]:whitespace-normal [@media(min-height:35rem)]:text-balance [@media(min-height:35rem)]:wrap-anywhere">{item?.track.title ?? 'Nothing playing'}</h2>
-                {item && <DownloadedBadge track={item.track} />}
-              </div>
-              {item && (
-                // The menu also reaches each artist, including links cut off in the credit.
-                <p ref={creditLine} data-inline-links title={late ? undefined : item.track.artistCredit} className="truncate text-base text-muted-foreground">
-                  {late
-                    ? STILL_LOADING_LABEL
-                    : <ArtistLinks credit={item.track} onNavigate={close} />}
-                </p>
-              )}
-              {!statusInToolbar && <PlayerStatusLine status={state.status} className="mt-1 text-sm" />}
-            </div>)}
-            {/* Named after the song, as in the player bar: never the page's own heart. */}
-            {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
-            {item && <SongMenuButton track={item.track} onNavigate={close} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
-          </div>
+          {!caption && trackInfo}
           <div className="now-playing-playback">
             <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item} center={<FormatPill format={streamFormat(state.signal)} onOpen={() => setInfo(true)} />} />
             <div onKeyDown={leanBack ? onRowKeyDown : undefined} className="now-playing-transport mt-3 flex flex-col items-center gap-3 md:flex-row md:justify-between short-landscape:flex-col!">
@@ -265,7 +270,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
             </div>
           </div>
         </div>
-        <NowPlayingStage centered={centered} player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
+        <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} centered={centered} player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
 
       </div>
       <TrackInfoDialog player={player} open={info} onOpenChange={setInfo} />

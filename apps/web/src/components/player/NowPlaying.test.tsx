@@ -314,6 +314,44 @@ describe('the visualizer', () => {
     expect(backdrop()).toBeInTheDocument()
   })
 
+  it('keeps the chosen artwork layout independent of the visualizer', async () => {
+    nowPlaying()
+    fireEvent.keyDown(button('Album artwork'), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Hidden' }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(document.querySelector('.now-playing-art')).toBeNull()
+    expect(canvas()).toBeNull()
+    fireEvent.click(button('Show visualizer'))
+    fireEvent.click(button('Hide visualizer'))
+    expect(document.querySelector('.now-playing-art')).toBeNull()
+    fireEvent.keyDown(button('Album artwork'), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Centered' }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    fireEvent.click(button('Show visualizer'))
+    expect(document.querySelector('.now-playing-art img')).not.toBeNull()
+  })
+
+  it('groups the caption with TV artwork and resizes the queue with the screen', () => {
+    const media = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation(query =>
+      ['(width >= 64rem)', '(height >= 40rem)'].includes(query) ? { ...media(query), matches: true } : media(query))
+    vi.stubGlobal('innerWidth', 1920)
+    vi.stubGlobal('innerHeight', 1080)
+    nowPlaying()
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    expect(stage.querySelector('.now-playing-album h2')).toHaveTextContent('Night Swimming')
+    fireEvent.keyDown(stage, { key: 'q' })
+    const queue = screen.getByRole('region', { name: 'Playback queue' })
+    expect(queue.style.getPropertyValue('--queue-row')).toBe('97px')
+    vi.stubGlobal('innerHeight', 800)
+    fireEvent.resize(window)
+    expect(queue.style.getPropertyValue('--queue-row')).toBe('72px')
+    fireEvent.click(button('Exit full screen'))
+    expect(document.querySelector('.now-playing-controls h2')).toHaveTextContent('Night Swimming')
+    expect(queue.style.getPropertyValue('--queue-row')).toBe('48px')
+  })
+
   it('keeps the large cover for an existing Liquid backdrop', () => {
     localStorage.setItem('squirmy.visualizer.backdrop', 'aura')
     nowPlaying()

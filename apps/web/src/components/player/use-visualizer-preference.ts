@@ -30,8 +30,10 @@ export function useVisualizerDisplay(guest = false) {
   const [choice, saveMode] = useVisualizerPreference('mode')
   const [art, saveArt] = useVisualizerPreference('artwork')
   const enabled = guest || !!backdrop
-  // The old Liquid-only backdrop always had a full cover.
-  const artwork = art === 'corner' || art === 'center' ? art : backdrop === 'aura' && !art ? 'center' : 'hidden'
+  // Only use the background's default until the listener explicitly chooses a layout.
+  const artwork = art === 'corner' || art === 'center' || art === 'hidden'
+    ? art
+    : enabled && backdrop !== 'aura' ? 'hidden' : 'center'
   const mode = !guest && backdrop === 'aura' ? 0 : Math.max(0, visualizerModes.findIndex(name => name === choice))
   const choose = (index: number) => {
     saveMode(visualizerModes[index]!)

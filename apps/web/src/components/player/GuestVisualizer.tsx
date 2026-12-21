@@ -27,7 +27,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const centered = display.artwork === 'center'
-  const { pane, lyrics, queue, toggle } = useStagePane(true, centered, 'art')
+  const { pane, lyrics, queue, toggle, tv } = useStagePane(true, centered, 'art')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || pickerOpen)
   const root = useRef<HTMLDivElement>(null)
@@ -51,6 +51,17 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
     else display.cycle(key === ']')
   }
 
+  const caption = centered && tv
+  const trackInfo = (
+    <div className="now-playing-track mb-4 flex items-center gap-3">
+      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg" />}
+      <div className="min-w-0">
+        <h2 dir="auto" className="truncate text-2xl font-semibold">{item?.track.title}</h2>
+        <p dir="auto" className="truncate text-muted-foreground">{item?.track.artistCredit}</p>
+      </div>
+    </div>
+  )
+
   return (
     <div
       ref={root} tabIndex={-1} aria-label="Full screen player"
@@ -73,15 +84,9 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
         <ScenePicker display={display} guest onMenuChange={setPickerOpen} />
         <IconButton label="Exit full screen" className="size-11" onClick={onExit}><Minimize2 /></IconButton>
       </div>
-      <NowPlayingStage guest lines={lines} centered={centered} player={player} open pane={pane} artwork={artwork} onClose={onExit} />
+      <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} guest lines={lines} centered={centered} player={player} open pane={pane} artwork={artwork} onClose={onExit} />
       <div className="now-playing-controls mx-auto w-full max-w-3xl shrink-0 px-6 pb-6">
-        <div className="now-playing-track mb-4 flex items-center gap-3">
-          {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg" />}
-          <div className="min-w-0">
-            <h2 dir="auto" className="truncate text-2xl font-semibold">{item?.track.title}</h2>
-            <p dir="auto" className="truncate text-muted-foreground">{item?.track.artistCredit}</p>
-          </div>
-        </div>
+        {!caption && trackInfo}
         <div className="now-playing-playback">
           <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item} />
           <div data-own-keys="" onKeyDown={onRowKeyDown} className="now-playing-transport mt-3 flex flex-col-reverse items-center gap-2 md:grid md:grid-cols-[1fr_auto_1fr]">
