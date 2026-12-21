@@ -76,8 +76,9 @@ export const QueueEntry = z.object({
    */
   blocked: z.boolean().optional(),
   /**
-   * One of the server's suggestions (`setAutoplayQueue`). It keeps the mark as it plays and
-   * goes into the history, so a player says it plays from Autoplay rather than from the context.
+   * One of the server's suggestions (`setAutoplayQueue` or `appendAutoplayQueue`). It keeps
+   * the mark as it plays and goes into the history, so a player says it plays from Autoplay
+   * rather than from the context.
    */
   autoplay: z.literal(true).optional(),
 })
@@ -546,6 +547,8 @@ export const ServerSessionCommand = z.discriminatedUnion('type', [
     albums: z.array(z.object({ albumId: Id, id: Id })).optional(),
   }),
   z.object({ type: z.literal('setAutoplayQueue'), tracks: z.array(QueueSeed) }),
+  /** Appends server-suggested tracks to `autoplayQueue`, preserving existing entries and their ids. */
+  z.object({ type: z.literal('appendAutoplayQueue'), tracks: z.array(QueueSeed) }),
   /**
    * A `time` sleep timer ran out: pause where playback is and clear the timer. Ignored unless
    * such a timer is set and has ended by `now`.

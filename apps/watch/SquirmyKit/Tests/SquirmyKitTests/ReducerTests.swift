@@ -1322,6 +1322,12 @@ struct RandomCommandTests {
     // Autoplay keeps blocked songs in autoplayQueue and skips them when advancing.
     let withAutoplay = reduceSession(next, SessionInput(.setAutoplayQueue([seed(5, blocked: true), seed(6)]), now: 4000, commandId: "c4"))
     #expect(withAutoplay.autoplayQueue.first?.blocked == true)
+    // Appending keeps existing head entries and ids intact.
+    let appendedAutoplay = reduceSession(withAutoplay, SessionInput(.appendAutoplayQueue([seed(7)]), now: 4500, commandId: "c4b"))
+    #expect(Array(appendedAutoplay.autoplayQueue.prefix(2)) == withAutoplay.autoplayQueue)
+    #expect(appendedAutoplay.autoplayQueue.last?.trackId == track(7))
+    #expect(appendedAutoplay.autoplayQueue.last?.autoplay == true)
+    #expect(reduceSession(appendedAutoplay, SessionInput(.appendAutoplayQueue([]), now: 4600, commandId: "c4c")) == appendedAutoplay)
     let afterAutoplay = reduceSession(withAutoplay, SessionInput(.trackEnded(entryId: withAutoplay.current!.id), now: 5000, commandId: "c5", deviceId: "web"))
     #expect(afterAutoplay.current?.trackId == track(6))
     // Blocking the currently playing track advances past it (or pauses when nothing playable remains).
