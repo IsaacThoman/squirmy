@@ -114,7 +114,7 @@ function Playing() {
           <Caption track={track} artist={artist} />
         </Animated.View>}
         {showCaption && <Animated.View style={[styles.compact, { top: captionTop, transform: [{ translateY: captionOffset }], opacity: compact || !visual ? 1 : controls }]}>
-          {compact && <Artwork size={compactSize} radius={10} artwork={track?.album?.artwork} focusEffect={false} />}
+          {compact && <Artwork size={compactSize} radius={9} artwork={track?.album?.artwork} focusEffect={false} />}
           <Caption track={track} artist={artist} small />
         </Animated.View>}
         {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : styles.soloLyrics]}>

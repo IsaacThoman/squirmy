@@ -53,7 +53,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   const caption = centered && tv
   const trackInfo = (
     <div className="now-playing-track mb-4 flex items-center gap-3">
-      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg" />}
+      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-cover-sm" />}
       <div className="min-w-0">
         <h2 dir="auto" className="truncate text-2xl font-semibold">{item?.track.title}</h2>
         <p dir="auto" className="truncate text-muted-foreground">{item?.track.artistCredit}</p>
