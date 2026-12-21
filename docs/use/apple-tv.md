@@ -36,7 +36,7 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 - Choose the waveform to turn [Liquid](./web.md#visualizers) on or off. This also updates **Settings → Now Playing → Liquid Background**. You can [watch Liquid while another device plays](../server/playback.md#visualizers-on-other-devices).
 - Open **Album artwork** to choose **Centered**, **Compact**, or **Hidden**. Liquid starts with the artwork hidden unless you’ve chosen a layout. Compact keeps a small cover, title, and artist in the lower left.
-- Choose **Lyrics** or **Queue** to open a panel beside the large cover. With compact or hidden artwork you can open both. Select an active button again to close its panel.
+- Choose **Lyrics** or **Queue** to open a panel beside the large cover. Choosing the other panel replaces the first. Select an active button again to close its panel.
 - In **Lyrics**, move through timed lines and press Select to jump. Translation and romanization buttons appear above the lyrics when available.
 - In **Queue**, move up or down and select a song to play it. Hold Select for actions like reordering or removing a song. Choose **History** to revisit earlier songs, then **Up next** to return.
 - Open **More options** for track info, playback speed when available, and the sleep timer.

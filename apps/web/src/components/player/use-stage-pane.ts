@@ -2,24 +2,19 @@ import { useState, type KeyboardEvent } from 'react'
 import { useMediaQuery } from '@/lib/use-media-query'
 import type { NowPlayingPane } from './NowPlaying'
 
-export type StagePane = NowPlayingPane | 'both'
-
-export function useStagePane(leanBack: boolean, centered: boolean, desktopPane: NowPlayingPane, onPaneChange?: (pane: NowPlayingPane) => void) {
-  const [fullPane, setFullPane] = useState<StagePane | null>(null)
+export function useStagePane(leanBack: boolean, desktopPane: NowPlayingPane, onPaneChange?: (pane: NowPlayingPane) => void) {
+  const [fullPane, setFullPane] = useState<NowPlayingPane | null>(null)
   if (!leanBack && fullPane !== null) setFullPane(null)
   const wide = useMediaQuery('(width >= 64rem)')
   const tall = useMediaQuery('(height >= 40rem)')
   const tv = leanBack && wide && tall
-  const split = leanBack && wide && !centered
-  const selected = fullPane ?? desktopPane
-  const pane = selected === 'both' && !split ? 'lyrics' : selected
-  const lyrics = pane === 'lyrics' || pane === 'both'
-  const queue = pane === 'queue' || pane === 'both'
+  const pane = fullPane ?? desktopPane
+  const lyrics = pane === 'lyrics'
+  const queue = pane === 'queue'
   const toggle = (next: 'lyrics' | 'queue') => {
-    if (!leanBack) return onPaneChange?.(pane === next ? 'art' : next)
-    if (pane === 'both') setFullPane(next === 'lyrics' ? 'queue' : 'lyrics')
-    else if (pane === next) setFullPane('art')
-    else setFullPane(split && pane !== 'art' ? 'both' : next)
+    const selection = pane === next ? 'art' : next
+    if (leanBack) setFullPane(selection)
+    else onPaneChange?.(selection)
   }
   return { pane, lyrics, queue, toggle, tv }
 }

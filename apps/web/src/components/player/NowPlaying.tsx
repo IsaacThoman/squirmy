@@ -151,7 +151,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const { resolved } = useAppearance()
   const visual = display.enabled
   const centered = display.artwork === 'center'
-  const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, centered, desktopPane, onPaneChange)
+  const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, desktopPane, onPaneChange)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()

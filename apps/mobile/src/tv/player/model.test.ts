@@ -65,11 +65,11 @@ describe('statusLine', () => {
 
 describe('panels and idling', () => {
   it('switches the pane beside a full cover, then closes it on a second press', () => {
-    const first = togglePanel({ panel: 'none' }, false, 'lyrics');
+    const first = togglePanel({ panel: 'none' }, 'lyrics');
     expect(first.panel).toBe('lyrics');
-    const next = togglePanel(first, false, 'queue');
+    const next = togglePanel(first, 'queue');
     expect(next.panel).toBe('queue');
-    expect(togglePanel(next, false, 'queue').panel).toBe('none');
+    expect(togglePanel(next, 'queue').panel).toBe('none');
   });
 
   it('defaults to hidden art for Liquid and keeps an explicit choice on either background', () => {
@@ -80,13 +80,11 @@ describe('panels and idling', () => {
     }
   });
 
-  it('keeps both panes available when the cover moves out of the way', () => {
+  it('switches panels even when artwork is compact or hidden', () => {
     for (const artwork of ['hidden', 'compact'] as const) {
-      const both = togglePanel({ artwork, panel: 'queue' }, false, 'lyrics');
-      expect(displayView(both, false)).toMatchObject({ lyrics: true, queue: true });
-      expect(togglePanel(both, true, 'lyrics').panel).toBe('queue');
-      expect(togglePanel(both, true, 'queue').panel).toBe('lyrics');
-      expect(displayView({ ...both, artwork: 'center' }, true).panel).toBe('lyrics');
+      const lyrics = togglePanel({ artwork, panel: 'queue' }, 'lyrics');
+      expect(displayView(lyrics, true)).toMatchObject({ artwork, lyrics: true, queue: false });
+      expect(displayView(togglePanel(lyrics, 'queue'), false)).toMatchObject({ artwork, lyrics: false, queue: true });
     }
   });
 

@@ -84,26 +84,22 @@ export const idleAfterMs = 6000;
 export type Chrome = 'shown' | 'menu' | 'idle';
 
 export type PanelButton = 'lyrics' | 'queue';
-export type Panel = 'none' | PanelButton | 'both';
+export type Panel = 'none' | PanelButton;
 export type Art = 'center' | 'compact' | 'hidden';
 export type PlayerView = { panel: Panel; artwork?: Art };
 
 export function displayView(view: PlayerView, liquid: boolean) {
   const artwork = view.artwork ?? (liquid ? 'hidden' : 'center');
-  const panel = artwork === 'center' && view.panel === 'both' ? 'lyrics' : view.panel;
+  const { panel } = view;
   return {
     artwork, panel,
-    lyrics: panel === 'lyrics' || panel === 'both',
-    queue: panel === 'queue' || panel === 'both',
+    lyrics: panel === 'lyrics',
+    queue: panel === 'queue',
   };
 }
 
-/** A full cover occupies one column. Smaller layouts leave both columns available. */
-export function togglePanel(view: PlayerView, liquid: boolean, pressed: PanelButton): PlayerView {
-  const { artwork, panel } = displayView(view, liquid);
-  if (panel === 'both') return { ...view, panel: pressed === 'lyrics' ? 'queue' : 'lyrics' };
-  if (panel === pressed) return { ...view, panel: 'none' };
-  return { ...view, panel: artwork !== 'center' && panel !== 'none' ? 'both' : pressed };
+export function togglePanel(view: PlayerView, pressed: PanelButton): PlayerView {
+  return { ...view, panel: view.panel === pressed ? 'none' : pressed };
 }
 
 /** Whether the controls may fade by themselves: only while music plays and nothing is wrong. */

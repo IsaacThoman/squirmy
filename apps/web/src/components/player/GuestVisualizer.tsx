@@ -27,7 +27,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const centered = display.artwork === 'center'
-  const { pane, lyrics, queue, toggle, tv } = useStagePane(true, centered, 'art')
+  const { pane, lyrics, queue, toggle, tv } = useStagePane(true, 'art')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || pickerOpen)
   const root = useRef<HTMLDivElement>(null)

@@ -19,7 +19,7 @@ it('recovers the panel from old Apple TV settings', () => {
 });
 
 it('checks stored artwork and pane choices independently', () => {
-  expect(readView({ panel: 'both', artwork: 'compact' })).toEqual({ panel: 'both', artwork: 'compact' });
+  expect(readView({ panel: 'both', artwork: 'compact' })).toEqual({ panel: 'lyrics', artwork: 'compact' });
   expect(readView({ panel: 'grid', artwork: 'hidden' })).toEqual({ panel: 'none', artwork: 'hidden' });
   expect(readView({ panel: 'queue', artwork: 3 })).toEqual({ panel: 'queue', artwork: undefined });
 });
@@ -38,7 +38,7 @@ it('migrates an old Liquid view only once, so turning it off survives the next v
 
 it('saves artwork and panels without changing the Liquid setting', () => {
   const { result } = renderHook(useNowPlayingView);
-  const choice = { panel: 'both', artwork: 'compact' } as const;
+  const choice = { panel: 'queue', artwork: 'compact' } as const;
   act(() => result.current.setView(choice));
   expect(storage.write).toHaveBeenCalledWith(choice);
   expect(settings.setVisualizerSettings).not.toHaveBeenCalled();

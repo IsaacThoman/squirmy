@@ -150,7 +150,7 @@ describe('lean-back mode', () => {
     expect(document.querySelector('[data-lean-back]')).toBeNull()
   })
 
-  it('toggles queue and lyrics independently without leaving full screen', () => {
+  it('switches between queue and lyrics without leaving full screen', () => {
     const media = window.matchMedia
     vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(width >= 64rem)' ? { ...media(query), matches: true } : media(query))
     nowPlaying()
@@ -163,11 +163,13 @@ describe('lean-back mode', () => {
     expect(screen.queryByRole('listbox', { name: 'Lyrics' })).toBeNull()
     fireEvent.keyDown(stage, { key: 'y' })
     act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
-    expect(queue()).toBeVisible()
-    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
     expect(queue()).toBeNull()
     expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Show queue' }))
+    expect(queue()).toBeVisible()
+    expect(screen.queryByRole('listbox', { name: 'Lyrics' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
+    expect(queue()).toBeNull()
     expect(stage).toBeVisible()
   })
 

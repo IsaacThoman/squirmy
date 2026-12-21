@@ -13,7 +13,7 @@ export function readView(value: unknown): PlayerView {
   const panel = 'panel' in value ? value.panel : null;
   const artwork = 'artwork' in value ? value.artwork : null;
   return {
-    panel: panel === 'queue' || panel === 'lyrics' || panel === 'both' ? panel : 'none',
+    panel: panel === 'queue' ? 'queue' : panel === 'lyrics' || panel === 'both' ? 'lyrics' : 'none',
     artwork: artwork === 'center' || artwork === 'hidden' || artwork === 'compact' ? artwork : undefined,
   };
 }

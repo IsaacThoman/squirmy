@@ -351,10 +351,6 @@
     max-width: min(90vw, 82vh);
   }
 
-  [data-lean-back] .now-playing-stage[data-pane='both'] .now-playing-details {
-    max-width: none;
-  }
-
   [data-lean-back] .now-playing-queue > * {
     max-width: min(100%, 72vh);
   }
@@ -450,21 +446,4 @@
     font-size: clamp(1.875rem, 3.6vh, 4rem);
     max-width: 100%;
   }
-}
-
-.now-playing-stage[data-pane='both'] .now-playing-details {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--pane-gap);
-  max-width: 84rem;
-}
-
-.now-playing-stage[data-pane='both'] .now-playing-pane {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  visibility: visible;
-  opacity: 1;
-  transform: none;
-  pointer-events: auto;
 }

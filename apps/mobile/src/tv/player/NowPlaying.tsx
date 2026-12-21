@@ -112,10 +112,10 @@ function Playing() {
           {compact && <Artwork size={94} radius={10} artwork={track?.album?.artwork} focusEffect={false} />}
           <Caption track={track} artist={artist} small />
         </Animated.View>}
-        {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : queue ? styles.left : styles.soloLyrics]}>
+        {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : styles.soloLyrics]}>
           <Lyrics track={track} live={visible} idle={idle} controls={controls} awake={awake} onExitToControls={exitLyrics} height={lyricBottom - lyricTop} middle={lyricCenter - lyricTop} />
         </View>}
-        {queue && <View style={[styles.queue, centered || lyrics || compact ? styles.right : styles.soloQueue]}>
+        {queue && <View style={[styles.queue, centered || compact ? styles.right : styles.soloQueue]}>
           <QueuePane awake={awake} idle={chrome !== 'shown'} live={visible} />
         </View>}
       </View>
@@ -127,7 +127,7 @@ function Playing() {
         <Controls track={track} playing={session.playing} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
           artwork={artwork} visual={visual} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
-          onPanel={pressed => setView(togglePanel(view, visual, pressed))}
+          onPanel={pressed => setView(togglePanel(view, pressed))}
           onArtwork={art => setView({ ...view, artwork: art })} toggleLiquid={toggleLiquid} />
       </Animated.View>
     </View>
@@ -252,7 +252,6 @@ const styles = StyleSheet.create({
   lyrics: { position: 'absolute', width: paneWidth },
   queue: { position: 'absolute', width: paneWidth, top: 112, height: 702 },
   right: { right: tv.gutter },
-  left: { left: tv.gutter },
   soloLyrics: { left: 400, width: 1120 },
   soloQueue: { left: (1920 - paneWidth) / 2 },
   controls: { position: 'absolute', left: 0, right: 0, top: 836 },
