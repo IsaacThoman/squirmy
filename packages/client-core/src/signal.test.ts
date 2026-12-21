@@ -66,6 +66,12 @@ describe('bitrateStep', () => {
 })
 
 describe('signalReport', () => {
+  it('shares timing for the copy in use, when available', () => {
+    const timing = { bpm: 132, beatOffsetMs: 340, introEndMs: 4010, outroStartMs: 200000, audibleStartMs: 10, audibleEndMs: null }
+    expect(signalReport('e1', descriptor({ timing }), off, true).timing).toEqual(timing)
+    expect(signalReport('e1', descriptor(), off, true)).not.toHaveProperty('timing')
+  })
+
   it('names the format delivered, not the file', () => {
     const transcoded = descriptor({ profile: 'aac_256', transcoded: true, codec: 'aac', lossless: false, bitrate: 256_000, sampleRate: 48_000, bitDepth: null, transcodeReason: 'quality' })
     const report = signalReport('e1', transcoded, off, false)

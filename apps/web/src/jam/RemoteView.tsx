@@ -1,13 +1,14 @@
 import { ApiError, LYRICS_FOLLOW_MS } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { TrackSummary } from '@squirmy/contracts'
-import { AudioLines, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
+import { AudioLines, AudioWaveform, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
 import { useEffect, useMemo, useReducer, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useApi } from '@/api/services'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Cover } from '@/components/music/Cover'
 import { AmbientArtwork } from '@/components/player/AmbientArtwork'
+import { GuestVisualizer } from '@/components/player/GuestVisualizer'
 import { LyricsPane } from '@/components/player/Lyrics'
 import { playbackSpeedMenuEntries } from '@/components/player/playback-speed'
 import { PlayerStatusLine } from '@/components/player/PlayerStatus'
@@ -15,7 +16,10 @@ import { QueueContent } from '@/components/player/Queue'
 import { GuestQueueContext } from '@/components/player/queue-guest'
 import { SleepTimerButton } from '@/components/player/SleepTimer'
 import { PlayPauseButton, SeekBar, TransportButtons, VolumeControl } from '@/components/player/Transport'
+import { useVisualizerDisplay } from '@/components/player/use-visualizer-preference'
+import { useLeanBack } from '@/components/player/use-lean-back'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogFrame, DialogTitle } from '@/components/ui/dialog'
 import { EmptyState, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu } from '@/components/ui/menu'
@@ -42,7 +46,7 @@ import { useDetail } from './use-detail'
 const empty: QueueItem[] = []
 type Snapshot = ReturnType<JamRemote['getSnapshot']>
 
-function useGuestPlayer(remote: JamRemote, { session, volume }: Snapshot) {
+function useGuestPlayer(remote: JamRemote, { session, volume, timing }: Snapshot) {
   const { tracks, controls } = remote
   const [version, arrived] = useReducer((value: number) => value + 1, 0)
   useEffect(() => tracks.subscribe(arrived), [tracks])
@@ -57,10 +61,10 @@ function useGuestPlayer(remote: JamRemote, { session, volume }: Snapshot) {
     autoplayQueue: useHydratedQueue(tracks, session.autoplayQueue, version),
     history: empty, previous: empty,
   }
-  return { state, controls }
+  return { state, controls, timing, subscribeVisualizer: remote.subscribeVisualizer }
 }
 
-type Player = ReturnType<typeof useGuestPlayer>
+export type GuestPlayer = ReturnType<typeof useGuestPlayer>
 
 function Lyrics({ track, seek }: { track: TrackSummary; seek: (positionMs: number) => void }) {
   const api = useApi()
@@ -80,7 +84,7 @@ function MiniProgress({ duration }: { duration: number }) {
   return <div aria-hidden className="h-0.5 bg-foreground/15"><div className="h-full bg-foreground/70" style={{ width: percent + '%' }} /></div>
 }
 
-function MiniPlayer({ player: { state, controls }, expand, actions }: { player: Player; expand: () => void; actions: MusicActions }) {
+function MiniPlayer({ player: { state, controls }, expand, actions }: { player: GuestPlayer; expand: () => void; actions: MusicActions }) {
   const { current } = state
   const loading = useLoadingSpinner(current?.entry, state.waiting)
   if (!current) return null
@@ -104,13 +108,15 @@ function MiniPlayer({ player: { state, controls }, expand, actions }: { player: 
 }
 
 function NowPlaying({ actions, player, snapshot, findMusic }: {
-  actions: MusicActions; player: Player; snapshot: Snapshot; findMusic: () => void
+  actions: MusicActions; player: GuestPlayer; snapshot: Snapshot; findMusic: () => void
 }) {
   const [lyrics, setLyrics] = useState(false)
   const compact = useMediaQuery('(orientation: landscape) and (max-height: 22rem)')
   const { state, controls } = player
   const { current } = state
   const { session, outputId } = snapshot
+  const display = useVisualizerDisplay(true)
+  const lean = useLeanBack(snapshot.connected && !!session.current)
   const track = current?.track
   const artwork = track?.album?.artwork ?? null
   const menu = playbackSpeedMenuEntries(player)
@@ -157,10 +163,23 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
         <TransportButtons player={player} large />
         <div className="flex items-center gap-3">
           <IconButton label={lyrics ? 'Hide lyrics' : 'Show lyrics'} pressed={lyrics} className="size-11" onClick={() => setLyrics(!lyrics)}><MessageSquareQuote /></IconButton>
+          <IconButton label="Show visualizer" className="size-11" onClick={lean.enter}><AudioWaveform /></IconButton>
           <VolumeControl key={outputId} deviceId={'guest:' + outputId} volume={state.volume} onChange={controls.setVolume} fill className="min-w-0 flex-1" />
           <SleepTimerButton player={player} className="size-11" />
         </div>
       </div>
+      <Dialog open={lean.open} onOpenChange={open => { if (!open) lean.exit() }}>
+        <DialogFrame
+          data-player-keys="" showClose={false} onOpenAutoFocus={event => event.preventDefault()}
+          className="inset-0 max-h-none w-full translate-x-0 translate-y-0 overflow-hidden rounded-none border-0"
+        >
+          <DialogTitle className="sr-only">Visualizer</DialogTitle>
+          <GuestVisualizer
+            display={display} player={player} onExit={lean.exit}
+            lyrics={track && <Lyrics key={track.id} track={track} seek={controls.seek} />}
+          />
+        </DialogFrame>
+      </Dialog>
     </div>
   )
 }
@@ -268,7 +287,9 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
             <GuestHeader remote={remote} snapshot={snapshot} />
             <div inert={!connected} className={cn('min-h-0 flex-1', wide && 'grid grid-cols-2 gap-6 px-4 pb-4 pt-2')}>
               <section aria-label="Now playing" hidden={!wide && tab !== 'now'} className="h-full min-h-0 min-w-0">
-                <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
+                <GuestQueueContext value={queue}>
+                  <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
+                </GuestQueueContext>
               </section>
               <div hidden={!wide && tab === 'now'} className={cn('h-full min-h-0 min-w-0', wide && 'px-2 pb-2 pr-4')}>
                 <div className="flex h-full flex-col gap-2">

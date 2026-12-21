@@ -95,6 +95,7 @@ export function signalReport(
   return {
     entryId,
     trackId: descriptor.trackId,
+    ...descriptor.timing ? { timing: descriptor.timing } : {},
     source: descriptor.source,
     delivery: {
       profile: descriptor.profile,

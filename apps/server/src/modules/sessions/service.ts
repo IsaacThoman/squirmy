@@ -26,6 +26,7 @@ import { AUTOPLAY_BATCH, autoplayRequest } from './autoplay.js'
 import { recordCollectionPlay } from './collection-plays.js'
 import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
+import { refreshVisualizer, visualizerMembership } from './visualizer.js'
 import { guestOutputId, jams, type Guest } from './jams.js'
 import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
@@ -269,6 +270,7 @@ function joinSessionRoom(socketIds: readonly string[], record: SessionRecord): v
       if (joined.startsWith(SESSION_ROOM) && joined !== target) void socket.leave(joined)
     }
     void socket.join(target)
+    visualizerMembership(socket, record.deviceId === null)
   }
 }
 
@@ -439,6 +441,7 @@ function closePlay(record: SessionRecord): void {
  */
 function broadcast(record: SessionRecord, change: Change): void {
   broadcastState(record, change)
+  if (!record.deviceId) refreshVisualizer(record.userId)
   if (change.interrupted) {
     endPreparation(change.interrupted.handoff)
     change.interrupted.handoff.ack({ ok: false, error: change.interrupted.error })
@@ -1573,6 +1576,7 @@ export function applySignal(userId: string, deviceId: string | null, raw: unknow
     if (!record || !session || session.activeDeviceId !== deviceId || session.current?.id !== parsed.data.entryId) return
     const signal: SignalPath = { ...parsed.data, deviceId }
     record.signal = signal
+    if (session.jam && signal.timing) remotes.changed(record)
     io?.to(sessionRoom(record)).emit('session:signal', signal)
   }).catch(report)
 }

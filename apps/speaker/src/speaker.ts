@@ -1,6 +1,6 @@
 import { SessionClient } from '@squirmy/client-core'
 import { createUnvalidatedApiClient } from '@squirmy/client-core/api-unvalidated'
-import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
+import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import type { ClientDevice, StreamQuality, TrackSummary, UserSettings } from '@squirmy/contracts'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import { io } from 'socket.io-client'
@@ -102,6 +102,7 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
   }
 
   const cleanup: (() => void)[] = []
+  cleanup.push(publishVisualizer(socket, (send, entryId) => engine.observeVisualizer(entryId, send)))
   cleanup.push(engine.subscribe(event => {
     if (event.type === 'error') {
       onLog(`Could not play entry ${event.entryId}: ${event.message}`)

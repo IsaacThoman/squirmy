@@ -104,6 +104,14 @@ class AudioEngineModule : Module() {
     }
   }
 
+  private var publishing = false
+
+  @Synchronized private fun publish(enabled: Boolean) {
+    if (publishing == enabled) return
+    publishing = enabled
+    if (enabled) Spectrum.addVisualizer() else Spectrum.removeVisualizer()
+  }
+
   private val main = Handler(Looper.getMainLooper())
   private val eventSink: AudioEventSink = { event, payload -> sendEvent(event, payload) }
   @Volatile private var attached: AndroidAudioEngine? = null
@@ -155,6 +163,16 @@ class AudioEngineModule : Module() {
       Prop("scale") { view: PlayingBarsView, scale: Double? -> view.scale = scale ?: 1.0 }
       Prop("covered") { view: PlayingBarsView, covered: Boolean? -> view.covered = covered ?: false }
     }
+    View(VisualizerView::class) {
+      Prop("scene") { view: VisualizerView, scene: VisualizerScene? ->
+        view.scene = scene ?: VisualizerScene()
+      }
+    }
+    Function("setVisualizerPublishing") { enabled: Boolean -> publish(enabled) }
+    Function("readVisualizer") {
+      if (publishing) Spectrum.visualizerFrame(System.nanoTime())?.summary() else null
+    }
+    Function("setRemoteVisualizer") { values: List<Double>? -> RemoteVisualizer.set(values) }
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
 
@@ -235,6 +253,8 @@ class AudioEngineModule : Module() {
     AsyncFunction("clearNowPlaying") { engine().clearMetadata() }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
+      publish(false)
+      RemoteVisualizer.set(null)
       val current = synchronized(this) { attached.also { attached = null } }
       current?.listeners?.remove(eventSink)
     }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { SessionClient } from '@squirmy/client-core'
-import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
+import { createSocketTransport, subscribeVisualizer, type SquirmySocket, type VisualizerSample } from '@squirmy/client-core/socket'
 import type { SessionCommand } from '@squirmy/contracts'
 import { FakeSink, ffmpegDecoder, outputFormat, PcmEngine, startSpeaker, type Speaker } from '@squirmy/speaker'
 import { eq } from 'drizzle-orm'
@@ -123,9 +123,10 @@ describe('a Squirmy speaker', () => {
     return { speaker: created, sink }
   }
 
-  function phone(token: string): SessionClient {
+  function phone(token: string, listen?: (sample: VisualizerSample | null) => void): SessionClient {
     const socket: SquirmySocket = connect(url, { path: '/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false, auth: { token } })
     const client = new SessionClient({ transport: createSocketTransport(socket), device: { id: 'phone-speaker-test', name: 'Phone', kind: 'ios' }, now })
+    if (listen) running.push({ stop: subscribeVisualizer(socket, listen) })
     client.start()
     socket.connect()
     running.push({ stop: () => { client.dispose(); socket.disconnect() } })
@@ -145,7 +146,10 @@ describe('a Squirmy speaker', () => {
       const { album, whole } = await splitAlbum(format)
       const { user, token } = await signIn('speaker')
       const { speaker: living, sink } = speaker(token, `speaker-${format}-test`)
-      const remote = phone(token)
+      const levels: number[] = []
+      const remote = phone(token, sample => {
+        if (sample) levels.push(Math.max(...Array.from(sample.bands)))
+      })
       await eventually(() => expect(remote.getSnapshot().connection).toBe('online'))
       await eventually(() => expect(remote.getSnapshot().devices).toContainEqual(expect.objectContaining({
         id: `speaker-${format}-test`, name: 'Living room', kind: 'speaker', canPlay: true, isActive: false,
@@ -178,6 +182,7 @@ describe('a Squirmy speaker', () => {
       // Every sample of both songs, back to back, bit for bit what the uncut chirp decodes to.
       expect(heard.length).toBe(whole.length)
       expect(heard.equals(whole)).toBe(true)
+      await eventually(() => expect(Math.max(...levels)).toBeGreaterThan(0.5))
       // One stream from the first sample to the last.
       expect(sink.opens).toEqual([{ sampleRate: 44_100, channels: 2, encoding: 's32le' }])
     })

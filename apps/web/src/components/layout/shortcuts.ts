@@ -20,7 +20,7 @@ export function shortcutGroups(mac: boolean): { title: string; shortcuts: Shortc
         { keys: [['M']], label: 'Mute or unmute' },
         { keys: [['S']], label: 'Shuffle' },
         { keys: [['R']], label: 'Repeat' },
-        { keys: [['L']], label: 'Save the song playing to your library' },
+        { keys: [['L']], label: 'Save the current song (except in full screen)' },
       ],
     },
     {
@@ -39,6 +39,9 @@ export function shortcutGroups(mac: boolean): { title: string; shortcuts: Shortc
       title: 'Now Playing',
       shortcuts: [
         { keys: [['F']], label: 'Full screen, or leave it' },
+        { keys: [['V']], label: 'Toggle visualizer background' },
+        { keys: [['['], [']']], label: 'Previous or next visualizer' },
+        { keys: [['L']], label: 'Show or hide lyrics in full screen' },
         { keys: [['Esc']], label: 'Leave full screen, or close Now Playing' },
       ],
     },

@@ -21,6 +21,7 @@ import { canonicalRelease, collectionFile } from '../catalog/availability.js'
 import { albumIsMember, recordingIsMember } from '../catalog/library.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
+import { albumForTrackNoContext } from '../catalog/summaries.js'
 import { artistRadioTracks, trendingTrackRows } from '../enrichment/detail.js'
 import { genreKey } from './mix-shared.js'
 import { suggest } from './ranking.js'
@@ -54,13 +55,8 @@ function hasPresentFile(recordingExpr: string): SQL {
   return sql.raw(`coalesce((select true from media_files f where f.recording_id = ${recordingExpr} and (f.missing_since is null or f.remote) limit 1), false)`)
 }
 
-/** Album id for a recording: present file's album, else release track's album, else stub hint. */
-function bestAlbumOf(recordingAlias: string): SQL {
-  return sql.raw(`coalesce(
-    (select mf.album_id from media_files mf where mf.recording_id = ${recordingAlias}.id and (mf.missing_since is null or mf.remote) and mf.album_id is not null order by mf.added_at, mf.id limit 1),
-    (select rel.album_id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = ${recordingAlias}.id order by rel.album_id limit 1),
-    ${recordingAlias}.album_hint_id)`)
-}
+/** Album id for `recordings r`, using the shared standard-album selection rule. */
+const bestAlbumOf = () => sql`(${albumForTrackNoContext})`
 
 function genreArrayMatch(genres: readonly string[], albumAlias: string, artistAlias: string): SQL {
   const cleaned = genres.map(genreKey).filter(Boolean)
@@ -216,7 +212,7 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
   const [similarTracks, familiarTracks, radioRows, genreTracks] = await Promise.all([
     similarArtistIds.length > 0
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
-          select r.id, ${bestAlbumOf('r')} as "albumId", r.primary_artist_id as "artistId", r.popularity
+          select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId", r.popularity
           from recordings r
           where r.merged_into_id is null
             and (r.primary_artist_id = any(${uuidArray(similarArtistIds)}) or exists (
@@ -227,7 +223,7 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
       : [],
     familiarArtistIds.length > 0 && source.familiarity !== 'new'
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
-          select r.id, ${bestAlbumOf('r')} as "albumId", r.primary_artist_id as "artistId", r.popularity
+          select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId", r.popularity
           from recordings r
           where r.merged_into_id is null
             and (r.primary_artist_id = any(${uuidArray(familiarArtistIds)}) or exists (
@@ -238,7 +234,7 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
       : [],
     radioIds.length > 0
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null }>(sql`
-          select r.id, ${bestAlbumOf('r')} as "albumId", r.primary_artist_id as "artistId"
+          select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId"
           from recordings r
           where r.id = any(${uuidArray(radioIds)}) and r.merged_into_id is null ${ownCond}`)
       : [],
@@ -246,7 +242,8 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
           select r.id, al.id as "albumId", r.primary_artist_id as "artistId", r.popularity
           from recordings r
-          left join albums al on al.id = ${bestAlbumOf('r')}
+          left join lateral (${albumForTrackNoContext}) chosen on true
+          left join albums al on al.id = chosen.album_id
           left join artists ar on ar.id = r.primary_artist_id
           where r.merged_into_id is null ${ownCond}
             and ${genreArrayMatch(topGenres, 'al', 'ar')}
@@ -309,7 +306,7 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
 
   if (source.focus === 'favorites') {
     const rows = await db.execute<{ id: string; albumId: string | null; liked: boolean; rating: number | null; plays: number }>(sql`
-      select r.id, ${bestAlbumOf('r')} as "albumId",
+      select r.id, ${bestAlbumOf()} as "albumId",
         exists (select 1 from likes l where l.user_id = ${ctx.userId} and l.entity_type = 'recording' and l.entity_id = r.id) as liked,
         (select rt.rating from ratings rt where rt.user_id = ${ctx.userId} and rt.entity_type = 'recording' and rt.entity_id = r.id) as rating,
         coalesce((select count(*)::int from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and ${tastePlay('p')}), 0) as plays
@@ -331,7 +328,7 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
 
   if (source.focus === 'unheard') {
     const rows = await db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-      select r.id, ${bestAlbumOf('r')} as "albumId", r.popularity
+      select r.id, ${bestAlbumOf()} as "albumId", r.popularity
       from recordings r
       where r.merged_into_id is null and ${scopeCond} ${ownCond}
         and not exists (
@@ -371,7 +368,8 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
           or al.id in (select id from liked_or_played_albums)
         ) as affinity
       from recordings r
-      left join albums al on al.id = ${bestAlbumOf('r')}
+      left join lateral (${albumForTrackNoContext}) chosen on true
+      left join albums al on al.id = chosen.album_id
       where r.merged_into_id is null and ${scopeCond} ${ownCond}
         and coalesce((select count(*)::int from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and not p.skipped), 0) <= 1
       order by affinity desc, plays asc, ${shuffle('r.id', ctx.salt)}
@@ -387,7 +385,7 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
 
   // focus === 'all'
   const rows = await db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-    select r.id, ${bestAlbumOf('r')} as "albumId", r.popularity
+    select r.id, ${bestAlbumOf()} as "albumId", r.popularity
     from recordings r
     where r.merged_into_id is null and ${scopeCond} ${ownCond}
     order by ${shuffle('r.id', ctx.salt)}
@@ -485,7 +483,7 @@ async function resolveTrending(source: MixTrendingSource, ctx: SourceContext): P
 
   if (chartIds.length > 0) {
     const albumRows = await db.execute<{ id: string; albumId: string | null }>(sql`
-      select r.id, ${bestAlbumOf('r')} as "albumId"
+      select r.id, ${bestAlbumOf()} as "albumId"
       from recordings r where r.id = any(${uuidArray(chartIds)}) and r.merged_into_id is null`)
     const albumOfId = new Map(albumRows.map((row) => [row.id, row.albumId]))
     chartIds.forEach((id, index) => {
@@ -512,7 +510,8 @@ async function resolveTrending(source: MixTrendingSource, ctx: SourceContext): P
       ), 0) as plays,
       r.popularity
     from recordings r
-    left join albums al on al.id = ${bestAlbumOf('r')}
+    left join lateral (${albumForTrackNoContext}) chosen on true
+    left join albums al on al.id = chosen.album_id
     left join artists ar on ar.id = r.primary_artist_id
     where r.merged_into_id is null ${ownCond} ${genreCond}
     order by plays desc, r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
@@ -543,7 +542,7 @@ async function resolveHistory(source: MixHistorySource, ctx: SourceContext): Pro
   if (source.mode === 'mostPlayed') {
     const rows = await db.execute<{ id: string; albumId: string | null; plays: number }>(sql`
       select p.recording_id as id,
-        coalesce((array_agg(p.album_id order by p.started_at desc))[1], ${bestAlbumOf('r')}) as "albumId",
+        coalesce((array_agg(p.album_id order by p.started_at desc))[1], ${bestAlbumOf()}) as "albumId",
         count(*)::int as plays
       from plays p join recordings r on r.id = p.recording_id and r.merged_into_id is null
       where p.user_id = ${ctx.userId} and ${tastePlay('p')}
@@ -572,7 +571,7 @@ async function resolveHistory(source: MixHistorySource, ctx: SourceContext): Pro
       : sql``
     const rows = await db.execute<{ id: string; albumId: string | null; plays: number }>(sql`
       select p.recording_id as id,
-        coalesce((array_agg(p.album_id order by p.started_at desc))[1], ${bestAlbumOf('r')}) as "albumId",
+        coalesce((array_agg(p.album_id order by p.started_at desc))[1], ${bestAlbumOf()}) as "albumId",
         count(*)::int as plays
       from plays p join recordings r on r.id = p.recording_id and r.merged_into_id is null
       where p.user_id = ${ctx.userId} and ${tastePlay('p')}
@@ -593,7 +592,7 @@ async function resolveHistory(source: MixHistorySource, ctx: SourceContext): Pro
   // recentFavorites: recently liked or recently heavily played in lookbackDays.
   const [recentLikes, recentPlays] = await Promise.all([
     db.execute<{ id: string; albumId: string | null; likedAt: Date }>(sql`
-      select r.id, ${bestAlbumOf('r')} as "albumId", l.created_at as "likedAt"
+      select r.id, ${bestAlbumOf()} as "albumId", l.created_at as "likedAt"
       from likes l join recordings r on r.id = l.entity_id and r.merged_into_id is null
       where l.user_id = ${ctx.userId} and l.entity_type = 'recording'
         and l.created_at >= now() - make_interval(days => ${source.lookbackDays})
@@ -601,7 +600,7 @@ async function resolveHistory(source: MixHistorySource, ctx: SourceContext): Pro
       order by l.created_at desc limit 120`),
     db.execute<{ id: string; albumId: string | null; plays: number }>(sql`
       select p.recording_id as id,
-        coalesce((array_agg(p.album_id order by p.started_at desc))[1], ${bestAlbumOf('r')}) as "albumId",
+        coalesce((array_agg(p.album_id order by p.started_at desc))[1], ${bestAlbumOf()}) as "albumId",
         count(*)::int as plays
       from plays p join recordings r on r.id = p.recording_id and r.merged_into_id is null
       where p.user_id = ${ctx.userId} and ${tastePlay('p')}
@@ -651,7 +650,7 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
   const [directTracks, albumTracks, artistTracks, genreTracks] = await Promise.all([
     trackIds.length > 0
       ? db.execute<{ id: string; albumId: string | null }>(sql`
-          select r.id, ${bestAlbumOf('r')} as "albumId"
+          select r.id, ${bestAlbumOf()} as "albumId"
           from recordings r where r.id = any(${uuidArray(trackIds)}) and r.merged_into_id is null ${ownCond}`)
       : [],
     albumIds.length > 0
@@ -673,7 +672,7 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
       : [],
     artistIds.length > 0
       ? db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-          select r.id, ${bestAlbumOf('r')} as "albumId", r.popularity
+          select r.id, ${bestAlbumOf()} as "albumId", r.popularity
           from recordings r
           where r.merged_into_id is null ${ownCond}
             and (r.primary_artist_id = any(${uuidArray(artistIds)}) or exists (
@@ -685,7 +684,8 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
       ? db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
           select r.id, al.id as "albumId", r.popularity
           from recordings r
-          left join albums al on al.id = ${bestAlbumOf('r')}
+          left join lateral (${albumForTrackNoContext}) chosen on true
+          left join albums al on al.id = chosen.album_id
           left join artists ar on ar.id = r.primary_artist_id
           where r.merged_into_id is null ${ownCond}
             and ${genreArrayMatch(genres, 'al', 'ar')}

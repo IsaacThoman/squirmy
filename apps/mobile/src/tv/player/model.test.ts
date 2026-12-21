@@ -146,6 +146,18 @@ describe('panels and idling', () => {
     expect(togglePanel('queue', 'queue')).toBe('none');
   });
 
+  it('layers the visualizer and lyrics independently and releases the whole stage to the queue', () => {
+    expect(togglePanel('none', 'visualizer')).toBe('visualizer');
+    expect(togglePanel('visualizer', 'visualizer')).toBe('none');
+    expect(togglePanel('visualizer', 'lyrics')).toBe('visualizerLyrics');
+    expect(togglePanel('lyrics', 'visualizer')).toBe('visualizerLyrics');
+    expect(togglePanel('visualizerLyrics', 'visualizer')).toBe('lyrics');
+    expect(togglePanel('visualizerLyrics', 'lyrics')).toBe('visualizer');
+    expect(togglePanel('visualizerLyrics', 'queue')).toBe('queue');
+    expect(canFocusCover(0, 0, 'visualizer')).toBe(false);
+    expect(canFocusCover(0, 0, 'visualizerLyrics')).toBe(false);
+  });
+
   it('lets the controls fade only while music plays', () => {
     expect(canIdle({ playing: true, failed: false })).toBe(true);
     expect(canIdle({ playing: false, failed: false })).toBe(false);

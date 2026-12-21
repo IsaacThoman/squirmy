@@ -30,6 +30,8 @@ describe('Now Playing’s view', () => {
     const { storedView, readView } = await import('./viewSetting');
     expect(storedView()).toBe('none');
     expect(readView('lyrics')).toBe('lyrics');
+    expect(readView('visualizer')).toBe('visualizer');
+    expect(readView('visualizerLyrics')).toBe('visualizerLyrics');
     expect(readView('grid')).toBe('queue');
     expect(readView(null)).toBe('queue');
   });

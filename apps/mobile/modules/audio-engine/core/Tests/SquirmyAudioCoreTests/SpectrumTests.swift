@@ -74,6 +74,37 @@ final class SpectrumTests: XCTestCase {
     XCTAssertNil(spectrum.levels(at: 0))
   }
 
+  func testVisualizerUsesTheHeardStereoAndOnlyWhileRequested() throws {
+    let meter = SpectrumMeter(requireObserver: true)
+    meter.beginObserving()
+    meter.analyze(tone(70, rate: rate, seconds: 1)[...], at: 0, sampleRate: rate)
+    meter.setClock(frame: 24_000, rate: 1, sampleRate: rate, at: 0)
+    XCTAssertNil(meter.visualizerFrame(at: 0))
+
+    meter.beginObserving(visualizer: true)
+    var audio = tone(70, rate: rate, seconds: 1) + tone(8_000, rate: rate, seconds: 1)
+    for i in stride(from: 1, to: audio.count, by: 2) { audio[i] = 0 }
+    meter.analyze(audio[...], at: 48_000, sampleRate: rate)
+    let bass = try XCTUnwrap(meter.visualizerFrame(at: 1))
+    let treble = try XCTUnwrap(meter.visualizerFrame(at: 2))
+    XCTAssertGreaterThan(bass.bass, bass.high)
+    XCTAssertLessThan(treble.bass, treble.high)
+    XCTAssertLessThan(bass.centroid, treble.centroid)
+    XCTAssertEqual(treble.bands.count, 64)
+    XCTAssertGreaterThan(treble.leftRms, 0)
+    XCTAssertEqual(treble.rightRms, 0)
+    XCTAssertEqual(treble.width, sqrt(0.5), accuracy: 0.001)
+    let remote = try XCTUnwrap(VisualizerFrame(remote: treble.summary))
+    XCTAssertEqual(treble.summary.count, 40)
+    XCTAssertEqual(remote.bands[60], remote.bands[61])
+    XCTAssertEqual(remote.width, treble.width)
+    XCTAssertNil(VisualizerFrame(remote: [0]))
+    XCTAssertNil(VisualizerFrame(remote: Array(repeating: .nan, count: 40)))
+    meter.endObserving(visualizer: true)
+    XCTAssertNil(meter.visualizerFrame(at: 1))
+    XCTAssertNotNil(meter.levels(at: 1))
+  }
+
   // MARK: - Motion, as the web app's tests
 
   private func run(_ motion: inout PlayingBarsMotion, _ levelsDb: [Float], seconds: Double) -> [Float] {

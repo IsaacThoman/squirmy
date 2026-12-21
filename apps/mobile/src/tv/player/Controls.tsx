@@ -10,7 +10,8 @@ import { useTrackMenu } from '../menus';
 import { chosenSleepTimer, sleepTimerSubmenu } from '../menuModel';
 import { colors, tv, type } from '../theme';
 import { ink } from './ink';
-import type { Panel } from './model';
+import { showingLyrics, showingVisualizer, type Panel, type PanelButton } from './model';
+import { nativeVisualizer } from '../../../modules/audio-engine';
 import { PLAYBACK_SPEEDS } from '../../player/speed';
 
 type ModesProps = {
@@ -78,7 +79,7 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
 
 type PanelsProps = {
   panel: Panel;
-  onPanel: (panel: Exclude<Panel, 'none'>) => void;
+  onPanel: (panel: PanelButton) => void;
   /** The device playing, for the Devices button's symbol; filled while it is not this Apple TV. */
   outputIcon: string;
   elsewhere: boolean;
@@ -86,8 +87,8 @@ type PanelsProps = {
 };
 
 /**
- * The bottom row: where the music plays, then Lyrics and Queue, which choose what Now Playing
- * shows, on a lighter platter while chosen. Neither chosen leaves the cover playing alone.
+ * The bottom row: where the music plays, then Visualizer, Lyrics and Queue, which choose what Now Playing
+ * shows, on a lighter platter while chosen. None chosen leaves the cover playing alone.
  */
 export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhere, awake }: PanelsProps) {
   const router = useRouter();
@@ -95,7 +96,9 @@ export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhe
     <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" selected={elsewhere}
       onPress={() => { if (awake()) router.push('/devices' as Href); }} />
     <View style={styles.gap} />
-    <SystemButton icon="quote.bubble" accessibilityLabel={panel === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} selected={panel === 'lyrics'}
+    {nativeVisualizer() && <SystemButton icon="waveform" accessibilityLabel={showingVisualizer(panel) ? 'Hide visualizer' : 'Show visualizer'}
+      selected={showingVisualizer(panel)} onPress={() => { if (awake()) onPanel('visualizer'); }} />}
+    <SystemButton icon="quote.bubble" accessibilityLabel={showingLyrics(panel) ? 'Hide lyrics' : 'Show lyrics'} selected={showingLyrics(panel)}
       onPress={() => { if (awake()) onPanel('lyrics'); }} />
     <SystemButton icon="list.bullet" accessibilityLabel={panel === 'queue' ? 'Hide queue' : 'Show queue'} selected={panel === 'queue'}
       onPress={() => { if (awake()) onPanel('queue'); }} />

@@ -80,48 +80,104 @@ type TrackRow = ArtworkColumns & {
  * Summaries of tracks (recordings) as `userId` sees them, in input order, leaving out ids
  * that do not exist. Duplicates are kept, so this hydrates queues and playlists as they are.
  *
- * A track's `album` is the album passed with it; else the album of one of its present
- * files; else the album of a release it is on, its artist's own album before a single or
- * a compilation (`albumCandidates`); else its `album_hint_id` (a stub from a catalog
- * search or a popular track). `disc` and `position` are its place on that album,
- * preferring the canonical release. Its artwork is that album's cover, else the cover of
- * another album it could be shown on, so a row is never blank while any of them has one.
+ * A track's `album` is the album passed with it; else the album of one of its collection
+ * files (preferring the artist's standard album if owned on several); else the album of a
+ * release it is on or a cached file, preferring the artist's own standard release group
+ * (studio album before mixtape, EP, single, soundtrack, live album and compilation, canonical
+ * edition, standard group over `edition_of_id` edition rows, MusicBrainz over stubs, earliest
+ * release); else its `album_hint_id` (a stub from a catalog search or a popular track).
+ * `disc` and `position` are its place on that album, preferring the canonical release. Its
+ * artwork is that album's cover, else the cover of another album it could be shown on, so a
+ * row is never blank while any of them has one.
  */
 export async function trackSummaries(userId: string, refs: readonly TrackRef[]): Promise<TrackSummary[]> {
   return (await alignedTrackSummaries(userId, refs)).filter((summary) => summary !== null)
 }
 
+/** A title naming a reissue or regional edition in brackets: "(Deluxe Edition)", "(Japan Edition)". */
+const reissueTitle = String.raw`[(\[][^)\]]*\m(deluxe|edition|anniversary|remaster(ed)?|expanded|bonus|special|limited|japan(ese)?)\M`
+
 /**
- * The albums a track could be shown on, for `alignedTrackSummaries` (a lateral over `req`
- * and `r`): the album asked for; albums of its present files; albums of releases it is on;
- * its search hint. Release albums carry a preference, so a song on an album and on its
- * single shows the album: the artist's own release first, then albums, EPs, singles,
- * soundtracks, live albums and compilations, the album's canonical edition, the earliest year.
+ * Standard-album preference columns for an album row (`alias`, lateral to `recordings r`).
+ * Keeps autoplay, mixes, play history and track summaries aligned with the standard version
+ * that appears on the artist page rather than compilations or alternative edition rows.
+ */
+function albumRankColumns(alias: string, onCanonicalRelease: SQL): SQL {
+  const a = sql.raw(alias)
+  return sql`
+    case
+      when ${a}.primary_artist_id = r.primary_artist_id then 0
+      when r.primary_artist_id is not null and exists (
+        select 1 from album_artists aa where aa.album_id = ${a}.id and aa.artist_id = r.primary_artist_id
+      ) then 1
+      else 2
+    end as own,
+    case
+      when ${a}.type = 'album' and cardinality(${a}.secondary_types) = 0 then 0
+      when ${a}.type = 'album' then 1
+      when ${a}.type = 'ep' then 2
+      when ${a}.type = 'single' then 3
+      when ${a}.type = 'soundtrack' then 4
+      when ${a}.type = 'live' then 5
+      when ${a}.type = 'compilation' then 6
+      else 7
+    end as kind,
+    case when ${onCanonicalRelease} then 0 else 1 end as edition,
+    case when ${a}.edition_of_id is null then 0 else 1 end as standard,
+    case
+      when ${a}.mbid is not null and not ${a}.type_guessed then 0
+      when ${a}.mbid is not null then 1
+      when not ${a}.type_guessed then 2
+      else 3
+    end as authority,
+    case when ${a}.title ~* ${reissueTitle} then 1 else 0 end as reissue,
+    coalesce(${a}.year, 9999) as year,
+    case
+      when length(${a}.release_date) = 10 then ${a}.release_date
+      when length(${a}.release_date) = 7 then ${a}.release_date || '-99'
+      else '9999-99-99'
+    end as release_date`
+}
+
+/**
+ * The albums a track could be shown on, for `alignedTrackSummaries` and `radio` (a lateral
+ * over `recordings r`): collection files first, then catalog releases and cached provider
+ * files ranked together by `albumRankColumns` (so a cached fetch from a compilation or
+ * alternative edition never pins future plays or autoplay to that release when the standard
+ * album is known), then its search hint.
  */
 const albumCandidatesNoContext = sql`(
-  select f.album_id, 1 as rank, 0 as own, 0 as kind, 0 as edition, 0 as year, f.id as tiebreak from media_files f
+  select f.album_id,
+    case when f.collected then 1 else 2 end as rank,
+    ${albumRankColumns('fa', sql`fa.canonical_release_id is not null and (f.release_id is null or f.release_id = fa.canonical_release_id)`)},
+    0 as source,
+    f.id as tiebreak
+  from media_files f
+  join albums fa on fa.id = f.album_id and fa.merged_into_id is null
   where f.recording_id = r.id and (f.missing_since is null or f.remote) and f.album_id is not null
   union all
-  select rl.album_id, 2,
-    case when ra.primary_artist_id = r.primary_artist_id then 0 else 1 end,
-    case ra.type when 'album' then 0 when 'ep' then 1 when 'single' then 2 when 'soundtrack' then 3 when 'live' then 4
-      when 'compilation' then 5 else 6 end,
-    case when rl.id = ra.canonical_release_id then 0 else 1 end,
-    coalesce(ra.year, 9999), rt.id
-  from release_tracks rt join releases rl on rl.id = rt.release_id join albums ra on ra.id = rl.album_id
+  select rl.album_id,
+    2 as rank,
+    ${albumRankColumns('ra', sql`rl.id = ra.canonical_release_id`)},
+    1 as source,
+    rt.id as tiebreak
+  from release_tracks rt
+  join releases rl on rl.id = rt.release_id
+  join albums ra on ra.id = rl.album_id and ra.merged_into_id is null
   where rt.recording_id = r.id
   union all
   -- Merges do not rewrite hints. A merge points every row that redirected to the
   -- loser straight at the winner, so one hop reaches the current album.
-  select coalesce(hint.merged_into_id, hint.id), 3, 0, 0, 0, 0, null::uuid from albums hint where hint.id = r.album_hint_id
+  select coalesce(hint.merged_into_id, hint.id), 3, 0, 0, 0, 0, 0, 0, 0, '', 2, null::uuid
+  from albums hint where hint.id = r.album_hint_id
 ) candidate`
 const albumCandidates = sql`(
-  select context.id as album_id, 0 as rank, 0 as own, 0 as kind, 0 as edition, 0 as year, null::uuid as tiebreak
+  select context.id as album_id, 0 as rank, 0 as own, 0 as kind, 0 as edition, 0 as standard, 0 as authority, 0 as reissue, 0 as year, '' as release_date, 0 as source, null::uuid as tiebreak
   from albums context where context.id = req.album_id
   union all
   select * from ${albumCandidatesNoContext}
 ) candidate`
-const candidateOrder = sql`candidate.rank, candidate.own, candidate.kind, candidate.edition, candidate.year, candidate.tiebreak`
+const candidateOrder = sql`candidate.rank, candidate.own, candidate.kind, candidate.edition, candidate.standard, candidate.authority, candidate.reissue, candidate.year, candidate.release_date, candidate.source, candidate.tiebreak`
 
 /** The native album choice for a requested recording (lateral to `req` and `r`). */
 export const albumForTrack = sql`select candidate.album_id from ${albumCandidates} order by ${candidateOrder} limit 1`

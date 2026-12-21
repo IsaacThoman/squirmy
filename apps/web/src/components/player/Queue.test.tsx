@@ -139,10 +139,11 @@ describe('SortableQueue', () => {
 })
 
 describe('QueueContent', () => {
-  it('fades the artwork of history rows, never their words', () => {
+  it('keeps history artwork and titles opaque', () => {
     const state = { current: null, playing: false, waiting: false, manual: [], queue: [], history: items, previous: [], autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off' } as unknown as PlayerState
     const player = { state, controls: new Proxy({}, { get: () => vi.fn() }) as PlayerControls } satisfies Player
     renderWithApp(<QueueContent player={player} />)
+    expect(document.querySelector('.queue-row-cover')).not.toHaveClass('opacity-60')
     const title = screen.getByText('Amber')
     for (let node: HTMLElement | null = title; node; node = node.parentElement) expect(node.className).not.toMatch(/(^|\s)opacity-/)
   })
@@ -207,6 +208,19 @@ describe('QueueContent', () => {
   it('says where songs added to the queue go while it is empty', () => {
     render(queueState({}))
     expect(screen.getByText('Songs you add to the queue appear here.')).toBeInTheDocument()
+  })
+
+  it.each([true, false])('omits the depleted source when Autoplay takes over (modes %s)', modes => {
+    const [current, next] = items
+    render(queueState({
+      context: { type: 'album', id: 'a1', title: 'Night Drives' },
+      current, autoplay: true, autoplayQueue: [next],
+    }), { modes })
+    expect(screen.queryByText('Next from: Night Drives')).toBeNull()
+    expect(screen.queryByText('Songs you add to the queue appear here.')).toBeNull()
+    const autoplay = screen.getByRole('region', { name: 'Autoplay' })
+    expect(autoplay).toHaveTextContent(next.track.title)
+    expect(autoplay.querySelector('.queue-row-cover')).not.toHaveClass('opacity-60')
   })
 
   it('has Autoplay among the toggles', () => {

@@ -11,6 +11,13 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { album, allTracks, artistDetail, customMix, lyricsFor, playlists, summary, track } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
+import type { GuestPlayer } from './RemoteView'
+
+vi.mock('@/components/player/visualizers/Visualizer', () => ({
+  Visualizer: ({ guest }: { guest: GuestPlayer }) => (
+    <canvas data-bpm={guest.timing?.bpm} data-subscription={typeof guest.subscribeVisualizer} />
+  ),
+}))
 
 const link = 'a'.repeat(32)
 const guestToken = 'temporary-guest'
@@ -177,6 +184,25 @@ describe('a guest link', () => {
     expect(account.api.userdata.playlists).not.toHaveBeenCalled()
     expect(guest.albumPage).toHaveBeenCalled()
   }, 15_000)
+
+  it('opens the visualizer with the guest subscription, beat timing and lyrics while staying silent', async () => {
+    const snapshot = session()
+    snapshot.timing = { bpm: 117, beatOffsetMs: 10, audibleStartMs: 0, audibleEndMs: null, introEndMs: null, outroStartMs: null }
+    const guest = invite(snapshot)
+    await open()
+    const trigger = button('Show visualizer')
+    await userEvent.click(trigger)
+    const dialog = await screen.findByRole('dialog', { name: 'Visualizer' })
+    expect(dialog.querySelector('canvas')).toHaveAttribute('data-bpm', '117')
+    expect(dialog.querySelector('canvas')).toHaveAttribute('data-subscription', 'function')
+    await userEvent.keyboard('l')
+    expect(await within(dialog).findByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    expect(guest.commands).toHaveLength(0)
+    expect(document.querySelector('audio')).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(screen.queryByRole('dialog', { name: 'Visualizer' })).toBeNull()
+  })
 
   it('uses the host clock for the slider and synced lyrics, and preserves new edits over a late snapshot', async () => {
     const guest = invite()
