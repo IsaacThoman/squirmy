@@ -6,16 +6,36 @@ type Lookup = Awaited<ReturnType<typeof searchCatalog>>
 type Answer = { status: 'ready'; lookup: Lookup } | { status: 'failed'; error: unknown }
 type Entry = { answer: Promise<Answer>; result?: Answer; expires: number; deferred: boolean }
 
-// Let fast and cached lookups join the first answer while keeping typing responsive on a miss.
-const providerBudgetMs = 200
+// Let fast and cached lookups join the first answer while returning local hits quickly on a miss.
+const providerBudgetMs = 100
 const reuseMs = 30_000
 const maxEntries = 64
 const pending = { status: 'pending' } as const
 const external = searchProviders.filter((provider) => provider !== localIndexProvider)
 const lookups = new Map<string, Entry>()
 
+/** Wait up to `ms` for `answer`, returning `pending` if the budget expires or the caller disconnects. */
+async function waitForAnswer(answer: Promise<Answer>, ms: number, signal?: AbortSignal): Promise<Answer | typeof pending> {
+  if (signal?.aborted) return pending
+  const timeout = new AbortController()
+  const onAbort = () => timeout.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const timer = delay(ms, pending, { signal: timeout.signal }).catch(() => pending)
+    return await Promise.race([answer, timer])
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    timeout.abort()
+  }
+}
+
 /** Prefer the local catalog index and share remote work across requests for the same page. */
-export async function interactiveLookup(q: string, limit: number, page: { offset: number; types: readonly SearchKind[] }) {
+export async function interactiveLookup(
+  q: string,
+  limit: number,
+  page: { offset: number; types: readonly SearchKind[] },
+  options: { waitMs?: number; signal?: AbortSignal } = {},
+) {
   let localError: unknown
   try {
     const lookup = await searchCatalog(q, limit, [localIndexProvider], page)
@@ -29,10 +49,10 @@ export async function interactiveLookup(q: string, limit: number, page: { offset
   for (const [id, entry] of lookups) {
     if (entry.expires <= now) lookups.delete(id)
   }
-  // A follow-up checks the existing work immediately instead of taking another wait budget.
+  // A follow-up checks the existing work immediately unless the client asked to wait for it.
   const existing = lookups.get(key)
   if (existing?.deferred) {
-    const answer = existing.result ?? pending
+    const answer = existing.result ?? (options.waitMs ? await waitForAnswer(existing.answer, options.waitMs, options.signal) : pending)
     if (answer.status === 'failed') lookups.delete(key)
     return answer
   }
@@ -67,12 +87,8 @@ export async function interactiveLookup(q: string, limit: number, page: { offset
       }
     })
   }
-  const abort = new AbortController()
-  try {
-    const answer = await Promise.race([entry.answer, delay(providerBudgetMs, pending, { signal: abort.signal })])
-    if (answer.status === 'pending') entry.deferred = true
-    return answer
-  } finally {
-    abort.abort()
-  }
+  const budget = options.waitMs && options.waitMs > providerBudgetMs ? options.waitMs : providerBudgetMs
+  const answer = await waitForAnswer(entry.answer, budget, options.signal)
+  if (answer.status === 'pending') entry.deferred = true
+  return answer
 }

@@ -72,8 +72,14 @@ describe('radio', () => {
   })
   beforeEach(() => onDemand.clear())
 
-  const run = async (userId: string, options: { random?: number; seeds?: string[]; exclude?: string[]; limit?: number } = {}) =>
-    suggest({ userId, seeds: options.seeds ?? [seed.recordingId], exclude: options.exclude ?? [], limit: options.limit ?? WINDOW }, { random: seeded(options.random ?? 1) })
+  const run = async (userId: string, options: { random?: number; seeds?: string[]; exclude?: string[]; limit?: number; instantFirst?: boolean } = {}) =>
+    suggest({
+      userId,
+      seeds: options.seeds ?? [seed.recordingId],
+      exclude: options.exclude ?? [],
+      limit: options.limit ?? WINDOW,
+      ...(options.instantFirst === undefined ? {} : { instantFirst: options.instantFirst }),
+    }, { random: seeded(options.random ?? 1) })
 
   it('suggests owned tracks only, never a seed or an excluded track', async () => {
     const user = await createUser()
@@ -282,6 +288,10 @@ describe('radio', () => {
           expect(result.length).toBeGreaterThan(3)
           expect(result.slice(1).every((item) => item.state === 'preparing' && !byId(item.trackId).owned)).toBe(true)
         }
+        // Without instantFirst (topping up behind already-queued suggestions), an unowned track can win pick #1.
+        const firstStates = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(async (random) =>
+          (await run(user.id, { random, seeds: [rockB.recordingId], exclude, instantFirst: false }))[0]?.state))
+        expect(firstStates).toContain('preparing')
       }
     })
 

@@ -112,15 +112,127 @@ internal class VisualizerAnalyzer {
   }
 }
 
-/** Expire a stalled publisher even if a socket disconnect races a player transition. */
+/** Holds either a pre-computed `SVIS` v1 binary envelope + precision PLL sync anchor
+ * or a legacy live frame fallback. */
 internal object RemoteVisualizer {
+  private const val HEADER_BYTES = 16
+  private const val MAGIC = 0x53495653
+  private const val SLEW_SNAP_MS = 60.0
+  private const val SLEW_TAU_SEC = 0.25
+
   private var time = 0L
   private var latest: VisualizerFrame? = null
+  private var envelope = ByteArray(0)
+  private var hopMs = 20.0
+  private var strideBytes = 40
+  private var frameCount = 0
+  private var hasSync = false
+  private var syncPosMs = 0.0
+  private var syncNanos = 0L
+  private var syncRate = 0.0
+  private var slewMs = 0.0
+  private var slewNanos = 0L
 
   @Synchronized fun set(values: List<Double>?) {
     latest = VisualizerFrame.remote(values)
     time = System.nanoTime()
   }
 
+  @Synchronized fun setEnvelope(bytes: ByteArray?) {
+    if (bytes == null || bytes.size < HEADER_BYTES) {
+      envelope = ByteArray(0)
+      frameCount = 0
+      return
+    }
+    val magic = (bytes[0].toInt() and 0xff) or
+      ((bytes[1].toInt() and 0xff) shl 8) or
+      ((bytes[2].toInt() and 0xff) shl 16) or
+      ((bytes[3].toInt() and 0xff) shl 24)
+    val version = bytes[4].toInt() and 0xff
+    val hop = bytes[5].toInt() and 0xff
+    val stride = bytes[6].toInt() and 0xff
+    if (magic != MAGIC || version != 1 || hop <= 0 || stride < 40) {
+      envelope = ByteArray(0)
+      frameCount = 0
+      return
+    }
+    envelope = bytes
+    hopMs = hop.toDouble()
+    strideBytes = stride
+    frameCount = (bytes.size - HEADER_BYTES) / stride
+  }
+
+  @Synchronized fun setSync(positionMs: Double?, anchorMs: Double?, rate: Double?) {
+    if (positionMs == null || anchorMs == null || rate == null) {
+      hasSync = false
+      slewMs = 0.0
+      return
+    }
+    val nowNanos = System.nanoTime()
+    val ageMs = max(0.0, System.currentTimeMillis() - anchorMs)
+    val targetPos = positionMs + ageMs * rate
+    if (hasSync && syncRate > 0.0 && rate > 0.0) {
+      val current = predictedPosition(nowNanos)
+      val error = current - targetPos
+      if (kotlin.math.abs(error) < SLEW_SNAP_MS) {
+        slewMs = error
+        slewNanos = nowNanos
+      } else {
+        slewMs = 0.0
+      }
+    } else {
+      slewMs = 0.0
+    }
+    syncPosMs = targetPos
+    syncNanos = nowNanos
+    syncRate = rate
+    hasSync = true
+  }
+
   @Synchronized fun frame(nanos: Long) = if (nanos - time < 500_000_000L) latest else null
+
+  @Synchronized fun sample(nanos: Long, fallbackPositionMs: Double, offsetMs: Double): Pair<Double, VisualizerFrame?> {
+    val pos = max(0.0, (if (hasSync) predictedPosition(nanos) else fallbackPositionMs) + offsetMs)
+    if (frameCount > 0) {
+      val sampled = sampleEnvelope(pos)
+      if (sampled != null) return pos to sampled
+    }
+    return pos to if (nanos - time < 500_000_000L) latest else null
+  }
+
+  private fun predictedPosition(nanos: Long): Double {
+    val dtMs = max(0.0, (nanos - syncNanos) / 1e6)
+    var pos = syncPosMs + dtMs * syncRate
+    if (slewMs != 0.0) {
+      val rem = slewMs * kotlin.math.exp(-max(0.0, (nanos - slewNanos) / 1e9) / SLEW_TAU_SEC)
+      if (kotlin.math.abs(rem) < 0.25) slewMs = 0.0 else pos += rem
+    }
+    return pos
+  }
+
+  private fun sampleEnvelope(positionMs: Double): VisualizerFrame? {
+    if (frameCount <= 0 || !positionMs.isFinite()) return null
+    val exact = max(0.0, positionMs) / hopMs
+    val maxIdx = frameCount - 1
+    val i0 = min(maxIdx, exact.toInt())
+    val i1 = min(maxIdx, i0 + 1)
+    val alpha = (exact - i0).coerceIn(0.0, 1.0).toFloat()
+    val inv = 1f - alpha
+    val o0 = HEADER_BYTES + i0 * strideBytes
+    val o1 = HEADER_BYTES + i1 * strideBytes
+    if (o1 + 40 > envelope.size) return null
+    val frame = VisualizerFrame()
+    val scale = 1f / 255f
+    for (i in 0 until 32) {
+      val v = ((envelope[o0 + i].toInt() and 0xff) * inv + (envelope[o1 + i].toInt() and 0xff) * alpha) * scale
+      frame.bands[i * 2] = v
+      frame.bands[i * 2 + 1] = v
+    }
+    frame.onset = ((envelope[o0 + 35].toInt() and 0xff) * inv + (envelope[o1 + 35].toInt() and 0xff) * alpha) * scale
+    frame.leftRms = ((envelope[o0 + 36].toInt() and 0xff) * inv + (envelope[o1 + 36].toInt() and 0xff) * alpha) * scale
+    frame.rightRms = ((envelope[o0 + 37].toInt() and 0xff) * inv + (envelope[o1 + 37].toInt() and 0xff) * alpha) * scale
+    frame.width = ((envelope[o0 + 38].toInt() and 0xff) * inv + (envelope[o1 + 38].toInt() and 0xff) * alpha) * scale
+    frame.centroid = ((envelope[o0 + 39].toInt() and 0xff) * inv + (envelope[o1 + 39].toInt() and 0xff) * alpha) * scale
+    return frame
+  }
 }

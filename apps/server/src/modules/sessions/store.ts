@@ -72,8 +72,17 @@ export type SessionRecord = {
    * entry changes, so a failing provider is not asked over and over.
    */
   deferred: Map<string, string | null>
-  /** The current entry autoplay suggestions were last asked for, so an empty answer is not asked again. */
-  autoplayAskedFor: string | null
+  /** Bumped whenever the queue is replaced, invalidating any in-flight autoplay fetch. */
+  autoplayGeneration: number
+  /** Generation of the autoplay suggestion request currently in flight, if any. */
+  autoplayInFlight: number | null
+  /**
+   * Current entry for which the last autoplay fetch came back short, empty or failed, so a
+   * small library does not loop trying to reach `AUTOPLAY_BATCH` on every command.
+   */
+  autoplayExhaustedFor: string | null
+  /** Tracks recently removed from `autoplayQueue`, kept out of top-ups until a new queue starts. */
+  autoplayDismissed: Set<string>
   /**
    * The entry the listener started by name (a song clicked in a list or the queue), while it
    * is still the one they asked for. If it cannot be fetched, playback stays on it rather than
@@ -190,7 +199,10 @@ function newRecord(userId: string, deviceId: string | null, fields: Pick<Session
     failedInARow: 0,
     skippedTracks: new Set(),
     deferred: new Map(),
-    autoplayAskedFor: null,
+    autoplayGeneration: 0,
+    autoplayInFlight: null,
+    autoplayExhaustedFor: null,
+    autoplayDismissed: new Set(),
     picked: null,
     undo: [],
     signal: null,

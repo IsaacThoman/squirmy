@@ -22,7 +22,7 @@ vi.mock('fastify', async (load) => {
 /** Native routes clients never call through the API client, and why. */
 const notForClients = new Set([
   // The standalone remote has no account client, cookie, or user session.
-  'POST /jam/join', 'GET /jam/session', 'GET /jam/visualizer', 'POST /jam/command', 'POST /jam/name', 'POST /jam/leave',
+  'POST /jam/join', 'GET /jam/session', 'GET /jam/visualizer', 'GET /jam/visualizer/envelope', 'GET /jam/visualizer/sync', 'POST /jam/command', 'POST /jam/name', 'POST /jam/leave',
   'GET /jam/search', 'GET /jam/albums/:', 'GET /jam/artists/:', 'GET /jam/artists/:/releases',
   'GET /jam/tracks/:', 'GET /jam/tracks/:/lyrics', 'POST /jam/tracks/summaries',
   'GET /jam/library/items', 'GET /jam/library/albums', 'GET /jam/library/artists', 'GET /jam/library/tracks',
@@ -38,6 +38,8 @@ const notForClients = new Set([
   'GET /share/stream',
   // Plain image URLs, built by `artworkUrl`.
   'GET /art/:/:',
+  // Binary visualizer feature timelines, built by `visualizerEnvelopeUrl`.
+  'GET /tracks/:/visualizer',
   // A browser attachment download streams directly to disk.
   'GET /me/history/export',
   'GET /playlists/:/export',

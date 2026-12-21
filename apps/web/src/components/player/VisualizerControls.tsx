@@ -1,13 +1,18 @@
 import { Image, ListMusic, MessageSquareQuote } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu } from '@/components/ui/menu'
-import type { VisualizerDisplay } from './use-visualizer-preference'
+import { useVisualizerSyncOffset, type VisualizerDisplay } from './use-visualizer-preference'
+
+function formatOffset(ms: number) {
+  return ms === 0 ? '0 ms' : `${ms > 0 ? '+' : ''}${ms} ms`
+}
 
 export function ArtworkMenu({ display, onMenuChange }: {
   display: VisualizerDisplay
   onMenuChange: (open: boolean) => void
 }) {
   const { artwork, saveArt } = display
+  const [offsetMs, setOffsetMs] = useVisualizerSyncOffset()
   return (
     <DropdownMenu
       align="end" onOpenChange={onMenuChange}
@@ -17,6 +22,11 @@ export function ArtworkMenu({ display, onMenuChange }: {
         { label: 'Hidden', checked: artwork === 'hidden', onSelect: () => saveArt('hidden') },
         { label: 'Centered', checked: artwork === 'center', onSelect: () => saveArt('center') },
         { label: 'Compact', checked: artwork === 'corner', onSelect: () => saveArt('corner') },
+        { kind: 'separator' },
+        { kind: 'label', label: `Sync offset (${formatOffset(offsetMs)})` },
+        { label: 'Earlier (−25 ms)', onSelect: () => setOffsetMs(offsetMs - 25) },
+        { label: 'Later (+25 ms)', onSelect: () => setOffsetMs(offsetMs + 25) },
+        ...(offsetMs !== 0 ? [{ label: 'Reset sync offset', onSelect: () => setOffsetMs(0) }] : []),
       ]}
     />
   )

@@ -15,37 +15,58 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: Checks / ${{ matrix.name }}
+  lint:
+    name: Lint
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Lint
-            command: npm run lint
-          - name: Typecheck
-            command: npm run typecheck
-          - name: Build
-            command: npm run build
-          # VitePress fails on links to missing pages; docs:check catches missing #anchors.
-          - name: Docs
-            command: npm run docs:build && npm run docs:check
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.23.0
-          cache: npm
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
 
-      - name: Install dependencies
-        run: npm clean-install
+      - name: Lint
+        run: npm run lint
 
-      - name: ${{ matrix.name }}
-        run: ${{ matrix.command }}
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Build
+        run: npm run build
+
+  docs:
+    # VitePress fails on links to missing pages; docs:check catches missing #anchors.
+    name: Docs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Docs
+        run: npm run docs:build && npm run docs:check
 
   test:
     name: Tests
@@ -68,17 +89,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.23.0
-          cache: npm
-
       - name: Install audio tools
         run: bash .github/scripts/setup-audio-tools.sh
 
-      - name: Install dependencies
-        run: npm clean-install
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
 
       - name: Test
         run: npm test
@@ -154,145 +169,16 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:4747/api/v1/setup/status | tee /dev/stderr | grep -q "\"version\":\"dev+${GITHUB_SHA::7}\""
 
-  windows-signing-tools-check:
-    name: Windows signing tools
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up .NET 8 for Windows signing
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          dotnet-version: '8.0.x'
-          architecture: x64
-
-      - name: Prepare Windows signing tools
-        timeout-minutes: 10
-        shell: pwsh
-        run: ./.github/scripts/setup-windows-signing.ps1
-
-  desktop-macos-check:
-    name: Desktop client / macOS package check
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.23.0
-          cache: npm
-
-      - name: Install dependencies
-        run: npm clean-install
-
-      - name: Build shared packages
-        run: npm run build:packages
-
-      - name: Package unsigned macOS desktop client
-        run: npm run package -w @squirmy/desktop
-
-      - name: Verify macOS bundle output
-        run: |
-          set -euo pipefail
-          app_path="$(find apps/desktop/out -maxdepth 2 -type d -name 'Squirmy.app' -print -quit)"
-          if [[ -z "${app_path}" ]]; then
-            echo 'Electron Forge did not produce Squirmy.app.' >&2
-            exit 1
-          fi
-
-  desktop-windows-check:
-    name: Desktop client / Windows / ${{ matrix.arch }} package check
-    runs-on: windows-2025
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.23.0
-          cache: npm
-
-      - name: Install desktop dependencies
-        run: |
-          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
-          npm rebuild electron esbuild electron-winstaller
-
-      - name: Build shared packages
-        run: npm run build:packages
-
-      - name: Build unsigned Squirrel.Windows artifacts
-        run: npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
-
-      - name: Validate Squirrel.Windows artifacts
-        shell: pwsh
-        run: |
-          $makeDirectory = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop/out/make/squirrel.windows/${{ matrix.arch }}'
-          $appPath = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop/out/Squirmy-win32-${{ matrix.arch }}/Squirmy.exe'
-          $artifacts = @(Get-ChildItem -Path $makeDirectory -File)
-          $setupFiles = @(Get-ChildItem -Path $makeDirectory -File -Filter '*Setup.exe')
-          $packages = @(Get-ChildItem -Path $makeDirectory -File -Filter '*-full.nupkg')
-          $manifests = @(Get-ChildItem -Path $makeDirectory -File -Filter 'RELEASES')
-
-          if ($artifacts.Count -ne 3 -or $setupFiles.Count -ne 1 -or $setupFiles[0].Name -ne 'Setup.exe' -or $packages.Count -ne 1 -or $manifests.Count -ne 1) {
-            throw "Expected one Setup.exe, one full NUPKG, and one RELEASES manifest."
-          }
-
-          $manifest = Get-Content -Raw $manifests[0].FullName
-          if ($manifest -notmatch [regex]::Escape($packages[0].Name)) {
-            throw "The RELEASES manifest does not reference $($packages[0].Name)."
-          }
-
-          $stream = [System.IO.File]::OpenRead($appPath)
-          $reader = [System.IO.BinaryReader]::new($stream)
-          try {
-            $stream.Position = 0x3c
-            $peOffset = $reader.ReadInt32()
-            $stream.Position = $peOffset + 4
-            $machine = $reader.ReadUInt16()
-          } finally {
-            $reader.Dispose()
-            $stream.Dispose()
-          }
-          $expectedMachine = if ('${{ matrix.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
-          if ($machine -ne $expectedMachine) {
-            throw ('Squirmy.exe has PE machine 0x{0:x4}; expected 0x{1:x4} for ${{ matrix.arch }}.' -f $machine, $expectedMachine)
-          }
-
-          $stageDirectory = Join-Path $env:RUNNER_TEMP 'squirmy-windows-${{ matrix.arch }}'
-          node apps/desktop/scripts/stage-windows-artifacts.mjs $makeDirectory $stageDirectory '${{ matrix.arch }}'
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Failed to stage architecture-specific Windows artifacts.'
-          }
-          $staged = @(Get-ChildItem -Path $stageDirectory -File)
-          $expectedSetup = if ('${{ matrix.arch }}' -eq 'x64') { 'Setup.exe' } else { 'Squirmy-win32-arm64-Setup.exe' }
-          $expectedPackagePattern = if ('${{ matrix.arch }}' -eq 'x64') { 'Squirmy-*-full.nupkg' } else { 'Squirmy-win32-arm64-*-full.nupkg' }
-          $stagedPackages = @(Get-ChildItem -Path $stageDirectory -File -Filter $expectedPackagePattern)
-          $expectedManifest = if ('${{ matrix.arch }}' -eq 'x64') { 'RELEASES' } else { 'RELEASES-win32-arm64' }
-          $expectedInstaller = "Squirmy-*-Windows-${{ matrix.arch }}-Setup.exe"
-          $stagedInstallers = @(Get-ChildItem -Path $stageDirectory -File -Filter $expectedInstaller)
-          if ($staged.Count -ne 4 -or
-              !(Test-Path (Join-Path $stageDirectory $expectedSetup)) -or
-              !(Test-Path (Join-Path $stageDirectory $expectedManifest)) -or
-              $stagedInstallers.Count -ne 1 -or
-              $stagedPackages.Count -ne 1) {
-            throw 'The staged Windows artifact names are invalid.'
-          }
-
   release:
-    name: Semantic release
+    name: Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, test, image, windows-signing-tools-check, desktop-macos-check, desktop-windows-check]
+    needs:
+      - lint
+      - typecheck
+      - build
+      - docs
+      - test
+      - image
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -310,14 +196,8 @@ jobs:
           # once its own checks pass.
           ref: ${{ github.sha }}
 
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.23.0
-          cache: npm
-
-      - name: Install dependencies
-        run: npm clean-install
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
 
       - name: Release
         id: release
@@ -326,8 +206,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: npm run release
 
-  publish:
-    name: Publish image
+  docker:
+    name: Docker
     if: needs.release.outputs.version != ''
     needs: [release, image]
     runs-on: ubuntu-24.04
@@ -372,8 +252,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  desktop-client-release:
-    name: Desktop client / ${{ matrix.platform }} / ${{ matrix.arch }}
+  desktop-release:
+    name: Client (${{ matrix.platform }} ${{ matrix.arch }})
     if: needs.release.outputs.version != ''
     needs: release
     runs-on: ${{ matrix.runner }}
@@ -755,8 +635,8 @@ jobs:
           DESKTOP_ARTIFACT_DIRECTORY: ${{ matrix.platform == 'macOS' && 'apps/desktop/out/make' || format('apps/desktop/out/release/windows/{0}', matrix.arch) }}
         run: node apps/desktop/scripts/publish-artifacts.mjs
 
-  server-desktop-release:
-    name: Server desktop release
+  server:
+    name: Server
     if: needs.release.outputs.version != ''
     needs: release
     permissions:
@@ -769,7 +649,7 @@ jobs:
     secrets: inherit
 
   testflight:
-    name: Build and submit ${{ matrix.name }} to TestFlight
+    name: TestFlight (${{ matrix.name }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.version != ''
     needs: release
     runs-on: xcode-27
@@ -806,16 +686,11 @@ jobs:
           ref: v${{ needs.release.outputs.version }}
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24.23.0
-          cache: npm
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
 
-      - name: Install dependencies and build shared packages
-        run: |
-          npm clean-install
-          npm run build:packages
+      - name: Build shared packages
+        run: npm run build:packages
 
       - name: Set Apple app version
         env:

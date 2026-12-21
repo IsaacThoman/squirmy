@@ -26,11 +26,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  simulator:
     # Both apps share apps/mobile and its native modules, so a change to one can break the other.
     # Each is compiled for the simulator and opened there once (.github/scripts/launch-check.sh):
     # an app that compiles can still crash or deadlock as it starts.
-    name: Compile and launch ${{ matrix.name }}
+    name: ${{ matrix.name }} launch check
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -119,7 +119,7 @@ jobs:
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
     # it runs on macOS, which has the same AVFoundation and AudioToolbox, against committed fixtures.
-    name: Audio engine core tests
+    name: Audio engine tests
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -134,7 +134,7 @@ jobs:
   watch-kit:
     # Everything in the watch app that is not UI (models, the API and socket clients, the session
     # reducer, downloads) is a Swift package whose tests run on macOS.
-    name: Apple Watch SquirmyKit tests
+    name: Watch & Clip tests
     runs-on: xcode-27
     timeout-minutes: 20
     steps:

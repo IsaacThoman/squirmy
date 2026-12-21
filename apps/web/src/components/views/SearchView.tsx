@@ -287,7 +287,7 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
     )
   }
   if (tooShortToSearch(term) && filter !== 'playlist') return <p className="text-sm text-muted-foreground">Keep typing: search needs at least two letters or digits.</p>
-  if (!items) return <ResultsSkeleton />
+  if (!items || (!items.length && !creditItems?.length && pending && !stale && !catalogFailed)) return <ResultsSkeleton />
   const kind = filter === 'all' ? 'results' : filterLabels[filter].toLowerCase()
   // A catalog that could not be searched is no answer: "No results" would say there is nothing to find.
   if (!items.length && !creditItems?.length && !pending && !stale && !catalogFailed) {

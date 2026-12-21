@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
 const receive = vi.hoisted(() => vi.fn(() => state.stop));
 
 vi.mock('../../modules/audio-engine', () => ({ default: {}, nativeVisualizer: () => state.scene }));
+vi.mock('../account/AccountProvider', () => ({ useAccount: () => ({ state: { status: 'signedOut' } }) }));
 vi.mock('../data/realtime', () => {
   const socket = {};
   return { useRealtime: () => ({ socket }) };
@@ -30,8 +31,10 @@ vi.mock('../playback', () => ({
     timing: { introEndMs: 810, outroStartMs: 122000 },
   }),
   usePositionClock: () => state.position,
+  useSessionRuntime: () => null,
 }));
-vi.mock('./visualizerTelemetry', () => ({ receiveVisualizer: receive }));
+vi.mock('./visualizerSettings', () => ({ useVisualizerSettings: () => ({ backdrop: false, landscape: false, syncOffsetMs: 0 }) }));
+vi.mock('./visualizerTelemetry', () => ({ receiveVisualizer: receive, receiveVisualizerSync: vi.fn(() => state.stop) }));
 vi.mock('react-native-reanimated', () => ({ useReducedMotion: () => false }));
 
 it('anchors to the delivered file, hands off to the remote and releases telemetry under Reduce Motion and in the background', async () => {

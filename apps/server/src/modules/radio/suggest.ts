@@ -15,6 +15,8 @@ export async function suggestAutoplay(request: {
   seeds: readonly string[]
   exclude: readonly string[]
   limit: number
+  /** Break a near tie for the first pick in favour of an owned track. Defaults to true. */
+  instantFirst?: boolean
 }): Promise<QueueSeed[]> {
   // Queues and histories keep the ids they were given, and a merge since then leaves
   // them redirecting. Candidates are current rows, so compare current ids: otherwise the

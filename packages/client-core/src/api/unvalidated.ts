@@ -375,7 +375,7 @@ type Query = Record<string, string | number | boolean | null | undefined>
 type RequestOptions = { query?: Query; body?: unknown; signal?: AbortSignalLike; variant?: string }
 /** Request bodies accept the schema's input type, so fields with defaults are optional. */
 type Input<T extends z.ZodType> = z.input<T>
-type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
+type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server'; wait?: number }
 type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary; mix: MixSummary }
 
 /**
@@ -956,6 +956,16 @@ export function artworkUrl(baseUrl: string, artwork: Artwork | null | undefined,
     }
   }
   return `${trimSlash(baseUrl)}${API_PREFIX}/art/${encodeURIComponent(artwork.id)}/${served}.webp`
+}
+
+/** Binary visualizer envelope URL for a track (optionally pinned to the playing file or album). */
+export function visualizerEnvelopeUrl(
+  baseUrl: string,
+  trackId: string,
+  options?: { fileId?: string | null; albumId?: string | null },
+): string {
+  const query = queryString({ fileId: options?.fileId ?? undefined, albumId: options?.albumId ?? undefined })
+  return `${trimSlash(baseUrl)}${API_PREFIX}/tracks/${encodeURIComponent(trackId)}/visualizer${query}`
 }
 
 /** Playable URL of a descriptor: its signed `url` resolved against the server root. */
