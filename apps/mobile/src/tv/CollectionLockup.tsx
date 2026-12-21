@@ -1,5 +1,6 @@
 import { useRouter } from 'expo-router';
-import { memo, useState } from 'react';
+import { memo, useState, type ComponentRef, type Ref } from 'react';
+import type { Pressable } from 'react-native';
 import { handOff } from '../data/handoff';
 import { madeCover } from '../library/madeArt';
 import { mosaicCovers } from '../library/mosaic';
@@ -10,6 +11,7 @@ import { useOwnPlaylists, type useCollectionMenu } from './menus';
 import { tv } from './theme';
 
 type Props = {
+  focusRef?: Ref<ComponentRef<typeof Pressable>>;
   item: Collection;
   size?: number;
   menu: ReturnType<typeof useCollectionMenu>;
@@ -21,7 +23,7 @@ type Props = {
  * Its cover is the phone's (`CollectionCover`): an album's or artist's is the system's focused
  * image; a playlist's mosaic, Liked Songs' heart and a mix's or empty list's made cover are drawn.
  */
-export const CollectionLockup = memo(function CollectionLockup({ item, size = tv.tile, menu, hasTVPreferredFocus }: Props) {
+export const CollectionLockup = memo(function CollectionLockup({ focusRef, item, size = tv.tile, menu, hasTVPreferredFocus }: Props) {
   const router = useRouter();
   const [focused, setFocused] = useState(false);
   const playlists = useOwnPlaylists(focused && item.kind === 'album' ? 'deferred' : false);
@@ -31,6 +33,7 @@ export const CollectionLockup = memo(function CollectionLockup({ item, size = tv
   const drawn = item.special === 'liked' || covers.length >= 4 || madeCover(item) !== null;
   return <Menu actions={actions} onAction={onAction} title={item.title}>
     <Lockup
+      focusRef={focusRef}
       artwork={artwork}
       title={item.title}
       subtitle={item.round ? undefined : item.subtitle}

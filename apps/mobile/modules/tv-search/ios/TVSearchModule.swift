@@ -69,6 +69,10 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
     search = controller
 #if os(tvOS)
     let host = UISearchContainerViewController(searchController: controller)
+    // SearchScreen already places the field below the sidebar. On reattachment UIKit can
+    // propagate the window's top inset again, even when the field is inside the safe area.
+    host.additionalSafeAreaInsets.top = -(window?.safeAreaInsets.top ?? 0)
+    host.view.insetsLayoutMarginsFromSafeArea = false
 #else
     let host = UIViewController()
     host.view.addSubview(controller.searchBar)
@@ -129,11 +133,18 @@ final class TVSearchView: ExpoView, UISearchResultsUpdating, UISearchBarDelegate
     restoreRemote()
     search?.searchResultsUpdater = nil
     search?.searchBar.delegate = nil
+    search?.isActive = false
+    if search?.presentingViewController != nil {
+      search?.dismiss(animated: false)
+    }
     search = nil
     container?.willMove(toParent: nil)
     container?.view.removeFromSuperview()
     container?.removeFromParent()
     container = nil
+    // tvOS presents the search bar and divider in a sibling of the host's view. This
+    // native leaf owns all of its subviews, including that presentation container.
+    subviews.forEach { $0.removeFromSuperview() }
   }
 
   override func removeFromSuperview() {

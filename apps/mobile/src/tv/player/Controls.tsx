@@ -41,7 +41,7 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
     actions: [
       ...songMenu.actions,
       ...(speed.available ? [{
-        id: 'speed', title: `Playback speed, ${speed.rate}×`,
+        id: 'speed', image: 'gauge.with.dots.needle.67percent', title: `Playback speed, ${speed.rate}×`,
         children: PLAYBACK_SPEEDS.map(rate => ({ id: `speed:${rate}`, title: `${rate}×`, checked: rate === speed.rate })),
       }] : []),
       ...(sleep.canSet ? [sleepTimerSubmenu({ ...sleep, on: sleep.timer !== undefined })] : []),
@@ -56,7 +56,7 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
   };
   const guard = (run: () => void) => () => { if (awake()) run(); };
   return <View style={styles.modes}>
-    {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
+    {sleep.label && <View style={[styles.sleep, !songOnly && styles.sleepLeading]} accessible accessibilityLabel={sleep.spoken ?? undefined}>
       <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
       <Text style={styles.sleepText}>{sleep.label}</Text>
     </View>}
@@ -92,7 +92,7 @@ type PanelsProps = {
 export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhere, awake }: PanelsProps) {
   const router = useRouter();
   return <View style={styles.panels}>
-    <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" prominent={elsewhere}
+    <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" selected={elsewhere}
       onPress={() => { if (awake()) router.push('/devices' as Href); }} />
     <View style={styles.gap} />
     <SystemButton icon="quote.bubble" accessibilityLabel={panel === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} selected={panel === 'lyrics'}
@@ -103,8 +103,9 @@ export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhe
 });
 
 const styles = StyleSheet.create({
-  modes: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
+  modes: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingRight: tv.gutter, height: 70 },
   sleep: { flexDirection: 'row', alignItems: 'center', gap: 10, marginRight: 8 },
+  sleepLeading: { marginLeft: tv.gutter, marginRight: 'auto' },
   sleepText: { ...type.caption, color: ink.muted, fontVariant: ['tabular-nums'] },
   panels: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
   gap: { width: 12 },

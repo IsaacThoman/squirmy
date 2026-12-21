@@ -9,6 +9,7 @@ import { useAlbum, useSimilarMix, useUserSettings } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { useBriefFailures } from '../../inlineFeedback';
 import { albumActions, albumMixAvailable } from '../../library/albumActions';
+import { useCapabilities } from '../../library/capabilities';
 import { wantFailure as wantFailureMessage } from '../../library/failures';
 import { heartButton } from '../../library/heart';
 import { pageHref } from '../../library/links';
@@ -54,7 +55,8 @@ export function AlbumPage({ id }: { id: string }) {
   const { query: album, checkAgain } = useAlbum(id);
   const { canPlay, offline, viewer } = useAvailability();
   const settings = useUserSettings();
-  const formats = useAlbumFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const capabilities = useCapabilities();
+  const formats = useAlbumFormats(capabilities.formatPicker && !offline && !album.isPlaceholderData ? album.data : undefined, viewer);
   const pickVersion = useVersionPick();
   const versionPicks = useStartGuard();
   const versionFailures = useBriefFailures<true>();
@@ -63,9 +65,9 @@ export function AlbumPage({ id }: { id: string }) {
   const likeFailure = useLikeFailure('album', id);
   const wanted = useWanted(id, album.data?.wanted);
   const wantFailure = useWantFailure(id);
-  const wantlist = useWantlistEnabled();
+  const wantlist = useWantlistEnabled() && capabilities.wantlist;
   const { setLiked, setWanted } = useLibraryActions();
-  const playlists = useOwnPlaylists();
+  const playlists = useOwnPlaylists(capabilities.playlists);
   const addToPlaylist = useAddToPlaylist();
   const openPage = useOpenPage();
   const { tab } = useNavigate();
@@ -79,7 +81,7 @@ export function AlbumPage({ id }: { id: string }) {
   const lookingUp = !album.isPlaceholderData && awaitsTrackList(data);
   const overdue = useOverdue(lookingUp, id);
   const similar = useSimilarMix({ type: 'album', id }, {
-    enabled: Boolean(data && !album.isPlaceholderData && !offline && albumMixAvailable(data, viewer)),
+    enabled: Boolean(capabilities.similarAlbum && data && !album.isPlaceholderData && !offline && albumMixAvailable(data, viewer)),
   });
 
   if (!data) return <QueryPageState query={album} what="this album" />;
@@ -108,8 +110,8 @@ export function AlbumPage({ id }: { id: string }) {
     enqueue: placement => {
       if (actions.enqueue(tracks, placement)) reportQueued(data.title, placement);
     },
-    openSimilar: albumMixAvailable(data, viewer) ? () => openPage('songs', similarSongsId('album', data.id)) : undefined,
-    addToPlaylist: addRow,
+    openSimilar: capabilities.similarAlbum && albumMixAvailable(data, viewer) ? () => openPage('songs', similarSongsId('album', data.id)) : undefined,
+    addToPlaylist: capabilities.playlists ? addRow : undefined,
     setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => openPage('artist', data.artists[index]!.id),
   // Play, Shuffle and the heart have buttons of their own.
@@ -124,7 +126,7 @@ export function AlbumPage({ id }: { id: string }) {
   };
   // Which format plays by default, as on the phone; only from the server's answer, and online.
   const versionFailed = versionFailures.failures.has('version');
-  const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, pick => {
+  const versions = capabilities.formatPicker && !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, pick => {
     versionFailures.drop('version');
     versionPicks.run('version', () => pickVersion('album', data.id, pick).catch(() => versionFailures.fail('version', true)));
   }, {
@@ -135,10 +137,10 @@ export function AlbumPage({ id }: { id: string }) {
     ...formatOrder,
   });
   // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
-  const format = album.isPlaceholderData ? null : albumFormat(data, formatOrder);
+  const format = !capabilities.formatPicker || album.isPlaceholderData ? null : albumFormat(data, formatOrder);
   const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, format?.label, albumNote(data, viewer)].filter(Boolean).join(' · ');
   const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
-  const similarTracks = similar.data ? similarShown(similar.data, data.id) : [];
+  const similarTracks = capabilities.similarAlbum && similar.data ? similarShown(similar.data, data.id) : [];
 
   return <Page backdrop={data.artwork ?? null} top={tv.pushedTop}>
     <View style={styles.top}>
@@ -242,12 +244,12 @@ const styles = StyleSheet.create({
   title: { ...type.largeTitle, fontSize: 64, color: artworkInk.text },
   artist: { ...type.title2, fontWeight: '500', color: artworkInk.secondary, marginTop: 4 },
   facts: { ...type.callout, color: artworkInk.secondary, marginTop: 14 },
-  buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 36 },
+  buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 24 },
   spacer: { flex: 1 },
   failure: { ...type.callout, color: colors.danger, marginTop: -16, marginBottom: 24 },
   status: { ...type.callout, color: artworkInk.secondary, marginTop: -16, marginBottom: 24 },
   tracks: { marginHorizontal: -30 },
-  disc: { ...type.headline, color: artworkInk.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
+  disc: { ...type.headline, color: artworkInk.secondary, marginTop: 20, marginBottom: 14, marginHorizontal: 30 },
   note: { ...type.body, color: artworkInk.secondary, marginTop: 20 },
   missing: { alignItems: 'flex-start', marginTop: 10 },
   missingTitle: { ...type.title3, color: artworkInk.text },

@@ -6,9 +6,10 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import { useAccount, useSignedInApi } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
-import { useAlbumPlayer, usePinCollection } from '../library/collectionActions';
+import { useAlbumPlayer, useCollectionPlayer, usePinCollection } from '../library/collectionActions';
 import type { RowAction } from '../library/BrowseControls';
-import { collectionActions } from '../library/collectionMenu';
+import { useCapabilities } from '../library/capabilities';
+import { useMixCommands } from '../library/useMixCommands';
 import type { Collection } from '../library/shared';
 import { usePlaylistActions } from '../data/library';
 import { useAllPlaylists } from '../data/queries';
@@ -18,7 +19,7 @@ import { trackActionKey, useTrackActions, type TrackActionOptions } from '../lib
 import { playbackStatus } from '../player/usePlaybackStatus';
 import { focusClock } from './Focusable';
 import type { MenuAction } from './Menu';
-import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, tileMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 export { choicesMenu, chosenOption, chosenPlaylist, playlistSubmenu, rowMenu };
 
@@ -119,7 +120,12 @@ export function useAddToPlaylist() {
   const playlists = usePlaylistActions();
   return (playlist: PlaylistSummary, tracks: readonly TrackSummary[], what: string) => {
     playlists.add(playlist, tracks).then(
-      result => playbackStatus.report({ message: result.skipped ? `“${playlist.name}” already has ${what}` : `Added ${what} to “${playlist.name}”` }),
+      ({ added, skipped }) => {
+        const message = added === 0 ? `“${playlist.name}” already has ${what}`
+          : skipped ? `Added ${added} new ${added === 1 ? 'song' : 'songs'} to “${playlist.name}”`
+          : `Added ${what} to “${playlist.name}”`;
+        playbackStatus.report({ message });
+      },
       () => playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` }),
     );
   };
@@ -166,42 +172,47 @@ export function useTrackMenu(
 }
 
 /**
- * The menu of a tile: an album's (play, queue, similar songs, a playlist, its artists) or Open for anything
- * else, as on the phone, with the playlists as a submenu. Playlists are passed by the focused tile so
- * hydrating them does not change the function identity or re-render unfocused tiles.
+ * Tile playback and queue actions use the phone's loaders. Only the focused tile subscribes
+ * to the playlists, so hydrating the album submenu leaves the other tiles alone.
  */
 export function useCollectionMenu() {
   const router = useRouter();
   const { offline } = useRealtime();
   const viewer = useViewer();
+  const capabilities = useCapabilities();
   const albumPlayer = useAlbumPlayer();
+  const player = useCollectionPlayer();
+  const mixCommands = useMixCommands();
+  const open = useOpenPage();
   const pin = usePinCollection();
   const add = useAddToPlaylist();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
-  // The commands are read when they run, so the function changes only when what the menus show
-  // does, and tiles that take it stay memoized.
-  const live = useRef({ router, albumPlayer, pin, add, api, queryClient });
-  live.current = { router, albumPlayer, pin, add, api, queryClient };
-  return useCallback((item: Collection, playlists: readonly PlaylistSummary[] = noPlaylists): { actions: MenuAction[]; onAction: (id: string) => void } => {
-    const rows = collectionActions(item, { offline, viewer }, {
+  // Read commands when they run. A pending request need not redraw all the tiles.
+  const current = { router, albumPlayer, player, mixCommands, open, pin, add, api, queryClient };
+  const live = useRef(current);
+  live.current = current;
+  return useCallback((item: Collection, playlists: readonly PlaylistSummary[] = noPlaylists) => {
+    const play = (collection: Collection, shuffle: boolean) => live.current.player.play(collection, shuffle);
+    return tileMenu(item, { offline, viewer, ...capabilities }, {
       playAlbum: (albumId, shuffle) => live.current.albumPlayer.play(albumId, shuffle),
       enqueueAlbum: (collection, placement) => live.current.albumPlayer.enqueue(collection.key, collection.title, placement),
       addAlbumToPlaylist: () => undefined,
       open: href => live.current.router.push(href),
       pin: (collection, pinned) => live.current.pin(collection, pinned),
-    });
-    // The playlists submenu stands in for the album's Add to playlist row.
-    const addRow = rows.find(row => row.icon === 'text.badge.plus');
-    return {
-      actions: rowMenu(rows, playlists, addRow?.onPress),
-      onAction: id => {
-        const playlist = chosenPlaylist(id, playlists);
-        if (playlist) return addAlbum(item, playlist, live.current);
-        rows[Number(id)]?.onPress();
+      quick: { play, enqueue: (collection, placement) => live.current.player.enqueue(collection, placement) },
+      mix: {
+        play,
+        actions: collection => {
+          const mix = { id: collection.key, name: collection.title };
+          return {
+            refresh: () => live.current.mixCommands.refresh(mix),
+            snapshot: () => live.current.mixCommands.snapshot(mix, id => live.current.open('playlist', id)),
+          };
+        },
       },
-    };
-  }, [offline, viewer]);
+    }, playlists, playlist => addAlbum(item, playlist, live.current));
+  }, [capabilities, offline, viewer]);
 }
 
 /** Adds every song of an album to a playlist, loading the album when it is not cached. */

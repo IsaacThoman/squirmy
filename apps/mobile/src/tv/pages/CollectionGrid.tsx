@@ -35,18 +35,14 @@ export function CollectionGrid({ items, columns, size, gap = tv.tileGap, header,
   const dim = useCollectionDim();
   const { height } = useWindowDimensions();
   const rows = useMemo(() => chunk(items.map(dim), columns), [items, dim, columns]);
-  // The first row is drawn again when it scrolls back into the list's window: only the grid's first focus goes to it.
-  const first = useFirstFocus();
-  const preferFirst = Boolean(focusFirst) && first.preferred;
   const renderRow = useCallback(({ item: row, index }: { item: Collection[]; index: number }) => <View style={[styles.row, { gap }]}>
-    {row.map((item, at) => <CollectionLockup key={item.key} item={item} size={size} menu={menu} hasTVPreferredFocus={preferFirst && index === 0 && at === 0} />)}
-  </View>, [preferFirst, gap, menu, size]);
+    {row.map((item, at) => <CollectionLockup key={item.key} item={item} size={size} menu={menu} hasTVPreferredFocus={focusFirst && index === 0 && at === 0} />)}
+  </View>, [focusFirst, gap, menu, size]);
   // On the TV a vertical list sits in a focus guide of no size of its own, so it is given the screen's height rather than flex.
   return <FlatList
     data={rows}
     renderItem={renderRow}
     keyExtractor={rowKey}
-    onFocusCapture={first.onFocusCapture}
     ListHeaderComponent={header ?? undefined}
     ListFooterComponent={footer ?? undefined}
     onEndReached={onEndReached}
@@ -75,21 +71,23 @@ export function GridPage({ title, detail, lead, items, state, onEndReached, load
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
   /** Under the title, before the tiles: a shelf, which reaches the screen's edges. */
-  lead?: ReactElement | null;
+  lead?: (preferred: boolean) => ReactElement;
   items: readonly Collection[];
   /** In place of the tiles: loading, or what to say when there are none. */
   state?: ReactElement | null;
   onEndReached?: () => void;
   loadingMore?: boolean;
 }) {
-  return <View style={styles.page}>
+  // The lead and grid share one initial focus, even if they load in a different order.
+  const first = useFirstFocus();
+  return <View style={styles.page} onFocusCapture={first.onFocusCapture}>
     <Backdrop />
-    <CollectionGrid items={items} columns={gridColumns} size={gridTile} focusFirst onEndReached={onEndReached}
+    <CollectionGrid items={items} columns={gridColumns} size={gridTile} focusFirst={!lead && first.preferred} onEndReached={onEndReached}
       contentStyle={styles.pageContent}
-      header={<View style={styles.header}>
+      header={<View style={[styles.header, lead && styles.afterLead]}>
         {detail ? <Text style={styles.detail} numberOfLines={1}>{detail}</Text> : null}
         <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title}</Text>
-        {lead ? <View style={styles.lead}>{lead}</View> : null}
+        {lead ? <View style={styles.lead}>{lead(first.preferred)}</View> : null}
         {state}
       </View>}
       footer={<MoreSpinner loading={loadingMore} />} />
@@ -109,6 +107,7 @@ const styles = StyleSheet.create({
   end: { height: 1 },
   pageContent: { paddingHorizontal: tv.gutter, paddingTop: tv.pushedTop, paddingBottom: 120 },
   header: { marginBottom: 44 },
+  afterLead: { marginBottom: 30 },
   detail: { ...type.title3, color: colors.secondary },
   title: { ...type.title1 },
   lead: { marginHorizontal: -tv.gutter, marginTop: 44 },

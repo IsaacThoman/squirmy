@@ -1,11 +1,14 @@
 import type { SessionMoveResult } from '@squirmy/client-core';
 import type { DeviceInfo } from '@squirmy/contracts';
+import MaskedViewClass from '@react-native-masked-view/masked-view';
 import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentRef, type ComponentType, type ReactElement, type Ref } from 'react';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, View, type ViewProps } from 'react-native';
 import NowPlaying from '../../../modules/now-playing';
 import { useTrack } from '../../data/library';
+import { announce } from '../../inlineFeedback';
 import { usePlaybackState } from '../../playback';
 import { useAudioRoute } from '../../player/useAudioRoute';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring, moveFailure, separateRows } from '../../player/detach';
@@ -17,6 +20,9 @@ import { colors, type } from '../theme';
 import { useMenuKey } from './useMenuKey';
 
 const panelWidth = 760;
+// The same native mask as the phone's queue. Let partial rows fade under the fixed header.
+const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
+type RowRef = ComponentRef<typeof Pressable> & { requestTVFocus?: () => void };
 
 /**
  * Where the music plays, in a glass panel at the side of the screen as the system's own audio
@@ -31,6 +37,21 @@ export function DevicesScreen() {
   const route = useAudioRoute();
   const [moving, setMoving] = useState<'detach' | 'attach' | 'bring' | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const openingPicker = useRef(false);
+  const showPicker = async () => {
+    if (!NowPlaying || openingPicker.current) return;
+    openingPicker.current = true;
+    setFailure(null);
+    try {
+      await NowPlaying.showRoutePicker();
+    } catch {
+      const message = 'Couldn’t open AirPlay and Bluetooth. Try again.';
+      setFailure(message);
+      announce(message);
+    } finally {
+      openingPicker.current = false;
+    }
+  };
   const router = useRouter();
   // Menu closes the panel, back to Now Playing.
   useMenuKey(useIsFocused(), () => { if (router.canGoBack()) router.back(); });
@@ -39,7 +60,15 @@ export function DevicesScreen() {
     Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
   }, [appear]);
   // The panel turns to the other way of playing: what failed in the last one no longer applies.
-  useEffect(() => setFailure(null), [detached]);
+  const preferredRow = useRef<RowRef>(null);
+  const previousDetached = useRef(detached);
+  useEffect(() => {
+    if (previousDetached.current === detached) return;
+    previousDetached.current = detached;
+    setFailure(null);
+    const frame = requestAnimationFrame(() => preferredRow.current?.requestTVFocus?.());
+    return () => cancelAnimationFrame(frame);
+  }, [detached]);
   const online = connection === 'online';
   const separate = allDevices.filter(device => device.detached && device.id !== thisDeviceId);
   const move = (run: () => Promise<SessionMoveResult>, kind: 'detach' | 'attach' | 'bring') => {
@@ -64,84 +93,93 @@ export function DevicesScreen() {
     <Animated.View style={[styles.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
       <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
       <View style={styles.wash} />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <View style={styles.header}>
         <Text accessibilityRole="header" style={styles.title}>{header.title}</Text>
         <Text numberOfLines={2} style={styles.subtitle}>{header.subtitle}</Text>
-        <View style={styles.rows}>
-          {detached ? <>
-            <Row title="Rejoin your other devices" subtitle="This Apple TV’s queue is cleared." icon="arrow.uturn.backward"
-              busy={moving === 'attach'} disabled={!online} preferred onPress={() => move(() => actions.attach(), 'attach')} />
-            {hasQueueToBring(session, queue) && <Row title="Bring this queue with me" icon="arrow.triangle.merge"
-              subtitle="Your other devices switch to what’s playing here" busy={moving === 'bring'} disabled={!online}
-              onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
-          </> : <>
-            {devices.map(device => <Row key={device.id || 'this'} title={device.name} subtitle={device.subtitle} icon={device.icon}
-              active={device.active} preferred={device === preferred}
-              disabled={!device.id || !device.canPlay || Boolean(device.reconnecting) || (!online && !device.active)}
-              onPress={() => { if (!device.active) actions.transfer(device.id); }} />)}
-            {canDetach && <Row title="Play separately on this Apple TV" subtitle="Your other devices keep their own queue."
-              icon={DETACHED_SYMBOL} busy={moving === 'detach'} disabled={!online} onPress={() => move(() => actions.detach(), 'detach')} />}
+      </View>
+      <MaskedView style={styles.scroll} maskElement={listEdges}>
+        <ScrollView key={detached ? 'separate' : 'shared'} contentContainerStyle={styles.content}>
+          <View style={styles.rows}>
+            {detached ? <>
+              <Row title="Rejoin your other devices" subtitle="This Apple TV’s queue is cleared" icon="arrow.uturn.backward"
+                busy={moving === 'attach'} disabled={!online} ref={preferredRow} onPress={() => move(() => actions.attach(), 'attach')} />
+              {hasQueueToBring(session, queue) && <Row title="Bring this queue with me" icon="arrow.triangle.merge"
+                subtitle="Your other devices switch to what’s playing here" busy={moving === 'bring'} disabled={!online}
+                onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
+            </> : <>
+              {devices.map(device => <Row key={device.id || 'this'} title={device.name} subtitle={device.subtitle} icon={device.icon}
+                active={device.active} ref={device === preferred ? preferredRow : undefined}
+                disabled={!device.id || !device.canPlay || Boolean(device.reconnecting) || (!online && !device.active)}
+                onPress={() => { if (!device.active) actions.transfer(device.id); }} />)}
+              {canDetach && <Row title="Play separately on this Apple TV" subtitle="Your other devices keep their own queue"
+                icon={DETACHED_SYMBOL} busy={moving === 'detach'} disabled={!online} onPress={() => move(() => actions.detach(), 'detach')} />}
+            </>}
+          </View>
+          {/* Squirmy's list chooses which device plays; AirPlay chooses where this Apple TV's sound goes. */}
+          {output.isThisDevice && !output.reconnecting && NowPlaying && <View style={styles.airplay}>
+            <View style={styles.airplayRows}>
+              <Row title="AirPlay and Bluetooth" icon={route?.icon ?? 'airplay.audio'}
+                subtitle={route ? `Playing through ${route.name}` : 'Choose speakers or headphones for this Apple TV’s sound'}
+                onPress={() => void showPicker()} />
+            </View>
+          </View>}
+          {remoteVolume && <View style={styles.volume}>
+            <View style={styles.volumeWords}>
+              <Text style={styles.rowTitle}>Volume</Text>
+              <Text numberOfLines={1} style={styles.rowSubtitle}>{output.name}</Text>
+            </View>
+            <Button icon="speaker.minus.fill" accessibilityLabel={`Lower the volume on ${output.name}`}
+              onPress={() => actions.setVolume(output.id, volume - 0.1)} />
+            <Text style={styles.percent}>{`${Math.round(volume * 100)}%`}</Text>
+            <Button icon="speaker.plus.fill" accessibilityLabel={`Raise the volume on ${output.name}`}
+              onPress={() => actions.setVolume(output.id, volume + 0.1)} />
+          </View>}
+          {failure && <Text accessibilityRole="alert" style={styles.failure}>{failure}</Text>}
+          {!online && <Text style={styles.note}>Connect to your server to switch playback devices.</Text>}
+          {separate.length > 0 && <>
+            <Text accessibilityRole="header" style={styles.section}>Playing separately</Text>
+            {separate.map(device => <SeparateDevice key={device.id} device={device} />)}
           </>}
-        </View>
-        {/* Squirmy's list chooses which device plays; AirPlay chooses where this Apple TV's sound goes. */}
-        {output.isThisDevice && !output.reconnecting && NowPlaying && <View style={styles.airplay}>
-          <View style={styles.airplayRows}>
-            <Row title="AirPlay and Bluetooth" icon={route?.icon ?? 'airplay.audio'}
-              subtitle={route ? `Playing through ${route.name}` : 'Choose speakers or headphones for this Apple TV’s sound'}
-              onPress={() => void Promise.resolve(NowPlaying?.showRoutePicker()).catch(() => undefined)} />
-          </View>
-        </View>}
-        {remoteVolume && <View style={styles.volume}>
-          <View style={styles.volumeWords}>
-            <Text style={styles.rowTitle}>Volume</Text>
-            <Text numberOfLines={1} style={styles.rowSubtitle}>{output.name}</Text>
-          </View>
-          <Button icon="speaker.minus.fill" accessibilityLabel={`Lower the volume on ${output.name}`}
-            onPress={() => actions.setVolume(output.id, volume - 0.1)} />
-          <Text style={styles.percent}>{`${Math.round(volume * 100)}%`}</Text>
-          <Button icon="speaker.plus.fill" accessibilityLabel={`Raise the volume on ${output.name}`}
-            onPress={() => actions.setVolume(output.id, volume + 0.1)} />
-        </View>}
-        {failure && <Text accessibilityRole="alert" style={styles.failure}>{failure}</Text>}
-        {!online && <Text style={styles.note}>Connect to your server to switch playback devices.</Text>}
-        {separate.length > 0 && <>
-          <Text accessibilityRole="header" style={styles.section}>Playing separately</Text>
-          {separate.map(device => <SeparateDevice key={device.id} device={device} />)}
-        </>}
-      </ScrollView>
+        </ScrollView>
+      </MaskedView>
     </Animated.View>
   </View>;
 }
 
-function Row({ title, subtitle, icon, active, busy, disabled, preferred, onPress }: {
+function Row({ title, subtitle, icon, active, busy, disabled, ref, onPress }: {
   title: string;
   subtitle?: string;
   icon: string;
   active?: boolean;
   busy?: boolean;
   disabled?: boolean;
-  preferred?: boolean;
+  ref?: Ref<RowRef>;
   onPress: () => void;
 }) {
+  // Keep a focus destination even when every device is offline.
   return <Focusable
     accessibilityLabel={[title, subtitle, active ? 'Selected' : null].filter(Boolean).join(', ')}
     accessibilityState={{ selected: active, disabled, busy }}
     onPress={disabled || busy ? undefined : onPress}
-    hasTVPreferredFocus={preferred}
-    scale={1.03}
-    liftStyle={({ focused }) => [styles.row, focused && styles.rowFocused]}
+    ref={ref}
+    hasTVPreferredFocus={Boolean(ref)}
+    scale={disabled ? 1 : 1.03}
+    shadow={!disabled}
+    liftStyle={({ focused }) => [styles.row, focused && (disabled ? styles.rowUnavailable : styles.rowFocused)]}
   >
     {({ focused }) => {
-      const ink = focused ? colors.onFocused : disabled ? colors.tertiary : colors.text;
+      const highlighted = focused && !disabled;
+      const ink = disabled ? colors.tertiary : highlighted ? colors.onFocused : colors.text;
+      const selected = active && !focused && !disabled;
       return <>
-        <View style={[styles.icon, focused && styles.iconFocused, active && !focused && styles.iconActive]}>
-          <Icon name={icon} size={34} color={active && !focused ? colors.onFocused : ink} />
+        <View style={[styles.icon, highlighted && styles.iconFocused, selected && styles.iconActive]}>
+          <Icon name={icon} size={34} color={selected ? colors.onFocused : ink} />
         </View>
         <View style={styles.words}>
           <Text numberOfLines={1} style={[styles.rowTitle, { color: ink }]}>{title}</Text>
-          {subtitle ? <Text numberOfLines={2} style={[styles.rowSubtitle, focused && styles.rowSubtitleFocused]}>{busy ? 'One moment…' : subtitle}</Text> : null}
+          {subtitle ? <Text numberOfLines={2} style={[styles.rowSubtitle, highlighted && styles.rowSubtitleFocused]}>{busy ? 'One moment…' : subtitle}</Text> : null}
         </View>
-        {active && <Icon name="checkmark" size={30} color={focused ? colors.onFocused : colors.accent} />}
+        {active && <Icon name="checkmark" size={30} color={selected ? colors.accent : ink} />}
       </>;
     }}
   </Focusable>;
@@ -166,14 +204,17 @@ const styles = StyleSheet.create({
   panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
   // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
   wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
-  content: { padding: 44, paddingBottom: 60 },
+  header: { paddingHorizontal: 44, paddingTop: 44, paddingBottom: 16 },
+  scroll: { flex: 1, marginBottom: 24 },
+  content: { paddingHorizontal: 44, paddingTop: 24, paddingBottom: 36 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
-  rows: { marginTop: 34, marginHorizontal: -20, gap: 6 },
+  rows: { marginHorizontal: -20, gap: 6 },
   airplay: { marginTop: 24, paddingTop: 18, borderTopWidth: 1, borderColor: colors.hairline },
   airplayRows: { marginHorizontal: -20 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 20, paddingVertical: 16, borderRadius: 22 },
   rowFocused: { backgroundColor: colors.focused },
+  rowUnavailable: { backgroundColor: colors.platterStrong },
   icon: { width: 68, height: 68, borderRadius: 34, backgroundColor: colors.platter, alignItems: 'center', justifyContent: 'center' },
   iconFocused: { backgroundColor: 'rgba(0,0,0,0.08)' },
   iconActive: { backgroundColor: colors.accent },
@@ -189,3 +230,6 @@ const styles = StyleSheet.create({
   section: { ...type.headline, color: colors.secondary, marginTop: 40, marginBottom: 12 },
   separate: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingVertical: 12 },
 });
+
+const listEdges = <LinearGradient style={StyleSheet.absoluteFill} colors={['transparent', '#000', '#000', 'transparent']}
+  locations={[0, 0.03, 0.96, 1]} />;

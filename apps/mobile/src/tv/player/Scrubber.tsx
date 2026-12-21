@@ -1,5 +1,5 @@
 import { formatDuration, formatRemaining } from '@squirmy/client-core';
-import { memo, useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { Animated, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
 import { useCurrentDurationMs, useCurrentEntryId, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
@@ -14,8 +14,11 @@ const barHeight = 14;
 const restingScale = 0.3;
 const timeWidth = 120;
 
+export type ScrubberRef = { requestTVFocus(): void };
+
 type Props = {
-  /** False while the controls are faded away: the first press only brings them back. */
+  ref?: Ref<ScrubberRef>;
+  /** False while the scrubber is faded away: the first press only brings them back. */
   awake: () => boolean;
   disabled?: boolean;
   /** Ticks only while Now Playing is on screen. */
@@ -29,7 +32,7 @@ type Props = {
  * seconds a press (thirty while held), and playback follows once the presses stop; select plays
  * and pauses, as in the system's players.
  */
-export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPreferredFocus }: Props) {
+export const Scrubber = memo(function Scrubber({ ref, awake, disabled, live, hasTVPreferredFocus }: Props) {
   const position = usePositionEvery(250, live);
   const duration = useCurrentDurationMs();
   const entryId = useCurrentEntryId();
@@ -38,6 +41,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
   // Release preferred focus once placed so 4 Hz position updates do not pull focus back from other controls or the sidebar.
   const [placed, setPlaced] = useState(false);
   const hit = useRef<ComponentRef<typeof Pressable> & { requestTVFocus?: () => void }>(null);
+  useImperativeHandle(ref, () => ({ requestTVFocus: () => hit.current?.requestTVFocus?.() }), []);
   // Where the remote has moved the playhead, before playback seeks there.
   const [preview, setPreview] = useState<number | null>(null);
   // Where playback was sent, shown until it reports a position near it.

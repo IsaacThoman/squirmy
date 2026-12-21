@@ -58,8 +58,8 @@ export function useRemoveAccount(onRemoved?: () => void): (account: AccountChoic
     const title = accountTitle(account);
     confirm(
       `Remove ${title} from this ${device}?`,
-      `This ${device} forgets ${title} on ${account.server.name}, with its downloads, streaming cache and saved library. You can sign in again at any time.`,
-      'Remove Account',
+      `This ${device} forgets ${title} on ${account.server.name}, with its ${Platform.isTV ? '' : 'downloads, '}streaming cache and saved library. You can sign in again at any time.`,
+      Platform.isTV ? 'Remove Profile' : 'Remove Account',
       () => {
         if (!Platform.isTV) removeAccountDownloads(account.key, downloadFiles().remove);
         if (cache) cache.forgetAccount(account.key);

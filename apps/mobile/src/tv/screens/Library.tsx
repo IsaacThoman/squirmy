@@ -1,9 +1,11 @@
 import type { AlbumSummary, LibraryItem, LibrarySort, TrackSummary } from '@squirmy/contracts';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactElement, type ReactNode } from 'react';
+import { ActivityIndicator, FlatList, type Pressable, ScrollView, StyleSheet, Text, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import type { Api } from '../../account/AccountProvider';
 import { useAllLikedMixes, useAllPlaylists, useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylistFolders, useServerAlbums } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { useCapabilities } from '../../library/capabilities';
 import { playAllFailure } from '../../library/failures';
 import { emptyServer } from '../../library/libraryEmpty';
 import { pageHref, type Page } from '../../library/links';
@@ -15,12 +17,12 @@ import { sortOptions, type SortName } from '../../library/sorting';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
-import { Button, SystemButton } from '../Button';
+import { SystemButton } from '../Button';
 import { Focusable } from '../Focusable';
 import { useEnsureOwnPlaylists } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop, InlineFailure } from '../Page';
-import { TabRoot } from '../Sidebar';
+import { TabRoot, useSidebarChrome } from '../Sidebar';
 import { SongRow } from '../SongRow';
 import { colors, tv, type } from '../theme';
 import { CollectionGrid, MoreSpinner } from '../pages/CollectionGrid';
@@ -29,7 +31,11 @@ import {
 } from './libraryCategories';
 
 /** Where the categories and the page beside them begin, under the sidebar's pill. */
-const top = 150;
+const top = tv.top;
+// Clip below the pill, with room around the first row for its focus lift.
+const railInset = 24;
+const fadeHeight = 44;
+const railTop = top - fadeHeight - 6;
 const listLeft = 50;
 const listWidth = 330;
 const contentLeft = 440;
@@ -50,39 +56,31 @@ const selectDelayMs = 220;
  */
 export function LibraryScreen() {
   useEnsureOwnPlaylists();
+  const { customMixes } = useCapabilities();
   const [selected, setSelected] = useState<CategoryId>('all');
   const [chosen, setChosen] = useState<Partial<Record<CategoryId, SortName>>>({});
   const genres = useGenres();
   const genreItems = useMemo(() => (genres.data ?? []).slice(0, genreLimit).map(genre => genreCategory(genre.name)), [genres.data]);
-  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (pending.current) clearTimeout(pending.current); }, []);
-  const focusCategory = useCallback((id: CategoryId) => {
-    if (pending.current) clearTimeout(pending.current);
-    pending.current = setTimeout(() => setSelected(id), selectDelayMs);
-  }, []);
-  const choose = useCallback((id: CategoryId) => {
-    if (pending.current) clearTimeout(pending.current);
-    setSelected(id);
-  }, []);
-  // Only the first render asks for focus, so the page opens on the category it shows.
-  const [initial] = useState(selected);
-  const all = [...categories, serverCategory, ...genreItems];
+  const [destination, setDestination] = useState<ComponentRef<typeof Pressable> | null>(null);
+  const visible = customMixes ? categories : categories.filter(item => item.id !== 'mixes');
+  const all = [...visible, serverCategory, ...genreItems];
   const category = all.find(item => item.id === selected) ?? categories[0]!;
   const sort = categorySort(category.id, chosen[category.id]);
   const setSort = (name: SortName) => setChosen(current => ({ ...current, [category.id]: name }));
 
   const row = (item: Category) => <CategoryRow key={item.id} category={item} selected={item.id === category.id}
-    preferred={item.id === initial} onFocus={focusCategory} onPress={choose} />;
+    onSelectedRef={setDestination} onPress={setSelected} />;
   return <TabRoot><View style={styles.page}>
     <Backdrop />
-    <TVFocusGuideView autoFocus style={styles.categories}>
+    <TVFocusGuideView autoFocus destinations={destination ? [destination] : undefined} style={styles.categories}>
       <ScrollView style={styles.visible} contentContainerStyle={styles.categoryList} showsVerticalScrollIndicator={false}>
-        {categories.map(row)}
+        {visible.map(row)}
         <View style={styles.divider} />
         {row(serverCategory)}
         {genreItems.length > 0 && <Text style={styles.groupTitle}>Genres</Text>}
         {genreItems.map(row)}
       </ScrollView>
+      <LinearGradient pointerEvents="none" colors={[colors.background, colors.background, 'transparent']} locations={[0, 0.25, 1]} style={styles.categoryFade} />
     </TVFocusGuideView>
     {/* Right from any category enters the page beside it, at what was focused there last, whatever the rows' heights. */}
     <TVFocusGuideView autoFocus style={styles.content}>
@@ -92,12 +90,30 @@ export function LibraryScreen() {
   </View></TabRoot>;
 }
 
-function CategoryRow({ category, selected, preferred, onFocus, onPress }: {
-  category: Category; selected: boolean; preferred: boolean; onFocus: (id: CategoryId) => void; onPress: (id: CategoryId) => void;
+function CategoryRow({ category, selected, onSelectedRef, onPress }: {
+  category: Category; selected: boolean; onSelectedRef: (node: ComponentRef<typeof Pressable>) => void; onPress: (id: CategoryId) => void;
 }) {
   const genre = genreOf(category.id) !== null;
+  const chrome = useSidebarChrome();
+  const suspended = chrome?.isOpen || chrome?.settling;
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancel = useCallback(() => {
+    if (pending.current !== null) clearTimeout(pending.current);
+    pending.current = null;
+  }, []);
+  // Focus can pass through All while the sidebar gives it back to the page.
+  useEffect(() => cancel, [cancel, suspended]);
+  const choose = () => {
+    cancel();
+    onPress(category.id);
+  };
+  const focus = () => {
+    cancel();
+    if (!selected && !suspended) pending.current = setTimeout(choose, selectDelayMs);
+  };
   return <Focusable accessibilityRole="button" accessibilityLabel={category.title} accessibilityState={{ selected }}
-    hasTVPreferredFocus={preferred} scale={1.04} onFocus={() => onFocus(category.id)} onPress={() => onPress(category.id)}
+    ref={node => { if (selected && node) onSelectedRef(node); }}
+    hasTVPreferredFocus={selected} scale={1.04} onFocus={focus} onBlur={cancel} onPress={choose}
     liftStyle={({ focused }) => [styles.category, selected && styles.categorySelected, focused && styles.categoryFocused]}>
     {({ focused }) => <>
       {!genre && <View style={styles.categoryIcon}><Icon name={category.icon} size={30} color={focused ? colors.onFocused : selected ? colors.text : colors.secondary} /></View>}
@@ -154,23 +170,25 @@ function AllContent({ category, sort, onSort }: ContentProps) {
  */
 function PlaylistsContent({ category, sort, onSort }: ContentProps) {
   const list = useAllPlaylists();
-  const folders = usePlaylistFolders(true);
+  const { playlistFolders } = useCapabilities();
+  const folders = usePlaylistFolders(playlistFolders);
+  const availableFolders = playlistFolders ? folders.data : undefined;
   // The Library's own list says which playlists are pinned; All has it already.
   const library = useLibraryItems(sortOptions[defaultCategorySort('all')]);
   const [folderId, setFolderId] = useState<string | null>(null);
-  const folder = folders.data?.find(item => item.id === folderId);
+  const folder = availableFolders?.find(item => item.id === folderId);
   const pins = useMemo(() => new Set(library.items.flatMap(item => !item.pinned ? []
     : item.kind === 'liked' ? [likedCollection(link).key] : item.kind === 'playlist' ? [item.playlist.id] : [])), [library.items]);
   const items = useMemo(() => {
-    const shown = playlistsShown(list.items, { folder, folders: folders.data, searching: false }).map(playlist => playlistCollection(playlist, link));
+    const shown = playlistsShown(list.items, { folder, folders: availableFolders, searching: false }).map(playlist => playlistCollection(playlist, link));
     return pinnedFirst(folder ? shown : [likedCollection(link), recentCollection(link), ...shown], pins);
-  }, [folder, folders.data, list.items, pins]);
-  const shownFolders = folder ? [] : folders.data ?? [];
-  return <Grid category={category} title={folder?.name} detail={countLabel(folder ? items.length : list.items.length, !list.hasNextPage, 'playlist')}
+  }, [availableFolders, folder, list.items, pins]);
+  const shownFolders = folder ? [] : availableFolders ?? [];
+  return <Grid category={category} title={folder?.name} detail={countLabel(items.length, !list.hasNextPage, 'playlist')}
     sort={sort} onSort={onSort} list={list} items={items}
-    buttons={folder && <Button label="All folders" icon="chevron.left" onPress={() => setFolderId(null)} />}
+    buttons={folder && <SystemButton label="All folders" icon="chevron.left" onPress={() => setFolderId(null)} />}
     extra={shownFolders.length > 0 && <View style={styles.folders}>
-      {shownFolders.map(item => <Button key={item.id} label={item.name} icon="folder" accessibilityLabel={`Open folder ${item.name}`} onPress={() => setFolderId(item.id)} />)}
+      {shownFolders.map(item => <SystemButton key={item.id} label={item.name} icon="folder" accessibilityLabel={`Open folder ${item.name}`} onPress={() => setFolderId(item.id)} />)}
     </View>}
     empty={folder && <Empty icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />} />;
 }
@@ -267,12 +285,12 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
     showsVerticalScrollIndicator={false}
     // A vertical list on the TV sits in a focus guide of no size of its own: it is given the screen's height.
     style={[styles.visible, { height }]}
-    contentContainerStyle={[styles.listContent, styles.songs]}
+    contentContainerStyle={styles.listContent}
     ListHeaderComponent={<View style={styles.songsHeader}>
       <Header category={category} detail={list.data ? countLabel(list.items.length, !list.hasNextPage, 'song') : undefined} sort={sort} onSort={onSort}
         buttons={list.items.length > 0 && <>
-          <SystemButton label={playAll.busy === 'play' ? 'Loading…' : 'Play'} icon="play.fill" disabled={!playable} onPress={() => play(false)} />
-          <SystemButton label={playAll.busy === 'shuffle' ? 'Loading…' : 'Shuffle'} icon="shuffle" disabled={!playable} onPress={() => play(true)} />
+          <SystemButton label={playAll.busy === 'play' ? 'Loading…' : 'Play'} icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
+          <SystemButton accessibilityLabel={playAll.busy === 'shuffle' ? 'Loading…' : 'Shuffle'} icon="shuffle" disabled={!playable} onPress={() => play(true)} />
         </>} />
       {playAll.failed && <Text style={styles.note}>{playAllFailure}</Text>}
       <ListState list={list} what={libraryWhat(category)} empty={list.data && !list.items.length
@@ -291,19 +309,19 @@ function Header({ category, title, detail, sort, onSort, buttons }: {
   category: Category; title?: string; detail?: string; sort: SortName; onSort: (name: SortName) => void; buttons?: ReactNode;
 }) {
   const sorts = categorySorts(category.id);
-  return <View style={styles.header}>
+  return <TVFocusGuideView autoFocus={Boolean(buttons) || sorts.length > 1} style={styles.header}>
     <View style={styles.headerWords}>
       <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title ?? category.title}</Text>
       <Text style={styles.detail} numberOfLines={1}>{detail ?? ' '}</Text>
     </View>
-    <TVFocusGuideView autoFocus style={styles.headerButtons}>
+    <View style={styles.headerButtons}>
       {buttons}
       {sorts.length > 1 && <SystemButton icon="arrow.up.arrow.down" accessibilityLabel={`Sort, ${sort}`} menu={{
         actions: sorts.map(name => ({ id: name, title: name, checked: name === sort })),
         onAction: id => onSort(id as SortName),
       }} />}
-    </TVFocusGuideView>
-  </View>;
+    </View>
+  </TVFocusGuideView>;
 }
 
 /** What a category's failure says could not load, in the phone's Library's words. */
@@ -330,8 +348,9 @@ function Empty({ icon, title, description, children }: { icon: string; title: st
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   visible: { overflow: 'visible' },
-  categories: { position: 'absolute', left: listLeft, top: 0, bottom: 0, width: listWidth },
-  categoryList: { paddingTop: top, paddingBottom: 80, gap: 4 },
+  categories: { position: 'absolute', left: listLeft - railInset, top: railTop, bottom: 0, width: listWidth + 2 * railInset, overflow: 'hidden' },
+  categoryList: { paddingHorizontal: railInset, paddingTop: top - railTop, paddingBottom: 80, gap: 4 },
+  categoryFade: { position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight },
   category: { flexDirection: 'row', alignItems: 'center', gap: 20, height: 72, borderRadius: 36, paddingHorizontal: 22 },
   categorySelected: { backgroundColor: colors.platterStrong },
   categoryFocused: { backgroundColor: colors.focused },
@@ -341,8 +360,7 @@ const styles = StyleSheet.create({
   groupTitle: { ...type.caption, color: colors.tertiary, marginTop: 22, marginBottom: 6, marginHorizontal: 22 },
   content: { position: 'absolute', left: contentLeft, right: 0, top: 0, bottom: 0 },
   listContent: { paddingTop: top, paddingBottom: 120, paddingRight: tv.gutter },
-  songs: { paddingLeft: 0 },
-  songsHeader: { marginHorizontal: 0 },
+  songsHeader: { paddingHorizontal: 16 },
   header: { flexDirection: 'row', alignItems: 'center', minHeight: 76, marginBottom: 40 },
   headerWords: { flex: 1 },
   title: { ...type.headline, fontSize: 31, fontWeight: '600' },
