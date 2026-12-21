@@ -84,14 +84,15 @@ describe('Now Playing output button actions', () => {
     expect(outputButtonActionsAvailable()).toBe(false);
   });
 
-  it('provides clear option labels and a device-specific footer note', async () => {
-    const { outputButtonActionOptions, outputButtonNote } = await import('./outputButtonActions');
+  it('provides clear option labels, section title, and a device-specific footer note', async () => {
+    const { outputButtonActionOptions, outputButtonNote, outputButtonSectionTitle } = await import('./outputButtonActions');
+    expect(outputButtonSectionTitle).toBe('Output Button');
     expect(outputButtonActionOptions).toEqual([
       { value: 'devices', label: 'Squirmy Playback Menu' },
       { value: 'airplay', label: 'AirPlay Menu' },
       { value: 'none', label: 'Do Nothing' },
     ]);
-    expect(outputButtonNote('iPhone')).toContain('between Lyrics and Queue on Now Playing');
+    expect(outputButtonNote('iPhone')).toContain('in the mini-player and on Now Playing');
     expect(outputButtonNote('iPhone')).toContain('while this iPhone plays');
     expect(outputButtonNote('iPad')).toContain('while this iPad plays');
   });

@@ -1,11 +1,12 @@
 import type { SessionMoveResult } from '@squirmy/client-core'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import { devices, thisDeviceId } from '@/fixtures/server'
 import { formatIdle } from '@/lib/format'
-import { nowPlayingOutput, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
+import { labelDevice, nowPlayingOutput, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
+import { installBridge } from '@/test/desktop'
 import { renderWithApp } from '@/test/render'
 import { DeviceList, NowPlayingDevices } from './Devices'
 import { PlayerBar } from './PlayerBar'
@@ -78,6 +79,34 @@ describe('Now Playing’s Devices button', () => {
     expect(move).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(trigger).toHaveFocus())
     expect(screen.queryByRole('dialog', { name: 'Playback devices' })).toBeNull()
+  })
+})
+
+describe('desktop playback devices', () => {
+  afterEach(() => { delete window.squirmyDesktop })
+
+  it('names this computer in the popover and keeps remote device names', async () => {
+    installBridge('darwin')
+    const local = { ...devices[0]!, kind: 'desktop' as const, name: 'Squirmy on macOS' }
+    const remote = devices[3]!
+    const { player: value } = player({ devices: [local, remote] })
+    expect(labelDevice(value.state, local)).toMatchObject({ name: 'This computer', relation: 'this' })
+    expect(labelDevice(value.state, remote)).toMatchObject({ name: remote.name, relation: 'other' })
+
+    renderWithApp(<NowPlayingDevices player={value} output={nowPlayingOutput(value.state)} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Devices' }))
+    const picker = within(screen.getByRole('dialog', { name: 'Playback devices' }))
+    expect(picker.getByText('Listening on').nextSibling).toHaveTextContent('This computer')
+    expect(picker.getByRole('slider', { name: 'This computer volume' })).toBeVisible()
+    expect(picker.getByRole('button', { name: /Play separately here/ })).toHaveTextContent('Music keeps playing here. Your other devices pause.')
+    expect(picker.queryByText(/this (browser|tab)/i)).toBeNull()
+  })
+
+  it('describes the separate queue when rejoining from desktop', () => {
+    installBridge()
+    renderWithApp(<DeviceList player={player({ detached: true, devices: [] }).player} />)
+    expect(screen.getByRole('slider', { name: 'This computer volume' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /Rejoin your other devices/ })).toHaveTextContent('This queue will be cleared.')
   })
 })
 

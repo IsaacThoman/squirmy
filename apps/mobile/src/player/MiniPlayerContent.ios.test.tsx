@@ -6,16 +6,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 type HostProps = { style?: { width?: number }; ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
 type RecordedButton = { symbol: string; label: string; width?: number; color?: string; selected?: boolean; onPress?: () => void };
+type RecordedSymbol = { name: string; tintColor?: string };
+type RecordedPressable = Record<string, unknown>;
+type RecordedView = Record<string, unknown>;
 
 const recordedHosts: HostProps[] = [];
 const recordedHStacks: { modifiers: Modifier[] }[] = [];
 const recordedButtons: RecordedButton[] = [];
+const recordedSymbols: RecordedSymbol[] = [];
+const recordedPressables: RecordedPressable[] = [];
+const recordedViews: RecordedView[] = [];
 const mocks = vi.hoisted(() => ({
   scheme: 'dark' as 'dark' | 'light',
   heart: { icon: 'heart.fill' as const, label: 'Remove Trying on Shoes from library', selected: true, failed: false },
   loading: 'none',
   status: null as { message: string; detail?: string } | null,
   playPause: vi.fn(),
+  showRoutePicker: vi.fn(async () => {}),
+  playbackOutput: {
+    output: { id: 'this-iphone', name: 'This iPhone', icon: 'iphone', active: true, canPlay: true, isThisDevice: true, reconnecting: null, subtitle: 'Playing' },
+    volume: 1,
+    remote: false,
+    detached: false,
+  },
+  route: null as { icon: string; name: string } | null,
+  outputButtonActions: { tap: 'devices' as 'devices' | 'airplay' | 'none', longPress: 'airplay' as 'devices' | 'airplay' | 'none' },
 }));
 
 vi.mock('@expo/ui/swift-ui', () => ({
@@ -31,7 +46,12 @@ vi.mock('@expo/ui/swift-ui', () => ({
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   frame: (params?: unknown) => ({ $type: 'frame', params }),
 }));
-vi.mock('expo-symbols', () => ({ SymbolView: () => null }));
+vi.mock('expo-symbols', () => ({
+  SymbolView: (props: RecordedSymbol) => {
+    recordedSymbols.push({ name: props.name, tintColor: props.tintColor });
+    return null;
+  },
+}));
 vi.mock('react-native', () => ({
   AccessibilityInfo: {
     isDarkerSystemColorsEnabled: () => Promise.resolve(false),
@@ -39,17 +59,23 @@ vi.mock('react-native', () => ({
     addEventListener: () => ({ remove: () => undefined }),
   },
   Platform: { OS: 'ios', isTV: false },
-  Pressable: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => <button aria-label={accessibilityLabel}>{children}</button>,
+  Pressable: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => {
+    recordedPressables.push(rest);
+    return <button aria-label={rest.accessibilityLabel as string | undefined}>{children}</button>;
+  },
   StyleSheet: { create: <T,>(styles: T) => styles },
   useColorScheme: () => mocks.scheme,
   useWindowDimensions: () => ({ width: 1180, height: 820, scale: 2, fontScale: 1 }),
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => {
+    recordedViews.push(rest);
+    return <div>{children}</div>;
+  },
 }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
   useAnimatedStyle: () => ({}),
 }));
-vi.mock('../../modules/now-playing', () => ({ default: {} }));
+vi.mock('../../modules/now-playing', () => ({ default: { showRoutePicker: mocks.showRoutePicker } }));
 vi.mock('../native/Controls', () => ({
   IconButton: (props: RecordedButton) => {
     recordedButtons.push({ symbol: props.symbol, label: props.label, width: props.width, color: props.color, selected: props.selected, onPress: props.onPress });
@@ -67,16 +93,13 @@ vi.mock('../playback', () => ({
   }),
   useIsPlaying: () => true,
   usePlaybackActions: () => ({ playPause: mocks.playPause }),
-  usePlaybackOutput: () => ({ kind: 'local' }),
+  usePlaybackOutput: () => mocks.playbackOutput,
 }));
 vi.mock('./design', () => ({ holdFeedback: vi.fn(), selectionFeedback: vi.fn() }));
-vi.mock('./destination', () => ({
-  playbackDestination: () => ({ icon: 'airplayaudio', label: 'Playing on This iPad', away: false }),
-  playbackDestinationAccessibility: () => ({}),
-  playbackRoutePicker: () => null,
-  showRoutePickerFrom: vi.fn(),
+vi.mock('./outputButtonActions', () => ({
+  useOutputButtonActions: () => mocks.outputButtonActions,
 }));
-vi.mock('./useAudioRoute', () => ({ useAudioRoute: () => null }));
+vi.mock('./useAudioRoute', () => ({ useAudioRoute: () => mocks.route }));
 vi.mock('./useCurrentTrackHeart', () => ({ useCurrentTrackHeart: () => ({ heart: mocks.heart, toggle: vi.fn() }) }));
 vi.mock('./loading', () => ({ playPauseLabel: () => 'Pause', STILL_LOADING_LABEL: 'Still loading…' }));
 vi.mock('../ui', () => ({ Cover: () => null }));
@@ -104,11 +127,23 @@ describe('MiniPlayerContent (iOS)', () => {
     recordedHosts.length = 0;
     recordedHStacks.length = 0;
     recordedButtons.length = 0;
+    recordedSymbols.length = 0;
+    recordedPressables.length = 0;
+    recordedViews.length = 0;
     mocks.scheme = 'dark';
     mocks.heart = { icon: 'heart.fill', label: 'Remove Trying on Shoes from library', selected: true, failed: false };
     mocks.loading = 'none';
     mocks.status = null;
     mocks.playPause.mockReset();
+    mocks.showRoutePicker.mockReset();
+    mocks.playbackOutput = {
+      output: { id: 'this-iphone', name: 'This iPhone', icon: 'iphone', active: true, canPlay: true, isThisDevice: true, reconnecting: null, subtitle: 'Playing' },
+      volume: 1,
+      remote: false,
+      detached: false,
+    };
+    mocks.route = null;
+    mocks.outputButtonActions = { tap: 'devices', longPress: 'airplay' };
   });
 
   it('ignores both container and keyboard safe areas so the software keyboard does not shift content inside the tab accessory', () => {
@@ -185,5 +220,134 @@ describe('MiniPlayerContent (iOS)', () => {
     const playButton = recordedButtons.find(button => button.symbol === 'pause.fill');
     playButton?.onPress?.();
     expect(mocks.playPause).toHaveBeenCalledOnce();
+  });
+
+  it('shows the active playback device icon rather than AirPlay when playing on the built-in speaker', () => {
+    render(<MiniPlayerContent native />);
+    expect(recordedSymbols).toEqual([{ name: 'iphone', tintColor: palettesFor(false, false).dark.text }]);
+
+    recordedSymbols.length = 0;
+    mocks.route = { icon: 'airplay.audio', name: 'Kitchen' };
+    render(<MiniPlayerContent native />);
+    expect(recordedSymbols).toEqual([{ name: 'airplay.audio', tintColor: palettesFor(false, false).dark.text }]);
+
+    recordedSymbols.length = 0;
+    mocks.route = { icon: 'airpods.pro', name: 'Isa’s AirPods Pro' };
+    render(<MiniPlayerContent native />);
+    expect(recordedSymbols).toEqual([{ name: 'airpods.pro', tintColor: palettesFor(false, false).dark.text }]);
+
+    recordedSymbols.length = 0;
+    mocks.playbackOutput = {
+      output: { id: 'mac', name: 'MacBook Air', icon: 'laptopcomputer', active: true, canPlay: true, isThisDevice: false, reconnecting: null, subtitle: 'Playing' },
+      volume: 1,
+      remote: true,
+      detached: false,
+    };
+    render(<MiniPlayerContent native />);
+    expect(recordedSymbols).toEqual([{ name: 'laptopcomputer', tintColor: palettesFor(false, false).dark.accent }]);
+  });
+
+  it('applies configured tap and long-press output button actions to the pill destination button', () => {
+    const onDevices = vi.fn();
+    render(<MiniPlayerContent native onDevices={onDevices} />);
+
+    const destination = recordedPressables.find(p => p.accessibilityLabel === 'Playing on This iPhone');
+    expect(destination).toMatchObject({
+      accessibilityRole: 'button',
+      accessibilityHint: 'Opens Playback Device',
+      accessibilityActions: [{ name: 'airplay', label: 'AirPlay and Bluetooth' }],
+      delayLongPress: 400,
+    });
+    (destination?.onPress as (() => void) | undefined)?.();
+    expect(onDevices).toHaveBeenCalledOnce();
+    expect(mocks.showRoutePicker).not.toHaveBeenCalled();
+
+    (destination?.onLongPress as (() => void) | undefined)?.();
+    expect(mocks.showRoutePicker).toHaveBeenCalledOnce();
+
+    // Swapped: tap opens AirPlay, long press opens Squirmy Playback Menu.
+    recordedPressables.length = 0;
+    onDevices.mockReset();
+    mocks.showRoutePicker.mockReset();
+    mocks.outputButtonActions = { tap: 'airplay', longPress: 'devices' };
+    render(<MiniPlayerContent native onDevices={onDevices} />);
+    const swapped = recordedPressables.find(p => p.accessibilityLabel === 'Playing on This iPhone');
+    expect(swapped).toMatchObject({
+      accessibilityRole: 'button',
+      accessibilityHint: 'Chooses AirPlay or Bluetooth',
+      accessibilityActions: [{ name: 'devices', label: 'Playback Devices' }],
+    });
+    (swapped?.onPress as (() => void) | undefined)?.();
+    expect(mocks.showRoutePicker).toHaveBeenCalledOnce();
+    expect(onDevices).not.toHaveBeenCalled();
+    (swapped?.onLongPress as (() => void) | undefined)?.();
+    expect(onDevices).toHaveBeenCalledOnce();
+  });
+
+  it('handles single-gesture, disabled, and remote fallback states on the pill destination button', () => {
+    const onDevices = vi.fn();
+
+    // Tap only: claims holds as a no-op so releasing never fires tap.
+    mocks.outputButtonActions = { tap: 'devices', longPress: 'none' };
+    render(<MiniPlayerContent native onDevices={onDevices} />);
+    const tapOnly = recordedPressables.find(p => p.accessibilityLabel === 'Playing on This iPhone');
+    expect(tapOnly?.onPress).toBeTypeOf('function');
+    expect(tapOnly?.onLongPress).toBeTypeOf('function');
+    expect(tapOnly?.accessibilityActions).toBeUndefined();
+    (tapOnly?.onLongPress as (() => void) | undefined)?.();
+    expect(onDevices).not.toHaveBeenCalled();
+    (tapOnly?.onPress as (() => void) | undefined)?.();
+    expect(onDevices).toHaveBeenCalledOnce();
+
+    // Long press only: tap is unset and VoiceOver describes touch-and-hold.
+    recordedPressables.length = 0;
+    mocks.showRoutePicker.mockReset();
+    mocks.outputButtonActions = { tap: 'none', longPress: 'airplay' };
+    render(<MiniPlayerContent native onDevices={onDevices} />);
+    const holdOnly = recordedPressables.find(p => p.accessibilityLabel === 'Playing on This iPhone');
+    expect(holdOnly?.onPress).toBeUndefined();
+    expect(holdOnly?.onLongPress).toBeTypeOf('function');
+    expect(holdOnly).toMatchObject({
+      accessibilityRole: 'button',
+      accessibilityHint: 'Touch and hold to choose AirPlay or Bluetooth',
+      accessibilityActions: [{ name: 'airplay', label: 'AirPlay and Bluetooth' }],
+    });
+    (holdOnly?.onLongPress as (() => void) | undefined)?.();
+    expect(mocks.showRoutePicker).toHaveBeenCalledOnce();
+
+    // Both disabled: renders plain text view with no pressable handlers.
+    recordedPressables.length = 0;
+    recordedViews.length = 0;
+    mocks.outputButtonActions = { tap: 'none', longPress: 'none' };
+    render(<MiniPlayerContent native onDevices={onDevices} />);
+    expect(recordedPressables.find(p => p.accessibilityLabel === 'Playing on This iPhone')).toBeUndefined();
+    expect(recordedViews.find(v => v.accessibilityLabel === 'Playing on This iPhone')).toMatchObject({
+      accessible: true,
+      accessibilityRole: 'text',
+      accessibilityHint: undefined,
+      accessibilityActions: undefined,
+    });
+
+    // Remote playback falls back from airplay to devices.
+    recordedPressables.length = 0;
+    onDevices.mockReset();
+    mocks.showRoutePicker.mockReset();
+    mocks.outputButtonActions = { tap: 'airplay', longPress: 'airplay' };
+    mocks.playbackOutput = {
+      output: { id: 'mac', name: 'MacBook Air', icon: 'laptopcomputer', active: true, canPlay: true, isThisDevice: false, reconnecting: null, subtitle: 'Playing' },
+      volume: 1,
+      remote: true,
+      detached: false,
+    };
+    render(<MiniPlayerContent native onDevices={onDevices} />);
+    const remoteButton = recordedPressables.find(p => p.accessibilityLabel === 'Playing on MacBook Air');
+    expect(remoteButton).toMatchObject({
+      accessibilityRole: 'button',
+      accessibilityHint: 'Opens Playback Device',
+      accessibilityActions: undefined,
+    });
+    (remoteButton?.onPress as (() => void) | undefined)?.();
+    expect(onDevices).toHaveBeenCalledOnce();
+    expect(mocks.showRoutePicker).not.toHaveBeenCalled();
   });
 });

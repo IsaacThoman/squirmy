@@ -1,3 +1,4 @@
+import { isDesktopRuntime, runtimeServerUrl, runtimeTransportUrl } from '@/lib/desktop'
 import { streamUrl, type ApiClient } from '@squirmy/client-core/api-unvalidated'
 import type { ExternalStorage } from '@squirmy/client-core/external'
 import type { AlbumSummary, Lyrics, PlaybackDescriptor, PlaybackQuery, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
@@ -60,7 +61,7 @@ function openDatabase() {
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
-    request.onblocked = () => reject(new ActionError('Offline storage is open in another tab.'))
+    request.onblocked = () => reject(new ActionError(isDesktopRuntime() ? 'Offline storage is in use. Try again.' : 'Offline storage is open in another tab.'))
   }).catch(error => {
     database = undefined
     throw error
@@ -90,6 +91,11 @@ export type DownloadStorage = {
   read: () => Promise<DownloadIndex>
   write: (index: DownloadIndex, previous: DownloadIndex) => Promise<unknown>
   openCache: () => Promise<Pick<Cache, 'match' | 'put' | 'delete' | 'keys'>>
+}
+
+export function offlineAccount(userId: string) {
+  const server = runtimeServerUrl()
+  return server ? encodeURIComponent(server) + ':' + userId : userId
 }
 
 export function browserDownloadStorage(userId: string): DownloadStorage {
@@ -123,7 +129,7 @@ export function browserDownloadStorage(userId: string): DownloadStorage {
 export async function hasOfflineAudio(userId: string): Promise<boolean> {
   if (!offlineStorageAvailable()) return false
   return transaction('readonly', tx => {
-    const count = tx.objectStore('tracks').count(accountRange(userId))
+    const count = tx.objectStore('tracks').count(accountRange(offlineAccount(userId)))
     return () => count.result > 0
   })
 }
@@ -270,7 +276,7 @@ export class OfflineDownloadStore {
               const descriptor = await api.streaming.playback(track.id, {
                 ...query, albumId: track.album?.id, download: true, intent: 'download',
               })
-              const response = await fetchImpl(streamUrl('', descriptor), { signal })
+              const response = await fetchImpl(streamUrl(runtimeTransportUrl(), descriptor), { signal })
               if (response.status !== 200) throw new Error('Expected a complete audio response')
               const blob = await response.blob()
               const mime = blob.type.split(';')[0]!.trim().toLowerCase()

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"image/png"
 	"testing"
+
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/supervisor"
+	relay "github.com/IsaacThoman/squirmy/packages/relay-go"
 )
 
 func TestMenuLabelForOS(t *testing.T) {
@@ -15,7 +18,9 @@ func TestMenuLabelForOS(t *testing.T) {
 		{"windows", "Connect & Remote Access…", "Connect && Remote Access…"},
 		{"windows", "Admin & Host Settings…", "Admin && Host Settings…"},
 		{"windows", "A & B & C", "A && B && C"},
-		{"windows", "Open Squirmy", "Open Squirmy"},
+		{"windows", "Open Squirmy Web", "Open Squirmy Web"},
+		{"windows", "Start Server at Login", "Start Server at Login"},
+		{"windows", "Quit Squirmy Server", "Quit Squirmy Server"},
 		{"darwin", "Connect & Remote Access…", "Connect & Remote Access…"},
 		{"darwin", "Admin & Host Settings…", "Admin & Host Settings…"},
 		{"linux", "Connect & Remote Access…", "Connect & Remote Access…"},
@@ -24,6 +29,59 @@ func TestMenuLabelForOS(t *testing.T) {
 	for _, tc := range tests {
 		if got := menuLabelForOS(tc.goos, tc.in); got != tc.want {
 			t.Errorf("menuLabelForOS(%q, %q) = %q, want %q", tc.goos, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestStatusTitle(t *testing.T) {
+	tests := []struct {
+		name string
+		snap supervisor.Snapshot
+		want string
+	}{
+		{
+			name: "running local",
+			snap: supervisor.Snapshot{State: supervisor.StateRunning},
+			want: "Squirmy Server — Running",
+		},
+		{
+			name: "running remote",
+			snap: supervisor.Snapshot{
+				State:        supervisor.StateRunning,
+				RelayEnabled: true,
+				RelayStatus:  relay.Status{State: relay.StateConnected},
+			},
+			want: "Squirmy Server — Running (Remote)",
+		},
+		{
+			name: "starting postgres",
+			snap: supervisor.Snapshot{State: supervisor.StateStartingPG},
+			want: "Squirmy Server — Starting…",
+		},
+		{
+			name: "starting server",
+			snap: supervisor.Snapshot{State: supervisor.StateStartingServer},
+			want: "Squirmy Server — Starting…",
+		},
+		{
+			name: "stopping",
+			snap: supervisor.Snapshot{State: supervisor.StateStopping},
+			want: "Squirmy Server — Stopping…",
+		},
+		{
+			name: "error",
+			snap: supervisor.Snapshot{State: supervisor.StateError},
+			want: "Squirmy Server — Error",
+		},
+		{
+			name: "stopped",
+			snap: supervisor.Snapshot{State: supervisor.StateStopped},
+			want: "Squirmy Server — Stopped",
+		},
+	}
+	for _, tc := range tests {
+		if got := statusTitle(tc.snap); got != tc.want {
+			t.Errorf("statusTitle(%s) = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

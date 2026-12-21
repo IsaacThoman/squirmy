@@ -1,6 +1,7 @@
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { Alert, Animated, Pressable, StyleSheet, Text, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
+import { tvMenuModule } from '../../../modules/tv-menu';
 import { useTrack } from '../../data/library';
 import { useCanPlay } from '../../downloads/DownloadsProvider';
 import { useAddedBy, useIsPlaying, useLoading, usePlaybackActions } from '../../playback';
@@ -53,6 +54,7 @@ type Props = {
   /** Whether the remote's press counts, or only wakes the faded controls. */
   awake: () => boolean;
   onSelect: (slot: Slot, track: TrackSummary | undefined) => void;
+  onBrowsingChange: (browsing: boolean) => void;
   /** The cover of the song playing, for the focus guide that leads up to it. */
   onCurrentCover?: (cover: CoverRef | null) => void;
 };
@@ -69,7 +71,7 @@ type Props = {
  * leaves the covers, or rests for `carouselReturnMs`, the strip goes back to the song playing.
  */
 export const Carousel = memo(function Carousel(
-  { slots, manual, context, suggested, view, spread, aside, settled, awake, onSelect, onCurrentCover }: Props,
+  { slots, manual, context, suggested, view, spread, aside, settled, awake, onSelect, onCurrentCover, onBrowsingChange }: Props,
 ) {
   const slide = useRef(new Animated.Value(0)).current;
   const scroll = useRef(new Animated.Value(0)).current;
@@ -86,6 +88,8 @@ export const Carousel = memo(function Carousel(
 
   // The entry of the cover focus is on, which is in the middle of the screen; null for the song playing.
   const [browsed, setBrowsed] = useState<string | null>(null);
+  const browsing = browsed !== null;
+  useEffect(() => onBrowsingChange(browsing), [browsing, onBrowsingChange]);
   const browsedRef = useRef<string | null>(null);
   browsedRef.current = browsed;
   const centre = browsedOffset(slots, browsed);
@@ -108,6 +112,8 @@ export const Carousel = memo(function Carousel(
       return;
     }
     focusedId.current = entryId;
+    // UIKit may briefly choose a neighbour while dismissing a removed cover's menu.
+    if (refocus.current) return;
     const playing = entryId === playingId.current;
     setBrowsed(playing ? null : entryId);
     if (playing) return;
@@ -117,10 +123,10 @@ export const Carousel = memo(function Carousel(
       setBrowsed(null);
     }, carouselReturnMs);
   }, []);
-  // Down from the covers goes to the controls, and the strip goes back to the song playing. A
-  // press down inside a cover's menu leaves the strip where it is: the cover lost focus long before.
+  // Down and Menu can both move focus to the controls. Inside a cover's context menu the
+  // cover lost focus long before, so leave the strip where it is.
   useTVEventHandler(useCallback((event: TVRemoteEvent) => {
-    if (event.eventType !== 'down' || !browsedRef.current) return;
+    if (!browsedRef.current || (event.eventType !== 'down' && event.eventType !== 'menu')) return;
     clearTimeout(leaving.current);
     leaving.current = setTimeout(() => {
       if (!focusedId.current && Date.now() - blurredAt.current < leaveMs * 2) setBrowsed(null);
@@ -132,21 +138,45 @@ export const Carousel = memo(function Carousel(
   }, []);
   useEffect(() => {
     if (browsed || !refocus.current) return;
-    refocus.current = false;
-    try {
-      currentCover.current?.requestTVFocus();
-    } catch {
-      // Gone from the screen before the strip finished returning.
-    }
-  }, [browsed]);
+    const native = tvMenuModule();
+    let frame: number | undefined;
+    const update = ({ open }: { open: boolean }) => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (open || !refocus.current) return;
+      // Let UIKit finish restoring focus and the centred cover become focusable.
+      frame = requestAnimationFrame(() => {
+        refocus.current = false;
+        subscription?.remove();
+        try {
+          currentCover.current?.requestTVFocus();
+        } catch {
+          // Gone from the screen before the strip finished returning.
+        }
+      });
+    };
+    const subscription = native?.addListener('menuOpenChanged', update);
+    update({ open: native?.isMenuOpen() ?? false });
+    return () => {
+      refocus.current = false;
+      subscription?.remove();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [browsed, view]);
   // The song browsed became the one playing, or left the queue, or the queue was put away.
-  const over = browsed !== null && (view !== 'queue' || browsed === currentId || !slots.some(slot => slot.entry.id === browsed));
-  useEffect(() => { if (over) setBrowsed(null); }, [over]);
+  useEffect(() => {
+    if (browsed === null) return;
+    if (view === 'queue' && browsed !== currentId) {
+      if (slots.some(slot => slot.entry.id === browsed)) return;
+      // The focused entry was removed. Return to the playing cover after its menu closes.
+      refocus.current = true;
+    }
+    clearTimeout(returning.current);
+    setBrowsed(null);
+  }, [browsed, currentId, slots, view]);
 
   // The strip keeps the cover browsed in the middle. The covers are laid out around it at once,
   // since the focus engine finds a cover by where it is laid out, and only inside the strip's
-  // bounds, not where a transform draws it; the transform then carries them from where they were. When the songs move under the
-  // cover browsed (a new song plays), the covers and the strip move together and nothing shows.
+  // bounds, not where a transform draws it; the transform then carries them from where they were.
   const drawnScroll = useRef(0);
   useEffect(() => {
     const id = scroll.addListener(({ value }) => { drawnScroll.current = value; });
@@ -155,8 +185,9 @@ export const Carousel = memo(function Carousel(
   const placed = useRef({ browsed, centre });
   useLayoutEffect(() => {
     const was = placed.current;
-    placed.current = { browsed, centre };
-    if (was.browsed === browsed || was.centre === centre) return;
+    // Removal centres the strip one render before the stale browsed id clears. Don't restart that spring.
+    placed.current = { browsed: centre === 0 ? null : browsed, centre };
+    if (was.browsed === browsed && was.centre === centre) return;
     scroll.stopAnimation();
     scroll.setValue(drawnScroll.current + (centre - was.centre) * stride);
     Animated.spring(scroll, { toValue: 0, speed: 16, bounciness: 0, useNativeDriver: true }).start();

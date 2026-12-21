@@ -1,9 +1,10 @@
 import { headingTitle, mixCoverName } from '@squirmy/client-core';
-import type { Artwork, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { Artwork, HomeSection, MixSeed, MixSummary, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement, type ReactNode } from 'react';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { useCapabilities } from '../../library/capabilities';
 import { heartButton } from '../../library/heart';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyCustomMix, emptyHomeSongs, emptyMix, emptyTopSongs, type ListEmpty } from '../../library/listEmpty';
@@ -42,6 +43,28 @@ function SimilarMixSongs({ seed }: { seed: MixSeed }) {
   return <MixSongs mix={useSimilarMix(seed)} />;
 }
 
+/** Home sections and full mixes offer the same save actions. */
+function useMixControls(mix: MixSummary | undefined) {
+  const capabilities = useCapabilities();
+  const liked = useLiked('mix', mix?.id, mix?.liked);
+  const likeFailure = useLikeFailure('mix', mix?.id);
+  const { setLiked } = useLibraryActions();
+  const { offline } = useRealtime();
+  const commands = useMixCommands();
+  const open = useOpenPage();
+  if (!mix) return {};
+  const custom = capabilities.customMixes && Boolean(mix.custom);
+  const heart = heartButton(liked, mix.name, likeFailure);
+  const extraButtons = custom || !capabilities.saveMix ? undefined
+    : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
+      onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />;
+  const more = mixActions({ custom }, { offline, snapshot: capabilities.mixSnapshot }, {
+    refresh: () => commands.refresh(mix),
+    snapshot: () => commands.snapshot(mix, playlistId => open('playlist', playlistId)),
+  });
+  return { extraButtons, more, busy: commands.busy === mix.id };
+}
+
 /**
  * A mix made for the user, with a heart to save it to the library and Save as playlist in its
  * menu. A custom mix is always in the library: it says when it is made again instead, and its
@@ -49,29 +72,15 @@ function SimilarMixSongs({ seed }: { seed: MixSeed }) {
  */
 function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
   const loaded = mix.data;
-  const liked = useLiked('mix', loaded?.id, loaded?.liked);
-  const likeFailure = useLikeFailure('mix', loaded?.id);
-  const { setLiked } = useLibraryActions();
-  const { offline } = useRealtime();
-  const commands = useMixCommands();
-  const open = useOpenPage();
+  const { extraButtons, more, busy } = useMixControls(loaded);
   const context = useMemo((): PlaybackContext | null => (loaded ? { type: 'mix', id: loaded.id, title: loaded.name } : null), [loaded]);
   if (!loaded || !context) {
     return <QueryPageState query={mix} what="this mix" />;
   }
-  const heart = heartButton(liked, loaded.name, likeFailure);
-  const busy = commands.busy === loaded.id;
-  // Editing, past runs and deleting are the phone's and the web's: their forms and confirmations.
-  const more = mixActions(loaded, { offline, titleCase: true }, {
-    refresh: () => commands.refresh(loaded),
-    snapshot: () => commands.snapshot(loaded, playlistId => open('playlist', playlistId)),
-  });
   return <SongList title={loaded.name} credit={mixInfo(loaded)} tracks={loaded.tracks} context={context}
     empty={loaded.custom ? emptyCustomMix : emptyMix}
     facts={loaded.custom ? (busy ? ['Updating…'] : mixMeta(loaded)).join(' · ') : undefined}
-    more={more}
-    extraButtons={loaded.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
-      onPress={() => setLiked('mix', loaded.id, !liked, loaded.name)} />}
+    more={more} extraButtons={extraButtons}
     art={<CollectionArt artworks={loaded.artworks} name={mixCoverName(loaded.name, loaded.custom)} made size={artSize} />}
     backdrop={collectionBackdrop({ artworks: loaded.artworks, special: 'mix' })} />;
 }
@@ -99,9 +108,7 @@ function HomeSongs({ sectionId }: { sectionId: string }) {
   const home = useHome();
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
   const mix = section?.mix;
-  const liked = useLiked('mix', mix?.id, mix?.liked);
-  const likeFailure = useLikeFailure('mix', mix?.id);
-  const { setLiked } = useLibraryActions();
+  const { extraButtons, more } = useMixControls(mix);
   const context = useMemo((): PlaybackContext | null => {
     if (!section) return null;
     return mix ? { type: 'mix', id: mix.id, title: mix.name } : { type: 'other', id: section.id, title: section.title };
@@ -111,10 +118,8 @@ function HomeSongs({ sectionId }: { sectionId: string }) {
     return home.data ? <PageState title="Not available" message="Go back to browse your library." /> : <QueryPageState query={home} what="these songs" />;
   }
   if (mix) {
-    const heart = heartButton(liked, mix.name, likeFailure);
     return <SongList title={mix.name} credit={mix.description} tracks={section.tracks} context={context} empty={emptyHomeSongs}
-      extraButtons={mix.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
-        onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />}
+      more={more} extraButtons={extraButtons}
       art={<CollectionArt artworks={mix.artworks} name={mixCoverName(mix.name, mix.custom)} made size={artSize} />}
       backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
   }

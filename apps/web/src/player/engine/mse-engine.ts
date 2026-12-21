@@ -2,6 +2,7 @@ import { offlineAudioBlob } from '@/offline/playback'
 import type { EngineEvent, EngineLoad, EngineMedia, EnginePreload, EngineState, EngineStatus } from '@squirmy/client-core'
 import type { PlaybackQuery, StreamIntent, StreamProfile } from '@squirmy/contracts'
 import { mseTypesFor } from '@/lib/codecs'
+import { isDesktopRuntime } from '@/lib/desktop'
 import type { EqGains, EqualizerCurve } from './equalizer'
 import { AUDIO_BLOCKED_MESSAGE, clampPosition, mediaErrorMessage, playFailure } from './errors'
 import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
@@ -79,8 +80,6 @@ const FRONTIER_SLACK_SECONDS = 0.1
 
 /** Profiles whose streams start at another position with `start` (fragmented MP4). */
 const SEEKABLE = new Set<StreamProfile>(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_160', 'copy_mp4'])
-
-const UNSUPPORTED_MESSAGE = 'The browser cannot play this stream'
 
 /**
  * One entry on the element's timeline: its stream, and where its frame 0 sits. `exact` holds
@@ -254,7 +253,7 @@ export class MseEngine implements BrowserEngine {
     if (!item.type) {
       // What played before must not go on under the error.
       this.close()
-      return this.fail(UNSUPPORTED_MESSAGE)
+      return this.fail(isDesktopRuntime() ? 'Squirmy cannot play this stream' : 'The browser cannot play this stream')
     }
     // The element joins the audio graph before it gets a source: joined afterwards, Chromium
     // sometimes ran it at the device's rate and resampled twice.

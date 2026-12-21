@@ -523,7 +523,7 @@ export function useWanted(id: string | undefined, fromServer?: boolean): boolean
 type AddChange = { id: string; tracks: readonly TrackSummary[]; anyway?: boolean };
 
 /** What adding answered: `skipped` when the playlist already had some of the songs, so the server left them out. */
-export type AddResult = { skipped: boolean };
+export type AddResult = { added: number; skipped: boolean };
 
 /**
  * Playlist edits. Each one updates the cached playlist from the server's answer. Creating,
@@ -683,7 +683,8 @@ export function usePlaylistActions() {
       const before = cached(playlist.id)?.items.length ?? playlist.trackCount;
       const answer = await add.mutateAsync({ id: playlist.id, tracks, anyway: options.anyway });
       // The answer is the whole playlist, so fewer new items than songs sent is how a skipped duplicate shows.
-      return { skipped: !options.anyway && before !== undefined && answer.items.length < before + tracks.length };
+      const added = before === undefined ? tracks.length : Math.max(0, answer.items.length - before);
+      return { added, skipped: !options.anyway && added < tracks.length };
     },
     move: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) => {
       void enqueueEdit({ id, itemId, toIndex, anchor }).catch(() => undefined);

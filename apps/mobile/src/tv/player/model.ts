@@ -56,12 +56,11 @@ export function browsedOffset(slots: readonly Slot[], browsedId: string | null):
 /**
  * Whether the cover `offset` places from the song playing can take focus. With the queue shown,
  * the one in the middle and its neighbours can, as the system's music app allows; the ones further
- * out are cut off by the screen's edges until focus moves on. With neither panel only the song
- * playing is shown, and with the lyrics, focus stays on them and the controls.
+ * out are cut off by the screen's edges until focus moves on. Beside the lyrics or on its own,
+ * the song playing is the only visible cover.
  */
 export function canFocusCover(offset: number, centre: number, view: Panel = 'queue'): boolean {
-  if (view === 'lyrics') return false;
-  if (view === 'none') return offset === 0;
+  if (view !== 'queue') return offset === 0;
   return Math.abs(offset - centre) <= 1;
 }
 

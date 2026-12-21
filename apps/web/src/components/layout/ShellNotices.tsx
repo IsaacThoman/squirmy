@@ -2,6 +2,7 @@ import { Volume2, WifiOff } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/feedback'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { useOffline } from '@/offline/context'
 import { useAudioUnlock } from '@/player/engine/engine-context'
 import { useRealtime } from '@/realtime/realtime-context'
@@ -30,7 +31,7 @@ export function ShellNotices() {
       <div role="status" className="contents">
         {audio.blocked && (
           <Notice icon={<Volume2 />}>
-            <span>Your browser is holding back audio</span>
+            <span>{isDesktopRuntime() ? 'Audio is blocked on this computer' : 'Your browser is holding back audio'}</span>
             <Button size="sm" variant="primary" className="-my-0.5 -mr-1.5 h-7" onClick={audio.unlock}>Enable audio</Button>
           </Notice>
         )}

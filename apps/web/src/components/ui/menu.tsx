@@ -1,3 +1,4 @@
+import { collisionPadding } from '@/lib/desktop'
 import * as MenuPrimitive from '@radix-ui/react-menu'
 import { Check, ChevronRight, CircleAlert } from 'lucide-react'
 import { ContextMenu as ContextPrimitive, DropdownMenu as DropdownPrimitive } from 'radix-ui'
@@ -161,7 +162,7 @@ function Entries({ parts, entries, path = '' }: { parts: Parts; entries: MenuEnt
             {entry.icon}<Label text={entry.label} /><ChevronRight className="ml-auto" />
           </parts.SubTrigger>
           <parts.Portal>
-            <parts.SubContent sideOffset={4} collisionPadding={8} className={cn(menuContentClass, parts === DropdownPrimitive ? [fitsDropdown, fitsDropdownSide] : parts === ContextPrimitive ? [fitsContext, fitsContextSide] : 'min-w-0 max-h-(--radix-popper-available-height) max-w-[min(18rem,var(--radix-popper-available-width))]', 'shadow-lg')}>
+            <parts.SubContent sideOffset={4} collisionPadding={collisionPadding(8)} className={cn(menuContentClass, parts === DropdownPrimitive ? [fitsDropdown, fitsDropdownSide] : parts === ContextPrimitive ? [fitsContext, fitsContextSide] : 'min-w-0 max-h-(--radix-popper-available-height) max-w-[min(18rem,var(--radix-popper-available-width))]', 'shadow-lg')}>
               <Entries parts={parts} entries={entry.items} path={`${key}.`} />
             </parts.SubContent>
           </parts.Portal>
@@ -218,7 +219,7 @@ export function DropdownMenu({ trigger, entries, align = 'end', side, contentCla
     <DropdownPrimitive.Root open={open} onOpenChange={onOpenChange} {...props}>
       <DropdownPrimitive.Trigger asChild {...tap}>{trigger}</DropdownPrimitive.Trigger>
       <DropdownPrimitive.Portal>
-        <DropdownPrimitive.Content align={align} side={side} sideOffset={4} collisionPadding={8} className={cn(menuContentClass, fitsDropdown, contentClassName)}>
+        <DropdownPrimitive.Content align={align} side={side} sideOffset={4} collisionPadding={collisionPadding(8)} className={cn(menuContentClass, fitsDropdown, contentClassName)}>
           <MenuFeedbackContext value={feedback}>
             <Entries parts={DropdownPrimitive} entries={entries} />
             <Announcement />
@@ -235,7 +236,7 @@ export function ContextMenu({ entries, children, onOpenChange: givenChange }: { 
     <ContextPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <ContextPrimitive.Trigger asChild>{children}</ContextPrimitive.Trigger>
       <ContextPrimitive.Portal>
-        <ContextPrimitive.Content collisionPadding={8} className={cn(menuContentClass, fitsContext)}>
+        <ContextPrimitive.Content collisionPadding={collisionPadding(8)} className={cn(menuContentClass, fitsContext)}>
           <MenuFeedbackContext value={feedback}>
             <Entries parts={ContextPrimitive} entries={entries} />
             <Announcement />
@@ -277,7 +278,7 @@ export function AnchoredMenu({ id, triggerId, opener, entries, open: givenOpen, 
           align={context ? 'start' : 'end'}
           side={context ? 'right' : 'bottom'}
           sideOffset={context ? 2 : 4}
-          collisionPadding={8}
+          collisionPadding={collisionPadding(8)}
           onCloseAutoFocus={onCloseAutoFocus}
           onEntryFocus={event => {
             if (!keyboard) return

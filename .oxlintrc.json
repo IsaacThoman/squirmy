@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react", "typescript", "oxc"],
-  "ignorePatterns": ["**/dist/**", "**/drizzle/**", "apps/mobile/ios/**", "apps/mobile/android/**", "docs/.vitepress/**"],
+  "ignorePatterns": ["**/dist/**", "**/drizzle/**", "apps/mobile/ios/**", "apps/mobile/android/**", "apps/desktop/out/**", "apps/desktop/.vite/**", "apps/desktop/vendor/**", "docs/.vitepress/**"],
   "rules": {
     "oxc/no-accumulating-spread": "warn",
     "preserve-caught-error": "warn",

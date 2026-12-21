@@ -1,5 +1,6 @@
 import { biquadCoefficients } from '@squirmy/client-core'
 import type { ParametricFilter } from '@squirmy/contracts'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { EQ_BANDS, EQ_Q, isFlat, resolvePreampDb, type EqGains, type EqualizerCurve } from './equalizer'
 import { LIMITER_PROCESSOR } from './limiter-worklet.js'
 
@@ -203,7 +204,7 @@ export class OutputChain {
 
   /** Plays through the output device `sinkId` ('' is the system's default). Rejects when it is gone or not allowed. */
   async setSink(sinkId: string): Promise<void> {
-    if (!this.context.setSinkId) throw new Error('This browser cannot choose an output device')
+    if (!this.context.setSinkId) throw new Error(isDesktopRuntime() ? 'Squirmy cannot choose an output device' : 'This browser cannot choose an output device')
     await this.context.setSinkId(sinkId)
   }
 

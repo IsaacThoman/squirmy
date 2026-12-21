@@ -9,13 +9,14 @@ export type Services = {
   createSocket: () => SquirmySocket
 }
 
-async function createApi(): Promise<ApiClient> {
+type ApiOptions = Parameters<typeof createUnvalidatedApiClient>[0]
+async function createApi(options: ApiOptions = { baseUrl: '', client: 'web' }): Promise<ApiClient> {
   if (import.meta.env.DEV) {
     await import('@/zod-config')
     const { createApiClient } = await import('@squirmy/client-core')
-    return createApiClient({ baseUrl: '', client: 'web', validate: true })
+    return createApiClient({ ...options, validate: true })
   }
-  return createUnvalidatedApiClient({ baseUrl: '', client: 'web' })
+  return createUnvalidatedApiClient(options)
 }
 
 /** Public pages that only read from the API and never open a realtime socket. */
@@ -26,9 +27,9 @@ export async function createPublicServices(): Promise<Services> {
   }
 }
 
-/** Same origin: the page and the API share a host, so the session cookie authenticates both. */
-export async function createServices(createSocket?: () => SquirmySocket): Promise<Services> {
-  const api = await createApi()
+/** Defaults to same-origin cookie authentication in a browser. */
+export async function createServices(createSocket?: () => SquirmySocket, options?: ApiOptions): Promise<Services> {
+  const api = await createApi(options)
   if (createSocket) return { api, createSocket }
   const { io } = await import('socket.io-client')
   return {

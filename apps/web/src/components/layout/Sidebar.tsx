@@ -1,6 +1,10 @@
+import { createPortal } from 'react-dom'
+import { popOutLabel } from '@/components/player/pop-out'
+import { useDesktop } from '@/desktop/context'
+import { desktopOs } from '@/lib/desktop'
 import { useQuery } from '@tanstack/react-query'
 import type { MixSummary, PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
-import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, Search, Settings, ShieldCheck, Upload, type LucideIcon } from 'lucide-react'
+import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Pencil, PictureInPicture2, Play, Plus, Search, Server, Settings, ShieldCheck, Upload, type LucideIcon } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { useCustomMixes, useUserSettings } from '@/api/queries'
@@ -83,6 +87,7 @@ type SidebarProps = {
   onPlayPlaylist: (playlist: PlaylistSummary) => void
   onPlayLiked: () => void
   onLogout: () => void
+  onToggleMini?: () => void
 }
 
 /** The collection playing now, if the sidebar lists it, and whether playback is running. */
@@ -105,7 +110,7 @@ export function Sidebar(props: SidebarProps) {
 }
 
 const SidebarView = memo(function SidebarView({
-  user, playlists, folders, likedCount, collapsed, mobile, mobileOpen, transitions = true, onToggle, onNavigate, onOpenSettings, onPlayPlaylist, onPlayLiked, onLogout, playing,
+  user, playlists, folders, likedCount, collapsed, mobile, mobileOpen, transitions = true, onToggle, onNavigate, onOpenSettings, onPlayPlaylist, onPlayLiked, onLogout, onToggleMini, playing,
 }: SidebarProps & { playing: PlayingCollection | null }) {
   const library = useLibrary()
   const external = useExternalSession()
@@ -202,8 +207,13 @@ const SidebarView = memo(function SidebarView({
     toggleRef.current?.focus({ preventScroll: true })
   }, [collapsed])
 
+  const desktop = useDesktop()
+  const slot = !mobile && desktop?.identitySlot
+  const inTitleBar = !mobile && desktopOs() === 'win32' && !desktop?.fullscreen && !window.matchMedia('(pointer: coarse)').matches
   const accountEntries: MenuEntry[] = [
     { kind: 'label', label: `${name} · ${external ? externalServerLabel(external.account.kind) : (user.role === 'admin' ? 'Admin' : 'Member')}` },
+    ...(desktop && mobile ? [{ label: popOutLabel(desktop.miniPlayerOpen), icon: <PictureInPicture2 />, onSelect: () => onToggleMini?.() }] : []),
+    ...(desktop ? [{ label: 'Switch server…', icon: <Server />, detail: [desktop.serverName, desktop.serverUrl], onSelect: () => { onNavigate(); desktop.openServerSwitcher() } }] : []),
     { label: 'Settings', icon: <Settings />, onSelect: onOpenSettings, shortcut: `${modKey},` },
     ...(!external && canUploadMusic(user) ? [{ label: 'Your uploads', icon: <FolderUp />, onSelect: () => { onNavigate(); void navigate('/uploads') } }] : []),
     ...(!external && user.role === 'admin' ? [{ label: 'Admin panel', icon: <ShieldCheck />, onSelect: () => { onNavigate(); void navigate('/admin') } }] : []),
@@ -218,6 +228,26 @@ const SidebarView = memo(function SidebarView({
     </li>
   )
 
+  const identity = (
+      <div className={slot ? 'flex h-[38px] items-center gap-1 px-2 [&_a]:h-8 [&_button]:h-8' : 'flex items-center gap-1 p-2'}>
+        {collapsed ? (
+          <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Open sidebar" className={cn(logoControl, 'group/logo')}>
+            <LogoMark size={slot ? 22 : 30} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
+            <PanelLeftOpen aria-hidden className={cn('hidden size-4 group-hover/logo:block', desktop && 'group-focus-visible/logo:block')} />
+          </button>
+        ) : (
+          <Link to="/" onClick={onNavigate} aria-label="Squirmy home" className={logoControl}>
+            <LogoMark size={slot ? 22 : 30} />
+          </Link>
+        )}
+        <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', slot && 'text-[13px]', textTransition)}>Squirmy</span>
+        {!collapsed && (
+          <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Close sidebar" className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', !mobile && transitions && 'transition-opacity delay-100 duration-150 starting:opacity-0 motion-reduce:transition-none')}>
+            <PanelLeftClose aria-hidden className="size-4" />
+          </button>
+        )}
+      </div>
+  )
   return (
     <aside
       aria-label="Sidebar"
@@ -231,24 +261,7 @@ const SidebarView = memo(function SidebarView({
           : cn('relative z-20', transitions && 'transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]', collapsed ? 'w-[52px]' : 'w-(--sidebar-width)'),
       )}
     >
-      <div className="flex items-center gap-1 p-2">
-        {collapsed ? (
-          <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Open sidebar" className={cn(logoControl, 'group/logo')}>
-            <LogoMark size={30} className="group-hover/logo:hidden" />
-            <PanelLeftOpen aria-hidden className="hidden size-4 group-hover/logo:block" />
-          </button>
-        ) : (
-          <Link to="/" onClick={onNavigate} aria-label="Squirmy home" className={logoControl}>
-            <LogoMark size={30} />
-          </Link>
-        )}
-        <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', textTransition)}>Squirmy</span>
-        {!collapsed && (
-          <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Close sidebar" className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', !mobile && transitions && 'transition-opacity delay-100 duration-150 starting:opacity-0 motion-reduce:transition-none')}>
-            <PanelLeftClose aria-hidden className="size-4" />
-          </button>
-        )}
-      </div>
+      {inTitleBar ? <>{slot && createPortal(identity, slot)}<div className="h-2 shrink-0" /></> : identity}
 
       {/* The navigation and the playlists share one scroll position; the header and the account stay put. */}
       {/* Folded, a scrollbar would take a third of the rail; the wheel, a swipe and Tab still scroll it. */}

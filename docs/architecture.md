@@ -5,11 +5,12 @@ This is the technical contract for the codebase. [plan.md](./plan.md) says what 
 ## Workspace
 
 ```
+apps/desktop           @squirmy/desktop       Electron desktop client (macOS and Windows)
 apps/mobile            @squirmy/mobile        Expo app
 apps/web               @squirmy/web           Vite + React web app
 apps/server            @squirmy/server        Fastify API, worker, realtime
 apps/speaker           @squirmy/speaker       headless Squirmy Connect speaker (Raspberry Pi, Linux)
-apps/tray              Go module              desktop menu bar / system tray supervisor (macOS, Windows, Linux)
+apps/tray              Go module              Squirmy Server menu bar / system tray supervisor (macOS, Windows, Linux)
 apps/relay             Go module              optional HTTPS/WebSocket remote access relay server & sidecar
 apps/watch             (Swift, not npm)       Apple Watch app, embedded in the iOS app (XcodeGen spec in project.json)
 apps/clip              Swift + static bridge  optional Listen Together App Clip, installed iOS guest remote, and static launch bridge (`apps/clip/bridge`)
@@ -31,6 +32,8 @@ npm workspaces, Node 22.13 or newer, TypeScript 6, ESM everywhere except the Exp
 | `npm run lint` | oxlint, warnings are errors |
 | `npm run dev:api` | Server on port 4747 with reload |
 | `npm run dev:web` | Vite on port 5173, proxying `/api`, `/rest` and `/socket.io` to 4747 |
+| `npm run dev:desktop` | Electron desktop client in dev mode |
+| `npm run package:desktop` | Package `@squirmy/desktop` for the current platform |
 | `npm run db:generate` | Generate a migration from `schema.ts` |
 
 ## Code conventions
@@ -61,7 +64,7 @@ apps/server/src/
 ```
 
 - **Boot.** `index.ts` migrates, runs each module's `jobs` hook in worker roles, starts jobs, then in API roles builds the app, attaches realtime and runs the `realtime` hooks, then runs every module's `start` hook and listens last. A failure at any step, a migration included, logs `[squirmy] failed to start` and undoes the steps done so far. SIGTERM and SIGINT undo them in reverse, so module `stop` hooks run before the job system stops and can still enqueue; the process exits after 20 seconds whatever is left, inside the 30 second stop grace period `compose.yaml` sets (Coolify's default too; plain `docker stop` waits only 10). A long job that cannot finish in that time checkpoints instead and is resumed by the next worker: the search index import does (see [Restarts](./local-search-index.md#restarts)). A worker-only process opens no HTTP port.
-- **HTTP.** Helmet with a Content-Security-Policy that allows scripts, connections and media from the server only (media also from `blob:`, how the web engine hands its element a `MediaSource`) (no inline scripts, no `eval`: the web app sets zod's `jitless` in `zod-config.ts`), cookies, multipart (streamed, up to 16 GiB per file), and CORS only for the Vite dev origins outside production. Each module's `routes` is registered in its own encapsulated scope under `/api/v1`.
+- **HTTP.** Helmet with a Content-Security-Policy that allows scripts, connections and media from the server only (media also from `blob:`, how the web engine hands its element a `MediaSource`) (no inline scripts, no `eval`: the web app sets zod's `jitless` in `zod-config.ts`), cookies, multipart (streamed, up to 16 GiB per file), and CORS for the desktop client origin (`https://desktop.squirmy.invalid`) plus Vite dev origins outside production. Each module's `routes` is registered in its own encapsulated scope under `/api/v1`.
 - **Compression and revalidation.** `@fastify/compress` sends brotli (quality 4) or gzip for JSON, XML, JavaScript, CSS, SVG and text of 1 KiB or more; audio, images and ranged responses go as they are. `lib/conditional.ts` gives every successful JSON GET under `/api/v1` a weak `ETag` (a hash of the body) and `Cache-Control: private, no-cache`, unless the route set its own, and answers a matching `If-None-Match` (compared weakly) with an empty 304.
 - **Web app.** When `SQUIRMY_WEB_DIST` is set the built app is served, with `index.html` as the fallback for unknown GET paths outside `/api`, `/rest`, `/socket.io`, `/health` and `/ready`. Hashed files under `assets/` are cached as immutable.
 - `GET /health` answers without touching anything; `GET /ready` checks the database.

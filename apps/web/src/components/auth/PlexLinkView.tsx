@@ -1,3 +1,4 @@
+import { isDesktopRuntime, openExternalUrl } from '@/lib/desktop'
 import { ApiError } from '@squirmy/client-core/api-unvalidated'
 import type { ExternalAuth, PlexServerChoice, startPlexLink } from '@squirmy/client-core/external'
 import { ArrowLeft, ExternalLink, Server } from 'lucide-react'
@@ -88,7 +89,7 @@ export function PlexLinkView({ version, link, onConnected, onBack }: PlexLinkPro
   return (
     <AuthFrame
       title={choices ? 'Choose a Plex server' : 'Link with Plex'}
-      description={choices ? 'Choose the address this browser should use.' : 'Enter this code at plex.tv/link, then return to this tab.'}
+      description={isDesktopRuntime() ? (choices ? 'Choose the address to use.' : 'Enter this code at plex.tv/link, then return to Squirmy.') : choices ? 'Choose the address this browser should use.' : 'Enter this code at plex.tv/link, then return to this tab.'}
       version={version}
       footer={<Button variant="link" onClick={selected ? cancelConnection : onBack}><ArrowLeft />{selected ? 'Cancel connection' : 'Back'}</Button>}
     >
@@ -115,7 +116,7 @@ export function PlexLinkView({ version, link, onConnected, onBack }: PlexLinkPro
         ) : !error && (
           <>
             <CopyField label="Plex link code" value={link.code} />
-            <Button asChild variant="primary"><a href="https://plex.tv/link" target="_blank" rel="noopener noreferrer">Open plex.tv/link <ExternalLink /></a></Button>
+            <Button asChild variant="primary"><a onClick={event => { if (isDesktopRuntime()) { event.preventDefault(); void openExternalUrl(event.currentTarget.href) } }} href="https://plex.tv/link" target="_blank" rel="noopener noreferrer">Open plex.tv/link <ExternalLink /></a></Button>
             <span className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
               <Spinner className="size-4" label={null} />Waiting for approval
             </span>

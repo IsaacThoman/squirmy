@@ -16,6 +16,8 @@ import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
+import { isDesktopRuntime } from '@/lib/desktop'
+import { localStorageLocation } from '@/lib/device'
 import { getAudioSettings, outputEqualizer, readOutputKey, setOutputEqualizer, useAudioSettings } from '@/player/audio-settings'
 import { EQ_BANDS, EQ_MAX_DB, EQ_PRESETS, FLAT, eqGains, preampDb, type EqGains, type EqPreset, type Equalizer } from '@/player/engine/equalizer'
 import { AutoEqDialog } from './AutoEqDialog'
@@ -110,10 +112,12 @@ export function EqualizerSettings({ userId, outputDevice, outputDeviceLabel, ext
   const openAutoEq = () => { mutation.reset(); setDialog('autoeq') }
   const openImport = () => { mutation.reset(); setDialog('import') }
   const message = mutation.error ? errorMessage(mutation.error) : undefined
-  const description = external ? 'Profiles stay in this browser for this account.' : 'Profiles sync across your devices.'
+  const desktop = isDesktopRuntime()
+  const description = external ? `Profiles stay ${localStorageLocation()} for this account.` : 'Profiles sync across your devices.'
+  const perOutput = desktop ? ' Squirmy remembers your choice for each output.' : ' This browser remembers your choice for each output.'
   return (
     <div className="flex flex-col gap-3">
-      <Row htmlFor="equalizer" label="Equalizer" description={description + (choosesOutput ? ' This browser remembers your choice for each output.' : '')}>
+      <Row htmlFor="equalizer" label="Equalizer" description={description + (choosesOutput ? perOutput : '')}>
         <Select id="equalizer" label="Equalizer" value={profile?.id ?? equalizer.preset} disabled={pending}
           options={[...presets, ...profiles.map(item => ({
             value: item.id, label: presetNames.has(item.name.toLowerCase()) ? `${item.name} (profile)` : item.name,
@@ -204,7 +208,7 @@ export function EqualizerSettings({ userId, outputDevice, outputDeviceLabel, ext
         )}
       </Dialog>
       {profile && <ConfirmDialog open={dialog === 'delete'} onOpenChange={open => { if (!open) close() }} title="Delete profile?"
-        description={`“${profile.name}” will be removed ${external ? 'from this browser' : 'from all your devices'}. This can’t be undone.`}
+        description={`“${profile.name}” will be removed ${external ? (desktop ? 'from this computer' : 'from this browser') : 'from all your devices'}. This can’t be undone.`}
         confirmLabel="Delete" onConfirm={() => mutation.mutateAsync({ kind: 'delete', id: profile.id })} />}
     </div>
   )

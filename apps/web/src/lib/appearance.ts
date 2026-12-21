@@ -1,3 +1,4 @@
+import { desktopBridge } from '@/lib/desktop'
 import { useSyncExternalStore } from 'react'
 import { colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, type ThemeAppearance } from './color-themes'
 
@@ -39,6 +40,7 @@ export function resolvedAppearance(appearance: Appearance = current, systemIsDar
 
 /** The browser's own bars (Safari's toolbar, Android's status bar) take the page's color. */
 function syncThemeColor() {
+  publishDesktopTheme()
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
   if (!meta) return
   const color = getComputedStyle(document.documentElement).getPropertyValue('--background').trim()
@@ -152,4 +154,17 @@ export function useAppearance(): Appearance & { resolved: ThemeAppearance } {
   const appearance = useSyncExternalStore(subscribe, () => current)
   const systemIsDark = useSyncExternalStore(subscribeToSystem, systemDark)
   return { ...appearance, resolved: resolvedAppearance(appearance, systemIsDark) }
+}
+
+export function publishDesktopTheme() {
+  const bridge = desktopBridge()
+  if (bridge?.windowRole !== 'main') return
+  const root = document.documentElement
+  bridge.appearance.publish({
+    ...current,
+    resolved: resolvedAppearance(),
+    css: document.getElementById(STYLE_ELEMENT_ID)?.textContent ?? '',
+    backgroundColor: getComputedStyle(root).getPropertyValue('--background').trim(),
+    density: root.dataset.density === 'compact' ? 'compact' : 'comfortable',
+  })
 }

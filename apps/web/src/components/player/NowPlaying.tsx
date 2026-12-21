@@ -1,3 +1,5 @@
+import { useDesktop } from '@/desktop/context'
+import { desktopBridge, isDesktopRuntime } from '@/lib/desktop'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
@@ -50,8 +52,29 @@ type NowPlayingProps = {
 function useLeanBack(open: boolean) {
   const [leanBack, setLeanBack] = useState(false)
   const requested = useRef(false)
+  const desktop = useDesktop()
+  const fullscreen = desktop?.fullscreen
+  const wasFullscreen = useRef(fullscreen)
+  useEffect(() => {
+    if (wasFullscreen.current && !fullscreen) {
+      requested.current = false
+      setLeanBack(false)
+    }
+    wasFullscreen.current = fullscreen
+  }, [fullscreen])
+  useEffect(() => {
+    const bridge = desktopBridge()
+    if (!bridge || !leanBack) return
+    void bridge.miniPlayer.setSuppressedForLeanBack(true)
+    return () => {
+      void bridge.miniPlayer.setSuppressedForLeanBack(false)
+      if (requested.current) void bridge.windowControls.setFullscreen(false).catch(() => {})
+      requested.current = false
+    }
+  }, [leanBack])
   if (!open && leanBack) setLeanBack(false)
   useEffect(() => {
+    if (isDesktopRuntime()) return
     const onChange = () => {
       if (document.fullscreenElement || !requested.current) return
       requested.current = false
@@ -61,17 +84,25 @@ function useLeanBack(open: boolean) {
     return () => document.removeEventListener('fullscreenchange', onChange)
   }, [])
   useEffect(() => {
-    if (leanBack || !requested.current) return
+    if (isDesktopRuntime() || leanBack || !requested.current) return
     requested.current = false
     if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {})
   }, [leanBack])
   const enter = () => {
     setLeanBack(true)
+    const bridge = desktopBridge()
+    if (bridge) {
+      if (!fullscreen && !requested.current) {
+        requested.current = true
+        void bridge.windowControls.setFullscreen(true).catch(() => { requested.current = false })
+      }
+      return
+    }
     if (document.fullscreenElement || !document.fullscreenEnabled) return
     requested.current = true
     void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => { requested.current = false })
   }
-  return { leanBack, enter, exit: () => setLeanBack(false) }
+  return { leanBack, fullscreen, enter, exit: () => setLeanBack(false) }
 }
 
 /** Mount details on first use, then keep their scroll positions when switching panes. */
@@ -137,6 +168,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
           aria-describedby={undefined}
           // The player's own keys (Space, arrows) still work here, unlike in other dialogs.
           data-player-keys=""
+          data-fullscreen={lean.fullscreen || undefined}
           onWheel={open && !lean.leanBack ? onWheel : undefined}
           onKeyDown={onKeyDown}
           // In lean-back mode Escape leaves it, where the browser did not take the key to leave its full screen.
@@ -194,6 +226,11 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
   const appearance = useAppearance().resolved
   const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
+  const setChrome = useDesktop()?.setChrome
+  useLayoutEffect(() => {
+    setChrome?.(value => value && { ...value, nowPlayingArtwork: onArtwork })
+    return () => setChrome?.(value => value && { ...value, nowPlayingArtwork: undefined })
+  }, [setChrome, onArtwork])
   const close = useEventCallback(() => onOpenChange(false))
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={close}>{children}</SongContextMenu> : children)
   const onToggleLike = () => {
@@ -229,7 +266,7 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
                 {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
               </div>
               <div className="flex items-center gap-1">
-                <IconButton label="Full screen" onClick={onLeanBack} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
+                <IconButton label="Full screen" onClick={onLeanBack} className={isDesktopRuntime() ? 'text-foreground pointer-coarse:size-11' : 'text-foreground max-md:hidden pointer-coarse:hidden'}><Maximize2 /></IconButton>
                 {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
               </div>
             </div>

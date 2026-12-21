@@ -9,6 +9,8 @@ import { IconButton } from '@/components/ui/icon-button'
 import { FormError } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { closeTooltips } from '@/components/ui/tooltip-signal'
+import { isDesktopRuntime } from '@/lib/desktop'
+import { thisDeviceLabel } from '@/lib/device'
 import { formatIdle } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { labelDevice, type nowPlayingOutput, type Player } from '@/player/player-context'
@@ -105,7 +107,7 @@ export function DeviceList({ player, onTransferred, modal = false }: { player: P
             {/* Never "listening" to a session that is paused: Play here and the picker keep it paused. */}
             <p className="flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground">
               {!active ? 'Playback device' : player.state.playing ? 'Listening on' : 'Paused on'}
-              {active && active.kind !== 'web' && !away && <span>{deviceKind(active.kind)}</span>}
+              {active && active.kind !== 'web' && !(isDesktopRuntime() && active.id === thisDeviceId) && !away && <span>{deviceKind(active.kind)}</span>}
             </p>
             {away
               ? <p className="wrap-anywhere text-sm font-medium" role="status">{reconnectingText(away.device ? labelDevice(player.state, away.device) : null)}</p>
@@ -196,8 +198,10 @@ function SessionActions({ player, modal, onDone }: SessionActionsProps) {
   // The server refuses to bring an empty session (`nothing_to_bring`), so it is not offered.
   const hasQueue = Boolean(current) || manual.length > 0 || queue.length > 0
   const playingHere = playing && activeDeviceId === thisDeviceId
+  const desktop = isDesktopRuntime()
+  const keepPlaying = desktop ? 'Music keeps playing here. Your other devices pause.' : 'This tab keeps playing. Your other devices pause.'
   const separateDetail = playingHere
-    ? 'This tab keeps playing. Your other devices pause.'
+    ? keepPlaying
     : hasQueue
       ? 'Start with a paused copy of the queue. Other devices stay together.'
       : 'Use a separate queue here. Other devices stay together.'
@@ -225,13 +229,13 @@ function SessionActions({ player, modal, onDone }: SessionActionsProps) {
     <div className="mt-1 border-t pt-1">
       {detached ? (
         <>
-          <ActionRow icon={<Users className="size-4" />} title="Rejoin your other devices" detail={hasQueue ? 'This tab’s queue will be cleared.' : undefined} onClick={() => void rejoin(false)} />
+          <ActionRow icon={<Users className="size-4" />} title="Rejoin your other devices" detail={hasQueue ? (desktop ? 'This queue will be cleared.' : 'This tab’s queue will be cleared.') : undefined} onClick={() => void rejoin(false)} />
           {hasQueue && (
             <ActionRow icon={<ListPlus className="size-4" />} title="Bring this queue with me" detail="This queue will replace the one on your other devices." onClick={() => void rejoin(true)} />
           )}
         </>
       ) : (
-        <ActionRow icon={<Split className="size-4" />} title="Play separately on this tab" detail={separateDetail} onClick={detach} />
+        <ActionRow icon={<Split className="size-4" />} title={desktop ? 'Play separately here' : 'Play separately on this tab'} detail={separateDetail} onClick={detach} />
       )}
       {failure && <div ref={revealFailure}><FormError message={failure} /></div>}
     </div>
@@ -252,7 +256,7 @@ function DetachedList({ player, separate, modal, onDone }: SessionActionsProps &
           </div>
         </div>
         <VolumeControl
-          label="This browser volume"
+          label={`${thisDeviceLabel()} volume`}
           volume={volumes[thisDeviceId] ?? 1}
           deviceId={thisDeviceId}
           onChange={volume => player.controls.setVolume(volume, thisDeviceId)}
@@ -339,7 +343,7 @@ function deviceDetail(player: Player, device: DeviceInfo) {
     if (!player.state.activeDeviceId) return 'Use for shared playback'
     return player.state.current && !player.state.playing ? 'Move shared playback here. Music stays paused.' : 'Move shared playback here'
   }
-  if (label.relation === 'tab') return `Open in this browser${formatIdle(device.lastSeenAt)}`
+  if (!isDesktopRuntime() && label.relation === 'tab') return `Open in this browser${formatIdle(device.lastSeenAt)}`
   const what = device.canPlay ? deviceKind(device.kind) : 'Remote control only'
   return `${what}${formatIdle(device.lastSeenAt)}${label.hint ? ` · ${label.hint}` : ''}`
 }

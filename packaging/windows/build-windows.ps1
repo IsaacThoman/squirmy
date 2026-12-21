@@ -1,13 +1,24 @@
 <#
 .SYNOPSIS
-  Packages Squirmy for Windows into an Inno Setup installer (.exe) and a portable (.zip) bundle.
-  Optionally Authenticode-signs binaries and the installer when signing environment variables are set.
+  Packages Squirmy Server for Windows into an Inno Setup installer (.exe) and a portable (.zip) bundle.
+  Authenticode-signs binaries and the installer using Azure Artifact Signing (preferred) or a legacy PKCS#12 (.pfx) certificate.
 
 .DESCRIPTION
   Environment variables (optional):
-    WINDOWS_SIGN_CERT_BASE64     Base64-encoded PKCS#12 (.pfx) code-signing certificate
-    WINDOWS_SIGN_CERT_PASSWORD   Password for the .pfx certificate
-    WINDOWS_TIMESTAMP_URL        RFC 3161 timestamp server (default: http://timestamp.digicert.com)
+    Azure Artifact Signing (preferred):
+      WINDOWS_SIGNTOOL_PATH            Path to signtool.exe from Windows SDK Build Tools
+      AZURE_CODE_SIGNING_DLIB          Path to Azure.CodeSigning.Dlib.dll
+      AZURE_ARTIFACT_SIGNING_METADATA  Path to Artifact Signing metadata JSON file
+      WINDOWS_TIMESTAMP_URL            RFC 3161 timestamp server (default: http://timestamp.acs.microsoft.com/)
+
+    Legacy PKCS#12 (.pfx) signing (local/custom builds):
+      WINDOWS_SIGN_CERT_BASE64         Base64-encoded PKCS#12 (.pfx) code-signing certificate
+      WINDOWS_SIGN_CERT_PASSWORD       Password for the .pfx certificate
+      WINDOWS_TIMESTAMP_URL            RFC 3161 timestamp server (default: http://timestamp.digicert.com)
+
+    Verification & policy:
+      SQUIRMY_SIGN_WINDOWS             Set to 1 to fail if no signing configuration is present, or 0 to skip signing
+      WINDOWS_SIGN_EXPECTED_SUBJECT    Optional substring required in the signer certificate subject (e.g. CN=Isaac Thoman)
 #>
 [CmdletBinding()]
 param(
@@ -28,7 +39,8 @@ param(
   [string]$Out,
 
   [switch]$SkipInstaller,
-  [switch]$SkipPortable
+  [switch]$SkipPortable,
+  [switch]$RequireSign
 )
 
 Set-StrictMode -Version Latest
@@ -49,6 +61,12 @@ New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $PfxPath = $null
 
 function Find-SignTool {
+  if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNTOOL_PATH)) {
+    if (-not (Test-Path -LiteralPath $env:WINDOWS_SIGNTOOL_PATH)) {
+      throw "WINDOWS_SIGNTOOL_PATH does not exist: $($env:WINDOWS_SIGNTOOL_PATH)"
+    }
+    return $env:WINDOWS_SIGNTOOL_PATH
+  }
   $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
   if ($cmd) { return $cmd.Source }
   $kitRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
@@ -76,27 +94,77 @@ function Find-ISCC {
   return $null
 }
 
-function Invoke-CodeSign {
+function Verify-CodeSign {
   param(
     [Parameter(Mandatory = $true)][string]$SignTool,
-    [Parameter(Mandatory = $true)][string]$CertPath,
-    [Parameter(Mandatory = $true)][string]$CertPassword,
     [Parameter(Mandatory = $true)][string]$FilePath
   )
-  $timestampUrl = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
-  Write-Host "Signing $FilePath..."
-  & $SignTool sign `
-    /f $CertPath `
-    /p $CertPassword `
-    /fd SHA256 `
-    /tr $timestampUrl `
-    /td SHA256 `
-    /d "Squirmy Music Server" `
-    /du "https://github.com/IsaacThoman/squirmy" `
-    $FilePath
+  Write-Host "Verifying signature on $FilePath..."
+  $signature = Get-AuthenticodeSignature -LiteralPath $FilePath
+  if ($signature.Status -ne "Valid") {
+    throw "Authenticode signature check failed for $FilePath (Status: $($signature.Status), Message: $($signature.StatusMessage))."
+  }
+  if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_EXPECTED_SUBJECT)) {
+    $subject = $signature.SignerCertificate.Subject
+    if ($subject -notlike "*$($env:WINDOWS_SIGN_EXPECTED_SUBJECT)*") {
+      throw "Unexpected signer certificate subject for $FilePath: '$subject' (expected '*$($env:WINDOWS_SIGN_EXPECTED_SUBJECT)*')."
+    }
+  }
+  & $SignTool verify /pa /all /v $FilePath
+  if ($LASTEXITCODE -ne 0) {
+    throw "signtool verify failed for $FilePath with exit code $LASTEXITCODE"
+  }
+}
+
+function Invoke-CodeSign {
+  param(
+    [Parameter(Mandatory = $true)][string]$Mode,
+    [Parameter(Mandatory = $true)][string]$SignTool,
+    [Parameter(Mandatory = $true)][string]$FilePath,
+    [string]$CertPath,
+    [string]$CertPassword
+  )
+  Write-Host "Signing $FilePath ($Mode)..."
+  if ($Mode -eq "azure") {
+    $timestampUrl = if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) {
+      $env:WINDOWS_TIMESTAMP_URL
+    } else {
+      "http://timestamp.acs.microsoft.com/"
+    }
+    & $SignTool sign `
+      /v `
+      /fd SHA256 `
+      /tr $timestampUrl `
+      /td SHA256 `
+      /dlib $env:AZURE_CODE_SIGNING_DLIB `
+      /dmdf $env:AZURE_ARTIFACT_SIGNING_METADATA `
+      /d "Squirmy Server" `
+      /du "https://squirmy.fm" `
+      $FilePath
+  } elseif ($Mode -eq "pfx") {
+    $timestampUrl = if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) {
+      $env:WINDOWS_TIMESTAMP_URL
+    } else {
+      "http://timestamp.digicert.com"
+    }
+    & $SignTool sign `
+      /f $CertPath `
+      /p $CertPassword `
+      /fd SHA256 `
+      /tr $timestampUrl `
+      /td SHA256 `
+      /d "Squirmy Server" `
+      /du "https://squirmy.fm" `
+      $FilePath
+  } else {
+    throw "Unsupported signing mode: $Mode"
+  }
+
   if ($LASTEXITCODE -ne 0) {
     throw "signtool failed for $FilePath with exit code $LASTEXITCODE"
   }
+
+  Verify-CodeSign -SignTool $SignTool -FilePath $FilePath
 }
 
 try {
@@ -104,7 +172,7 @@ try {
   $StageRuntime = Join-Path $StageDir "runtime"
   New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-  Write-Host "Staging Windows bundle (v$CleanVersion, windows-$Arch)..."
+  Write-Host "Staging Squirmy Server Windows bundle (v$CleanVersion, windows-$Arch)..."
   $RequiredRuntimeFiles = @(
     "bin\node.exe",
     "postgres\bin\initdb.exe",
@@ -124,29 +192,56 @@ try {
   Copy-Item -LiteralPath $BinaryPath -Destination $StageTray -Force
   Copy-Item -LiteralPath $RuntimePath -Destination $StageRuntime -Recurse -Force
 
-  $CanSign = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_BASE64) -and `
-             -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_PASSWORD)
+  $HasAzureDlib = -not [string]::IsNullOrWhiteSpace($env:AZURE_CODE_SIGNING_DLIB)
+  $HasAzureMetadata = -not [string]::IsNullOrWhiteSpace($env:AZURE_ARTIFACT_SIGNING_METADATA)
+  $HasPfxCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_BASE64) -and `
+                -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_CERT_PASSWORD)
+
+  $SignMode = $null
   $SignTool = $null
 
-  if ($CanSign) {
+  if ($env:SQUIRMY_SIGN_WINDOWS -eq "0") {
+    Write-Host "SQUIRMY_SIGN_WINDOWS=0; producing unsigned Windows artifacts."
+  } elseif ($HasAzureDlib -or $HasAzureMetadata) {
+    if (-not ($HasAzureDlib -and $HasAzureMetadata)) {
+      throw "Incomplete Azure Artifact Signing configuration: both AZURE_CODE_SIGNING_DLIB and AZURE_ARTIFACT_SIGNING_METADATA must be set."
+    }
+    if (-not (Test-Path -LiteralPath $env:AZURE_CODE_SIGNING_DLIB)) {
+      throw "AZURE_CODE_SIGNING_DLIB does not exist: $($env:AZURE_CODE_SIGNING_DLIB)"
+    }
+    if (-not (Test-Path -LiteralPath $env:AZURE_ARTIFACT_SIGNING_METADATA)) {
+      throw "AZURE_ARTIFACT_SIGNING_METADATA does not exist: $($env:AZURE_ARTIFACT_SIGNING_METADATA)"
+    }
+    $SignMode = "azure"
+  } elseif ($HasPfxCert) {
+    $SignMode = "pfx"
+  }
+
+  if (($RequireSign -or $env:SQUIRMY_SIGN_WINDOWS -eq "1") -and -not $SignMode) {
+    throw "Windows code signing is required, but neither Azure Artifact Signing nor PKCS#12 (.pfx) credentials are configured."
+  }
+
+  if ($SignMode) {
     $SignTool = Find-SignTool
     if (-not $SignTool) {
-      throw "WINDOWS_SIGN_CERT_BASE64 is set, but signtool.exe was not found on PATH or in Windows Kits."
+      throw "Windows signing is configured ($SignMode), but signtool.exe was not found via WINDOWS_SIGNTOOL_PATH, PATH, or Windows Kits."
     }
-    $PfxPath = Join-Path $WorkDir "signing-cert.pfx"
-    [System.IO.File]::WriteAllBytes($PfxPath, [System.Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_BASE64))
+    if ($SignMode -eq "pfx") {
+      $PfxPath = Join-Path $WorkDir "signing-cert.pfx"
+      [System.IO.File]::WriteAllBytes($PfxPath, [System.Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_BASE64))
+    }
 
-    Invoke-CodeSign -SignTool $SignTool -CertPath $PfxPath -CertPassword $env:WINDOWS_SIGN_CERT_PASSWORD -FilePath $StageTray
+    Invoke-CodeSign -Mode $SignMode -SignTool $SignTool -FilePath $StageTray -CertPath $PfxPath -CertPassword $env:WINDOWS_SIGN_CERT_PASSWORD
     $StageNode = Join-Path $StageRuntime "bin\node.exe"
-    if (Test-Path $StageNode) {
-      Invoke-CodeSign -SignTool $SignTool -CertPath $PfxPath -CertPassword $env:WINDOWS_SIGN_CERT_PASSWORD -FilePath $StageNode
+    if (Test-Path -LiteralPath $StageNode) {
+      Invoke-CodeSign -Mode $SignMode -SignTool $SignTool -FilePath $StageNode -CertPath $PfxPath -CertPassword $env:WINDOWS_SIGN_CERT_PASSWORD
     }
   } else {
-    Write-Host "WINDOWS_SIGN_CERT_BASE64 / WINDOWS_SIGN_CERT_PASSWORD not set; producing unsigned Windows artifacts."
+    Write-Host "No Windows signing credentials configured; producing unsigned Windows artifacts."
   }
 
   if (-not $SkipPortable) {
-    $ZipName = "Squirmy-$CleanVersion-windows-$Arch-portable.zip"
+    $ZipName = "Squirmy-Server-$CleanVersion-windows-$Arch-portable.zip"
     $ZipPath = Join-Path $OutDir $ZipName
     if (Test-Path $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
     Write-Host "Creating portable ZIP: $ZipPath"
@@ -172,20 +267,20 @@ try {
       throw "ISCC.exe failed with exit code $LASTEXITCODE"
     }
 
-    $SetupExe = Join-Path $OutDir "Squirmy-Setup-$CleanVersion-windows-$Arch.exe"
-    if (-not (Test-Path $SetupExe)) {
+    $SetupExe = Join-Path $OutDir "Squirmy-Server-Setup-$CleanVersion-windows-$Arch.exe"
+    if (-not (Test-Path -LiteralPath $SetupExe)) {
       throw "Expected installer not found after ISCC build: $SetupExe"
     }
-    if ($CanSign) {
-      Invoke-CodeSign -SignTool $SignTool -CertPath $PfxPath -CertPassword $env:WINDOWS_SIGN_CERT_PASSWORD -FilePath $SetupExe
+    if ($SignMode) {
+      Invoke-CodeSign -Mode $SignMode -SignTool $SignTool -FilePath $SetupExe -CertPath $PfxPath -CertPassword $env:WINDOWS_SIGN_CERT_PASSWORD
     }
     Write-Host "Windows installer ready: $SetupExe"
   }
 } finally {
-  if ($PfxPath -and (Test-Path $PfxPath)) {
+  if ($PfxPath -and (Test-Path -LiteralPath $PfxPath)) {
     Remove-Item -LiteralPath $PfxPath -Force -ErrorAction SilentlyContinue
   }
-  if (Test-Path $WorkDir) {
+  if (Test-Path -LiteralPath $WorkDir) {
     Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

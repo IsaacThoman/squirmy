@@ -38,7 +38,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24.18.1
+          node-version: 24.23.0
           cache: npm
 
       - name: Install dependencies
@@ -71,7 +71,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24.18.1
+          node-version: 24.23.0
           cache: npm
 
       - name: Install audio tools
@@ -154,10 +154,145 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:4747/api/v1/setup/status | tee /dev/stderr | grep -q "\"version\":\"dev+${GITHUB_SHA::7}\""
 
+  windows-signing-tools-check:
+    name: Windows signing tools
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET 8 for Windows signing
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '8.0.x'
+          architecture: x64
+
+      - name: Prepare Windows signing tools
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./.github/scripts/setup-windows-signing.ps1
+
+  desktop-macos-check:
+    name: Desktop client / macOS package check
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Install dependencies
+        run: npm clean-install
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Package unsigned macOS desktop client
+        run: npm run package -w @squirmy/desktop
+
+      - name: Verify macOS bundle output
+        run: |
+          set -euo pipefail
+          app_path="$(find apps/desktop/out -maxdepth 2 -type d -name 'Squirmy.app' -print -quit)"
+          if [[ -z "${app_path}" ]]; then
+            echo 'Electron Forge did not produce Squirmy.app.' >&2
+            exit 1
+          fi
+
+  desktop-windows-check:
+    name: Desktop client / Windows / ${{ matrix.arch }} package check
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Install desktop dependencies
+        run: |
+          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+          npm rebuild electron esbuild electron-winstaller
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Build unsigned Squirrel.Windows artifacts
+        run: npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
+
+      - name: Validate Squirrel.Windows artifacts
+        shell: pwsh
+        run: |
+          $makeDirectory = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop/out/make/squirrel.windows/${{ matrix.arch }}'
+          $appPath = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop/out/Squirmy-win32-${{ matrix.arch }}/Squirmy.exe'
+          $artifacts = @(Get-ChildItem -Path $makeDirectory -File)
+          $setupFiles = @(Get-ChildItem -Path $makeDirectory -File -Filter '*Setup.exe')
+          $packages = @(Get-ChildItem -Path $makeDirectory -File -Filter '*-full.nupkg')
+          $manifests = @(Get-ChildItem -Path $makeDirectory -File -Filter 'RELEASES')
+
+          if ($artifacts.Count -ne 3 -or $setupFiles.Count -ne 1 -or $setupFiles[0].Name -ne 'Setup.exe' -or $packages.Count -ne 1 -or $manifests.Count -ne 1) {
+            throw "Expected one Setup.exe, one full NUPKG, and one RELEASES manifest."
+          }
+
+          $manifest = Get-Content -Raw $manifests[0].FullName
+          if ($manifest -notmatch [regex]::Escape($packages[0].Name)) {
+            throw "The RELEASES manifest does not reference $($packages[0].Name)."
+          }
+
+          $stream = [System.IO.File]::OpenRead($appPath)
+          $reader = [System.IO.BinaryReader]::new($stream)
+          try {
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset + 4
+            $machine = $reader.ReadUInt16()
+          } finally {
+            $reader.Dispose()
+            $stream.Dispose()
+          }
+          $expectedMachine = if ('${{ matrix.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
+          if ($machine -ne $expectedMachine) {
+            throw ('Squirmy.exe has PE machine 0x{0:x4}; expected 0x{1:x4} for ${{ matrix.arch }}.' -f $machine, $expectedMachine)
+          }
+
+          $stageDirectory = Join-Path $env:RUNNER_TEMP 'squirmy-windows-${{ matrix.arch }}'
+          node apps/desktop/scripts/stage-windows-artifacts.mjs $makeDirectory $stageDirectory '${{ matrix.arch }}'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to stage architecture-specific Windows artifacts.'
+          }
+          $staged = @(Get-ChildItem -Path $stageDirectory -File)
+          $expectedSetup = if ('${{ matrix.arch }}' -eq 'x64') { 'Setup.exe' } else { 'Squirmy-win32-arm64-Setup.exe' }
+          $expectedPackagePattern = if ('${{ matrix.arch }}' -eq 'x64') { 'Squirmy-*-full.nupkg' } else { 'Squirmy-win32-arm64-*-full.nupkg' }
+          $stagedPackages = @(Get-ChildItem -Path $stageDirectory -File -Filter $expectedPackagePattern)
+          $expectedManifest = if ('${{ matrix.arch }}' -eq 'x64') { 'RELEASES' } else { 'RELEASES-win32-arm64' }
+          $expectedInstaller = "Squirmy-*-Windows-${{ matrix.arch }}-Setup.exe"
+          $stagedInstallers = @(Get-ChildItem -Path $stageDirectory -File -Filter $expectedInstaller)
+          if ($staged.Count -ne 4 -or
+              !(Test-Path (Join-Path $stageDirectory $expectedSetup)) -or
+              !(Test-Path (Join-Path $stageDirectory $expectedManifest)) -or
+              $stagedInstallers.Count -ne 1 -or
+              $stagedPackages.Count -ne 1) {
+            throw 'The staged Windows artifact names are invalid.'
+          }
+
   release:
     name: Semantic release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, test, image]
+    needs: [checks, test, image, windows-signing-tools-check, desktop-macos-check, desktop-windows-check]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -178,7 +313,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24.18.1
+          node-version: 24.23.0
           cache: npm
 
       - name: Install dependencies
@@ -237,6 +372,402 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  desktop-client-release:
+    name: Desktop client / ${{ matrix.platform }} / ${{ matrix.arch }}
+    if: needs.release.outputs.version != ''
+    needs: release
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.platform == 'Windows' && 60 || 360 }}
+    environment:
+      name: desktop-release
+    permissions:
+      contents: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            arch: arm64
+            runner: macos-26
+          - platform: macOS
+            arch: x64
+            runner: macos-26-intel
+          - platform: Windows
+            arch: x64
+            runner: windows-2025
+          - platform: Windows
+            arch: arm64
+            runner: windows-2025
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: v${{ needs.release.outputs.version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Install dependencies (macOS)
+        if: matrix.platform == 'macOS'
+        run: npm clean-install
+
+      - name: Install desktop dependencies (Windows)
+        if: matrix.platform == 'Windows'
+        run: |
+          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+          npm rebuild electron esbuild electron-winstaller
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Validate release credentials
+        if: matrix.platform == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for variable in \
+            APP_STORE_CONNECT_API_ISSUER_ID \
+            APP_STORE_CONNECT_API_KEY_ID \
+            APP_STORE_CONNECT_API_PRIVATE_KEY \
+            MACOS_CERTIFICATE_P12_BASE64 \
+            MACOS_CERTIFICATE_PASSWORD; do
+            if [[ -z "${!variable}" ]]; then
+              echo "The ${variable} desktop-release environment secret is not configured." >&2
+              exit 1
+            fi
+          done
+
+      - name: Import Developer ID identity
+        if: matrix.platform == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          auth_key_path="${RUNNER_TEMP}/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
+          certificate_path="${RUNNER_TEMP}/Squirmy-Developer-ID.p12"
+          keychain_path="${RUNNER_TEMP}/squirmy-desktop-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+
+          printf '%s' "${APP_STORE_CONNECT_API_PRIVATE_KEY}" > "${auth_key_path}"
+          printf '%s' "${MACOS_CERTIFICATE_P12_BASE64}" | base64 --decode > "${certificate_path}"
+          chmod 600 "${auth_key_path}" "${certificate_path}"
+
+          security create-keychain -p "${keychain_password}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${keychain_password}" "${keychain_path}"
+          security import "${certificate_path}" \
+            -k "${keychain_path}" \
+            -P "${MACOS_CERTIFICATE_PASSWORD}" \
+            -A \
+            -t cert \
+            -f pkcs12
+
+          if ! security find-identity -v -p codesigning "${keychain_path}" | grep -q 'Developer ID Application'; then
+            echo 'The imported PKCS#12 does not contain a Developer ID Application identity and private key.' >&2
+            exit 1
+          fi
+
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -k "${keychain_password}" \
+            "${keychain_path}"
+          security list-keychains -d user -s "${keychain_path}"
+          security default-keychain -d user -s "${keychain_path}"
+
+          {
+            echo "APPLE_API_KEY_PATH=${auth_key_path}"
+            echo "DESKTOP_KEYCHAIN_PATH=${keychain_path}"
+            echo "DESKTOP_CERTIFICATE_PATH=${certificate_path}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Build signed and notarized desktop client artifacts
+        if: matrix.platform == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          SQUIRMY_DESKTOP_RELEASE: 1
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Semantic-release produced an invalid version: ${RELEASE_VERSION}" >&2
+            exit 1
+          fi
+          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version
+          npm run make -w @squirmy/desktop -- --arch=${{ matrix.arch }}
+
+      - name: Verify signed application
+        if: matrix.platform == 'macOS'
+        run: |
+          set -euo pipefail
+          app_path="$(find apps/desktop/out -type d -name Squirmy.app -print -quit)"
+          if [[ -z "${app_path}" ]]; then
+            echo 'Forge did not produce Squirmy.app.' >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "${app_path}"
+          spctl --assess --type execute --verbose=4 "${app_path}"
+          xcrun stapler validate "${app_path}"
+
+      - name: Add platform to DMG artifact name
+        if: matrix.platform == 'macOS'
+        env:
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          dmg_count="$(find apps/desktop/out/make -type f -name '*.dmg' | wc -l | tr -d ' ')"
+          if [[ "${dmg_count}" != '1' ]]; then
+            echo "Expected one DMG artifact, found ${dmg_count}." >&2
+            exit 1
+          fi
+          dmg_path="$(find apps/desktop/out/make -type f -name '*.dmg' -print -quit)"
+          target_path="$(dirname "${dmg_path}")/Squirmy-${RELEASE_VERSION}-macOS-${{ matrix.arch }}.dmg"
+          if [[ "${dmg_path}" != "${target_path}" ]]; then
+            mv "${dmg_path}" "${target_path}"
+          fi
+          echo "DESKTOP_DMG_PATH=${target_path}" >> "${GITHUB_ENV}"
+
+      - name: Sign, notarize, and verify macOS DMG
+        if: matrix.platform == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          codesign --force --timestamp --keychain "${DESKTOP_KEYCHAIN_PATH}" --sign "Developer ID Application" "${DESKTOP_DMG_PATH}"
+          codesign --verify --verbose=2 "${DESKTOP_DMG_PATH}"
+          xcrun notarytool submit "${DESKTOP_DMG_PATH}" \
+            --key "${APPLE_API_KEY_PATH}" \
+            --key-id "${APP_STORE_CONNECT_API_KEY_ID}" \
+            --issuer "${APP_STORE_CONNECT_API_ISSUER_ID}" \
+            --wait
+          xcrun stapler staple "${DESKTOP_DMG_PATH}"
+          xcrun stapler validate "${DESKTOP_DMG_PATH}"
+          spctl --assess --type open --context context:primary-signature --verbose "${DESKTOP_DMG_PATH}"
+
+      - name: Upload macOS desktop client artifacts
+        if: matrix.platform == 'macOS'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-client-macos-${{ matrix.arch }}
+          path: |
+            apps/desktop/out/make/**/*.zip
+            apps/desktop/out/make/**/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Clean up signing credentials
+        if: always() && matrix.platform == 'macOS'
+        run: |
+          if [[ -n "${DESKTOP_KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "${DESKTOP_KEYCHAIN_PATH}" 2>/dev/null || true
+          fi
+          rm -f "${APPLE_API_KEY_PATH:-}" "${DESKTOP_CERTIFICATE_PATH:-}"
+
+      - name: Validate Artifact Signing configuration
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+        run: |
+          $requiredVariables = @(
+            'AZURE_CLIENT_ID',
+            'AZURE_TENANT_ID',
+            'AZURE_SUBSCRIPTION_ID',
+            'AZURE_ARTIFACT_SIGNING_ENDPOINT',
+            'AZURE_ARTIFACT_SIGNING_ACCOUNT',
+            'AZURE_CERTIFICATE_PROFILE'
+          )
+          foreach ($name in $requiredVariables) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ([string]::IsNullOrWhiteSpace($value)) {
+              throw "The $name desktop-release environment variable is not configured."
+            }
+          }
+
+      - name: Log in to Azure with GitHub OIDC
+        if: matrix.platform == 'Windows'
+        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up .NET 8 for Windows signing
+        if: matrix.platform == 'Windows'
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '8.0.x'
+          architecture: x64
+
+      - name: Prepare Windows signing tools
+        if: matrix.platform == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./.github/scripts/setup-windows-signing.ps1
+
+      - name: Configure Artifact Signing metadata
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        env:
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
+        run: |
+          $toolDirectory = Split-Path $env:AZURE_CODE_SIGNING_DLIB
+          $metadataPath = Join-Path $toolDirectory 'metadata.json'
+          @{
+            Endpoint = $env:AZURE_ARTIFACT_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:AZURE_ARTIFACT_SIGNING_ACCOUNT
+            CertificateProfileName = $env:AZURE_CERTIFICATE_PROFILE
+            CorrelationId = "$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            ExcludeCredentials = @(
+              'EnvironmentCredential',
+              'WorkloadIdentityCredential',
+              'ManagedIdentityCredential',
+              'SharedTokenCacheCredential',
+              'VisualStudioCredential',
+              'VisualStudioCodeCredential',
+              'AzurePowerShellCredential',
+              'AzureDeveloperCliCredential',
+              'InteractiveBrowserCredential'
+            )
+          } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 $metadataPath
+
+          @(
+            "AZURE_ARTIFACT_SIGNING_METADATA=$metadataPath"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build signed Squirrel.Windows artifacts
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        env:
+          SQUIRMY_DESKTOP_RELEASE: 1
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Semantic-release produced an invalid version: $env:RELEASE_VERSION"
+          }
+          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version
+          npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
+
+      - name: Verify signed Windows application and installer
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        run: |
+          $appPath = Get-ChildItem -Path 'apps/desktop/out/Squirmy-win32-${{ matrix.arch }}' -File -Filter 'Squirmy.exe' | Select-Object -First 1
+          $setupFiles = @(Get-ChildItem -Path 'apps/desktop/out/make/squirrel.windows/${{ matrix.arch }}' -File -Filter '*Setup.exe')
+          if (!$appPath -or $setupFiles.Count -ne 1) {
+            throw 'Forge did not produce the expected Squirmy.exe and Setup.exe files.'
+          }
+
+          foreach ($file in @($appPath, $setupFiles[0])) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.Status -ne 'Valid') {
+              throw "$($file.Name) has an invalid Authenticode signature: $($signature.Status)."
+            }
+            if ($signature.SignerCertificate.Subject -notlike '*CN=Isaac Thoman*') {
+              throw "$($file.Name) was not signed by Isaac Thoman."
+            }
+            & $env:WINDOWS_SIGNTOOL_PATH verify /pa /all /v $file.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "SignTool rejected $($file.Name)."
+            }
+          }
+
+          $stream = [System.IO.File]::OpenRead($appPath.FullName)
+          $reader = [System.IO.BinaryReader]::new($stream)
+          try {
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset + 4
+            $machine = $reader.ReadUInt16()
+          } finally {
+            $reader.Dispose()
+            $stream.Dispose()
+          }
+          $expectedMachine = if ('${{ matrix.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
+          if ($machine -ne $expectedMachine) {
+            throw ('Squirmy.exe has PE machine 0x{0:x4}; expected 0x{1:x4} for ${{ matrix.arch }}.' -f $machine, $expectedMachine)
+          }
+
+          $makeDirectory = 'apps/desktop/out/make/squirrel.windows/${{ matrix.arch }}'
+          $artifacts = @(Get-ChildItem -Path $makeDirectory -File)
+          $packages = @(Get-ChildItem -Path $makeDirectory -File -Filter '*-full.nupkg')
+          $manifests = @(Get-ChildItem -Path $makeDirectory -File -Filter 'RELEASES')
+          if ($artifacts.Count -ne 3 -or $setupFiles[0].Name -ne 'Setup.exe' -or $packages.Count -ne 1 -or $manifests.Count -ne 1) {
+            throw 'Forge did not produce exactly Setup.exe, one full NUPKG, and one RELEASES manifest.'
+          }
+          if ((Get-Content -Raw $manifests[0].FullName) -notmatch [regex]::Escape($packages[0].Name)) {
+            throw "The RELEASES manifest does not reference $($packages[0].Name)."
+          }
+
+      - name: Stage architecture-specific Windows artifacts
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        run: |
+          node apps/desktop/scripts/stage-windows-artifacts.mjs `
+            'apps/desktop/out/make/squirrel.windows/${{ matrix.arch }}' `
+            'apps/desktop/out/release/windows/${{ matrix.arch }}' `
+            '${{ matrix.arch }}'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to stage architecture-specific Windows artifacts.'
+          }
+
+      - name: Upload Windows desktop client artifacts
+        if: matrix.platform == 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-client-windows-${{ matrix.arch }}
+          path: |
+            apps/desktop/out/release/windows/${{ matrix.arch }}/*Setup.exe
+            apps/desktop/out/release/windows/${{ matrix.arch }}/*-full.nupkg
+            apps/desktop/out/release/windows/${{ matrix.arch }}/RELEASES*
+          if-no-files-found: error
+          retention-days: 7
+
+      # Each matrix leg publishes only its own verified assets. A failed sibling
+      # must not withhold successful platforms from the GitHub release.
+      - name: Attach platform artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          DESKTOP_PLATFORM: ${{ matrix.platform }}
+          DESKTOP_ARCH: ${{ matrix.arch }}
+          DESKTOP_ARTIFACT_DIRECTORY: ${{ matrix.platform == 'macOS' && 'apps/desktop/out/make' || format('apps/desktop/out/release/windows/{0}', matrix.arch) }}
+        run: node apps/desktop/scripts/publish-artifacts.mjs
+
+  server-desktop-release:
+    name: Server desktop release
+    if: needs.release.outputs.version != ''
+    needs: release
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+      publish_release: true
+    secrets: inherit
+
   testflight:
     name: Build and submit ${{ matrix.name }} to TestFlight
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.version != ''
@@ -278,7 +809,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24.18.1
+          node-version: 24.23.0
           cache: npm
 
       - name: Install dependencies and build shared packages

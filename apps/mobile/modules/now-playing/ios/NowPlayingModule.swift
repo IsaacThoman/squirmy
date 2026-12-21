@@ -20,6 +20,37 @@ struct RoutePickerAnchor: Record {
   @Field var height: Double = 0
 }
 
+#if os(tvOS)
+/** Sending an action can succeed without opening anything. Wait for AVKit to confirm presentation. */
+private final class RoutePickerDelegate: NSObject, AVRoutePickerViewDelegate {
+  private var pending: Promise?
+
+  func expectPresentation(of picker: AVRoutePickerView, promise: Promise) {
+    pending = promise
+    picker.delegate = self
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+      guard let self, picker.delegate === self, let pending = self.pending else { return }
+      self.pending = nil
+      picker.delegate = nil
+      picker.removeFromSuperview()
+      pending.reject("ERR_ROUTE_PICKER", "The system audio picker did not open.")
+    }
+  }
+
+  func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+    pending?.resolve()
+    pending = nil
+  }
+
+  func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+    pending?.resolve()
+    pending = nil
+    routePickerView.delegate = nil
+    routePickerView.removeFromSuperview()
+  }
+}
+#endif
+
 /** The heart on the lock screen: whether the current track can be saved, and whether it is. */
 struct Favorite {
   var available = false
@@ -57,7 +88,10 @@ public class NowPlayingModule: Module {
   private var observers: [NSObjectProtocol] = []
   private var favorite = Favorite()
   /** The system output picker, kept invisible in the view on top, whose button `showRoutePicker` presses. */
-  private var routePicker: AVRoutePickerView?
+  private weak var routePicker: AVRoutePickerView?
+  #if os(tvOS)
+  private let routePickerDelegate = RoutePickerDelegate()
+  #endif
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
   public func definition() -> ModuleDefinition {
@@ -125,8 +159,8 @@ public class NowPlayingModule: Module {
     // Squirmy's device list chooses which device plays; this chooses where this phone's own
     // sound goes: AirPlay, Bluetooth or the speaker. The system's picker opens from its own
     // button, so the button is pressed for it.
-    AsyncFunction("showRoutePicker") { (anchor: RoutePickerAnchor?) in
-      self.showRoutePicker(anchor)
+    AsyncFunction("showRoutePicker") { (anchor: RoutePickerAnchor?, promise: Promise) in
+      self.showRoutePicker(anchor, promise: promise)
     }.runOnQueue(.main)
 
     AsyncFunction("setItem") { (item: NowPlayingItem) in
@@ -265,11 +299,17 @@ public class NowPlayingModule: Module {
     }
   }
 
-  private func showRoutePicker(_ anchor: RoutePickerAnchor?) {
+  private func showRoutePicker(_ anchor: RoutePickerAnchor?, promise: Promise) {
     guard let window = UIApplication.shared.connectedScenes
+      .filter({ $0.activationState == .foregroundActive })
       .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
       var top = window.rootViewController
     else {
+      #if os(tvOS)
+      promise.reject("ERR_ROUTE_PICKER", "No active window can present the audio picker.")
+      #else
+      promise.resolve()
+      #endif
       return
     }
     // The picker presents from the controller its view is in, so it goes in the one on top,
@@ -278,25 +318,46 @@ public class NowPlayingModule: Module {
       top = presented
     }
     let host = top.view ?? window
+    #if os(tvOS)
+    guard routePicker?.delegate == nil else {
+      promise.reject("ERR_ROUTE_PICKER", "The audio picker is already opening.")
+      return
+    }
+    let picker = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+    picker.isUserInteractionEnabled = true
+    #else
     let picker = routePicker ?? AVRoutePickerView()
+    // It stays over the button that opened it: the button keeps its taps and long presses.
+    picker.isUserInteractionEnabled = false
+    picker.frame = NowPlayingModule.routePickerFrame(anchor, in: host, window: window)
+    #endif
     picker.prioritizesVideoDevices = false
     picker.alpha = 0.01
     picker.isAccessibilityElement = false
     picker.accessibilityElementsHidden = true
-    // It stays over the button that opened it: the button keeps its taps and long presses.
-    picker.isUserInteractionEnabled = false
-    picker.frame = NowPlayingModule.routePickerFrame(anchor, in: host, window: window)
     if picker.superview !== host {
       picker.removeFromSuperview()
       host.addSubview(picker)
     }
     routePicker = picker
     picker.layoutIfNeeded()
-    let button = NowPlayingModule.button(in: picker)
     #if os(tvOS)
-    button?.sendActions(for: .primaryActionTriggered)
+    guard let button = NowPlayingModule.button(in: picker) else {
+      picker.removeFromSuperview()
+      promise.reject("ERR_ROUTE_PICKER", "The system audio picker is unavailable.")
+      return
+    }
+    routePickerDelegate.expectPresentation(of: picker, promise: promise)
+    if button.allControlEvents.contains(.touchUpInside) && !button.allControlEvents.contains(.primaryActionTriggered) {
+      button.sendActions(for: .touchUpInside)
+    } else if #available(tvOS 17.4, *) {
+      button.performPrimaryAction()
+    } else {
+      button.sendActions(for: .primaryActionTriggered)
+    }
     #else
-    button?.sendActions(for: .touchUpInside)
+    NowPlayingModule.button(in: picker)?.sendActions(for: .touchUpInside)
+    promise.resolve()
     #endif
   }
 
@@ -323,9 +384,8 @@ public class NowPlayingModule: Module {
 
   private static func button(in view: UIView) -> UIButton? {
     for subview in view.subviews {
-      if let button = subview as? UIButton ?? button(in: subview) {
-        return button
-      }
+      if let button = subview as? UIButton, button.isEnabled { return button }
+      if let button = button(in: subview) { return button }
     }
     return nil
   }

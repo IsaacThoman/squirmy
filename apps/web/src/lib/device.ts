@@ -1,10 +1,16 @@
+import { desktopDeviceName, isDesktopRuntime } from '@/lib/desktop'
 import type { ClientDevice } from '@squirmy/contracts'
 
 const idKey = 'squirmy.deviceId'
 const nameKey = 'squirmy.deviceName'
 
-/** "Firefox on macOS", from the user agent: the default name, until the user gives the browser one in Settings. */
+/** This device’s default name until the user gives it one in Settings. */
 export function deviceName(userAgent: string): string {
+  return isDesktopRuntime() ? desktopDeviceName() : browserDeviceName(userAgent)
+}
+
+/** A signed-in web session may belong to a different device. */
+export function browserDeviceName(userAgent: string): string {
   const browser = /Edg(A|iOS)?\//.test(userAgent) ? 'Edge'
     : /OPR\//.test(userAgent) ? 'Opera'
       : /Firefox\/|FxiOS\//.test(userAgent) ? 'Firefox'
@@ -21,6 +27,9 @@ export function deviceName(userAgent: string): string {
                 : null
   return os ? `${browser} on ${os}` : browser
 }
+
+export const thisDeviceLabel = () => isDesktopRuntime() ? 'This computer' : 'This browser'
+export const localStorageLocation = () => isDesktopRuntime() ? 'on this computer' : 'in this browser'
 
 function read(key: string): string | null {
   try {
@@ -69,7 +78,7 @@ export function webDevice(): ClientDevice {
     fallbackId = id
     write(idKey, id)
   }
-  return { id, name: browserName(), kind: 'web' }
+  return { id, name: browserName(), kind: isDesktopRuntime() ? 'desktop' : 'web' }
 }
 
 export type TabDevice = { device: ClientDevice; slot: number }

@@ -222,9 +222,9 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
     let items = actions.compactMap(element)
     guard !items.isEmpty else { return nil }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-      guard let self else { return nil }
-      return UIMenu(title: self.title, children: self.actions.compactMap(self.element))
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+      // The focused item already names this menu. On tvOS 26 a header overlaps the first action.
+      UIMenu(title: "", children: items)
     }
   }
 
@@ -235,12 +235,16 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
   }
 
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
-    endMenu()
+    // A queue action can remove the host before UIKit finishes restoring focus.
+    guard menuOpen, let animator else { return endMenu() }
+    menuOpen = false
+    animator.addCompletion { MenuVisibilityTracker.shared.closed() }
   }
 }
 
 private final class TrackedMenuButton: UIButton {
-  private var menuOpen = false
+  private(set) var isMenuOpen = false
+  var onMenuDidClose: (() -> Void)?
 
   deinit {
     endMenu()
@@ -251,26 +255,24 @@ private final class TrackedMenuButton: UIButton {
     if window == nil { endMenu() }
   }
 
-  func resetMenuState() {
-    endMenu()
-  }
-
   private func endMenu() {
-    guard menuOpen else { return }
-    menuOpen = false
+    guard isMenuOpen else { return }
+    isMenuOpen = false
     MenuVisibilityTracker.shared.closed()
+    onMenuDidClose?()
   }
 
   override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
     super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
-    guard !menuOpen else { return }
-    menuOpen = true
+    guard !isMenuOpen else { return }
+    isMenuOpen = true
     MenuVisibilityTracker.shared.opened()
   }
 
   override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
     super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
-    endMenu()
+    guard let animator else { return endMenu() }
+    animator.addCompletion { [weak self] in self?.endMenu() }
   }
 }
 
@@ -281,7 +283,8 @@ private final class TrackedMenuButton: UIButton {
 final class TVButtonView: ExpoView {
   let onButtonPress = EventDispatcher()
   let onAction = EventDispatcher()
-  let button: UIButton = TrackedMenuButton(type: .system)
+  fileprivate let button = TrackedMenuButton(type: .system)
+  private var needsConfigureAfterMenu = false
   var title: String?
   var systemImage: String?
   var prominent = false
@@ -297,6 +300,11 @@ final class TVButtonView: ExpoView {
     super.init(appContext: appContext)
     clipsToBounds = false
     button.preferredMenuElementOrder = .fixed
+    button.onMenuDidClose = { [weak self] in
+      guard let self, self.needsConfigureAfterMenu else { return }
+      self.needsConfigureAfterMenu = false
+      self.configure()
+    }
     button.addAction(UIAction { [weak self] _ in self?.onButtonPress([:]) }, for: .primaryActionTriggered)
     addSubview(button)
     configure()
@@ -308,6 +316,11 @@ final class TVButtonView: ExpoView {
   }
 
   func configure() {
+    // A ticking sleep timer updates the actions every second. Keep the presented menu intact.
+    if button.isMenuOpen {
+      needsConfigureAfterMenu = true
+      return
+    }
     var configuration = prominent || selected ? UIButton.Configuration.borderedProminent() : UIButton.Configuration.bordered()
     configuration.cornerStyle = .capsule
     configuration.title = title
@@ -329,6 +342,14 @@ final class TVButtonView: ExpoView {
         configuration.baseForegroundColor = UIColor(white: 0.07, alpha: 1)
         button.configuration = configuration
       }
+    } else if prominent {
+      button.configurationUpdateHandler = { button in
+        guard var configuration = button.configuration else { return }
+        let focused = button.isEnabled && button.isFocused
+        configuration.baseBackgroundColor = focused ? .white : UIColor(white: 1, alpha: button.isEnabled ? 0.24 : 0.12)
+        configuration.baseForegroundColor = focused ? UIColor(white: 0.07, alpha: 1) : UIColor(white: 1, alpha: button.isEnabled ? 1 : 0.4)
+        button.configuration = configuration
+      }
     } else if let tint {
       button.configurationUpdateHandler = { button in
         guard var configuration = button.configuration else { return }
@@ -343,7 +364,6 @@ final class TVButtonView: ExpoView {
     button.accessibilityLabel = accessibilityLabel ?? title
     let elements = actions.compactMap { menuElement($0) { [weak self] id in self?.onAction(["id": id]) } }
     if elements.isEmpty {
-      (button as? TrackedMenuButton)?.resetMenuState()
       button.menu = nil
       button.showsMenuAsPrimaryAction = false
     } else {

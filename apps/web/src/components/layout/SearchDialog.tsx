@@ -157,9 +157,10 @@ export function SearchDialog({ open, onOpenChange, query, onQueryChange, results
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogFrame
+        centered={false}
         showClose={false}
         onEscapeKeyDown={event => { if (isComposing(event)) event.preventDefault() }}
-        className="top-[18%] flex max-h-[min(34rem,calc(82dvh-1rem))] translate-y-0 flex-col overflow-hidden sm:max-w-xl"
+        className="command-palette flex translate-y-0 flex-col overflow-hidden sm:max-w-xl"
       >
         <DialogTitle className="sr-only">Search</DialogTitle>
         {/* The field has no box of its own, so focus shows as a line in the focus color under it. */}

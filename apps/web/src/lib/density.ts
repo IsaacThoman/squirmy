@@ -1,3 +1,4 @@
+import { publishDesktopTheme } from './appearance'
 import { useSyncExternalStore } from 'react'
 
 /**
@@ -33,6 +34,7 @@ function read(): Density {
 
 function apply(density: Density) {
   document.documentElement.dataset.density = density
+  publishDesktopTheme()
 }
 
 /** Applies the saved density and follows other tabs' changes. Called once, from main.tsx. */

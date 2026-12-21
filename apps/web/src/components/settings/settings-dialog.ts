@@ -1,10 +1,11 @@
+import { isDesktopRuntime } from '@/lib/desktop'
 import { createContext, useContext } from 'react'
 
-export const SETTINGS_SECTIONS = ['playback', 'library', 'downloads', 'appearance', 'account', 'security', 'app-passwords', 'share-links', 'scrobbling', 'history', 'webhooks', 'about'] as const
+export const SETTINGS_SECTIONS = ['playback', 'library', 'downloads', 'appearance', 'desktop', 'account', 'security', 'app-passwords', 'share-links', 'scrobbling', 'history', 'webhooks', 'about'] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
 export function isSettingsSection(value: string | null | undefined): value is SettingsSection {
-  return SETTINGS_SECTIONS.includes(value as SettingsSection)
+  return (value !== 'desktop' || isDesktopRuntime()) && SETTINGS_SECTIONS.includes(value as SettingsSection)
 }
 
 /**

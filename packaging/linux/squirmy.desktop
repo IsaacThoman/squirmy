@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Squirmy
+Name=Squirmy Server
 GenericName=Personal Music Server
 Comment=Self-hosted music server and system tray controller
 Exec=/usr/bin/squirmy-tray

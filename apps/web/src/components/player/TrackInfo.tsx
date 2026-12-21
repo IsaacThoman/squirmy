@@ -9,6 +9,7 @@ import { useApi } from '@/api/services'
 import { Cover } from '@/components/music/Cover'
 import { Spinner } from '@/components/ui/feedback'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { thisDeviceLabel } from '@/lib/device'
 import { labelDevice, type Player } from '@/player/player-context'
 
 /** Where the current song plays, as the devices list names it. */
@@ -16,7 +17,7 @@ function playingOn(player: Player): string | null {
   const { activeDeviceId, devices, thisDeviceId, away } = player.state
   if (activeDeviceId === null) return null
   const device = devices.find(item => item.id === activeDeviceId) ?? (away?.id === activeDeviceId ? away.device : null)
-  if (activeDeviceId === thisDeviceId) return 'This browser'
+  if (activeDeviceId === thisDeviceId) return thisDeviceLabel()
   return device ? labelDevice(player.state, device).name : 'Another device'
 }
 
