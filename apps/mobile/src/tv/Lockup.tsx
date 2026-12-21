@@ -1,6 +1,6 @@
 import type { Artwork as ArtworkInfo } from '@squirmy/contracts';
-import { memo, useEffect, useRef, type ReactNode } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
+import { memo, useEffect, useRef, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Artwork } from './Artwork';
 import { ExplicitMark } from './ExplicitMark';
 import { Focusable } from './Focusable';
@@ -8,6 +8,7 @@ import { createInkStyles, useInk } from './ink';
 import { liftShadow, tv, type } from './theme';
 
 export type LockupProps = {
+  focusRef?: Ref<ComponentRef<typeof Pressable>>;
   artwork: ArtworkInfo | null | undefined;
   title: string;
   subtitle?: string;
@@ -38,7 +39,7 @@ export type LockupProps = {
  * system's focus effect and moves the words down out of its way, as the system's lockups do.
  */
 export const Lockup = memo(function Lockup({
-  artwork, title, subtitle, circle, size = tv.tile, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus, onFocusChange,
+  focusRef, artwork, title, subtitle, circle, size = tv.tile, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus, onFocusChange,
 }: LockupProps) {
   const styles = useStyles();
   const ink = useInk();
@@ -47,6 +48,7 @@ export const Lockup = memo(function Lockup({
   const move = (focused: boolean) => Animated.spring(shift, { toValue: focused ? focusShift : 0, speed: 18, bounciness: 2, useNativeDriver: true }).start();
   useEffect(() => () => shift.stopAnimation(), [shift]);
   return <Focusable
+    ref={focusRef}
     accessibilityLabel={[title, subtitle, explicit && 'Explicit'].filter(Boolean).join(', ')}
     onPress={onPress}
     onLongPress={onLongPress}
@@ -65,10 +67,10 @@ export const Lockup = memo(function Lockup({
         : <Artwork artwork={artwork} size={size} circle={circle} icon={icon} color={color} dim={dim} />}
       <Animated.View style={[styles.words, circle && styles.centred, { transform: [{ translateY: shift }] }]}>
         <View style={[styles.titleLine, circle && styles.centredRow]}>
-          <Text numberOfLines={1} style={[styles.title, !focused && styles.resting, dim && styles.dimText, circle && styles.centredText]}>{title}</Text>
+          <Text numberOfLines={1} style={[styles.title, !focused && styles.resting, dim && !focused && styles.dimText, circle && styles.centredText]}>{title}</Text>
           {explicit && <ExplicitMark size={24} color={ink.secondary} />}
         </View>
-        {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, circle && styles.centredText]}>{subtitle}</Text> : null}
+        {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, dim && !focused && styles.dimSubtitle, circle && styles.centredText]}>{subtitle}</Text> : null}
       </Animated.View>
     </>}
   </Focusable>;
@@ -105,5 +107,6 @@ const useStyles = createInkStyles(ink => StyleSheet.create({
   title: { ...type.body, fontSize: 26, flexShrink: 1 },
   resting: { color: 'rgba(255,255,255,0.86)' },
   dimText: { color: ink.tertiary },
+  dimSubtitle: { color: ink.text, opacity: 0.28 },
   subtitle: { ...type.body, fontSize: 26, color: ink.secondary },
 }));

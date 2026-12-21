@@ -20,15 +20,19 @@ describe('latestRelease', () => {
 });
 
 describe('topRow', () => {
-  it('lays the top songs two to a column after the latest release, with See all for the rest', () => {
+  it('lays the top songs two to a column beside the fixed latest release, with See all for the rest', () => {
     const top = Array.from({ length: 13 }, (_, index) => track(`t${index}`));
-    const row = topRow(album('a', 2024), top);
-    expect(row.map(item => item.kind)).toEqual(['latest', 'songs', 'songs', 'songs', 'songs', 'songs', 'all']);
-    expect(row[1]).toMatchObject({ start: 0, first: true });
-    expect(row[2]).toMatchObject({ start: 2, first: false });
+    const row = topRow(top);
+    expect(row.map(item => item.kind)).toEqual(['songs', 'songs', 'songs', 'songs', 'songs', 'all']);
+    expect(row[0]).toMatchObject({ start: 0, tracks: top.slice(0, 2) });
+    expect(row[4]).toMatchObject({ start: 8, tracks: top.slice(8, 10) });
+  });
+
+  it('omits the song shelf entirely when only the release is available', () => {
+    expect(topRow([])).toEqual([]);
   });
 
   it('has no See all when every song is shown', () => {
-    expect(topRow(null, [track('a'), track('b'), track('c')]).map(item => item.kind)).toEqual(['songs', 'songs']);
+    expect(topRow([track('a'), track('b'), track('c')]).map(item => item.kind)).toEqual(['songs', 'songs']);
   });
 });

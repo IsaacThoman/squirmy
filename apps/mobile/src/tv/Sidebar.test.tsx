@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
-import { createElement, type ReactNode } from 'react';
+import { createElement, useEffect, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type BackListener = () => boolean;
@@ -8,7 +8,13 @@ type BackListener = () => boolean;
 const mocks = vi.hoisted(() => ({
   segments: ['(tabs)', '(home)'] as string[],
   isFocused: true,
+  loading: true,
+  focusFirst: vi.fn(),
   navigate: vi.fn(),
+  remotes: [] as ((event: { eventType: string }) => void)[],
+  fireRemote(eventType: string) {
+    for (const handler of mocks.remotes) handler({ eventType });
+  },
   enableTVMenuKey: vi.fn(),
   disableTVMenuKey: vi.fn(),
   backListeners: [] as BackListener[],
@@ -28,6 +34,12 @@ vi.mock('react-native', () => {
         };
       },
     },
+    ActivityIndicator: host('span'),
+    FlatList: ({ data, ListHeaderComponent, renderItem, onFocusCapture }: {
+      data: unknown[]; ListHeaderComponent: ReactNode; onFocusCapture?: () => void;
+      renderItem: (info: { item: unknown; index: number }) => ReactNode;
+    }) => createElement('section', { onFocusCapture }, ListHeaderComponent,
+      data.map((item, index) => createElement('div', { key: index }, renderItem({ item, index })))),
     Pressable: host('button'),
     StyleSheet: { create: <T,>(styles: T) => styles, absoluteFill: {} },
     Text: host('span'),
@@ -35,8 +47,24 @@ vi.mock('react-native', () => {
       enableTVMenuKey: mocks.enableTVMenuKey,
       disableTVMenuKey: mocks.disableTVMenuKey,
     },
-    TVFocusGuideView: host('div'),
-    View: host('div'),
+    useWindowDimensions: () => ({ width: 1920, height: 1080 }),
+    useTVEventHandler: (handler: (event: { eventType: string }) => void) => {
+      useEffect(() => {
+        mocks.remotes.push(handler);
+        return () => {
+          const i = mocks.remotes.indexOf(handler);
+          if (i >= 0) mocks.remotes.splice(i, 1);
+        };
+      }, [handler]);
+    },
+    TVFocusGuideView: ({ children, trapFocusLeft }: { children?: ReactNode; trapFocusLeft?: boolean }) =>
+      createElement('div', { 'data-guide': true, 'data-trap-left': trapFocusLeft }, children),
+    View: ({ ref, children, onFocusCapture, onBlurCapture }: {
+      ref?: Ref<{ requestTVFocus: () => void }>; children?: ReactNode; onFocusCapture?: () => void; onBlurCapture?: () => void;
+    }) => {
+      useImperativeHandle(ref, () => ({ requestTVFocus: mocks.focusFirst }), []);
+      return createElement('div', { onFocusCapture, onBlurCapture }, children);
+    },
   };
 });
 
@@ -45,31 +73,73 @@ vi.mock('expo-glass-effect', () => ({ isLiquidGlassAvailable: () => false, Glass
 vi.mock('expo-router', () => ({
   useSegments: () => mocks.segments,
   useIsFocused: () => mocks.isFocused,
+  useFocusEffect: (effect: () => void | (() => void)) => {
+    const active = mocks.isFocused;
+    useEffect(() => active ? effect() : undefined, [active, effect]);
+  },
   useRouter: () => ({ navigate: mocks.navigate }),
 }));
 vi.mock('../account/AccountProvider', () => ({
+  useWantlistEnabled: () => false,
   useAccount: () => ({ state: { status: 'signedIn', user: { displayName: 'Alex', username: 'alex' } } }),
+}));
+vi.mock('../data/queries', () => ({
+  useHome: () => ({
+    isLoading: mocks.loading,
+    data: mocks.loading ? undefined : { sections: ['Hero', 'Lower'].map(title => ({ kind: 'albums', id: title, title, albums: [{ title }, { title: `${title} 2` }] })) },
+  }),
+}));
+vi.mock('../data/errors', () => ({}));
+vi.mock('../data/realtime', () => ({}));
+vi.mock('../downloads/DownloadsProvider', () => ({}));
+vi.mock('../library/links', () => ({}));
+vi.mock('../library/shared', () => ({ useCollectionDim: () => (item: unknown) => item, albumCollection: (album: unknown) => album }));
+vi.mock('../playback', () => ({}));
+vi.mock('./ArtworkBackdrop', () => ({}));
+vi.mock('./Button', () => ({}));
+vi.mock('./OfflineMark', () => ({ OfflineMark: () => null }));
+vi.mock('./menus', () => ({ useCollectionMenu: () => null }));
+vi.mock('./routes', () => ({ useNavigate: () => ({}) }));
+vi.mock('./pages/SeeAllTile', () => ({}));
+vi.mock('./SongTile', () => ({}));
+vi.mock('./CollectionLockup', () => ({
+  CollectionLockup: ({ item, hasTVPreferredFocus }: { item: { title: string }; hasTVPreferredFocus: boolean }) =>
+    createElement('button', { 'data-preferred': hasTVPreferredFocus }, item.title),
 }));
 vi.mock('../BrandMark', () => ({ BrandMark: () => null }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('./Focusable', () => ({
   focusClock: { last: 0, previous: 0 },
   focusMemory: { last: null },
-  Focusable: ({ children, onFocus, onBlur, onPress, accessibilityLabel }: {
+  Focusable: ({ ref, children, onFocus, onBlur, onPress, accessibilityLabel, onFocusChange }: {
+    ref?: Ref<HTMLButtonElement>;
+    onFocusChange?: (focused: boolean) => void;
     children?: ReactNode | ((state: { focused: boolean; pressed: boolean }) => ReactNode);
     onFocus?: () => void;
     onBlur?: () => void;
     onPress?: () => void;
     accessibilityLabel?: string;
   }) => createElement('button', {
+    ref,
     'aria-label': accessibilityLabel,
-    onFocus,
-    onBlur,
+    onFocus: () => {
+      focusClock.previous = focusClock.last;
+      focusClock.last = Date.now();
+      onFocusChange?.(true);
+      onFocus?.();
+    },
+    onBlur: () => {
+      onFocusChange?.(false);
+      onBlur?.();
+    },
     onClick: onPress,
   }, typeof children === 'function' ? children({ focused: false, pressed: false }) : children),
 }));
 
-import { SidebarPanel, SidebarProvider, useSidebarChrome } from './Sidebar';
+import { focusClock, focusMemory } from './Focusable';
+import { focusAfterScroll, useTabScroll } from './screens/useTabScroll';
+import { HomeScreen } from './screens/Home';
+import { SidebarPanel, SidebarPill, SidebarProvider, TabRoot, useSidebarChrome } from './Sidebar';
 import { resetTVMenuKeyForTest } from './tvMenuKey';
 import { useMenuKey } from './player/useMenuKey';
 
@@ -77,8 +147,13 @@ describe('Sidebar', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     resetTVMenuKeyForTest();
+    focusClock.last = focusClock.previous = 0;
+    focusMemory.last = null;
     mocks.segments = ['(tabs)', '(home)'];
     mocks.isFocused = true;
+    mocks.loading = true;
+    mocks.focusFirst.mockClear();
+    mocks.remotes = [];
     mocks.backListeners = [];
     mocks.enableTVMenuKey.mockClear();
     mocks.disableTVMenuKey.mockClear();
@@ -87,6 +162,128 @@ describe('Sidebar', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('ignores initial focus and stale focus on tab return, then opens from content and restores it on Right', () => {
+    const requestTVFocus = vi.fn();
+    focusMemory.last = { requestTVFocus };
+    const tab = () => <SidebarProvider><TabRoot>{null}</TabRoot></SidebarProvider>;
+    const view = render(tab());
+    const pill = view.getByRole('button', { name: 'Home, open the sidebar' });
+    expect(view.container.querySelectorAll('[data-guide]')).toHaveLength(2);
+    act(() => { pill.focus(); });
+    expect(view.container.querySelectorAll('[data-guide]')).toHaveLength(0);
+    act(() => { pill.blur(); });
+    expect(view.container.querySelectorAll('[data-guide]')).toHaveLength(2);
+
+    mocks.isFocused = false;
+    view.rerender(tab());
+    vi.advanceTimersByTime(100);
+    focusClock.last = Date.now();
+    vi.advanceTimersByTime(100);
+    mocks.isFocused = true;
+    view.rerender(tab());
+    act(() => { pill.focus(); });
+    expect(view.queryByRole('button', { name: 'Home' })).toBeNull();
+
+    act(() => { pill.blur(); });
+    vi.advanceTimersByTime(100);
+    focusClock.last = Date.now();
+    act(() => { mocks.fireRemote('up'); pill.focus(); });
+    expect(view.getByRole('button', { name: 'Home' })).toBeTruthy();
+    act(() => { mocks.fireRemote('right'); });
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(requestTVFocus).toHaveBeenCalledOnce();
+    expect(view.queryByRole('button', { name: 'Home' })).toBeNull();
+  });
+
+  it('keeps the hero preferred through a cold launch and recovers focus from the pill once', () => {
+    const home = () => createElement(SidebarProvider, null, createElement(HomeScreen));
+    const view = render(home());
+    expect(view.queryByRole('button')).toBeNull();
+    mocks.loading = false;
+    view.rerender(home());
+    act(() => { view.getByRole('button', { name: 'Home, open the sidebar' }).focus(); });
+    const hero = view.getByRole('button', { name: 'Hero' });
+    expect(hero.dataset.preferred).toBe('true');
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(mocks.focusFirst).toHaveBeenCalledOnce();
+    act(() => { hero.focus(); });
+    expect(hero.dataset.preferred).toBe('false');
+    view.rerender(home());
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(mocks.focusFirst).toHaveBeenCalledOnce();
+  });
+
+  it('does not spontaneously open from the edge trigger without a Left remote press', () => {
+    mocks.loading = false;
+    const view = render(createElement(SidebarProvider, null, createElement(HomeScreen)));
+    const edge = view.getByRole('button', { name: '' });
+    const requestTVFocus = vi.fn();
+    vi.advanceTimersByTime(100);
+    focusClock.last = Date.now();
+    focusMemory.last = { requestTVFocus };
+    act(() => { edge.focus(); });
+    expect(view.queryByRole('button', { name: 'Home' })).toBeNull();
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(requestTVFocus).toHaveBeenCalledOnce();
+  });
+
+  it.each(['Hero', 'Lower'])('opens from the fixed edge outside the list and restores the %s shelf', title => {
+    mocks.loading = false;
+    const view = render(createElement(SidebarProvider, null, createElement(HomeScreen)));
+    const edge = view.getByRole('button', { name: '' });
+    expect(edge.closest('section')).toBeNull();
+    const requestTVFocus = vi.fn();
+    vi.advanceTimersByTime(1);
+    const first = view.getByRole('button', { name: title });
+    const shelf = first.closest('[data-trap-left]');
+    act(() => { view.getByRole('button', { name: `${title} 2` }).focus(); });
+    expect(shelf?.getAttribute('data-trap-left')).toBe('true');
+    act(() => { first.focus(); });
+    expect(shelf?.getAttribute('data-trap-left')).toBe('false');
+    focusClock.last = Date.now();
+    focusMemory.last = { requestTVFocus };
+    act(() => { mocks.fireRemote('left'); edge.focus(); });
+    expect(view.getByRole('button', { name: 'Home' })).toBeTruthy();
+    act(() => { mocks.fireRemote('right'); });
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(requestTVFocus).toHaveBeenCalledOnce();
+    expect(mocks.focusFirst).not.toHaveBeenCalled();
+  });
+
+  it('keeps the keyboard focus timestamp when Search unfolds', () => {
+    mocks.segments = ['(tabs)', '(search)'];
+    const tab = (hidden: boolean) => createElement(SidebarProvider, null, createElement(SidebarPill, { hidden }), createElement(SidebarPanel));
+    const view = render(tab(true));
+    vi.advanceTimersByTime(100);
+    focusClock.last = Date.now();
+    focusMemory.last = { requestTVFocus: vi.fn() };
+    view.rerender(tab(false));
+    act(() => { mocks.fireRemote('up'); view.getByRole('button', { name: 'Search, open the sidebar' }).focus(); });
+    expect(view.getByRole('button', { name: 'Search' })).toBeTruthy();
+  });
+
+  it('resets scroll and focus together on Menu, without registering a pushed list', () => {
+    const scrollToOffset = vi.fn();
+    const list = { current: { scrollToOffset } };
+    const first = { current: { requestTVFocus: vi.fn() } };
+    const focus = () => focusAfterScroll(first);
+    const pushed = vi.fn();
+    function Probe() {
+      const report = useTabScroll(list, true, focus);
+      useTabScroll(list, false, pushed);
+      return createElement('button', { onClick: () => report({ nativeEvent: { contentOffset: { y: 500 } } } as never) });
+    }
+    const view = render(createElement(SidebarProvider, null, createElement(Probe)));
+    act(() => { view.getByRole('button').click(); });
+    act(() => { mocks.backListeners.at(-1)?.(); });
+    expect(scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+    expect(first.current.requestTVFocus).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(first.current.requestTVFocus).toHaveBeenCalledOnce();
+    expect(focusMemory.last).toBe(first.current);
+    expect(pushed).not.toHaveBeenCalled();
   });
 
   it('does not start settling on initial mount and resets focus count when closed via Menu', () => {

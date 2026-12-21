@@ -174,12 +174,12 @@ describe('trackActions', () => {
   it('offers a page for each of the track\'s artists', () => {
     const featured = track({ artistCredit: 'Lead feat. Guest', artists: [{ id: 'lead', name: 'Lead' }, { id: 'guest', name: 'Guest' }] });
     const artists = trackActions(featured, state()).filter(action => action.id === 'artist');
-    expect(artists.map(action => [action.title, action.page])).toEqual([
-      ['Go to Lead', { page: 'artist', id: 'lead' }],
-      ['Go to Guest', { page: 'artist', id: 'guest' }],
+    expect(artists.map(action => [action.title, action.subtitle, action.page])).toEqual([
+      ['Go to Lead', undefined, { page: 'artist', id: 'lead' }],
+      ['Go to Guest', undefined, { page: 'artist', id: 'guest' }],
     ]);
     expect(new Set(artists.map(trackActionKey)).size).toBe(2);
-    expect(trackActions(track(), state()).find(action => action.id === 'artist')?.title).toBe('Go to artist');
+    expect(trackActions(track(), state()).find(action => action.id === 'artist')).toMatchObject({ title: 'Go to artist', subtitle: 'Artist' });
   });
 
   it('offers the library entry for a collection song or one of a saved album too', () => {
@@ -234,10 +234,10 @@ describe('trackActions', () => {
 describe('trackLinks', () => {
   it('leads to the album and each credited artist, naming each', () => {
     const featured = track({ artists: [{ id: 'lead', name: 'Lead' }, { id: 'guest', name: 'Guest' }] });
-    expect(trackLinks(featured).map(link => [link.id, link.subtitle, link.page])).toEqual([
-      ['album', 'Album', { page: 'album', id: 'al' }],
-      ['artist', 'Lead', { page: 'artist', id: 'lead' }],
-      ['artist', 'Guest', { page: 'artist', id: 'guest' }],
+    expect(trackLinks(featured).map(link => [link.title, link.subtitle, link.page])).toEqual([
+      ['Go to album', 'Album', { page: 'album', id: 'al' }],
+      ['Go to artist', 'Lead', { page: 'artist', id: 'lead' }],
+      ['Go to artist', 'Guest', { page: 'artist', id: 'guest' }],
     ]);
   });
 

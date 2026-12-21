@@ -1,14 +1,15 @@
-import { searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { ARTIST_BLOCKED_LABEL, isArtistBlocked, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useFocusEffect, useIsFocused } from 'expo-router';
 import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import { nativeTVSearch } from '../../../modules/tv-search';
 import { shade } from '../../data/color';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useGenreCovers, useGenres } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
-import { useCanPlay } from '../../downloads/DownloadsProvider';
+import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
 import { pageHref, type Page } from '../../library/links';
 import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from '../../library/search';
 import { albumCollection, albumTypeLabels, artistCollection, playlistCollection, useCollectionDim } from '../../library/shared';
@@ -18,17 +19,17 @@ import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
 import { Artwork } from '../Artwork';
 import { Button } from '../Button';
-import { Focusable } from '../Focusable';
+import { Focusable, focusClock, focusMemory } from '../Focusable';
 import type { MenuAction } from '../Menu';
 import { useCollectionMenu, useOwnPlaylists } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
-import { SidebarPill, TabRoot } from '../Sidebar';
+import { SidebarEdgeTrigger, SidebarPill, TabRoot } from '../Sidebar';
 import { useNavigate } from '../routes';
 import { colors, tv, type } from '../theme';
 import { ResultCard, SongCard } from './ResultCard';
 import { genreColumns, resultColumns, searchRows, type SearchRow } from './searchRows';
-import { useTabScroll } from './useTabScroll';
+import { focusAfterScroll, useTabScroll, type FocusView } from './useTabScroll';
 
 /** The system's search field and its one-row keyboard; null in a build without the native view. */
 const NativeSearch = nativeTVSearch();
@@ -40,7 +41,8 @@ const useNativeField = true;
 /** The native field's height, keyboard included, and where the filters under it begin. */
 const fieldHeight = 300;
 const fieldTop = tv.top - 10;
-const resultsOffset = fieldTop + fieldHeight - tv.top;
+const queryHeight = 110;
+const fieldBottom = fieldTop + fieldHeight;
 
 const contentWidth = 1920 - tv.gutter * 2;
 const cardWidth = Math.floor((contentWidth - tv.tileGap * (resultColumns - 1)) / resultColumns);
@@ -72,21 +74,60 @@ export function SearchScreen() {
   const term = query.trim();
   // The server answers nothing under two characters; until then the page shows what it had.
   const active = [...term].length >= 2;
+  const showResults = active && !offline;
   const genreNames = useMemo(() => (genres.data ?? []).slice(0, genreCount).map(genre => genre.name), [genres.data]);
   const covers = useGenreCovers(genreNames);
   const rows = useMemo(() => searchRows({
-    active: active && !offline,
+    active,
     title: filter === 'all' ? 'Top results' : searchFilterLabels[filter],
-    items: list.items ?? [],
+    items: offline ? [] : list.items ?? [],
     recents: recents.list.slice(0, recentItems),
     genres: genreNames,
   }), [active, filter, genreNames, list.items, offline, recents.list]);
   const notice = active ? (offline ? 'offline' : searchNotice(list, false)) : null;
-  const end = active ? searchEnd(list) : null;
+  const end = showResults ? searchEnd(list) : null;
   const stale = active && list.stale;
   const listRef = useRef<FlatList<SearchRow>>(null);
   const { height } = useWindowDimensions();
-  const onScroll = useTabScroll(listRef);
+  const keyboard = useRef<FocusView>(null);
+  const resultFocus = useRef<typeof focusMemory.last>(null);
+  const firstResult = useRef<FocusView>(null);
+  const filters = useRef<FocusView>(null);
+  const onScreen = useIsFocused();
+  const resultsOffset = fieldBottom - (showResults ? queryHeight : 48);
+  const focusTop = useCallback(() => {
+    resultFocus.current = null;
+    setFolded(false);
+    focusAfterScroll(keyboard);
+  }, []);
+  const onScroll = useTabScroll(listRef, true, focusTop);
+  const changeQuery = (text: string) => {
+    setQuery(text);
+    if (!text.trim()) setFilter('all');
+  };
+  const fold = (animated: boolean) => {
+    setFolded(true);
+    listRef.current?.scrollToOffset({ offset: resultsOffset, animated });
+  };
+
+  // Reattaching the native keyboard on pop can briefly focus it before UIKit restores the
+  // result. Keep the list where it was and give the previous card or filter focus again.
+  const returning = useRef(false);
+  useFocusEffect(useCallback(() => {
+    const frame = requestAnimationFrame(() => {
+      if (!returning.current) return;
+      returning.current = false;
+      const target = resultFocus.current;
+      if (target) {
+        focusMemory.last = target;
+        target.requestTVFocus?.();
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      returning.current = Boolean(resultFocus.current);
+    };
+  }, []));
   // What a song chosen from the results was found by, read when it is chosen: passed to every
   // card, each keystroke would draw them all again.
   const searchTerm = useRef('');
@@ -96,32 +137,58 @@ export function SearchScreen() {
     switch (row.kind) {
       case 'heading': return <View style={styles.heading}>
         <Text accessibilityRole="header" style={styles.headingText}>{row.title}</Text>
-        {row.clear && <Button label="Clear all" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
       </View>;
-      case 'results': return <View style={[styles.row, stale && styles.stale]}>
+      case 'clear': return <TVFocusGuideView autoFocus style={styles.clear}>
+        <Button label="Clear all" accessibilityLabel="Clear all recently viewed" onPress={() => {
+          recents.clear();
+          listRef.current?.scrollToOffset({ offset: 0, animated: false });
+          focusTop();
+        }} />
+      </TVFocusGuideView>;
+      case 'results': return <View ref={row.first ? firstResult : undefined} collapsable={false} style={[styles.row, stale && styles.stale]}>
         {row.items.map(item => <Result key={`${item.type}:${resultId(item)}`} item={item} term={searchTerm} stale={stale} onViewed={recents.add} />)}
       </View>;
       case 'genres': return <View style={styles.row}>
         {row.names.map((name, index) => <GenreTile key={name} name={name} artwork={covers[row.start + index]} fallback={genreColors[(row.start + index) % genreColors.length]!} />)}
       </View>;
     }
-  }, [covers, recents.add, recents.clear, stale]);
+  }, [covers, focusTop, recents.add, recents.clear, stale]);
 
   const header = <View>
-    {/* Remove the pill's focus guide while folded so Up returns to the keyboard. */}
-    {!folded && <SidebarPill />}
-    {NativeSearch && useNativeField
-      ? <NativeSearch style={styles.field} placeholder={placeholder}
-        onKeyboardFocusChange={({ nativeEvent }) => {
-          setFolded(!nativeEvent.focused);
-          listRef.current?.scrollToOffset({ offset: nativeEvent.focused ? 0 : resultsOffset, animated: true });
-        }}
-        onChangeText={event => setQuery(event.nativeEvent.text)} />
-      : <FallbackField value={query} onChange={setQuery} />}
-    {active && !offline && <View style={styles.filters}>
+    <SidebarPill hidden={folded} />
+    <View ref={keyboard} collapsable={false}>
+      {NativeSearch && useNativeField
+        ? <NativeSearch style={styles.field} placeholder={placeholder}
+          onKeyboardFocusChange={({ nativeEvent }) => {
+            if (!onScreen || returning.current) return;
+            if (!nativeEvent.focused) {
+              fold(true);
+              return;
+            }
+            focusClock.previous = focusClock.last;
+            focusClock.last = Date.now();
+            focusMemory.last = keyboard.current;
+            resultFocus.current = null;
+            setFolded(false);
+            listRef.current?.scrollToOffset({ offset: 0, animated: true });
+          }}
+          onSubmit={() => {
+            const target = !stale && firstResult.current ? firstResult : filters;
+            if (!target.current) return;
+            fold(false);
+            focusAfterScroll(target);
+          }}
+          onChangeText={event => changeQuery(event.nativeEvent.text)} />
+        : <FallbackField value={query} onChange={changeQuery} />}
+      {folded && <View pointerEvents="none" style={styles.query}>
+        {showResults ? <Text style={type.title3} numberOfLines={1}>{`Results for “${term}”`}</Text> : null}
+      </View>}
+    </View>
+    {showResults && <View ref={filters} collapsable={false} style={styles.filters}>
       {searchFilters.map(option => <FilterChip key={option} label={searchFilterLabels[option]} selected={filter === option} onSelect={() => setFilter(option)} />)}
     </View>}
-    {notice && <Notice notice={notice} term={term} filter={filter} retrying={Boolean(list.retrying)} onRetry={() => void list.refetch()} />}
+    {notice && <Notice notice={notice} term={term} filter={filter} retrying={Boolean(list.retrying)} onRetry={() => void list.refetch()}
+      onSearchAll={() => { setFilter('all'); focusAfterScroll(filters); }} />}
     {!active && !rows.length && (genres.isPending ? <ActivityIndicator style={styles.spinner} color={colors.secondary} />
       : <Message icon="magnifyingglass" title="Search your music" description="Find songs, albums, artists and playlists by name." />)}
   </View>;
@@ -134,6 +201,9 @@ export function SearchScreen() {
     <FlatList
       ref={listRef}
       onScroll={onScroll}
+      onFocus={() => {
+        if (onScreen && focusMemory.last !== keyboard.current) resultFocus.current = focusMemory.last;
+      }}
       scrollEventThrottle={100}
       data={rows}
       renderItem={renderRow}
@@ -141,7 +211,7 @@ export function SearchScreen() {
       extraData={stale}
       ListHeaderComponent={header}
       ListFooterComponent={footer}
-      onEndReached={active && !offline ? list.loadMore : undefined}
+      onEndReached={showResults ? list.loadMore : undefined}
       onEndReachedThreshold={2}
       initialNumToRender={6}
       maxToRenderPerBatch={4}
@@ -154,6 +224,7 @@ export function SearchScreen() {
       contentContainerStyle={[styles.content, NativeSearch && useNativeField && { minHeight: height + resultsOffset }]}
     />
     <OfflineMark />
+    <SidebarEdgeTrigger hidden={folded} />
   </View></TabRoot>;
 }
 
@@ -253,11 +324,14 @@ function useArtistMenu(artist: ArtistSummary): { actions: MenuAction[]; onAction
 
 function ArtistResult({ artist, stale, onViewed }: { artist: ArtistSummary; stale: boolean; onViewed: ResultProps['onViewed'] }) {
   const link = useLink();
+  const dim = useCollectionDim();
+  const viewer = useViewer();
   const menu = useArtistMenu(artist);
   const { open } = useNavigate();
-  const item = artistCollection(artist, link);
+  const item = dim(artistCollection(artist, link));
+  const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer);
   return <ResultCard artwork={artist.image} circle title={artist.name} subtitle={item.subtitle} width={cardWidth}
-    menu={menu} onPress={() => {
+    dim={blocked || item.dim} dimReason={blocked ? ARTIST_BLOCKED_LABEL : undefined} menu={menu} onPress={() => {
       if (stale) return;
       onViewed({ type: 'artist', artist });
       open('artist', artist.id);
@@ -268,9 +342,10 @@ function PlaylistResult({ playlist, stale, onViewed }: { playlist: PlaylistSumma
   const link = useLink();
   const menuFor = useCollectionMenu();
   const { open } = useNavigate();
-  const item = playlistCollection(playlist, link);
+  const dim = useCollectionDim();
+  const item = dim(playlistCollection(playlist, link));
   return <ResultCard artwork={playlist.artworks[0]} icon="music.note.list" color="#4F416B" title={playlist.name} subtitle={item.subtitle}
-    width={cardWidth} menu={menuFor(item)} onPress={() => {
+    dim={item.dim} width={cardWidth} menu={menuFor(item)} onPress={() => {
       if (stale) return;
       onViewed({ type: 'playlist', playlist });
       open('playlist', playlist.id);
@@ -280,13 +355,13 @@ function PlaylistResult({ playlist, stale, onViewed }: { playlist: PlaylistSumma
 /** A genre to browse: a large tile in its albums' color, with one of their covers in it. */
 const GenreTile = memo(function GenreTile({ name, artwork, fallback }: { name: string; artwork: AlbumSummary | undefined; fallback: string }) {
   const { open } = useNavigate();
-  const base = artwork?.artwork?.color ? shade(artwork.artwork.color, 0.8) : fallback;
+  const base = artwork?.artwork?.color ? shade(artwork.artwork.color, 0.62) : fallback;
   return <Focusable accessibilityRole="button" accessibilityLabel={name} onPress={() => open('genre', name)} scale={1.05} style={{ width: genreWidth }}
     liftStyle={styles.genreLift}>
     <View style={[styles.genre, { backgroundColor: base }]}>
       {artwork?.artwork && <Artwork artwork={artwork.artwork} size={genreHeight} radius={0} focusEffect={false} style={styles.genreCover} />}
-      <LinearGradient colors={[base, `${base}00`]} start={{ x: 0.35, y: 0 }} end={{ x: 0.75, y: 0 }} style={StyleSheet.absoluteFill} />
-      <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.35)']} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={[base, base, `${base}00`]} locations={[0, 0.46, 0.84]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.45)']} style={StyleSheet.absoluteFill} />
       <Text style={styles.genreName} numberOfLines={2}>{name}</Text>
     </View>
   </Focusable>;
@@ -320,8 +395,8 @@ function FallbackField({ value, onChange }: { value: string; onChange: (text: st
   </Focusable>;
 }
 
-function Notice({ notice, term, filter, retrying, onRetry }: {
-  notice: NonNullable<ReturnType<typeof searchNotice>>; term: string; filter: SearchFilter; retrying: boolean; onRetry: () => void;
+function Notice({ notice, term, filter, retrying, onRetry, onSearchAll }: {
+  notice: NonNullable<ReturnType<typeof searchNotice>>; term: string; filter: SearchFilter; retrying: boolean; onRetry: () => void; onSearchAll: () => void;
 }) {
   if (notice === 'searching') return <ActivityIndicator style={styles.spinner} color={colors.secondary} accessibilityLabel="Searching" />;
   if (notice === 'catalogNote') return <View style={styles.more}>
@@ -332,14 +407,16 @@ function Notice({ notice, term, filter, retrying, onRetry }: {
   const text = searchNoticeText(notice, { term, filter, device: 'Apple TV' });
   if (!text) return null;
   return <Message icon={text.icon} title={text.title} description={text.description}
-    onRetry={text.retry && !(notice === 'catalogEmpty' && retrying) ? onRetry : undefined} />;
+    onRetry={text.retry && !(notice === 'catalogEmpty' && retrying) ? onRetry : undefined}
+    onSearchAll={notice === 'noResults' && filter !== 'all' ? onSearchAll : undefined} />;
 }
 
-function Message({ icon, title, description, onRetry }: { icon: string; title: string; description: string; onRetry?: () => void }) {
+function Message({ icon, title, description, onRetry, onSearchAll }: { icon: string; title: string; description: string; onRetry?: () => void; onSearchAll?: () => void }) {
   return <View style={styles.message}>
     <Icon name={icon} size={72} color={colors.secondary} />
     <Text style={type.title3}>{title}</Text>
     <Text style={styles.messageText}>{description}</Text>
+    {onSearchAll && <Button label="Search everything" onPress={onSearchAll} />}
     {onRetry && <Button label="Try again" icon="arrow.clockwise" onPress={onRetry} />}
   </View>;
 }
@@ -348,6 +425,9 @@ const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   list: { overflow: 'visible' },
   content: { paddingBottom: 120 },
+  query: { ...StyleSheet.absoluteFill, backgroundColor: colors.background,
+    alignItems: 'center', justifyContent: 'flex-end', paddingHorizontal: tv.gutter, paddingBottom: 12 },
+  clear: { alignItems: 'flex-start', marginHorizontal: tv.gutter },
   field: { height: fieldHeight, marginHorizontal: tv.gutter, marginTop: fieldTop },
   fallbackBox: { marginHorizontal: tv.gutter, marginTop: tv.top, marginBottom: 20 },
   fallback: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 32, height: 110, borderRadius: 24, backgroundColor: colors.platter },

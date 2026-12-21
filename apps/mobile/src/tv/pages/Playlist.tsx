@@ -8,10 +8,12 @@ import { usePlaylistActions, usePlaylistFailure } from '../../data/library';
 import { useHistory, useLikedTracks, usePlaylist } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { useCapabilities } from '../../library/capabilities';
 import { playAllFailure } from '../../library/failures';
 import { uniqueTracks } from '../../library/loadAll';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyHistory, emptyLiked, emptyPlaylist } from '../../library/listEmpty';
+import { mosaicCovers } from '../../library/mosaic';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from '../../library/playlistPage';
 import { reportQueued } from '../../library/queued';
 import { songCount } from '../../library/songCount';
@@ -64,8 +66,10 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
   const enqueue = (placement: 'next' | 'last') => playAll.enqueue(actions.countsForQueue, all => {
     if (actions.enqueue(all, placement)) reportQueued(title, placement);
   });
+  const artworks = useMemo(() => special === 'recent'
+    ? mosaicCovers(tracks.flatMap(track => track.album?.artwork ?? [])).slice(0, 4) : [], [special, tracks]);
   return <TrackListPage
-    art={<CollectionArt artworks={[]} name={title} special={special} size={artSize} />}
+    art={<CollectionArt artworks={artworks} name={title} special={special} size={artSize} />}
     // Built-in lists have no cover: they sit on their cover's colours, as on the phone.
     backdrop={collectionBackdrop({ special })}
     title={title}
@@ -108,6 +112,7 @@ function HistoryPage() {
  */
 function UserPlaylistPage({ id }: { id: string }) {
   const { state } = useAccount();
+  const capabilities = useCapabilities();
   const router = useRouter();
   const mounted = useRef(false);
   useEffect(() => {
@@ -126,10 +131,10 @@ function UserPlaylistPage({ id }: { id: string }) {
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   const keys = useMemo(() => items?.map(item => item.itemId), [items]);
   const viewer = state.status === 'signedIn' ? state.user.id : null;
-  const mine = Boolean(data) && data!.ownerId === viewer && !offline;
+  const mine = capabilities.playlists && Boolean(data) && data!.ownerId === viewer && !offline;
   // The owner, or a collaborator with edit rights, removes songs from their menus, as on the phone.
-  const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: true, offline });
-  const addedBy = useMemo(() => data && addedByNames(data), [data]);
+  const editsItems = capabilities.playlists && Boolean(data) && playlistEditsItems(data!, { viewer, loaded: true, offline });
+  const addedBy = useMemo(() => capabilities.playlistCollaborators && data ? addedByNames(data) : undefined, [capabilities.playlistCollaborators, data]);
   const context = useMemo((): PlaybackContext => ({ type: 'playlist', id, title: data?.name ?? '' }), [data?.name, id]);
   const play = useCallback((shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context }), [actions, context, tracks]);
   const onPlay = useCallback((index: number) => play(false, index), [play]);
@@ -143,22 +148,23 @@ function UserPlaylistPage({ id }: { id: string }) {
   const remove = () => Alert.alert(`Delete “${data.name}”?`, 'This can’t be undone.', [
     { text: 'Cancel', style: 'cancel' },
     // The page waits for the server, so a refusal is told here, on the playlist still there.
-    { text: 'Delete Playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => { if (mounted.current && router.canGoBack()) router.back(); }, () => undefined) },
+    { text: 'Delete playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => { if (mounted.current && router.canGoBack()) router.back(); }, () => undefined) },
   ]);
   // The ⋯ menu, as the phone's: queue the playlist (`playActions`), and for its owner delete it.
   const enqueue = (placement: 'next' | 'last') => {
     if (actions.enqueue(tracks, placement)) reportQueued(data.name, placement);
   };
-  const more = mine ? [{ title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove }] : [];
+  const more = mine ? [{ title: 'Delete playlist', icon: 'trash', destructive: true, onPress: remove }] : [];
 
   return <TrackListPage
     art={<CollectionArt artworks={data.artworks} name={data.name} size={artSize} />}
     backdrop={collectionBackdrop({ artworks: data.artworks, special: 'playlist' })}
     title={data.name}
     credit={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
-    facts={playlistInfoLabel(data)}
+    facts={playlistInfoLabel(data, { collaborative: capabilities.playlistCollaborators })}
     count={tracks.length ? songCount(tracks, data.durationMs) : null}
-    buttons={<ListButtons title={data.name} songs={tracks.length > 0} playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} more={more} />}
+    buttons={tracks.length > 0 || more.length > 0
+      ? <ListButtons title={data.name} songs={tracks.length > 0} playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} more={more} /> : undefined}
     description={failure ?? data.description}
     tracks={tracks}
     keys={keys}

@@ -1,6 +1,8 @@
 import type { SleepTimerChoice } from '@squirmy/client-core';
 import type { PlaylistSummary, SleepTimerRequest, TrackSummary } from '@squirmy/contracts';
 import { creditEntries, trackActionKey, type TrackAction } from '../library/trackActionList';
+import { collectionActions, type CollectionMenuContext, type CollectionRunners } from '../library/collectionMenu';
+import type { Collection } from '../library/collections';
 import type { AlbumNavProps } from '../library/AlbumButtons';
 import type { RowAction } from '../library/BrowseControls';
 import type { MenuAction } from '../../modules/tv-menu';
@@ -62,6 +64,21 @@ export function chosenPlaylist(id: string, playlists: readonly PlaylistSummary[]
 export function rowMenu(rows: readonly RowAction[], playlists: readonly PlaylistSummary[], addToPlaylist?: () => void): MenuAction[] {
   return rows.map((row, index) => row.onPress === addToPlaylist ? playlistSubmenu(playlists)
     : { id: String(index), title: row.title, image: row.icon, destructive: row.destructive });
+}
+
+/** Only albums get the playlist picker. A mix's Save as playlist uses the same symbol. */
+export function tileMenu(item: Collection, context: CollectionMenuContext, run: CollectionRunners,
+  playlists: readonly PlaylistSummary[], addAlbum: (playlist: PlaylistSummary) => void) {
+  const rows = collectionActions(item, context, run);
+  const addRow = item.kind === 'album' ? rows.find(row => row.icon === 'text.badge.plus') : undefined;
+  return {
+    actions: rowMenu(rows, playlists, addRow?.onPress),
+    onAction: (id: string) => {
+      const playlist = addRow && chosenPlaylist(id, playlists);
+      if (playlist) return addAlbum(playlist);
+      rows[Number(id)]?.onPress();
+    },
+  };
 }
 
 type Choices = NonNullable<AlbumNavProps['choices']>;

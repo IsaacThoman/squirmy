@@ -3,12 +3,16 @@ import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContex
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo, useRef } from 'react';
-import { ActivityIndicator, Animated, FlatList, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, FlatList, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { releaseGroups } from '../../data/artists';
 import { useArtworkImage } from '../../data/artwork';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { playActions } from '../../library/albumActions';
+import { besideArtist } from '../../library/collectionMenu';
+import { useCapabilities } from '../../library/capabilities';
+import { reportQueued } from '../../library/queued';
 import { artistFacts } from '../../library/artistFacts';
 import { heartButton } from '../../library/heart';
 import { blockedArtistBody, blockedArtistTitle } from '../../library/pageText';
@@ -20,7 +24,7 @@ import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
 import { Focusable } from '../Focusable';
 import { Menu } from '../Menu';
-import { useCollectionMenu, useOwnPlaylists } from '../menus';
+import { rowsMenu, useCollectionMenu, useOwnPlaylists } from '../menus';
 import { Backdrop, QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
@@ -56,6 +60,7 @@ export function ArtistPage({ id }: { id: string }) {
 
 function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder: boolean }) {
   const actions = usePlaybackActions();
+  const capabilities = useCapabilities();
   const { canPlay, offline, viewer } = useAvailability();
   const liked = useLiked('artist', artist.id, artist.liked);
   const likeFailure = useLikeFailure('artist', artist.id);
@@ -69,13 +74,23 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
   const top = artist.topTracks;
   const groups = useMemo(() => releaseGroups(artist), [artist]);
   const latest = useMemo(() => latestRelease(groups), [groups]);
-  const row = useMemo(() => topRow(latest, top), [latest, top]);
   const context = useMemo((): PlaybackContext => ({ type: 'artist', id: artist.id, title: artist.name }), [artist.id, artist.name]);
   const play = useCallback((shuffle: boolean, start?: number) => {
     if (blocked) return;
     actions.playTracks(top, { start, shuffle, context });
   }, [actions, blocked, context, top]);
   const playable = !blocked && top.some(canPlay);
+  const block = () => Alert.alert(`Block ${artist.name}?`, blockedArtistBody(artist.name), [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Block artist', style: 'destructive', onPress: () => void setArtistBlocked(artist.id, true, artist.name) },
+  ]);
+  const more = playActions(playable, {
+    play,
+    enqueue: placement => {
+      if (actions.enqueue(top, placement)) reportQueued(artist.name, placement);
+    },
+  }).slice(2);
+  if (capabilities.blocks) more.push({ title: `Block ${artist.name}`, icon: 'nosign', destructive: true, onPress: block });
   const heart = heartButton(liked, artist.name, likeFailure);
   const facts = artistFacts(artist, { blocked, placeholder, viewer });
   const hasImage = Boolean(artist.image);
@@ -97,26 +112,33 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
           {playable && <SystemButton icon="shuffle" accessibilityLabel="Shuffle" onPress={() => play(true)} />}
           {!placeholder && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : heart.selected ? colors.accent : undefined}
             accessibilityLabel={heart.label} onPress={() => setLiked('artist', artist.id, !liked, artist.name)} />}
-          {!placeholder && !offline && !blocked && (playable || artist.ownedReleaseCount > 0 || (canFetch(viewer) && artist.releaseCount > 0)) && (
+          {!placeholder && !offline && !blocked && capabilities.similarArtist && (playable || artist.ownedReleaseCount > 0 || (canFetch(viewer) && artist.releaseCount > 0)) && (
             <SystemButton icon="waveform" accessibilityLabel="Similar songs" onPress={() => open('songs', similarSongsId('artist', artist.id))} />
           )}
-          {!placeholder && !offline && !blocked && (
-            <SystemButton icon="nosign" accessibilityLabel={`Block ${artist.name}`} onPress={() => void setArtistBlocked(artist.id, true, artist.name)} />
+          {!placeholder && !offline && !blocked && more.length > 0 && (
+            <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${artist.name}`} menu={rowsMenu(more)} />
           )}
         </View>
       </View>
       {blocked && (
-        <View style={styles.blockedBanner}>
+        <TVFocusGuideView autoFocus hasTVPreferredFocus={!offline} style={styles.blockedBanner}>
           <View style={styles.blockedText}>
             <Text style={styles.blockedTitle}>{blockedArtistTitle}</Text>
             <Text style={styles.blockedBody}>{blockedArtistBody(artist.name)}</Text>
           </View>
           <SystemButton label="Unblock artist" icon="nosign" prominent disabled={offline} onPress={() => void setArtistBlocked(artist.id, false, artist.name)} />
-        </View>
+        </TVFocusGuideView>
       )}
       {placeholder ? <ActivityIndicator style={styles.loading} color={colors.secondary} /> : <>
-        {row.length > 0 && <TopRow artistId={artist.id} items={row} top={top} blocked={blocked} onPlay={start => play(false, start)}
-          onSeeAll={() => open('songs', songsId('top', artist.id))} onOpenAlbum={albumId => open('album', albumId)} link={link} />}
+        {(latest || top.length > 0) && <View style={styles.topRow}>
+          {latest && <View>
+            <Text accessibilityRole="header" style={styles.rowTitle}>Latest Release</Text>
+            <LatestCard album={latest} collection={dim(besideArtist(blocked ? { ...albumCollection(latest, link), dim: true } : albumCollection(latest, link), artist.id))}
+              onPress={() => open('album', latest.id)} />
+          </View>}
+          {top.length > 0 && <TopSongs artistId={artist.id} top={top} blocked={blocked} onPlay={start => play(false, start)}
+            onSeeAll={() => open('songs', songsId('top', artist.id))} onOpenAlbum={albumId => open('album', albumId)} />}
+        </View>}
         {groups.map(group => {
           const items = group.albums.slice(0, shelfLimit).map(album => dim(releaseTile(album, group.key, link, artist.id, blocked)));
           const more = group.total > items.length;
@@ -158,46 +180,38 @@ function ArtistBackdrop({ image, scroll }: { image: ArtworkInfo; scroll: Animate
   </View>;
 }
 
-/** The newest release beside the top songs, two to a column, as one row that scrolls sideways. */
-function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, link }: {
-  artistId: string; items: TopRowItem[]; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
-  onOpenAlbum: (id: string) => void; link: (page: Parameters<typeof pageHref>[1], id: string) => ReturnType<typeof pageHref>;
+/** Keep the heading and latest release in place as focus moves through the song columns. */
+function TopSongs({ artistId, top, blocked, onPlay, onSeeAll, onOpenAlbum }: {
+  artistId: string; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
+  onOpenAlbum: (id: string) => void;
 }) {
+  const items = useMemo(() => topRow(top), [top]);
   const { restartIfCurrent } = usePlaybackActions();
   const { canPlay } = useAvailability();
   // On the artist's own page their songs' menus offer neither Go to artist nor Block artist for them.
   const menuOptions = useMemo(() => ({ artist: artistId }), [artistId]);
   const render = useCallback(({ item }: { item: TopRowItem }) => {
-    switch (item.kind) {
-      case 'latest': return <View>
-        <Text style={styles.rowTitle}>Latest Release</Text>
-        <LatestCard album={item.album} collection={blocked ? { ...albumCollection(item.album, link), dim: true } : albumCollection(item.album, link)} onPress={() => onOpenAlbum(item.album.id)} />
-      </View>;
-      case 'songs': return <View>
-        <Text style={styles.rowTitle}>{item.first ? 'Top Songs' : ' '}</Text>
-        <View style={styles.songColumn}>
-          {item.tracks.map((track, index) => <SongCard key={`${track.id}:${item.start + index}`} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
-            subtitle={track.album ? track.album.title : track.artistCredit}
-            // The song playing (or paused) restarts from the beginning; an unplayable one opens its album.
-            onPress={() => {
-              if (blocked) return;
-              if (!canPlay(track)) {
-                if (track.album) onOpenAlbum(track.album.id);
-                return;
-              }
-              if (!restartIfCurrent(track.id)) onPlay(item.start + index);
-            }} />)}
-        </View>
-      </View>;
-      case 'all': return <View>
-        <Text style={styles.rowTitle}> </Text>
-        <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />
-      </View>;
-    }
-  }, [blocked, canPlay, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, restartIfCurrent, top.length]);
-  return <View style={styles.topRow}>
-    <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />
+    if (item.kind === 'all') return <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />;
+    return <View style={styles.songColumn}>
+      {item.tracks.map((track, index) => <SongCard key={`${track.id}:${item.start + index}`} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
+        subtitle={track.album ? track.album.title : track.artistCredit}
+        // The song playing (or paused) restarts from the beginning; an unplayable one opens its album.
+        onPress={() => {
+          if (blocked) return;
+          if (!canPlay(track)) {
+            if (track.album) onOpenAlbum(track.album.id);
+            return;
+          }
+          if (!restartIfCurrent(track.id)) onPlay(item.start + index);
+        }} />)}
+    </View>;
+  }, [blocked, canPlay, menuOptions, onOpenAlbum, onPlay, onSeeAll, restartIfCurrent, top.length]);
+  return <View style={styles.topSongs}>
+    <Text accessibilityRole="header" style={styles.rowTitle}>Top Songs</Text>
+    <TVFocusGuideView autoFocus>
+      <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />
+    </TVFocusGuideView>
   </View>;
 }
 
@@ -231,9 +245,11 @@ const styles = StyleSheet.create({
   loading: { marginTop: 40 },
   note: { ...type.body, color: colors.secondary, marginHorizontal: tv.gutter, marginTop: 20 },
   dimmer: { backgroundColor: 'rgba(14,14,16,0.45)' },
-  topRow: { marginBottom: tv.shelfGap, marginTop: -20 },
-  topRowContent: { paddingHorizontal: tv.gutter, gap: rowGap, paddingVertical: 20 },
-  rowTitle: { ...type.section, marginBottom: 22 },
+  topRow: { flexDirection: 'row', paddingLeft: tv.gutter, gap: rowGap, marginBottom: tv.shelfGap },
+  // Half the gap for the leftmost song's focus lift, then clip before the latest release.
+  topSongs: { flex: 1, overflow: 'hidden', marginLeft: -rowGap / 2, paddingLeft: rowGap / 2, paddingBottom: 20 },
+  topRowContent: { paddingRight: tv.gutter, gap: rowGap },
+  rowTitle: { ...type.section, marginBottom: 32 },
   songColumn: { gap: rowGap },
   latestLift: { borderRadius: 18 },
   latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: 18, overflow: 'hidden', backgroundColor: colors.platter },

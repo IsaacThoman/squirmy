@@ -1,7 +1,8 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
+import { DarkTheme, Stack, ThemeProvider, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { AccountProvider, createQueryClient, useAccount } from '../account/AccountProvider';
 import { KeptArtworkProvider } from '../data/artwork';
 import { LibraryProvider } from '../data/library';
@@ -9,10 +10,11 @@ import { RealtimeProvider } from '../data/realtime';
 import { DownloadsProvider } from '../downloads/DownloadsProvider';
 import { PlaybackProvider } from '../playback';
 import { PlayerTransitionProvider } from '../player/transition';
+import { usePlaybackStatus } from '../player/usePlaybackStatus';
 import { StreamingCacheProvider } from '../streamingCache/StreamingCacheProvider';
 import { OwnPlaylistsProvider } from './menus';
 import { RemoteTransport } from './player/RemoteTransport';
-import { colors } from './theme';
+import { colors, tv, type } from './theme';
 
 // Sheets and the devices panel opened from a restored route still get the tabs beneath them.
 export const unstable_settings = { anchor: '(tabs)' };
@@ -77,5 +79,25 @@ function Routes() {
         <Stack.Screen name="track-info" options={{ presentation: 'transparentModal', animation: 'fade', contentStyle: { backgroundColor: 'transparent' } }} />
       </Stack.Protected>
     </Stack>
+    {signedIn && <PlaybackFeedback />}
   </>;
 }
+
+/** Away from the player, show its one-off messages for the same five seconds. */
+function PlaybackFeedback() {
+  const status = usePlaybackStatus();
+  const segments: readonly string[] = useSegments();
+  if (!status || status.lasting || segments[1] === 'now-playing') return null;
+  return <View pointerEvents="none" focusable={false} style={styles.feedback}>
+    <Text style={type.bodyStrong} numberOfLines={2}>{status.message}</Text>
+    {status.detail && <Text style={type.caption} numberOfLines={2}>{status.detail}</Text>}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  feedback: {
+    position: 'absolute', bottom: 60, right: tv.gutter, maxWidth: 900,
+    backgroundColor: 'rgba(28,28,30,0.96)', borderColor: colors.hairline, borderWidth: 1,
+    borderRadius: 28, paddingHorizontal: 32, paddingVertical: 20, gap: 6,
+  },
+});
