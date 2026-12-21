@@ -122,12 +122,11 @@ final class RemoteVisualizer {
       frameCount = 0
       return
     }
-    let m = data.withUnsafeBytes { ptr -> UInt32 in
-      UInt32(ptr[0]) | (UInt32(ptr[1]) << 8) | (UInt32(ptr[2]) << 16) | (UInt32(ptr[3]) << 24)
+    let header = data.withUnsafeBytes { (ptr: UnsafeRawBufferPointer) -> (UInt32, UInt8, Int, Int) in
+      let magic = UInt32(ptr[0]) | (UInt32(ptr[1]) << 8) | (UInt32(ptr[2]) << 16) | (UInt32(ptr[3]) << 24)
+      return (magic, ptr[4], Int(ptr[5]), Int(ptr[6]))
     }
-    let version = data[4]
-    let hop = Int(data[5])
-    let stride = Int(data[6])
+    let (m, version, hop, stride) = header
     guard m == Self.magic, version == 1, hop > 0, stride >= 40 else {
       envelope = Data()
       frameCount = 0
@@ -202,7 +201,7 @@ final class RemoteVisualizer {
     guard o1 + 40 <= envelope.count else { return nil }
     var frame = VisualizerFrame()
     let scale: Float = 1 / 255
-    envelope.withUnsafeBytes { raw in
+    envelope.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
       for i in 0..<32 {
         let v = (Float(raw[o0 + i]) * inv + Float(raw[o1 + i]) * alpha) * scale
         frame.bands[i * 2] = v
