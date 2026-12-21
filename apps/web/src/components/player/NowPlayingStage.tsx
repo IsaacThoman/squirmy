@@ -4,7 +4,7 @@ import { Cover } from '@/components/music/Cover'
 import type { GuestPlayer } from '@/jam/RemoteView'
 import { PlaybackVisibilityContext, type Player } from '@/player/player-context'
 import { LyricsPane } from './Lyrics'
-import type { StagePane } from './use-stage-pane'
+import type { NowPlayingPane } from './NowPlaying'
 import { QueueRowHeight, useQueueRowHeight } from './queue-row-height'
 import { QueueContent } from './Queue'
 import { SongContextMenu } from './SongMenu'
@@ -13,7 +13,7 @@ import './now-playing.css'
 /** Mount details on first use, then keep their scroll positions when switching panes. */
 export function NowPlayingStage(props: {
   open: boolean
-  pane: StagePane
+  pane: NowPlayingPane
   artwork: Artwork | null
   centered: boolean
   tv: boolean
@@ -22,8 +22,8 @@ export function NowPlayingStage(props: {
 } & ({ guest?: false; player: Player } | { guest: true; player: GuestPlayer; lines: ReactNode })) {
   const { player, open, pane, artwork, centered, onClose } = props
   const rowHeight = useQueueRowHeight(props.tv)
-  const lyrics = pane === 'lyrics' || pane === 'both'
-  const queue = pane === 'queue' || pane === 'both'
+  const lyrics = pane === 'lyrics'
+  const queue = pane === 'queue'
   const [visited, setVisited] = useState(() => new Set([pane]))
   if (!visited.has(pane)) setVisited(new Set([...visited, pane]))
   const cover = <Cover artwork={artwork} size={1200} crossfade className="size-full rounded-cover-lg shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" />
@@ -39,10 +39,10 @@ export function NowPlayingStage(props: {
       </div>}
       <div className="now-playing-details relative min-h-0 min-w-0">
         <div data-now-playing-scroll id="now-playing-lyrics" inert={!lyrics} aria-hidden={!lyrics} className="now-playing-pane now-playing-lyrics overflow-clip">
-          {(lyrics || visited.has('lyrics') || visited.has('both')) && (props.guest ? props.lines : <LyricsPane lyrics={props.player.state.lyrics} onSeek={player.controls.seek} visible={open && lyrics} />)}
+          {(lyrics || visited.has('lyrics')) && (props.guest ? props.lines : <LyricsPane lyrics={props.player.state.lyrics} onSeek={player.controls.seek} visible={open && lyrics} />)}
         </div>
         <div data-now-playing-scroll id="now-playing-queue" style={{ '--queue-row': rowHeight + 'px' } as CSSProperties} role="region" aria-label="Playback queue" inert={!queue} aria-hidden={!queue} className="now-playing-pane now-playing-queue flex flex-col overflow-hidden">
-          {(queue || visited.has('queue') || visited.has('both')) && (
+          {(queue || visited.has('queue')) && (
             <PlaybackVisibilityContext value={open && queue}>
               <QueueRowHeight value={rowHeight}>
                 <QueueContent player={player} modes={false} shown={open && queue} onNavigate={onClose} className="h-full" />

@@ -13,8 +13,6 @@ export type ChromeMotion = {
   controls: Animated.Value;
   /** The scrubber: hidden only when idle. */
   scrubber: Animated.Value;
-  /** 1 while idle: the covers settle lower into the space the controls left. */
-  settled: Animated.Value;
   /** Whether a press should act, or only bring the controls back. */
   awake: () => boolean;
   /** The scrubber stays interactive after Menu. Only waking from idle consumes a press. */
@@ -34,7 +32,6 @@ export function useChrome(active: boolean, idle: boolean): ChromeMotion {
   const [chrome, setChrome] = useState<Chrome>('shown');
   const controls = useRef(new Animated.Value(1)).current;
   const scrubber = useRef(new Animated.Value(1)).current;
-  const settled = useRef(new Animated.Value(0)).current;
   const now = useRef<Chrome>('shown');
   const wokeAt = useRef(-Infinity);
   const wokeFromIdleAt = useRef(-Infinity);
@@ -54,9 +51,8 @@ export function useChrome(active: boolean, idle: boolean): ChromeMotion {
     Animated.parallel([
       Animated.timing(controls, { toValue: next === 'shown' ? 1 : 0, duration, useNativeDriver: true }),
       Animated.timing(scrubber, { toValue: next === 'idle' ? 0 : 1, duration, useNativeDriver: true }),
-      Animated.spring(settled, { toValue: next === 'idle' ? 1 : 0, speed: 6, bounciness: 0, useNativeDriver: true }),
     ]).start();
-  }, [controls, scrubber, settled]);
+  }, [controls, scrubber]);
 
   const restart = useCallback(() => {
     clearTimeout(timer.current);
@@ -108,5 +104,5 @@ export function useChrome(active: boolean, idle: boolean): ChromeMotion {
     show('menu');
     restart();
   }, [restart, show]);
-  return { chrome, controls, scrubber, settled, awake, scrubberAwake, wake, hide };
+  return { chrome, controls, scrubber, awake, scrubberAwake, wake, hide };
 }

@@ -1,45 +1,48 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { readView, useNowPlayingView } from './viewSetting';
 
-const stored = new Map<string, unknown>();
-const accounts: string[] = [];
-vi.mock('../../data/accountStorage', () => ({
-  accountItem: (name: string, account: string) => {
-    accounts.push(account);
-    return {
-      read: () => stored.get(name) ?? null,
-      write: (value: unknown) => stored.set(name, value),
-    };
-  },
-}));
+const storage = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
+const settings = vi.hoisted(() => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false }) }));
+vi.mock('../../data/accountStorage', () => ({ accountItem: () => storage }));
+vi.mock('../../player/visualizerSettings', () => settings);
 
-describe('Now Playing’s view', () => {
-  beforeEach(() => {
-    stored.clear();
-    accounts.length = 0;
-    vi.resetModules();
-  });
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-  it('is the queue until it is changed, and is kept for the device', async () => {
-    const { storedView } = await import('./viewSetting');
-    expect(storedView()).toBe('queue');
-    expect(accounts).toEqual(['device']);
-  });
+it('recovers the panel from old Apple TV settings', () => {
+  expect(readView('visualizerLyrics').panel).toBe('lyrics');
+  expect(readView('visualizer').panel).toBe('none');
+  expect(readView('queue').panel).toBe('queue');
+  expect(readView('lyrics').panel).toBe('lyrics');
+  expect(readView(null).panel).toBe('none');
+});
 
-  it('reads what was stored, and the queue for anything it does not know', async () => {
-    stored.set('tvNowPlayingView', 'none');
-    const { storedView, readView } = await import('./viewSetting');
-    expect(storedView()).toBe('none');
-    expect(readView('lyrics')).toBe('lyrics');
-    expect(readView('visualizer')).toBe('visualizer');
-    expect(readView('visualizerLyrics')).toBe('visualizerLyrics');
-    expect(readView('grid')).toBe('queue');
-    expect(readView(null)).toBe('queue');
-  });
+it('checks stored artwork and pane choices independently', () => {
+  expect(readView({ panel: 'both', artwork: 'compact' })).toEqual({ panel: 'lyrics', artwork: 'compact' });
+  expect(readView({ panel: 'grid', artwork: 'hidden' })).toEqual({ panel: 'none', artwork: 'hidden' });
+  expect(readView({ panel: 'queue', artwork: 3 })).toEqual({ panel: 'queue', artwork: undefined });
+});
 
-  it('saves a change and tells whoever shows it', async () => {
-    const { setStoredView, storedView } = await import('./viewSetting');
-    setStoredView('lyrics');
-    expect(storedView()).toBe('lyrics');
-    expect(stored.get('tvNowPlayingView')).toBe('lyrics');
-  });
+it('migrates an old Liquid view only once, so turning it off survives the next visit', () => {
+  storage.read.mockReturnValueOnce('visualizerLyrics');
+  const first = renderHook(useNowPlayingView);
+  expect(first.result.current.view).toEqual({ panel: 'lyrics' });
+  expect(settings.setVisualizerSettings).toHaveBeenCalledWith({ backdrop: true });
+  expect(storage.write).toHaveBeenCalledWith({ panel: 'lyrics' });
+  first.unmount();
+  storage.read.mockReturnValueOnce(storage.write.mock.calls[0]![0]);
+  renderHook(useNowPlayingView);
+  expect(settings.setVisualizerSettings).toHaveBeenCalledTimes(1);
+});
+
+it('saves artwork and panels without changing the Liquid setting', () => {
+  const { result } = renderHook(useNowPlayingView);
+  const choice = { panel: 'queue', artwork: 'compact' } as const;
+  act(() => result.current.setView(choice));
+  expect(storage.write).toHaveBeenCalledWith(choice);
+  expect(settings.setVisualizerSettings).not.toHaveBeenCalled();
+  act(() => result.current.toggleLiquid());
+  expect(settings.setVisualizerSettings).toHaveBeenCalledWith({ backdrop: true });
+  expect(result.current.view).toEqual(choice);
 });

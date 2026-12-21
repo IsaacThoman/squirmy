@@ -150,7 +150,7 @@ describe('lean-back mode', () => {
     expect(document.querySelector('[data-lean-back]')).toBeNull()
   })
 
-  it('toggles queue and lyrics independently without leaving full screen', () => {
+  it('switches between queue and lyrics without leaving full screen', () => {
     const media = window.matchMedia
     vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(width >= 64rem)' ? { ...media(query), matches: true } : media(query))
     nowPlaying()
@@ -163,11 +163,13 @@ describe('lean-back mode', () => {
     expect(screen.queryByRole('listbox', { name: 'Lyrics' })).toBeNull()
     fireEvent.keyDown(stage, { key: 'y' })
     act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
-    expect(queue()).toBeVisible()
-    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
     expect(queue()).toBeNull()
     expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Show queue' }))
+    expect(queue()).toBeVisible()
+    expect(screen.queryByRole('listbox', { name: 'Lyrics' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
+    expect(queue()).toBeNull()
     expect(stage).toBeVisible()
   })
 
@@ -283,6 +285,7 @@ describe('the visualizer', () => {
     expect(stage.querySelector('img')).not.toBeNull()
     expect(screen.getByRole('slider', { name: 'Volume' })).toBeInTheDocument()
     await place('Compact')
+    expect(stage).toHaveAttribute('data-compact-cover')
     const compactTitle = screen.getByRole('heading', { name: 'Night Swimming' })
     expect(compactTitle.closest('.now-playing-track')?.querySelector('img')).not.toBeNull()
     expect(compactTitle.closest('.now-playing-track')?.textContent).toContain(track('night-swimming').artistCredit)
@@ -294,6 +297,7 @@ describe('the visualizer', () => {
     expect(document.querySelector('.now-playing-track img')).not.toBeNull()
     expect(document.querySelectorAll('canvas[data-visualizer]')).toHaveLength(1)
     await place('Hidden')
+    expect(stage).not.toHaveAttribute('data-compact-cover')
     expect(document.querySelector('.now-playing-track img')).toBeNull()
     fireEvent.click(button('Hide visualizer'))
     expect(canvas()).toBeNull()

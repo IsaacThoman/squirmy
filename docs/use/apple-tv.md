@@ -32,14 +32,16 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 ## Now Playing on TV
 
-**Now Playing** opens in your last view (Queue by default). Select **Lyrics**, **Visualizer** or **Queue** at the bottom right. Select an active button again to close that view.
+**Now Playing** starts with a large cover and remembers your layout on this Apple TV. Use **Play/Pause** on the remote or press Select on the progress bar. Move up from the bar for playback and song options, or down for track info and display controls.
 
-Choose the waveform to open [Liquid](./web.md#visualizers). **Lyrics** can stay open over the scene. To use the cover colors behind the regular player, turn on **Settings → Now Playing → Liquid Background**. You can [watch a visualizer while another device plays](../server/playback.md#visualizers-on-other-devices).
-
-- **Idle auto-hide**: controls fade away during playback so artwork or lyrics fill the screen (artwork shifts subtly once a minute unless **Reduce Motion** is on). Press any direction to bring them back.
-- **Lyrics**: scroll through timed lyrics and press Select to jump; toggle translation or romanization buttons above the lyrics when available.
-- **Queue**: scrolls horizontally (history left, upcoming right). Select to play, or hold click to reorder or remove (**Undo** restores removals).
-- **Track info & Sleep timer**: open the playing song's menu for **Track info** (codec, **Versions**, BPM/key) and **Sleep timer**.
+- Choose the waveform to turn [Liquid](./web.md#visualizers) on or off. This also updates **Settings → Now Playing → Liquid Background**. You can [watch Liquid while another device plays](../server/playback.md#visualizers-on-other-devices).
+- Open **Album artwork** to choose **Centered**, **Compact**, or **Hidden**. Liquid starts with the artwork hidden unless you’ve chosen a layout. Compact keeps a small cover, title, and artist in the lower left.
+- Choose **Lyrics** or **Queue** to open a panel beside the large cover. Choosing the other panel replaces the first. Select an active button again to close its panel.
+- Press Select on the **Lyrics** panel to start scrolling. Select a timed line to jump to it. Press Back to return to the progress bar. Translation and romanization buttons appear above the lyrics when available.
+- In **Queue**, move up or down and select a song to play it. Hold Select for actions like reordering or removing a song. Swipe up past the first upcoming song to revisit history. Swipe down to return.
+- Open **Playback options** (sliders) to skip to the previous or next song, shuffle, cycle repeat modes, or toggle Autoplay.
+- Choose **Info** for track details. **More options** (ellipsis) includes playback speed when available and the sleep timer.
+- Press **Back** from the cover or a panel to return to the progress bar. Press **Back** from the controls to hide the buttons. During playback the controls fade after six seconds of inactivity. Press a direction to bring them back. The artwork shifts slightly once a minute unless **Reduce Motion** is on.
 - **Return to Now Playing**: under **Settings → Now Playing**, choose how long Apple TV waits during idle playback before returning to Now Playing (30 seconds to 5 minutes, default 2 minutes, or **Never**). Open menus, the sidebar, the search keyboard, and paused playback hold your place.
 
 ## Phone remote, AirPlay and volume
