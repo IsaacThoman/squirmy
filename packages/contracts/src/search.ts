@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, TrackCredit, TrackSummary } from './catalog.js'
 import { Id } from './common.js'
+import { MAX_DETAIL_WAIT_MS } from './runtime.js'
 import { PlaylistSummary } from './userdata.js'
 export { hasSearchFacets, isCatalogSearchKind } from './runtime.js'
 
@@ -33,6 +34,12 @@ export const SearchQuery = SearchFacets.extend({
   genre: z.string().trim().min(1).optional(),
   /** Set false for a library-only lookup. Genre and facet searches are also library-only. */
   catalog: z.stringbool().optional(),
+  /**
+   * Hold a pending catalog lookup for up to this many milliseconds instead of returning
+   * `catalogStatus: 'pending'` right away, so a follow-up request answers the moment the
+   * provider finishes rather than polling.
+   */
+  wait: z.coerce.number().int().min(0).max(MAX_DETAIL_WAIT_MS).optional(),
 })
 export type SearchQuery = z.infer<typeof SearchQuery>
 

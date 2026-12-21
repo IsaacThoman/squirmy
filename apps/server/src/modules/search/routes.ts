@@ -25,7 +25,7 @@ async function libraryPage(
   baseSummaries?: Promise<Found>,
   guestExplicit?: boolean,
 ): Promise<SearchResults> {
-  const { q, limit, type, offset, genre, scope, ...facets } = query
+  const { q, limit, type, offset, genre, scope, catalog: _catalog, wait: _wait, ...facets } = query
   const universal = !type && scope === 'server' && !genre
   // Global search (everything, or songs) lists songs whose lyrics hold the query strongly
   // enough among the others, on its first page; weaker lyric matches stay in the Lyrics filter.
@@ -68,8 +68,8 @@ async function libraryPage(
  * A remote searches as its temporary participant id so neither candidates nor ranking
  * see anyone's private likes or play history. Only explicit filtering comes from the host.
  */
-export async function searchMusic(userId: string, query: SearchQuery, log: FastifyBaseLogger, guestExplicit?: boolean): Promise<SearchResponse> {
-  const { q, limit, type, offset, genre, scope, catalog, ...facets } = query
+export async function searchMusic(userId: string, query: SearchQuery, log: FastifyBaseLogger, guestExplicit?: boolean, signal?: AbortSignal): Promise<SearchResponse> {
+  const { q, limit, type, offset, genre, scope, catalog, wait, ...facets } = query
   const key = matchKey(q)
   const libraryOnlyKind = type !== undefined && !isCatalogSearchKind(type)
   const withCatalog = catalog !== false && !genre && !libraryOnlyKind && !hasSearchFacets(facets) && !tooShort(q, key)
@@ -95,6 +95,8 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
     withCatalog ? catalogPage(userId, query, {
       shown: ids,
       interactive: true,
+      waitMs: wait,
+      signal,
       allowsExplicit,
       librarySummaries: sharedLibrarySummaries,
     }).catch((err: unknown) => {
@@ -106,5 +108,16 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
 }
 
 export async function searchRoutes(app: FastifyInstance) {
-  app.get('/search', async request => searchMusic(requireUser(request).id, SearchQuery.parse(request.query), request.log))
+  app.get('/search', async (request, reply) => {
+    const controller = new AbortController()
+    const onClose = () => {
+      if (!reply.raw.writableEnded) controller.abort()
+    }
+    request.raw.once('close', onClose)
+    try {
+      return await searchMusic(requireUser(request).id, SearchQuery.parse(request.query), request.log, undefined, controller.signal)
+    } finally {
+      request.raw.off('close', onClose)
+    }
+  })
 }
