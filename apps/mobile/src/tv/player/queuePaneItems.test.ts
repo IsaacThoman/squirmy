@@ -7,21 +7,27 @@ const entry = (id: string) => ({ id, trackId: 'track-' + id, albumId: null, stat
 const keys = (items: QueuePageItem[]) => items.map(item => item.key);
 const queue: QueuePageInput['queue'] = { history: [], playedInCycle: [], manual: [], queue: [], autoplayQueue: [] };
 
-it('keeps previous songs and history newest first, independently of what plays next', () => {
+it('puts recent songs immediately above the first upcoming section', () => {
   const played = [entry('3'), entry('4')];
-  const { history, upcoming } = queuePaneItems({
+  const { items, home } = queuePaneItems({
     queue: {
       history: [entry('1'), entry('2'), ...played], playedInCycle: played,
       manual: [entry('m')], queue: [entry('q')], autoplayQueue: [entry('a')],
     },
     context: null, autoplay: true,
   });
-  expect(keys(history)).toEqual(['heading:previous', 'p:4', 'p:3', 'heading:history', 'h:2', 'h:1']);
-  expect(keys(upcoming)).toEqual(['heading:manual', 'm:m', 'heading:upNext', 'q:q', 'autoplay', 'a:a']);
+  expect(keys(items.slice(0, home))).toEqual(['heading:history', 'h:1', 'h:2', 'heading:previous', 'p:3', 'p:4']);
+  expect(keys(items.slice(home))).toEqual(['heading:manual', 'm:m', 'heading:upNext', 'q:q', 'autoplay', 'a:a']);
 });
 
 it('shows only Autoplay and its suggestions once the source runs out', () => {
   const input = { queue: { ...queue, autoplayQueue: [entry('a')] }, context: null };
-  expect(keys(queuePaneItems({ ...input, autoplay: true }).upcoming)).toEqual(['autoplay', 'a:a']);
-  expect(keys(queuePaneItems({ ...input, autoplay: false }).upcoming)).toEqual(['empty']);
+  expect(keys(queuePaneItems({ ...input, autoplay: true }).items)).toEqual(['autoplay', 'a:a']);
+  expect(keys(queuePaneItems({ ...input, autoplay: false }).items)).toEqual(['empty']);
+});
+
+it('keeps a reachable boundary when there are only past songs', () => {
+  const { items, home } = queuePaneItems({ queue: { ...queue, history: [entry('1')] }, autoplay: false, context: null });
+  expect(keys(items)).toEqual(['heading:history', 'h:1', 'empty']);
+  expect(home).toBe(2);
 });

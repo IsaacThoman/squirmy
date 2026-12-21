@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, FlatList, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useLiked, useTrack } from '../../data/library';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
@@ -21,52 +21,48 @@ type Props = { awake: () => boolean; idle: boolean; live: boolean };
 const rowHeight = 104;
 const itemLayout = (_: unknown, index: number) => ({ length: rowHeight, offset: index * rowHeight, index });
 
-/** Keep the history switch in place so changing lists never takes focus off it. */
+/** Start at Up Next, leaving history one swipe above it. */
 export function QueuePane({ awake, idle, live }: Props) {
   const queue = useSessionQueue();
   const { autoplay, context } = usePlaybackModes();
   const currentTrackId = useCurrentTrackId();
-  const { upcoming, history } = useMemo(() => queuePaneItems({ queue, autoplay, context, currentTrackId }),
+  const { items, home } = useMemo(() => queuePaneItems({ queue, autoplay, context, currentTrackId }),
     [queue, autoplay, context, currentTrackId]);
-  const [past, setPast] = useState(false);
   const list = useRef<FlatList<QueuePageItem>>(null);
-  const opacity = useRef(new Animated.Value(idle ? 0 : 1)).current;
+  const inQueue = useRef(false);
   useEffect(() => {
-    Animated.timing(opacity, { toValue: idle ? 0 : 1, duration: idle ? 550 : 200, useNativeDriver: true }).start();
-  }, [idle, opacity]);
-  useEffect(() => {
-    if (idle || !live || !history.length) setPast(false);
-    if (idle || !live) list.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [idle, live, history.length]);
+    if (idle || !live || !inQueue.current) list.current?.scrollToOffset({ offset: home * rowHeight, animated: false });
+  }, [home, idle, live]);
+  // Reserve the rest of the six-row viewport even when only a heading is left.
+  const paddingBottom = Math.max(0, 6 - (items.length - home)) * rowHeight;
+  const empty = items.length === home + 1 && home > 0;
 
   const render = useCallback(({ item }: { item: QueuePageItem }) => {
     if (item.kind === 'row') return <Song item={item} awake={awake} idle={idle} />;
     const title = item.kind === 'heading' ? item.title : item.kind === 'autoplay' ? 'Autoplay' : 'Nothing up next';
     const detail = item.kind === 'heading' ? item.detail : item.kind === 'autoplay' ? autoplayHint(item.on) : 'Songs you add to the queue appear here.';
-    return <View style={styles.heading} accessible accessibilityRole="header">
+    return <View focusable={empty && (item.kind === 'empty' || item.kind === 'autoplay')} style={styles.heading} accessible accessibilityRole="header">
       <View style={styles.line}>
         {item.kind === 'autoplay' && <Icon name="infinity" color={ink.text} size={27} />}
         <Text numberOfLines={1} style={styles.section}>{title}</Text>
       </View>
       {detail && <Text numberOfLines={1} style={styles.detail}>{detail}</Text>}
     </View>;
-  }, [awake, idle]);
+  }, [awake, idle, empty]);
 
   return <View style={styles.pane}>
     <View style={styles.bar}>
       <Text accessibilityRole="header" style={styles.title}>Queue</Text>
-      {!!history.length && <Animated.View style={{ opacity }}>
-        <Focusable onPress={() => { if (awake()) setPast(!past); }} accessibilityLabel={past ? 'Up next' : 'History'}
-          scale={1.05} liftStyle={({ focused }) => [styles.switch, focused && styles.focused]}>
-          <Text style={styles.switchLabel}>{past ? 'Up next' : 'History'}</Text>
-          <Icon name={past ? 'chevron.down' : 'chevron.up'} size={20} color={ink.text} />
-        </Focusable>
-      </Animated.View>}
+      {home > 0 && !idle && <View style={styles.history}>
+        <Text style={styles.switchLabel}>History</Text>
+        <Icon name="chevron.up" size={20} color={ink.text} />
+      </View>}
     </View>
-    <View style={styles.viewport}>
-      <FlatList key={past ? 'history' : 'upcoming'} ref={list} data={past ? history : upcoming}
+    <View style={styles.viewport} onFocusCapture={() => { inQueue.current = true; }}
+      onBlurCapture={() => { inQueue.current = false; }}>
+      <FlatList ref={list} data={items} initialScrollIndex={home}
         getItemLayout={itemLayout} renderItem={render} windowSize={5} initialNumToRender={8}
-        showsVerticalScrollIndicator={false} contentContainerStyle={styles.list} />
+        showsVerticalScrollIndicator={false} contentContainerStyle={[styles.list, { paddingBottom }]} />
     </View>
   </View>;
 }
@@ -133,7 +129,7 @@ const styles = StyleSheet.create({
   bar: { height: 78, paddingLeft: 24, paddingRight: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     borderBottomColor: 'rgba(255,255,255,0.16)', borderBottomWidth: 1 },
   title: { ...type.title3, color: ink.text },
-  switch: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, height: 58, borderRadius: 16 },
+  history: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, height: 58, borderRadius: 16 },
   switchLabel: { ...type.caption, color: ink.text },
   list: { paddingHorizontal: 10 },
   heading: { height: rowHeight, justifyContent: 'center', paddingHorizontal: 14, gap: 3 },
