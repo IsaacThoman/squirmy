@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net'
 import { ApiError, FakeEngine, positionAt, SessionClient, type SessionPlayer } from '@squirmy/client-core'
-import { createSocketTransport, publishVisualizer, subscribeVisualizer, type SquirmySocket, type VisualizerSample } from '@squirmy/client-core/socket'
+import { createSocketTransport, publishVisualizer, subscribeVisualizer, subscribeVisualizerSync, type SquirmySocket, type VisualizerSample } from '@squirmy/client-core/socket'
 import { HEARTBEAT_TIMEOUT_MS, type PlaybackDescriptor, type QueueEntry, type SessionCommand } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
@@ -205,6 +205,47 @@ describe('sessions end to end', () => {
     unwatch()
     await active()
     sources.forEach(stop => stop())
+  })
+
+  it('requests sync-only demand for timeline viewers and relays precision playhead beacons', async () => {
+    const a = await device('timeline-source')
+    const tv = await device('timeline-screen')
+    let framesRunning = false
+    let sendBeacon: ((sync: { entryId: string; positionMs: number; at: number; rate: number }) => void) | null = null
+    const stopSource = publishVisualizer(a.socket, {
+      sync: (send, entryId) => {
+        sendBeacon = sync => send({ ...sync, entryId })
+        return () => { sendBeacon = null }
+      },
+      frames: () => {
+        framesRunning = true
+        return () => { framesRunning = false }
+      },
+    })
+    a.client.dispatch(playAlbum())
+    await settled()
+
+    const received: unknown[] = []
+    const unwatch = subscribeVisualizerSync(tv.socket, sync => { if (sync) received.push(sync) })
+    await eventually(() => expect(sendBeacon).not.toBeNull())
+    expect(framesRunning).toBe(false)
+
+    const currentEntry = a.client.getSnapshot().session.current!.id
+    sendBeacon!({ entryId: currentEntry, positionMs: 4321, at: Date.now(), rate: 1 })
+    await eventually(() => expect(received).toHaveLength(1))
+    expect(received[0]).toMatchObject({ entryId: currentEntry, positionMs: 4321, rate: 1 })
+
+    // A second late-joining timeline viewer receives the last cached sync beacon immediately.
+    const late = await device('timeline-late')
+    const lateReceived: unknown[] = []
+    const unwatchLate = subscribeVisualizerSync(late.socket, sync => { if (sync) lateReceived.push(sync) })
+    await eventually(() => expect(lateReceived).toHaveLength(1))
+    expect(lateReceived[0]).toMatchObject({ entryId: currentEntry, positionMs: 4321, rate: 1 })
+
+    unwatch()
+    unwatchLate()
+    await eventually(() => expect(sendBeacon).toBeNull())
+    stopSource()
   })
 
   it('changes speed from a remote and keeps the position through transfer', async () => {

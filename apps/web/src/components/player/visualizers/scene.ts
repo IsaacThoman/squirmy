@@ -1,10 +1,11 @@
+import type { VisualizerMotion, VisualizerMotionInput } from '@squirmy/client-core'
 import type { PlaybackTiming, TrackSonic } from '@squirmy/contracts'
-import type { AudioFrame } from '@/player/visualizer-audio'
 
 const spectrum = 32
 const bands = 64
 const historySeconds = [.085, .17, .34]
 export const UNIFORM_FLOATS = spectrum + (1 + historySeconds.length) * bands
+export type SceneInput = VisualizerMotionInput & { bands: Float32Array }
 
 export interface Song {
   palette: number[]
@@ -20,7 +21,12 @@ export function setSong(u: Float32Array, song: Song, position: number) {
   u[28] = position < (timing?.introEndMs ?? 0) ? 0 : timing?.outroStartMs && position >= timing.outroStartMs ? 2 : 1
 }
 
-export function setFrame(u: Float32Array, scene: number, data: AudioFrame) {
+export function setFrame(u: Float32Array, scene: number, input: SceneInput, motion: VisualizerMotion) {
+  // Liquid uses the shared motion envelopes. Other scenes smooth their own levels below.
+  const data = scene === 0 ? motion : input
+  u[11] = motion.width
+  u[15] = motion.beatPulse
+  u[19] = motion.flowPhase
   u[20] = data.sub
   u[21] = data.bass
   u[22] = data.mid
@@ -29,8 +35,9 @@ export function setFrame(u: Float32Array, scene: number, data: AudioFrame) {
   u[25] = data.centroid
   u[26] = data.vocal
   u[29] = scene
-  // AudioFrame.remote expands the 32 Connect bands to the local analyzer's resolution.
-  u.set(data.bands, spectrum)
+  // The timeline has 32 bands. Local and legacy live frames already have 64.
+  if (input.bands.length === bands) u.set(input.bands, spectrum)
+  else for (let i = 0; i < bands; i++) u[spectrum + i] = input.bands[i >> 1]
 }
 
 function envelope(u: Float32Array, previous: Float32Array, start: number, end: number, dt: number, rise: number, fall: number) {

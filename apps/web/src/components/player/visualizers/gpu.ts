@@ -1,7 +1,7 @@
-import { VISUALIZER_SCENES } from '@squirmy/client-core'
+import { VISUALIZER_SCENES, VisualizerMotion } from '@squirmy/client-core'
 import fragment from '../../../../../../packages/visualizers/visualizer.frag?raw'
 import { AudioFrame } from '@/player/visualizer-audio'
-import { setFrame, setSong, smoothLevels, UNIFORM_FLOATS, type Song } from './scene'
+import { setFrame, setSong, smoothLevels, UNIFORM_FLOATS, type SceneInput, type Song } from './scene'
 
 const vertex = `#version 300 es
 void main() {
@@ -42,11 +42,11 @@ function createPipeline(canvas: HTMLCanvasElement) {
       gl.useProgram(null)
       gl.deleteProgram(pipeline)
     },
-    draw(scene: number, dim: number, position: number, song: Song, data: AudioFrame) {
+    draw(scene: number, dim: number, position: number, song: Song, input: SceneInput, motion: VisualizerMotion) {
       u[2] = position / 1000
       u[3] = dim
       setSong(u, song, position)
-      setFrame(u, scene, data)
+      setFrame(u, scene, input, motion)
       smoothLevels(u, previous)
       gl.uniform4fv(uniforms, u)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -81,10 +81,12 @@ export function renderScenePreviews(palette: number[]) {
     sample.bands.set(Array.from({ length: 64 }, (_, i) => .48 + .21 * Math.cos(i * .43) + .16 * Math.sin(i * 1.84)))
     sample.onset = .25
     sample.centroid = .4
+    const motion = new VisualizerMotion()
+    motion.step(sample, .1, 14_000)
     for (const { index } of VISUALIZER_SCENES) {
       u[31] = canvas.height - (index + 1) * u[1]
       gl.viewport(0, u[31], u[0], u[1])
-      draw(index, 0, 14_000, { palette }, sample)
+      draw(index, 0, 14_000, { palette }, sample, motion)
     }
     return canvas.toDataURL('image/jpeg', .9)
   } finally {

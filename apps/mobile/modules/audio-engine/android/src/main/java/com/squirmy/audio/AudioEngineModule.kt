@@ -17,6 +17,12 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+internal class RemoteSync : Record {
+  @Field val positionMs: Double = 0.0
+  @Field val anchorMs: Double = 0.0
+  @Field val rate: Double = 0.0
+}
+
 internal class Timing : Record {
   @Field val bpm: Double? = null
   @Field val beatOffsetMs: Double? = null
@@ -173,6 +179,11 @@ class AudioEngineModule : Module() {
       if (publishing) Spectrum.visualizerFrame(System.nanoTime())?.summary() else null
     }
     Function("setRemoteVisualizer") { values: List<Double>? -> RemoteVisualizer.set(values) }
+    Function("setRemoteEnvelope") { bytes: ByteArray? -> RemoteVisualizer.setEnvelope(bytes) }
+    Function("setRemoteSync") { sync: RemoteSync? ->
+      if (sync == null) RemoteVisualizer.setSync(null, null, null)
+      else RemoteVisualizer.setSync(sync.positionMs, sync.anchorMs, sync.rate)
+    }
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
 
@@ -255,6 +266,8 @@ class AudioEngineModule : Module() {
     OnDestroy {
       publish(false)
       RemoteVisualizer.set(null)
+      RemoteVisualizer.setEnvelope(null)
+      RemoteVisualizer.setSync(null, null, null)
       val current = synchronized(this) { attached.also { attached = null } }
       current?.listeners?.remove(eventSink)
     }

@@ -1,9 +1,10 @@
 #version 300 es
 precision highp float;
 
-// Resolution, seconds, dim | four sRGB colors (first alpha stores integrated beat motion) | sub, bass, mid,
-// high | onset, centroid, vocal band, energy | section, scene, viewport origin | 64 log bands and three
-// filtered copies.
+// Resolution, seconds, dim | four sRGB colors | sub, bass, mid, high |
+// onset, centroid, vocal band, energy | section, scene, viewport origin |
+// 64 log bands and three filtered copies. The four color alpha slots hold
+// integrated motion, stereo width, beat pulse and Liquid's flow phase.
 #ifdef METAL
 layout(std140, binding = 0) uniform Scene { vec4 u[72]; };
 #else
@@ -13,6 +14,9 @@ layout(location = 0) out vec4 color;
 
 #define time u[0].z
 #define pulseTime u[1].w
+#define stereoWidth u[2].w
+#define beatPulse u[3].w
+#define flowPhase u[4].w
 #define ink u[1].rgb
 #define shadowInk u[2].rgb
 #define lightInk u[3].rgb
@@ -57,27 +61,31 @@ float history(float x, int row) {
 }
 float spectrum(float x) { return history(x, 0); }
 
-// Fold a slowly moving sheet into silk. Bands and edges share a domain, so a hit
-// displaces the existing folds instead of switching the entire frame's brightness.
+// Fold a living sheet of silk driven by smoothed envelopes, stereo width and beat phase.
+// Bands and transients warp the shared fold domain so kicks breathe and surge organically
+// without strobing or washing out foreground lyrics.
 vec3 liquid(vec2 p) {
-    float t = time * .19;
-    p = turn(.36 + .23 * sin(.55 * t)) * p * (2. - .16 * sub);
-    p += .042 * hit * sin(15. * length(p) - t * 14.);
+    float t = flowPhase + time * .06;
+    float breathe = 2.0 - .28 * sub - .14 * beatPulse;
+    p.x *= 1.0 - .14 * stereoWidth;
+    p = turn(.36 + .23 * sin(.55 * t) + .06 * stereoWidth) * p * breathe;
+    float r = length(p);
+    p += (.095 * hit + .035 * beatPulse) * sin(12. * r - t * 11.) * (p / max(r, .15));
     vec2 q = p;
     for (int i = 1; i <= 5; ++i) {
         float k = float(i);
-        q += (.78 + .17 * intensity + .09 * mid) / k * cos(k * q.yx + vec2(t, 1.7 - t) + .9 * k);
-        q = turn(.49 + .012 * brightness) * q;
+        q += (.74 + .20 * intensity + .19 * mid) / k * cos(k * q.yx + vec2(t, 1.7 - t) + .9 * k);
+        q = turn(.49 + .028 * brightness + .018 * bass) * q;
     }
     float bend = q.y * .73 + q.x * .41;
-    float a = sin(2.4 * bend - .75 * t);
+    float a = sin(2.4 * bend - .75 * t - .28 * beatPulse);
     vec3 dye = mix(shadowInk, ink, smoothstep(-1., 1., q.x));
-    dye = mix(dye, accent, .65 * smoothstep(-.8, .9, sin(q.y + t)));
+    dye = mix(dye, accent, (.58 + .24 * stereoWidth) * smoothstep(-.8, .9, sin(q.y + t)));
     float fold = pow(.5 + .5 * a, 2.);
-    vec3 c = dye * (.13 + .64 * fold + .10 * bass);
-    c += lightInk * (.25 + .25 * vocal) * glow(a - .88, .095);
-    c += (.22 + .14 * high) * mix(ink, vec3(1.), .65) * glow(a - .90, .021);
-    return c * (.45 + .55 * glow(p.y, .85)) + ink * .07;
+    vec3 c = dye * (.12 + .62 * fold + .22 * bass + .10 * beatPulse);
+    c += lightInk * (.22 + .48 * vocal + .16 * hit) * glow(a - .87, .095 + .03 * vocal);
+    c += (.18 + .34 * high + .12 * brightness) * mix(ink, vec3(1.), .68) * glow(a - .90, .022 + .012 * high);
+    return c * (.44 + .56 * glow(p.y, .85 + .12 * sub)) + ink * (.06 + .05 * beatPulse);
 }
 
 // Reflect into an icosahedron's symmetry cell, then project onto one

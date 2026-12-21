@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AuthFrame } from '@/components/auth/AuthShell'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
-import { Badge, Separator, Spinner } from '@/components/ui/feedback'
+import { Badge, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { Field, Input } from '@/components/ui/input'
 import { DropdownMenu } from '@/components/ui/menu'
@@ -127,16 +127,18 @@ export function DesktopConnectView() {
   const inputError = error?.id === 'address' ? recovery(error.failure) : undefined
   return (
     <AuthFrame wide
-      eyebrow={<div className="flex flex-wrap items-center justify-between gap-2">
-        <Badge tone="outline">Squirmy Desktop Client</Badge>
-        {switching && <button type="button" className={quietLink + ' text-sm'} onClick={desktop.cancelServerSwitcher}>Cancel</button>}
-      </div>}
-      title="Connect to a Squirmy Server"
-      description="Play music from this computer, your network, or the internet."
-      footer={<>Need to set up a server? <button type="button" className={quietLink + ' inline-flex items-center gap-1'} onClick={() => void openExternalUrl(guide)}>Get Squirmy Server <ArrowUpRight aria-hidden className="size-3" /></button></>}>
+      eyebrow={switching && <button type="button" className={quietLink + ' text-sm'} onClick={desktop.cancelServerSwitcher}>Cancel</button>}
+      title="Connect to a server"
+      footer={<span className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-t pt-4 text-sm">
+        <span className="text-left">
+          <button type="button" className={quietLink} onClick={() => desktop.startExternal()}>Other music servers</button>
+          <span className="block text-xs">OpenSubsonic, Jellyfin, Plex or Emby</span>
+        </span>
+        <button type="button" className={quietLink + ' inline-flex items-center gap-1'} onClick={() => void openExternalUrl(guide)}>Get Squirmy Server <ArrowUpRight aria-hidden className="size-3" /></button>
+      </span>}>
       <div className="@container space-y-4">
         <form noValidate onSubmit={event => { event.preventDefault(); void connect(address) }}>
-          <Field label="Server address" htmlFor="server-address" hint="Local example · http://192.168.1.10:4747" error={inputError}>
+          <Field label="Server address" htmlFor="server-address" hint="Local address example · http://192.168.1.10:4747" error={inputError}>
             <div className="flex flex-col gap-2 @min-[360px]:flex-row">
               <Input ref={field} id="server-address" inputMode="url" spellCheck={false} autoCapitalize="none" autoFocus placeholder="https://music.example.com" value={address}
                 aria-invalid={!!inputError} aria-describedby="server-address-message" onChange={event => {
@@ -153,7 +155,8 @@ export function DesktopConnectView() {
         {savedServers.length > 0 && <section className="space-y-2"><h2 className="text-sm font-medium">Saved servers</h2>{rows(savedServers, 'saved')}</section>}
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-medium">Discovered on this network</h2>
+            {nearby.length || discovery.permissionDenied ? <h2 className="text-sm font-medium">Discovered on this network</h2>
+              : <p role="status" className="text-sm text-muted-foreground">{discovery.searching ? 'Looking for servers…' : 'No servers found on this network'}</p>}
             <Button variant="ghost" size="sm" pending={refreshing} onClick={() => {
               setRefreshing(true)
               setRefreshFailed(false)
@@ -161,16 +164,9 @@ export function DesktopConnectView() {
             }}><RefreshCw />Refresh</Button>
           </div>
           {refreshFailed && <p role="alert" className="text-xs text-destructive">Couldn’t refresh servers. Try again.</p>}
-          {nearby.length ? rows(nearby, 'nearby') : <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            {discovery.permissionDenied ? 'Local network access is off. Enter an address or allow access in system settings.'
-              : discovery.searching ? <><Spinner className="size-3" label={null} />Looking for servers…</> : 'No servers found. Enter an address above or try again.'}
-          </p>}
+          {nearby.length > 0 && rows(nearby, 'nearby')}
+          {discovery.permissionDenied && <p className="text-xs text-muted-foreground">Local network access is off. Enter an address or allow access in system settings.</p>}
         </section>
-        <div className="text-center">
-          <Separator className="mb-4" />
-          <Button variant="outline" className="w-full" onClick={() => desktop.startExternal()}><Server />Other music servers</Button>
-          <p className="mt-2 text-xs text-muted-foreground">OpenSubsonic, Jellyfin, Plex and Emby</p>
-        </div>
       </div>
       <ConfirmDialog open={!!remove} onOpenChange={open => { if (!open) setRemove(undefined) }}
         title={`Remove ${remove?.name} from saved servers?`} description="This removes the shortcut from this computer. Your music stays on the server."

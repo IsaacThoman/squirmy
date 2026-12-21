@@ -31,8 +31,11 @@ internal class VisualizerScene : Record {
   @Field val energy = 0.5
   @Field val introEndMs = 0.0
   @Field val outroStartMs = 0.0
+  @Field val bpm = 0.0
+  @Field val beatOffsetMs = 0.0
+  @Field val syncOffsetMs = 0.0
 
-  fun uniforms(position: Double, frame: VisualizerFrame): FloatArray {
+  fun uniforms(position: Double, motion: VisualizerMotion, frame: VisualizerFrame): FloatArray {
     val section = when {
       position < introEndMs -> 0f
       outroStartMs > 0 && position >= outroStartMs -> 2f
@@ -50,13 +53,18 @@ internal class VisualizerScene : Record {
         u[i + 2] = 0.8f
       }
     }
-    u[20] = frame.sub
-    u[21] = frame.bass
-    u[22] = frame.mid
-    u[23] = frame.high
-    u[24] = frame.onset
-    u[25] = frame.centroid
-    u[26] = frame.vocal
+    u[11] = motion.width
+    u[15] = motion.beatPulse
+    u[19] = motion.flowPhase
+    // Liquid uses the beat-aware envelopes. The other scenes smooth raw levels with their trails.
+    val liquid = sceneIndex == 0
+    u[20] = if (liquid) motion.sub else frame.sub
+    u[21] = if (liquid) motion.bass else frame.bass
+    u[22] = if (liquid) motion.mid else frame.mid
+    u[23] = if (liquid) motion.high else frame.high
+    u[24] = if (liquid) motion.onset else frame.onset
+    u[25] = if (liquid) motion.centroid else frame.centroid
+    u[26] = if (liquid) motion.vocal else frame.vocal
     u[27] = energy.toFloat()
     u[28] = section
     u[29] = sceneIndex.toFloat()

@@ -14,13 +14,16 @@ function DesktopSidebarCap({ chrome }: { chrome: DesktopChromeState }) {
   if (mobile) return (
     <div data-desktop-drawer="" className={cn('absolute inset-y-0 left-0 w-[min(82vw,320px)] bg-sidebar', !drawerOpen && '-translate-x-full', transitions && 'transition-transform duration-200 ease-out')} />
   )
+  // Follow the live CSS width during a resize. React only receives the final width on release.
+  const width = collapsed ? 52 : `var(--sidebar-width, ${sidebarWidth}px)`
   const fade = transitions && (collapsed ? 'transition-opacity duration-[110ms]' : 'transition-opacity delay-[110ms] duration-150')
   return (
     <>
       {mac && <div data-desktop-band="" className={cn('absolute inset-0 bg-sidebar', !collapsed && 'opacity-0', fade)} />}
       <div className="absolute inset-0">
-        <div data-desktop-cap="" style={{ width: collapsed ? 52 : sidebarWidth }}
-          className={cn('h-full bg-sidebar', transitions && 'transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]')}>
+        <div data-desktop-cap="" style={{ width }}
+          className={cn('relative h-full bg-sidebar', transitions && 'transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]')}>
+          {mac && !collapsed && <div data-desktop-drag="" className="desktop-drag pointer-events-auto absolute inset-y-0 right-0 left-(--desktop-left)" />}
           <div data-cap-divider="" className={cn('h-full border-r border-sidebar-border', mac && '[clip-path:inset(0_0_0_84px)]', mac && collapsed && 'opacity-0', mac && fade)} />
         </div>
       </div>
@@ -83,14 +86,15 @@ export function DesktopTitleBar() {
   const chrome = desktop.selecting ? undefined : desktop.chrome
   const playing = chrome?.nowPlayingArtwork
   const cap = playing ? undefined : chrome
+  const besideLights = desktopOs() === 'darwin' && cap && !cap.mobile && !cap.collapsed
   const interactive = cap && !cap.mobile && !coarse && !cap.modalOpen
   const artwork = playing ?? chrome?.onArtwork
   const protectIdentity = artwork && (!cap || (cap.mobile && !cap.drawerOpen))
   return (
     <div data-desktop-titlebar="" aria-live="off" data-on-artwork={artwork ? '' : undefined} style={artwork}
-      className="pointer-events-none fixed inset-x-0 top-0 z-[70] h-(--desktop-top) overflow-hidden text-foreground">
+      className={cn('pointer-events-none fixed inset-x-0 top-0 z-[70] h-(--desktop-top) text-foreground', windows && 'overflow-hidden')}>
       {cap && <DesktopSidebarCap chrome={cap} />}
-      <div data-desktop-drag="" className="desktop-drag pointer-events-auto absolute inset-y-0 right-(--desktop-right) left-(--desktop-left)" />
+      {!besideLights && <div data-desktop-drag="" className="desktop-drag pointer-events-auto absolute inset-y-0 right-(--desktop-right) left-(--desktop-left)" />}
       {windows && (interactive
         ? <div ref={slot} data-desktop-identity="" style={{ width: cap.collapsed ? 52 : cap.sidebarWidth }}
             className={cn('absolute inset-y-0 left-0 overflow-hidden text-sidebar-foreground [&_a]:pointer-events-auto [&_button]:pointer-events-auto', cap.transitions && 'transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]')} />

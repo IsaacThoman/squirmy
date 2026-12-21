@@ -56,3 +56,33 @@ it('does not advertise builds without the optional native tap', () => {
   expect(offerVisualizer(socket, null, engine)).toBeUndefined();
   expect(receiveVisualizer(socket, {})).toBeUndefined();
 });
+
+it('sends lightweight sync beacons without running the 25 Hz tap when timeline viewers demand sync mode', () => {
+  vi.useFakeTimers();
+  const wire = new EventEmitter();
+  const socket = Object.assign(wire, { connected: true, volatile: wire }) as unknown as SquirmySocket;
+  const setVisualizerPublishing = vi.fn();
+  const readVisualizer = vi.fn(() => Array(40).fill(0.5));
+  const beacons: unknown[] = [];
+  wire.on('visualizer:sync', payload => beacons.push(payload));
+
+  const stop = offerVisualizer(socket, { setVisualizerPublishing, readVisualizer }, engine, {
+    serverNow: () => 50_000,
+    getRate: () => 1,
+    getFileId: () => '00000000-0000-4000-8000-000000000001',
+  });
+  wire.emit('visualizer:demand', { entryId: 'entry1', generation: 1, mode: 'sync' });
+  expect(setVisualizerPublishing).not.toHaveBeenCalled();
+  expect(readVisualizer).not.toHaveBeenCalled();
+  expect(beacons).toEqual([{
+    entryId: 'entry1',
+    fileId: '00000000-0000-4000-8000-000000000001',
+    positionMs: 1000,
+    at: 50_000,
+    rate: 1,
+  }]);
+  vi.advanceTimersByTime(1500);
+  expect(beacons).toHaveLength(2);
+  expect(readVisualizer).not.toHaveBeenCalled();
+  stop?.();
+});

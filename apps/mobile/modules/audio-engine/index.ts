@@ -1,7 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule, type EventSubscription } from 'expo';
 import type { EngineState } from '@squirmy/client-core';
 import { createElement, type ComponentType } from 'react';
-import type { ColorValue, StyleProp, ViewStyle } from 'react-native';
+import { Platform, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 
 /** The exact numbers of a delivered stream, from the playback descriptor. */
 export type NativeGapless = { sampleRate: number; primingFrames: number; frames: number };
@@ -74,6 +74,10 @@ export type SquirmyAudio = {
   /** 32 normalized bands, bass, mid, high, onset, L/R RMS, width and centroid. Never sends PCM. */
   readVisualizer?(): number[] | null;
   setRemoteVisualizer?(values: number[] | null): void;
+  /** Binary `SVIS` v1 feature timeline for zero-latency native 60/120 fps remote playback. */
+  setRemoteEnvelope?(bytes: Uint8Array | null): void;
+  /** Precision heard-position anchor for the remote envelope timeline (local epoch ms). */
+  setRemoteSync?(sync: { positionMs: number; anchorMs: number; rate: number } | null): void;
   /** Android drops the system browser's local snapshot when the signed-in account leaves. */
   forgetMediaSession?(): void;
   startMediaResumeTask?(): void;
@@ -190,6 +194,10 @@ export type VisualizerProps = {
   energy?: number;
   introEndMs?: number;
   outroStartMs?: number;
+  bpm?: number;
+  beatOffsetMs?: number;
+  /** Per-device sync trim in ms (-250..+250) applied on top of remote playhead beacons. */
+  syncOffsetMs?: number;
 };
 
 type VisualizerViewProps = Pick<VisualizerProps, 'style'> & { scene: Omit<VisualizerProps, 'style'> };
@@ -198,6 +206,8 @@ let visualizer: ComponentType<VisualizerProps> | null | undefined;
 
 /** The player sends a clock anchor and palette. The GPU view reads the local meter on its own. */
 export function nativeVisualizer(): ComponentType<VisualizerProps> | null {
+  // Only Apple TV offers visualizers. Phones can still supply levels to a remote viewer.
+  if (!Platform.isTV) return null;
   if (visualizer === undefined) {
     try {
       if (!NativeAudio?.readVisualizer) return null;

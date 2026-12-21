@@ -1,5 +1,11 @@
-import { visualizerPalette } from '@squirmy/client-core'
-import { subscribeVisualizer } from '@squirmy/client-core/socket'
+import {
+  createTimelineSample,
+  VisualizerClock,
+  VisualizerMotion,
+  visualizerEnvelopeUrl,
+  visualizerPalette,
+} from '@squirmy/client-core'
+import { subscribeVisualizer, subscribeVisualizerSync } from '@squirmy/client-core/socket'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import { useQuery } from '@tanstack/react-query'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,8 +14,16 @@ import type { GuestPlayer } from '@/jam/RemoteView'
 import { useEngine } from '@/player/engine/engine-context'
 import { PlaybackVisibilityContext, PlayerContext, playingElsewhere, PositionContext } from '@/player/player-context'
 import { AudioFrame, VisualizerTap } from '@/player/visualizer-audio'
+import {
+  acquireVisualizerEnvelope,
+  peekVisualizerEnvelope,
+  prefetchVisualizerEnvelope,
+  type EnvelopeHandle,
+} from '@/player/visualizer-envelope'
 import { useRealtime } from '@/realtime/realtime-context'
+import { useVisualizerSyncOffset } from '../use-visualizer-preference'
 import type { createRenderer } from './gpu'
+import type { SceneInput } from './scene'
 
 type Props = { scene: number; dim?: number; guest?: GuestPlayer }
 type Renderer = ReturnType<typeof createRenderer>
@@ -21,12 +35,16 @@ export function Visualizer({ scene, dim = 0, guest }: Props) {
   const services = useContext(ServicesContext)
   const engine = useEngine()
   const { socket } = useRealtime()
+  const [syncOffsetMs] = useVisualizerSyncOffset()
   const state = guest?.state ?? player?.state
+  const entry = state?.current?.entry
   const track = state?.current?.track
   const artwork = track?.album?.artwork
   const signal = guest ? null : player?.state.signal
   const remote = !!guest || !!player && playingElsewhere(player.state)
   const guestSource = guest?.subscribeVisualizer
+  const guestSyncSource = guest?.subscribeVisualizerSync
+  const guestEnvelopeRequest = guest?.visualizerEnvelopeRequest
   const palette = useMemo(() => visualizerPalette(artwork), [artwork])
   const { data: sonic } = useQuery({
     queryKey: [...queryKeys.track(track?.id ?? ''), 'sonic'],
@@ -42,6 +60,7 @@ export function Visualizer({ scene, dim = 0, guest }: Props) {
   const [moving, setMoving] = useState(false)
   const [failed, setFailed] = useState(false)
   const [size, setSize] = useState([0, 0])
+  const [failedEnvelopeKey, setFailedEnvelopeKey] = useState<string | null>(null)
   const playing = !!state?.playing && !state.waiting && !player?.state.blocked && moving
 
   useEffect(() => {
@@ -107,15 +126,103 @@ export function Visualizer({ scene, dim = 0, guest }: Props) {
   const [width, height] = size
   const enabled = active && !!renderer && !failed && width > 0 && height > 0
   const [frame] = useState(() => new AudioFrame())
+  const [visClock] = useState(() => new VisualizerClock())
+  const [motion] = useState(() => new VisualizerMotion())
+  const [sample] = useState(() => createTimelineSample())
+  const [scratch] = useState(() => createTimelineSample())
+  const envelopeRef = useRef<EnvelopeHandle | null>(null)
+  const trackId = track?.id ?? null
+  const entryId = entry?.id ?? null
+  const albumId = track?.album?.id ?? null
+  const fileId = signal?.fileId ?? null
+  const serverNow = state?.serverNow
+  const nextTrack = state?.manual[0]?.track ?? state?.queue[0]?.track ?? state?.autoplayQueue[0]?.track ?? null
+  const envelopeKey = !enabled || !remote || !trackId || !entryId
+    ? null
+    : guestEnvelopeRequest
+      ? `guest:${entryId}:${trackId}`
+      : player?.state.singleDevice
+        ? null
+        : fileId ? `file:${fileId}` : `track:${trackId}:${albumId ?? ''}`
+  const fallbackFrames = envelopeKey === null ? Boolean(enabled && remote && playing && player?.state.singleDevice) : failedEnvelopeKey === envelopeKey
+
+  useEffect(() => {
+    visClock.setOffsetMs(syncOffsetMs)
+  }, [visClock, syncOffsetMs])
+
+  // Keep fallback playhead aligned to session state until precision beacons arrive.
+  useEffect(() => {
+    if (!remote) return
+    const now = performance.now()
+    const srvNow = serverNow ? serverNow() : Date.now()
+    visClock.setFallback(
+      entryId,
+      fileId,
+      clock.get(),
+      srvNow,
+      playing ? (state?.rate ?? 1) : 0,
+      srvNow,
+      now,
+    )
+  }, [remote, visClock, entryId, fileId, clock, state?.rate, playing, serverNow])
+
+  // Subscribe to precision playhead beacons when visualizing a remote device.
   useEffect(() => {
     if (!enabled || !remote || !playing) return
+    const onSync = (sync: Parameters<VisualizerClock['setSync']>[0]) => {
+      const srvNow = serverNow ? serverNow() : Date.now()
+      visClock.setSync(sync, srvNow, performance.now())
+    }
+    const unsubscribe = guestSyncSource
+      ? guestSyncSource(onSync)
+      : socket && subscribeVisualizerSync(socket, onSync)
+    return () => { unsubscribe?.() }
+  }, [enabled, remote, playing, guestSyncSource, socket, serverNow, visClock])
+
+  // Fetch the binary SVIS envelope progressively (and fall back to legacy live frames if unavailable).
+  useEffect(() => {
+    if (!envelopeKey || !trackId) {
+      envelopeRef.current?.release()
+      envelopeRef.current = null
+      return
+    }
+    let cancelled = false
+    const handle: EnvelopeHandle = guestEnvelopeRequest
+      ? (() => {
+          const req = guestEnvelopeRequest()
+          return acquireVisualizerEnvelope(envelopeKey, req.url, req.init)
+        })()
+      : acquireVisualizerEnvelope(envelopeKey, visualizerEnvelopeUrl('', trackId, { fileId, albumId }), { credentials: 'include' })
+    envelopeRef.current?.release()
+    envelopeRef.current = handle
+    void handle.ready.then(ok => {
+      if (!cancelled && !ok) setFailedEnvelopeKey(envelopeKey)
+    })
+    return () => {
+      cancelled = true
+      handle.release()
+      if (envelopeRef.current === handle) envelopeRef.current = null
+    }
+  }, [envelopeKey, trackId, fileId, albumId, guestEnvelopeRequest])
+
+  // Prefetch the next track's envelope so track transitions have zero delay.
+  useEffect(() => {
+    if (!enabled || !remote || !playing || !nextTrack || guest || player?.state.singleDevice) return
+    const nextAlbumId = nextTrack.album?.id ?? null
+    const url = visualizerEnvelopeUrl('', nextTrack.id, { albumId: nextAlbumId })
+    prefetchVisualizerEnvelope(`track:${nextTrack.id}:${nextAlbumId ?? ''}`, url, { credentials: 'include' })
+  }, [enabled, remote, playing, nextTrack, guest, player?.state.singleDevice])
+
+  // Legacy 25 Hz live-frame fallback only if the server has no envelope for this track.
+  useEffect(() => {
+    if (!enabled || !remote || !playing || !fallbackFrames) return
     const listener = frame.remote.bind(frame)
     const unsubscribe = guestSource ? guestSource(listener) : socket && subscribeVisualizer(socket, listener)
     return () => {
       unsubscribe?.()
       frame.remote(null)
     }
-  }, [enabled, remote, playing, frame, guestSource, socket])
+  }, [enabled, remote, playing, fallbackFrames, frame, guestSource, socket])
 
   const tap = useRef<VisualizerTap | null>(null)
   useEffect(() => {
@@ -133,13 +240,32 @@ export function Visualizer({ scene, dim = 0, guest }: Props) {
     if (!renderer || !enabled) return
     const win = canvas.current!.ownerDocument.defaultView!
     const song = { timing, sonic, palette }
+    const bpm = timing?.bpm ?? sonic?.bpm ?? null
+    const beatOffsetMs = timing?.beatOffsetMs ?? null
     let previous = 0, id = 0
     const draw = (now: number) => {
       const dt = previous ? Math.min(.1, (now - previous) / 1000) : 1 / 60
       previous = now
       try {
         renderer.resize(width, height)
-        renderer.draw(scene, dim, clock.get(), song, tap.current?.read(dt) ?? frame)
+        let position = clock.get()
+        let input: SceneInput = frame
+        if (remote) {
+          const playhead = visClock.positionAt(now)
+          if (playhead.entryId === entryId) position = playhead.positionMs
+          const envelope = envelopeRef.current?.envelope
+          if (envelope && envelope.sampleAt(position, sample)) {
+            if (playhead.crossfade) {
+              const outgoing = peekVisualizerEnvelope(`file:${playhead.crossfade.fileId}`)
+              outgoing?.blendInto(playhead.crossfade.positionMs, playhead.crossfade.mix, sample, scratch)
+            }
+            input = sample
+          }
+        } else {
+          input = tap.current?.read(dt) ?? frame
+        }
+        motion.step(input, dt, position, bpm, beatOffsetMs)
+        renderer.draw(scene, dim, position, song, input, motion)
         if (playing) id = win.requestAnimationFrame(draw)
       } catch {
         setFailed(true)
@@ -151,7 +277,7 @@ export function Visualizer({ scene, dim = 0, guest }: Props) {
       win.cancelAnimationFrame(id)
       unsubscribe?.()
     }
-  }, [renderer, enabled, playing, timing, sonic, palette, clock, scene, dim, width, height, frame])
+  }, [renderer, enabled, playing, remote, entryId, timing, sonic, palette, clock, visClock, motion, sample, scratch, scene, dim, width, height, frame])
 
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 size-full" style={{ background: 'radial-gradient(ellipse at 50% 40%, ' + (artwork?.color || '#513674') + ', #080810)' }}>

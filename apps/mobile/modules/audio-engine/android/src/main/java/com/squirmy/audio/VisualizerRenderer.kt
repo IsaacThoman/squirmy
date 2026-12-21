@@ -5,8 +5,57 @@ import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES30.*
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+
+/** Asymmetric attack/release smoother and beat-phase integrator (mirrors client-core). */
+internal class VisualizerMotion {
+  var sub = 0f
+  var bass = 0f
+  var mid = 0f
+  var vocal = 0f
+  var high = 0f
+  var onset = 0f
+  var centroid = 0.5f
+  var width = 0f
+  var energy = 0f
+  var beatPulse = 0f
+  var flowPhase = 0f
+
+  private fun follow(current: Float, target: Float, dt: Float, attack: Float, release: Float): Float {
+    val tau = if (target > current) attack else release
+    val k = 1f - exp(-dt / max(1e-4f, tau))
+    return current + (target - current) * k
+  }
+
+  fun step(frame: VisualizerFrame, dtSeconds: Double, positionMs: Double, bpm: Double, beatOffsetMs: Double) {
+    val dt = dtSeconds.coerceIn(0.0, 0.1).toFloat()
+    sub = follow(sub, frame.sub, dt, 0.012f, 0.16f)
+    bass = follow(bass, frame.bass, dt, 0.014f, 0.17f)
+    mid = follow(mid, frame.mid, dt, 0.018f, 0.14f)
+    vocal = follow(vocal, frame.vocal, dt, 0.018f, 0.15f)
+    high = follow(high, frame.high, dt, 0.01f, 0.095f)
+    onset = follow(onset, frame.onset, dt, 0.006f, 0.19f)
+    centroid = follow(centroid, frame.centroid, dt, 0.06f, 0.06f)
+    width = follow(width, frame.width, dt, 0.08f, 0.08f)
+    val instant = 0.35f * sub + 0.3f * bass + 0.2f * mid + 0.15f * high
+    energy = follow(energy, instant, dt, 0.12f, 0.36f)
+
+    if (bpm > 40.0 && bpm < 240.0) {
+      val periodMs = 60_000.0 / bpm
+      val shifted = positionMs - beatOffsetMs
+      val rem = shifted % periodMs
+      val phase = (if (rem < 0) rem + periodMs else rem) / periodMs
+      val gridPulse = exp((-phase / 0.22).toFloat())
+      val weight = 0.25f + 0.75f * min(1f, sub * 0.7f + bass * 0.5f)
+      beatPulse = follow(beatPulse, gridPulse * weight, dt, 0.015f, 0.12f)
+    } else {
+      beatPulse = follow(beatPulse, min(1f, sub * 0.65f + onset * 0.5f), dt, 0.015f, 0.16f)
+    }
+    flowPhase += dt * (0.16f + 0.34f * energy + 0.24f * bass + 0.22f * onset)
+  }
+}
 
 /**
  * GLES3 on a TextureView so the ordinary player controls and lyrics compose over it. The
@@ -23,6 +72,8 @@ internal class VisualizerRenderer {
   private val buffer = IntArray(1)
   private var width = 0
   private var height = 0
+  private val motion = VisualizerMotion()
+  private var lastDraw = 0L
 
   fun start(window: SurfaceTexture, assets: AssetManager) {
     check(EGL14.eglInitialize(display, null, 0, null, 0))
@@ -88,10 +139,23 @@ internal class VisualizerRenderer {
   fun draw(scene: VisualizerScene, anchor: Long, w: Int, h: Int, moving: Boolean) {
     resize(w, h)
     val now = System.nanoTime()
+    val dt = if (lastDraw > 0L) ((now - lastDraw) / 1e9).coerceIn(0.0, 0.1) else 1.0 / 60.0
+    lastDraw = if (moving) now else 0L
     val elapsed = if (moving) (now - anchor) / 1e6 else 0.0
-    val local = if (scene.remote) RemoteVisualizer.frame(now) else Spectrum.visualizerFrame(now)
-    val input = local ?: VisualizerFrame()
-    val u = scene.uniforms(scene.positionMs + elapsed * scene.rate, input)
+    val fallbackPos = scene.positionMs + elapsed * scene.rate
+    val position: Double
+    val local: VisualizerFrame?
+    if (scene.remote) {
+      val sampled = RemoteVisualizer.sample(now, fallbackPos, scene.syncOffsetMs)
+      position = sampled.first
+      local = sampled.second
+    } else {
+      position = fallbackPos
+      local = Spectrum.visualizerFrame(now)
+    }
+    val sample = local ?: VisualizerFrame()
+    motion.step(sample, dt, position, scene.bpm, scene.beatOffsetMs)
+    val u = scene.uniforms(position, motion, sample)
     u[0] = width.toFloat()
     u[1] = height.toFloat()
     smoothVisualizerAudio(u, previous)

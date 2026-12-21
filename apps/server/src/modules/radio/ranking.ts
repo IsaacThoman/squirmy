@@ -65,6 +65,12 @@ export type SuggestRequest = {
   limit: number
   /** `sonic`: tracks that sound like the seeds above all (Similar songs, and the sonic radio). */
   mode?: 'default' | 'sonic'
+  /**
+   * Break a near tie for the first pick in favour of an owned track (`INSTANT_MARGIN`), so
+   * playback starts without waiting for a fetch. Defaults to true; set false when topping up
+   * behind tracks that are already queued ahead.
+   */
+  instantFirst?: boolean
 }
 
 export type SuggestOptions = {
@@ -489,10 +495,13 @@ type Ranked = Pick<Candidate, 'id' | 'albumId' | 'artistIds' | 'primaryArtistId'
 type PickOptions = {
   /** Recordings the user blocked, or by artists they blocked: kept in the list (grayed out and skipped), never crowding out playable music. */
   blocked?: ReadonlySet<string>
+  /** Prefer an owned track within `INSTANT_MARGIN` for the first pick. Defaults to true. */
+  instantFirst?: boolean
 }
 
 function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Profile, 'points' | 'artists'>, limit: number, options: PickOptions = {}): T[] {
   const blocked = options.blocked ?? new Set<string>()
+  const instantFirst = options.instantFirst ?? true
   const maxBlocked = Math.floor(limit / 2)
   const placedOf = (candidate: T): Placed => ({
     id: candidate.id,
@@ -519,7 +528,7 @@ function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Pr
       const best = bestOf(left, (candidate) => allowed(candidate), value)
       index = best.index
       if (index < 0) continue
-      if (chosen.length === 0 && !left[index]!.owned) {
+      if (instantFirst && chosen.length === 0 && !left[index]!.owned) {
         const instant = bestOf(left, (candidate) => candidate.owned && allowed(candidate), value)
         if (instant.index >= 0 && instant.value >= best.value - INSTANT_MARGIN) index = instant.index
       }
@@ -605,7 +614,7 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     .map((candidate, index) => ({ ...candidate, sonic: sonic[index] ?? unknown }))
     .map((candidate) => ({ ...candidate, ...score(candidate, profile, random) }))
     .sort((a, b) => b.score - a.score)
-  return pick(ranked, history, profile, request.limit, { blocked }).map((candidate) => ({
+  return pick(ranked, history, profile, request.limit, { blocked, instantFirst: request.instantFirst }).map((candidate) => ({
     trackId: candidate.id,
     albumId: candidate.albumId,
     durationMs: candidate.durationMs,

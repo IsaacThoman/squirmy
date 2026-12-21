@@ -1,22 +1,28 @@
 import {
   ArtistReleasesQuery, DetailQuery, Id, JamCommandRequest, JamJoinRequest, JamNameRequest, JamSearchQuery, JamSessionQuery, TrackQuery, TrackSummariesRequest,
+  parseUserSettings,
   type JamCommandResponse, type JamLink, type Ok, type SearchResponse, type TrackSummariesResponse,
 } from '@squirmy/contracts'
+import { and, eq, isNull } from 'drizzle-orm'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { renderSVG } from 'uqr'
 import { z } from 'zod'
 import { getConfig, isPublicHostname } from '../../config.js'
+import { db } from '../../database/client.js'
+import { mediaFiles, users } from '../../database/schema.js'
 import { requireUser } from '../../lib/auth.js'
-import { badRequest, conflict } from '../../lib/errors.js'
+import { badRequest, conflict, notFound } from '../../lib/errors.js'
 import { addressKey } from '../../lib/proxy.js'
 import { discoverLanIpv4, isLoopbackIp } from '../admin/host.js'
 import { limiter } from '../auth/routes.js'
 import { albumDetail, artistDetail, artistReleases, trackDetail, trackLyrics } from '../catalog/pages.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { searchMusic } from '../search/routes.js'
+import { openVisualizerEnvelope } from '../sonic/index.js'
+import { selectFile } from '../streaming/select.js'
 import { browse, remote } from './jam-access.js'
 import { jamLibrary } from './jam-library.js'
-import { guestVisualizer } from './visualizer.js'
+import { guestVisualizer, guestVisualizerSync } from './visualizer.js'
 import { guestCommand, remotes } from './service.js'
 
 const IdParams = z.object({ id: Id })
@@ -75,6 +81,39 @@ export async function jamRoutes(app: FastifyInstance) {
       const stream = guestVisualizer(remote(request, 'reads'))
       reply.raw.once('close', () => stream.destroy())
       return reply.type('application/octet-stream').header('X-Accel-Buffering', 'no').send(stream)
+    })
+    guestApi.get('/visualizer/sync', { compress: false }, (request, reply) => {
+      const stream = guestVisualizerSync(remote(request, 'reads'))
+      reply.raw.once('close', () => stream.destroy())
+      return reply.type('application/x-ndjson').header('X-Accel-Buffering', 'no').send(stream)
+    })
+    guestApi.get('/visualizer/envelope', async (request, reply) => {
+      const guest = remote(request, 'reads')
+      const { session, signal, userId } = guest.record
+      const current = session.current
+      if (!current || current.state !== 'ready' || current.blocked) return reply.code(204).send()
+      let file = null
+      const playingFileId = signal && signal.deviceId === session.activeDeviceId && signal.entryId === current.id ? signal.fileId : undefined
+      if (playingFileId) {
+        const [direct] = await db.select().from(mediaFiles)
+          .where(and(eq(mediaFiles.id, playingFileId), eq(mediaFiles.recordingId, current.trackId), isNull(mediaFiles.missingSince)))
+        file = direct ?? null
+      }
+      if (!file) {
+        const [host] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
+        const selection = await selectFile(current.trackId, {
+          albumId: current.albumId ?? undefined,
+          quality: 'original',
+          userId,
+          userSettings: parseUserSettings(host?.settings),
+        })
+        file = selection?.file ?? null
+      }
+      if (!file) throw notFound('No visualizer data available for this track', 'not_available')
+      const result = await openVisualizerEnvelope(file)
+      reply.type('application/octet-stream').header('x-content-type-options', 'nosniff')
+      if (result.kind === 'stream') reply.header('x-accel-buffering', 'no')
+      return reply.send(result.body)
     })
     guestApi.get('/session', async (request, reply) => {
       const guest = remote(request, 'polls')

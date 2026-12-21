@@ -55,33 +55,36 @@ float glow(thread const float& d, thread const float& thickness)
 static inline __attribute__((always_inline))
 float3 liquid(thread float2& p, constant Scene& _171)
 {
-    float t = _171.u[0].z * 0.189999997615814208984375;
-    float param = 0.36000001430511474609375 + (0.23000000417232513427734375 * sin(0.550000011920928955078125 * t));
-    p = (turn(param) * p) * (2.0 - (0.1599999964237213134765625 * _171.u[5].x));
-    p += float2((0.0419999994337558746337890625 * _171.u[6].x) * sin((15.0 * length(p)) - (t * 14.0)));
+    float t = _171.u[4].w + (_171.u[0].z * 0.0599999986588954925537109375);
+    float breathe = (2.0 - (0.2800000011920928955078125 * _171.u[5].x)) - (0.14000000059604644775390625 * _171.u[3].w);
+    p.x *= (1.0 - (0.14000000059604644775390625 * _171.u[2].w));
+    float param = (0.36000001430511474609375 + (0.23000000417232513427734375 * sin(0.550000011920928955078125 * t))) + (0.0599999986588954925537109375 * _171.u[2].w);
+    p = (turn(param) * p) * breathe;
+    float r = length(p);
+    p += ((p / float2(fast::max(r, 0.1500000059604644775390625))) * (((0.0949999988079071044921875 * _171.u[6].x) + (0.0350000001490116119384765625 * _171.u[3].w)) * sin((12.0 * r) - (t * 11.0))));
     float2 q = p;
     for (int i = 1; i <= 5; i++)
     {
         float k = float(i);
-        q += (cos(((q.yx * k) + float2(t, 1.7000000476837158203125 - t)) + float2(0.89999997615814208984375 * k)) * (((0.7799999713897705078125 + (0.17000000178813934326171875 * _171.u[6].w)) + (0.0900000035762786865234375 * _171.u[5].z)) / k));
-        float param_1 = 0.4900000095367431640625 + (0.01200000010430812835693359375 * _171.u[6].y);
+        q += (cos(((q.yx * k) + float2(t, 1.7000000476837158203125 - t)) + float2(0.89999997615814208984375 * k)) * (((0.7400000095367431640625 + (0.20000000298023223876953125 * _171.u[6].w)) + (0.189999997615814208984375 * _171.u[5].z)) / k));
+        float param_1 = (0.4900000095367431640625 + (0.0280000008642673492431640625 * _171.u[6].y)) + (0.017999999225139617919921875 * _171.u[5].y);
         q = turn(param_1) * q;
     }
     float bend = (q.y * 0.730000019073486328125) + (q.x * 0.4099999964237213134765625);
-    float a = sin((2.400000095367431640625 * bend) - (0.75 * t));
+    float a = sin(((2.400000095367431640625 * bend) - (0.75 * t)) - (0.2800000011920928955078125 * _171.u[3].w));
     float3 dye = mix(_171.u[2].xyz, _171.u[1].xyz, float3(smoothstep(-1.0, 1.0, q.x)));
-    dye = mix(dye, _171.u[4].xyz, float3(0.64999997615814208984375 * smoothstep(-0.800000011920928955078125, 0.89999997615814208984375, sin(q.y + t))));
+    dye = mix(dye, _171.u[4].xyz, float3((0.579999983310699462890625 + (0.23999999463558197021484375 * _171.u[2].w)) * smoothstep(-0.800000011920928955078125, 0.89999997615814208984375, sin(q.y + t))));
     float fold = powr(0.5 + (0.5 * a), 2.0);
-    float3 c = dye * ((0.12999999523162841796875 + (0.63999998569488525390625 * fold)) + (0.100000001490116119384765625 * _171.u[5].y));
-    float param_2 = a - 0.87999999523162841796875;
-    float param_3 = 0.0949999988079071044921875;
-    c += ((_171.u[3].xyz * (0.25 + (0.25 * _171.u[6].z))) * glow(param_2, param_3));
+    float3 c = dye * (((0.119999997317790985107421875 + (0.62000000476837158203125 * fold)) + (0.2199999988079071044921875 * _171.u[5].y)) + (0.100000001490116119384765625 * _171.u[3].w));
+    float param_2 = a - 0.87000000476837158203125;
+    float param_3 = 0.0949999988079071044921875 + (0.02999999932944774627685546875 * _171.u[6].z);
+    c += ((_171.u[3].xyz * ((0.2199999988079071044921875 + (0.4799999892711639404296875 * _171.u[6].z)) + (0.1599999964237213134765625 * _171.u[6].x))) * glow(param_2, param_3));
     float param_4 = a - 0.89999997615814208984375;
-    float param_5 = 0.02099999971687793731689453125;
-    c += ((mix(_171.u[1].xyz, float3(1.0), float3(0.64999997615814208984375)) * (0.2199999988079071044921875 + (0.14000000059604644775390625 * _171.u[5].w))) * glow(param_4, param_5));
+    float param_5 = 0.02199999988079071044921875 + (0.01200000010430812835693359375 * _171.u[5].w);
+    c += ((mix(_171.u[1].xyz, float3(1.0), float3(0.680000007152557373046875)) * ((0.180000007152557373046875 + (0.3400000035762786865234375 * _171.u[5].w)) + (0.119999997317790985107421875 * _171.u[6].y))) * glow(param_4, param_5));
     float param_6 = p.y;
-    float param_7 = 0.85000002384185791015625;
-    return (c * (0.449999988079071044921875 + (0.550000011920928955078125 * glow(param_6, param_7)))) + (_171.u[1].xyz * 0.070000000298023223876953125);
+    float param_7 = 0.85000002384185791015625 + (0.119999997317790985107421875 * _171.u[5].x);
+    return (c * (0.439999997615814208984375 + (0.560000002384185791015625 * glow(param_6, param_7)))) + (_171.u[1].xyz * (0.0599999986588954925537109375 + (0.0500000007450580596923828125 * _171.u[3].w)));
 }
 
 static inline __attribute__((always_inline))
@@ -91,10 +94,10 @@ float poles(thread float3& n)
     for (int i = 0; i < 3; i++)
     {
         n -= (float3(-0.5, -0.809017002582550048828125, 0.309017002582550048828125) * (2.0 * fast::min(dot(n, float3(-0.5, -0.809017002582550048828125, 0.309017002582550048828125)), 0.0)));
-        float3 _521 = n;
-        float2 _523 = abs(_521.xy);
-        n.x = _523.x;
-        n.y = _523.y;
+        float3 _603 = n;
+        float2 _605 = abs(_603.xy);
+        n.x = _605.x;
+        n.y = _605.y;
     }
     float3 face = float3(0.0, 0.3568221032619476318359375, 0.9341723918914794921875);
     float2 v = float2(n.x, (n.y * face.z) - (n.z * face.y)) / float2(dot(n, face));
@@ -131,8 +134,8 @@ float ironField(thread const float3& q, thread const float& t, constant Scene& _
     float3 wave = sin((n.yzx * float3(4.0, 5.0, 3.0)) + (float3(1.2999999523162841796875, -1.0, 0.64999997615814208984375) * t));
     float swell = dot(n, wave);
     float3 param = fast::normalize(n + (wave * 0.041000001132488250732421875));
-    float _635 = poles(param);
-    float field = _635;
+    float _718 = poles(param);
+    float field = _718;
     float crown = (0.2579999864101409912109375 + (0.046999998390674591064453125 * _171.u[5].x)) + (0.0390000008046627044677734375 * swell);
     float spike = (((0.046999998390674591064453125 + (0.08200000226497650146484375 * _171.u[5].y)) + (0.0670000016689300537109375 * _171.u[6].x)) + (0.039999999105930328369140625 * _171.u[5].w)) * (0.810000002384185791015625 + (0.2599999904632568359375 * swell));
     float param_1 = 0.5 + (0.5 * n.y);
@@ -254,40 +257,40 @@ float3 ferrofluid(thread const float2& p, constant Scene& _171)
         float param_5 = 0.310000002384185791015625 * t;
         float2x2 tilt = turn(param_5);
         float3 q = float3(p, sqrt((bound * bound) - (r * r)));
-        float3 _1141 = q;
-        float2 _1143 = orbit * _1141.xz;
-        q.x = _1143.x;
-        q.z = _1143.y;
-        float3 _1149 = q;
-        float2 _1151 = tilt * _1149.yz;
-        q.y = _1151.x;
-        q.z = _1151.y;
+        float3 _1221 = q;
+        float2 _1223 = orbit * _1221.xz;
+        q.x = _1223.x;
+        q.z = _1223.y;
+        float3 _1229 = q;
+        float2 _1231 = tilt * _1229.yz;
+        q.y = _1231.x;
+        q.z = _1231.y;
         float3 ray = float3(0.0, 0.0, -1.0);
-        float3 _1158 = ray;
-        float2 _1160 = orbit * _1158.xz;
-        ray.x = _1160.x;
-        ray.z = _1160.y;
-        float3 _1166 = ray;
-        float2 _1168 = tilt * _1166.yz;
-        ray.y = _1168.x;
-        ray.z = _1168.y;
+        float3 _1238 = ray;
+        float2 _1240 = orbit * _1238.xz;
+        ray.x = _1240.x;
+        ray.z = _1240.y;
+        float3 _1246 = ray;
+        float2 _1248 = tilt * _1246.yz;
+        ray.y = _1248.x;
+        ray.z = _1248.y;
         float d = 0.0;
         for (int i = 0; i < 70; i++)
         {
             float3 param_6 = q;
             float param_7 = t;
             d = ironField(param_6, param_7, _171);
-            bool _1190 = d < 0.0004499999922700226306915283203125;
-            bool _1198;
-            if (!_1190)
+            bool _1270 = d < 0.0004499999922700226306915283203125;
+            bool _1278;
+            if (!_1270)
             {
-                _1198 = dot(q, ray) > 0.2199999988079071044921875;
+                _1278 = dot(q, ray) > 0.2199999988079071044921875;
             }
             else
             {
-                _1198 = _1190;
+                _1278 = _1270;
             }
-            if (_1198)
+            if (_1278)
             {
                 break;
             }
@@ -310,14 +313,14 @@ float3 ferrofluid(thread const float2& p, constant Scene& _171)
             float param_19 = t;
             float3 n = fast::normalize(float3(ironField(param_8, param_9, _171) - ironField(param_10, param_11, _171), ironField(param_12, param_13, _171) - ironField(param_14, param_15, _171), ironField(param_16, param_17, _171) - ironField(param_18, param_19, _171)));
             float ao = 0.23999999463558197021484375 + (0.7599999904632568359375 * smoothstep(0.20999999344348907470703125, 0.38999998569488525390625, length(q) - (0.039999999105930328369140625 * _171.u[5].x)));
-            float3 _1293 = n;
-            float2 _1295 = _1293.yz * tilt;
-            n.y = _1295.x;
-            n.z = _1295.y;
-            float3 _1301 = n;
-            float2 _1303 = _1301.xz * orbit;
-            n.x = _1303.x;
-            n.z = _1303.y;
+            float3 _1372 = n;
+            float2 _1374 = _1372.yz * tilt;
+            n.y = _1374.x;
+            n.z = _1374.y;
+            float3 _1380 = n;
+            float2 _1382 = _1380.xz * orbit;
+            n.x = _1382.x;
+            n.z = _1382.y;
             float3 param_20 = n;
             float2 param_21 = p;
             float param_22 = ao;
@@ -473,14 +476,14 @@ float3 moltenGlass(thread const float2& p, constant Scene& _171)
     q += (cos(q.yx + float2(t)) * (0.20999999344348907470703125 + (0.0900000035762786865234375 * history(param_3, param_4, _171))));
     float2 param_5 = q;
     float param_6 = t;
-    float3 _2125 = glassNormal(param_5, param_6);
-    float3 n = _2125;
+    float3 _2201 = glassNormal(param_5, param_6);
+    float3 n = _2201;
     float3 ray = fast::normalize(float3(p * 0.430000007152557373046875, -1.0));
     float3 through = refract(ray, n, 0.67599999904632568359375);
     float2 param_7 = ((q * 0.7200000286102294921875) + (through.xy * (0.5299999713897705078125 + (0.14000000059604644775390625 * _171.u[5].z)))) + float2(8.0);
     float param_8 = (-0.7400000095367431640625) * t;
-    float3 _2158 = glassNormal(param_7, param_8);
-    float3 rear = _2158;
+    float3 _2234 = glassNormal(param_7, param_8);
+    float3 rear = _2234;
     float3 second = refract(through, rear, 1.2599999904632568359375);
     float rim = 1.0 - abs(dot(n, ray));
     float edge = 1.0 - abs(dot(through, rear));
@@ -581,8 +584,8 @@ float3 silk(thread float2& p, constant Scene& _171)
     q += (cos((q.yx * 2.2999999523162841796875) + float2(t, (-0.61000001430511474609375) * t)) * 0.180000007152557373046875);
     q += (sin((q.yx * 4.400000095367431640625) + float2((-1.60000002384185791015625) * t, t)) * 0.07400000095367431640625);
     q += (sin((q.yx * 9.0) - float2(4.0 * t)) * (0.017999999225139617919921875 * _171.u[6].x));
-    float _2862;
-    float _2918;
+    float _2936;
+    float _2992;
     for (int i = 0; i < 2; i++)
     {
         float k = float(i + 1);
@@ -619,13 +622,13 @@ float3 silk(thread float2& p, constant Scene& _171)
         {
             if (j == 0)
             {
-                _2862 = 3.1415927410125732421875 - offset;
+                _2936 = 3.1415927410125732421875 - offset;
             }
             else
             {
-                _2862 = offset;
+                _2936 = offset;
             }
-            float theta = _2862;
+            float theta = _2936;
             float yarn = (theta - orbit) / 6.283185482025146484375;
             float across = fract(yarn + 0.5) - 0.5;
             float coverage = 1.0 - smoothstep(0.14000000059604644775390625, 0.4900000095367431640625, abs(across));
@@ -637,13 +640,13 @@ float3 silk(thread float2& p, constant Scene& _171)
             float footprint = fwidth(fiber);
             if (j == 0)
             {
-                _2918 = -torsion;
+                _2992 = -torsion;
             }
             else
             {
-                _2918 = torsion;
+                _2992 = torsion;
             }
-            float2 tangent = fast::normalize(float2(1.0, slope + _2918));
+            float2 tangent = fast::normalize(float2(1.0, slope + _2992));
             float param_13 = dot(tangent, lamp);
             float param_14 = 0.2599999904632568359375;
             float shine = glow(param_13, param_14);
@@ -694,8 +697,8 @@ fragment main0_out main0(constant Scene& _171 [[buffer(0)]], float4 gl_FragCoord
         case 2:
         {
             float2 param_1 = p;
-            float3 _3209 = interference(param_1, _171);
-            c = _3209;
+            float3 _3282 = interference(param_1, _171);
+            c = _3282;
             break;
         }
         case 3:
@@ -713,15 +716,15 @@ fragment main0_out main0(constant Scene& _171 [[buffer(0)]], float4 gl_FragCoord
         case 5:
         {
             float2 param_4 = p;
-            float3 _3221 = silk(param_4, _171);
-            c = _3221;
+            float3 _3294 = silk(param_4, _171);
+            c = _3294;
             break;
         }
         default:
         {
             float2 param_5 = p;
-            float3 _3225 = liquid(param_5, _171);
-            c = _3225;
+            float3 _3298 = liquid(param_5, _171);
+            c = _3298;
             break;
         }
     }

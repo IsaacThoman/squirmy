@@ -26,6 +26,8 @@ When you first open Squirmy, choose how to connect:
 3. **Saved servers:** servers you have signed in to stay listed so you can switch back in one click.
 4. **Other music servers:** connect directly to OpenSubsonic, Jellyfin, Plex, or Emby servers (see [Other music servers](/other-music-servers)).
 
+Before signing in, check the address below the server name. Choose **Change server** to go back and pick a different one.
+
 To switch servers later, open the **Account** menu → **Switch server…**, open **Settings → Desktop → Switch server…**, or choose **Switch Server…** from the app menu. Your sessions are stored per server in your OS keychain (Keychain on macOS, DPAPI on Windows).
 
 ## Desktop features

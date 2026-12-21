@@ -1,5 +1,6 @@
-import { VISUALIZER_SCENES } from '@squirmy/client-core'
+import { createTimelineSample, encodeEnvelopeHeader, VISUALIZER_SCENES, VisualizerEnvelope, VisualizerMotion } from '@squirmy/client-core'
 import type { TrackSonic } from '@squirmy/contracts'
+import { VISUALIZER_ENVELOPE_STRIDE } from '@squirmy/contracts/runtime'
 import { expect, it } from 'vitest'
 import fragment from '../../../../../../packages/visualizers/visualizer.frag?raw'
 import { AudioFrame } from '@/player/visualizer-audio'
@@ -20,16 +21,44 @@ it('preserves all 64 local bands and maps each Connect band to a pair without ch
   const u = new Float32Array(UNIFORM_FLOATS)
   setSong(u, { timing, palette }, 4500)
   const audio = new AudioFrame()
+  const motion = new VisualizerMotion()
   audio.bands.set([.5, .25, 0, .75])
   audio.bands[63] = 1
-  setFrame(u, 4, audio)
+  setFrame(u, 4, audio, motion)
   expect(Array.from(u.slice(28, 32))).toEqual([2, 4, 0, 0])
   expect(u.slice(32, 96)).toEqual(audio.bands)
   const bands = Float32Array.from({ length: 32 }, (_, i) => i / 32)
   audio.remote({ bands })
-  setFrame(u, 5, audio)
+  setFrame(u, 5, audio, motion)
   expect(u[29]).toBe(5)
   expect(u.slice(32, 96)).toEqual(Float32Array.from({ length: 64 }, (_, i) => bands[i >> 1]))
+})
+
+it('shares the blended timeline between Liquid and the live spectrum without smoothing other scenes twice', () => {
+  const input = createTimelineSample()
+  input.bands[0] = input.sub = 1
+  input.width = .5
+  const outgoing = new VisualizerEnvelope()
+  outgoing.append(encodeEnvelopeHeader(20, 1))
+  const bytes = new Uint8Array(VISUALIZER_ENVELOPE_STRIDE)
+  bytes[31] = bytes[32] = bytes[35] = 255
+  outgoing.append(bytes)
+  outgoing.blendInto(0, .25, input, createTimelineSample())
+  const motion = new VisualizerMotion()
+  motion.step(input, .016, 500, 120)
+
+  const u = new Float32Array(UNIFORM_FLOATS)
+  u[31] = 108
+  setSong(u, { palette }, 500)
+  setFrame(u, 0, input, motion)
+  expect(u.slice(20, 27)).toEqual(Float32Array.of(motion.sub, motion.bass, motion.mid, motion.high, motion.onset, motion.centroid, motion.vocal))
+  expect([u[32], u[33], u[94], u[95]]).toEqual([.75, .75, .25, .25])
+  setFrame(u, 3, input, motion)
+  expect([u[20], u[21], u[24]]).toEqual([.75, .25, .25])
+  expect([u[7], u[29], u[30], u[31]]).toEqual([0, 3, 0, 108])
+  expect(u[11]).toBeCloseTo(motion.width, 6)
+  expect(u[15]).toBeCloseTo(motion.beatPulse, 6)
+  expect(u[19]).toBeCloseTo(motion.flowPhase, 6)
 })
 
 it('uses the playing copy for the section across seeks', () => {

@@ -56,16 +56,26 @@ class VisualizerTest {
       bands[63] = 0.9f
     }
     val scene = VisualizerScene()
-    val u = scene.uniforms(2000.0, local)
+    val motion = VisualizerMotion().apply {
+      sub = 0.4f
+      width = 0.8f
+      beatPulse = 0.5f
+      flowPhase = 7f
+    }
+    val u = scene.uniforms(2000.0, motion, local)
     assertEquals(288, u.size)
     assertEquals(2f, u[2])
+    assertEquals(motion.width, u[11])
+    assertEquals(motion.beatPulse, u[15])
+    assertEquals(motion.flowPhase, u[19])
+    assertEquals(motion.sub, u[20])
     assertEquals(0f, u[29])
     assertEquals(0.7f, u[32])
     assertEquals(0.2f, u[33])
     assertEquals(0.3f, u[94])
     assertEquals(0.9f, u[95])
     val remote = VisualizerFrame.remote(local.summary())!!
-    val remoteUniforms = scene.uniforms(2000.0, remote)
+    val remoteUniforms = scene.uniforms(2000.0, motion, remote)
     assertEquals(listOf(0.7f, 0.7f), remoteUniforms.slice(32..33))
     assertEquals(listOf(0.9f, 0.9f), remoteUniforms.slice(94..95))
   }
@@ -146,6 +156,33 @@ class VisualizerTest {
       assertEquals(initial + 1, Spectrum.activeObservers.get())
     } finally {
       Spectrum.removeObserver()
+    }
+  }
+
+  @Test fun remoteEnvelopeInterpolatesFramesAtSubHopPositions() {
+    val bytes = ByteArray(16 + 40 * 2)
+    bytes[0] = 'S'.code.toByte()
+    bytes[1] = 'V'.code.toByte()
+    bytes[2] = 'I'.code.toByte()
+    bytes[3] = 'S'.code.toByte()
+    bytes[4] = 1
+    bytes[5] = 20
+    bytes[6] = 40
+    // Frame 0: zero; Frame 1: full band 0 and onset.
+    bytes[16 + 40] = 255.toByte()
+    bytes[16 + 40 + 35] = 255.toByte()
+    bytes[16 + 40 + 38] = 200.toByte()
+    RemoteVisualizer.setEnvelope(bytes)
+    RemoteVisualizer.setSync(null, null, null)
+    try {
+      val (pos, frame) = RemoteVisualizer.sample(System.nanoTime(), 10.0, 0.0)
+      assertEquals(10.0, pos, 0.001)
+      assertNotNull(frame)
+      assertEquals(0.5f, frame!!.sub, 0.02f)
+      assertEquals(0.5f, frame.onset, 0.02f)
+      assertEquals(100f / 255f, frame.width, 0.02f)
+    } finally {
+      RemoteVisualizer.setEnvelope(null)
     }
   }
 }
