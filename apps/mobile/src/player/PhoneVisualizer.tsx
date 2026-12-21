@@ -160,9 +160,12 @@ function Theatre({ rotation, close }: FullScreenProps) {
 function Control({ icon, label, large, selected, onPress }: {
   icon: string; label: string; large?: boolean; selected?: boolean; onPress: () => void;
 }) {
+  const size = large ? 30 : 21;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected }} onPress={onPress}
     style={({ pressed }) => [styles.button, large && styles.large, selected && styles.selected, pressed && styles.pressed]}>
-    <Icon name={icon} size={large ? 30 : 21} color={selected ? '#16141b' : 'white'} />
+    {/* Wide iOS SF Symbols (`backward.end.fill`, `forward.end.fill`) shrink inside a square SymbolView box. */}
+    <Icon name={icon} size={size} color={selected ? '#16141b' : 'white'}
+      style={Platform.OS === 'ios' ? { width: Math.round(size * 1.4) } : undefined} />
   </Pressable>;
 }
 

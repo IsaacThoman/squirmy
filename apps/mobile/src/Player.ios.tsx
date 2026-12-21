@@ -1007,7 +1007,7 @@ function Transport({ compact, large, tabletWidth, rhythm, page, onToggle, onDevi
         </View>
         <View style={[styles.output, { flexBasis: primary.width }]}>
           <DeviceButton highlighted={remote || detached || routed} icon={destination.icon} name={outputName}
-            anchorRef={deviceButton} {...outputButton} />
+            size={large ? 25 : 21} anchorRef={deviceButton} {...outputButton} />
         </View>
         {nativeVisualizer() && <PlayerButton icon="waveform" label="Open visualizer" size={large ? 26 : 22}
           color={colors.muted} onPress={control(onVisualizer)} />}

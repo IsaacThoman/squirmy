@@ -26,7 +26,7 @@ export type PlayerButtonProps = {
 };
 
 export type DeviceButtonProps = {
-  icon: string; name: string; highlighted: boolean; onPress?: () => void;
+  icon: string; name: string; highlighted: boolean; size?: number; onPress?: () => void;
   /** iOS: effective action on a short tap (`devices`, `airplay`, or `none`). */
   tapAction?: OutputButtonAction;
   /** iOS: effective action on a long press (`devices`, `airplay`, or `none`). */
@@ -97,19 +97,19 @@ export function TrackLinksMenu({ children }: TrackLinksMenuProps) {
   return <>{children}</>;
 }
 
-export function DeviceButton({ icon, name, highlighted, onPress }: DeviceButtonProps) {
+export function DeviceButton({ icon, name, highlighted, size = 21, onPress }: DeviceButtonProps) {
   const colors = useColors();
   const styles = useStyles();
   const color = highlighted ? colors.accent : colors.muted;
   if (!onPress) {
     return <View accessible accessibilityRole="text" accessibilityLabel={`Playback device: ${name}`} style={styles.device}>
-      <View style={styles.deviceIcon}><Icon name={icon} size={21} color={color} /></View>
+      <View style={styles.deviceIcon}><Icon name={icon} size={size} color={color} /></View>
       <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.deviceName, { color }]}>{name}</Text>
     </View>;
   }
   return <Pressable accessibilityRole="button" accessibilityLabel={`Playback device: ${name}`}
     style={({ pressed }) => [styles.device, pressed && styles.pressed]} onPress={onPress}>
-    <View style={styles.deviceIcon}><Icon name={icon} size={21} color={color} /></View>
+    <View style={styles.deviceIcon}><Icon name={icon} size={size} color={color} /></View>
     <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.deviceName, { color }]}>{name}</Text>
   </Pressable>;
 }

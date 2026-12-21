@@ -173,7 +173,7 @@ function Row({ title, subtitle, icon, active, busy, disabled, ref, onPress }: {
       const selected = active && !focused && !disabled;
       return <>
         <View style={[styles.icon, highlighted && styles.iconFocused, selected && styles.iconActive]}>
-          <Icon name={icon} size={34} color={selected ? colors.onFocused : ink} />
+          <Icon name={icon} size={34} color={selected ? colors.onFocused : ink} style={styles.deviceSymbol} />
         </View>
         <View style={styles.words}>
           <Text numberOfLines={1} style={[styles.rowTitle, { color: ink }]}>{title}</Text>
@@ -190,7 +190,7 @@ function SeparateDevice({ device }: { device: DeviceInfo }) {
   const [row] = separateRows([device], '', () => track?.title);
   if (!row) return null;
   return <View style={styles.separate}>
-    <View style={styles.icon}><Icon name={row.icon} size={34} color={colors.secondary} /></View>
+    <View style={styles.icon}><Icon name={row.icon} size={34} color={colors.secondary} style={styles.deviceSymbol} /></View>
     <View style={styles.words}>
       <Text numberOfLines={1} style={styles.rowTitle}>{row.name}</Text>
       <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text>
@@ -216,6 +216,8 @@ const styles = StyleSheet.create({
   rowFocused: { backgroundColor: colors.focused },
   rowUnavailable: { backgroundColor: colors.platterStrong },
   icon: { width: 68, height: 68, borderRadius: 34, backgroundColor: colors.platter, alignItems: 'center', justifyContent: 'center' },
+  // Wide device symbols (`laptopcomputer`, `appletv.fill`, `airpods.pro`) shrink inside a square SymbolView box.
+  deviceSymbol: { width: 48 },
   iconFocused: { backgroundColor: 'rgba(0,0,0,0.08)' },
   iconActive: { backgroundColor: colors.accent },
   words: { flex: 1, gap: 2 },
