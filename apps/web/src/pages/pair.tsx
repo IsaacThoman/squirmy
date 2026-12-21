@@ -1,3 +1,4 @@
+import { isDesktopRuntime, runtimeServerUrl } from '@/lib/desktop'
 import '@/zod-config'
 import { PairingUserCode, type PairingDeviceKind } from '@squirmy/contracts'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -22,10 +23,10 @@ export function PairPage() {
     <AuthFrame title="Sign in a device" description="Use your Squirmy account to approve the sign-in.">
       <div className="space-y-3">
         {code && <Button asChild variant="primary" className="w-full">
-          <a href={`squirmy://pair?code=${code}&server=${encodeURIComponent(window.location.origin)}`}>Open in Squirmy for iOS</a>
+          <a href={`squirmy://pair?code=${code}&server=${encodeURIComponent(runtimeServerUrl() || window.location.origin)}`}>Open in Squirmy for iOS</a>
         </Button>}
         <Button asChild variant={code ? 'outline' : 'primary'} className="w-full">
-          <Link to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`}>Sign in in browser</Link>
+          <Link to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`}>{isDesktopRuntime() ? 'Sign in to Squirmy' : 'Sign in in browser'}</Link>
         </Button>
       </div>
     </AuthFrame>

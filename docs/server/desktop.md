@@ -1,24 +1,28 @@
 ---
-description: Install the Squirmy music server on macOS, Windows, or Linux without Docker. Use the desktop app to manage backups, updates, and logs.
+description: Install Squirmy Server on macOS, Windows, or Linux without Docker. Use the server tray app to manage backups, updates, and logs.
 ---
 
-# Install the desktop app
+# Install Squirmy Server
 
-Run Squirmy on macOS, Windows, or Linux without Docker. The desktop app installs a native menu bar / system tray controller (`squirmy-tray`) with Node.js 24, PostgreSQL 17, FFmpeg, and Chromaprint (`fpcalc`) bundled—no external dependencies required.
+Run **Squirmy Server** on macOS, Windows, or Linux without Docker. The server package installs a native menu bar / system tray controller (`squirmy-tray`) with Node.js 24, PostgreSQL 17, FFmpeg, and Chromaprint (`fpcalc`) bundled—no external dependencies required.
+
+::: info Looking for the desktop player?
+This guide installs **Squirmy Server** (which hosts your library and database). To listen on macOS or Windows against an existing server, install the [Squirmy Desktop app](/use/desktop).
+:::
 
 ## Installing
 
-Download the latest installer for your platform from [GitHub releases](https://github.com/IsaacThoman/squirmy/releases).
+Download the latest **Squirmy Server** installer for your platform from [GitHub releases](https://github.com/IsaacThoman/squirmy/releases).
 
 ### macOS
 
-Download `Squirmy-<version>-darwin-arm64.dmg` (Apple Silicon) or `darwin-x64.dmg` (Intel), drag **Squirmy.app** to **Applications**, and launch it.
+Download `Squirmy-Server-<version>-darwin-arm64.dmg` (Apple Silicon) or `Squirmy-Server-<version>-darwin-x64.dmg` (Intel), drag **Squirmy Server.app** to **Applications**, and launch it.
 
 ### Windows
 
-Download `Squirmy-Setup-<version>-windows-x64.exe` (per-user installer, no admin prompt) or `Squirmy-<version>-windows-x64-portable.zip` (extract and run `squirmy-tray.exe`; native `windows-arm64` bundles are also supported). The required Visual C++ runtime DLLs are bundled, so clean Windows 11 installs need no extra prerequisites.
+Download `Squirmy-Server-Setup-<version>-windows-x64.exe` or `Squirmy-Server-Setup-<version>-windows-arm64.exe` (per-user installer, no admin prompt), or the portable archive `Squirmy-Server-<version>-windows-<arch>-portable.zip` (extract and run `squirmy-tray.exe`). The required Visual C++ runtime DLLs are bundled, so clean Windows 11 installs need no extra prerequisites.
 
-If you connect from phones or Apple TVs on your local Wi-Fi, allow `node.exe` on **Private networks** if Windows Defender Firewall prompts after setup (or run the installer as administrator with `/ALLUSERS` to add the private-network firewall rule during install). Portable builds still store data under `%LOCALAPPDATA%\Squirmy` unless `--data-dir` is passed.
+If you connect from phones, computers, or Apple TVs on your local Wi-Fi, allow `node.exe` on **Private networks** if Windows Defender Firewall prompts after setup (or run the installer as administrator with `/ALLUSERS` to add the private-network firewall rule during install). Portable builds still store data under `%LOCALAPPDATA%\Squirmy` unless `--data-dir` is passed.
 
 ### Linux
 
@@ -26,18 +30,18 @@ Packages are published for `x64` (`amd64`) and `arm64`:
 
 - **Debian / Ubuntu (`.deb`):**
   ```sh
-  sudo apt install ./squirmy-<version>-linux-x64.deb
+  sudo apt install ./squirmy-server-<version>-linux-x64.deb
   ```
 - **Fedora / RHEL / openSUSE (`.rpm`):**
   ```sh
-  sudo dnf install ./squirmy-<version>-linux-x64.rpm
+  sudo dnf install ./squirmy-server-<version>-linux-x64.rpm
   ```
 - **AppImage:**
   ```sh
-  chmod +x Squirmy-<version>-linux-x64.AppImage
-  ./Squirmy-<version>-linux-x64.AppImage
+  chmod +x Squirmy-Server-<version>-linux-x64.AppImage
+  ./Squirmy-Server-<version>-linux-x64.AppImage
   ```
-- **Portable tarball (`.tar.gz`):** extract `Squirmy-<version>-linux-<arch>.tar.gz` and run `./squirmy-tray`.
+- **Portable tarball (`.tar.gz`):** extract `Squirmy-Server-<version>-linux-<arch>.tar.gz` and run `./squirmy-tray`.
 
 The `.deb` and `.rpm` packages install `/usr/bin/squirmy-tray`, the bundled runtime under `/usr/lib/squirmy/runtime`, a desktop launcher, and a `systemd --user` unit (`/usr/lib/systemd/user/squirmy.service`).
 
@@ -65,18 +69,18 @@ On first launch, Squirmy initializes PostgreSQL and redirects your browser to `h
 
 Click the tray icon anytime for status (`Starting…`, `Running`, `Running (Remote)`, `Stopped`, `Error`) and quick actions:
 
-- **Open Squirmy** — open the web player.
+- **Open Squirmy Web** — open the web player.
 - **Connect & Remote Access…** — open **Admin → Connect & remote** (LAN/remote URLs, QR codes, [Remote access](./relay.md)).
 - **Admin & Host Settings…** — open **Admin → Host & runtime** (status, disk usage, network settings, updates).
 - **Restart / Stop / Start Server** — control the server while keeping the tray open.
-- **Start at Login** — run `squirmy-tray --no-open` when you sign in.
+- **Start Server at Login** — run `squirmy-tray --no-open` when you sign in.
 - **Prevent Sleep** — keep the machine awake while running; reconnects any active relay on wake.
 - **Open Logs / Data Folder** — reveal either folder in your file manager.
-- **Quit Squirmy** — cleanly stops the relay, Node server, any managed providers, and PostgreSQL in order.
+- **Quit Squirmy Server** — cleanly stops the relay, Node server, any managed providers, and PostgreSQL in order.
 
 ### Managed providers
 
-The desktop app ships Squirmy's built-in [music provider](./acquisition.md) adapters and runs them directly for you. In **Admin → Providers → Add provider**, pick a bundled adapter above **Custom provider**—no separate service, URL, or shared secret needed. Managed providers restart automatically on crash, log to **Admin → Logs** under `adapter:<name>`, and are included in backups (`adapters.json`).
+Squirmy Server ships Squirmy's built-in [music provider](./acquisition.md) adapters and runs them directly for you. In **Admin → Providers → Add provider**, pick a bundled adapter above **Custom provider**—no separate service, URL, or shared secret needed. Managed providers restart automatically on crash, log to **Admin → Logs** under `adapter:<name>`, and are included in backups (`adapters.json`).
 
 If startup fails, the boot page stays in recovery mode with the error, **Start / Retry**, **Download Diagnostics**, and recent logs.
 
@@ -141,4 +145,4 @@ To configure an import inbox folder, use **Admin → Server settings** ([Adding 
 ## Next steps
 
 - Stream away from home without port forwarding: [Remote access](./relay.md)
-- Connect phones and TVs: [iOS](../use/ios.md), [Apple TV](../use/apple-tv.md), or [Subsonic](./subsonic.md)
+- Connect computers, phones, and TVs: [Desktop app](../use/desktop.md), [iOS](../use/ios.md), [Apple TV](../use/apple-tv.md), or [Subsonic](./subsonic.md)

@@ -1,3 +1,4 @@
+import { runtimeTransportUrl } from '@/lib/desktop'
 import { cachedInLibrary, entityIds, heartFields, heartRollback } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { ArtistDetail, CachePinEntityType, CachePinsResponse, ChangedEntity, CreatePlaylistRequest, EntityFields, MixDetail, MixSummary, Page, PlaylistSummary, TrackSummary, User, WantItem } from '@squirmy/contracts'
@@ -364,7 +365,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const downloadTrackFile = useCallback(async (track: TrackSummary) => {
     try {
       if (external) {
-        await downloadExternalTrackFile(external.api, track, createExternalMediaFetch(external.baseUrl))
+        await downloadExternalTrackFile(external.api, track, createExternalMediaFetch(runtimeTransportUrl() || external.baseUrl))
       } else {
         await fetchTrackFile(track)
       }

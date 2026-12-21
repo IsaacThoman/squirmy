@@ -1061,6 +1061,8 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
   const manifestFiles = [
     'package.json',
     'package-lock.json',
+    'apps/desktop/vendor/appdmg-image-size/package.json',
+    'apps/desktop/vendor/appdmg-image-size/index.cjs',
     'packages/contracts/package.json',
     'packages/client-core/package.json',
     'apps/server/package.json',

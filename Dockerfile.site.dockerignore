@@ -1,6 +1,8 @@
 *
 !package.json
 !package-lock.json
+!apps/desktop/vendor/appdmg-image-size
+!apps/desktop/vendor/appdmg-image-size/**
 !docs
 !docs/**
 !site

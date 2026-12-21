@@ -50,4 +50,5 @@ export function useDocumentTitle(song: Song | null, playing: boolean) {
   useEffect(() => {
     document.title = title
   }, [title])
+  useEffect(() => () => { document.title = 'Squirmy' }, [])
 }

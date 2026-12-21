@@ -4,6 +4,7 @@ import type { SetupStatus, User } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { createContext, useContext } from 'react'
 import { useApi } from '@/api/services'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { useIsExternal } from './external-context'
 
 export const setupStatusKey = queryKeys.setupStatus()
@@ -98,7 +99,11 @@ export type SignInNotice = 'expired' | 'unreachable' | 'deleted'
 const signInNoticeKey = ['signInNotice'] as const
 export const signInNotices: Record<SignInNotice, string> = {
   expired: 'Your session ended. Sign in again to keep listening.',
-  unreachable: 'You’re signed out on this browser. The server couldn’t be reached, so it ends the session once it can.',
+  get unreachable() {
+    return isDesktopRuntime()
+      ? 'You’re signed out on this computer. Squirmy couldn’t reach the server to end the session.'
+      : 'You’re signed out on this browser. The server couldn’t be reached, so it ends the session once it can.'
+  },
   deleted: 'Your account is deleted.',
 }
 

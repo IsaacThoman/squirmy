@@ -1,3 +1,5 @@
+import { DesktopTrackRoute } from '@/desktop/DesktopTrackRoute'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { AdminOnly, Bootstrap, NativeOnly, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
@@ -119,6 +121,7 @@ export function AppRoutes() {
               <Route path="liked" element={<Loading><LikedPage /></Loading>} />
               <Route path="home/:section" element={<Loading><HomeSongsPage /></Loading>} />
               <Route path="wantlist" element={<NativeOnly><Loading><WantlistPage /></Loading></NativeOnly>} />
+              {isDesktopRuntime() && <Route path="track/:id" element={<DesktopTrackRoute />} />}
               <Route path="album/:id" element={<Loading><AlbumPage /></Loading>} />
               <Route path="artist/:id" element={<Loading><ArtistPage /></Loading>} />
               <Route path="artist/:id/songs/:kind" element={<Loading><ArtistSongsPage /></Loading>} />

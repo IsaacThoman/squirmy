@@ -18,10 +18,13 @@
     "dev:api": "npm run dev -w @squirmy/server",
     "dev:web": "npm run dev -w @squirmy/web",
     "dev:mobile": "npm run start -w @squirmy/mobile",
+    "dev:desktop": "npm run dev -w @squirmy/desktop",
     "dev:speaker": "npm run build:packages && npm run build:speaker && npm run start -w @squirmy/speaker",
     "build:packages": "npm run build -w @squirmy/contracts && npm run build -w @squirmy/client-core",
     "build:adapters": "npm run build -w @squirmy/provider-kit && npm run build -w @squirmy/adapter-mock && npm run build -w @squirmy/adapter-cold-storage",
     "build:speaker": "npm run build -w @squirmy/speaker",
+    "build:desktop": "npm run build:packages && npm run build -w @squirmy/desktop",
+    "package:desktop": "npm run build:packages && npm run package -w @squirmy/desktop",
     "build": "npm run build:packages && npm run build:adapters && npm run build:speaker && npm run build --workspaces --if-present",
     "typecheck": "npm run build:packages && npm run build:adapters && npm run build:speaker && npm run typecheck --workspaces --if-present",
     "test": "npm run build:packages && npm run build:adapters && npm run build:speaker && npm run test --workspaces --if-present",
@@ -40,6 +43,7 @@
     "@semantic-release/exec": "^7.1.0",
     "@semantic-release/github": "^12.0.9",
     "@semantic-release/release-notes-generator": "^14.1.1",
+    "image-size": "file:apps/desktop/vendor/appdmg-image-size",
     "oxlint": "^1.94.0",
     "patch-package": "^8.0.1",
     "react-native": "npm:react-native-tvos@0.88.1-0",
@@ -52,11 +56,16 @@
     "vitepress@1.6.4": {
       "vite": "6.4.3"
     },
-    "react-native": "$react-native"
+    "react-native": "$react-native",
+    "image-size": "$image-size"
   },
   "allowScripts": {
     "esbuild": true,
     "argon2": true,
-    "fsevents": true
+    "fsevents": true,
+    "electron": true,
+    "electron-winstaller": true,
+    "fs-xattr": true,
+    "macos-alias": true
   }
 }

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/feedback'
 import { Row } from '@/components/ui/section'
-import { deviceName } from '@/lib/device'
+import { browserDeviceName, thisDeviceLabel } from '@/lib/device'
 import { formatDate, formatRelative } from '@/lib/format'
 
 const kindIcons: Record<string, LucideIcon> = { web: Globe, ios: Smartphone, ipad: Tablet, android: Smartphone, tv: Tv, desktop: Laptop, speaker: Speaker, watch: Watch }
@@ -25,7 +25,7 @@ const methodNames: Record<SignInMethod, string> = {
 /** What a session is called: the device's own name, else one read from the browser, else its kind. */
 function sessionName(session: AuthSession): string {
   if (session.deviceName) return session.deviceName
-  if (session.clientKind === 'web' && session.userAgent) return deviceName(session.userAgent)
+  if (session.clientKind === 'web' && session.userAgent) return browserDeviceName(session.userAgent)
   return kindNames[session.clientKind] ?? 'An app'
 }
 
@@ -38,12 +38,12 @@ type SessionListProps = {
   sessions: AuthSession[]
   /** Ends one session, after asking. Not offered for the current one, which signs out instead. */
   onRevoke: (session: AuthSession) => Promise<unknown>
-  /** "This browser" for your own list; an admin's view of someone else has no current session. */
+  /** Defaults to the local device label; an admin's view of someone else has no current session. */
   currentLabel?: string
 }
 
 /** Signed-in browsers and apps, most recently used first, each with Sign out. */
-export function SessionList({ sessions, onRevoke, currentLabel = 'This browser' }: SessionListProps) {
+export function SessionList({ sessions, onRevoke, currentLabel = thisDeviceLabel() }: SessionListProps) {
   const [revoking, setRevoking] = useState<AuthSession | null>(null)
   return (
     <>

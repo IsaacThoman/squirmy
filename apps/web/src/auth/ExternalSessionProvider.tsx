@@ -1,3 +1,5 @@
+import { runtimeTransportUrl } from '@/lib/desktop'
+import { useDesktop } from '@/desktop/context'
 import { registerExternalArtwork } from '@squirmy/client-core/api-unvalidated'
 import type { ExternalAccount, ExternalAuth } from '@squirmy/client-core/external'
 import type { SetupStatus } from '@squirmy/contracts'
@@ -8,7 +10,7 @@ import { ServicesContext, type Services } from '@/api/services'
 import { randomDeviceId } from '@/lib/device'
 import { clearLoadedArt } from '@/lib/artwork'
 import { ExternalSessionContext, type ExternalController, type ExternalSession } from './external-context'
-import { createExternalFetch } from './external-url'
+import { createExternalFetch, externalMediaUrl } from './external-url'
 import { externalSetupStatusKey, setCachedUser, type SignInNotice } from './session'
 
 function externalSetupStatus(account: ExternalAccount): SetupStatus {
@@ -35,6 +37,8 @@ function externalSetupStatus(account: ExternalAccount): SetupStatus {
  * Squirmy's IndexedDB query cache so external accounts stay isolated from native accounts.
  */
 export function ExternalSessionProvider({ children }: { children: ReactNode }) {
+  const desktop = useDesktop()
+  const clearDesktop = desktop?.clearAuthSession
   const queryClient = useQueryClient()
   const [session, setSession] = useState<ExternalSession | null>(null)
   const activeRef = useRef<{ session: ExternalSession; unregisterArtwork: () => void } | null>(null)
@@ -52,13 +56,14 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
     // unreachable server must never keep the previous user's player on screen.
     setCachedUser(queryClient, null, notice)
     setSession(null)
+    void clearDesktop?.()
     setExternalPersistPaused(false)
     if (!skipRemoteLogout) void active.session.api.auth.logout().catch(() => {})
-  }, [queryClient])
+  }, [queryClient, clearDesktop])
 
   const disconnect = useCallback((notice?: SignInNotice) => clearSession(notice), [clearSession])
 
-  const connect = useCallback(async (baseUrl: string, auth: ExternalAuth, options?: { fetch?: typeof fetch }): Promise<ExternalSession> => {
+  const connect = useCallback(async (baseUrl: string, auth: ExternalAuth, options?: { fetch?: typeof fetch; transportUrl?: string }): Promise<ExternalSession> => {
     const seq = ++connectSeq.current
     await import('@/zod-config')
     const [{ createExternalClient, externalUser }, { createAccountStorage }] = await Promise.all([
@@ -68,10 +73,11 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
     const user = externalUser(baseUrl, auth.account)
     const storage = createAccountStorage(user.id)
     let created: ExternalSession | null = null
+    const transport = options?.transportUrl
     const api = createExternalClient({
       ...auth,
       baseUrl,
-      fetch: createExternalFetch(baseUrl, options?.fetch),
+      fetch: createExternalFetch(baseUrl, options?.fetch, transport),
       randomUUID: randomDeviceId,
       onUnauthorized: () => {
         if (created && activeRef.current?.session === created) {
@@ -80,6 +86,18 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
       },
       storage,
     })
+    if (transport) {
+      const { playback } = api.streaming
+      const { artwork, downloadFile } = api.external
+      const resolve = (url: string) => externalMediaUrl(url, baseUrl, transport)
+      const viaProxy = async (request: ReturnType<typeof playback>) => {
+        const descriptor = await request
+        return { ...descriptor, url: resolve(descriptor.url) }
+      }
+      api.streaming.playback = (...args) => viaProxy(playback(...args))
+      api.external.artwork = (id, size) => resolve(artwork(id, size))
+      if (downloadFile) api.external.downloadFile = id => viaProxy(downloadFile(id))
+    }
     const next: ExternalSession = { baseUrl, account: auth.account, user, api, storage }
     created = next
     if (seq !== connectSeq.current) return next
@@ -92,7 +110,7 @@ export function ExternalSessionProvider({ children }: { children: ReactNode }) {
       void previous.session.api.auth.logout().catch(() => {})
     }
 
-    const unregisterArtwork = registerExternalArtwork('', api.external)
+    const unregisterArtwork = registerExternalArtwork(runtimeTransportUrl(), api.external)
     activeRef.current = { session: next, unregisterArtwork }
     setExternalPersistPaused(true)
 

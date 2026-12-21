@@ -1,6 +1,7 @@
+import { isDesktopRuntime } from '@/lib/desktop'
 import { streamFormat } from '@squirmy/client-core'
 import { Minimize2 } from 'lucide-react'
-import { useEffect, useRef, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Cover } from '@/components/music/Cover'
 import { FormatPill } from '@/components/music/FormatPill'
 import { IconButton } from '@/components/ui/icon-button'
@@ -30,7 +31,8 @@ export function LeanBack({ player, onExit, onNavigate, onInfo }: LeanBackProps) 
   // are still being looked up keeps the cover centered until some are found.
   const lyricsStatus = state.lyricsStatus ?? (item?.track.hasLyrics ? 'ready' : 'none')
   const hasLyrics = lyricsStatus === 'ready' || lyricsStatus === 'failed' || (lyricsStatus === 'loading' && item?.track.hasLyrics === true)
-  const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !state.playing)
+  const [keyboardFocus, setKeyboardFocus] = useState(false)
+  const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || keyboardFocus)
   const root = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLDivElement>(null)
 
@@ -92,6 +94,8 @@ export function LeanBack({ player, onExit, onNavigate, onInfo }: LeanBackProps) 
 
       <div
         data-lean-back-controls=""
+        onFocusCapture={event => { if (isDesktopRuntime()) setKeyboardFocus(event.target.matches(':focus-visible')) }}
+        onBlurCapture={() => { if (isDesktopRuntime()) setKeyboardFocus(false) }}
         className={cn(
           'absolute inset-x-0 bottom-0 px-[7vw] pb-[max(4vh,env(safe-area-inset-bottom))] pt-16 transition-[opacity,translate] duration-500 ease-out',
           'bg-linear-to-t from-background via-background/80 to-transparent',

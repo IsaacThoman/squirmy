@@ -10,6 +10,8 @@ import { FormError } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { isDesktopRuntime } from '@/lib/desktop'
+import { localStorageLocation } from '@/lib/device'
 import { setAudioSettings, useAudioSettings } from '@/player/audio-settings'
 import { CROSSFADE_SECONDS } from '@/player/engine/crossfade-engine'
 import { useOutputDevice } from '@/player/engine/engine-context'
@@ -32,7 +34,7 @@ export function SoundSettings({ userId, choosesOutput, external }: { userId: str
   return (
     <>
       <AdaptiveQualitySetting />
-      <Row htmlFor="crossfade" label="Crossfade" description="Fades each song into the next. Songs of an album played in order still follow each other without a gap. Kept in this browser.">
+      <Row htmlFor="crossfade" label="Crossfade" description={`Fades each song into the next. Songs of an album played in order still follow each other without a gap. Kept ${localStorageLocation()}.`}>
         <Select id="crossfade" label="Crossfade" value={String(crossfadeSeconds)} options={crossfadeOptions} onValueChange={seconds => setAudioSettings({ crossfadeSeconds: Number(seconds) })} className="w-40" />
       </Row>
       {crossfadeSeconds > 0 && (
@@ -97,6 +99,17 @@ function useOutputs() {
   return [outputs, setOutputs] as const
 }
 
+function outputDescription(refused: boolean, named: boolean) {
+  if (isDesktopRuntime()) {
+    if (refused) return 'Squirmy couldn’t list your devices. Music plays through the system output.'
+    if (named) return 'Where Squirmy plays music on this computer.'
+    return 'Squirmy needs microphone access to list speakers and headphones. It turns the microphone off at once and records nothing.'
+  }
+  if (refused) return 'Your browser didn’t allow it, so Squirmy plays through the system’s output.'
+  if (named) return 'Where this browser plays music. Kept in this browser.'
+  return 'Your browser names its speakers and headphones only to sites that may use the microphone. Squirmy turns the microphone off at once and records nothing.'
+}
+
 function OutputDevice({ value, outputs, setOutputs }: {
   value: string; outputs: OutputDevices | null; setOutputs: (outputs: OutputDevices) => void
 }) {
@@ -124,14 +137,9 @@ function OutputDevice({ value, outputs, setOutputs }: {
   const devices = outputs?.devices ?? []
   const known = devices.some(device => device.id === value)
   const options: SelectOption<string>[] = [{ value: DEFAULT_DEVICE, label: 'System default' }, ...devices.map(device => ({ value: device.id, label: device.label || 'Output device' }))]
-  const description = refused
-    ? 'Your browser didn’t allow it, so Squirmy plays through the system’s output.'
-    : outputs?.named
-      ? 'Where this browser plays music. Kept in this browser.'
-      : 'Your browser names its speakers and headphones only to sites that may use the microphone. Squirmy turns the microphone off at once and records nothing.'
   const listed = Boolean(outputs?.named || known)
   return (
-    <Row htmlFor={listed ? 'output-device' : undefined} label="Output" description={description}>
+    <Row htmlFor={listed ? 'output-device' : undefined} label="Output" description={outputDescription(refused, !!outputs?.named)}>
       {listed ? (
         <Select
           id="output-device"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Squirmy.app and packages it into a macOS .dmg installer.
+# Builds Squirmy Server.app and packages it into a macOS .dmg installer.
 # Optionally signs with Developer ID Application and notarizes via notarytool.
 #
 # Usage:
@@ -29,13 +29,17 @@ Usage:
   $(basename "$0") --binary <squirmy-tray> --runtime <runtime-dir> --version <ver> --arch <arm64|x64> --out <dir> [--icon <png>]
 
 Optional signing & notarization environment variables:
-  APPLE_DEVELOPER_ID_APP     Developer ID Application signing identity
-  APPLE_NOTARY_KEY_BASE64    Base64-encoded App Store Connect API .p8 key (or APPLE_NOTARY_PRIVATE_KEY)
-  APPLE_NOTARY_KEY_ID        App Store Connect API key ID
-  APPLE_NOTARY_ISSUER_ID     App Store Connect API issuer ID
-  APPLE_ID                   Apple ID (alternative to API key notarization)
-  APPLE_TEAM_ID              Apple Team ID (for Apple ID notarization)
-  APPLE_APP_SPECIFIC_PASSWORD App-specific password (for Apple ID notarization)
+  APPLE_DEVELOPER_ID_APP            Developer ID Application signing identity (auto-detected from keychain if unset)
+  SIGNING_KEYCHAIN                  Optional keychain path to search and pass to codesign
+  SQUIRMY_SIGN_MACOS                Set to 1 to require code signing, or 0 to force an unsigned build
+  SQUIRMY_NOTARIZE_MACOS            Set to 1 to require Apple notarization and stapling
+  APPLE_API_KEY_PATH                Path to App Store Connect API .p8 key file
+  APP_STORE_CONNECT_API_KEY_ID      App Store Connect API key ID (or legacy APPLE_NOTARY_KEY_ID)
+  APP_STORE_CONNECT_API_ISSUER_ID   App Store Connect API issuer UUID (or legacy APPLE_NOTARY_ISSUER_ID)
+  APP_STORE_CONNECT_API_PRIVATE_KEY App Store Connect API .p8 PEM private key (or legacy APPLE_NOTARY_PRIVATE_KEY / APPLE_NOTARY_KEY_BASE64)
+  APPLE_ID                          Apple ID (alternative to API key notarization)
+  APPLE_TEAM_ID                     Apple Team ID (for Apple ID notarization)
+  APPLE_APP_SPECIFIC_PASSWORD       App-specific password (for Apple ID notarization)
 EOF
 }
 
@@ -78,23 +82,24 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/squirmy-macos-pkg.XXXXXX")"
-NOTARY_KEY_FILE=""
+TEMP_NOTARY_KEY_FILE=""
 cleanup() {
-  if [[ -n "$NOTARY_KEY_FILE" && -f "$NOTARY_KEY_FILE" ]]; then
-    rm -f "$NOTARY_KEY_FILE"
+  if [[ -n "$TEMP_NOTARY_KEY_FILE" && -f "$TEMP_NOTARY_KEY_FILE" ]]; then
+    rm -f "$TEMP_NOTARY_KEY_FILE"
   fi
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
 
-APP_BUNDLE="${WORK_DIR}/Squirmy.app"
+APP_NAME="Squirmy Server"
+APP_BUNDLE="${WORK_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-echo "Assembling Squirmy.app (v${VERSION}, darwin-${ARCH})..."
+echo "Assembling ${APP_NAME}.app (v${VERSION}, darwin-${ARCH})..."
 cp "$BINARY" "${MACOS_DIR}/squirmy-tray"
 chmod 755 "${MACOS_DIR}/squirmy-tray"
 
@@ -129,20 +134,121 @@ else
 fi
 
 ENTITLEMENTS="${SCRIPT_DIR}/entitlements.plist"
+SIGN_IDENTITY="${APPLE_DEVELOPER_ID_APP:-}"
+SIGN_IDENTITY_LABEL="${SIGN_IDENTITY}"
+
+if [[ "${SQUIRMY_SIGN_MACOS:-}" == "0" ]]; then
+  SIGN_IDENTITY=""
+  SIGN_IDENTITY_LABEL=""
+elif [[ -z "$SIGN_IDENTITY" ]] && command -v security >/dev/null 2>&1; then
+  keychain_args=()
+  if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
+    keychain_args=("$SIGNING_KEYCHAIN")
+  fi
+  detected_line="$(security find-identity -v -p codesigning "${keychain_args[@]}" 2>/dev/null | grep 'Developer ID Application:' | head -n 1 || true)"
+  if [[ -n "$detected_line" ]]; then
+    detected_hash="$(printf '%s\n' "$detected_line" | awk '{print $2}')"
+    detected_name="$(printf '%s\n' "$detected_line" | sed -n 's/.*"\(.*\)".*/\1/p')"
+    if [[ "$detected_hash" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+      SIGN_IDENTITY="$detected_hash"
+      SIGN_IDENTITY_LABEL="${detected_name:-$detected_hash}"
+    elif [[ -n "$detected_name" ]]; then
+      SIGN_IDENTITY="$detected_name"
+      SIGN_IDENTITY_LABEL="$detected_name"
+    fi
+  fi
+fi
+
+if [[ "${SQUIRMY_SIGN_MACOS:-}" == "1" && -z "$SIGN_IDENTITY" ]]; then
+  echo "Error: SQUIRMY_SIGN_MACOS=1 is set, but no Developer ID Application signing identity was found." >&2
+  exit 1
+fi
+
+NOTARY_KEY_ID="${APP_STORE_CONNECT_API_KEY_ID:-${APPLE_NOTARY_KEY_ID:-}}"
+NOTARY_ISSUER_ID="${APP_STORE_CONNECT_API_ISSUER_ID:-${APPLE_NOTARY_ISSUER_ID:-}}"
+NOTARY_KEY_PATH=""
+NOTARY_MODE=""
+
+if [[ -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER_ID" ]]; then
+  if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+    if [[ ! -f "$APPLE_API_KEY_PATH" ]]; then
+      echo "Error: APPLE_API_KEY_PATH does not exist: $APPLE_API_KEY_PATH" >&2
+      exit 1
+    fi
+    NOTARY_KEY_PATH="$APPLE_API_KEY_PATH"
+    NOTARY_MODE="api-key"
+  elif [[ -n "${APP_STORE_CONNECT_API_PRIVATE_KEY:-}" ]]; then
+    TEMP_NOTARY_KEY_FILE="${WORK_DIR}/AuthKey_${NOTARY_KEY_ID}.p8"
+    printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY" > "$TEMP_NOTARY_KEY_FILE"
+    chmod 600 "$TEMP_NOTARY_KEY_FILE"
+    NOTARY_KEY_PATH="$TEMP_NOTARY_KEY_FILE"
+    NOTARY_MODE="api-key"
+  elif [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
+    TEMP_NOTARY_KEY_FILE="${WORK_DIR}/AuthKey_${NOTARY_KEY_ID}.p8"
+    printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$TEMP_NOTARY_KEY_FILE"
+    chmod 600 "$TEMP_NOTARY_KEY_FILE"
+    NOTARY_KEY_PATH="$TEMP_NOTARY_KEY_FILE"
+    NOTARY_MODE="api-key"
+  elif [[ -n "${APPLE_NOTARY_PRIVATE_KEY:-}" ]]; then
+    TEMP_NOTARY_KEY_FILE="${WORK_DIR}/AuthKey_${NOTARY_KEY_ID}.p8"
+    printf '%s\n' "$APPLE_NOTARY_PRIVATE_KEY" > "$TEMP_NOTARY_KEY_FILE"
+    chmod 600 "$TEMP_NOTARY_KEY_FILE"
+    NOTARY_KEY_PATH="$TEMP_NOTARY_KEY_FILE"
+    NOTARY_MODE="api-key"
+  fi
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+  NOTARY_MODE="apple-id"
+fi
+
+if [[ "${SQUIRMY_NOTARIZE_MACOS:-}" == "1" ]]; then
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    echo "Error: SQUIRMY_NOTARIZE_MACOS=1 requires a Developer ID Application signing identity." >&2
+    exit 1
+  fi
+  if [[ -z "$NOTARY_MODE" ]]; then
+    echo "Error: SQUIRMY_NOTARIZE_MACOS=1 is set, but Apple notarization credentials are missing." >&2
+    exit 1
+  fi
+fi
+
+codesign_with_keychain() {
+  local extra_args=()
+  if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
+    extra_args=(--keychain "$SIGNING_KEYCHAIN")
+  fi
+  codesign "${extra_args[@]}" "$@"
+}
 
 sign_macho_file() {
   local target="$1"
-  codesign \
+  codesign_with_keychain \
     --force \
     --timestamp \
     --options runtime \
     --entitlements "$ENTITLEMENTS" \
-    --sign "$APPLE_DEVELOPER_ID_APP" \
+    --sign "$SIGN_IDENTITY" \
     "$target"
 }
 
-if [[ -n "${APPLE_DEVELOPER_ID_APP:-}" ]]; then
-  echo "Signing nested runtime binaries with identity: ${APPLE_DEVELOPER_ID_APP}"
+submit_for_notarization() {
+  local artifact="$1"
+  if [[ "$NOTARY_MODE" == "api-key" ]]; then
+    xcrun notarytool submit "$artifact" \
+      --key "$NOTARY_KEY_PATH" \
+      --key-id "$NOTARY_KEY_ID" \
+      --issuer "$NOTARY_ISSUER_ID" \
+      --wait
+  else
+    xcrun notarytool submit "$artifact" \
+      --apple-id "$APPLE_ID" \
+      --team-id "$APPLE_TEAM_ID" \
+      --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+      --wait
+  fi
+}
+
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "Signing nested runtime binaries with identity: ${SIGN_IDENTITY_LABEL}"
   # Sign all nested shared libraries, Node native addons, and Mach-O executables inside-out.
   while IFS= read -r -d '' file; do
     if file -b "$file" | grep -q "Mach-O"; then
@@ -150,76 +256,69 @@ if [[ -n "${APPLE_DEVELOPER_ID_APP:-}" ]]; then
     fi
   done < <(find "${RESOURCES_DIR}/runtime" -type f \( -name "*.dylib" -o -name "*.so" -o -name "*.node" -o -perm -111 \) -print0)
 
-  echo "Signing Squirmy.app..."
+  echo "Signing ${APP_NAME}.app..."
   sign_macho_file "${MACOS_DIR}/squirmy-tray"
-  codesign \
+  codesign_with_keychain \
     --force \
     --timestamp \
     --options runtime \
     --entitlements "$ENTITLEMENTS" \
-    --sign "$APPLE_DEVELOPER_ID_APP" \
+    --sign "$SIGN_IDENTITY" \
     "$APP_BUNDLE"
 
   echo "Verifying app bundle signature..."
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+  if [[ -n "$NOTARY_MODE" ]]; then
+    APP_NOTARY_ZIP="${WORK_DIR}/Squirmy-Server-notarize.zip"
+    echo "Submitting ${APP_NAME}.app for Apple notarization (${NOTARY_MODE})..."
+    ditto -c -k --keepParent "$APP_BUNDLE" "$APP_NOTARY_ZIP"
+    submit_for_notarization "$APP_NOTARY_ZIP"
+    rm -f "$APP_NOTARY_ZIP"
+
+    echo "Stapling and verifying notarization ticket on ${APP_NAME}.app..."
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    spctl --assess --type execute --verbose=4 "$APP_BUNDLE"
+  fi
 else
-  echo "APPLE_DEVELOPER_ID_APP is not set; producing an unsigned macOS app and DMG."
+  echo "No Developer ID Application signing identity available; producing an unsigned macOS app and DMG."
 fi
 
-DMG_NAME="Squirmy-${CLEAN_VERSION}-darwin-${ARCH}.dmg"
+DMG_NAME="Squirmy-Server-${CLEAN_VERSION}-darwin-${ARCH}.dmg"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 DMG_STAGE="${WORK_DIR}/dmg-stage"
 mkdir -p "$DMG_STAGE"
-cp -R "$APP_BUNDLE" "${DMG_STAGE}/Squirmy.app"
+if command -v ditto >/dev/null 2>&1; then
+  ditto "$APP_BUNDLE" "${DMG_STAGE}/${APP_NAME}.app"
+else
+  cp -R "$APP_BUNDLE" "${DMG_STAGE}/${APP_NAME}.app"
+fi
 ln -s /Applications "${DMG_STAGE}/Applications"
 
 echo "Creating DMG: ${DMG_PATH}"
 rm -f "$DMG_PATH"
 hdiutil create \
-  -volname "Squirmy ${CLEAN_VERSION}" \
+  -volname "${APP_NAME} ${CLEAN_VERSION}" \
   -srcfolder "$DMG_STAGE" \
   -ov \
   -format UDZO \
   -imagekey zlib-level=9 \
   "$DMG_PATH"
 
-if [[ -n "${APPLE_DEVELOPER_ID_APP:-}" ]]; then
+if [[ -n "$SIGN_IDENTITY" ]]; then
   echo "Signing DMG..."
-  codesign --force --timestamp --sign "$APPLE_DEVELOPER_ID_APP" "$DMG_PATH"
+  codesign_with_keychain --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
   codesign --verify --verbose=2 "$DMG_PATH"
 
-  # Notarize using App Store Connect API key if configured, otherwise Apple ID credentials.
-  if [[ -n "${APPLE_NOTARY_KEY_ID:-}" && -n "${APPLE_NOTARY_ISSUER_ID:-}" ]] && \
-     [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" || -n "${APPLE_NOTARY_PRIVATE_KEY:-}" ]]; then
-    NOTARY_KEY_FILE="${WORK_DIR}/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
-    if [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
-      printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$NOTARY_KEY_FILE"
-    else
-      printf '%s\n' "$APPLE_NOTARY_PRIVATE_KEY" > "$NOTARY_KEY_FILE"
-    fi
-    chmod 600 "$NOTARY_KEY_FILE"
+  if [[ -n "$NOTARY_MODE" ]]; then
+    echo "Submitting DMG for Apple notarization (${NOTARY_MODE})..."
+    submit_for_notarization "$DMG_PATH"
 
-    echo "Submitting DMG for Apple notarization (API key)..."
-    xcrun notarytool submit "$DMG_PATH" \
-      --key "$NOTARY_KEY_FILE" \
-      --key-id "$APPLE_NOTARY_KEY_ID" \
-      --issuer "$APPLE_NOTARY_ISSUER_ID" \
-      --wait
-
-    echo "Stapling notarization ticket..."
+    echo "Stapling and verifying notarization ticket on DMG..."
     xcrun stapler staple "$DMG_PATH"
     xcrun stapler validate "$DMG_PATH"
-  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
-    echo "Submitting DMG for Apple notarization (Apple ID)..."
-    xcrun notarytool submit "$DMG_PATH" \
-      --apple-id "$APPLE_ID" \
-      --team-id "$APPLE_TEAM_ID" \
-      --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-      --wait
-
-    echo "Stapling notarization ticket..."
-    xcrun stapler staple "$DMG_PATH"
-    xcrun stapler validate "$DMG_PATH"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
   else
     echo "Apple notarization credentials are not set; skipping notarization."
   fi

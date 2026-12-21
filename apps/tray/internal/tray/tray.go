@@ -48,37 +48,55 @@ func menuLabel(label string) string {
 	return menuLabelForOS(runtime.GOOS, label)
 }
 
+func statusTitle(snap supervisor.Snapshot) string {
+	switch snap.State {
+	case supervisor.StateRunning:
+		if snap.RelayEnabled && snap.RelayStatus.State == relay.StateConnected {
+			return "Squirmy Server — Running (Remote)"
+		}
+		return "Squirmy Server — Running"
+	case supervisor.StateStartingPG, supervisor.StateStartingServer:
+		return "Squirmy Server — Starting…"
+	case supervisor.StateStopping:
+		return "Squirmy Server — Stopping…"
+	case supervisor.StateError:
+		return "Squirmy Server — Error"
+	default:
+		return "Squirmy Server — Stopped"
+	}
+}
+
 func onReady(ctx context.Context, opts Options) {
 	if runtime.GOOS == "darwin" {
 		systray.SetTemplateIcon(templateIconPNG, iconPNG)
 	} else {
 		systray.SetIcon(platformIcon())
 	}
-	systray.SetTooltip("Squirmy Music Server")
+	systray.SetTooltip("Squirmy Server")
 
-	mStatus := systray.AddMenuItem(menuLabel("Squirmy — Starting…"), "Current server status")
+	mStatus := systray.AddMenuItem(menuLabel("Squirmy Server — Starting…"), "Current server status")
 	mStatus.Disable()
 
-	mOpenApp := systray.AddMenuItem(menuLabel("Open Squirmy"), "Open Squirmy web player")
+	mOpenApp := systray.AddMenuItem(menuLabel("Open Squirmy Web"), "Open Squirmy web player")
 	mConnect := systray.AddMenuItem(menuLabel("Connect & Remote Access…"), "Open QR connect and remote access settings")
 	mAdminHost := systray.AddMenuItem(menuLabel("Admin & Host Settings…"), "Open server settings, backups, updates, and logs")
 
 	systray.AddSeparator()
 
-	mRestart := systray.AddMenuItem(menuLabel("Restart Server"), "Restart Squirmy server")
-	mStartStop := systray.AddMenuItem(menuLabel("Stop Server"), "Start or stop Squirmy server")
+	mRestart := systray.AddMenuItem(menuLabel("Restart Server"), "Restart Squirmy Server")
+	mStartStop := systray.AddMenuItem(menuLabel("Stop Server"), "Start or stop Squirmy Server")
 
 	systray.AddSeparator()
 
 	initialCfg := opts.Supervisor.Config()
-	mAutoStart := systray.AddMenuItemCheckbox(menuLabel("Start at Login"), "Launch Squirmy when you log in", initialCfg.StartAtLogin)
-	mPreventSleep := systray.AddMenuItemCheckbox(menuLabel("Prevent Sleep"), "Keep computer awake while running", initialCfg.PreventSleep)
+	mAutoStart := systray.AddMenuItemCheckbox(menuLabel("Start Server at Login"), "Launch Squirmy Server when you log in", initialCfg.StartAtLogin)
+	mPreventSleep := systray.AddMenuItemCheckbox(menuLabel("Prevent Sleep"), "Keep computer awake while Squirmy Server is running", initialCfg.PreventSleep)
 	mLogsFolder := systray.AddMenuItem(menuLabel("Open Logs Folder"), "Reveal logs folder")
 	mDataFolder := systray.AddMenuItem(menuLabel("Open Data Folder"), "Reveal data folder")
 
 	systray.AddSeparator()
 
-	mQuit := systray.AddMenuItem(menuLabel("Quit Squirmy"), "Stop server and exit")
+	mQuit := systray.AddMenuItem(menuLabel("Quit Squirmy Server"), "Stop server and exit")
 
 	openRoute := func(next string) {
 		snap := opts.Supervisor.Snapshot()
@@ -90,32 +108,24 @@ func onReady(ctx context.Context, opts Options) {
 	}
 
 	applySnap := func(snap supervisor.Snapshot) {
+		mStatus.SetTitle(menuLabel(statusTitle(snap)))
 		switch snap.State {
 		case supervisor.StateRunning:
-			if snap.RelayEnabled && snap.RelayStatus.State == relay.StateConnected {
-				mStatus.SetTitle(menuLabel("Squirmy — Running (Remote)"))
-			} else {
-				mStatus.SetTitle(menuLabel("Squirmy — Running"))
-			}
 			mStartStop.SetTitle(menuLabel("Stop Server"))
 			mStartStop.Enable()
 			mRestart.Enable()
 		case supervisor.StateStartingPG, supervisor.StateStartingServer:
-			mStatus.SetTitle(menuLabel("Squirmy — Starting…"))
 			mStartStop.SetTitle(menuLabel("Stop Server"))
 			mStartStop.Enable()
 			mRestart.Disable()
 		case supervisor.StateStopping:
-			mStatus.SetTitle(menuLabel("Squirmy — Stopping…"))
 			mStartStop.Disable()
 			mRestart.Disable()
 		case supervisor.StateError:
-			mStatus.SetTitle(menuLabel("Squirmy — Error"))
 			mStartStop.SetTitle(menuLabel("Start Server"))
 			mStartStop.Enable()
 			mRestart.Enable()
 		default:
-			mStatus.SetTitle(menuLabel("Squirmy — Stopped"))
 			mStartStop.SetTitle(menuLabel("Start Server"))
 			mStartStop.Enable()
 			mRestart.Disable()

@@ -13,6 +13,8 @@ import { IconButton } from '@/components/ui/icon-button'
 import { SearchField } from '@/components/ui/search-field'
 import { matches } from '@/components/views/library-state'
 import { explicitBlocked, isTrackBlocked } from '@/lib/catalog'
+import { isDesktopRuntime } from '@/lib/desktop'
+import { localStorageLocation } from '@/lib/device'
 import { formatBytes, plural } from '@/lib/format'
 import { useViewer } from '@/player/on-demand-context'
 import { PlayerControlsContext } from '@/player/player-context'
@@ -51,7 +53,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
     })
     return { tracks, collections, bytes: tracks.reduce((total, [, item]) => total + item.bytes, 0), hasGroups: groups.length > 0 }
   }, [index])
-  if (!downloads) return <p className="text-sm text-muted-foreground">Offline storage requires a supported browser on HTTPS or localhost.</p>
+  if (!downloads) return <p className="text-sm text-muted-foreground">{isDesktopRuntime() ? 'Offline storage isn’t available on this computer.' : 'Offline storage requires a supported browser on HTTPS or localhost.'}</p>
   if (downloads.error) return <FormError message={downloads.error} />
 
   const empty = !tracks.length && !progress
@@ -102,7 +104,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
       </div>
       <FormError message={error ?? undefined} />
       {empty && (
-        <EmptyState icon={<Download />} title="No downloads in this browser" headingLevel={search ? 2 : 3}
+        <EmptyState icon={<Download />} title={`No downloads ${localStorageLocation()}`} headingLevel={search ? 2 : 3}
           description={downloads.canDownload
             ? 'Saved music elsewhere? Open that app or browser to listen offline. To save music here, choose “Download for offline” from a song, album or playlist menu while online.'
             : 'This account does not have permission to download music from this server.'} />
@@ -147,7 +149,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
         open={confirm}
         onOpenChange={setConfirm}
         title="Clear all downloads?"
-        description="This removes the music saved for this account on this browser."
+        description={isDesktopRuntime() ? 'This removes the music saved for this account on this computer.' : 'This removes the music saved for this account on this browser.'}
         confirmLabel="Clear downloads"
         onConfirm={() => downloads.store.remove().catch((cause: unknown) => {
           throw new ActionError('Couldn’t clear downloads. Try again.', { cause })

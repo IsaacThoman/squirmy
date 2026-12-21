@@ -14,7 +14,7 @@ const sidebar = [
     text: 'Get started',
     items: [
       { text: 'Welcome', link: '/' },
-      { text: 'Install the desktop app', link: '/server/desktop' },
+      { text: 'Install Squirmy Server', link: '/server/desktop' },
       { text: 'Install with Docker', link: '/server/quick-start' },
       { text: 'Troubleshooting', link: '/server/troubleshooting' },
     ],
@@ -22,6 +22,7 @@ const sidebar = [
   {
     text: 'Listen',
     items: [
+      { text: 'Desktop app', link: '/use/desktop' },
       { text: 'Web app', link: '/use/web' },
       { text: 'iPhone and iPad', link: '/use/ios' },
       { text: 'Android', link: '/use/android' },
@@ -82,7 +83,7 @@ export default defineConfig({
   title: 'Squirmy Docs',
   titleTemplate: ':title · Squirmy Docs',
   description:
-    'A self-hosted music server with modern apps for iOS, Android, Apple TV, Apple Watch, and web.',
+    'A self-hosted music server with modern apps for macOS, Windows, iOS, Android, Apple TV, Apple Watch, and web.',
   base,
   cleanUrls: true,
   lastUpdated: hasGit,

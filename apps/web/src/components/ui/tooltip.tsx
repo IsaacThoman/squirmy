@@ -1,3 +1,4 @@
+import { collisionPadding } from '@/lib/desktop'
 import { Tooltip as TooltipPrimitive } from 'radix-ui'
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
@@ -34,7 +35,7 @@ export function Tooltip({ label, side = 'top', open, onOpenChange, tone, childre
         <TooltipPrimitive.Content
           side={side}
           sideOffset={6}
-          collisionPadding={8}
+          collisionPadding={collisionPadding(8)}
           data-tone={tone}
           className={cn('z-50 w-fit max-w-64 animate-fade-in text-balance rounded-md bg-foreground px-2.5 py-1.5 text-xs text-background', tone === 'error' && 'bg-destructive text-destructive-foreground')}
         >
