@@ -36,8 +36,9 @@ export function showRoutePickerFrom(picker: RoutePicker, view: Measurable | null
 }
 
 /**
- * Builds tap and long-press callbacks and effective actions for Now Playing's output button
- * from the user's configured gesture actions and whether the system route picker is available.
+ * Builds tap and long-press callbacks and effective actions for the iOS output button (in the
+ * mini-player and on Now Playing) from the user's configured gesture actions and whether the
+ * system route picker is available.
  */
 export function buildOutputButtonBehavior(
   configured: OutputButtonActions,
@@ -70,7 +71,7 @@ export function buildOutputButtonBehavior(
 const playbackDevicesAction = [{ name: 'devices', label: 'Playback Devices' }];
 const airPlayAction = [{ name: 'airplay', label: 'AirPlay and Bluetooth' }];
 
-/** VoiceOver role, hint, tap activation and custom actions for Now Playing's configurable output button. */
+/** VoiceOver role, hint, tap activation and custom actions for the configurable iOS output button. */
 export function outputButtonAccessibility(
   tap: OutputButtonAction,
   longPress: OutputButtonAction,
@@ -114,24 +115,11 @@ export function outputButtonAccessibility(
   };
 }
 
-/** VoiceOver activation follows the tap. The system picker leaves the sheet as a separate action. */
-export function playbackDestinationAccessibility(opensRoutePicker: boolean, onPress: () => void, onDevices?: () => void) {
-  const alternate = opensRoutePicker ? onDevices : undefined;
-  return {
-    accessibilityHint: opensRoutePicker ? 'Chooses AirPlay or Bluetooth' : 'Opens Playback Device',
-    onAccessibilityTap: onPress,
-    accessibilityActions: alternate ? playbackDevicesAction : undefined,
-    onAccessibilityAction: alternate ? ({ nativeEvent }: Pick<AccessibilityActionEvent, 'nativeEvent'>) => {
-      if (nativeEvent.actionName === 'devices') alternate();
-    } : undefined,
-  };
-}
-
 export type Destination = {
   /**
-   * The SF Symbol, as Now Playing's route button draws it: the detached mark, the other device
-   * that plays, this phone's own output (AirPods, a car, a HomePod), or AirPlay's symbol while
-   * the phone plays on its own speaker.
+   * The SF Symbol for the active playback device: the detached mark, the other device that plays,
+   * this device's active audio route (AirPods, a car, a HomePod, AirPlay), or this device's own
+   * icon (`iphone` or `ipad`) while it plays on its built-in speaker.
    */
   icon: string;
   /** Where the music is heard, for VoiceOver. */
@@ -140,7 +128,7 @@ export type Destination = {
   away: boolean;
 };
 
-/** The mini-player's playback destination. `route`: where this phone's own sound goes (`useAudioRoute`), null on its speaker. */
+/** The playback destination shown on the mini-player and Now Playing. `route`: where this device's own sound goes (`useAudioRoute`), null on its speaker. */
 export function playbackDestination(
   { output, remote, detached }: { output: Pick<DeviceRow, 'icon' | 'name'>; remote: boolean; detached: boolean },
   route: { icon: string; name: string } | null,
@@ -148,5 +136,5 @@ export function playbackDestination(
   if (detached) return { icon: DETACHED_SYMBOL, label: DETACHED_LABEL, away: true };
   if (remote) return { icon: output.icon, label: `Playing on ${output.name}`, away: true };
   if (route) return { icon: route.icon, label: `Playing on ${route.name}`, away: false };
-  return { icon: 'airplay.audio', label: `Playing on ${output.name}`, away: false };
+  return { icon: output.icon, label: `Playing on ${output.name}`, away: false };
 }

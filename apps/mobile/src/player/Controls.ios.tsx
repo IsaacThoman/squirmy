@@ -118,9 +118,9 @@ type SymbolName = ComponentProps<typeof Image>['systemName'];
 const noop = () => {};
 
 /**
- * Where the sound plays. Tap and long-press actions follow Settings -> Interface -> Now Playing
- * Output Button (Squirmy Playback Menu on tap and AirPlay Menu on long press by default), with
- * VoiceOver hints and custom actions matching whichever gestures are active.
+ * Where the sound plays. Tap and long-press actions follow Settings -> Interface -> Output Button
+ * (Squirmy Playback Menu on tap and AirPlay Menu on long press by default), with VoiceOver hints
+ * and custom actions matching whichever gestures are active.
  */
 export function DeviceButton({
   icon, name, highlighted, tapAction, longPressAction, onPress, onLongPress, anchorRef,

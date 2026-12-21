@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import {
-  buildOutputButtonBehavior, outputButtonAccessibility, playbackDestination, playbackDestinationAccessibility, playbackRoutePicker,
+  buildOutputButtonBehavior, outputButtonAccessibility, playbackDestination, playbackRoutePicker,
   resolveOutputButtonAction, showRoutePickerAt, showRoutePickerFrom,
 } from './destination';
 import type { OutputButtonAction } from './outputButtonActions';
@@ -240,37 +240,17 @@ describe('outputButtonAccessibility', () => {
   });
 });
 
-describe('playbackDestinationAccessibility', () => {
-  it('activates the picker and offers Playback Devices as a separate action', () => {
-    const openPicker = vi.fn();
-    const openDevices = vi.fn();
-    const props = playbackDestinationAccessibility(true, openPicker, openDevices);
-
-    expect(props.accessibilityHint).toBe('Chooses AirPlay or Bluetooth');
-    expect(props.accessibilityActions).toEqual([{ name: 'devices', label: 'Playback Devices' }]);
-    props.onAccessibilityTap();
-    expect(openPicker).toHaveBeenCalledOnce();
-    expect(openDevices).not.toHaveBeenCalled();
-    props.onAccessibilityAction?.({ nativeEvent: { actionName: 'devices' } });
-    expect(openDevices).toHaveBeenCalledOnce();
-  });
-
-  it('activates Playback Device directly when the picker is unavailable', () => {
-    const openDevices = vi.fn();
-    const props = playbackDestinationAccessibility(false, openDevices, openDevices);
-
-    expect(props.accessibilityHint).toBe('Opens Playback Device');
-    expect(props.accessibilityActions).toBeUndefined();
-    expect(props.onAccessibilityAction).toBeUndefined();
-    props.onAccessibilityTap();
-    expect(openDevices).toHaveBeenCalledOnce();
-  });
-});
-
 describe('playbackDestination', () => {
-  it('shows AirPlay’s symbol while this phone plays on its own speaker', () => {
+  it('shows this device’s own icon while playing on its built-in speaker', () => {
     expect(playbackDestination({ output: phone, remote: false, detached: false }, null))
-      .toEqual({ icon: 'airplay.audio', label: 'Playing on This iPhone', away: false });
+      .toEqual({ icon: 'iphone', label: 'Playing on This iPhone', away: false });
+    expect(playbackDestination({ output: { icon: 'ipad', name: 'This iPad' }, remote: false, detached: false }, null))
+      .toEqual({ icon: 'ipad', label: 'Playing on This iPad', away: false });
+  });
+
+  it('shows AirPlay’s symbol only when routed to an AirPlay receiver', () => {
+    expect(playbackDestination({ output: phone, remote: false, detached: false }, { icon: 'airplay.audio', name: 'Kitchen' }))
+      .toEqual({ icon: 'airplay.audio', label: 'Playing on Kitchen', away: false });
   });
 
   it('shows the output this phone plays through, and names it', () => {

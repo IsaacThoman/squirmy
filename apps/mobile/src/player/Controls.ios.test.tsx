@@ -101,7 +101,7 @@ describe('DeviceButton', () => {
     { label: 'both disabled', tapAction: 'none' as const, longPressAction: 'none' as const, onPress: undefined, onLongPress: undefined },
   ])('gives its view to the route picker to point at ($label)', ({ tapAction, longPressAction, onPress, onLongPress }) => {
     const anchor = createRef<never>();
-    render(<DeviceButton icon="airplay.audio" name="This iPad" highlighted={false}
+    render(<DeviceButton icon="ipad" name="This iPad" highlighted={false}
       tapAction={tapAction} longPressAction={longPressAction}
       onPress={onPress} onLongPress={onLongPress} anchorRef={anchor} />);
     expect(anchor.current).toBeInstanceOf(HTMLDivElement);
