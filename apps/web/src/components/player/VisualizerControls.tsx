@@ -1,18 +1,9 @@
 import { visualizerModes } from '@squirmy/client-core'
-import { AudioWaveform, ChevronDown, Image, MessageSquareQuote, Minimize2 } from 'lucide-react'
+import { AudioWaveform, ChevronDown, Image, ListMusic, MessageSquareQuote } from 'lucide-react'
 import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu } from '@/components/ui/menu'
 import type { VisualizerDisplay } from './use-visualizer-preference'
 import { cn } from '@/lib/utils'
-
-type VisualizerControlsProps = {
-  display: VisualizerDisplay
-  lyrics: boolean
-  onMenuChange: (open: boolean) => void
-  onLyrics: () => void
-  onExit: () => void
-  guest: boolean
-}
 
 const pill = 'flex min-w-0 items-center rounded-full bg-foreground/10 ring-1 ring-inset ring-foreground/10'
 
@@ -59,7 +50,7 @@ export function ScenePicker({ display, guest, onMenuChange, compact }: {
               { kind: 'label', label: 'Album artwork' },
               { label: 'Hidden', checked: artwork === 'hidden', onSelect: () => saveArt('hidden') },
               { label: 'Centered', checked: artwork === 'center', onSelect: () => saveArt('center') },
-              { label: 'Corner', checked: artwork === 'corner', onSelect: () => saveArt('corner') },
+              { label: 'Compact', checked: artwork === 'corner', onSelect: () => saveArt('corner') },
             ]}
           />
         )}
@@ -69,19 +60,15 @@ export function ScenePicker({ display, guest, onMenuChange, compact }: {
   )
 }
 
-export function VisualizerControls({ display, lyrics, onMenuChange, onLyrics, onExit, guest }: VisualizerControlsProps) {
+export function PaneButtons({ lyrics, queue, toggle }: {
+  lyrics: boolean
+  queue: boolean
+  toggle: (pane: 'lyrics' | 'queue') => void
+}) {
   return (
     <>
-      <ScenePicker display={display} guest={guest} onMenuChange={onMenuChange} />
-      <div className={cn(pill, 'shrink-0')}>
-        <IconButton
-          label={lyrics ? 'Hide lyrics' : 'Show lyrics'} aria-keyshortcuts="L" pressed={lyrics}
-          shape="round" size="lg" className="size-11 text-foreground" onClick={onLyrics}
-        >
-          <MessageSquareQuote />
-        </IconButton>
-        <IconButton label="Exit full screen" shape="round" size="lg" className="size-11 text-foreground" onClick={onExit}><Minimize2 /></IconButton>
-      </div>
+      <IconButton label={lyrics ? 'Hide lyrics' : 'Show lyrics'} aria-controls="now-playing-lyrics" pressed={lyrics} onClick={() => toggle('lyrics')} className="max-md:size-11 pointer-coarse:size-11"><MessageSquareQuote /></IconButton>
+      <IconButton label={queue ? 'Hide queue' : 'Show queue'} aria-controls="now-playing-queue" pressed={queue} onClick={() => toggle('queue')} className="max-md:size-11 pointer-coarse:size-11"><ListMusic /></IconButton>
     </>
   )
 }

@@ -8,7 +8,7 @@ import { useApi } from '@/api/services'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Cover } from '@/components/music/Cover'
 import { AmbientArtwork } from '@/components/player/AmbientArtwork'
-import { LeanBack } from '@/components/player/LeanBack'
+import { GuestVisualizer } from '@/components/player/GuestVisualizer'
 import { LyricsPane } from '@/components/player/Lyrics'
 import { playbackSpeedMenuEntries } from '@/components/player/playback-speed'
 import { PlayerStatusLine } from '@/components/player/PlayerStatus'
@@ -174,8 +174,8 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
           className="inset-0 max-h-none w-full translate-x-0 translate-y-0 overflow-hidden rounded-none border-0"
         >
           <DialogTitle className="sr-only">Visualizer</DialogTitle>
-          <LeanBack
-            guest display={display} player={player} onExit={lean.exit}
+          <GuestVisualizer
+            display={display} player={player} onExit={lean.exit}
             lyrics={track && <Lyrics key={track.id} track={track} seek={controls.seek} />}
           />
         </DialogFrame>
@@ -287,7 +287,9 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
             <GuestHeader remote={remote} snapshot={snapshot} />
             <div inert={!connected} className={cn('min-h-0 flex-1', wide && 'grid grid-cols-2 gap-6 px-4 pb-4 pt-2')}>
               <section aria-label="Now playing" hidden={!wide && tab !== 'now'} className="h-full min-h-0 min-w-0">
-                <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
+                <GuestQueueContext value={queue}>
+                  <NowPlaying player={player} snapshot={snapshot} actions={actions} findMusic={() => select('search')} />
+                </GuestQueueContext>
               </section>
               <div hidden={!wide && tab === 'now'} className={cn('h-full min-h-0 min-w-0', wide && 'px-2 pb-2 pr-4')}>
                 <div className="flex h-full flex-col gap-2">

@@ -47,9 +47,11 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-In **Now Playing**, click the waveform or press **V** to turn the visualizer background on or off. Select a scene by name or use **[** and **]**. The image button lets you keep album artwork **Hidden** (the default), **Centered**, or in the **Corner** beside the song title. The browser remembers your choices.
+In **Now Playing**, click the waveform or press **V** to turn the visualizer background on or off. Select a scene by name or use **[** and **]**. The image button lets you keep album artwork **Hidden** (the default), **Centered**, or **Compact** beside the song title. The browser remembers your choices.
 
-Press **F** for full screen with the same scene. Corner artwork moves to the upper left and stays visible when the controls fade. Move the pointer or tap to bring them back. Press **L** to show lyrics in full screen.
+Press **F** for a larger version of the same layout. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
+
+Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. To see lyrics and the queue side by side, select **Compact** or **Hidden** on a wide screen and turn on both panes. On smaller screens, the buttons switch between panes.
 
 | Scene | What to watch |
 |---|---|

@@ -270,3 +270,73 @@
     width: 100%;
   }
 }
+
+/* The desktop stage stays mounted. Fading the chrome must not move the active lyric. */
+[data-lean-back] .now-playing-toolbar,
+[data-lean-back] .now-playing-playback,
+[data-lean-back] .now-playing-track,
+[data-lean-back] .now-playing-track > button,
+[data-lean-back] .now-playing-shade {
+  transition: opacity 350ms ease;
+}
+
+[data-lean-back][data-idle] {
+  cursor: none;
+}
+
+[data-lean-back][data-idle] .now-playing-toolbar,
+[data-lean-back][data-idle] .now-playing-playback,
+[data-lean-back][data-idle] .now-playing-track > button,
+[data-lean-back][data-idle][data-no-cover] .now-playing-track,
+[data-lean-back][data-idle][data-no-cover] .now-playing-shade {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (width >= 64rem) and (height >= 40rem) {
+  [data-lean-back] .now-playing-controls {
+    max-width: min(86vw, 70rem);
+  }
+
+  [data-lean-back] .now-playing-toolbar,
+  [data-lean-back] .now-playing-controls {
+    zoom: clamp(1, min(calc(100vw / 1200px), calc(100vh / 800px)), 1.6);
+  }
+
+  /* The virtual queue measures rows in CSS pixels. Scale text without zooming its scroller. */
+  [data-lean-back] .now-playing-queue .text-sm {
+    font-size: clamp(0.875rem, 1.7vh, 1.125rem);
+    line-height: 1.25;
+  }
+
+  [data-lean-back] .now-playing-queue .text-xs {
+    font-size: clamp(0.75rem, 1.4vh, 0.9375rem);
+    line-height: 1.25;
+  }
+
+  [data-lean-back] .now-playing-lyrics [role='option'] {
+    font-size: clamp(1.875rem, 3.6vh, 4rem);
+    max-width: 100%;
+  }
+
+  [data-lean-back] .now-playing-art {
+    --now-cover-limit: 48rem;
+  }
+}
+
+.now-playing-stage[data-pane='both'] .now-playing-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pane-gap);
+  max-width: 84rem;
+}
+
+.now-playing-stage[data-pane='both'] .now-playing-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
