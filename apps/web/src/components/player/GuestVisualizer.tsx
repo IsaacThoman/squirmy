@@ -65,6 +65,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
     <div
       ref={root} tabIndex={-1} aria-label="Full screen player"
       data-lean-back="" data-idle={idle || undefined} data-no-cover={display.artwork === 'hidden' || undefined}
+      data-compact-cover={display.artwork === 'corner' || undefined}
       onKeyDownCapture={onKeyDownCapture}
       onKeyDown={onKeyDown} style={onVisuals}
       className="absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none"

@@ -37,6 +37,9 @@ export function NowPlayingScreen() {
 
 const coverSize = 558;
 const coverTop = 136;
+const compactSize = 94;
+const compactTop = 806 - compactSize;
+const compactIdleTop = 1080 - 60 - compactSize;
 const coverMiddle = coverTop + coverSize / 2;
 const paneWidth = 830;
 const columnCenter = tv.gutter + paneWidth / 2;
@@ -83,8 +86,10 @@ function Playing() {
   const showCaption = compact || (!centered && panel === 'none');
   const lyricTop = idle ? 0 : 104;
   const albumLeft = (split ? columnCenter : 960) - coverSize / 2;
-  const albumOffset = useAlbumOffset(albumLeft, centered && !shift.reduceMotion);
-  const lyricBottom = compact ? 700 : idle ? 1080 : 782;
+  const albumOffset = useArtworkOffset(albumLeft, centered && !shift.reduceMotion);
+  const captionTop = compact && idle ? compactIdleTop : compactTop;
+  const captionOffset = useArtworkOffset(captionTop, compact && !shift.reduceMotion);
+  const lyricBottom = compact ? captionTop - 12 : idle ? 1080 : 782;
   const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
   return <View style={styles.screen}>
     {visible && visual
@@ -108,8 +113,8 @@ function Playing() {
           </Menu>
           <Caption track={track} artist={artist} />
         </Animated.View>}
-        {showCaption && <Animated.View style={[styles.compact, { opacity: compact || !visual ? 1 : controls }]}>
-          {compact && <Artwork size={94} radius={10} artwork={track?.album?.artwork} focusEffect={false} />}
+        {showCaption && <Animated.View style={[styles.compact, { top: captionTop, transform: [{ translateY: captionOffset }], opacity: compact || !visual ? 1 : controls }]}>
+          {compact && <Artwork size={compactSize} radius={10} artwork={track?.album?.artwork} focusEffect={false} />}
           <Caption track={track} artist={artist} small />
         </Animated.View>}
         {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : styles.soloLyrics]}>
@@ -186,17 +191,17 @@ function useIdleShift(idle: boolean) {
 }
 
 // Lay out the focus target at its destination immediately, then slide the cover into place.
-function useAlbumOffset(left: number, animate: boolean) {
+function useArtworkOffset(position: number, animate: boolean) {
   const previous = useRef<number | undefined>(undefined);
   const offset = useRef(new Animated.Value(0)).current;
   useLayoutEffect(() => {
     const from = previous.current;
-    previous.current = animate ? left : undefined;
-    offset.setValue(animate && from !== undefined ? from - left : 0);
-    if (animate && from !== undefined && from !== left) {
+    previous.current = animate ? position : undefined;
+    offset.setValue(animate && from !== undefined ? from - position : 0);
+    if (animate && from !== undefined && from !== position) {
       Animated.timing(offset, { toValue: 0, duration: 300, useNativeDriver: true }).start();
     }
-  }, [left, animate, offset]);
+  }, [position, animate, offset]);
   return offset;
 }
 
@@ -245,7 +250,7 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   title: { ...type.title3, fontSize: 42, letterSpacing: -0.8, color: ink.text, flexShrink: 1 },
   artist: { ...type.body, fontSize: 31, color: ink.muted },
-  compact: { position: 'absolute', left: tv.gutter, top: 712, width: paneWidth, height: 94, flexDirection: 'row', alignItems: 'center', gap: 22 },
+  compact: { position: 'absolute', left: tv.gutter, width: paneWidth, height: compactSize, flexDirection: 'row', alignItems: 'center', gap: 22 },
   smallWords: { flex: 1, gap: 4 },
   smallTitle: { fontSize: 34 },
   smallArtist: { fontSize: 26 },

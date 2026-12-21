@@ -207,6 +207,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       ref={root} tabIndex={leanBack ? -1 : undefined} aria-label={leanBack ? 'Full screen player' : undefined}
       data-lean-back={leanBack ? '' : undefined} data-idle={idle || undefined}
       data-no-cover={display.artwork === 'hidden' || undefined}
+      data-compact-cover={display.artwork === 'corner' || undefined}
       className="now-playing-surface flex min-h-0 flex-1 flex-col text-foreground outline-none" style={onArtwork}
       onKeyDown={leanBack ? onKeyDown : undefined}
       onKeyDownCapture={leanBack ? onKeyDownCapture : undefined}
