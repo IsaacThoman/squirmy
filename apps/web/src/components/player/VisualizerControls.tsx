@@ -11,7 +11,7 @@ export function ArtworkMenu({ display, onMenuChange }: {
   return (
     <DropdownMenu
       align="end" onOpenChange={onMenuChange}
-      trigger={<IconButton label="Album artwork" shape="round" size="lg" className="size-11 text-foreground"><Image /></IconButton>}
+      trigger={<IconButton label="Album artwork" className="text-foreground max-md:size-11 pointer-coarse:size-11"><Image /></IconButton>}
       entries={[
         { kind: 'label', label: 'Album artwork' },
         { label: 'Hidden', checked: artwork === 'hidden', onSelect: () => saveArt('hidden') },

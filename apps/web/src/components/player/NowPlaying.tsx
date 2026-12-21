@@ -236,7 +236,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
           {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
         </div>
         <div className="flex min-w-0 items-center gap-1">
-          <IconButton label={visual ? 'Hide visualizer' : 'Show visualizer'} aria-keyshortcuts="V" pressed={visual} onClick={display.toggle} shape="round" size="lg" className="size-11 text-foreground"><AudioWaveform /></IconButton>
+          <IconButton label={visual ? 'Hide visualizer' : 'Show visualizer'} aria-keyshortcuts="V" pressed={visual} onClick={display.toggle} className="text-foreground max-md:size-11 pointer-coarse:size-11"><AudioWaveform /></IconButton>
           <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
           <IconButton label={leanBack ? 'Exit full screen' : 'Full screen'} aria-keyshortcuts="F" onClick={leanBack ? onLeaveLeanBack : onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11">{leanBack ? <Minimize2 /> : <Maximize2 />}</IconButton>
           {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}

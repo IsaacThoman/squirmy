@@ -75,7 +75,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
       </div>
       <div data-own-keys="" onKeyDown={onRowKeyDown} className="now-playing-toolbar flex h-14 shrink-0 items-center justify-end gap-2 px-4">
         <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
-        <IconButton label="Exit full screen" className="size-11" onClick={onExit}><Minimize2 /></IconButton>
+        <IconButton label="Exit full screen" className="text-foreground max-md:size-11 pointer-coarse:size-11" onClick={onExit}><Minimize2 /></IconButton>
       </div>
       <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} guest lines={lines} centered={centered} player={player} open pane={pane} artwork={artwork} onClose={onExit} />
       <div className="now-playing-controls mx-auto w-full max-w-3xl shrink-0 px-6 pb-6">
