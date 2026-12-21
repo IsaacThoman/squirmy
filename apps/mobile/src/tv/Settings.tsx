@@ -1,3 +1,4 @@
+import { visualizerScene } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import Constants from 'expo-constants';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -31,12 +32,13 @@ import {
 } from './settingsModel';
 import { colors, tv, type } from './theme';
 import { nativeVisualizer } from '../../modules/audio-engine';
-import { setVisualizerSettings, useVisualizerSettings } from '../player/visualizerSettings';
+import { setVisualizerSettings, useVisualizerSettings, visualizerOptions } from '../player/visualizerSettings';
 import { idleReturnLabel, idleReturnNote, idleReturnOptions, useIdleReturnSetting } from './idleReturn';
 import { TabRoot } from './Sidebar';
 
 /** What the screen says about scrobbling, as the TV can't open the services' sign-in pages. */
 const connectElsewhere = 'Connect ListenBrainz or Last.fm in Squirmy on your iPhone or iPad, or in the web app. Once connected, what you play on Apple TV is sent too.';
+const visualizerNote = 'Choose the scene for the visualizer and the Now Playing background on this Apple TV.';
 
 /**
  * The system's Settings layout: the app's mark on the left with a word about the focused row
@@ -218,8 +220,12 @@ export function TvSettingsScreen() {
     <Section title="Now Playing">
       <Row title={idleReturnLabel} value={optionLabel(idleReturnOptions, idleReturn)} chevron note={idleReturnNote} onNote={setNote}
         onPress={() => open('idleReturn')} />
-      {nativeVisualizer() && <Row title="Liquid Background" value={onOff(visualizer.backdrop)} note="Move the cover colors with the music on Now Playing." onNote={setNote}
-        onPress={() => setVisualizerSettings({ backdrop: !visualizer.backdrop })} />}
+      {nativeVisualizer() && <>
+        <Row title="Visualizer Scene" value={optionLabel(visualizerOptions, visualizer.scene)} chevron note={visualizerNote} onNote={setNote}
+          onPress={() => open('visualizer')} />
+        <Row title="Visualizer Background" value={onOff(visualizer.backdrop)} note="Show the scene behind the player in Now Playing." onNote={setNote}
+          onPress={() => setVisualizerSettings({ backdrop: !visualizer.backdrop })} />
+      </>}
     </Section>
 
     <Section title="Storage">
@@ -340,9 +346,7 @@ function TvCacheLimitScreen() {
 }
 
 /**
- * A list of choices for a setting of this Apple TV's own: the equalizer's presets (the TV has
- * no band editor), the crossfade's length, or how long before Now Playing comes back. Choosing
- * one applies it at once and goes back.
+ * A list of choices for a setting of this Apple TV's own. Choosing one applies it at once and goes back.
  */
 function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
   const router = useRouter();
@@ -350,7 +354,11 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
   const profiles = useUserSettings().data?.equalizerProfiles;
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   const [idleReturn, setIdleReturn] = useIdleReturnSetting();
-  const spec = choice === 'idleReturn' ? {
+  const { scene } = useVisualizerSettings();
+  const spec = choice === 'visualizer' ? {
+    title: 'Visualizer Scene', note: visualizerNote, current: scene, options: visualizerOptions,
+    choose: (value: string) => setVisualizerSettings({ scene: visualizerScene(value).id }),
+  } : choice === 'idleReturn' ? {
     title: idleReturnLabel, note: idleReturnNote, current: String(idleReturn),
     options: idleReturnOptions.map(option => ({ value: String(option.value), label: option.label })),
     choose: (value: string) => setIdleReturn(Number(value)),

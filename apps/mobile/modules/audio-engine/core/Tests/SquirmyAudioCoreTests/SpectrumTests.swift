@@ -105,6 +105,86 @@ final class SpectrumTests: XCTestCase {
     XCTAssertNotNil(meter.levels(at: 1))
   }
 
+  func testVisualizerOnlyCombinesAdjacentBandsForRemoteListeners() throws {
+    var local = VisualizerFrame()
+    local.bands[0] = 0.7
+    local.bands[1] = 0.2
+    local.bands[62] = 0.3
+    local.bands[63] = 0.9
+    let remote = try XCTUnwrap(VisualizerFrame(remote: local.summary))
+    XCTAssertEqual(Array(remote.bands.prefix(2)), [0.7, 0.7])
+    XCTAssertEqual(Array(remote.bands.suffix(2)), [0.9, 0.9])
+    XCTAssertEqual(local.bands[1], 0.2)
+    XCTAssertEqual(local.bands[62], 0.3)
+  }
+
+  func testVisualizerEasesOnlyContinuousAudio() {
+    var previous = [Float](repeating: 0, count: 288)
+    previous[7] = 2
+    previous[29] = 1
+    previous[26] = 1
+    previous[95] = 1
+    var u = [Float](repeating: 1, count: 288)
+    u[2] = 0.05
+    u[26] = 0
+    u[95] = 0
+    let raw = u
+    smoothVisualizerAudio(&u, previous: previous)
+    XCTAssertEqual(u[20], 0.864665, accuracy: 0.00001)
+    XCTAssertEqual(u[26], 0.659241, accuracy: 0.00001)
+    XCTAssertEqual(u[7], 2.054042, accuracy: 0.00001)
+    XCTAssertEqual(u[32], 0.984496, accuracy: 0.00001)
+    XCTAssertEqual(u[95], 0.555306, accuracy: 0.00001)
+    XCTAssertEqual(u[96], 0.437799, accuracy: 0.00001)
+    XCTAssertEqual(u[160], 0.111556, accuracy: 0.00001)
+    XCTAssertEqual(u[224], 0.015256, accuracy: 0.00001)
+    XCTAssertEqual(u[27...31], raw[27...31])
+
+    // The next frame uses the last displayed trails, regardless of scratch contents.
+    var next = raw
+    next[2] = 0.1
+    next[32] = 0
+    smoothVisualizerAudio(&next, previous: u)
+    XCTAssertEqual(next[224], 0.041482, accuracy: 0.00001)
+  }
+
+  func testVisualizerKeepsMotionButRefreshesLevelsWhenRedrawnAtTheSamePosition() {
+    var previous = [Float](repeating: 0, count: 288)
+    previous[2] = 15
+    previous[7] = 4.25
+    previous[29] = 2
+    var u = previous
+    u[3] = 1
+    u[7] = 0
+    u[32] = 0.7
+    smoothVisualizerAudio(&u, previous: previous)
+    XCTAssertEqual(u[7], previous[7])
+    for row in 0...3 { XCTAssertEqual(u[32 + 64 * row], 0.7) }
+  }
+
+  func testVisualizerSeedsEveryTrailOnFirstFrameLiquidSwitchAndSeek() {
+    let cases: [(Float?, Float, Float)] = [
+      (nil, 1, 0.05), (0, 0, 0.05), (1, 2, 0.05), (1, 2, 0), (0, 0, 0), (1, 1, -0.1), (1, 1, 0.3)
+    ]
+    for (lastScene, scene, dt) in cases {
+      var previous = [Float](repeating: 0, count: 288)
+      previous[7] = 2
+      previous[29] = lastScene ?? 1
+      var u = [Float](repeating: 0, count: 288)
+      u[29] = scene
+      u[2] = dt
+      u[20] = 1
+      for i in 0..<64 { u[32 + i] = Float(i) / 64 }
+      smoothVisualizerAudio(&u, previous: lastScene == nil ? nil : previous)
+      XCTAssertEqual(u[7], 0)
+      XCTAssertEqual(u[20], 1)
+      for row in 1...3 {
+        let start = 32 + row * 64
+        XCTAssertEqual(u[start..<(start + 64)], u[32..<96])
+      }
+    }
+  }
+
   // MARK: - Motion, as the web app's tests
 
   private func run(_ motion: inout PlayingBarsMotion, _ levelsDb: [Float], seconds: Double) -> [Float] {

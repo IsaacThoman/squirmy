@@ -1,3 +1,4 @@
+import { VISUALIZER_SCENES, visualizerScene } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { useRouter, type Href } from 'expo-router';
 import { memo } from 'react';
@@ -13,6 +14,7 @@ import { ink } from './ink';
 import { showingLyrics, showingVisualizer, type Panel, type PanelButton } from './model';
 import { nativeVisualizer } from '../../../modules/audio-engine';
 import { PLAYBACK_SPEEDS } from '../../player/speed';
+import { setVisualizerSettings, useVisualizerSettings } from '../../player/visualizerSettings';
 
 type ModesProps = {
   track: TrackSummary | undefined;
@@ -93,6 +95,7 @@ type PanelsProps = {
 export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhere, awake }: PanelsProps) {
   const router = useRouter();
   return <View style={styles.panels}>
+    {showingVisualizer(panel) && <SceneMenu />}
     <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" selected={elsewhere}
       onPress={() => { if (awake()) router.push('/devices' as Href); }} />
     <View style={styles.gap} />
@@ -105,11 +108,24 @@ export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhe
   </View>;
 });
 
+function SceneMenu() {
+  const { scene } = useVisualizerSettings();
+  const current = visualizerScene(scene);
+  return <View style={styles.scene}>
+    <SystemButton icon="sparkles" label={current.name} accessibilityLabel={`Visualizer scene, ${current.name}`}
+      menu={{
+        actions: VISUALIZER_SCENES.map(({ id, name }) => ({ id, title: name, checked: id === scene })),
+        onAction: id => setVisualizerSettings({ scene: visualizerScene(id).id }),
+      }} />
+  </View>;
+}
+
 const styles = StyleSheet.create({
   modes: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingRight: tv.gutter, height: 70 },
   sleep: { flexDirection: 'row', alignItems: 'center', gap: 10, marginRight: 8 },
   sleepLeading: { marginLeft: tv.gutter, marginRight: 'auto' },
   sleepText: { ...type.caption, color: ink.muted, fontVariant: ['tabular-nums'] },
   panels: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
+  scene: { marginRight: 'auto' },
   gap: { width: 12 },
 });

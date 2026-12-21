@@ -33,6 +33,41 @@ struct VisualizerFrame {
   }
 }
 
+/// Filter only the displayed audio. Each trail follows the new row before it,
+/// with twice the response time, so the GPU never needs a feedback texture.
+func smoothVisualizerAudio(_ u: inout [Float], previous: [Float]?) {
+  let dt = u[2] - (previous?[2] ?? u[2])
+  let sameScene = u[29] > 0 && u[29] == previous?[29]
+  guard let previous, sameScene, dt > 0, dt <= 0.25 else {
+    // A paused redraw can change the shade or levels without moving the scene.
+    u[7] = sameScene && dt == 0 ? (previous?[7] ?? 0) : 0
+    for i in 96..<288 { u[i] = u[i - 64] }
+    return
+  }
+  let attack = exp(-dt / 0.025)
+  let release = exp(-dt / 0.12)
+  for i in 20..<27 {
+    let value = u[i]
+    u[i] = value + (previous[i] - value) * (value > previous[i] ? attack : release)
+  }
+  u[7] = previous[7] + dt * (0.75 * u[21] + 0.5 * u[24])
+
+  let rise = exp(-dt / 0.012)
+  let fall = exp(-dt / 0.085)
+  let medium = exp(-dt / 0.17)
+  let slow = exp(-dt / 0.34)
+  for i in 32..<96 {
+    let value = u[i]
+    let live = value + (previous[i] - value) * (value > previous[i] ? rise : fall)
+    let first = live + (previous[i + 64] - live) * fall
+    let second = first + (previous[i + 128] - first) * medium
+    u[i] = live
+    u[i + 64] = first
+    u[i + 128] = second
+    u[i + 192] = second + (previous[i + 192] - second) * slow
+  }
+}
+
 /// Lives on the feed queue. Reuse the playing bars' FFT and keep only the latest 256 stereo
 /// pairs of each step for the stereo summary. The circular buffer wraps at every step boundary.
 final class VisualizerAnalyzer {

@@ -22,6 +22,7 @@ internal class VisualizerScene : Record {
   @Field val playing = false
   @Field val remote = false
   @Field val keepAwake = false
+  @Field val sceneIndex = 0
   @Field val palette: List<Double> = emptyList()
   @Field val dim = 0.0
   @Field val anchorMs = 0.0
@@ -34,23 +35,40 @@ internal class VisualizerScene : Record {
   @Field val beatOffsetMs = 0.0
   @Field val syncOffsetMs = 0.0
 
-  fun uniforms(position: Double, motion: VisualizerMotion): FloatArray {
+  fun uniforms(position: Double, motion: VisualizerMotion, frame: VisualizerFrame): FloatArray {
     val section = when {
       position < introEndMs -> 0f
       outroStartMs > 0 && position >= outroStartMs -> 2f
       else -> 1f
     }
-    val u = floatArrayOf(
-      0f, 0f, (position / 1000).toFloat(), dim.toFloat(),
-      0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
-      0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
-      motion.sub, motion.bass, motion.mid, motion.high,
-      motion.onset, motion.centroid, motion.vocal, energy.toFloat(),
-      section, motion.width, motion.beatPulse, motion.flowPhase
-    )
+    val u = FloatArray(288)
+    u[2] = (position / 1000).toFloat()
+    u[3] = dim.toFloat()
     if (palette.size == 12) {
       for (i in palette.indices) u[4 + i + i / 3] = palette[i].toFloat()
+    } else {
+      for (i in 4 until 20 step 4) {
+        u[i] = 0.3f
+        u[i + 1] = 0.4f
+        u[i + 2] = 0.8f
+      }
     }
+    u[11] = motion.width
+    u[15] = motion.beatPulse
+    u[19] = motion.flowPhase
+    // Liquid uses the beat-aware envelopes. The other scenes smooth raw levels with their trails.
+    val liquid = sceneIndex == 0
+    u[20] = if (liquid) motion.sub else frame.sub
+    u[21] = if (liquid) motion.bass else frame.bass
+    u[22] = if (liquid) motion.mid else frame.mid
+    u[23] = if (liquid) motion.high else frame.high
+    u[24] = if (liquid) motion.onset else frame.onset
+    u[25] = if (liquid) motion.centroid else frame.centroid
+    u[26] = if (liquid) motion.vocal else frame.vocal
+    u[27] = energy.toFloat()
+    u[28] = section
+    u[29] = sceneIndex.toFloat()
+    frame.bands.copyInto(u, destinationOffset = 32)
     return u
   }
 }

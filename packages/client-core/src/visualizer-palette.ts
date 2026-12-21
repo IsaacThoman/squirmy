@@ -1,7 +1,7 @@
 import type { Artwork } from '@squirmy/contracts'
 import { decodeThumbhash, linearToOklab, linearToSrgb, oklabToLinear, srgbToLinear } from './cover-art.js'
 
-/** Four vivid sRGB accents (0–1) for Liquid, derived from the current cover. */
+/** Four vivid sRGB accents (0–1) for the visualizers, derived from the current cover. */
 export function visualizerPalette(artwork?: Pick<Artwork, 'thumbhash' | 'color'> | null): number[] {
   const pixels = artwork?.thumbhash && decodeThumbhash(artwork.thumbhash)
   const image = pixels && pixels.w > 0 && pixels.h > 0 ? pixels : null

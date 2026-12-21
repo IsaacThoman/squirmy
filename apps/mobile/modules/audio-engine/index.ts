@@ -180,6 +180,7 @@ export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {
 
 export type VisualizerProps = {
   style?: StyleProp<ViewStyle>;
+  sceneIndex: number;
   /** Four RGB triples, 0 to 1. */
   palette: number[];
   dim: number;
@@ -205,7 +206,7 @@ let visualizer: ComponentType<VisualizerProps> | null | undefined;
 
 /** The player sends a clock anchor and palette. The GPU view reads the local meter on its own. */
 export function nativeVisualizer(): ComponentType<VisualizerProps> | null {
-  // Only Apple TV offers Liquid. Phones can still supply levels to a remote viewer.
+  // Only Apple TV offers visualizers. Phones can still supply levels to a remote viewer.
   if (!Platform.isTV) return null;
   if (visualizer === undefined) {
     try {

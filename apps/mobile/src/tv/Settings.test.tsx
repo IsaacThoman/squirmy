@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/react';
+import { VISUALIZER_SCENES } from '@squirmy/client-core';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MenuAction } from './Menu';
 
 const mocks = vi.hoisted(() => ({
+  choice: 'equalizer',
   disconnect: vi.fn(),
   switchProfile: vi.fn(),
   profiles: vi.fn((): unknown[] => []),
@@ -32,7 +34,7 @@ vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '1.0.0' }, platform: { ios: { buildNumber: '1' } } } }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn(), canGoBack: () => true }),
-  useLocalSearchParams: () => ({ choice: 'equalizer' }),
+  useLocalSearchParams: () => ({ choice: mocks.choice }),
 }));
 vi.mock('../BrandMark', () => ({ BrandMark: () => null }));
 vi.mock('../ui', () => ({ Icon: () => null }));
@@ -99,7 +101,7 @@ vi.mock('../player/engine/output', () => ({
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
 vi.mock('../../modules/audio-engine', () => ({ nativeVisualizer: () => true }));
-vi.mock('../player/visualizerSettings', () => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: vi.fn() }) }));
 vi.mock('./idleReturn', () => ({
   idleReturnLabel: 'Return to Now Playing',
   idleReturnNote: '',
@@ -144,6 +146,7 @@ describe('TV Settings', () => {
     mocks.disconnect.mockClear();
     mocks.switchProfile.mockClear();
     mocks.profiles.mockReset();
+    mocks.choice = 'equalizer';
   });
 
   it('only mentions other profiles on Sign Out when there are any', () => {
@@ -187,5 +190,16 @@ describe('TV Settings', () => {
   it('checks the fallback preset after the selected equalizer profile is deleted', () => {
     const view = render(createElement(TvSettingsChoiceScreen));
     expect(view.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('selects a scene for this Apple TV without waiting for account settings', () => {
+    mocks.choice = 'visualizer';
+    const view = render(createElement(TvSettingsChoiceScreen));
+    expect(view.getByRole('button', { name: 'Liquid' }).getAttribute('aria-pressed')).toBe('true');
+    const next = VISUALIZER_SCENES[1]!;
+    fireEvent.click(view.getByRole('button', { name: next.name }));
+    view.rerender(createElement(TvSettingsScreen));
+    expect(view.getByRole('button', { name: `Visualizer Scene, ${next.name}` })).toBeDefined();
+    expect(view.getByRole('button', { name: 'Visualizer Background, Off' })).toBeDefined();
   });
 });

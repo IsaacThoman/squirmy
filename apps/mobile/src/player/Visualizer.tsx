@@ -1,4 +1,4 @@
-import { visualizerEnvelopeUrl, visualizerPalette } from '@squirmy/client-core';
+import { visualizerEnvelopeUrl, visualizerPalette, visualizerScene } from '@squirmy/client-core';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -49,7 +49,7 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Pr
   const { socket } = useRealtime();
   const { state: account } = useAccount();
   const runtime = useSessionRuntime();
-  const { syncOffsetMs } = useVisualizerSettings();
+  const { scene, syncOffsetMs } = useVisualizerSettings();
   const { remote } = usePlaybackOutput();
   const track = useCurrentTrack();
   const artwork = useArtworkPreview(track?.album?.artwork);
@@ -131,7 +131,7 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Pr
   if (!Surface || !active) return null;
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     <Surface style={StyleSheet.absoluteFill} dim={dim} remote={remote} playing={playing} keepAwake={!backdrop}
-      palette={palette} positionMs={clock.positionMs} anchorMs={clock.at} rate={clock.rate}
+      sceneIndex={visualizerScene(scene).index} palette={palette} positionMs={clock.positionMs} anchorMs={clock.at} rate={clock.rate}
       energy={sonic?.energy ?? 0.5}
       introEndMs={timing?.introEndMs ?? 0} outroStartMs={timing?.outroStartMs ?? 0}
       bpm={timing?.bpm ?? sonic?.bpm ?? 0} beatOffsetMs={timing?.beatOffsetMs ?? 0}

@@ -35,6 +35,7 @@ final class VisualizerRenderer {
   private let pipeline: VisualizerPipeline
   private let queue: MTLCommandQueue
   private let available = DispatchSemaphore(value: 3)
+  private var previous: [Float]?
 
   init?(_ pipeline: VisualizerPipeline) {
     self.pipeline = pipeline
@@ -42,7 +43,7 @@ final class VisualizerRenderer {
     self.queue = queue
   }
 
-  func draw(drawable: CAMetalDrawable, uniforms: [Float]) {
+  func draw(drawable: CAMetalDrawable, uniforms u: inout [Float]) {
     guard let command = queue.makeCommandBuffer(),
           available.wait(timeout: .now()) == .success else { return }
     let pass = MTLRenderPassDescriptor()
@@ -51,9 +52,9 @@ final class VisualizerRenderer {
     pass.colorAttachments[0].storeAction = .store
     guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { available.signal(); return }
 
-    var u = uniforms
     u[0] = Float(drawable.texture.width)
     u[1] = Float(drawable.texture.height)
+    smoothVisualizerAudio(&u, previous: previous)
     encoder.setRenderPipelineState(pipeline.state)
     encoder.setFragmentBytes(u, length: u.count * MemoryLayout<Float>.stride, index: 0)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -61,5 +62,6 @@ final class VisualizerRenderer {
     command.addCompletedHandler { [available] _ in available.signal() }
     command.present(drawable)
     command.commit()
+    previous = u
   }
 }

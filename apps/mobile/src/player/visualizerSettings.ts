@@ -1,8 +1,11 @@
+import { VISUALIZER_SCENES, visualizerScene, type VisualizerSceneId } from '@squirmy/client-core';
 import { useSyncExternalStore } from 'react';
 import { accountItem } from '../data/accountStorage';
 
-type Settings = { backdrop: boolean; landscape: boolean; syncOffsetMs: number };
-const item = accountItem<Settings>('visualizer', 'device');
+export const visualizerOptions = VISUALIZER_SCENES.map(({ id, name }) => ({ value: id, label: name }));
+
+type Settings = { scene: VisualizerSceneId; backdrop: boolean; landscape: boolean; syncOffsetMs: number };
+const item = accountItem<Partial<Settings>>('visualizer', 'device');
 const listeners = new Set<() => void>();
 let settings: Settings | undefined;
 
@@ -16,6 +19,7 @@ function current(): Settings {
   if (!settings) {
     const saved = item.read();
     settings = {
+      scene: visualizerScene(saved?.scene).id,
       backdrop: saved?.backdrop === true,
       landscape: saved?.landscape === true,
       syncOffsetMs: clampOffset(saved?.syncOffsetMs),
@@ -38,8 +42,8 @@ export function setVisualizerSettings(patch: Partial<Settings>) {
   const next = { ...current(), ...patch };
   next.syncOffsetMs = clampOffset(next.syncOffsetMs);
   settings = next;
-  const stored: Partial<Settings> = { backdrop: next.backdrop, landscape: next.landscape };
+  const stored: Partial<Settings> = { scene: next.scene, backdrop: next.backdrop, landscape: next.landscape };
   if (next.syncOffsetMs !== 0) stored.syncOffsetMs = next.syncOffsetMs;
-  item.writeAsync(stored as Settings);
+  item.writeAsync(stored);
   for (const listener of listeners) listener();
 }

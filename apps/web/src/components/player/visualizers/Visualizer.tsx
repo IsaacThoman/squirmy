@@ -23,11 +23,12 @@ import {
 import { useRealtime } from '@/realtime/realtime-context'
 import { useVisualizerSyncOffset } from '../use-visualizer-preference'
 import type { createRenderer } from './gpu'
+import type { SceneInput } from './scene'
 
-type Props = { dim?: number; guest?: GuestPlayer }
+type Props = { scene: number; dim?: number; guest?: GuestPlayer }
 type Renderer = ReturnType<typeof createRenderer>
 
-export function Visualizer({ dim = 0, guest }: Props) {
+export function Visualizer({ scene, dim = 0, guest }: Props) {
   const player = useContext(PlayerContext)
   const clock = useContext(PositionContext)
   const visible = useContext(PlaybackVisibilityContext)
@@ -248,6 +249,7 @@ export function Visualizer({ dim = 0, guest }: Props) {
       try {
         renderer.resize(width, height)
         let position = clock.get()
+        let input: SceneInput = frame
         if (remote) {
           const playhead = visClock.positionAt(now)
           if (playhead.entryId === entryId) position = playhead.positionMs
@@ -257,15 +259,13 @@ export function Visualizer({ dim = 0, guest }: Props) {
               const outgoing = peekVisualizerEnvelope(`file:${playhead.crossfade.fileId}`)
               outgoing?.blendInto(playhead.crossfade.positionMs, playhead.crossfade.mix, sample, scratch)
             }
-            motion.step(sample, dt, position, bpm, beatOffsetMs)
-          } else {
-            motion.step(frame, dt, position, bpm, beatOffsetMs)
+            input = sample
           }
         } else {
-          const local = tap.current?.read(dt) ?? frame
-          motion.step(local, dt, position, bpm, beatOffsetMs)
+          input = tap.current?.read(dt) ?? frame
         }
-        renderer.draw(dim, position, song, motion)
+        motion.step(input, dt, position, bpm, beatOffsetMs)
+        renderer.draw(scene, dim, position, song, input, motion)
         if (playing) id = win.requestAnimationFrame(draw)
       } catch {
         setFailed(true)
@@ -277,11 +277,11 @@ export function Visualizer({ dim = 0, guest }: Props) {
       win.cancelAnimationFrame(id)
       unsubscribe?.()
     }
-  }, [renderer, enabled, playing, remote, entryId, timing, sonic, palette, clock, visClock, motion, sample, scratch, dim, width, height, frame])
+  }, [renderer, enabled, playing, remote, entryId, timing, sonic, palette, clock, visClock, motion, sample, scratch, scene, dim, width, height, frame])
 
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 size-full" style={{ background: 'radial-gradient(ellipse at 50% 40%, ' + (artwork?.color || '#513674') + ', #080810)' }}>
-      <canvas ref={canvas} data-visualizer={0} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
+      <canvas ref={canvas} data-visualizer={scene} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
       {failed && <span className="absolute inset-x-0 top-1/3 text-center text-sm text-white">Visualizer unavailable · WebGL 2 required</span>}
     </div>
   )

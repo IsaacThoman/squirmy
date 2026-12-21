@@ -27,7 +27,7 @@ import {
   outputButtonTapLabel, setOutputButtonActions, useOutputButtonActions,
 } from '../player/outputButtonActions';
 import { nativeVisualizer } from '../../modules/audio-engine';
-import { setVisualizerSettings, useVisualizerSettings } from '../player/visualizerSettings';
+import { setVisualizerSettings, useVisualizerSettings, visualizerOptions } from '../player/visualizerSettings';
 import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
@@ -325,8 +325,9 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
       </Toggle>
     </Section>
     {nativeVisualizer() && <Section title="Visualizer" footer={<Footer>Tap the waveform in Now Playing to open the visualizer. With Landscape on, turning your device sideways opens it automatically.</Footer>}>
+      <SheetPickerRow label="Scene" value={visualizer.scene} options={visualizerOptions} onChange={scene => setVisualizerSettings({ scene })} />
       <Toggle isOn={visualizer.backdrop} onIsOnChange={backdrop => setVisualizerSettings({ backdrop })} modifiers={toggle}>
-        <Text>Liquid Background</Text>
+        <Text>Visualizer Background</Text>
       </Toggle>
       <Toggle isOn={visualizer.landscape} onIsOnChange={landscape => setVisualizerSettings({ landscape })} modifiers={toggle}>
         <Text>Landscape</Text>

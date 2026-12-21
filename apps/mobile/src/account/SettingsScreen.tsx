@@ -6,10 +6,10 @@ import { crossfadeOptions } from '../player/engine/crossfade';
 import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting } from '../player/engine/output';
 import { nativeVisualizer } from '../../modules/audio-engine';
-import { setVisualizerSettings, useVisualizerSettings } from '../player/visualizerSettings';
+import { setVisualizerSettings, useVisualizerSettings, visualizerOptions } from '../player/visualizerSettings';
 import { setShowTransportModes, useShowTransportModes } from '../player/transportModes';
 import { useAccount } from './AccountProvider';
-import { ActionItem, NavigationItem, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
+import { ActionItem, ChoiceItem, NavigationItem, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
 import { normalizationSummary, privacySummary, scrobblingSummary, streamingQualitySummary, useSettingsScreen } from './settings';
 
 /**
@@ -61,7 +61,9 @@ export function SettingsScreen() {
     <SettingsSection title="Now Playing">
       <SwitchItem headline="Show shuffle and repeat" icon="shuffle" supporting="On Now Playing beside previous and next"
         value={showTransportModes} onChange={setShowTransportModes} />
-      {visualizerAvailable && <SwitchItem headline="Liquid background" icon="sparkles" supporting="Move the cover colors with the music"
+      {visualizerAvailable && <ChoiceItem headline="Visualizer scene" value={visualizer.scene} options={visualizerOptions}
+        onChange={scene => setVisualizerSettings({ scene })} />}
+      {visualizerAvailable && <SwitchItem headline="Visualizer background" icon="sparkles" supporting="Show the scene behind the player"
         value={visualizer.backdrop} onChange={backdrop => setVisualizerSettings({ backdrop })} />}
       {visualizerAvailable && <SwitchItem headline="Landscape visualizer" icon="waveform" supporting="Open the visualizer when you turn your device sideways"
         value={visualizer.landscape} onChange={landscape => setVisualizerSettings({ landscape })} />}

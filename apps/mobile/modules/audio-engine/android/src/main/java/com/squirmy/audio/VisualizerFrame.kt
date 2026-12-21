@@ -1,6 +1,7 @@
 package com.squirmy.audio
 
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -54,6 +55,40 @@ internal class VisualizerFrame {
         centroid = values[39].toFloat()
       }
     }
+  }
+}
+
+/** Each display-only trail follows the new row before it, with twice the response time. */
+internal fun smoothVisualizerAudio(u: FloatArray, previous: FloatArray?) {
+  val dt = if (previous == null) 0f else u[2] - previous[2]
+  val sameScene = previous != null && u[29] > 0f && u[29] == previous[29]
+  if (!sameScene || !(dt > 0f && dt <= 0.25f)) {
+    // A paused redraw can change the shade or levels without moving the scene.
+    u[7] = if (sameScene && dt == 0f) previous[7] else 0f
+    for (i in 96 until 288) u[i] = u[i - 64]
+    return
+  }
+  val attack = exp(-dt / 0.025f)
+  val release = exp(-dt / 0.12f)
+  for (i in 20 until 27) {
+    val value = u[i]
+    u[i] = value + (previous[i] - value) * (if (value > previous[i]) attack else release)
+  }
+  u[7] = previous[7] + dt * (0.75f * u[21] + 0.5f * u[24])
+
+  val rise = exp(-dt / 0.012f)
+  val fall = exp(-dt / 0.085f)
+  val medium = exp(-dt / 0.17f)
+  val slow = exp(-dt / 0.34f)
+  for (i in 32 until 96) {
+    val value = u[i]
+    val live = value + (previous[i] - value) * (if (value > previous[i]) rise else fall)
+    val first = live + (previous[i + 64] - live) * fall
+    val second = first + (previous[i + 128] - first) * medium
+    u[i] = live
+    u[i + 64] = first
+    u[i + 128] = second
+    u[i + 192] = second + (previous[i + 192] - second) * slow
   }
 }
 

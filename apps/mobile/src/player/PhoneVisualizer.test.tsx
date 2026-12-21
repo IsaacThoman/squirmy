@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { VISUALIZER_SCENES } from '@squirmy/client-core';
 import type { ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 import { act, fireEvent, render } from '../../test/render';
@@ -13,9 +14,10 @@ const state = vi.hoisted(() => ({
   next: vi.fn(),
   playPause: vi.fn(),
   writeAsync: vi.fn(),
+  announce: vi.fn(),
   onShow: () => {},
 }));
-vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ mode: 5, landscape: 'wrong' }), writeAsync: state.writeAsync }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ scene: 'retired', mode: 5, landscape: 'wrong' }), writeAsync: state.writeAsync }) }));
 vi.mock('../playback', () => ({
   useAppActive: () => state.active,
   useCurrentEntryId: () => 'song',
@@ -48,12 +50,14 @@ vi.doMock('react-native', () => {
   };
 });
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
+vi.mock('expo-haptics', () => ({ selectionAsync: async () => {} }));
+vi.mock('../inlineFeedback', () => ({ announce: state.announce }));
 vi.mock('expo-router', () => ({ useSegments: () => [state.segment] }));
 vi.mock('../../modules/audio-engine', () => ({ nativeVisualizer: () => true }));
 vi.mock('./visibility', () => ({ usePlayerSettled: () => state.settled }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('./Visualizer', () => ({
-  Visualizer: ({ backdrop }: { backdrop: boolean }) => <span>{backdrop ? 'backdrop' : 'Liquid'}</span>,
+  Visualizer: ({ backdrop }: { backdrop: boolean }) => <span>{backdrop ? 'backdrop' : 'full screen'}</span>,
 }));
 vi.mock('./useTrackLyrics', () => ({ useTrackLyrics: () => ({
   data: { lines: [{ text: 'Come along', startMs: 0, words: [{ text: 'Come ' }, { text: 'along' }] }] },
@@ -78,10 +82,22 @@ it('mounts only when open and uncovered, ignores old modes and layers timed word
   act(state.onShow);
   expect(view.getByText('Bar hidden')).toBeTruthy();
   expect(view.queryByText('backdrop')).toBeNull();
+  expect(view.getByText('full screen')).toBeTruthy();
   expect(view.getByText('Liquid')).toBeTruthy();
-  expect(view.queryByLabelText(/^(Previous|Next) visualizer$/)).toBeNull();
-  expect(state.writeAsync).toHaveBeenLastCalledWith({ backdrop: true, landscape: false });
+  expect(state.writeAsync).toHaveBeenLastCalledWith({ scene: 'liquid', backdrop: true, landscape: false });
+  fireEvent.click(view.getByLabelText('Previous visualizer'));
+  const last = VISUALIZER_SCENES.at(-1)!;
+  expect(view.getByText(last.name)).toBeTruthy();
+  expect(state.announce).toHaveBeenCalledWith(last.name);
+  expect(state.writeAsync).toHaveBeenLastCalledWith({ scene: last.id, backdrop: true, landscape: false });
   fireEvent.click(view.getByLabelText('Show lyrics'));
+  for (const scene of VISUALIZER_SCENES) {
+    fireEvent.click(view.getByLabelText('Next visualizer'));
+    expect(view.getByText(scene.name)).toBeTruthy();
+    expect(state.writeAsync).toHaveBeenLastCalledWith({ scene: scene.id, backdrop: true, landscape: false });
+  }
+  expect(state.next).not.toHaveBeenCalled();
+  expect(state.previous).not.toHaveBeenCalled();
   expect(view.getByText('along')).toBeTruthy();
   fireEvent.click(view.getByLabelText('Pause'));
   expect(state.playPause).toHaveBeenCalledOnce();

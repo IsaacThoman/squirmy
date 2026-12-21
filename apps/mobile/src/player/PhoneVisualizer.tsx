@@ -1,3 +1,4 @@
+import { VISUALIZER_SCENES, visualizerScene } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSegments } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -6,13 +7,16 @@ import { SensorType, useAnimatedReaction, useAnimatedSensor, useReducedMotion } 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { nativeVisualizer } from '../../modules/audio-engine';
+import { announce } from '../inlineFeedback';
+import { haptics } from '../material/haptics';
 import { useActiveLyricLine, useAppActive, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, useWordsStarted } from '../playback';
 import { Icon } from '../ui';
+import { selectionFeedback } from './design';
 import { lyricLines, lyricSpans } from './lyrics';
 import { useTrackLyrics } from './useTrackLyrics';
 import { usePlayerSettled } from './visibility';
 import { Visualizer } from './Visualizer';
-import { useVisualizerSettings } from './visualizerSettings';
+import { setVisualizerSettings, useVisualizerSettings } from './visualizerSettings';
 import { deskRotation, type Rotation } from './deskRotation';
 
 type Props = { open: boolean; close: () => void; covered?: boolean; light?: boolean };
@@ -139,6 +143,7 @@ function Theatre({ rotation, close }: FullScreenProps) {
           locations={[0, 0.4, 1]} style={[styles.shade, { bottom: 0, height: (rotation ? 0 : insets.bottom) + (wide ? 112 : 196) }]} />
         <View style={styles.header}>
           <Control label="Close visualizer" icon="xmark" onPress={close} />
+          <SceneSwitcher />
           <Control selected={lyrics} label={lyrics ? 'Hide lyrics' : 'Show lyrics'} icon="quote.bubble" onPress={() => setLyrics(!lyrics)} />
         </View>
         <View style={[styles.footer, wide && styles.row]}>
@@ -154,6 +159,24 @@ function Theatre({ rotation, close }: FullScreenProps) {
         </View>
       </Animated.View>
     </View>
+  </View>;
+}
+
+function SceneSwitcher() {
+  const { scene } = useVisualizerSettings();
+  const current = visualizerScene(scene);
+  const step = (delta: number) => {
+    const count = VISUALIZER_SCENES.length;
+    const next = VISUALIZER_SCENES[(current.index + delta + count) % count]!;
+    if (Platform.OS === 'android') haptics.segmentTick();
+    else selectionFeedback();
+    setVisualizerSettings({ scene: next.id });
+    announce(next.name);
+  };
+  return <View style={styles.switcher}>
+    <Control label="Previous visualizer" icon="chevron.left" onPress={() => step(-1)} />
+    <Text style={styles.scene} numberOfLines={1} adjustsFontSizeToFit>{current.name}</Text>
+    <Control label="Next visualizer" icon="chevron.right" onPress={() => step(1)} />
   </View>;
 }
 
@@ -189,6 +212,8 @@ const styles = StyleSheet.create({
   chrome: { ...StyleSheet.absoluteFill, justifyContent: 'space-between' },
   shade: { position: 'absolute', left: 0, right: 0 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  switcher: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, width: 224, borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.13)' },
+  scene: { flex: 1, fontSize: 17, fontWeight: '600', textAlign: 'center', color: 'white' },
   footer: { gap: 14, paddingHorizontal: 12 },
   row: { flexDirection: 'row', alignItems: 'center' },
   info: { flex: 1 },

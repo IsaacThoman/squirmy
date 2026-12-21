@@ -48,7 +48,89 @@ class VisualizerTest {
     assertNull(meter.levels(0))
   }
 
-  @Test fun liquidMixFollowsBothDecksDuringACrossfade() {
+  @Test fun uniformsKeepAll64BandsAndOnlyPairThemForTheRemote() {
+    val local = VisualizerFrame().apply {
+      bands[0] = 0.7f
+      bands[1] = 0.2f
+      bands[62] = 0.3f
+      bands[63] = 0.9f
+    }
+    val scene = VisualizerScene()
+    val motion = VisualizerMotion().apply {
+      sub = 0.4f
+      width = 0.8f
+      beatPulse = 0.5f
+      flowPhase = 7f
+    }
+    val u = scene.uniforms(2000.0, motion, local)
+    assertEquals(288, u.size)
+    assertEquals(2f, u[2])
+    assertEquals(motion.width, u[11])
+    assertEquals(motion.beatPulse, u[15])
+    assertEquals(motion.flowPhase, u[19])
+    assertEquals(motion.sub, u[20])
+    assertEquals(0f, u[29])
+    assertEquals(0.7f, u[32])
+    assertEquals(0.2f, u[33])
+    assertEquals(0.3f, u[94])
+    assertEquals(0.9f, u[95])
+    val remote = VisualizerFrame.remote(local.summary())!!
+    val remoteUniforms = scene.uniforms(2000.0, motion, remote)
+    assertEquals(listOf(0.7f, 0.7f), remoteUniforms.slice(32..33))
+    assertEquals(listOf(0.9f, 0.9f), remoteUniforms.slice(94..95))
+  }
+
+  @Test fun easeOnlyContinuousAudio() {
+    val previous = FloatArray(288).apply { this[7] = 2f; this[29] = 1f; this[26] = 1f; this[95] = 1f }
+    val u = FloatArray(288) { 1f }.apply { this[2] = 0.05f; this[26] = 0f; this[95] = 0f }
+    val raw = u.copyOf()
+    smoothVisualizerAudio(u, previous)
+    assertEquals(0.864665f, u[20], 0.00001f)
+    assertEquals(0.659241f, u[26], 0.00001f)
+    assertEquals(2.054042f, u[7], 0.00001f)
+    assertEquals(0.984496f, u[32], 0.00001f)
+    assertEquals(0.555306f, u[95], 0.00001f)
+    assertEquals(0.437799f, u[96], 0.00001f)
+    assertEquals(0.111556f, u[160], 0.00001f)
+    assertEquals(0.015256f, u[224], 0.00001f)
+    assertEquals(raw.slice(27..31), u.slice(27..31))
+
+    val next = raw.apply { this[2] = 0.1f; this[32] = 0f }
+    smoothVisualizerAudio(next, u)
+    assertEquals(0.041482f, next[224], 0.00001f)
+  }
+
+  @Test fun keepMotionButRefreshLevelsWhenRedrawnAtTheSamePosition() {
+    val previous = FloatArray(288).apply { this[2] = 15f; this[7] = 4.25f; this[29] = 2f }
+    val u = previous.copyOf().apply { this[3] = 1f; this[7] = 0f; this[32] = 0.7f }
+    smoothVisualizerAudio(u, previous)
+    assertEquals(previous[7], u[7])
+    for (row in 0..3) assertEquals(0.7f, u[32 + 64 * row])
+  }
+
+  @Test fun seedEveryTrailOnFirstFrameLiquidSwitchAndSeek() {
+    val cases = listOf(
+      Triple(null, 1f, 0.05f), Triple(0f, 0f, 0.05f), Triple(1f, 2f, 0.05f),
+      Triple(1f, 2f, 0f), Triple(0f, 0f, 0f), Triple(1f, 1f, -0.1f), Triple(1f, 1f, 0.3f)
+    )
+    for ((lastScene, scene, dt) in cases) {
+      val previous = lastScene?.let { FloatArray(288).apply { this[7] = 2f; this[29] = it } }
+      val u = FloatArray(288)
+      u[29] = scene
+      u[2] = dt
+      u[20] = 1f
+      for (i in 0 until 64) u[32 + i] = i / 64f
+      smoothVisualizerAudio(u, previous)
+      assertEquals(0f, u[7])
+      assertEquals(1f, u[20])
+      for (row in 1..3) {
+        val start = 32 + row * 64
+        assertEquals(u.slice(32..95), u.slice(start until start + 64))
+      }
+    }
+  }
+
+  @Test fun visualizerMixFollowsBothDecksDuringACrossfade() {
     val bass = VisualizerFrame().apply { bands[12] = 1f; onset = 0.8f }
     val voice = VisualizerFrame().apply { bands[30] = 0.8f; centroid = 0.6f }
     val combined = VisualizerFrame()
