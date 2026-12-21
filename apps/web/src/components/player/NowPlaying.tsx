@@ -1,7 +1,7 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
-import { AudioWaveform, ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote, Palette } from 'lucide-react'
+import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
@@ -31,9 +31,10 @@ import { playbackSpeedMenuEntries } from './playback-speed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
-import { useLeanBack, type FullScreenView } from './use-lean-back'
+import { useLeanBack } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
-import { useVisualizerPreference } from './use-visualizer-preference'
+import { ScenePicker } from './VisualizerControls'
+import { useVisualizerDisplay, type VisualizerDisplay } from './use-visualizer-preference'
 import { Visualizer } from './visualizers/Visualizer'
 import './now-playing.css'
 
@@ -47,17 +48,17 @@ type NowPlayingProps = {
 }
 
 /** Mount details on first use, then keep their scroll positions when switching panes. */
-function NowPlayingStage({ player, open, pane, artwork, onClose }: { player: Player; open: boolean; pane: NowPlayingPane; artwork: Artwork | null; onClose: () => void }) {
+function NowPlayingStage({ player, open, pane, artwork, centered, onClose }: { player: Player; open: boolean; pane: NowPlayingPane; artwork: Artwork | null; centered: boolean; onClose: () => void }) {
   const [visited, setVisited] = useState(() => new Set([pane]))
   if (!visited.has(pane)) setVisited(new Set([...visited, pane]))
   return (
-    <div data-pane={pane} className="now-playing-stage relative grid min-h-0 flex-1 px-6 py-4 md:px-8 lg:px-10 short-landscape:self-stretch short-landscape:py-2">
-      <div className="now-playing-art relative flex min-h-0 min-w-0 items-center justify-center [container-type:size]">
+    <div data-centered={centered} data-pane={pane} className="now-playing-stage relative grid min-h-0 flex-1 px-6 py-4 md:px-8 lg:px-10 short-landscape:self-stretch short-landscape:py-2">
+      {centered && <div className="now-playing-art relative flex min-h-0 min-w-0 items-center justify-center [container-type:size]">
         {player.state.current
           // A right-click (or a long press) on the artwork opens the song's menu, as on a row.
           ? <SongContextMenu track={player.state.current.track} onNavigate={onClose}><div><Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-cover-lg shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" /></div></SongContextMenu>
           : <Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-cover-lg shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" />}
-      </div>
+      </div>}
       <div className="now-playing-details relative min-h-0 min-w-0">
         <div data-now-playing-scroll id="now-playing-lyrics" inert={pane !== 'lyrics'} aria-hidden={pane !== 'lyrics'} className="now-playing-pane now-playing-lyrics overflow-clip">
           {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={open && pane === 'lyrics'} />}
@@ -81,18 +82,30 @@ function NowPlayingStage({ player, open, pane, artwork, onClose }: { player: Pla
  */
 export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayingProps) {
   const lean = useLeanBack(open)
+  const display = useVisualizerDisplay()
+  const dialog = useRef<HTMLDivElement>(null)
+  const wasFullScreen = useRef(false)
+  useLayoutEffect(() => {
+    if (open && wasFullScreen.current && !lean.open) dialog.current?.focus({ preventScroll: true })
+    wasFullScreen.current = lean.open
+  }, [lean.open, open])
   const onWheel = useNowPlayingWheel('down', () => onOpenChange(false))
   // F is a letter key like the shell's (`letterIsTaken`): a field, a menu (whose letters pick an
   // item, and whose keys bubble here through its portal) and a dialog over this one keep it.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()
-    if (key === 'f' || (key === 'v' && !lean.view)) {
+    if (!lean.open && (key === 'v' || key === '[' || key === ']')) {
       event.preventDefault()
       if (event.repeat) return
-      if (lean.view) lean.exit()
-      else lean.enter(key === 'v' ? 'visualizer' : 'art')
-    } else if (lean.view && (key === 'q' || key === 'y')) {
+      if (key === 'v') display.toggle()
+      else display.cycle(key === ']')
+    } else if (key === 'f') {
+      event.preventDefault()
+      if (event.repeat) return
+      if (lean.open) lean.exit()
+      else lean.enter()
+    } else if (lean.open && (key === 'q' || key === 'y')) {
       // Full screen shows no queue and its own lyrics: Q and Y leave it for that pane, rather than
       // change what it hides. The shell sees the key handled (`letterIsTaken`) and does nothing more.
       event.preventDefault()
@@ -107,14 +120,15 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Content
+          ref={dialog}
           aria-describedby={undefined}
           // The player's own keys (Space, arrows) still work here, unlike in other dialogs.
           data-player-keys=""
-          onWheel={open && !lean.view ? onWheel : undefined}
+          onWheel={open && !lean.open ? onWheel : undefined}
           onKeyDown={onKeyDown}
           // In lean-back mode Escape leaves it, where the browser did not take the key to leave its full screen.
           onEscapeKeyDown={event => {
-            if (!lean.view) return
+            if (!lean.open) return
             event.preventDefault()
             lean.exit()
           }}
@@ -131,7 +145,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
           }}
           className="now-playing-slide fixed inset-0 z-40 flex flex-col overflow-clip bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-foreground outline-none"
         >
-          <NowPlayingContent open={open} pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.view} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
+          <NowPlayingContent display={display} open={open} pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.open} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </Dialog>
@@ -139,24 +153,19 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
 }
 
 /** Radix keeps this content through the exit animation, then drops its player subscriptions. */
-function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, onLeanBack, onLeaveLeanBack }: NowPlayingProps & {
-  leanBack: FullScreenView | null
-  onLeanBack: (view: FullScreenView) => void
+function NowPlayingContent({ display, open, pane, onPaneChange, onOpenChange, leanBack, onLeanBack, onLeaveLeanBack }: NowPlayingProps & {
+  display: VisualizerDisplay
+  leanBack: boolean
+  onLeanBack: () => void
   onLeaveLeanBack: () => void
 }) {
   const player = usePlayer()
   const { state, controls } = player
+  const [fullScreenDim, setFullScreenDim] = useState(0.12)
   const [info, setInfo] = useState(false)
-  const [backdrop, saveBackdrop] = useVisualizerPreference('backdrop')
-  const aura = backdrop === 'aura'
   const menuEntries: MenuEntry[] = [
     { kind: 'separator' },
     ...playbackSpeedMenuEntries(player),
-    {
-      label: aura ? 'Use artwork background' : 'Use Liquid Aura background',
-      icon: <Palette />,
-      onSelect: () => saveBackdrop(aura ? null : 'aura'),
-    },
     { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) },
   ]
   const library = useLibraryCommands()
@@ -173,8 +182,9 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
   useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, leanBack])
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
   const { resolved } = useAppearance()
-  const showAura = aura && !leanBack && !!item
-  const appearance = showAura ? 'dark' : resolved
+  const visual = display.enabled
+  const centered = !visual || display.artwork === 'center'
+  const appearance = visual ? 'dark' : resolved
   const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
   const close = useEventCallback(() => onOpenChange(false))
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={close}>{children}</SongContextMenu> : children)
@@ -187,22 +197,25 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
   return (
     // The tokens give way to the artwork palette for everything here; the box itself lays out nothing.
     <div className="contents text-foreground" style={onArtwork}>
-      {!leanBack && <div aria-hidden className="absolute inset-0 bg-background">
-        {showAura
-          ? <Visualizer mode={0} dim={pane === 'art' ? 0.45 : 0.65} />
+      <div aria-hidden className="absolute inset-0 bg-background">
+        {visual
+          ? <>
+              <Visualizer mode={display.mode} dim={leanBack ? fullScreenDim : pane !== 'art' ? 0.68 : centered ? 0.32 : 0.08} />
+              {!leanBack && <div className="absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />}
+            </>
           : <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />}
-      </div>}
+      </div>
 
       <DialogPrimitive.Title className="sr-only">Now Playing</DialogPrimitive.Title>
       {leanBack
-        ? <LeanBack initialView={leanBack} player={player} onExit={onLeaveLeanBack} onNavigate={close} onInfo={() => setInfo(true)} />
+        ? <LeanBack onDim={setFullScreenDim} display={display} onToggleLike={onToggleLike} initialLyrics={pane === 'lyrics'} player={player} onExit={onLeaveLeanBack} onNavigate={close} onInfo={() => setInfo(true)} />
         : (
           <>
             <div className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5">
               <DialogPrimitive.Close asChild>
                 <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
               </DialogPrimitive.Close>
-              <div className="min-w-0 text-center">
+              <div className={visual ? 'absolute left-1/2 max-w-[32%] -translate-x-1/2 text-center max-xl:sr-only' : 'min-w-0 text-center'}>
                 {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
                 {showSource && label && (
                   <>
@@ -212,9 +225,9 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
                 )}
                 {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
               </div>
-              <div className="flex items-center gap-1">
-                <IconButton label="Show visualizer" aria-keyshortcuts="V" onClick={() => onLeanBack('visualizer')} className="text-foreground max-md:size-11 pointer-coarse:size-11"><AudioWaveform /></IconButton>
-                <IconButton label="Full screen" aria-keyshortcuts="F" onClick={() => onLeanBack('art')} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
+              <div className="flex min-w-0 items-center gap-1">
+                <ScenePicker compact display={display} />
+                <IconButton label="Full screen" aria-keyshortcuts="F" onClick={onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11"><Maximize2 /></IconButton>
                 {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
               </div>
             </div>
@@ -227,9 +240,10 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
             <div className="relative flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:items-center">
               <div data-pane={pane} className="now-playing-controls relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[clamp(17.75rem,50%,24rem)] short-landscape:px-3! short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                 <div className="now-playing-track mb-4 flex items-center gap-3">
-                  <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">
+                  {centered && <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">
                     <Cover artwork={artwork} size={96} crossfade className="size-12 max-w-none" />
-                  </div>
+                  </div>}
+                  {visual && display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg shadow-lg" />}
                   {song(<div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-2">
                       <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight min-[375px]:text-2xl [@media(min-height:35rem)]:line-clamp-2 [@media(min-height:35rem)]:leading-tight [@media(min-height:35rem)]:whitespace-normal [@media(min-height:35rem)]:text-balance [@media(min-height:35rem)]:wrap-anywhere">{item?.track.title ?? 'Nothing playing'}</h2>
@@ -260,7 +274,7 @@ function NowPlayingContent({ open, pane, onPaneChange, onOpenChange, leanBack, o
                   <VolumeControl volume={state.volume} deviceId={state.activeDeviceId ?? state.thisDeviceId} onChange={controls.setVolume} fill className="order-3 hidden w-40 md:flex short-landscape:hidden!" />
                 </div>
               </div>
-              <NowPlayingStage player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
+              <NowPlayingStage centered={centered} player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
 
             </div>
           </>

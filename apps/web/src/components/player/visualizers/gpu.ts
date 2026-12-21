@@ -101,7 +101,8 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       u[4] = mode
       u[5] = dim
       u[6] = Number(mode === lastMode && u[11] === Number(song.remote) && Math.abs(u[2] - lastTime) < .5)
-      u[7] = cover ? 2 : 0
+      // The web player places the cover independently of its background lighting.
+      u[7] = cover ? -1 : -2
       setSong(u, song, position)
       u[24] = data.sub
       u[25] = data.bass

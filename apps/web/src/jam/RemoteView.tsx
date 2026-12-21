@@ -16,6 +16,7 @@ import { QueueContent } from '@/components/player/Queue'
 import { GuestQueueContext } from '@/components/player/queue-guest'
 import { SleepTimerButton } from '@/components/player/SleepTimer'
 import { PlayPauseButton, SeekBar, TransportButtons, VolumeControl } from '@/components/player/Transport'
+import { useVisualizerDisplay } from '@/components/player/use-visualizer-preference'
 import { useLeanBack } from '@/components/player/use-lean-back'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogFrame, DialogTitle } from '@/components/ui/dialog'
@@ -114,6 +115,7 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
   const { state, controls } = player
   const { current } = state
   const { session, outputId } = snapshot
+  const display = useVisualizerDisplay(true)
   const lean = useLeanBack(snapshot.connected && !!session.current)
   const track = current?.track
   const artwork = track?.album?.artwork ?? null
@@ -161,19 +163,19 @@ function NowPlaying({ actions, player, snapshot, findMusic }: {
         <TransportButtons player={player} large />
         <div className="flex items-center gap-3">
           <IconButton label={lyrics ? 'Hide lyrics' : 'Show lyrics'} pressed={lyrics} className="size-11" onClick={() => setLyrics(!lyrics)}><MessageSquareQuote /></IconButton>
-          <IconButton label="Show visualizer" className="size-11" onClick={() => lean.enter('visualizer')}><AudioWaveform /></IconButton>
+          <IconButton label="Show visualizer" className="size-11" onClick={lean.enter}><AudioWaveform /></IconButton>
           <VolumeControl key={outputId} deviceId={'guest:' + outputId} volume={state.volume} onChange={controls.setVolume} fill className="min-w-0 flex-1" />
           <SleepTimerButton player={player} className="size-11" />
         </div>
       </div>
-      <Dialog open={!!lean.view} onOpenChange={open => { if (!open) lean.exit() }}>
+      <Dialog open={lean.open} onOpenChange={open => { if (!open) lean.exit() }}>
         <DialogFrame
           data-player-keys="" showClose={false} onOpenAutoFocus={event => event.preventDefault()}
           className="inset-0 max-h-none w-full translate-x-0 translate-y-0 overflow-hidden rounded-none border-0"
         >
           <DialogTitle className="sr-only">Visualizer</DialogTitle>
           <LeanBack
-            guest player={player} onExit={lean.exit}
+            guest display={display} player={player} onExit={lean.exit}
             lyrics={track && <Lyrics key={track.id} track={track} seek={controls.seek} />}
           />
         </DialogFrame>

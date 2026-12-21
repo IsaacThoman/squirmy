@@ -2,7 +2,7 @@ import type { Artwork } from '@squirmy/contracts'
 import { decodeThumbhash, linearToOklab, linearToSrgb, oklabToLinear, srgbToLinear } from './cover-art.js'
 
 /** Indices are the mode numbers in the shared shader. */
-export const visualizerModes = ['Liquid Aura', 'Feedback Warp', 'Studio Scope', 'Sonic Ridge', 'Harmonic Cymatics', 'Cover Stage'] as const
+export const visualizerModes = ['Liquid', 'Feedback Warp', 'Studio Scope', 'Sonic Ridge', 'Harmonic Cymatics', 'Cover Stage'] as const
 
 /** Four vivid sRGB accents (0–1) and a 32 px square texture (RGBA bytes) for the light around the cover. */
 export function visualizerArtwork(artwork?: Pick<Artwork, 'thumbhash' | 'color'> | null): { palette: number[]; cover: number[] } {

@@ -326,7 +326,7 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
     </Section>
     {nativeVisualizer() && <Section title="Visualizer" footer={<Footer>Tap the waveform in Now Playing to open the visualizer. With Landscape on, turning your device sideways opens it automatically.</Footer>}>
       <Toggle isOn={visualizer.backdrop} onIsOnChange={backdrop => setVisualizerSettings({ backdrop })} modifiers={toggle}>
-        <Text>Liquid Aura Background</Text>
+        <Text>Liquid Background</Text>
       </Toggle>
       <Toggle isOn={visualizer.landscape} onIsOnChange={landscape => setVisualizerSettings({ landscape })} modifiers={toggle}>
         <Text>Landscape</Text>

@@ -211,7 +211,7 @@ export function TvSettingsScreen() {
     <Section title="Now Playing">
       <Row title={idleReturnLabel} value={optionLabel(idleReturnOptions, idleReturn)} chevron note={idleReturnNote} onNote={setNote}
         onPress={() => open('idleReturn')} />
-      {nativeVisualizer() && <Row title="Liquid Aura Background" value={onOff(visualizer.backdrop)} note="Move the cover colors with the music on Now Playing." onNote={setNote}
+      {nativeVisualizer() && <Row title="Liquid Background" value={onOff(visualizer.backdrop)} note="Move the cover colors with the music on Now Playing." onNote={setNote}
         onPress={() => setVisualizerSettings({ backdrop: !visualizer.backdrop })} />}
     </Section>
 

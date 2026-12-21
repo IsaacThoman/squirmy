@@ -61,7 +61,7 @@ export function SettingsScreen() {
     <SettingsSection title="Now Playing">
       <SwitchItem headline="Show shuffle and repeat" icon="shuffle" supporting="On Now Playing beside previous and next"
         value={showTransportModes} onChange={setShowTransportModes} />
-      {visualizerAvailable && <SwitchItem headline="Liquid Aura background" icon="sparkles" supporting="Move the cover colors with the music"
+      {visualizerAvailable && <SwitchItem headline="Liquid background" icon="sparkles" supporting="Move the cover colors with the music"
         value={visualizer.backdrop} onChange={backdrop => setVisualizerSettings({ backdrop })} />}
       {visualizerAvailable && <SwitchItem headline="Landscape visualizer" icon="waveform" supporting="Open the visualizer when you turn your device sideways"
         value={visualizer.landscape} onChange={landscape => setVisualizerSettings({ landscape })} />}

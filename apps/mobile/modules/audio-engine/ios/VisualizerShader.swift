@@ -483,15 +483,21 @@ float3 stage(thread const float2& p, constant Scene& _75, texture2d<float> cover
         float param_4 = seed;
         c += (((_75.u[4].xyz * glow(param_2, param_3)) * sq(param_4)) * (0.3499999940395355224609375 + _75.u[6].w));
     }
-    float param_5 = d;
-    float param_6 = 0.00200000009499490261077880859375;
-    c += ((_75.u[4].xyz * 0.25) * glow(param_5, param_6));
+    if (_75.u[1].w < 0.0)
+    {
+        float param_5 = length(p);
+        float param_6 = 0.300000011920928955078125;
+        return c + ((_75.u[2].xyz * 0.180000007152557373046875) * glow(param_5, param_6));
+    }
+    float param_7 = d;
+    float param_8 = 0.00200000009499490261077880859375;
+    c += ((_75.u[4].xyz * 0.25) * glow(param_7, param_8));
     float3 cover = coverTex.sample(coverTexSmplr, (src + float2(0.5))).xyz;
     if (_75.u[1].w < 0.5)
     {
-        float2 param_7 = p;
-        float3 _1921 = aura(param_7, _75);
-        cover = _1921;
+        float2 param_9 = p;
+        float3 _1939 = aura(param_9, _75);
+        cover = _1939;
     }
     return mix(cover, c, float3(smoothstep(-0.001000000047497451305389404296875, 0.001000000047497451305389404296875, d)));
 }
@@ -508,8 +514,8 @@ fragment main0_out main0(constant Scene& _75 [[buffer(0)]], texture2d<float> aud
     if (mode == 0)
     {
         float2 param = p;
-        float3 _1972 = aura(param, _75);
-        c = _1972;
+        float3 _1990 = aura(param, _75);
+        c = _1990;
     }
     else
     {
@@ -539,8 +545,8 @@ fragment main0_out main0(constant Scene& _75 [[buffer(0)]], texture2d<float> aud
                     if (mode == 4)
                     {
                         float2 param_6 = p;
-                        float3 _2008 = cymatics(param_6, _75, audioTex, audioTexSmplr);
-                        c = _2008;
+                        float3 _2026 = cymatics(param_6, _75, audioTex, audioTexSmplr);
+                        c = _2026;
                     }
                     else
                     {

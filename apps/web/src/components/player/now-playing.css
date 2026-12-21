@@ -254,3 +254,19 @@
     transition: width 240ms ease, margin-inline-end 240ms ease, opacity 180ms ease;
   }
 }
+
+/* Without the large cover, let the open pane sit in the center of the scene. */
+@media (width >= 64rem) {
+  .now-playing-stage[data-centered='false']:not([data-pane='art']) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .now-playing-stage[data-centered='false'] .now-playing-details {
+    grid-column: 1;
+    max-width: 44rem;
+  }
+
+  .now-playing-stage[data-centered='false'] .now-playing-pane {
+    width: 100%;
+  }
+}

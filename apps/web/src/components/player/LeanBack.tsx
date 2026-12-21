@@ -1,28 +1,26 @@
-import { streamFormat, visualizerModes } from '@squirmy/client-core'
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { streamFormat } from '@squirmy/client-core'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Cover } from '@/components/music/Cover'
+import { SaveHeart } from '@/components/music/LibrarySave'
 import { FormatPill } from '@/components/music/FormatPill'
 import { closeTooltips } from '@/components/ui/tooltip-signal'
 import type { GuestPlayer } from '@/jam/RemoteView'
-import { useAppearance } from '@/lib/appearance'
 import { artworkVariables } from '@/lib/backdrop'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import type { Player } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
-import { AmbientArtwork } from './AmbientArtwork'
 import { LyricsPane } from './Lyrics'
 import { PlayerStatusLine } from './PlayerStatus'
 import { SongContextMenu } from './SongMenu'
-import { SeekBar, TransportButtons } from './Transport'
+import { SeekBar, TransportButtons, VolumeControl } from './Transport'
 import { LEAN_BACK_IDLE_MS, useIdle } from './use-idle'
-import type { FullScreenView } from './use-lean-back'
-import { useVisualizerPreference } from './use-visualizer-preference'
+import type { VisualizerDisplay } from './use-visualizer-preference'
 import { VisualizerControls } from './VisualizerControls'
 import { Visualizer } from './visualizers/Visualizer'
 
-type LeanBackProps = { onExit: () => void } & (
-  | { guest?: false; player: Player; initialView: FullScreenView; onNavigate: () => void; onInfo: () => void }
+type LeanBackProps = { display: VisualizerDisplay; onExit: () => void } & (
+  | { guest?: false; player: Player; onDim: (value: number) => void; initialLyrics: boolean; onToggleLike: () => void; onNavigate: () => void; onInfo: () => void }
   | { guest: true; player: GuestPlayer; lyrics: ReactNode }
 )
 
@@ -48,17 +46,19 @@ export function LeanBack(props: LeanBackProps) {
   const { state, controls } = player
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
-  const { resolved } = useAppearance()
-  const [visualizing, setVisualizing] = useState(props.guest || props.initialView === 'visualizer')
-  const [choice, saveMode] = useVisualizerPreference('mode')
-  const mode = Math.max(0, visualizerModes.findIndex(name => name === choice))
+  const { enabled: visualizing, mode, artwork: placement } = props.display
+  const centered = !visualizing || placement === 'center'
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [lyrics, setLyrics] = useState<boolean | null>(null)
+  const [lyrics, setLyrics] = useState<boolean | null>(!props.guest && props.initialLyrics ? true : null)
   const status = props.guest ? undefined : props.player.state.lyricsStatus
   const hasLyrics = status === 'ready' || status === 'failed' || (status !== 'none' && item?.track.hasLyrics === true)
   const narrow = useMediaQuery('(width < 48rem)')
   const showLyrics = lyrics ?? (!visualizing && !narrow && hasLyrics)
   const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || pickerOpen)
+  // The main player keeps one GPU surface alive across the layout change.
+  const dim = showLyrics ? 0.58 : idle ? 0 : 0.12
+  const onDim = props.guest ? undefined : props.onDim
+  useLayoutEffect(() => { onDim?.(dim) }, [dim, onDim])
   const root = useRef<HTMLDivElement>(null)
 
   // On the screen itself arrows seek and change volume. Tab reaches both rows of controls.
@@ -69,11 +69,7 @@ export function LeanBack(props: LeanBackProps) {
     if (props.guest) return onExit()
     // A key press can remove the currently focused picker or lyric line.
     root.current?.focus({ preventScroll: true })
-    setVisualizing(!visualizing)
-  }
-  const choose = (index: number) => {
-    saveMode(visualizerModes[index]!)
-    setVisualizing(true)
+    props.display.toggle()
   }
 
   const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -98,11 +94,11 @@ export function LeanBack(props: LeanBackProps) {
     if (event.repeat) return
     if (key === 'v') toggle()
     else if (key === 'l') setLyrics(!showLyrics)
-    else choose((mode + (key === ']' ? 1 : -1) + visualizerModes.length) % visualizerModes.length)
+    else props.display.cycle(key === ']')
   }
 
   const cover = <Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqh,100cqw)] rounded-2xl shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" />
-  const titleInControls = visualizing || (narrow && showLyrics)
+  const titleInControls = !centered || (narrow && showLyrics)
   const title = (
     <div className="min-w-0">
       <h2 dir="auto" className={cn('truncate font-semibold tracking-tight', titleInControls ? 'text-xl md:text-2xl' : 'text-[clamp(1.5rem,3.4vh,3rem)]')}>{item?.track.title ?? 'Nothing playing'}</h2>
@@ -120,13 +116,13 @@ export function LeanBack(props: LeanBackProps) {
       onKeyDownCapture={onKeyDownCapture}
       onKeyDown={onKeyDown}
       style={visualizing ? onVisuals : undefined}
-      className={cn('absolute inset-0 isolate flex flex-col overflow-clip bg-background text-foreground outline-none', idle && 'cursor-none')}
+      className={cn('absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none', idle && 'cursor-none')}
     >
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-        {visualizing
-          ? <Visualizer mode={mode} dim={showLyrics ? 0.58 : idle ? 0 : 0.12} guest={props.guest ? props.player : undefined} />
-          : <AmbientArtwork artwork={artwork} appearance={resolved} playing={state.playing} />}
-      </div>
+      {props.guest && (
+        <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
+          <Visualizer mode={mode} dim={dim} guest={props.player} />
+        </div>
+      )}
 
       <div
         data-own-keys="" onKeyDown={onRowKeyDown}
@@ -137,14 +133,19 @@ export function LeanBack(props: LeanBackProps) {
         )}
       >
         <VisualizerControls
-          enabled={visualizing} mode={mode} lyrics={showLyrics} guest={Boolean(props.guest)}
-          onToggle={toggle} onMode={choose} onMenuChange={setPickerOpen} onLyrics={() => setLyrics(!showLyrics)} onExit={onExit}
+          display={props.display} lyrics={showLyrics} guest={Boolean(props.guest)}
+          onMenuChange={setPickerOpen} onLyrics={() => setLyrics(!showLyrics)} onExit={onExit}
         />
       </div>
 
+      {visualizing && placement === 'corner' && (
+        <div className="pointer-events-none absolute left-[4vw] top-[calc(max(3vh,env(safe-area-inset-top))+4rem)] z-10 transition-transform duration-500 data-[idle=true]:-translate-y-16" data-idle={idle}>
+          <Cover artwork={artwork} size={300} crossfade className="size-[clamp(3rem,12vmin,8rem)] rounded-lg shadow-xl" />
+        </div>
+      )}
       <div className={cn(
         'relative grid min-h-0 flex-1 items-center justify-items-center gap-[6vw] px-[7vw]',
-        !visualizing && showLyrics && 'md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]',
+        centered && showLyrics && 'md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]',
       )}>
         {!titleInControls && (
           <div className="flex h-full min-h-0 w-full max-w-[min(62vh,40vw)] flex-col justify-center gap-[2vh] max-md:max-w-[80vw]">
@@ -159,7 +160,7 @@ export function LeanBack(props: LeanBackProps) {
         {showLyrics && (
           <div className={cn(
             'h-full min-h-0 w-full min-w-0 [&_[role=option]]:text-[clamp(1.5rem,4.6vh,4rem)] [&_[role=option]]:leading-tight',
-            visualizing && 'max-w-3xl text-shadow-lg [&_[role=option]]:max-w-none [&_[role=option]]:text-center',
+            !centered && 'max-w-3xl text-shadow-lg [&_[role=option]]:max-w-none [&_[role=option]]:text-center',
           )}>
             {props.guest ? props.lyrics : <LyricsPane lyrics={props.player.state.lyrics} onSeek={controls.seek} />}
           </div>
@@ -180,8 +181,10 @@ export function LeanBack(props: LeanBackProps) {
             stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item}
             center={!props.guest && <FormatPill format={streamFormat(props.player.state.signal)} onOpen={props.onInfo} />}
           />
-          <div data-own-keys="" onKeyDown={onRowKeyDown} className="mt-3 flex justify-center short-landscape:mt-0">
+          <div data-own-keys="" onKeyDown={onRowKeyDown} className="relative mt-3 flex items-center justify-center short-landscape:mt-0">
+            {!props.guest && item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={props.onToggleLike} title={item.track.title} size="lg" className="absolute left-0 max-md:hidden" />}
             <TransportButtons player={player} large disabled={!item} />
+            {!props.guest && <VolumeControl volume={props.player.state.volume} deviceId={props.player.state.activeDeviceId ?? props.player.state.thisDeviceId} onChange={controls.setVolume} fill className="absolute right-0 hidden w-40 md:flex" />}
           </div>
         </div>
       </div>

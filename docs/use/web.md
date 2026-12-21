@@ -47,18 +47,20 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-Open **Now Playing** and click the waveform or press **V**. Choose a scene by name at the top left, or use **[** and **]**. **L** puts lyrics over the scene. Move the pointer or tap to bring the controls back. **V** switches between the scene and artwork in full screen. The browser remembers your scene.
+In **Now Playing**, click the waveform or press **V** to turn the visualizer background on or off. Select a scene by name or use **[** and **]**. The image button lets you keep album artwork **Hidden** (the default), **Centered**, or in the **Corner** beside the song title. The browser remembers your choices.
+
+Press **F** for full screen with the same scene. Corner artwork moves to the upper left and stays visible when the controls fade. Move the pointer or tap to bring them back. Press **L** to show lyrics in full screen.
 
 | Scene | What to watch |
 |---|---|
-| Liquid Aura | Folds of color from the album artwork move with the bass and percussion. |
+| Liquid | Folds of color from the album artwork move with the bass and percussion. |
 | Feedback Warp | Ribbons leave twisting trails that change shape over groups of beats. |
 | Studio Scope | Watch the stereo image, left and right waveforms, and frequency peaks. On a remote screen, the two plots show stereo balance and width, then the spectrum and its peaks. |
 | Sonic Ridge | Each line is a slice of the spectrum, with the newest at the front. |
 | Harmonic Cymatics | The song's key sets the symmetry of a pattern that reacts to the frequencies you hear. |
 | Cover Stage | Light spreads out from the album cover. |
 
-For a quieter background, choose **⋯ → Use Liquid Aura background** in Now Playing. In the pop-out player, click the waveform to replace the cover with **Studio Scope**. These switches are independent. Visualizers use WebGL 2 and hold still with reduced motion.
+In the pop-out player, click the waveform to replace the cover with **Studio Scope**. This setting is independent of Now Playing. Visualizers use WebGL 2 and hold still with reduced motion.
 
 You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote. Only the playing device has the stereo waveforms. In a secure browser context, local Studio Scope measures momentary loudness (LUFS) on the left and true peak (dBTP) on the right after equalization and before limiting.
 
@@ -108,8 +110,8 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `M` | Mute or unmute |
 | `S` / `R` | Toggle shuffle / cycle repeat |
 | `L` | Toggle lyrics in full screen, or save or remove the current song outside full screen |
-| `V` | Open the visualizer in Now Playing or toggle it in full screen |
-| `[` / `]` | Previous / next visualizer in full screen |
+| `V` | Toggle the visualizer background in Now Playing or full screen |
+| `[` / `]` | Previous / next visualizer in Now Playing or full screen |
 | `Q` / `Y` | Show or hide queue / lyrics |
 | `F` | Toggle full screen (in Now Playing) |
 | `Escape` | Exit full screen, close Now Playing, or clear selection |

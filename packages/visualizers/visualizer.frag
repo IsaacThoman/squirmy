@@ -229,6 +229,8 @@ vec3 stage(vec2 p) {
         float particle=length(fract(dust)-.25-.5*vec2(seed,fract(seed*72.)));
         c+=lightInk*glow(particle,.012*k)*sq(seed)*(.35+high);
     }
+    // A host with separate artwork placement asks for the lighting alone.
+    if(u[1].w<0.) return c+ink*.18*glow(length(p),.3);
     c+=lightInk*.25*glow(d,.002);
     vec3 cover=texture(coverTex,src+.5).rgb;
     if(u[1].w<.5) cover=aura(p);

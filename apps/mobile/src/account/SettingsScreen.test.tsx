@@ -211,11 +211,11 @@ afterEach(cleanup);
 describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', () => {
   it('only offers the visualizer settings when the native renderer is installed', () => {
     const root = render(<SettingsScreen />);
-    expect(screen.getByText('Liquid Aura background')).toBeTruthy();
+    expect(screen.getByText('Liquid background')).toBeTruthy();
     expect(screen.getByText('Landscape visualizer')).toBeTruthy();
     harness.visualizerAvailable = false;
     root.rerender(<SettingsScreen />);
-    expect(screen.queryByText('Liquid Aura background')).toBeNull();
+    expect(screen.queryByText('Liquid background')).toBeNull();
     expect(screen.queryByText('Landscape visualizer')).toBeNull();
   });
 

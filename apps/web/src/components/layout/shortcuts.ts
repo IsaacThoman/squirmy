@@ -41,8 +41,8 @@ export const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
     title: 'Now Playing',
     shortcuts: [
       { keys: [['F']], label: 'Full screen, or leave it' },
-      { keys: [['V']], label: 'Show or hide the full-screen visualizer' },
-      { keys: [['['], [']']], label: 'Previous or next visualizer in full screen' },
+      { keys: [['V']], label: 'Toggle visualizer background' },
+      { keys: [['['], [']']], label: 'Previous or next visualizer' },
       { keys: [['L']], label: 'Show or hide lyrics in full screen' },
       { keys: [['Esc']], label: 'Leave full screen, or close Now Playing' },
     ],

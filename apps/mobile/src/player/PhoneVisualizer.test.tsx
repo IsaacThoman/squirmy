@@ -79,7 +79,7 @@ it('mounts only when open and uncovered, recalls a valid mode, cycles it and lay
   act(state.onShow);
   expect(view.getByText('Bar hidden')).toBeTruthy();
   expect(view.queryByText('backdrop 0')).toBeNull();
-  expect(view.getByText('Liquid Aura')).toBeTruthy();
+  expect(view.getByText('Liquid')).toBeTruthy();
   fireEvent.click(view.getByLabelText('Previous visualizer'));
   expect(view.getByText('Cover Stage')).toBeTruthy();
   expect(state.writeAsync).toHaveBeenLastCalledWith({ mode: 5, backdrop: true, landscape: false });
