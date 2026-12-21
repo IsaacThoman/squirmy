@@ -40,26 +40,6 @@ const float TAU = 6.28318531;
 float pixel() { return 1. / min(u[0].x, u[0].y); }
 float band(int i) { return u[8 + i / 4][i % 4]; }
 
-float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3. - 2. * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y);
-}
-
-// Stars stay put within their cells. A narrow core and a much softer halo
-// keep them visible from a small scene preview to a TV.
-float stars(vec2 p, float density) {
-    vec2 q = p * density;
-    vec2 cell = floor(q);
-    float n = hash(cell);
-    vec2 center = .2 + .6 * vec2(hash(cell + 9.), hash(cell - 14.));
-    float d = length(fract(q) - center);
-    float size = .012 + .024 * n * n;
-    float w = max(size, pixel() * density * .4);
-    float flare = .68 + .32 * sin(time * (.5 + 2. * n) + n * 120.);
-    return smoothstep(.63, 1., n) * flare * (size / w * glow(d, w) + .075 * glow(d, .12));
-}
-
 float lineNoise(float x) {
     float i = floor(x), f = fract(x);
     vec2 h = fract(vec2(i, i + 1.) * .1031);
@@ -98,76 +78,6 @@ vec3 liquid(vec2 p) {
     c += lightInk * (.25 + .25 * vocal) * glow(a - .88, .095);
     c += (.22 + .14 * high) * mix(ink, vec3(1.), .65) * glow(a - .90, .021);
     return c * (.45 + .55 * glow(p.y, .85)) + ink * .07;
-}
-
-vec3 nightDrive(vec2 p) {
-    float horizon = -.115;
-    float sky = p.y - horizon;
-    float sun = .194 + .012 * sub;
-    float r = length(vec2(p.x, sky - .167));
-    vec3 pink = mix(lightInk, vec3(1., .064, .35), .77);
-    vec3 blue = mix(accent, vec3(.041, .52, 1.), .64);
-    vec3 c = mix(.065 * shadowInk, pink * .69, exp(-5. * abs(sky)));
-    c += pink * (.62 * glow(r, .29)) + .68 * lightInk * stars(p + vec2(time * .003, 0), 33.);
-    float stripe = fract(sky * 33. - time * .21);
-    float gaps = smoothstep(.05, .24, sky);
-    float disc = (1. - smoothstep(sun - pixel(), sun + pixel(), r)) *
-                 smoothstep(.6 - .66 * gaps, .64 - .66 * gaps, stripe);
-    c = mix(c, mix(vec3(1., .028, .34), vec3(1., .92, .36), smoothstep(.035, .35, sky)), disc);
-
-    // Mirror the spectrum on either side of the sun. The front range traces
-    // fast attacks, the two more distant ranges carry the note into its decay.
-    float side = abs(p.x) * 2. * min(1., u[0].y / u[0].x);
-    float valley = smoothstep(.035, .4, side);
-    float freq = max(0., (side - .105) / .895);
-    for (int i = 2; i >= 0; --i) {
-        float layer = float(i);
-        float x =
-            side * (.84 + .09 * layer) - time * (.018 - .005 * layer) + 4. * layer + step(0., p.x) * 31.;
-        float land = .024 + .045 * side + .092 * lineNoise(x * 5.) + .028 * lineNoise(x * 26.) +
-                     .012 * lineNoise(x * 74.);
-        float f = freq + layer * (.023 + .03 * sin(6. * side)) * (1. - freq);
-        float amp = history(f, i);
-        float release = history(f, i + 1);
-        float attack = max(amp - release, 0.);
-        float harmonic = history(1. - abs(f * 2. - 1.), i);
-        float height = land * (.48 + .30 * layer) + .058 * layer;
-        height += (.178 + .038 * layer) * amp + .125 * attack + .039 * harmonic;
-        height += (.008 + .015 * amp) * (lineNoise(x * 156.) - .5);
-        float edge = sky - .017 - valley * height;
-        float width = max(.0011, min(.006, .56 * fwidth(edge)));
-        vec3 neon = mix(blue, pink, .5 * layer);
-        vec3 rock = (.09 + .09 * layer) * shadowInk + pink * .23 * exp(-19. * abs(sky));
-        float trace = glow(edge, width);
-        float rays = .38 + .62 * sq(cos(f * PI * 63.));
-        rock += neon * rays * (.25 + .14 * amp + attack) * exp(-abs(edge) * 29.);
-        c = mix(rock, c, smoothstep(-width, width, edge));
-        c += neon * (.47 + .86 * amp + 1.2 * attack) * (trace + .27 * glow(edge, .009 + width));
-        c += vec3(1.) * (.26 + .56 * attack) * sq(trace);
-    }
-    if (sky < 0.) {
-        float z = .067 / (-sky + .001);
-        vec2 road = vec2(p.x * z * 5., z - time * .43 - pulseTime * .47);
-        vec2 line = abs(fract(road * 6. + .5) - .5);
-        float fog = exp(-z * .56);
-        float reflection = noise(vec2(28. * p.x, 220. * sky + time * 4.));
-        float spec = glow(p.x, .13 - .17 * sky) * (.36 + .58 * reflection);
-        c = .038 * ink + pink * spec * (.88 + sky) + .44 * pink * (1. - fog);
-        // The vanishing point can compress several grid lines into a pixel.
-        vec2 footprint = pixel() * z * vec2(30. * (1. + abs(p.x) * z / .067), 6. * z / .067);
-        vec2 width = vec2(.021) + .36 * footprint;
-        vec2 grid = line / width;
-        vec2 fade = 1. - smoothstep(vec2(.07), vec2(.75), footprint);
-        float neon = glow(grid.x, 1.) * fade.x + glow(grid.y, 1.) * fade.y;
-        c += mix(blue, pink, spec) * fog * neon * (.77 + .34 * high);
-        float lane = abs(road.x);
-        float edge = lane - .26;
-        float dash = step(.48, fract(road.y * 3.));
-        c = mix(c, c * .42 + .07 * ink, 1. - smoothstep(-.003, .003, edge));
-        c += fog * (.88 + .42 * hit) *
-             (pink * glow(edge, .022) + vec3(1.) * glow(edge, .004) + blue * dash * glow(lane, .006));
-    }
-    return c;
 }
 
 // Reflect into an icosahedron's symmetry cell, then project onto one
@@ -496,12 +406,11 @@ void main() {
     vec3 c;
     // Keep these indices in sync with VISUALIZER_SCENES in client-core.
     switch (scene) {
-        case 1: c = nightDrive(p); break;
-        case 2: c = ferrofluid(p); break;
-        case 3: c = interference(p); break;
-        case 4: c = moltenGlass(p); break;
-        case 5: c = feedback(p); break;
-        case 6: c = silk(p); break;
+        case 1: c = ferrofluid(p); break;
+        case 2: c = interference(p); break;
+        case 3: c = moltenGlass(p); break;
+        case 4: c = feedback(p); break;
+        case 5: c = silk(p); break;
         default: c = liquid(p); break;
     }
     float vignette = 1. - .45 * dot(uv - .5, uv - .5);

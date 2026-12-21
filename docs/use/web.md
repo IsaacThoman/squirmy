@@ -47,9 +47,7 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-In **Now Playing**, click the waveform or press **V** to turn the visualizer on or off. **Liquid** opens the first time. Use the grid button (**Visualizer scenes**) to preview all seven scenes in the album’s colors. Click a scene or use the arrow keys and press **Enter**. The browser remembers your choice, including in the Listen Together remote.
-
-In **Night Drive**, watch the mountains on either side of the sun. Bass lifts the slopes near the valley, while treble lights up peaks toward the edges. Each note hits the nearest ridge first and ripples back through the other two.
+In **Now Playing**, click the waveform or press **V** to turn the visualizer on or off. **Liquid** opens the first time. Use the grid button (**Visualizer scenes**) to preview all six scenes in the album’s colors. Click a scene or use the arrow keys and press **Enter**. The browser remembers your choice, including in the Listen Together remote.
 
 Try **Ferrofluid** for spikes of liquid metal, **Interference** for rippling patterns of light or **Molten Glass** for rolling waves of color. **Feedback** draws each note into smaller and smaller loops. In **Silk**, individual threads light up as the music changes.
 

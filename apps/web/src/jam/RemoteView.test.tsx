@@ -197,7 +197,7 @@ describe('a guest link', () => {
     expect(dialog.querySelector('canvas')).toHaveAttribute('data-bpm', '117')
     expect(dialog.querySelector('canvas')).toHaveAttribute('data-subscription', 'function')
     await click('Visualizer scenes')
-    await userEvent.click(await screen.findByRole('option', { name: 'Ferrofluid' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Interference' }))
     expect(dialog.querySelector('canvas')).toHaveAttribute('data-visualizer', '2')
     expect(localStorage.getItem('squirmy.visualizer.backdrop')).toBeNull()
     await userEvent.keyboard('l')

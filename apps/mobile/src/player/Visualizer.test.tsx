@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
 const receive = vi.hoisted(() => vi.fn(() => state.stop));
 
 vi.mock('../../modules/audio-engine', () => ({ default: {}, nativeVisualizer: () => state.scene }));
-vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ scene: 'nightDrive' }), writeAsync: vi.fn() }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ scene: 'ferrofluid' }), writeAsync: vi.fn() }) }));
 vi.mock('../data/realtime', () => {
   const socket = {};
   return { useRealtime: () => ({ socket }) };

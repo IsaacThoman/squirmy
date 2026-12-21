@@ -27,8 +27,8 @@ it('preserves all 64 local bands and maps each Connect band to a pair without ch
   expect(u.slice(32, 96)).toEqual(audio.bands)
   const bands = Float32Array.from({ length: 32 }, (_, i) => i / 32)
   audio.remote({ bands })
-  setFrame(u, 6, audio)
-  expect(u[29]).toBe(6)
+  setFrame(u, 5, audio)
+  expect(u[29]).toBe(5)
   expect(u.slice(32, 96)).toEqual(Float32Array.from({ length: 64 }, (_, i) => bands[i >> 1]))
 })
 
