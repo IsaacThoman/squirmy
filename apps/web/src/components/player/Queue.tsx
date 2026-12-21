@@ -30,9 +30,8 @@ import { JamContext, PlayerControlsContext, type Player, type QueueItem } from '
 import { useLoadingSpinner } from '@/player/use-still-loading'
 import { MemberAvatar } from './ListenTogether'
 import { GuestQueueContext } from './queue-guest'
+import { QueueRowHeight } from './queue-row-height'
 import { useSongMenuEntries } from './use-song-menu'
-
-const rowHeight = 48
 
 const toggleClass = 'inline-flex h-8 pointer-coarse:h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-accent/70 px-3 text-xs font-medium text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground aria-pressed:hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5'
 
@@ -132,7 +131,8 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
       icon: <InfinityIcon aria-hidden className={cn('size-4', state.autoplay ? 'text-primary' : 'text-muted-foreground')} />,
     },
   }
-  const shownHeading = section ? headings[section] : null
+  const autoplayOnly = !state.queue.length && state.autoplay && (state.current?.entry.autoplay || state.autoplayQueue.length > 0)
+  const shownHeading = section && !(section === 'next' && autoplayOnly) ? headings[section] : null
   const drop = useQueueDrop(dropArea, state.manual.length)
   const hasAbove = state.history.length > 0 || state.previous.length > 0
   const jump = () => {
@@ -233,12 +233,14 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 )}
               </div>
 
-              <section ref={nextList} aria-labelledby={`${id}-next`} className="pt-2">
-                <QueueHeading id={`${id}-next`} detail={headings.next.detail}>
-                  {headings.next.title}
-                </QueueHeading>
-                {state.queue.length > 0 && <SortableQueue items={state.queue} moveList="queue" label={headings.next.title} movable={movable} onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />}
-              </section>
+              {!autoplayOnly && (
+                <section ref={nextList} aria-labelledby={`${id}-next`} className="pt-2">
+                  <QueueHeading id={`${id}-next`} detail={headings.next.detail}>
+                    {headings.next.title}
+                  </QueueHeading>
+                  {state.queue.length > 0 && <SortableQueue items={state.queue} moveList="queue" label={headings.next.title} movable={movable} onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />}
+                </section>
+              )}
 
               <section ref={autoplayList} aria-labelledby={`${id}-autoplay`} className="pt-3">
                 <QueueHeading
@@ -249,7 +251,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 >
                   Autoplay
                 </QueueHeading>
-                {state.autoplay && <SortableQueue items={state.autoplayQueue} moveList="autoplayQueue" label="Autoplay" movable={movable} faded onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />}
+                {state.autoplay && <SortableQueue items={state.autoplayQueue} moveList="autoplayQueue" label="Autoplay" movable={movable} onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />}
               </section>
               {/* Nothing brings a cleared history back, so it is asked first. */}
               <ConfirmDialog
@@ -312,6 +314,7 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
  * moves.
  */
 function useQueuePlacement(home: RefObject<HTMLElement | null>, above: RefObject<HTMLElement | null>, shown: boolean, history: readonly QueueItem[], previous: readonly QueueItem[]) {
+  const rowHeight = useContext(QueueRowHeight)
   const aboveHeight = useRef<number | null>(null)
   // How tall the scroller's view is: the part from the song playing down is at least that.
   const [viewHeight, setViewHeight] = useState(0)
@@ -346,7 +349,7 @@ function useQueuePlacement(home: RefObject<HTMLElement | null>, above: RefObject
     // Where the song playing was drawn before the lists above it changed height.
     const homeTop = home.current.getBoundingClientRect().top - grown
     if (homeTop <= scroller.getBoundingClientRect().top + 1) scroller.scrollTop += grown
-  }, [home, above, history, previous])
+  }, [home, above, history, previous, rowHeight])
   return viewHeight
 }
 
@@ -354,7 +357,7 @@ function QueueHeading({ id, children, detail, action, icon }: {
   id: string; children: ReactNode; detail?: string | null; action?: ReactNode; icon?: ReactNode
 }) {
   return (
-    <div className="flex min-h-11 items-center gap-2 px-2 py-1.5">
+    <div className="queue-heading flex min-h-11 items-center gap-2 px-2 py-1.5">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           {icon}
@@ -383,7 +386,6 @@ type QueueRowProps = {
   playing?: boolean
   /** Waiting long enough to show a spinner (`useLoadingSpinner`): the current row spins. */
   loading?: boolean
-  faded?: boolean
   onPlay?: () => void
   /** The entry's place in Next in queue, for its menu's moves. */
   queued?: { index: number; count: number }
@@ -430,7 +432,7 @@ function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavi
  * while its music is on its way, shows the spinner. One that could not be had is gray, says
  * "Not available" and does not play.
  */
-function QueueRow({ item, current, playing = false, loading = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, onRemove, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
+function QueueRow({ item, current, playing = false, loading = false, outage = null, onPlay: play, queued, joins = false, onNavigate, onRemove, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
   const guest = useContext(GuestQueueContext)
   const library = useContext(LibraryContext)
@@ -449,9 +451,8 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
   const onPlay = failed ? undefined : play
   const body = (
     <>
-      {/* Faded rows (history, autoplay) fade their artwork only: their words stay readable. */}
-      <div className={cn('queue-row-cover relative size-9 shrink-0 transition-opacity', faded && 'opacity-60 group-hover/queue:opacity-100 group-focus-within/queue:opacity-100')}>
-        <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={failed} className="size-9 rounded-cover-sm" />
+      <div className="queue-row-cover relative size-9 shrink-0">
+        <Cover artwork={track.album?.artwork ?? null} size={96} className={cn('size-9 rounded-cover-sm', failed && 'grayscale')} />
         {current && (
           <div className="absolute inset-0 flex items-center justify-center rounded-cover-sm bg-black/50">
             {showSpinner ? <Spinner label="Loading" className="size-4 text-white" /> : <Equalizer playing={playing} className="h-3 text-white" />}
@@ -469,7 +470,7 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
     </>
   )
   return (
-    <div {...rowProps} title={failed ? failedText : undefined} className={cn('group/queue flex h-12 items-center rounded-lg pr-1 transition-colors data-[state=open]:bg-accent/60', onPlay && 'hover:bg-accent/60', selected && 'bg-accent hover:bg-accent')}>
+    <div {...rowProps} title={failed ? failedText : undefined} className={cn('queue-song group/queue flex h-[var(--queue-row,3rem)] items-center rounded-lg pr-1 transition-colors data-[state=open]:bg-accent/60', onPlay && 'hover:bg-accent/60', selected && 'bg-accent hover:bg-accent')}>
       {onPlay || rowButton
         ? <button type="button" aria-label={onPlay ? `Play ${track.title}` : track.title} onClick={event => (onPick && (commandKey(event) || event.shiftKey) ? onPick(event) : onPlay?.())} {...rowButton} className={cn('flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', rowButton?.className)}>{body}</button>
         : <div className="flex min-w-0 flex-1 items-center gap-3 px-2">{body}</div>}
@@ -516,6 +517,7 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
  * player's status line.
  */
 function useQueueDrop(area: RefObject<HTMLElement | null>, count: number) {
+  const rowHeight = useContext(QueueRowHeight)
   const controls = useContext(PlayerControlsContext)
   const guest = useContext(GuestQueueContext)
   const songsOf = useDroppedMusic()
@@ -634,8 +636,6 @@ type SortableQueueProps = {
   label?: string
   /** Songs can be dragged: there is another song up next, in this list or another. Alone, while this list has two. */
   movable?: boolean
-  /** Autoplay's suggestions: the artwork fades until the row is hovered. */
-  faded?: boolean
   /**
    * The songs added by hand: a row's menu moves it within them (Play next, Move to end). A song
    * of the context offers to add it to the queue instead, as anywhere else.
@@ -653,6 +653,7 @@ type QueueRowsProps = Pick<SortableQueueProps, 'items' | 'onPlay' | 'onNavigate'
 }
 
 function useQueueRows(items: QueueItem[], pinned?: number) {
+  const rowHeight = useContext(QueueRowHeight)
   const list = useRef<HTMLUListElement>(null)
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
   const [focusedId, setFocusedId] = useState<string>()
@@ -666,6 +667,7 @@ function useQueueRows(items: QueueItem[], pinned?: number) {
 }
 
 const QueueRows = memo(function QueueRows({ items, joins = false, onPlay, onNavigate }: QueueRowsProps) {
+  const rowHeight = useContext(QueueRowHeight)
   const { list, rows, setFocusedId } = useQueueRows(items)
   return (
     <ul ref={list} className="relative" style={{ height: rows.getTotalSize() }}
@@ -678,7 +680,7 @@ const QueueRows = memo(function QueueRows({ items, joins = false, onPlay, onNavi
           <li key={key} className="absolute inset-x-0" style={{ top: index * rowHeight }}
             aria-posinset={index + 1} aria-setsize={items.length}
             onFocus={() => setFocusedId(item.entry.id)}>
-            <QueueRow item={item} onPlay={() => onPlay(item.entry.id)} joins={joins} onNavigate={onNavigate} faded />
+            <QueueRow item={item} onPlay={() => onPlay(item.entry.id)} joins={joins} onNavigate={onNavigate} />
           </li>
         )
       })}
@@ -707,7 +709,8 @@ type QueuePointer = {
  * Drag the song row itself, or focus it and move it with the arrow keys: within the list, or
  * into Next in queue, Next from or Autoplay above or below it (`moveList`).
  */
-export const SortableQueue = memo(function SortableQueue({ items, moveList, label, movable, faded = false, moves = false, onMove, onRemove, onPlay, onNavigate }: SortableQueueProps) {
+export const SortableQueue = memo(function SortableQueue({ items, moveList, label, movable, moves = false, onMove, onRemove, onPlay, onNavigate }: SortableQueueProps) {
+  const rowHeight = useContext(QueueRowHeight)
   const [drag, setDrag] = useState<{ entryId: string; offset: number; across: QueueMoveTarget | null } | null>(null)
   const lists = useContext(QueueMovesContext)
   const others = moveList ? lists : null
@@ -969,7 +972,7 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
             if (index > origin && index <= target) shift = -rowHeight
             if (index < origin && index >= target) shift = rowHeight
           }
-          return <SortableQueueRow key={key} item={item} index={index} count={items.length} moves={moves} faded={faded} grabs={canDrag} y={held ? drag.offset : shift} held={held} dragging={dragging} helpId={helpId} actions={actions} onFocusRow={setFocusedId} />
+          return <SortableQueueRow key={key} item={item} index={index} count={items.length} moves={moves} grabs={canDrag} y={held ? drag.offset : shift} held={held} dragging={dragging} helpId={helpId} actions={actions} onFocusRow={setFocusedId} />
         })}
         {/* Where a song dragged out of another list would go in this one. */}
         {overIndex >= 0 && <li aria-hidden className="pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary" style={{ top: overIndex * rowHeight - 1 }} />}
@@ -1066,7 +1069,6 @@ type SortableQueueRowProps = {
   index: number
   count: number
   moves: boolean
-  faded: boolean
   /** It can be picked up and dragged. */
   grabs: boolean
   /** How far the row is drawn from its place: the held row follows the pointer, the others make room. */
@@ -1079,7 +1081,8 @@ type SortableQueueRowProps = {
 }
 
 /** A song of `SortableQueue`. A drag renders only the rows it moves, not the whole queue on every pointer move. */
-const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, moves, faded, grabs, y, held, dragging, helpId, actions, onFocusRow }: SortableQueueRowProps) {
+const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, moves, grabs, y, held, dragging, helpId, actions, onFocusRow }: SortableQueueRowProps) {
+  const rowHeight = useContext(QueueRowHeight)
   const entryId = item.entry.id
   const selected = useSelected(entryId)
   const entriesFor = useQueueSelectionEntries(count)
@@ -1100,7 +1103,6 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
         onPlay={() => actions.onPlay(entryId)}
         queued={moves ? { index, count } : undefined}
         joins={!moves}
-        faded={faded}
         onNavigate={actions.onNavigate}
         selected={selected}
         longPress={false}

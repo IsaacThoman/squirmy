@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
-import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
+import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
   AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, JamCommandResponse, JamJoined, JamLibraryItemPage, JamLikes, JamLink,
   JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, LIKED_SONGS_ID, Ok,
@@ -170,6 +170,43 @@ describe('listen together', () => {
     expect(JSON.stringify(started)).not.toContain(token)
     return { speaker, token, id: started.jam.id }
   }
+
+  it('streams levels only to a live participant and closes the stream immediately on removal', async () => {
+    const { speaker, token } = await start()
+    const { guestToken, participantId } = body(await join(token), JamJoined)
+    expect((await get(token, '/visualizer')).statusCode).toBe(401)
+    await send(guestToken, playAlbum())
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+    let publishing = false
+    const stop = publishVisualizer(speaker.socket, send => {
+      publishing = true
+      const timer = setInterval(() => send({ bands: [1] }), 40)
+      return () => {
+        clearInterval(timer)
+        publishing = false
+      }
+    })
+    const response = await liveFetch(url + '/api/v1/jam/visualizer', { headers: headers(guestToken), signal: AbortSignal.timeout(8000) })
+    const reader = response.body!.getReader()
+    try {
+      expect(response.headers.get('cache-control')).toContain('no-store')
+      expect(response.headers.get('content-type')).toBe('application/octet-stream')
+      let data = Buffer.alloc(0)
+      while (data.length < 96 || data.length % 48 !== 0 || data[data.length - 48] !== 255) {
+        const { value, done } = await reader.read()
+        expect(done).toBe(false)
+        data = Buffer.concat([data, value!])
+      }
+      expect(data.readDoubleBE(data.length - 8)).toBeGreaterThan(0)
+      expect(await speaker.client.jam({ action: 'remove', userId: participantId })).toMatchObject({ ok: true })
+      while (!(await reader.read()).done) { /* drain any already in flight */ }
+      await eventually(() => expect(publishing).toBe(false))
+      expect((await get(guestToken, '/visualizer')).statusCode).toBe(403)
+    } finally {
+      await reader.cancel()
+      stop()
+    }
+  })
 
   it('uses the configured HTTPS origin for a QR code even when the host connects locally', async () => {
     const { token } = await start()

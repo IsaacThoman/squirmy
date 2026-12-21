@@ -105,9 +105,14 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
     setScroller(node)
   }, [])
   const [size, setSize] = useState('')
+  const [blurRadiusInLines, setBlurRadiusInLines] = useState(8)
   useEffect(() => {
     if (!scroller) return
-    const observer = new ResizeObserver(() => setSize(`${scroller.clientWidth}x${scroller.clientHeight}`))
+    const observer = new ResizeObserver(() => {
+      setSize(`${scroller.clientWidth}x${scroller.clientHeight}`)
+      // Full-screen lyrics extend beyond the viewport to reveal extra lines on idle.
+      setBlurRadiusInLines(scroller.clientHeight > window.innerHeight ? 12 : 8)
+    })
     observer.observe(scroller)
     return () => observer.disconnect()
   }, [scroller])
@@ -177,6 +182,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
         onWheel={onReaderScroll}
         onTouchMove={onReaderScroll}
         className={cn(
+          lines.length > 0 && !alternates.length && 'lyrics-follow',
           'scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block after:block [overflow-anchor:none] [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]',
           // Half the pane above and below synced lines, so the first and the last reach its middle too.
           lines.length ? 'before:h-1/2 after:h-1/2' : 'before:h-2/5 after:h-2/5',
@@ -193,7 +199,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
               {lines.map((line, index) => {
                 const look = lineLook(index - active, browsing)
                 // Cap CSS blur layers and filter transitions to lines near the viewport around the active line.
-                const near = Math.abs(index - Math.max(0, active)) <= 8
+                const near = Math.abs(index - Math.max(0, active)) <= blurRadiusInLines
                 return <div
                   key={`${line.startMs}-${index}`}
                   ref={element => { lineRefs.current[index] = element }}

@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net'
 import { ApiError, FakeEngine, positionAt, SessionClient, type SessionPlayer } from '@squirmy/client-core'
-import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
+import { createSocketTransport, publishVisualizer, subscribeVisualizer, type SquirmySocket, type VisualizerSample } from '@squirmy/client-core/socket'
 import { HEARTBEAT_TIMEOUT_MS, type PlaybackDescriptor, type QueueEntry, type SessionCommand } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
@@ -144,6 +144,68 @@ describe('sessions end to end', () => {
       }
     })
   }
+
+  it('routes only the playing device’s visualizer frames and follows demand across transfers and reconnects', async () => {
+    const a = await device('visualizer-source')
+    const b = await device('visualizer-other')
+    const tv = await device('visualizer-screen')
+    const taps = new Map<string, (sample: VisualizerSample) => void>()
+    const sources = [a, b].map(({ socket, id }) => publishVisualizer(socket, send => {
+      taps.set(id, send)
+      return () => { taps.delete(id) }
+    }))
+    a.client.dispatch(playAlbum())
+    await settled()
+    expect(taps.size).toBe(0)
+    const samples: VisualizerSample[] = []
+    const unwatch = subscribeVisualizer(tv.socket, sample => { if (sample) samples.push(sample) })
+    const extraView = subscribeVisualizer(tv.socket, () => {})
+    const active = (id?: string) => eventually(() => expect([...taps.keys()]).toEqual(id ? [id] : []))
+    await active(a.id)
+    extraView()
+    b.socket.emit('visualizer:frame', new Uint8Array(48).fill(255))
+    a.socket.emit('visualizer:frame', new Uint8Array(4))
+    // Flush the malformed packet before sending a disposable frame.
+    await new Promise<void>(resolve => a.socket.emit('time:sync', now(), () => resolve()))
+    taps.get(a.id)!({ bands: [0.5], onset: 1 })
+    await eventually(() => expect(samples).toHaveLength(1))
+    expect(samples[0]!.bands[0]).toBeCloseTo(0.5)
+    expect(samples[0]!.onset).toBe(1)
+    const old = taps.get(a.id)!
+    a.client.dispatch({ type: 'next' })
+    await settled()
+    await eventually(() => {
+      expect(taps.get(a.id)).toBeDefined()
+      expect(taps.get(a.id)).not.toBe(old)
+    })
+    // Even a delayed frame from the right device belongs to the wrong song.
+    const received: number[] = []
+    tv.socket.on('visualizer:frame', packet => {
+      const first = new Uint8Array(packet)[0]
+      if (first) received.push(first)
+    })
+    old({ bands: [1] })
+    await new Promise<void>(resolve => a.socket.emit('time:sync', now(), () => resolve()))
+    taps.get(a.id)!({ bands: [0.25] })
+    await eventually(() => expect(received).toEqual([64]))
+    b.client.dispatch({ type: 'transfer', deviceId: b.id })
+    await active(b.id)
+    b.client.dispatch({ type: 'pause' })
+    await active()
+    b.client.dispatch({ type: 'play' })
+    await active(b.id)
+    await offline(tv)
+    await active()
+    await online(tv)
+    await active(b.id)
+    expect(await tv.client.detach()).toEqual({ ok: true })
+    await active()
+    expect(await tv.client.attach()).toEqual({ ok: true })
+    await active(b.id)
+    unwatch()
+    await active()
+    sources.forEach(stop => stop())
+  })
 
   it('changes speed from a remote and keeps the position through transfer', async () => {
     const a = await device('device-rate-local')

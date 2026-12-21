@@ -110,6 +110,8 @@ vi.mock('./player/visibility', () => ({
 vi.mock('./player/transportModes', () => ({ useShowTransportModes: () => false }));
 vi.mock('./player/volume', () => ({ useVolumeSlider: (v: number) => [v, vi.fn()] }));
 vi.mock('./FormatPill', () => ({ FormatPill: () => null }));
+vi.mock('../modules/audio-engine', () => ({ nativeVisualizer: () => null }));
+vi.mock('./player/PhoneVisualizer', () => ({ PhoneVisualizer: () => null }));
 vi.mock('../modules/now-playing', () => ({ PredictiveBack: null }));
 vi.mock('./player/LyricsPage', () => ({ default: () => null }));
 vi.mock('./player/useTrackLyrics', () => ({ useTrackLyrics: mocks.useTrackLyrics }));

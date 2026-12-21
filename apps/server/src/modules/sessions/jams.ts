@@ -52,6 +52,7 @@ export type Guest = {
   reads: ReturnType<typeof tokenBucket>
   polls: ReturnType<typeof tokenBucket>
   waiting: number
+  visualizers: Set<() => void>
 }
 
 /** Scope output identity to this room without revealing the device's persistent id. */
@@ -62,7 +63,7 @@ export function guestOutputId(room: Room, deviceId: string): string {
 /** Return only what a remote can display. In particular no history, personal context,
  * other devices, link token, or host account id, including in queue attribution. */
 function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapshot {
-  const { session, version, queueVersion, userId } = room.record
+  const { session, version, queueVersion, userId, signal } = room.record
   const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId, context } = session
   const members = session.jam!.members.map(member => member.userId === userId ? { ...member, userId: room.publicHostId } : member)
   const entry = (one: QueueEntry): QueueEntry => {
@@ -80,6 +81,7 @@ function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapsh
     deviceName: device?.canPlay ? device.name : null,
     deviceKind: device?.canPlay ? device.kind : null,
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
+    timing: signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal.timing : undefined,
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
     state: {
       current: current && entry(current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
@@ -108,6 +110,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
   const byLink = new Map<string, Room>()
 
   function close(room: Room) {
+    for (const guest of room.guests.values()) for (const revoke of guest.visualizers) revoke()
     byHost.delete(room.record.userId)
     byKey.delete(room.key)
     byLink.delete(hashToken(room.link))
@@ -170,7 +173,10 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
   }
 
   function remove(room: Room, id: string, resetLink: boolean) {
-    if (!room.guests.delete(id)) return
+    const guest = room.guests.get(id)
+    if (!guest) return
+    for (const revoke of guest.visualizers) revoke()
+    room.guests.delete(id)
     const info = room.record.session.jam!
     const members = info.members.filter(member => member.userId !== id)
     // An anonymous guest could otherwise simply reopen the same link in another tab.
@@ -254,7 +260,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
         if (!room.guests.has(id)) throw removed()
       }
       room.guests.set(id, {
-        id, room, record, invitedWith, defaultName, check, waiting: 0,
+        id, room, record, invitedWith, defaultName, check, waiting: 0, visualizers: new Set(),
         commands: tokenBucket({ capacity: 40, perSecond: 20 }),
         reads: tokenBucket({ capacity: 40, perSecond: 8 }),
         polls: tokenBucket({ capacity: 60, perSecond: 30 }),

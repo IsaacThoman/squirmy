@@ -10,6 +10,7 @@ type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLim
   | 'tabBarMinimizes'
   | 'mediaSuggestions'
   | 'backdropStyle'
+  | 'visualizer'
   | 'tvNowPlayingView'
   | 'tvIdleReturn'
   | 'audioFormatsCache'

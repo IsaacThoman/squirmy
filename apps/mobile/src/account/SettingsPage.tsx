@@ -26,6 +26,8 @@ import {
   outputButtonActionOptions, outputButtonActionsAvailable, outputButtonLongPressLabel, outputButtonNote, outputButtonSectionTitle,
   outputButtonTapLabel, setOutputButtonActions, useOutputButtonActions,
 } from '../player/outputButtonActions';
+import { nativeVisualizer } from '../../modules/audio-engine';
+import { setVisualizerSettings, useVisualizerSettings } from '../player/visualizerSettings';
 import { setShowTransportModes, transportModesLabel, transportModesNote, useShowTransportModes } from '../player/transportModes';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
@@ -302,6 +304,7 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
   const backdropStyle = useBackdropStyle();
   const showTransportModes = useShowTransportModes();
+  const visualizer = useVisualizerSettings();
   const outputButtonActions = useOutputButtonActions();
   const tabBarMinimizes = useTabBarMinimizes();
   const mediaSuggestions = useMediaSuggestions();
@@ -321,6 +324,14 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
         <Text>{transportModesLabel}</Text>
       </Toggle>
     </Section>
+    {nativeVisualizer() && <Section title="Visualizer" footer={<Footer>Tap the waveform in Now Playing to open the visualizer. With Landscape on, turning your device sideways opens it automatically.</Footer>}>
+      <Toggle isOn={visualizer.backdrop} onIsOnChange={backdrop => setVisualizerSettings({ backdrop })} modifiers={toggle}>
+        <Text>Liquid Background</Text>
+      </Toggle>
+      <Toggle isOn={visualizer.landscape} onIsOnChange={landscape => setVisualizerSettings({ landscape })} modifiers={toggle}>
+        <Text>Landscape</Text>
+      </Toggle>
+    </Section>}
     {outputButtonActionsAvailable() && <Section title={outputButtonSectionTitle} footer={<Footer>{outputButtonNote(device)}</Footer>}>
       <SheetPickerRow label={outputButtonTapLabel} value={outputButtonActions.tap} options={outputButtonActionOptions}
         onChange={tap => setOutputButtonActions({ tap })} />

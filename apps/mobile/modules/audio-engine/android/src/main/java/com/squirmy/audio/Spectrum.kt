@@ -40,6 +40,7 @@ internal class SpectrumMeter {
 
   // The playback thread's alone.
   private val pending = DoubleArray(WINDOW)
+  private var visualizer: VisualizerAnalyzer? = null
   private var filled = 0
   private var nextTimeUs: Long? = null
   private val fft = Fft(WINDOW)
@@ -50,6 +51,7 @@ internal class SpectrumMeter {
   private val lock = Any()
   private val times = LongArray(CAPACITY)
   private val bands = Array(CAPACITY) { FloatArray(PlayingBarsMotion.BARS) }
+  private val details = arrayOfNulls<VisualizerFrame>(CAPACITY)
   private var start = 0
   private var count = 0
   private var clockUs = 0L
@@ -66,22 +68,30 @@ internal class SpectrumMeter {
    * A time other than the one after the last means a flush or a gap: what was measured from
    * there on is dropped and the window starts over.
    */
-  fun analyze(samples: DoubleArray, frames: Int, timeUs: Long, sampleRate: Int) {
+  fun analyze(samples: DoubleArray, frames: Int, timeUs: Long, sampleRate: Int, stereo: FloatArray? = null) {
     if (frames <= 0 || sampleRate <= 0) return
     val expected = nextTimeUs
     // Decoders round their timestamps; a flush resets the meter, so this catches only gaps.
     if (expected == null || kotlin.math.abs(timeUs - expected) > 5_000) {
       filled = 0
+      visualizer = null
       synchronized(lock) {
         while (count > 0 && times[(start + count - 1) % CAPACITY] > timeUs) count--
       }
     }
+    if (stereo == null) visualizer = null
+    else if (visualizer == null) visualizer = VisualizerAnalyzer()
     nextTimeUs = timeUs + frames * 1_000_000L / sampleRate
     for (index in 0 until frames) {
+      if (stereo != null) {
+        visualizer?.append(stereo, index, filled)
+      }
       pending[filled++] = samples[index]
       if (filled == WINDOW) {
         val end = timeUs + (index + 1) * 1_000_000L / sampleRate
-        store(measure(sampleRate), end, sampleRate)
+        val levels = measure(sampleRate)
+        val detail = visualizer?.measure(real, imaginary, sampleRate)
+        store(levels, end, sampleRate, detail)
         System.arraycopy(pending, HOP, pending, 0, WINDOW - HOP)
         filled = WINDOW - HOP
       }
@@ -101,7 +111,9 @@ internal class SpectrumMeter {
   fun reset() {
     filled = 0
     nextTimeUs = null
+    visualizer = null
     synchronized(lock) {
+      details.fill(null)
       count = 0
       clockSpeed = 0f
     }
@@ -113,26 +125,40 @@ internal class SpectrumMeter {
    */
   fun addPower(nanos: Long, out: DoubleArray): Boolean {
     synchronized(lock) {
-      if (clockSpeed <= 0f || count == 0) return false
-      val elapsed = nanos - clockNanos
-      // The renderer asks every few milliseconds while it plays; an old answer means it stopped.
-      if (elapsed > 500_000_000L) return false
-      val heard = clockUs + (elapsed / 1000.0 * clockSpeed).toLong()
-      // The last step to end by the time heard, if it ended no more than two steps before it.
-      var low = 0
-      var high = count
-      while (low < high) {
-        val middle = (low + high) / 2
-        if (times[(start + middle) % CAPACITY] <= heard) low = middle + 1 else high = middle
-      }
-      if (low == 0) return false
-      val slot = (start + low - 1) % CAPACITY
-      if (heard - times[slot] > staleUs) return false
+      val slot = heardSlot(nanos)
+      if (slot < 0) return false
       val gain = (volume * volume).toDouble()
       for (band in out.indices) out[band] += 10.0.pow(bands[slot][band] / 10.0) * gain
       return true
     }
   }
+
+  /** Both observers read the same slot under the meter lock. */
+  private fun heardSlot(nanos: Long): Int {
+    if (clockSpeed <= 0f || count == 0) return -1
+    val elapsed = nanos - clockNanos
+    // The renderer asks every few milliseconds while it plays; an old answer means it stopped.
+    if (elapsed > 500_000_000L) return -1
+    val heard = clockUs + (elapsed / 1000.0 * clockSpeed).toLong()
+    // The last step to end by the time heard, if it ended no more than two steps before it.
+    var low = 0
+    var high = count
+    while (low < high) {
+      val middle = (low + high) / 2
+      if (times[(start + middle) % CAPACITY] <= heard) low = middle + 1 else high = middle
+    }
+    if (low == 0) return -1
+    val slot = (start + low - 1) % CAPACITY
+    if (heard - times[slot] > staleUs) return -1
+    return slot
+  }
+
+  fun visualizerFrame(nanos: Long): VisualizerFrame? = synchronized(lock) {
+    val slot = heardSlot(nanos)
+    if (slot < 0) null else details[slot]
+  }
+
+  fun clearDetails() = synchronized(lock) { details.fill(null) }
 
   /** As `addPower`, in dB, for one meter alone. */
   fun levels(nanos: Long): FloatArray? {
@@ -159,7 +185,7 @@ internal class SpectrumMeter {
     }
   }
 
-  private fun store(levels: FloatArray, endUs: Long, sampleRate: Int) {
+  private fun store(levels: FloatArray, endUs: Long, sampleRate: Int, detail: VisualizerFrame?) {
     synchronized(lock) {
       staleUs = HOP * 2 * 1_000_000L / sampleRate
       if (count == CAPACITY) {
@@ -169,6 +195,7 @@ internal class SpectrumMeter {
       val slot = (start + count) % CAPACITY
       times[slot] = endUs
       levels.copyInto(bands[slot])
+      details[slot] = detail
       count++
     }
   }
@@ -223,6 +250,28 @@ internal object Spectrum {
   val meters = CopyOnWriteArraySet<SpectrumMeter>()
   val activeObservers = AtomicInteger(0)
 
+  val visualizerObservers = AtomicInteger(0)
+
+  fun addVisualizer() {
+    visualizerObservers.incrementAndGet()
+    addObserver()
+  }
+
+  fun removeVisualizer() {
+    removeObserver()
+    if (visualizerObservers.decrementAndGet() == 0) meters.forEach { it.clearDetails() }
+  }
+
+  fun visualizerFrame(nanos: Long): VisualizerFrame? {
+    var combined: VisualizerFrame? = null
+    for (meter in meters) {
+      val frame = meter.visualizerFrame(nanos) ?: continue
+      if (combined == null) combined = VisualizerFrame()
+      combined.mix(frame, meter.volume)
+    }
+    return combined
+  }
+
   fun addObserver() {
     activeObservers.incrementAndGet()
   }
@@ -257,6 +306,7 @@ internal class MeteredAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
   private var playing = false
   private var lastBufferUs = C.TIME_UNSET
   private var mono = DoubleArray(0)
+  private var stereo = FloatArray(0)
 
   init {
     Spectrum.meters.add(meter)
@@ -289,17 +339,22 @@ internal class MeteredAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
     if (channels <= 0 || sampleRate <= 0) return
     val frames = buffer.remaining() / (bytes * channels)
     if (mono.size < frames) mono = DoubleArray(frames)
+    val detail = Spectrum.visualizerObservers.get() > 0
+    if (detail && stereo.size < frames * 2) stereo = FloatArray(frames * 2)
     val view = buffer.duplicate().order(ByteOrder.nativeOrder())
     var position = view.position()
     for (frame in 0 until frames) {
       var sum = 0.0
       for (channel in 0 until channels) {
-        sum += if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
+        val sample = if (bytes == 2) view.getShort(position) / 32768.0 else view.getFloat(position).toDouble()
+        sum += sample
+        if (detail && channel < 2) stereo[frame * 2 + channel] = sample.toFloat()
         position += bytes
       }
       mono[frame] = sum / channels
+      if (detail && channels == 1) stereo[frame * 2 + 1] = stereo[frame * 2]
     }
-    meter.analyze(mono, frames, timeUs, sampleRate)
+    meter.analyze(mono, frames, timeUs, sampleRate, if (detail) stereo else null)
   }
 
   override fun getCurrentPositionUs(sourceEnded: Boolean): Long {

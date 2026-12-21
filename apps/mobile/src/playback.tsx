@@ -26,6 +26,7 @@ import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine, supportedCodecs, type AppEngine } from './player/engine';
 import NativeAudio from '../modules/audio-engine';
+import { offerVisualizer } from './player/visualizerTelemetry';
 import { AndroidArtwork } from './player/engine/androidArtwork';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
@@ -588,6 +589,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
       const android = engine.androidNowPlaying;
       android?.attachMediaSession(account);
+      const stopVisualizer = socket ? offerVisualizer(socket, NativeAudio, engine) : undefined;
       client.start();
       if (saved && !live.current.offline) refreshCurrent();
       const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
@@ -636,6 +638,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopQueueEngine();
         void NowPlaying?.setCarPlayConnected(false);
         stopRecent?.();
+        stopVisualizer?.();
         android?.detachMediaSession();
         nowPlaying.disconnect();
         privateCovers?.clear();

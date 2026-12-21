@@ -1,4 +1,6 @@
 import type { EngineEvent, EngineLoad, EngineMedia, EnginePreload, EngineState, EngineStatus, PlayerEngine } from '@squirmy/client-core'
+import type { VisualizerSample } from '@squirmy/client-core/socket'
+import { SpeakerSpectrum } from './visualizer.js'
 import type { Decoder, DecoderFactory } from './decoder.js'
 import { applyGain, framesIn, framesToMs, msToFrames, type PcmFormat, sameFormat, splitAt } from './pcm.js'
 import type { PcmSink } from './sinks.js'
@@ -54,7 +56,7 @@ type Item = {
 }
 
 /** PCM written to the sink and not yet heard, kept so a pause or flush can give it back. */
-type Segment = { item: Item; trackFrame: number; frames: number; outStart: number; pcm: Buffer }
+type Segment = { item: Item; trackFrame: number; frames: number; outStart: number; pcm: Buffer; output: Buffer }
 
 /**
  * `PlayerEngine` for the speaker: decodes each entry to PCM (`DecoderFactory`) and writes it to
@@ -113,6 +115,20 @@ export class PcmEngine implements PlayerEngine {
 
   // ---------------------------------------------------------------------------
   // PlayerEngine
+
+  /** No analysis or extra timer while nobody is looking. */
+  observeVisualizer(entryId: string, send: (sample: VisualizerSample) => void): () => void {
+    let meter: SpeakerSpectrum | undefined
+    const timer = setInterval(() => {
+      const format = this.sinkFormat
+      if (this.state !== 'playing' || this.loaded?.entryId !== entryId || !format) return
+      if (meter?.rate !== format.sampleRate) meter = new SpeakerSpectrum(format.sampleRate)
+      const sample = meter.sample(this.segments, format, this.played())
+      if (sample) send(sample)
+    }, 40)
+    timer.unref()
+    return () => clearInterval(timer)
+  }
 
   load(request: EngineLoad): void {
     this.flush()
@@ -465,10 +481,11 @@ export class PcmEngine implements PlayerEngine {
       else item.chunks.shift()
       const frames = framesIn(head, format)
       item.frames -= frames
-      this.segments.push({ item, trackFrame: item.writeFrame, frames, outStart: this.written, pcm: head })
+      const output = applyGain(head, format, item.gain, item.fade)
+      this.segments.push({ item, trackFrame: item.writeFrame, frames, outStart: this.written, pcm: head, output })
       item.writeFrame += frames
       this.written += frames
-      this.options.sink.write(applyGain(head, format, item.gain, item.fade))
+      this.options.sink.write(output)
       this.fill(item)
     }
   }

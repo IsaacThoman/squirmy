@@ -16,6 +16,7 @@ import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { searchMusic } from '../search/routes.js'
 import { browse, remote } from './jam-access.js'
 import { jamLibrary } from './jam-library.js'
+import { guestVisualizer } from './visualizer.js'
 import { guestCommand, remotes } from './service.js'
 
 const IdParams = z.object({ id: Id })
@@ -70,6 +71,11 @@ export async function jamRoutes(app: FastifyInstance) {
     guestApi.addHook('onRequest', async (_request, reply) => { reply.header('cache-control', 'private, no-store') })
     guestApi.addHook('onRequest', publicLimit)
     guestApi.post('/join', { preHandler: joinLimit }, async request => remotes.join(JamJoinRequest.parse(request.body)))
+    guestApi.get('/visualizer', { compress: false }, (request, reply) => {
+      const stream = guestVisualizer(remote(request, 'reads'))
+      reply.raw.once('close', () => stream.destroy())
+      return reply.type('application/octet-stream').header('X-Accel-Buffering', 'no').send(stream)
+    })
     guestApi.get('/session', async (request, reply) => {
       const guest = remote(request, 'polls')
       const query = JamSessionQuery.parse(request.query)

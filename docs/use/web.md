@@ -45,6 +45,16 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 - **Multi-select and drag-and-drop**: select tracks with `Click`, `Ctrl/⌘-click`, `Shift-click`, or `Ctrl/⌘+A` to use the bottom action bar. Drag songs, albums, playlists, or mixes onto a sidebar playlist, **Liked Songs**, the queue, or the player bar (**Drop to play next**).
 - **Undo**: queue removals, clears, and reordering show **Undo** under the player.
 
+### Visualizers
+
+In **Now Playing**, click the waveform or press **V** to toggle **Liquid**. It uses colors from the album artwork and moves with the bass and percussion. Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on Liquid. Once you choose a layout, it stays in place when you switch backgrounds.
+
+Press **F** for a larger version of the same layout. On wide screens, the title and artist sit directly below centered artwork and the queue scales up for TV viewing. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
+
+Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. To see lyrics and the queue side by side, select **Compact** or **Hidden** on a wide screen and turn on both panes. On smaller screens, the buttons switch between panes.
+
+Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote.
+
 ## Playlists and custom mixes
 
 Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 1,000 playlists per account). Use **Find in playlist**, **Sort**, **⋯ → Remove duplicates** (optionally **Include other editions**), and **⋯ → Change cover**.
@@ -90,7 +100,8 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `↑` / `↓` | Volume up / down (5%) on playing device |
 | `M` | Mute or unmute |
 | `S` / `R` | Toggle shuffle / cycle repeat |
-| `L` | Save or remove current song from library |
+| `L` | Toggle lyrics in full screen, or save or remove the current song outside full screen |
+| `V` | Toggle the visualizer background in Now Playing or full screen |
 | `Q` / `Y` | Show or hide queue / lyrics |
 | `F` | Toggle full screen (in Now Playing) |
 | `Escape` | Exit full screen, close Now Playing, or clear selection |

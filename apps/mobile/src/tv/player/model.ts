@@ -60,6 +60,7 @@ export function browsedOffset(slots: readonly Slot[], browsedId: string | null):
  * the song playing is the only visible cover.
  */
 export function canFocusCover(offset: number, centre: number, view: Panel = 'queue'): boolean {
+  if (showingVisualizer(view)) return false;
   if (view !== 'queue') return offset === 0;
   return Math.abs(offset - centre) <= 1;
 }
@@ -183,14 +184,21 @@ export const idleAfterMs = 6000;
  */
 export type Chrome = 'shown' | 'menu' | 'idle';
 
-/**
- * What Now Playing shows, chosen with the Lyrics and Queue buttons: the lyrics beside the cover,
- * the queue as covers from left to right, or neither (the song playing alone, in the middle).
- */
-export type Panel = 'none' | 'lyrics' | 'queue';
+export type PanelButton = 'lyrics' | 'queue' | 'visualizer';
+export type Panel = 'none' | PanelButton | 'visualizerLyrics';
 
-/** The Lyrics and Queue buttons choose their view, and go back to neither when it is the one shown. */
-export function togglePanel(open: Panel, pressed: Exclude<Panel, 'none'>): Panel {
+export function showingVisualizer(view: Panel): boolean {
+  return view === 'visualizer' || view === 'visualizerLyrics';
+}
+
+export function showingLyrics(view: Panel): boolean {
+  return view === 'lyrics' || view === 'visualizerLyrics';
+}
+
+/** Lyrics and a visualizer can share the stage. The queue always needs its covers. */
+export function togglePanel(open: Panel, pressed: PanelButton): Panel {
+  if (open === 'visualizerLyrics' && pressed !== 'queue') return pressed === 'lyrics' ? 'visualizer' : 'lyrics';
+  if ((open === 'visualizer' && pressed === 'lyrics') || (open === 'lyrics' && pressed === 'visualizer')) return 'visualizerLyrics';
   return open === pressed ? 'none' : pressed;
 }
 

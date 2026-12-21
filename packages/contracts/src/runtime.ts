@@ -11,6 +11,9 @@ import type { AudioFormatRule, DolbyAtmosMode, EqualizerProfile, EqualizerProfil
  * Everything here is also re-exported from the main `@squirmy/contracts` entry.
  */
 
+/** 32 log bands, 8 scalar levels and the server clock. See session.ts. */
+export const VISUALIZER_FRAME_BYTES = 48
+
 /** Every native route lives under this prefix. */
 export const API_PREFIX = '/api/v1'
 

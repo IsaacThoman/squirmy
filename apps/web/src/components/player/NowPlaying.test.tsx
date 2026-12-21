@@ -8,6 +8,10 @@ import { nextArtwork } from './use-next-artwork'
 import { NowPlaying } from './NowPlaying'
 import { LEAN_BACK_IDLE_MS } from './use-idle'
 
+vi.mock('./visualizers/Visualizer', () => ({
+  Visualizer: ({ dim }: { dim: number }) => <canvas data-visualizer="" data-dim={dim} />,
+}))
+
 const nowPlaying = () => renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />)
 const backdrop = () => document.querySelector<HTMLElement>('.now-playing-slide [data-slot="artwork-backdrop"]')!
 
@@ -29,6 +33,9 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: () => {} } as unknown as CanvasRenderingContext2D)
 })
 afterEach(() => {
+  localStorage.removeItem('squirmy.visualizer.artwork')
+  localStorage.removeItem('squirmy.visualizer.mode')
+  localStorage.removeItem('squirmy.visualizer.backdrop')
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -88,7 +95,7 @@ describe('Now Playing\'s backdrop', () => {
 
   it('puts everything on it in the artwork palette, its action color the text\'s', () => {
     nowPlaying()
-    const surface = backdrop().closest('.now-playing-slide')!.querySelector<HTMLElement>(':scope > .contents')!
+    const surface = backdrop().closest('.now-playing-slide')!.querySelector<HTMLElement>(':scope > .now-playing-surface')!
     expect(['#FFFFFF', '#000000']).toContain(surface.style.getPropertyValue('--foreground'))
     expect(surface.style.getPropertyValue('--primary')).toBe(surface.style.getPropertyValue('--foreground'))
     expect(surface.style.getPropertyValue('--background')).toMatch(/^#[0-9a-f]{6}$/)
@@ -143,22 +150,31 @@ describe('lean-back mode', () => {
     expect(document.querySelector('[data-lean-back]')).toBeNull()
   })
 
-  it('leaves for Now Playing\'s queue or lyrics with Q and Y, which it does not show', () => {
-    const onPaneChange = vi.fn()
-    renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={onPaneChange} />)
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Close Now Playing' }), { key: 'f' })
-    fireEvent.keyDown(screen.getByLabelText('Full screen player'), { key: 'q' })
-    expect(document.querySelector('[data-lean-back]')).toBeNull()
-    expect(onPaneChange).toHaveBeenLastCalledWith('queue')
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Close Now Playing' }), { key: 'f' })
-    fireEvent.keyDown(screen.getByLabelText('Full screen player'), { key: 'y' })
-    expect(onPaneChange).toHaveBeenLastCalledWith('lyrics')
+  it('toggles queue and lyrics independently without leaving full screen', () => {
+    const media = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(width >= 64rem)' ? { ...media(query), matches: true } : media(query))
+    nowPlaying()
+    fireEvent.click(screen.getByRole('button', { name: 'Show visualizer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+    const stage = screen.getByLabelText('Full screen player')
+    const queue = () => screen.queryByRole('region', { name: 'Playback queue' })
+    fireEvent.keyDown(stage, { key: 'q' })
+    expect(queue()).toBeVisible()
+    expect(screen.queryByRole('listbox', { name: 'Lyrics' })).toBeNull()
+    fireEvent.keyDown(stage, { key: 'y' })
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
+    expect(queue()).toBeVisible()
+    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
+    expect(queue()).toBeNull()
+    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    expect(stage).toBeVisible()
   })
 
   it('opens the song\'s menu from a right-click on the cover, whose letters stay in the menu', async () => {
     nowPlaying()
     fireEvent.keyDown(screen.getByRole('button', { name: 'Close Now Playing' }), { key: 'f' })
-    fireEvent.contextMenu(document.querySelector('[data-lean-back] img')!)
+    fireEvent.contextMenu(document.querySelector('[data-lean-back] .now-playing-art img')!)
     const item = await screen.findAllByRole('menuitem')
     // F picks an item here: it neither leaves full screen nor reaches the shell.
     fireEvent.keyDown(item[0]!, { key: 'f' })
@@ -187,5 +203,145 @@ describe('lean-back mode', () => {
     fireEvent.click(pause)
     act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
     expect(leanBack).not.toHaveAttribute('data-idle')
+  })
+})
+
+describe('the visualizer', () => {
+  const canvas = () => document.querySelector('canvas[data-visualizer]')
+  const button = (name: string) => screen.getByRole('button', { name })
+
+  it('toggles Liquid with V and leaves the old scene shortcuts free', () => {
+    localStorage.setItem('squirmy.visualizer.mode', 'retired')
+    nowPlaying()
+    fireEvent.keyDown(button('Close Now Playing'), { key: 'f' })
+    const stage = screen.getByLabelText('Full screen player')
+    fireEvent.keyDown(stage, { key: 'v' })
+    expect(canvas()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Visualizer mode/ })).toBeNull()
+    expect(fireEvent.keyDown(stage, { key: '[' })).toBe(true)
+    expect(fireEvent.keyDown(stage, { key: ']' })).toBe(true)
+    fireEvent.keyDown(stage, { key: 'v', repeat: true })
+    expect(canvas()).toBeInTheDocument()
+    fireEvent.keyDown(stage, { key: 'v' })
+    expect(canvas()).toBeNull()
+    expect(stage.querySelector('img')).not.toBeNull()
+  })
+
+  it('keeps requested lyrics when idle, restores full brightness without them and wakes on touch', () => {
+    nowPlaying()
+    fireEvent.keyDown(button('Close Now Playing'), { key: 'v' })
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    expect(fireEvent.keyDown(stage, { key: 'l' })).toBe(false)
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
+    expect(stage).toHaveAttribute('data-idle')
+    expect(screen.getByRole('listbox', { name: 'Lyrics' })).toBeVisible()
+    expect(Number(canvas()?.getAttribute('data-dim'))).toBeGreaterThan(0)
+    fireEvent.keyDown(stage, { key: 'l' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
+    expect(canvas()).toHaveAttribute('data-dim', '0')
+    fireEvent.touchStart(stage)
+    expect(stage).not.toHaveAttribute('data-idle')
+  })
+
+  it('keeps the artwork menu awake and reserves its letters', async () => {
+    nowPlaying()
+    fireEvent.click(button('Show visualizer'))
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    const picker = button('Album artwork')
+    fireEvent.keyDown(picker, { key: 'ArrowDown' })
+    const choices = await screen.findAllByRole('menuitemradio')
+    expect(choices).toHaveLength(3)
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
+    expect(stage).not.toHaveAttribute('data-idle')
+    fireEvent.keyDown(choices[0]!, { key: 'v' })
+    expect(canvas()).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Centered' }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(picker).toHaveFocus()
+  })
+
+  it('shares Liquid and artwork between Now Playing and full screen without requesting full screen on V', async () => {
+    nowPlaying()
+    fireEvent.keyDown(button('Close Now Playing'), { key: 'v' })
+    expect(screen.queryByLabelText('Full screen player')).toBeNull()
+    expect(document.querySelector('.now-playing-art')).toBeNull()
+    expect(canvas()).toBeInTheDocument()
+    const place = async (name: string) => {
+      fireEvent.keyDown(button('Album artwork'), { key: 'ArrowDown' })
+      fireEvent.click(await screen.findByRole('menuitemradio', { name }))
+      await act(() => vi.advanceTimersByTimeAsync(50))
+    }
+    const original = canvas()
+    await place('Centered')
+    expect(document.querySelector('.now-playing-art img')).not.toBeNull()
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    expect(canvas()).toBe(original)
+    expect(stage.querySelector('img')).not.toBeNull()
+    expect(screen.getByRole('slider', { name: 'Volume' })).toBeInTheDocument()
+    await place('Compact')
+    const compactTitle = screen.getByRole('heading', { name: 'Night Swimming' })
+    expect(compactTitle.closest('.now-playing-track')?.querySelector('img')).not.toBeNull()
+    expect(compactTitle.closest('.now-playing-track')?.textContent).toContain(track('night-swimming').artistCredit)
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS))
+    expect(stage).toHaveAttribute('data-idle')
+    expect(compactTitle).toBeVisible()
+    expect(stage.querySelector('img')).not.toBeNull()
+    fireEvent.click(button('Exit full screen'))
+    expect(document.querySelector('.now-playing-track img')).not.toBeNull()
+    expect(document.querySelectorAll('canvas[data-visualizer]')).toHaveLength(1)
+    await place('Hidden')
+    expect(document.querySelector('.now-playing-track img')).toBeNull()
+    fireEvent.click(button('Hide visualizer'))
+    expect(canvas()).toBeNull()
+    expect(backdrop()).toBeInTheDocument()
+  })
+
+  it('keeps the chosen artwork layout independent of the visualizer', async () => {
+    nowPlaying()
+    fireEvent.keyDown(button('Album artwork'), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Hidden' }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(document.querySelector('.now-playing-art')).toBeNull()
+    expect(canvas()).toBeNull()
+    fireEvent.click(button('Show visualizer'))
+    fireEvent.click(button('Hide visualizer'))
+    expect(document.querySelector('.now-playing-art')).toBeNull()
+    fireEvent.keyDown(button('Album artwork'), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Centered' }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    fireEvent.click(button('Show visualizer'))
+    expect(document.querySelector('.now-playing-art img')).not.toBeNull()
+  })
+
+  it('groups the caption with TV artwork and resizes the queue with the screen', () => {
+    const media = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation(query =>
+      ['(width >= 64rem)', '(height >= 40rem)'].includes(query) ? { ...media(query), matches: true } : media(query))
+    vi.stubGlobal('innerWidth', 1920)
+    vi.stubGlobal('innerHeight', 1080)
+    nowPlaying()
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    expect(stage.querySelector('.now-playing-album h2')).toHaveTextContent('Night Swimming')
+    fireEvent.keyDown(stage, { key: 'q' })
+    const queue = screen.getByRole('region', { name: 'Playback queue' })
+    expect(queue.style.getPropertyValue('--queue-row')).toBe('97px')
+    vi.stubGlobal('innerHeight', 800)
+    fireEvent.resize(window)
+    expect(queue.style.getPropertyValue('--queue-row')).toBe('72px')
+    fireEvent.click(button('Exit full screen'))
+    expect(document.querySelector('.now-playing-controls h2')).toHaveTextContent('Night Swimming')
+    expect(queue.style.getPropertyValue('--queue-row')).toBe('48px')
+  })
+
+  it('keeps the large cover for an existing Liquid backdrop', () => {
+    localStorage.setItem('squirmy.visualizer.backdrop', 'aura')
+    nowPlaying()
+    expect(canvas()).toBeInTheDocument()
+    expect(document.querySelector('.now-playing-art img')).not.toBeNull()
   })
 })
