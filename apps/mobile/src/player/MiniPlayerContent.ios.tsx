@@ -1,11 +1,10 @@
 import { Host, HStack } from '@expo/ui/swift-ui';
 import { frame } from '@expo/ui/swift-ui/modifiers';
-import { SymbolView } from 'expo-symbols';
 import { useRef, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View, type HostInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import NowPlaying from '../../modules/now-playing';
-import { IconButton } from '../native/Controls';
+import { IconButton, Symbol } from '../native/Controls';
 import { useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput } from '../playback';
 import { heartColor } from '../library/heart';
 import { holdFeedback, selectionFeedback } from './design';
@@ -42,8 +41,6 @@ const oneLineLimit = 1.786;
 /** Keep the destination and heart symbols smaller than Play, with the same touch area. */
 const sideSymbol = 19;
 const buttonWidth = 44;
-/** The destination's symbol is fitted to this square, which matches the SwiftUI heart's size beside it. */
-const destinationSymbol = 21;
 
 export function MiniPlayerContent({
   compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe, previewTitleStyle,
@@ -140,8 +137,16 @@ function Destination({ onDevices, preview }: { onDevices?: () => void; preview: 
       onLongPress: behavior.onLongPress,
     })
     : {};
-  const symbol = <SymbolView name={destination.icon as never} size={destinationSymbol} weight="regular" resizeMode="scaleAspectFit"
-    tintColor={destination.away ? colors.accent : colors.text} style={styles.symbol} />;
+  // Draw with SwiftUI's `Symbol` at the same point size as the heart beside it so wide device
+  // symbols (`laptopcomputer`, `airpods.pro`, `appletv.fill`, detached) keep their optical height
+  // instead of shrinking inside a square `SymbolView` box.
+  const symbol = <View pointerEvents="none" style={styles.symbolHost}>
+    <Host ignoreSafeArea="all" style={styles.symbolHost}>
+      <HStack modifiers={[frame({ width: buttonWidth, height: 44 })]}>
+        <Symbol name={destination.icon} size={sideSymbol} color={destination.away ? colors.accent : colors.text} />
+      </HStack>
+    </Host>
+  </View>;
   if (!interactive) {
     return <View accessible={!preview} accessibilityLabel={destination.label} {...accessibility} style={styles.destination}>
       {symbol}
@@ -178,7 +183,7 @@ const styles = StyleSheet.create({
   titles: { flex: 1, justifyContent: 'center' },
   destination: { width: buttonWidth, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.35 },
-  symbol: { width: destinationSymbol, height: destinationSymbol },
+  symbolHost: { width: buttonWidth, height: 44 },
   opener: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44, overflow: 'hidden' },
   // SwiftUI's subheadline and caption, which grow with the system text size as these do.
   title: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
