@@ -1,5 +1,5 @@
 import { formatDuration, formatRemaining } from '@squirmy/client-core';
-import { memo, useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { memo, useCallback, useImperativeHandle, type Ref, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
 import { useCurrentDurationMs, useCurrentEntryId, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
@@ -14,7 +14,11 @@ const barHeight = 14;
 const restingScale = 0.3;
 const timeWidth = 120;
 
+export type ScrubberHandle = { focus: () => void };
+
 type Props = {
+  ref?: Ref<ScrubberHandle>;
+  opacity?: Animated.Value;
   /** False while the controls are faded away: the first press only brings them back. */
   awake: () => boolean;
   disabled?: boolean;
@@ -29,7 +33,7 @@ type Props = {
  * seconds a press (thirty while held), and playback follows once the presses stop; select plays
  * and pauses, as in the system's players.
  */
-export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPreferredFocus }: Props) {
+export const Scrubber = memo(function Scrubber({ ref, opacity, awake, disabled, live, hasTVPreferredFocus }: Props) {
   const position = usePositionEvery(250, live);
   const duration = useCurrentDurationMs();
   const entryId = useCurrentEntryId();
@@ -38,6 +42,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
   // Release preferred focus once placed so 4 Hz position updates do not pull focus back from other controls or the sidebar.
   const [placed, setPlaced] = useState(false);
   const hit = useRef<ComponentRef<typeof Pressable> & { requestTVFocus?: () => void }>(null);
+  useImperativeHandle(ref, () => ({ focus: () => hit.current?.requestTVFocus?.() }), []);
   // Where the remote has moved the playhead, before playback seeks there.
   const [preview, setPreview] = useState<number | null>(null);
   // Where playback was sent, shown until it reports a position near it.
@@ -130,21 +135,24 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
       tvParallaxProperties={{ enabled: false }}
       style={styles.hit}
     >
-      <Animated.View style={[styles.bar, { transform: [{ scaleY: thickness }] }]}>
-        <View style={[styles.fill, focused && styles.fillFocused, { width: `${progress * 100}%` }]} />
+      <Animated.View style={[styles.face, { opacity }]}>
+        <Animated.View style={[styles.bar, { transform: [{ scaleY: thickness }] }]}>
+          <View style={[styles.fill, focused && styles.fillFocused, { width: `${progress * 100}%` }]} />
+        </Animated.View>
+        <View style={[styles.playhead, { left: progress * barWidth - 1.5 }, preview !== null && styles.playheadMoving]} />
+        <View style={styles.times}>
+          <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth, timeWidth) }]}>{elapsed}</Text>
+          <Text style={[styles.time, styles.remaining, focused && styles.timeFocused]}>{duration > 0 ? formatRemaining(shown, duration) : ''}</Text>
+        </View>
       </Animated.View>
-      <View style={[styles.playhead, { left: progress * barWidth - 1.5 }, preview !== null && styles.playheadMoving]} />
-      <View style={styles.times}>
-        <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth, timeWidth) }]}>{elapsed}</Text>
-        <Text style={[styles.time, styles.remaining, focused && styles.timeFocused]}>{duration > 0 ? formatRemaining(shown, duration) : ''}</Text>
-      </View>
     </Pressable>
   </TVFocusGuideView>;
 });
 
 const styles = StyleSheet.create({
   guide: { width: barWidth, alignSelf: 'center' },
-  hit: { width: barWidth, height: 70, paddingTop: 14 },
+  hit: { width: barWidth, height: 70 },
+  face: { paddingTop: 14 },
   bar: { height: barHeight, borderRadius: barHeight / 2, backgroundColor: 'rgba(255,255,255,0.2)', overflow: 'hidden' },
   fill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255,255,255,0.32)' },
   fillFocused: { backgroundColor: 'rgba(255,255,255,0.72)' },

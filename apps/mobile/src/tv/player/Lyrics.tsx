@@ -21,15 +21,16 @@ const TextScroll = Animated.createAnimatedComponent(TVTextScrollView as unknown 
 
 /** Lines fade out over this much of the page at its top and bottom edges, instead of being cut. */
 const edge = 150;
-/** The phone's lyrics, scaled for a screen across the room: its 34 pt lines are 62 pt here, so its blur is too. */
-const tvScale = 62 / 34;
-const lineSize = 62;
+/** The phone's lyrics, scaled for a screen across the room: keep the blur proportional to the type. */
+const lineSize = 44;
+const tvScale = lineSize / 34;
 // Pressable forwards its View ref, whose tvOS method is missing from the generated Pressable type.
 type LyricRowRef = ComponentRef<typeof Pressable> & { requestTVFocus(): void };
 
 type Props = {
   track: TrackSummary | undefined;
   live: boolean;
+  idle?: boolean;
   /** How far down the screen the lyrics may go: to the controls while they show, near the bottom once they fade. */
   height: number;
   /** The middle of the cover beside them, in points from the page's top: the sung line is centred on it. */
@@ -44,13 +45,13 @@ type Props = {
  * few seconds after it rests the lyrics follow the song again. Lines fade out at the page's edges rather than being cut through.
  * Unsynced lyrics are a page the remote scrolls. Without lyrics it says why, in the phone's words.
  */
-export const Lyrics = memo(function Lyrics({ track, live, height, middle }: Props) {
+export const Lyrics = memo(function Lyrics({ track, live, idle, height, middle }: Props) {
   const lyrics = useLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credit = lyricCredits(lyrics.data);
   return <View style={[styles.page, { height }]}>
     {lines.length
-      ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} middle={middle} />
+      ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} idle={idle} middle={middle} />
         : <PlainLyrics key={track?.id} lines={lines} credit={credit} />
       : <NoLyrics lyrics={lyrics} hasLyrics={track?.hasLyrics} />}
   </View>;
@@ -84,7 +85,7 @@ function useScrollFrame() {
   };
 }
 
-function SyncedLyrics({ lines, credit, live, middle }: { lines: readonly LyricLine[]; credit: string | null; live: boolean; middle: number }) {
+function SyncedLyrics({ lines, credit, live, idle, middle }: { idle?: boolean; lines: readonly LyricLine[]; credit: string | null; live: boolean; middle: number }) {
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shown, setShown] = useState({ translation: true, romanized: false });
   // The page draws again only when the sung line changes; the sung line itself follows its words (`SungText`).
@@ -162,7 +163,7 @@ function SyncedLyrics({ lines, credit, live, middle }: { lines: readonly LyricLi
   }, [blurs, centre, following, live, placed, target]);
 
   return <>
-    {alternates.length > 0 && <View style={styles.alternates}>
+    {!idle && alternates.length > 0 && <View style={styles.alternates}>
       {alternates.map(({ field, label }) => <Button key={field} label={label}
         accessibilityLabel={`${label}, ${shown[field] ? 'shown' : 'hidden'}`} active={shown[field]}
         onPress={() => setShown(current => ({ ...current, [field]: !current[field] }))} />)}
@@ -306,12 +307,12 @@ function NoLyrics({ lyrics, hasLyrics }: { lyrics: ReturnType<typeof useLyrics>;
 const styles = StyleSheet.create({
   page: { width: '100%' },
   scroll: { flex: 1 },
-  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 60, paddingBottom: 12 },
-  synced: { gap: 34 },
+  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 16, paddingBottom: 12 },
+  synced: { gap: 14 },
   lyricRow: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 4, marginHorizontal: -14 },
   lyricFocused: { backgroundColor: ink.selection },
   host: { width: '100%' },
-  plain: { paddingTop: edge, paddingBottom: edge, gap: 34 },
+  plain: { paddingTop: edge, paddingBottom: edge, gap: 18 },
   credit: { fontSize: 29, fontWeight: '600', color: ink.text, marginTop: 30 },
   empty: { flex: 1, alignItems: 'flex-start', justifyContent: 'center', gap: 20 },
   emptyTitle: { fontSize: 48, fontWeight: '700', color: ink.text },

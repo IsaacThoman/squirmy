@@ -4,23 +4,24 @@ import { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { usePlaybackSpeed, useSleepTimer, type PlaybackActions } from '../../playback';
 import type { HeartButton } from '../../library/heart';
-import { SystemButton } from '../Button';
+import { Button, SystemButton } from '../Button';
 import { Icon } from '../../ui';
 import { useTrackMenu } from '../menus';
 import { chosenSleepTimer, sleepTimerSubmenu } from '../menuModel';
 import { colors, tv, type } from '../theme';
 import { ink } from './ink';
-import { showingLyrics, showingVisualizer, type Panel, type PanelButton } from './model';
+import type { Art, PanelButton } from './model';
 import { nativeVisualizer } from '../../../modules/audio-engine';
 import { PLAYBACK_SPEEDS } from '../../player/speed';
 
-type ModesProps = {
+type PlaybackProps = {
   track: TrackSummary | undefined;
   shuffle: boolean;
   repeat: 'off' | 'all' | 'one';
   autoplay: boolean;
-  /** The lyrics leave only the song's own buttons, as the system's music app does. */
-  songOnly: boolean;
+  playing: boolean;
+  outputIcon: string;
+  elsewhere: boolean;
   heart: HeartButton;
   onHeart: () => void;
   actions: PlaybackActions;
@@ -29,12 +30,28 @@ type ModesProps = {
   live: boolean;
 };
 
-/**
- * The row above the scrubber, at the right as in the system's music app: Shuffle, Repeat and
- * Autoplay (on a lighter platter while on, as the Lyrics and Queue buttons are while chosen), then the song’s heart and its menu, which ends with the
- * sleep timer. While a timer is set, a moon and the time left come first.
- */
-export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, awake, live }: ModesProps) {
+type DisplayProps = {
+  artwork: Art;
+  visual: boolean;
+  lyrics: boolean;
+  queue: boolean;
+  onPanel: (button: PanelButton) => void;
+  onArtwork: (art: Art) => void;
+  toggleLiquid: () => void;
+};
+
+const layouts = [
+  { id: 'center', title: 'Centered' },
+  { id: 'compact', title: 'Compact' },
+  { id: 'hidden', title: 'Hidden' },
+] as const;
+
+/** Keep transport centered, with viewing choices on the left and playback options on the right. */
+export const Controls = memo(function Controls({
+  track, shuffle, repeat, autoplay, heart, onHeart, actions, awake, live, playing, outputIcon, elsewhere,
+  artwork, visual, lyrics, queue, onPanel, onArtwork, toggleLiquid,
+}: PlaybackProps & DisplayProps) {
+  const router = useRouter();
   const songMenu = useTrackMenu(track);
   const sleep = useSleepTimer(live);
   const speed = usePlaybackSpeed();
@@ -56,59 +73,55 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
     },
   };
   const guard = (run: () => void) => () => { if (awake()) run(); };
-  return <View style={styles.modes}>
-    {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
-      <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
-      <Text style={styles.sleepText}>{sleep.label}</Text>
-    </View>}
-    {!songOnly && <>
+  const artworkMenu = {
+    actions: layouts.map(item => ({ ...item, checked: item.id === artwork })),
+    onAction: (id: string) => {
+      const layout = layouts.find(item => item.id === id);
+      if (layout) onArtwork(layout.id);
+    },
+  };
+  return <View style={styles.row}>
+    <View style={styles.group}>
+      {nativeVisualizer() && <SystemButton icon="waveform" accessibilityLabel={visual ? 'Turn off Liquid' : 'Turn on Liquid'}
+        selected={visual} onPress={guard(toggleLiquid)} />}
+      <SystemButton icon="square.stack" accessibilityLabel={`Album artwork, ${artwork}`} menu={artworkMenu} />
+      <SystemButton icon="quote.bubble" accessibilityLabel={lyrics ? 'Hide lyrics' : 'Show lyrics'} selected={lyrics}
+        onPress={guard(() => onPanel('lyrics'))} />
+      <SystemButton icon="list.bullet" accessibilityLabel={queue ? 'Hide queue' : 'Show queue'} selected={queue}
+        onPress={guard(() => onPanel('queue'))} />
+    </View>
+    <View style={[styles.group, styles.transport]}>
       <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} selected={shuffle}
         onPress={guard(actions.toggleShuffle)} />
+      <SystemButton icon="backward.fill" accessibilityLabel="Previous" onPress={guard(actions.previous)} />
+      <Button prominent icon={playing ? 'pause.fill' : 'play.fill'} accessibilityLabel={playing ? 'Pause' : 'Play'}
+        onPress={guard(actions.playPause)} />
+      <SystemButton icon="forward.fill" accessibilityLabel="Next" onPress={guard(actions.next)} />
       <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} selected={repeat !== 'off'}
         accessibilityLabel={repeat === 'off' ? 'Repeat, off' : repeat === 'all' ? 'Repeat, all' : 'Repeat, one song'}
         onPress={guard(actions.cycleRepeat)} />
+    </View>
+    <View style={styles.group}>
+      {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
+        <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
+        <Text style={styles.sleepText}>{sleep.label}</Text>
+      </View>}
       <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} selected={autoplay}
         onPress={guard(actions.toggleAutoplay)} />
-    </>}
-    <SystemButton icon={heart.icon} accessibilityLabel={heart.label} disabled={!track}
-      tint={heart.failed ? colors.danger : undefined} onPress={guard(onHeart)} />
-    <SystemButton icon="ellipsis" accessibilityLabel={track ? `More options for ${track.title}` : 'More options'} disabled={!track || !menu.actions.length}
-      menu={menu} />
-  </View>;
-});
-
-type PanelsProps = {
-  panel: Panel;
-  onPanel: (panel: PanelButton) => void;
-  /** The device playing, for the Devices button's symbol; filled while it is not this Apple TV. */
-  outputIcon: string;
-  elsewhere: boolean;
-  awake: () => boolean;
-};
-
-/**
- * The bottom row: where the music plays, then Visualizer, Lyrics and Queue, which choose what Now Playing
- * shows, on a lighter platter while chosen. None chosen leaves the cover playing alone.
- */
-export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhere, awake }: PanelsProps) {
-  const router = useRouter();
-  return <View style={styles.panels}>
-    <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" prominent={elsewhere}
-      onPress={() => { if (awake()) router.push('/devices' as Href); }} />
-    <View style={styles.gap} />
-    {nativeVisualizer() && <SystemButton icon="waveform" accessibilityLabel={showingVisualizer(panel) ? 'Hide visualizer' : 'Show visualizer'}
-      selected={showingVisualizer(panel)} onPress={() => { if (awake()) onPanel('visualizer'); }} />}
-    <SystemButton icon="quote.bubble" accessibilityLabel={showingLyrics(panel) ? 'Hide lyrics' : 'Show lyrics'} selected={showingLyrics(panel)}
-      onPress={() => { if (awake()) onPanel('lyrics'); }} />
-    <SystemButton icon="list.bullet" accessibilityLabel={panel === 'queue' ? 'Hide queue' : 'Show queue'} selected={panel === 'queue'}
-      onPress={() => { if (awake()) onPanel('queue'); }} />
+      <SystemButton icon={heart.icon} accessibilityLabel={heart.label} disabled={!track}
+        tint={heart.failed ? colors.danger : undefined} onPress={guard(onHeart)} />
+      <SystemButton icon="ellipsis" accessibilityLabel={track ? `More options for ${track.title}` : 'More options'}
+        disabled={!track || !menu.actions.length} menu={menu} />
+      <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" prominent={elsewhere}
+        onPress={guard(() => router.push('/devices' as Href))} />
+    </View>
   </View>;
 });
 
 const styles = StyleSheet.create({
-  modes: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
-  sleep: { flexDirection: 'row', alignItems: 'center', gap: 10, marginRight: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: tv.gutter, height: 90 },
+  group: { flexDirection: 'row', alignItems: 'center', gap: 32 },
+  transport: { position: 'absolute', width: 500, left: 710, justifyContent: 'center', gap: 38 },
+  sleep: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   sleepText: { ...type.caption, color: ink.muted, fontVariant: ['tabular-nums'] },
-  panels: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
-  gap: { width: 12 },
 });

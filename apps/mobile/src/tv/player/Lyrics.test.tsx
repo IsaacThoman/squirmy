@@ -136,6 +136,18 @@ describe('TV Lyrics', () => {
     expect(getMainLineKinds()).toEqual(['runs', 'plain']);
   });
 
+  it('hides only the translation control when the lyrics expand, keeping the chosen lines', () => {
+    const props = { track, live: true, height: 714, middle: 300 };
+    const screen = render(createElement(Lyrics, props));
+    const translation = () => screen.queryByRole('button', { name: 'Translation' });
+    expect(translation()).toBeTruthy();
+    screen.rerender(createElement(Lyrics, { ...props, idle: true, height: 1080, middle: 404 }));
+    expect(translation()).toBeNull();
+    expect(screen.container.querySelectorAll('[data-swift="vstack"]')).toHaveLength(2);
+    screen.rerender(createElement(Lyrics, props));
+    expect(translation()).toBeTruthy();
+  });
+
   it('passes live to useWordsStarted so off-screen lyrics do not tick timers', () => {
     mocks.activeLine = 0;
     render(createElement(Lyrics, { track, live: false, height: 800, middle: 400 }));

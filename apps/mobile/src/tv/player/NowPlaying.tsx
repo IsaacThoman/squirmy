@@ -1,8 +1,8 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { useIsFocused, useRouter, type Href } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
-import { useLoading, usePlaybackState } from '../../playback';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, Animated, StyleSheet, Text, View } from 'react-native';
+import { useAddedBy, useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
 import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
 import { usePlaybackStatus } from '../../player/usePlaybackStatus';
@@ -12,133 +12,131 @@ import { TabRoot, useSidebarChrome } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { nativeVisualizer } from '../../../modules/audio-engine';
 import { Visualizer } from '../../player/Visualizer';
-import { useVisualizerSettings } from '../../player/visualizerSettings';
+import { Artwork } from '../Artwork';
+import { ExplicitMark } from '../ExplicitMark';
+import { Focusable } from '../Focusable';
+import { Menu } from '../Menu';
+import { useTrackMenu } from '../menus';
 import { Ambience } from './Ambience';
-import { Carousel, coverMiddle, coverSize, sideLeft, type CoverRef } from './Carousel';
+import { QueuePane } from './QueuePane';
 import { ink } from './ink';
-import { Modes, Panels } from './Controls';
+import { Controls } from './Controls';
 import { Lyrics } from './Lyrics';
-import { canIdle, carouselSlots, containerTitle, coverPick, showingLyrics, showingVisualizer, statusLine, togglePanel, type Chrome, type PanelButton, type Slot } from './model';
-import { Scrubber } from './Scrubber';
+import { canIdle, containerTitle, displayView, statusLine, togglePanel } from './model';
+import { Scrubber, type ScrubberHandle } from './Scrubber';
 import { QualityBadge } from './TrackInfo';
 import { useChrome } from './useChrome';
 import { useMenuKey } from './useMenuKey';
 import { useNowPlayingView } from './viewSetting';
 
-/**
- * Now Playing, a tab of its own as in the system's music app: over a backdrop made from the song's
- * colours, the queue as covers from left to right, the lyrics beside the cover, or the cover
- * alone, or a visualizer with optional lyrics, with the transport under them. Left alone while music plays, the controls fade and
- * leave the covers. When another device plays, this is its remote: the same screen, saying where.
- */
+/** One stage for the current song, lyrics and queue. Changing the layout leaves Liquid mounted. */
 export function NowPlayingScreen() {
   const { current } = usePlaybackState();
-  // The sidebar opens over it as over any tab; it has no pill, as the system's has none here.
   return <TabRoot pill={false}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
 }
 
+const coverSize = 580;
+const coverTop = 114;
+const coverMiddle = coverTop + coverSize / 2;
+const paneWidth = 830;
+const columnCenter = tv.gutter + paneWidth / 2;
+
 function Playing() {
   const focused = useIsFocused();
-  const { session, queue, track, actions, output, remote, detached, signal } = usePlaybackState();
+  const { session, track, actions, output, remote, detached, signal } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
-  const [stored, setPanel] = useNowPlayingView();
-  const { backdrop } = useVisualizerSettings();
-  const available = !!nativeVisualizer();
-  const panel = !available && showingVisualizer(stored) ? (showingLyrics(stored) ? 'lyrics' : 'none') : stored;
-  const visual = showingVisualizer(panel);
-  const lyrics = showingLyrics(panel);
+  const { view, setView, backdrop, toggleLiquid } = useNowPlayingView();
+  const visual = backdrop && !!nativeVisualizer();
+  const { panel, artwork, lyrics, queue } = displayView(view, visual);
+  const centered = artwork === 'center';
+  const compact = artwork === 'compact';
   const sidebar = useSidebarChrome();
   const visible = focused && !sidebar?.isOpen;
   const failed = session.current?.state === 'failed';
-  const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused, canIdle({ playing: session.playing, failed }));
-  const shift = useIdleShift(focused && chrome === 'idle' && !lyrics);
-  const { current, autoplay } = session;
-  const { history, manual, queue: upNext, autoplayQueue } = queue;
-  const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, manual, queue: upNext, autoplayQueue }),
-    [autoplay, autoplayQueue, current, history, manual, upNext]);
-
-  const [cover, setCover] = useState<CoverRef | null>(null);
-
-  // The cover moves aside for the lyrics, which fade in beside it; the queue's covers fade in around it.
-  const aside = useRef(new Animated.Value(lyrics ? 1 : 0)).current;
-  const spread = useRef(new Animated.Value(panel === 'queue' ? 1 : 0)).current;
-  useEffect(() => {
-    Animated.parallel([
-      Animated.spring(aside, { toValue: lyrics ? 1 : 0, speed: 12, bounciness: 0, useNativeDriver: true }),
-      Animated.timing(spread, { toValue: panel === 'queue' ? 1 : 0, duration: panel === 'queue' ? 380 : 220, useNativeDriver: true }),
-    ]).start();
-  }, [aside, lyrics, panel, spread]);
-  // Menu hides the controls; once they are hidden it is the system's again.
-  useMenuKey(focused && chrome === 'shown', hide);
-  const onPanel = useCallback((pressed: PanelButton) => setPanel(togglePanel(panel, pressed)), [panel, setPanel]);
-
-  const onSelect = useCallback(({ entry, offset }: Slot, picked: TrackSummary | undefined) => {
-    switch (coverPick(offset)) {
-      case 'playPause': return actions.playPause();
-      case 'previous': return actions.previousTrack();
-      case 'queueEntry': return actions.playQueueEntry(entry.id);
-      case 'again': if (picked) actions.playNow(picked);
-    }
-  }, [actions]);
-
+  const { chrome, controls, scrubber, awake, hide } = useChrome(visible, canIdle({ playing: session.playing, failed }));
+  const idle = chrome === 'idle';
+  const shift = useIdleShift(visible && idle);
+  const position = useRef<ScrubberHandle>(null);
+  const inStage = useRef(false);
+  const menu = useTrackMenu(track);
+  const addedBy = useAddedBy(session.current ?? {});
   const elsewhere = remote && !output.isThisDevice;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
-  const toSide = aside.interpolate({ inputRange: [0, 1], outputRange: [0, sideLeft - (1920 - coverSize) / 2] });
+  const artist = [track?.artistCredit, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
+  const source = containerTitle(session.context, track?.album?.title);
+
+  // Back leaves long lists in one press. Back again dismisses the buttons, then opens the sidebar.
+  useMenuKey(focused && chrome === 'shown', () => {
+    if (inStage.current) position.current?.focus();
+    else hide();
+  });
+  useEffect(() => {
+    if (visible && idle) position.current?.focus();
+  }, [visible, idle]);
+
+  const split = centered && panel !== 'none';
+  const showCaption = compact || (!centered && panel === 'none');
+  const lyricTop = idle ? 0 : 104;
+  const albumLeft = (split ? columnCenter : 960) - coverSize / 2;
+  const albumOffset = useAlbumOffset(albumLeft, centered && !shift.reduceMotion);
+  const lyricBottom = compact ? 700 : idle ? 1080 : 818;
+  const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
   return <View style={styles.screen}>
-    {visible && available && (visual || backdrop)
-      ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
-        transform: [{ translateX: shift.x }, { translateY: shift.y }, { scale: 1.01 }],
-      }]}>
-        <Visualizer backdrop={!visual} dim={!visual || lyrics ? 1 : chrome === 'idle' ? 0 : 0.6} />
-      </Animated.View>
+    {visible && visual
+      ? <Visualizer dim={panel !== 'none' ? 0.78 : centered ? 0.4 : idle ? 0 : 0.22} />
       : <Ambience artwork={track?.album?.artwork} />}
-    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
-      {visual ? <Animated.Text numberOfLines={1} style={[styles.visualTrack, lyrics && styles.visualAside, { opacity: controls }]}>
-        {[track?.title, track?.artistCredit].filter(Boolean).join(' · ')}
-      </Animated.Text> : <>
-        <Animated.Text numberOfLines={1} style={[styles.container, {
-          // The lyrics take the top of the screen; the line gives way to them, as in the system's lyrics.
-          opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
-          transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
-        }]}>
-          {containerTitle(session.context, track?.album?.title)}
-        </Animated.Text>
-        <Carousel slots={slots} manual={manual.length} context={upNext.length} suggested={autoplay ? autoplayQueue.length : 0} view={panel}
-          spread={spread} aside={aside} settled={settled} awake={awake} onSelect={onSelect} onCurrentCover={setCover} />
-      </>}
-      <Animated.View style={[styles.status, { opacity: visual ? controls : 1, transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
-        <Status remote={elsewhere} where={where} detached={detached} />
-      </Animated.View>
-    </Animated.View>
-    {/* Alone, the cover is in the middle, not above the buttons at the right: up from them leads to it. */}
-    {panel === 'none' && cover && <TVFocusGuideView destinations={[cover]} style={styles.toCover} />}
-    {lyrics && <PanelView>
-      <Lyrics track={track} live={focused} height={lyricsReach[chrome]} middle={coverMiddle} />
-    </PanelView>}
-    <View style={styles.controls}>
-      <Animated.View style={{ opacity: controls }}>
-        <Modes track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay} songOnly={lyrics}
-          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={focused} />
-      </Animated.View>
-      <Animated.View style={[styles.scrubber, { opacity: scrubber }]}>
-        <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />
-      </Animated.View>
-      {/* Centred under the progress bar, in the bottom row's empty middle, where the elapsed time riding the playhead cannot reach it. */}
-      <Animated.View pointerEvents="none" style={[styles.badge, { opacity: scrubber }]}>
+    <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
+      <Animated.View style={[styles.header, { opacity: controls }]}>
+        <Status remote={elsewhere} where={where} detached={detached}
+          fallback={source} song={!centered && !showCaption ? [track?.title, artist].filter(Boolean).join(' · ') : undefined} />
         <QualityBadge signal={signal} />
       </Animated.View>
-      <Animated.View style={{ opacity: controls }}>
-        <Panels panel={panel} onPanel={onPanel} outputIcon={output.icon} elsewhere={elsewhere || detached} awake={awake} />
+      <View style={StyleSheet.absoluteFill} pointerEvents="box-none"
+        onFocusCapture={() => { inStage.current = true; }} onBlurCapture={() => { inStage.current = false; }}>
+        {centered && <Animated.View style={[styles.album, { left: albumLeft, transform: [{ translateX: albumOffset }] }]}>
+          <Menu actions={menu.actions} onAction={menu.onAction} title={track?.title}>
+            <Focusable scale={1} shadow={false} onPress={() => { if (awake()) actions.playPause(); }}
+              accessibilityLabel={[`Now playing, ${track?.title ?? ''}`, artist].filter(Boolean).join(', ')}
+              accessibilityHint="Select to play or pause. Hold for song options.">
+              <Artwork artwork={track?.album?.artwork} size={coverSize} radius={18} dim={failed} style={styles.shadow} />
+            </Focusable>
+          </Menu>
+          <Caption track={track} artist={artist} />
+        </Animated.View>}
+        {showCaption && <Animated.View style={[styles.compact, { opacity: compact || !visual ? 1 : controls }]}>
+          {compact && <Artwork size={94} radius={10} artwork={track?.album?.artwork} focusEffect={false} />}
+          <Caption track={track} artist={artist} small />
+        </Animated.View>}
+        {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : queue ? styles.left : styles.soloLyrics]}>
+          <Lyrics track={track} live={visible} idle={idle} height={lyricBottom - lyricTop} middle={lyricCenter - lyricTop} />
+        </View>}
+        {queue && <View style={[styles.queue, centered || lyrics || compact ? styles.right : styles.soloQueue]}>
+          <QueuePane awake={awake} idle={chrome !== 'shown'} live={visible} />
+        </View>}
+      </View>
+    </Animated.View>
+    <View style={styles.controls}>
+      <Scrubber ref={position} opacity={scrubber} awake={awake} disabled={failed} live={visible} hasTVPreferredFocus />
+      <Animated.View style={[styles.buttons, { opacity: controls }]}>
+        <Controls track={track} playing={session.playing} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
+          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
+          artwork={artwork} visual={visual} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
+          onPanel={pressed => setView(togglePanel(view, visual, pressed))}
+          onArtwork={art => setView({ ...view, artwork: art })} toggleLiquid={toggleLiquid} />
       </Animated.View>
     </View>
   </View>;
 }
 
-/**
- * How far down the screen the lyrics reach: to just above the controls while they show, above
- * the progress bar alone after Menu, and near the bottom once everything but the covers has faded.
- */
-const lyricsReach: Record<Chrome, number> = { shown: 790, menu: 880, idle: 1040 };
+function Caption({ track, artist, small }: { track?: TrackSummary; artist: string; small?: boolean }) {
+  return <View style={small ? styles.smallWords : styles.words}>
+    <View style={styles.titleLine}>
+      <Text numberOfLines={1} style={[styles.title, small && styles.smallTitle]}>{track?.title}</Text>
+      {track?.explicit && <ExplicitMark color={ink.muted} />}
+    </View>
+    <Text numberOfLines={1} style={[styles.artist, small && styles.smallArtist]}>{artist}</Text>
+  </View>;
+}
 
 const idleOffsets = [[3, 2], [-2, 4], [-4, -2], [2, -3]] as const;
 
@@ -178,32 +176,37 @@ function useIdleShift(idle: boolean) {
       y.stopAnimation();
     };
   }, [idle, reduceMotion, x, y]);
-  return { x, y };
+  return { x, y, reduceMotion };
 }
 
-/** The lyrics, fading in to the right of the cover. */
-function PanelView({ children }: { children: ReactNode }) {
-  const appear = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.timing(appear, { toValue: 1, duration: 380, delay: 120, useNativeDriver: true }).start();
-  }, [appear]);
-  return <Animated.View style={[styles.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [60, 0] }) }] }]}>
-    {children}
-  </Animated.View>;
+// Lay out the focus target at its destination immediately, then slide the cover into place.
+function useAlbumOffset(left: number, animate: boolean) {
+  const previous = useRef<number | undefined>(undefined);
+  const offset = useRef(new Animated.Value(0)).current;
+  useLayoutEffect(() => {
+    const from = previous.current;
+    previous.current = animate ? left : undefined;
+    offset.setValue(animate && from !== undefined ? from - left : 0);
+    if (animate && from !== undefined && from !== left) {
+      Animated.timing(offset, { toValue: 0, duration: 300, useNativeDriver: true }).start();
+    }
+  }, [left, animate, offset]);
+  return offset;
 }
 
 /**
- * The line under the titles: what playback has to report, a song slow to load, or where the
+ * The header: what playback has to report, a song slow to load, or where the
  * music plays when it is not here. It reads the status store itself, so a notice redraws only it.
  * A notice that can be taken back (a song removed from the queue, the queue cleared) has its
  * button beside it, as on the phone.
  */
-const Status = memo(function Status({ remote, where, detached }: { remote: boolean; where: string; detached: boolean }) {
+const Status = memo(function Status({ remote, where, detached, fallback, song }: { song?: string; remote: boolean; where: string; detached: boolean; fallback: string }) {
   const notice = usePlaybackStatus();
   const loading = useLoading();
   const line = statusLine({ notice, slow: loading === 'slow', remote, where, detached });
-  if (!line) return null;
+  if (!line) return <Text numberOfLines={1} style={styles.source}>{song || fallback}</Text>;
   return <View accessibilityLiveRegion="polite" style={styles.statusLine}>
+    {song && line.tone === 'quiet' && <Text numberOfLines={1} style={styles.source}>{song}</Text>}
     {line.tone === 'quiet' && remote && <Icon name="airplay.audio" size={26} color={ink.muted} />}
     <Text numberOfLines={2} style={[styles.statusText, line.tone === 'notice' && styles.notice]}>
       {line.text}{line.detail ? <Text style={styles.statusDetail}>{`\n${line.detail}`}</Text> : null}
@@ -228,21 +231,30 @@ function NothingPlaying() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  visualTrack: { ...type.callout, position: 'absolute', top: 64, left: tv.gutter, right: tv.gutter, textAlign: 'center', color: ink.text },
-  visualAside: { right: 1060 },
-  container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500', color: ink.text },
-  status: { position: 'absolute', top: 808, left: (1920 - 640) / 2, width: 640, alignItems: 'center' },
-  statusLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  header: { position: 'absolute', top: 40, height: 62, left: 200, right: 200, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 18 },
+  source: { ...type.caption, color: ink.muted, flexShrink: 1 },
+  album: { position: 'absolute', top: coverTop, width: coverSize },
+  shadow: { shadowColor: colors.shadow, shadowOpacity: 0.38, shadowOffset: { width: 0, height: 20 }, shadowRadius: 32 },
+  words: { marginTop: 22, gap: 4 },
+  titleLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  title: { ...type.title3, fontSize: 42, letterSpacing: -0.8, color: ink.text, flexShrink: 1 },
+  artist: { ...type.body, fontSize: 31, color: ink.muted },
+  compact: { position: 'absolute', left: tv.gutter, top: 712, width: paneWidth, height: 94, flexDirection: 'row', alignItems: 'center', gap: 22 },
+  smallWords: { flex: 1, gap: 4 },
+  smallTitle: { fontSize: 34 },
+  smallArtist: { fontSize: 26 },
+  lyrics: { position: 'absolute', width: paneWidth },
+  queue: { position: 'absolute', width: paneWidth, top: 112, height: 700 },
+  right: { right: tv.gutter },
+  left: { left: tv.gutter },
+  soloLyrics: { left: 400, width: 1120 },
+  soloQueue: { left: (1920 - paneWidth) / 2 },
+  controls: { position: 'absolute', left: 0, right: 0, top: 836 },
+  buttons: { marginTop: 18 },
+  statusLine: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   statusText: { ...type.callout, fontSize: 27, color: ink.muted, textAlign: 'center' },
   notice: { color: ink.text, fontWeight: '600' },
   statusDetail: { color: ink.muted, fontWeight: '500' },
-  // From the top of the screen: the lyrics fade out at their own edges, down to `lyricsReach`.
-  panel: { position: 'absolute', top: 0, left: sideLeft + coverSize + 168, right: 180 },
-  // Above the buttons at the right of the controls; a press up from them lands on it.
-  toCover: { position: 'absolute', left: 1250, right: tv.gutter, top: 780, height: 16 },
-  controls: { position: 'absolute', left: 0, right: 0, top: 803 },
-  scrubber: { marginTop: 17, marginBottom: 16 },
-  badge: { position: 'absolute', left: 0, right: 0, top: 70 + 17 + 70 + 16, height: 70, alignItems: 'center', justifyContent: 'center' },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },
   nothingTitle: { ...type.title1, color: ink.text },
   nothingDetail: { ...type.body, color: ink.muted, textAlign: 'center', marginBottom: 20 },
