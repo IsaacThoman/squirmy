@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fake = vi.hoisted(() => ({
   outputs: [{ type: 'BluetoothA2DPOutput', name: 'Isa’s AirPods Pro' }] as { type: string; name: string; uid?: string }[],
+  outputsAsync: null as (() => Promise<{ type: string; name: string; uid?: string }[]>) | null,
+  isTV: false,
+  storage: new Map<string, unknown>(),
   routeListeners: new Set<() => void>(),
   appListeners: new Set<(state: string) => void>(),
   hasSymbol: vi.fn((_name: string) => true),
@@ -18,9 +21,19 @@ const fake = vi.hoisted(() => ({
   }),
 }));
 
+vi.mock('../data/accountStorage', () => ({
+  accountItem: (name: string, account: string) => ({
+    read: () => fake.storage.get(name + account) ?? null,
+    writeAsync: (value: unknown) => fake.storage.set(name + account, value),
+  }),
+}));
+
 vi.mock('../../modules/now-playing', () => ({
   default: {
     currentOutputs: () => fake.outputs,
+    get currentOutputsAsync() {
+      return fake.outputsAsync ?? undefined;
+    },
     hasSymbol: (name: string) => fake.hasSymbol(name),
     addListener: (event: string, listener: () => void) => fake.addRouteListener(event, listener),
   },
@@ -30,13 +43,21 @@ vi.mock('react-native', () => ({
   AppState: {
     addEventListener: (event: string, listener: (state: string) => void) => fake.addAppListener(event, listener),
   },
-  Platform: { isTV: false },
+  Platform: {
+    OS: 'ios',
+    get isTV() {
+      return fake.isTV;
+    },
+  },
 }));
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetModules();
   fake.outputs = [{ type: 'BluetoothA2DPOutput', name: 'Isa’s AirPods Pro' }];
+  fake.outputsAsync = null;
+  fake.isTV = false;
+  fake.storage.clear();
   fake.routeListeners.clear();
   fake.appListeners.clear();
   vi.clearAllMocks();
@@ -118,5 +139,250 @@ describe('useAudioRoute', () => {
     }
     expect(fake.routeListeners.size).toBe(0);
     expect(fake.appListeners.size).toBe(0);
+  });
+
+  it('overlays a saved output custom icon and name, updates reactively on save/forget, and skips unrelated EQ changes', async () => {
+    const { useAudioRoute } = await import('./useAudioRoute');
+    const { connectEqualizer, forgetOutput, saveOutput } = await import('./engine/equalizerStore');
+    const { chooseEqualizer, defaultEqualizer } = await import('./engine/equalizer');
+
+    fake.outputs = [{ type: 'AirPlay', name: 'Kitchen', uid: 'airplay-1' }];
+    connectEqualizer('user-a');
+
+    let renders = 0;
+    let latest: ReturnType<typeof useAudioRoute> = null;
+    function Consumer() {
+      renders++;
+      latest = useAudioRoute();
+      return null;
+    }
+
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<Consumer />));
+      expect(latest).toEqual({ icon: 'airplay.audio', name: 'Kitchen' });
+
+      // Saving a custom speaker icon and name updates consumers immediately without a route change.
+      const beforeSave = renders;
+      await act(async () => {
+        saveOutput({
+          uid: 'airplay-1',
+          icon: 'hifispeaker.fill',
+          name: 'Living Room Speaker',
+          color: '#7052BE',
+          setting: defaultEqualizer,
+        });
+      });
+      expect(latest).toEqual({ icon: 'hifispeaker.fill', name: 'Living Room Speaker' });
+      expect(renders).toBe(beforeSave + 1);
+      const savedRef = latest;
+
+      // Changing only the EQ preset or color (or editing another device) keeps the snapshot reference and skips re-renders.
+      const beforeNoop = renders;
+      await act(async () => {
+        saveOutput({
+          uid: 'airplay-1',
+          icon: 'hifispeaker.fill',
+          name: 'Living Room Speaker',
+          color: '#138370',
+          setting: chooseEqualizer(defaultEqualizer, 'vocal'),
+        });
+        saveOutput({
+          uid: 'other-device',
+          icon: 'car.fill',
+          name: 'Car',
+          color: '#BE406C',
+          setting: defaultEqualizer,
+        });
+      });
+      expect(latest).toBe(savedRef);
+      expect(renders).toBe(beforeNoop);
+
+      // Blank saved name/icon falls back to the OS route's name/icon.
+      await act(async () => {
+        saveOutput({
+          uid: 'airplay-1',
+          icon: 'hifispeaker.2.fill',
+          name: '   ',
+          color: '#138370',
+          setting: defaultEqualizer,
+        });
+      });
+      expect(latest).toEqual({ icon: 'hifispeaker.2.fill', name: 'Kitchen' });
+
+      // Switching accounts reflects the other account's saved outputs (none -> OS route).
+      await act(async () => connectEqualizer('user-b'));
+      expect(latest).toEqual({ icon: 'airplay.audio', name: 'Kitchen' });
+      await act(async () => connectEqualizer('user-a'));
+      expect(latest).toEqual({ icon: 'hifispeaker.2.fill', name: 'Kitchen' });
+
+      // Forgetting the saved output restores the OS route icon and name reactively.
+      await act(async () => forgetOutput('airplay-1'));
+      expect(latest).toEqual({ icon: 'airplay.audio', name: 'Kitchen' });
+    } finally {
+      act(() => root.unmount());
+    }
+    expect(fake.routeListeners.size).toBe(0);
+    expect(fake.appListeners.size).toBe(0);
+  });
+
+  it('keeps useAudioRoute null on the built-in speaker even if saved in equalizerStore', async () => {
+    const { useAudioRoute } = await import('./useAudioRoute');
+    const { connectEqualizer, forgetOutput, saveOutput } = await import('./engine/equalizerStore');
+    const { defaultEqualizer } = await import('./engine/equalizer');
+
+    fake.outputs = [{ type: 'Speaker', name: 'Speaker', uid: 'built-in' }];
+    connectEqualizer('speaker-user');
+    saveOutput({
+      uid: 'built-in',
+      icon: 'hifispeaker.fill',
+      name: 'My Phone',
+      color: '#7052BE',
+      setting: defaultEqualizer,
+    });
+
+    let renders = 0;
+    let latest: ReturnType<typeof useAudioRoute> = null;
+    function Consumer() {
+      renders++;
+      latest = useAudioRoute();
+      return null;
+    }
+
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<Consumer />));
+      expect(latest).toBeNull();
+      const before = renders;
+
+      await act(async () => {
+        saveOutput({
+          uid: 'built-in',
+          icon: 'radio.fill',
+          name: 'Desk Phone',
+          color: '#276CC6',
+          setting: defaultEqualizer,
+        });
+        forgetOutput('built-in');
+      });
+      expect(latest).toBeNull();
+      expect(renders).toBe(before);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('keeps followOutputPort reporting the raw OS route icon and name without looping on equalizer updates', async () => {
+    const { followOutputPort, useAudioRoute } = await import('./useAudioRoute');
+    const { connectEqualizer, saveOutput, setOutputPort } = await import('./engine/equalizerStore');
+    const { defaultEqualizer } = await import('./engine/equalizer');
+
+    fake.outputs = [{ type: 'AirPlay', name: 'Kitchen', uid: 'airplay-1' }];
+    connectEqualizer('port-user');
+
+    const apply = vi.fn((port) => setOutputPort(port));
+    const stop = followOutputPort(apply);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenLastCalledWith({ uid: 'airplay-1', icon: 'airplay.audio', name: 'Kitchen' });
+
+    let latest: ReturnType<typeof useAudioRoute> = null;
+    function Consumer() {
+      latest = useAudioRoute();
+      return null;
+    }
+
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<Consumer />));
+      expect(latest).toEqual({ icon: 'airplay.audio', name: 'Kitchen' });
+
+      await act(async () => {
+        saveOutput({
+          uid: 'airplay-1',
+          icon: 'hifispeaker.fill',
+          name: 'Kitchen Speaker',
+          color: '#7052BE',
+          setting: defaultEqualizer,
+        });
+      });
+
+      // Consumers see the custom icon and name, while followOutputPort never re-fires with the custom values.
+      expect(latest).toEqual({ icon: 'hifispeaker.fill', name: 'Kitchen Speaker' });
+      expect(apply).toHaveBeenCalledTimes(1);
+
+      // Switching to another AirPlay UID updates both followOutputPort (raw OS port) and useAudioRoute (unsaved OS route).
+      fake.outputs = [{ type: 'AirPlay', name: 'Kitchen', uid: 'airplay-2' }];
+      await act(async () => {
+        for (const listener of fake.routeListeners) listener();
+      });
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(apply).toHaveBeenLastCalledWith({ uid: 'airplay-2', icon: 'airplay.audio', name: 'Kitchen' });
+      expect(latest).toEqual({ icon: 'airplay.audio', name: 'Kitchen' });
+    } finally {
+      act(() => root.unmount());
+      stop();
+    }
+    expect(fake.routeListeners.size).toBe(0);
+    expect(fake.appListeners.size).toBe(0);
+  });
+
+  it('resolves saved output customizations through currentOutputsAsync and ignores saved outputs on Apple TV', async () => {
+    const { useAudioRoute } = await import('./useAudioRoute');
+    const { connectEqualizer, saveOutput } = await import('./engine/equalizerStore');
+    const { defaultEqualizer } = await import('./engine/equalizer');
+
+    connectEqualizer('async-user');
+    saveOutput({
+      uid: 'airplay-1',
+      icon: 'hifispeaker.fill',
+      name: 'Studio Monitors',
+      color: '#7052BE',
+      setting: defaultEqualizer,
+    });
+
+    let resolveOutputs!: (outputs: { type: string; name: string; uid?: string }[]) => void;
+    fake.outputsAsync = () => new Promise(resolve => { resolveOutputs = resolve; });
+
+    let latest: ReturnType<typeof useAudioRoute> = null;
+    function Consumer() {
+      latest = useAudioRoute();
+      return null;
+    }
+
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<Consumer />));
+      expect(latest).toBeNull();
+
+      await act(async () => {
+        resolveOutputs([{ type: 'AirPlay', name: 'Kitchen', uid: 'airplay-1' }]);
+      });
+      expect(latest).toEqual({ icon: 'hifispeaker.fill', name: 'Studio Monitors' });
+    } finally {
+      act(() => root.unmount());
+    }
+
+    // On Apple TV there is no port UID, so saved outputs never override the TV audio route.
+    vi.resetModules();
+    fake.isTV = true;
+    fake.outputsAsync = null;
+    fake.outputs = [{ type: 'AirPlay', name: 'Kitchen', uid: 'airplay-1' }];
+    const tvRoute = await import('./useAudioRoute');
+    const tvEq = await import('./engine/equalizerStore');
+    tvEq.connectEqualizer('async-user');
+
+    let tvLatest: ReturnType<typeof tvRoute.useAudioRoute> = null;
+    function TvConsumer() {
+      tvLatest = tvRoute.useAudioRoute();
+      return null;
+    }
+
+    const tvRoot = createRoot(document.createElement('div'));
+    try {
+      await act(async () => tvRoot.render(<TvConsumer />));
+      expect(tvLatest).toEqual({ icon: 'airplay.audio', name: 'Kitchen' });
+    } finally {
+      act(() => tvRoot.unmount());
+    }
   });
 });

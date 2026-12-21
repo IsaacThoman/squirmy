@@ -248,9 +248,11 @@ describe('playbackDestination', () => {
       .toEqual({ icon: 'ipad', label: 'Playing on This iPad', away: false });
   });
 
-  it('shows AirPlay’s symbol only when routed to an AirPlay receiver', () => {
+  it('shows AirPlay’s symbol only when routed to an AirPlay receiver, and honors a customized route icon and name', () => {
     expect(playbackDestination({ output: phone, remote: false, detached: false }, { icon: 'airplay.audio', name: 'Kitchen' }))
       .toEqual({ icon: 'airplay.audio', label: 'Playing on Kitchen', away: false });
+    expect(playbackDestination({ output: phone, remote: false, detached: false }, { icon: 'hifispeaker.fill', name: 'Living Room Speaker' }))
+      .toEqual({ icon: 'hifispeaker.fill', label: 'Playing on Living Room Speaker', away: false });
   });
 
   it('shows the output this phone plays through, and names it', () => {

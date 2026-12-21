@@ -495,13 +495,28 @@ describe('iOS equalizer', () => {
     standard.unmount();
 
     setOutputPort({ uid: 'beats', name: 'Powerbeats Pro 2', icon: 'beats.powerbeats.pro.2' });
-    wrap(accountPage('eq-output/beats'));
+    const beatsView = wrap(accountPage('eq-output/beats'));
     const customSection = screen.getByRole('region', { name: 'Icon' });
     const customButtons = customSection.querySelectorAll('button');
     expect(customButtons).toHaveLength(25);
     expect((customButtons[0] as HTMLButtonElement).dataset.label).toBe('Original');
     expect((customButtons[0] as HTMLButtonElement).dataset.selected).toBe('true');
     expect(customSection.querySelector('button[data-label="Hearing Device"]')).toBeTruthy();
+    beatsView.unmount();
+
+    // After customizing an AirPlay output's icon to a speaker, Edit Device still keeps the OS Original icon option.
+    setOutputPort({ uid: 'airplay-1', name: 'Kitchen', icon: 'airplay.audio' });
+    saveOutput({ uid: 'airplay-1', name: 'Kitchen', icon: 'hifispeaker.fill', color: '#7052BE', setting: defaultEqualizer });
+    wrap(accountPage('eq-output/airplay-1'));
+    const editedSection = screen.getByRole('region', { name: 'Icon' });
+    const editedButtons = editedSection.querySelectorAll('button');
+    expect(editedButtons).toHaveLength(25);
+    expect((editedButtons[0] as HTMLButtonElement).dataset.label).toBe('Original');
+    expect((editedButtons[0] as HTMLButtonElement).dataset.selected).toBeUndefined();
+    expect((editedSection.querySelector('button[data-label="Speaker"]') as HTMLButtonElement).dataset.selected).toBe('true');
+    fireEvent.click(editedButtons[0]!);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Device' }));
+    expect(equalizerState().devices.find(d => d.uid === 'airplay-1')).toMatchObject({ icon: 'airplay.audio' });
   });
 
   it('checks duplicate names and never assigns a new profile to an output that connected during editing', async () => {

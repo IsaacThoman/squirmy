@@ -2,16 +2,19 @@ import { useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
 import NowPlaying, { type AudioOutput } from '../../modules/now-playing';
 import { deviceNoun } from '../thisDevice';
-import type { OutputPort } from './engine/equalizerStore';
+import { equalizerState, subscribeEqualizer, type OutputPort } from './engine/equalizerStore';
 import { audioRoute, type AudioRoute } from './audioRoute';
 
+let rawRoute: AudioRoute | null = null;
 let route: AudioRoute | null = null;
 let port: OutputPort | null = null;
 let read = false;
 let pending: Promise<void> | null = null;
-const listeners = new Set<() => void>();
+const routeListeners = new Set<() => void>();
+const portListeners = new Set<() => void>();
 const symbolCache = new Map<string, boolean>();
 let stopNative: (() => void) | null = null;
+let stopEqualizer: (() => void) | null = null;
 
 function hasSymbol(name: string): boolean {
   const known = symbolCache.get(name);
@@ -21,23 +24,59 @@ function hasSymbol(name: string): boolean {
   return available;
 }
 
-function applyOutputs(outputs: AudioOutput[] | undefined): boolean {
-  const next = audioRoute(outputs, hasSymbol, Platform.isTV);
-  const output = outputs?.find(o => o.type !== 'Speaker' && o.type !== 'Receiver') ?? outputs?.[0];
-  const uid = !Platform.isTV && output?.uid;
-  read = true;
+/**
+ * Overlays any saved Equalizer customization (icon and name) onto an active external route.
+ * Built-in speaker routes (`rawRoute === null`) stay null so callers never treat them as routed.
+ */
+function resolveRoute(): AudioRoute | null {
+  if (!rawRoute) return null;
+  const saved = port ? equalizerState().devices.find(device => device.uid === port!.uid) : undefined;
+  if (!saved) return rawRoute;
+  const icon = saved.icon.trim() || rawRoute.icon;
+  const name = saved.name.trim() || rawRoute.name;
+  if (icon === rawRoute.icon && name === rawRoute.name) return rawRoute;
+  return { icon, name };
+}
+
+function syncRoute(): boolean {
+  const next = resolveRoute();
   // Keep the same object while nothing changed, so the screens that show it do not redraw.
-  if (next?.icon === route?.icon && next?.name === route?.name && (uid || undefined) === port?.uid) return false;
-  port = uid ? { uid, icon: next?.icon ?? (deviceNoun() === 'iPad' ? 'ipad' : 'iphone'), name: next?.name ?? `${deviceNoun()} Speaker` } : null;
+  if (next?.icon === route?.icon && next?.name === route?.name) return false;
   route = next;
   return true;
 }
 
-function notify() {
-  for (const listener of listeners) listener();
+type RouteChange = { routeChanged: boolean; portChanged: boolean };
+
+function applyOutputs(outputs: AudioOutput[] | undefined): RouteChange {
+  const nextRaw = audioRoute(outputs, hasSymbol, Platform.isTV);
+  const output = outputs?.find(o => o.type !== 'Speaker' && o.type !== 'Receiver') ?? outputs?.[0];
+  const uid = !Platform.isTV && output?.uid;
+  const nextPort: OutputPort | null = uid
+    ? { uid, icon: nextRaw?.icon ?? (deviceNoun() === 'iPad' ? 'ipad' : 'iphone'), name: nextRaw?.name ?? `${deviceNoun()} Speaker` }
+    : null;
+  read = true;
+  if (nextRaw?.icon !== rawRoute?.icon || nextRaw?.name !== rawRoute?.name) rawRoute = nextRaw;
+  const portChanged = nextPort?.uid !== port?.uid || nextPort?.icon !== port?.icon || nextPort?.name !== port?.name;
+  if (portChanged) port = nextPort;
+  const routeChanged = syncRoute();
+  return { routeChanged, portChanged };
 }
 
-function loadSync(): boolean {
+function notifyRoute() {
+  for (const listener of [...routeListeners]) listener();
+}
+
+function notifyPort() {
+  for (const listener of [...portListeners]) listener();
+}
+
+function notify({ routeChanged, portChanged }: RouteChange) {
+  if (portChanged) notifyPort();
+  if (routeChanged) notifyRoute();
+}
+
+function loadSync(): RouteChange {
   return applyOutputs(NowPlaying?.currentOutputs());
 }
 
@@ -48,13 +87,13 @@ function loadSync(): boolean {
 function loadAsync(): void {
   const native = NowPlaying;
   if (!native?.currentOutputsAsync) {
-    if (loadSync()) notify();
+    notify(loadSync());
     return;
   }
   if (pending) return;
   pending = native.currentOutputsAsync().then(outputs => {
     pending = null;
-    if (applyOutputs(outputs)) notify();
+    notify(applyOutputs(outputs));
   }, () => {
     pending = null;
   });
@@ -65,8 +104,7 @@ function refresh() {
     loadAsync();
     return;
   }
-  if (!loadSync()) return;
-  notify();
+  notify(loadSync());
 }
 
 function startListening() {
@@ -83,29 +121,58 @@ function startListening() {
   };
 }
 
-function subscribe(changed: () => void): () => void {
-  if (listeners.size === 0) startListening();
-  listeners.add(changed);
+function stopIfIdle() {
+  if (routeListeners.size === 0 && portListeners.size === 0) stopNative?.();
+}
+
+function subscribeRoute(changed: () => void): () => void {
+  if (routeListeners.size + portListeners.size === 0) startListening();
+  if (!stopEqualizer && !Platform.isTV) {
+    stopEqualizer = subscribeEqualizer(() => {
+      if (syncRoute()) notifyRoute();
+    });
+  }
+  routeListeners.add(changed);
   if (!read) loadAsync();
   return () => {
-    listeners.delete(changed);
-    if (listeners.size === 0) stopNative?.();
+    routeListeners.delete(changed);
+    if (routeListeners.size === 0) {
+      stopEqualizer?.();
+      stopEqualizer = null;
+    }
+    stopIfIdle();
+  };
+}
+
+function subscribePort(changed: () => void): () => void {
+  if (routeListeners.size + portListeners.size === 0) startListening();
+  portListeners.add(changed);
+  if (!read) loadAsync();
+  return () => {
+    portListeners.delete(changed);
+    stopIfIdle();
   };
 }
 
 function snapshot(): AudioRoute | null {
   if (!read && !NowPlaying?.currentOutputsAsync) loadSync();
+  else syncRoute();
   return route;
 }
 
 /** Where this phone's (or Apple TV's) own sound goes when it is not its speaker or television; null otherwise. */
 export function useAudioRoute(): AudioRoute | null {
-  return useSyncExternalStore(subscribe, snapshot);
+  return useSyncExternalStore(subscribeRoute, snapshot);
 }
 
 /** Includes the built-in speaker. Only a real port identifier is safe to bind an EQ to. */
 export function followOutputPort(apply: (output: OutputPort | null) => void) {
-  const stop = subscribe(() => apply(port));
-  if (read) apply(port);
+  let delivered = false;
+  const send = () => {
+    delivered = true;
+    apply(port);
+  };
+  const stop = subscribePort(send);
+  if (read && !delivered) send();
   return stop;
 }
