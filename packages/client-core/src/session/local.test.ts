@@ -211,4 +211,32 @@ describe('device-local session', () => {
     expect(client.getSnapshot().queue.autoplayQueue.map(item => item.trackId)).toEqual([track(2).trackId])
     client.dispose()
   })
+
+  it('tops up autoplay continuously at low water, keeping existing entry ids and excluding dismissed tracks', async () => {
+    const batch = (from: number, count: number) => Array.from({ length: count }, (_, index) => track(from + index))
+    const suggest = vi.fn()
+      .mockResolvedValueOnce(batch(2, 10))
+      .mockResolvedValueOnce([track(7), ...batch(12, 8)])
+    const { client, play, engine } = setup({ suggest })
+    play(1)
+    await settle()
+    const initial = client.getSnapshot().queue.autoplayQueue
+    expect(initial).toHaveLength(10)
+    expect(suggest).toHaveBeenCalledWith(track(1).trackId)
+
+    // Remove five suggestions so playable count hits low water (5): top-up keeps surviving ids and omits removed track 7.
+    for (const entry of initial.slice(5)) client.dispatch({ type: 'removeFromQueue', entryId: entry.id })
+    await settle()
+    expect(suggest).toHaveBeenCalledTimes(2)
+    expect(suggest).toHaveBeenLastCalledWith(track(6).trackId)
+    const topped = client.getSnapshot().queue.autoplayQueue
+    expect(topped).toHaveLength(10)
+    expect(topped.slice(0, 5).map(entry => entry.id)).toEqual(initial.slice(0, 5).map(entry => entry.id))
+    expect(topped.map(entry => entry.trackId)).toEqual([...batch(2, 5), ...batch(12, 5)].map(item => item.trackId))
+
+    engine.finish()
+    await settle()
+    expect(client.getSnapshot().session.current?.id).toBe(initial[0]!.id)
+    client.dispose()
+  })
 })

@@ -1,8 +1,9 @@
 import type { QueueEntry } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { AUTOPLAY_EXCLUDE, AUTOPLAY_EXCLUDE_PLAYED, autoplayRequest } from './autoplay.js'
+import { AUTOPLAY_BATCH, AUTOPLAY_EXCLUDE, AUTOPLAY_EXCLUDE_PLAYED, AUTOPLAY_LOW_WATER, autoplayRequest } from './autoplay.js'
 
-const entry = (trackId: string): QueueEntry => ({ id: `e-${trackId}`, trackId, albumId: null, durationMs: 1, state: 'ready' } as QueueEntry)
+const entry = (trackId: string, overrides: Partial<QueueEntry> = {}): QueueEntry =>
+  ({ id: `e-${trackId}`, trackId, albumId: null, durationMs: 1, state: 'ready', ...overrides } as QueueEntry)
 const entries = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => entry(`${prefix}${index}`))
 const session = (overrides: Partial<Parameters<typeof autoplayRequest>[0]> = {}) => ({
   autoplay: true, current: entry('now'), manual: [] as QueueEntry[], queue: [] as QueueEntry[], history: [] as QueueEntry[], autoplayQueue: [] as QueueEntry[], ...overrides,
@@ -14,6 +15,8 @@ describe('autoplayRequest', () => {
     const request = autoplayRequest(session({ queue, history: entries('h', 5) }))
     expect(request?.seeds).toEqual(queue.slice(-10).map(item => item.trackId))
     expect(request?.exclude).toEqual(['h0', 'h1', 'h2', 'h3', 'h4', 'now', ...queue.map(item => item.trackId)])
+    expect(request?.limit).toBe(AUTOPLAY_BATCH)
+    expect(request?.instantFirst).toBe(true)
   })
 
   it('reaches back into the history when the queue is short, most recent last', () => {
@@ -30,10 +33,24 @@ describe('autoplayRequest', () => {
     expect(request?.exclude.at(-1)).toBe(queue.at(-1)!.trackId)
   })
 
-  it('asks for nothing with autoplay off, nothing playing, or suggestions already there', () => {
+  it('asks for nothing with autoplay off, nothing playing, or suggestions above low water', () => {
     expect(autoplayRequest(session({ autoplay: false }))).toBeNull()
     expect(autoplayRequest(session({ current: null }))).toBeNull()
-    expect(autoplayRequest(session({ autoplayQueue: [entry('s')] }))).toBeNull()
+    expect(autoplayRequest(session({ autoplayQueue: entries('s', AUTOPLAY_LOW_WATER + 1) }))).toBeNull()
+  })
+
+  it('tops up when playable suggestions reach low water, seeding from autoplayQueue and skipping instantFirst', () => {
+    const existing = entries('a', AUTOPLAY_LOW_WATER)
+    const request = autoplayRequest(
+      session({ history: entries('h', 8), autoplayQueue: [...existing, entry('bad', { state: 'failed' }), entry('blk', { blocked: true })] }),
+      new Set(['dismissed1']),
+    )
+    expect(request).toEqual({
+      seeds: ['h4', 'h5', 'h6', 'h7', 'now', ...existing.map(item => item.trackId)],
+      exclude: ['h0', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'now', ...existing.map(item => item.trackId), 'bad', 'blk', 'dismissed1'],
+      limit: AUTOPLAY_BATCH - AUTOPLAY_LOW_WATER,
+      instantFirst: false,
+    })
   })
 
   it('seeds from the songs queued by hand before the rest of the context', () => {

@@ -23,6 +23,10 @@ export type LocalSessionOptions = {
 
 type Events = ServerToClientEvents
 
+const LOCAL_AUTOPLAY_TARGET = 10
+const LOCAL_AUTOPLAY_LOW_WATER = 5
+const LOCAL_AUTOPLAY_DISMISSED_LIMIT = 100
+
 /**
  * The session authority for a music server with no Squirmy socket. The engine, reducer and
  * optimistic client stay the same. Connection here means that the device can edit its own
@@ -39,7 +43,10 @@ export class LocalSessionTransport implements SessionTransport {
   private disposed = false
   private timer?: unknown
   private edits: UndoStep[] = []
-  private requested?: { seed: string }
+  private autoplayGeneration = 0
+  private autoplayInFlight: number | null = null
+  private autoplayExhaustedFor?: string
+  private readonly autoplayDismissed = new Set<string>()
   private play?: ExternalPlay
   private heardAt = 0
 
@@ -116,10 +123,34 @@ export class LocalSessionTransport implements SessionTransport {
       if (result !== 'queue_full') this.edits = this.edits.filter(item => item !== step)
       if (typeof result === 'string') return ack({ ok: false, error: result })
       next = result
+      if (next.autoplayQueue !== before.autoplayQueue) {
+        const had = new Set(before.autoplayQueue.map(entry => entry.id))
+        for (const entry of next.autoplayQueue) {
+          if (!had.has(entry.id)) this.autoplayDismissed.delete(entry.trackId)
+        }
+      }
     } else {
       next = reduceParsedSession(before, { command, commandId, now, deviceId: this.deviceId })
       if (next === before) return ack({ ok: true, version: this.version })
-      if (command.type === 'playTracks' || command.type === 'continueFrom') this.edits = []
+      if (command.type === 'playTracks' || command.type === 'continueFrom') {
+        this.edits = []
+        this.autoplayGeneration += 1
+        this.autoplayInFlight = null
+        this.autoplayExhaustedFor = undefined
+        this.autoplayDismissed.clear()
+      }
+      if (command.type === 'removeFromQueue') {
+        const removed = before.autoplayQueue.find(entry => entry.id === command.entryId)
+        if (removed) {
+          this.autoplayDismissed.delete(removed.trackId)
+          this.autoplayDismissed.add(removed.trackId)
+          while (this.autoplayDismissed.size > LOCAL_AUTOPLAY_DISMISSED_LIMIT) {
+            const oldest = this.autoplayDismissed.values().next().value
+            if (oldest === undefined) break
+            this.autoplayDismissed.delete(oldest)
+          }
+        }
+      }
       const step = undoStepFor(command, commandId, before, next, now)
       if (step) this.edits = pushUndo(this.edits, step)
     }
@@ -162,31 +193,62 @@ export class LocalSessionTransport implements SessionTransport {
   /** Reaching the server again can make radio available for the currently playing download. */
   retrySuggestions() {
     if (this.disposed) return
-    this.requested = undefined
+    this.autoplayExhaustedFor = undefined
+    this.autoplayInFlight = null
     this.suggest()
   }
 
-  /** Ask only near the end of a queue. A late reply cannot replace a new album's suggestions. */
+  /** Keep autoplay topped up near the end of the queue without disturbing preloaded head entries. */
   private suggest() {
     const { current, manual, queue, autoplay, autoplayQueue, playing } = this.session
-    if (!autoplay) this.requested = undefined
-    if (!current || !playing || !autoplay || !this.options.suggest || autoplayQueue.length || manual.length + queue.length > 2) return
-    const seed = queue.at(-1) ?? manual.at(-1) ?? current
-    if (seed.id === this.requested?.seed) return
-    const request = this.requested = { seed: seed.id }
+    if (!autoplay) {
+      this.autoplayExhaustedFor = undefined
+      return
+    }
+    const playableAutoplay = autoplayQueue.filter(entry => entry.state !== 'failed' && !entry.blocked).length
+    if (!current || !playing || !this.options.suggest || manual.length + queue.length > 2
+      || playableAutoplay > LOCAL_AUTOPLAY_LOW_WATER
+      || this.autoplayInFlight === this.autoplayGeneration
+      || this.autoplayExhaustedFor === current.id) return
+    const seed = autoplayQueue.at(-1) ?? queue.at(-1) ?? manual.at(-1) ?? current
+    const generation = this.autoplayGeneration
+    const neededAtStart = LOCAL_AUTOPLAY_TARGET - playableAutoplay
+    this.autoplayInFlight = generation
     void this.options.suggest(seed.trackId).then(results => {
+      if (this.autoplayInFlight === generation) this.autoplayInFlight = null
       const latest = this.session
-      const last = latest.queue.at(-1) ?? latest.manual.at(-1) ?? latest.current
-      if (this.disposed || this.requested !== request || last?.id !== seed.id || !latest.autoplay || latest.autoplayQueue.length) return
-      const seen = new Set([...latest.history, ...latest.queue, ...latest.manual, latest.current].map(entry => entry?.trackId))
-      const tracks = results.filter(track => {
-        if (track.blocked || track.state === 'preparing' || seen.has(track.trackId)) return false
+      if (this.disposed || this.autoplayGeneration !== generation || !latest.current || !latest.autoplay) return
+      const seen = new Set<string>([
+        ...latest.history.map(entry => entry.trackId),
+        ...latest.queue.map(entry => entry.trackId),
+        ...latest.manual.map(entry => entry.trackId),
+        ...latest.autoplayQueue.map(entry => entry.trackId),
+        latest.current.trackId,
+        ...this.autoplayDismissed,
+      ])
+      const unique: QueueSeed[] = []
+      for (const track of results) {
+        if (track.blocked || track.state === 'preparing' || seen.has(track.trackId)) continue
         seen.add(track.trackId)
-        return true
-      })
+        unique.push(track)
+      }
+      const playableNow = latest.autoplayQueue.filter(entry => entry.state !== 'failed' && !entry.blocked).length
+      const needed = Math.max(0, LOCAL_AUTOPLAY_TARGET - playableNow)
+      const tracks = unique.slice(0, needed)
+      if (unique.length < neededAtStart || (needed > 0 && tracks.length === 0)) {
+        this.autoplayExhaustedFor = latest.current.id
+      } else {
+        this.autoplayExhaustedFor = undefined
+      }
       if (!tracks.length) return
-      this.commit(reduceParsedSession(latest, { command: { type: 'setAutoplayQueue', tracks }, commandId: 'radio-' + this.version, now: this.now() }))
-    }).catch(() => { /* Recommendations are optional and must never interrupt playback. */ })
+      this.commit(reduceParsedSession(latest, { command: { type: 'appendAutoplayQueue', tracks }, commandId: 'radio-' + this.version, now: this.now() }))
+    }).catch(() => {
+      if (this.autoplayInFlight === generation) {
+        this.autoplayInFlight = null
+        if (this.session.current) this.autoplayExhaustedFor = this.session.current.id
+      }
+      /* Recommendations are optional and must never interrupt playback. */
+    })
   }
 
   report(report: EngineReport) {
