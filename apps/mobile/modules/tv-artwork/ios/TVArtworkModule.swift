@@ -19,6 +19,12 @@ public class TVArtworkModule: Module {
       Prop("placeholderColor") { (view: TVArtworkView, color: UIColor?) in
         view.placeholderColor = color ?? UIColor(white: 0.18, alpha: 1)
       }
+      Prop("placeholderSymbol") { (view: TVArtworkView, symbol: String?) in
+        view.placeholderSymbol = symbol
+      }
+      Prop("placeholderTint") { (view: TVArtworkView, tint: UIColor?) in
+        view.placeholderTint = tint ?? .tertiaryLabel
+      }
       Prop("focusEffect") { (view: TVArtworkView, enabled: Bool?) in
         view.liftsWithFocus = enabled ?? true
       }
@@ -66,6 +72,8 @@ final class TVArtworkView: ExpoView {
   var cornerRadius: CGFloat = 0 { didSet { if cornerRadius != oldValue { invalidateRender() } } }
   var circle = false { didSet { if circle != oldValue { invalidateRender() } } }
   var placeholderColor = UIColor(white: 0.18, alpha: 1) { didSet { if placeholderColor != oldValue { invalidateRender() } } }
+  var placeholderSymbol: String? { didSet { if placeholderSymbol != oldValue { invalidateRender() } } }
+  var placeholderTint = UIColor.tertiaryLabel { didSet { if placeholderTint != oldValue { invalidateRender() } } }
   var liftsWithFocus = true {
     didSet {
 #if os(tvOS)
@@ -133,10 +141,35 @@ final class TVArtworkView: ExpoView {
   }
 
   private func showPlaceholder(radius: CGFloat) {
-    imageView.image = nil
-    imageView.backgroundColor = placeholderColor
-    imageView.layer.cornerRadius = radius
-    imageView.layer.cornerCurve = .circular
+    // tvOS lifts the image's pixels with focus. Bake the glyph into that same bitmap.
+    let size = bounds.size
+    let scale = effectiveScale()
+    let fill = placeholderColor.resolvedColor(with: traitCollection)
+    let tint = placeholderTint.resolvedColor(with: traitCollection)
+    let id = "placeholder|\(placeholderSymbol ?? "")|\(fill.cgColor.components ?? [])|\(tint.cgColor.components ?? [])"
+    let key = Self.cacheKey(uri: id, size: size, radius: radius, circle: circle, scale: scale)
+    if let cached = Self.clippedCache.object(forKey: key) {
+      imageView.image = cached
+      return
+    }
+    let format = UIGraphicsImageRendererFormat.preferred()
+    format.scale = scale
+    format.opaque = false
+    let rect = CGRect(origin: .zero, size: size)
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+      let path = circle ? UIBezierPath(ovalIn: rect) : UIBezierPath(roundedRect: rect, cornerRadius: radius)
+      path.addClip()
+      fill.setFill()
+      context.fill(rect)
+      let config = UIImage.SymbolConfiguration(pointSize: min(size.width, size.height) * 0.32)
+      if let placeholderSymbol, let symbol = UIImage(systemName: placeholderSymbol, withConfiguration: config) {
+        let origin = CGPoint(x: (size.width - symbol.size.width) / 2, y: (size.height - symbol.size.height) / 2)
+        symbol.withTintColor(tint, renderingMode: .alwaysOriginal).draw(at: origin)
+      }
+    }
+    let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+    Self.clippedCache.setObject(image, forKey: key, cost: cost)
+    imageView.image = image
   }
 
   private func showImage(_ image: UIImage, key: NSString, animated: Bool) {
@@ -144,12 +177,8 @@ final class TVArtworkView: ExpoView {
     if animated {
       UIView.transition(with: imageView, duration: 0.25, options: .transitionCrossDissolve) {
         self.imageView.image = image
-        self.imageView.backgroundColor = nil
-        self.imageView.layer.cornerRadius = 0
       }
     } else {
-      imageView.backgroundColor = nil
-      imageView.layer.cornerRadius = 0
       imageView.image = image
     }
   }
@@ -190,7 +219,7 @@ final class TVArtworkView: ExpoView {
       showImage(cached, key: key, animated: false)
       return
     }
-    if imageView.image == nil {
+    if loaded != uri {
       showPlaceholder(radius: radius)
     }
     if let source, loaded == uri {

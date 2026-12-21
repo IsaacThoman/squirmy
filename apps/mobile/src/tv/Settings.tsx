@@ -1,16 +1,17 @@
 import type { ScrobbleService } from '@squirmy/contracts';
 import Constants from 'expo-constants';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BrandMark } from '../BrandMark';
-import { appVersion, displayAddress, serverVersion } from '../account/address';
+import { appVersion, displayAddress, shownServerVersion } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
 import { serviceNames } from '../account/scrobbling';
 import {
-  adaptiveQualityLabel, adaptiveQualityNote, dolbyAtmosNote, dolbyAtmosOptions, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
-  qualityOptions, ratingsLabel, ratingsNote, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareActivityLabel, shareActivityNote,
-  shareNowPlayingLabel, shareNowPlayingNote, targetNote, targetOptions, useSettingsScreen,
+  adaptiveQualityNote, dolbyAtmosNote, dolbyAtmosOptions, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  qualityOptions, ratingsNote, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicNote, shareActivityLabel, shareActivityNote,
+  shareNowPlayingNote, targetNote, targetOptions, useSettingsScreen,
 } from '../account/settings';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { useAccountStorage } from '../account/storageUsage';
@@ -20,6 +21,7 @@ import { chooseEqualizer, equalizerChoices, equalizerLabel, equalizerNote } from
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { cacheNote, limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
+import { switchProfile } from './Auth';
 import { Focusable } from './Focusable';
 import { Menu, type MenuAction } from './Menu';
 import { Backdrop, PageState, QueryPageState } from './Page';
@@ -49,9 +51,12 @@ function SettingsLayout({ title, note, root, children }: { title: string; note: 
         <View style={styles.mark}><BrandMark size={380} /></View>
         <Text style={styles.note}>{note ?? ''}</Text>
       </View>
-      <ScrollView style={styles.list} contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false}>
-        {children}
-      </ScrollView>
+      <View style={styles.list}>
+        <ScrollView contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false}>
+          {children}
+        </ScrollView>
+        <LinearGradient pointerEvents="none" colors={[colors.background, `${colors.background}00`]} style={styles.fade} />
+      </View>
     </View>
   </View>;
   // The tab's first page carries the sidebar; a choice pushed over it does not.
@@ -66,6 +71,8 @@ type RowProps = {
   chevron?: boolean;
   /** The chosen one in a list of choices. */
   checked?: boolean;
+  /** Keep the explanation reachable with the remote even when the action is unavailable. */
+  disabled?: boolean;
   /** Shown under the mark while the row is focused. */
   note?: string;
   onNote: (note: string | null) => void;
@@ -80,12 +87,12 @@ type RowProps = {
  * value on the right, which turns white with dark ink when focused. A row without an action is
  * still focusable, so focus can reach it and its note.
  */
-function Row({ title, value, chevron, checked, note, onNote, onPress, menu, hasTVPreferredFocus }: RowProps) {
+function Row({ title, value, chevron, checked, disabled, note, onNote, onPress, menu, hasTVPreferredFocus }: RowProps) {
   const row = <Focusable
     accessibilityRole={onPress ? 'button' : 'text'}
     accessibilityLabel={value ? `${title}, ${value}` : title}
-    accessibilityState={checked === undefined ? undefined : { selected: checked }}
-    onPress={onPress}
+    accessibilityState={{ selected: checked, disabled }}
+    onPress={disabled ? undefined : onPress}
     hasTVPreferredFocus={hasTVPreferredFocus}
     onFocusChange={focused => { if (focused) onNote(note ?? null); }}
     scale={1.025}
@@ -93,8 +100,8 @@ function Row({ title, value, chevron, checked, note, onNote, onPress, menu, hasT
     liftStyle={({ focused }) => [styles.row, focused && styles.rowFocused]}
   >
     {({ focused }) => <>
-      <Text numberOfLines={2} style={[styles.rowTitle, focused && styles.inkFocused]}>{title}</Text>
-      {value ? <Text numberOfLines={1} style={[styles.value, focused && styles.valueFocused]}>{value}</Text> : null}
+      <Text numberOfLines={2} style={[styles.rowTitle, focused && styles.inkFocused, disabled && styles.dimmed]}>{title}</Text>
+      {value ? <Text numberOfLines={1} style={[styles.value, focused && styles.valueFocused, disabled && styles.dimmed]}>{value}</Text> : null}
       {checked && <Icon name="checkmark" size={30} color={focused ? colors.onFocused : colors.accent} />}
       {chevron && <Icon name="chevron.right" size={24} color={focused ? colors.onFocusedSecondary : colors.tertiary} />}
     </>}
@@ -147,7 +154,7 @@ export function TvSettingsScreen() {
       <Row title={name} value={role} onNote={setNote} hasTVPreferredFocus
         note={user.displayName ? `Signed in as ${user.username}.` : `Signed in to ${server.name}.`} />
       <Row title="Server" value={server.name} onNote={setNote} note={displayAddress(server.url)} />
-      <Row title="Sign Out" onNote={setNote} note={`Sign out of ${server.name} on this Apple TV. The other profiles stay.`}
+      <Row title="Sign Out" onNote={setNote} note={`Sign out of ${server.name} on this Apple TV.${profiles.length ? ' The other profiles stay.' : ''}`}
         onPress={() => confirm(`Sign out of ${server.name}?`, 'You can sign back in at any time.', 'Sign Out', signOut)} />
     </Section>
 
@@ -156,7 +163,7 @@ export function TvSettingsScreen() {
       {profiles.map(({ account, title, cacheLine, removeAccount }) => <Row key={account.key} title={title}
         value={account.signedIn ? account.server.name : 'Signed Out'} onNote={setNote}
         note={`${account.signedIn ? 'Switch to' : 'Sign in as'} ${title} on ${account.server.name}, at ${displayAddress(account.server.url)}. Streaming cache: ${cacheLine}.`}
-        onPress={() => void switchTo(account.key)}
+        onPress={() => switchProfile(account, switchTo)}
         menu={removeAccount ? {
           actions: [{ id: 'remove', title: 'Remove Profile', image: 'person.crop.circle.badge.minus', destructive: true }],
           onAction: () => removeAccount(),
@@ -175,7 +182,7 @@ export function TvSettingsScreen() {
           note={dolbyAtmosNote} onNote={setNote} onPress={() => open('dolby-atmos')} />
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
-        <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality)} note={adaptiveQualityNote} onNote={setNote}
+        <Row title="Adaptive Quality" value={onOff(settings.adaptiveQuality)} note={adaptiveQualityNote} onNote={setNote}
           onPress={() => screen.update({ adaptiveQuality: !settings.adaptiveQuality })} />
         {equalizerAvailable && <Row title="Equalizer" value={equalizerLabel(equalizer, settings.equalizerProfiles)} chevron
           note={equalizerNote} onNote={setNote} onPress={() => open('equalizer')} />}
@@ -185,19 +192,19 @@ export function TvSettingsScreen() {
           onPress={() => setSmartTransitions(!smartTransitions)} />}
       </Section>
       <Section title="Library" error={screen.errors.library}>
-        <Row title={serverMusicLabel} value={onOff(settings.libraryIncludesServerMusic)} note={serverMusicNote} onNote={setNote}
+        <Row title="Include Server Music" value={onOff(settings.libraryIncludesServerMusic)} note={serverMusicNote} onNote={setNote}
           onPress={() => screen.setLibraryIncludesServerMusic(!settings.libraryIncludesServerMusic)} />
         {/* No press while an admin keeps explicit content off for the account: the note says why. */}
-        <Row title={explicitLabel} value={onOff(screen.allowExplicit)} note={screen.explicitRestricted ? explicitRestrictedNote : explicitNote} onNote={setNote}
-          onPress={screen.explicitRestricted ? undefined : () => screen.setAllowExplicit(!screen.allowExplicit)} />
+        <Row title="Allow Explicit Content" value={onOff(screen.allowExplicit)} note={screen.explicitRestricted ? explicitRestrictedNote : explicitNote} onNote={setNote}
+          disabled={screen.explicitRestricted} onPress={() => screen.setAllowExplicit(!screen.allowExplicit)} />
         {/* Your account's, as on the phone: Rating joins every song's menu. */}
-        <Row title={ratingsLabel} value={onOff(settings.showRatings ?? false)} note={ratingsNote} onNote={setNote}
+        <Row title="Show Star Ratings" value={onOff(settings.showRatings ?? false)} note={ratingsNote} onNote={setNote}
           onPress={() => screen.setShowRatings(!settings.showRatings)} />
       </Section>
       <Section title="Privacy" error={screen.errors.privacy}>
         <Row title={shareActivityLabel} value={onOff(settings.shareActivity)} note={shareActivityNote} onNote={setNote}
           onPress={() => screen.setShareActivity(!settings.shareActivity)} />
-        <Row title={shareNowPlayingLabel} value={onOff(settings.shareNowPlaying ?? false)} note={shareNowPlayingNote} onNote={setNote}
+        <Row title="Share Now Playing (Subsonic)" value={onOff(settings.shareNowPlaying ?? false)} note={shareNowPlayingNote} onNote={setNote}
           onPress={() => screen.setShareNowPlaying(!settings.shareNowPlaying)} />
       </Section>
     </> : <Section title="Playback">
@@ -219,8 +226,8 @@ export function TvSettingsScreen() {
       <Row title="Streaming Cache" value={optionLabel(limitOptions, storage.limitBytes)} chevron onNote={setNote}
         note={cacheNote} onPress={() => router.push('/settings/cache')} />
       <Row title="Used by This Profile" value={storage.used} onNote={setNote} note="Space used by this profile’s cached songs." />
-      <Row title="Clear Streaming Cache" onNote={setNote} note="Clear cached songs for this profile."
-        onPress={storage.empty ? undefined : storage.clear} />
+      <Row title="Clear Streaming Cache" onNote={setNote} note={storage.empty ? 'This profile has no cached songs.' : 'Clear cached songs for this profile.'}
+        disabled={storage.empty} onPress={storage.clear} />
     </Section>
 
     <Scrobbling screen={screen} onNote={setNote} />
@@ -229,7 +236,7 @@ export function TvSettingsScreen() {
       <Row title="Squirmy for Apple TV" value={appVersion(Constants.expoConfig?.version, Constants.platform?.ios?.buildNumber)}
         note="The version of this app, for bug reports." onNote={setNote} />
       {/* The phone's words: "Version 1.4.0", or "Development build" for a server run from source. */}
-      <Row title={server.name} value={serverVersion(server.version)} note={`The version of Squirmy on ${server.name}, at ${displayAddress(server.url)}.`} onNote={setNote} />
+      <Row title={server.name} value={shownServerVersion(server.version)} note={`The version of Squirmy on ${server.name}, at ${displayAddress(server.url)}.`} onNote={setNote} />
     </Section>
   </SettingsLayout>;
 }
@@ -268,7 +275,7 @@ function Scrobbling({ screen, onNote }: { screen: Screen; onNote: (note: string 
         onAction: (id: string) => id === 'toggle' ? toggle?.() : screen.disconnect(service.target),
       } : undefined;
       return <Row key={service.target} title={serviceNames[service.target]} value={scrobbleValue(service, enabled)} onNote={onNote}
-        note={`${scrobbleDetail(service)}.\n\n${toggle ? scrobbleFooter(service, enabled) : connectElsewhere}`} onPress={toggle} menu={menu} />;
+        note={toggle ? `${scrobbleDetail(service)}.\n\n${scrobbleFooter(service, enabled)}` : `${scrobbleDetail(service)}.`} onPress={toggle} menu={menu} />;
     })}
   </Section>;
 }
@@ -349,7 +356,7 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
     choose: (value: string) => setIdleReturn(Number(value)),
   } : choice === 'equalizer'
     ? {
-      title: 'Equalizer', note: equalizerNote, current: equalizer.profileId ?? equalizer.preset,
+      title: 'Equalizer', note: equalizerNote, current: profiles?.find(profile => profile.id === equalizer.profileId)?.id ?? equalizer.preset,
       // A custom curve set before (on a build that had the editor) still shows as chosen.
       options: equalizerChoices(profiles, equalizer.preset === 'custom'),
       choose: (value: string) => setEqualizer(chooseEqualizer(equalizer, value)),
@@ -380,6 +387,7 @@ const styles = StyleSheet.create({
   note: { ...type.body, color: colors.secondary, textAlign: 'center', marginTop: 56, maxWidth: 620, lineHeight: 40 },
   // Clipped, so rows scrolled up go under the title rather than over it; the padding leaves a focused row room to grow.
   list: { flex: 1, overflow: 'hidden' },
+  fade: { position: 'absolute', top: 0, left: 0, right: 0, height: 40 },
   // Room at the sides for a focused row to grow into.
   listContent: { paddingLeft: 80, paddingRight: tv.gutter + 20, paddingTop: 40, paddingBottom: 160 },
   section: { marginBottom: 48 },
@@ -392,6 +400,7 @@ const styles = StyleSheet.create({
   },
   rowFocused: { backgroundColor: colors.focused },
   rowTitle: { ...type.callout, flex: 1 },
+  dimmed: { opacity: 0.55 },
   inkFocused: { color: colors.onFocused },
   value: { ...type.callout, fontWeight: '400', color: colors.secondary, maxWidth: 420, textAlign: 'right' },
   valueFocused: { color: colors.onFocusedSecondary },

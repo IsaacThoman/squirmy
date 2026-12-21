@@ -1,5 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
-import { memo, useState } from 'react';
+import { memo, useState, type ComponentRef, type Ref } from 'react';
+import type { Pressable } from 'react-native';
 import { useCanPlay } from '../downloads/DownloadsProvider';
 import { usePlaybackActions } from '../playback';
 import { Lockup } from './Lockup';
@@ -11,7 +12,7 @@ import { useOpenPage, useTrackMenu } from './menus';
  * does on the phone, choosing the one playing (or paused) restarts it from the beginning, and
  * one that can't play opens its album.
  */
-export const SongTile = memo(function SongTile({ track, onPlay }: { track: TrackSummary; onPlay: () => void }) {
+export const SongTile = memo(function SongTile({ focusRef, track, onPlay }: { focusRef?: Ref<ComponentRef<typeof Pressable>>; track: TrackSummary; onPlay: () => void }) {
   const playable = useCanPlay(track);
   const { restartIfCurrent } = usePlaybackActions();
   const openPage = useOpenPage();
@@ -23,7 +24,7 @@ export const SongTile = memo(function SongTile({ track, onPlay }: { track: Track
     else if (track.album) openPage('album', track.album.id);
   };
   return <Menu actions={actions} onAction={onAction} title={track.title}>
-    <Lockup artwork={track.album?.artwork} title={track.title} subtitle={track.artistCredit} explicit={track.explicit ?? false}
+    <Lockup focusRef={focusRef} artwork={track.album?.artwork} title={track.title} subtitle={track.artistCredit} explicit={track.explicit ?? false}
       dim={!playable} onFocusChange={setFocused} onPress={press} />
   </Menu>;
 });

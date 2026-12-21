@@ -1,8 +1,8 @@
 import { canFetch, homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection, TrackSummary } from '@squirmy/contracts';
-import { useRouter } from 'expo-router';
-import { memo, useCallback, useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useIsFocused, useRouter } from 'expo-router';
+import { memo, useCallback, useEffect, useMemo, useRef, type ComponentRef, type Ref } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { useAccount, useWantlistEnabled } from '../../account/AccountProvider';
 import { useHome } from '../../data/queries';
 import { useScanProgress } from '../../data/realtime';
@@ -19,9 +19,9 @@ import { useCollectionMenu } from '../menus';
 import { EmptyMessage, ListPage, Page, QueryPageState } from '../Page';
 import { SeeAllTile } from '../pages/SeeAllTile';
 import { useNavigate } from '../routes';
-import { Shelf } from '../Shelf';
+import { Shelf, type ShelfHandle } from '../Shelf';
 import { SongTile } from '../SongTile';
-import { TabRoot } from '../Sidebar';
+import { TabRoot, useSidebarChrome } from '../Sidebar';
 import { colors, tv } from '../theme';
 import { useFirstFocus } from './useFirstFocus';
 
@@ -54,25 +54,47 @@ export function HomeScreen() {
   const sections = useMemo(() => (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist')), [home.data, wantlist]);
   const heroIndex = useMemo(() => sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items'), [sections]);
   const first = useFirstFocus();
+  const firstShelf = useRef<ShelfHandle>(null);
+  const heroShelf = useRef<ShelfHandle>(null);
+  const onScreen = useIsFocused();
+  const sidebar = useSidebarChrome();
+  const preferred = first.preferred && onScreen && !sidebar?.isOpen;
+  const requested = useRef(false);
+  // UIKit can focus the pill before the horizontal list has mounted. Give preferred focus
+  // a frame to land, then ask the shelf once if no content has taken focus.
+  useEffect(() => {
+    if (!preferred || !sections.length || requested.current) return;
+    const frame = requestAnimationFrame(() => {
+      const shelf = heroShelf.current ?? firstShelf.current;
+      if (!shelf) return;
+      requested.current = true;
+      shelf.focusFirst(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [preferred, sections.length]);
+  const focusTop = useCallback(() => firstShelf.current?.focusFirst(), []);
   const { open } = useNavigate();
 
   const renderSection = useCallback(({ item: section, index }: { item: HomeSection; index: number }) => (
-    <HomeShelf section={section} hero={index === heroIndex} preferredFirst={first.preferred && index === heroIndex}
-      dim={dim} link={link} menu={menu} open={open} />
-  ), [dim, first.preferred, heroIndex, link, menu, open]);
+    <View onFocusCapture={first.onFocusCapture}>
+      <HomeShelf ref={index === 0 ? firstShelf : index === heroIndex ? heroShelf : undefined}
+        section={section} hero={index === heroIndex} preferredFirst={preferred && index === heroIndex}
+        dim={dim} link={link} menu={menu} open={open} />
+    </View>
+  ), [dim, first.onFocusCapture, heroIndex, link, menu, open, preferred]);
 
   // A tab's first screen, so Menu opens the sidebar over its loading and its error too.
   if (!home.data) {
-    return <TabRoot><QueryPageState query={home} what="your music" /></TabRoot>;
+    return <TabRoot pill={!home.isLoading}><QueryPageState query={home} what="your music" /></TabRoot>;
   }
   if (!sections.length) {
     return <HomeEmptyState />;
   }
   return <ListPage
+    focusTop={focusTop}
     data={sections}
     keyExtractor={sectionKey}
     renderItem={renderSection}
-    onFocusCapture={first.onFocusCapture}
     initialNumToRender={3}
     maxToRenderPerBatch={2}
     windowSize={5}
@@ -96,7 +118,8 @@ function HomeEmptyState() {
   </Page>;
 }
 
-const HomeShelf = memo(function HomeShelf({ section, hero, preferredFirst, dim, link, menu, open }: {
+const HomeShelf = memo(function HomeShelf({ ref, section, hero, preferredFirst, dim, link, menu, open }: {
+  ref?: Ref<ShelfHandle>;
   section: HomeSection;
   hero: boolean;
   preferredFirst: boolean;
@@ -127,14 +150,17 @@ const HomeShelf = memo(function HomeShelf({ section, hero, preferredFirst, dim, 
     return seeAll ? [...collections, null] : collections;
   }, [dim, link, section, seeAll]);
 
+  const firstTile = useRef<ComponentRef<typeof Pressable>>(null);
   const size = hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile;
   const renderCollection = useCallback((item: Collection | null, at: number) => {
     if (item === null) return <SeeAllTile size={size} onPress={seeAll!} />;
-    return <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferredFirst && at === 0} />;
+    return <CollectionLockup focusRef={at === 0 ? firstTile : undefined} item={item} menu={menu} size={size} hasTVPreferredFocus={preferredFirst && at === 0} />;
   }, [menu, preferredFirst, seeAll, size]);
 
   if (items) {
     return <Shelf<Collection | null>
+      ref={ref}
+      firstRef={firstTile}
       title={homeSectionTitled(section) ? section.title : undefined}
       items={items}
       keyOf={collectionKey}
@@ -143,13 +169,14 @@ const HomeShelf = memo(function HomeShelf({ section, hero, preferredFirst, dim, 
     />;
   }
   if (section.kind === 'tracks') {
-    return <SongShelf title={section.title} id={section.id} tracks={section.tracks} mix={section.mix} onSeeAll={seeAll} />;
+    return <SongShelf ref={ref} title={section.title} id={section.id} tracks={section.tracks} mix={section.mix} onSeeAll={seeAll} />;
   }
   return null;
 });
 
 /** Songs as covers: choosing one plays the shelf from it. A long one ends with See all, its page with Play and Shuffle. */
-const SongShelf = memo(function SongShelf({ title, id, tracks, mix, onSeeAll }: {
+const SongShelf = memo(function SongShelf({ ref, title, id, tracks, mix, onSeeAll }: {
+  ref?: Ref<ShelfHandle>;
   title: string; id: string; tracks: TrackSummary[]; mix?: Extract<HomeSection, { kind: 'tracks' }>['mix']; onSeeAll?: () => void;
 }) {
   const actions = usePlaybackActions();
@@ -163,7 +190,7 @@ const SongShelf = memo(function SongShelf({ title, id, tracks, mix, onSeeAll }: 
       ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context })} />
       : <SeeAllTile size={tv.tile} onPress={onSeeAll!} />
   ), [actions, context, onSeeAll, tracks]);
-  return <Shelf<TrackSummary | null> title={title} items={items} keyOf={trackKey} render={render} />;
+  return <Shelf<TrackSummary | null> ref={ref} title={title} items={items} keyOf={trackKey} render={render} />;
 });
 
 const styles = StyleSheet.create({

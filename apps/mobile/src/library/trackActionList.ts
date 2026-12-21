@@ -173,7 +173,7 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
     wantlist && !playable && track.availability !== 'server' && !isTrackBlocked(track, viewer) && online && (wanted
       ? { id: 'unwant', ...wantFailure === undefined ? { title: 'Remove from wantlist', icon: 'star.slash' } : failed('Couldn’t remove from wantlist') }
       : { id: 'want', ...wantFailure === undefined ? { title: 'Add to wantlist', icon: 'star' } : failed('Couldn’t add to wantlist') }),
-    ...trackLinks(track, album, artist),
+    ...trackLinks(track, album, artist, 'menu'),
     online && blocks && { id: track.blocked ? 'unblockTrack' : 'blockTrack', title: trackBlockLabel(track), icon: 'nosign' },
     ...(online && blocks ? blockArtistActions(track, viewer, artist) : []),
     // Who wrote, produced and played on it, each opening their page.
@@ -203,7 +203,9 @@ export function creditEntries(track: Pick<TrackSummary, 'credits'>): { key: stri
  * artist is often not the first. Each is named when there is more than one artist. Only what
  * exists: a track with no album has no "Go to album".
  */
-export function trackLinks(track: TrackSummary, album?: string, here?: string): TrackAction[] {
+export function trackLinks(track: TrackSummary, album?: string, here?: string, presentation: 'player' | 'menu' = 'player'): TrackAction[] {
+  // The phone player's links use fixed titles and read the name only from the subtitle.
+  const named = presentation === 'menu' && track.artists.length > 1;
   const links: TrackAction[] = [];
   if (track.album && track.album.id !== album) {
     links.push({ id: 'album', title: 'Go to album', subtitle: track.album.title, icon: 'square.stack', page: { page: 'album', id: track.album.id } });
@@ -211,7 +213,7 @@ export function trackLinks(track: TrackSummary, album?: string, here?: string): 
   for (const artist of track.artists) {
     if (artist.id === here) continue;
     links.push({
-      id: 'artist', title: track.artists.length > 1 ? `Go to ${artist.name}` : 'Go to artist', subtitle: artist.name, icon: 'music.mic',
+      id: 'artist', title: named ? `Go to ${artist.name}` : 'Go to artist', subtitle: named ? undefined : artist.name, icon: 'music.mic',
       page: { page: 'artist', id: artist.id },
     });
   }

@@ -1,8 +1,8 @@
 import { BlurView } from 'expo-blur';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
-import { useIsFocused, useRouter, useSegments, type Href } from 'expo-router';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
+import { useFocusEffect, useIsFocused, useRouter, useSegments, type Href } from 'expo-router';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { BackHandler, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
 import { BrandMark } from '../BrandMark';
 import { Icon } from '../ui';
@@ -30,11 +30,15 @@ type SidebarActions = {
   setOpen: (open: boolean) => void;
 };
 
+const navGraceMs = 600;
+
 type Chrome = SidebarActions & {
   /** Whether the sidebar is open. */
   isOpen: boolean;
   /** The sidebar has just closed: the pill takes no focus for a moment, so focus goes on into the page. */
   settling: boolean;
+  /** The invisible left edge needs a deliberate move to distinguish it from layout changes. */
+  lastLeft: { current: number };
 };
 
 const ChromeContext = createContext<Chrome | null>(null);
@@ -66,7 +70,7 @@ export function useSidebarActions(): SidebarActions | null {
 }
 
 /** The tab on screen, from the route: `(tabs)/(home)/…`. */
-function useCurrentSidebarTab() {
+export function useCurrentSidebarTab() {
   const segments: readonly string[] = useSegments();
   return {
     tab: sidebarTabs.find(item => item.route === segments[1]) ?? sidebarTabs[1],
@@ -89,6 +93,10 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   const [settling, setSettling] = useState(false);
   const wasOpen = useRef(false);
   const scrollToTop = useRef<(() => void) | null>(null);
+  const lastLeft = useRef(0);
+  useTVEventHandler(({ eventType }) => {
+    if (eventType === 'left' || eventType === 'swipeLeft') lastLeft.current = Date.now();
+  });
   useEffect(() => {
     if (isOpen) {
       wasOpen.current = true;
@@ -143,7 +151,7 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
     setMenuOwner,
     setOpen,
   }), []);
-  const chrome = useMemo<Chrome>(() => ({ ...actions, isOpen, settling }), [actions, isOpen, settling]);
+  const chrome = useMemo<Chrome>(() => ({ ...actions, isOpen, settling, lastLeft }), [actions, isOpen, settling]);
   return <ActionsContext.Provider value={actions}>
     <ChromeContext.Provider value={chrome}>{children}</ChromeContext.Provider>
   </ActionsContext.Provider>;
@@ -151,15 +159,46 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
 
 /**
  * A tab's first screen: its content, the sidebar's pill at the top left (`pill={false}` for a
- * screen that places it itself, such as a page that scrolls it away, or has none, like Now
- * Playing), and the sidebar's panel over it while open.
+ * screen that places it itself, such as a page that scrolls it away), and the sidebar's panel over it while open.
  */
 export function TabRoot({ children, pill = true }: { children: ReactNode; pill?: boolean }) {
   return <View style={styles.root}>
     {children}
-    {pill && <SidebarPill />}
+    {pill && <SidebarPill fixed />}
     <SidebarPanel />
   </View>;
+}
+
+/** Ignore UIKit's initial focus, background refetches, and focus left over from the previous tab. */
+function useSidebarEntry(edge: 'pill' | 'left') {
+  const chrome = useSidebarChrome();
+  const onScreen = useIsFocused();
+  const shownAt = useRef(Infinity);
+  useFocusEffect(useCallback(() => {
+    shownAt.current = Date.now();
+    return () => { shownAt.current = Infinity; };
+  }, []));
+  const enabled = Boolean(onScreen && chrome && !chrome.isOpen && !chrome.settling);
+  const openOnFocus = () => {
+    if (!enabled || !(focusClock.previous > shownAt.current) || !focusMemory.last) return false;
+    // A touch swipe can move focus before (or without) a remote key event. Reaching
+    // the visible pill from content is enough, even on the first swipe.
+    if (edge === 'left' && Date.now() - chrome!.lastLeft.current >= navGraceMs) return false;
+    chrome?.setOpen(true);
+    return true;
+  };
+  return { chrome, enabled, openOnFocus };
+}
+
+/** A scrolling pill can be off screen. Left from a shelf goes directly to the panel. */
+export function SidebarEdgeTrigger({ hidden = false }: { hidden?: boolean }) {
+  const { chrome, enabled, openOnFocus } = useSidebarEntry('left');
+  if (!enabled || hidden) return null;
+  const onFocus = () => {
+    if (!openOnFocus()) returnFocus();
+  };
+  return <Focusable accessible={false} remember={false} shadow={false} scale={1} style={styles.leftGuide}
+    onFocus={onFocus} onPress={() => chrome?.setOpen(true)}>{null}</Focusable>;
 }
 
 /**
@@ -167,26 +206,26 @@ export function TabRoot({ children, pill = true }: { children: ReactNode; pill?:
  * screen; moving up onto it opens the sidebar. A page that scrolls puts it in its scroll view,
  * so it scrolls away with the page as the system's does.
  */
-export function SidebarPill() {
-  const chrome = useSidebarChrome();
-  const onScreen = useIsFocused();
+export function SidebarPill({ hidden = false, fixed = false }: { hidden?: boolean; fixed?: boolean }) {
+  const { chrome, enabled, openOnFocus } = useSidebarEntry('pill');
   const { tab } = useCurrentSidebarTab();
   const [pill, setPill] = useState<ComponentRef<typeof Pressable> | null>(null);
-  const [shownAt] = useState(() => Date.now());
-  if (!chrome || chrome.isOpen) return null;
+  const [pillFocused, setPillFocused] = useState(false);
+  const visible = !hidden && chrome && !chrome.isOpen;
+  useEffect(() => {
+    if (!visible || !enabled) setPillFocused(false);
+  }, [visible, enabled]);
+  if (!visible) return null;
   // Moving onto the pill opens the sidebar; landing on it first, on a page with nothing else to
   // focus (an empty Home), does not, and a click opens it there.
-  // A tab left behind keeps its pill; focus that lands there while another tab shows (as the app
-  // goes back to Now Playing by itself) opens nothing.
-  const opened = () => {
-    if (onScreen && focusClock.previous > shownAt) chrome.setOpen(true);
-  };
   return <>
-    {/* Under the pill, across the screen: moving up from the first row lands here and goes on to the pill. */}
-    {pill && !chrome.settling && <TVFocusGuideView destinations={[pill]} style={styles.upGuide} />}
+    {pill && !pillFocused && enabled && <>
+      <TVFocusGuideView destinations={[pill]} style={styles.upGuide} />
+      {fixed && <TVFocusGuideView destinations={[pill]} style={styles.leftGuide} />}
+    </>}
     <View style={styles.pillLayer}>
     <Focusable ref={setPill} accessibilityLabel={`${tab.label}, open the sidebar`} scale={1.06} focusable={!chrome.settling} remember={false}
-      onFocus={opened} onPress={() => chrome.setOpen(true)}
+      onFocusChange={setPillFocused} onFocus={openOnFocus} onPress={() => chrome.setOpen(true)}
       liftStyle={({ focused }) => [styles.pill, focused && styles.itemFocused]}>
       {({ focused }) => <>
         <Icon name="chevron.left" size={20} color={focused ? colors.onFocused : colors.secondary} />
@@ -220,9 +259,17 @@ export function SidebarPanel() {
     }
   }, [visible]);
   useEffect(() => () => { if (leaving.current) clearTimeout(leaving.current); }, []);
+  // Keep Right inside the panel until we can restore the page's actual focus. Otherwise
+  // UIKit can first land on a different cover behind the panel, overwriting focusMemory.
+  useTVEventHandler(event => {
+    if (visible && event.eventType === 'right') {
+      chrome?.setOpen(false);
+      returnFocus();
+    }
+  });
   if (!chrome || !visible) return null;
 
-  // The panel closes once focus has left all of its items, such as moving right into the screen.
+  // Also close if UIKit transfers focus out of the panel independently of the remote.
   const entered = () => {
     inside.current += 1;
     if (leaving.current) {
@@ -245,22 +292,23 @@ export function SidebarPanel() {
       leaving.current = null;
     }
     chrome.setOpen(false);
-    if (name !== tab.route) router.navigate(`/(tabs)/${name}` as Href);
+    if (name === tab.route) returnFocus();
+    else router.navigate(`/(tabs)/${name}` as Href);
   };
   const user = account.status === 'signedIn' ? account.user : null;
   return <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
     <View pointerEvents="none" style={styles.dim} />
     <Glass style={styles.panel}>
-      <TVFocusGuideView autoFocus trapFocusUp trapFocusDown trapFocusLeft style={styles.items}>
+      <TVFocusGuideView autoFocus trapFocusUp trapFocusDown trapFocusLeft trapFocusRight style={styles.items}>
         <View style={styles.header}>
           <View style={styles.avatar}><BrandMark size={50} /></View>
-          <Text numberOfLines={1} style={styles.name}>{user?.displayName || user?.username || 'Squirmy'}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={styles.name}>{user?.displayName || user?.username || 'Squirmy'}</Text>
           <Clock />
         </View>
         {sidebarTabs.map(item => {
           const current = item.route === tab.route;
           return <Focusable key={item.route} accessibilityLabel={item.label} accessibilityState={{ selected: current }}
-            hasTVPreferredFocus={current} scale={1.04} remember={false} onFocus={entered} onBlur={left} onPress={() => choose(item.route)}
+            hasTVPreferredFocus={current} scale={1.025} remember={false} onFocus={entered} onBlur={left} onPress={() => choose(item.route)}
             liftStyle={({ focused }) => [styles.item, current && styles.itemCurrent, focused && styles.itemFocused]}>
             {({ focused }) => <>
               <View style={styles.itemIcon}><Icon name={item.icon} size={26} color={focused ? colors.onFocused : colors.text} /></View>
@@ -293,18 +341,19 @@ function Clock() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  upGuide: { position: 'absolute', top: 114, left: 0, width: 1920, height: 20 },
+  upGuide: { position: 'absolute', top: 50, left: 240, right: 0, height: 42 },
+  leftGuide: { position: 'absolute', top: 140, bottom: 0, left: 0, width: 16 },
   pillLayer: { position: 'absolute', top: 60, left: 37, zIndex: 1 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 52, paddingHorizontal: 22, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.10)' },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.5)' },
   // The system's sidebar: 355 wide, 37 from the corner, a 40 pt corner.
   panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40 },
   blurFallback: { overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(36,36,38,0.55)' },
-  items: { paddingHorizontal: 13, paddingTop: 23, paddingBottom: 26, gap: 2 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 76, paddingHorizontal: 12, marginBottom: 14 },
+  items: { paddingHorizontal: 19, paddingTop: 23, paddingBottom: 26, gap: 2 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 9, height: 76, paddingHorizontal: 4, marginBottom: 14 },
   avatar: { width: 50, height: 50, borderRadius: 25, overflow: 'hidden' },
-  name: { flex: 1, fontSize: 25, fontWeight: '500', color: colors.text },
-  clock: { fontSize: 22, color: colors.secondary },
+  name: { flex: 1, flexShrink: 1, fontSize: 25, fontWeight: '500', color: colors.text },
+  clock: { fontSize: 20, color: colors.secondary },
   item: { flexDirection: 'row', alignItems: 'center', height: 74, borderRadius: 37, paddingHorizontal: 24, gap: 13 },
   itemCurrent: { backgroundColor: 'rgba(255,255,255,0.15)' },
   itemFocused: { backgroundColor: colors.focused },

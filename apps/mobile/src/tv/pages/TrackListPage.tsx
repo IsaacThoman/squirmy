@@ -92,7 +92,7 @@ export function TrackListPage({ art, backdrop, title, credit, facts, count, adde
 
 /**
  * A list's buttons, as an album's: Play, Shuffle, and the ⋯ menu the phone's list has (its
- * `playActions`), which reaches Play next and Add to queue, then `more` (Delete Playlist).
+ * `playActions`), which reaches Play next and Add to queue, then `more` (Delete playlist).
  * `busy`: Play or Shuffle is loading the rest of a long list first.
  */
 export function ListButtons({ title, songs, playable, play, enqueue, more, extra, busy }: {
@@ -104,8 +104,8 @@ export function ListButtons({ title, songs, playable, play, enqueue, more, extra
   return <>
     {songs && <SystemButton label={busy === 'play' ? 'Loading…' : 'Play'} icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />}
     {songs && <SystemButton icon="shuffle" accessibilityLabel={busy === 'shuffle' ? 'Loading…' : 'Shuffle'} disabled={!playable} onPress={() => play(true)} />}
-    <View style={styles.spacer} />
     {extra}
+    {(songs || extra) && <View style={styles.spacer} />}
     {rows.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${title}`} menu={rowsMenu(rows)} />}
   </>;
 }
@@ -132,7 +132,7 @@ const styles = StyleSheet.create({
   column: { position: 'absolute', left: listLeft, right: 0, top: 0, bottom: 0 },
   list: { overflow: 'visible' },
   content: { paddingTop: tv.gutter + 20, paddingBottom: 120, paddingLeft: 30, paddingRight: tv.gutter - 30 },
-  header: { paddingHorizontal: 30, marginBottom: 20 },
+  header: { paddingHorizontal: 16, marginBottom: 20 },
   // Always over the cover's colours, so in the artwork ink.
   title: { ...type.largeTitle, fontSize: 64, color: artworkInk.text },
   credit: { ...type.title2, fontWeight: '500', color: artworkInk.secondary, marginTop: 4 },

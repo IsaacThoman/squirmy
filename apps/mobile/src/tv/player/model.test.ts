@@ -46,9 +46,9 @@ describe('browsing the carousel', () => {
     expect([2, 3, 4, 5].map(offset => canFocusCover(offset, 4))).toEqual([false, true, true, true]);
   });
 
-  it('lets focus reach only the song playing without the queue, and no cover beside the lyrics', () => {
+  it('lets focus reach only the song playing without the queue, including beside lyrics', () => {
     expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'none'))).toEqual([false, true, false]);
-    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'lyrics'))).toEqual([false, false, false]);
+    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'lyrics'))).toEqual([false, true, false]);
   });
 
   it('places a cover ahead among the songs queued by hand, the rest of the context, then the suggestions', () => {

@@ -47,6 +47,7 @@ export function Focusable(
   // from whatever opens later, such as the sidebar or a menu.
   const [placed, setPlaced] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const focusable = props.focusable ?? !props.disabled;
   const scales = scale !== 1;
   const growth = useRef<Animated.Value | null>(null);
   if (scales && !growth.current) growth.current = new Animated.Value(1);
@@ -54,7 +55,10 @@ export function Focusable(
   const target = !scales ? 1 : pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
 
   useEffect(() => {
-    if (props.disabled) setPressed(false);
+    if (!props.disabled) return;
+    setPressed(false);
+    setFocused(false);
+    if (focusMemory.last === node.current) focusMemory.last = null;
   }, [props.disabled]);
 
   useEffect(() => () => {
@@ -84,14 +88,17 @@ export function Focusable(
       else if (ref) ref.current = value;
     }}
     {...props}
+    focusable={focusable}
     // A long press is the context menu's (see `Menu`); without a handler of its own, its release would also press.
     onLongPress={props.onLongPress ?? noop}
     style={style}
-    hasTVPreferredFocus={hasTVPreferredFocus && !placed}
+    hasTVPreferredFocus={focusable && hasTVPreferredFocus && !placed}
     onFocus={event => {
       focusClock.previous = focusClock.last;
-      focusClock.last = Date.now();
-      if (remember) focusMemory.last = node.current;
+      if (remember) {
+        focusClock.last = Date.now();
+        focusMemory.last = node.current;
+      }
       setFocused(true);
       setPlaced(true);
       onFocusChange?.(true);
