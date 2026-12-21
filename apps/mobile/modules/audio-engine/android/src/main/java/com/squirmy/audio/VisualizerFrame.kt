@@ -1,6 +1,7 @@
 package com.squirmy.audio
 
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -38,8 +39,11 @@ internal class VisualizerFrame {
     centroid = max(centroid, frame.centroid * volume)
   }
 
+  /** Local and remote renderers use the same 32 peaks as the wire format. */
+  fun bandPair(index: Int) = max(bands[2 * index], bands[2 * index + 1])
+
   /** Same wire summary as the Apple meter. PCM stays on device. */
-  fun summary(): List<Double> = List(32) { max(bands[it * 2], bands[it * 2 + 1]).toDouble() } +
+  fun summary(): List<Double> = List(32) { bandPair(it).toDouble() } +
     listOf(bass, mid, high, onset, leftRms, rightRms, width, centroid).map { it.toDouble() }
 
   companion object {
@@ -54,6 +58,20 @@ internal class VisualizerFrame {
         centroid = values[39].toFloat()
       }
     }
+  }
+}
+
+/** As on Apple, ease only the displayed audio. Liquid, scene changes and seeks use raw levels. */
+internal fun smoothVisualizerAudio(u: FloatArray, previous: FloatArray?) {
+  if (previous == null || u[29] <= 0f || u[29] != previous[29]) return
+  val dt = u[2] - previous[2]
+  if (!(dt > 0f && dt <= 0.25f)) return
+  val attack = exp(-dt / 0.025f)
+  val release = exp(-dt / 0.12f)
+  for (i in 20 until 64) {
+    if (i in 27..31) continue
+    val value = u[i]
+    u[i] = value + (previous[i] - value) * (if (value > previous[i]) attack else release)
   }
 }
 

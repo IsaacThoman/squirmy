@@ -14,8 +14,8 @@ import { renderWithApp } from '@/test/render'
 import type { GuestPlayer } from './RemoteView'
 
 vi.mock('@/components/player/visualizers/Visualizer', () => ({
-  Visualizer: ({ guest }: { guest: GuestPlayer }) => (
-    <canvas data-bpm={guest.timing?.bpm} data-subscription={typeof guest.subscribeVisualizer} />
+  Visualizer: ({ guest, scene }: { guest: GuestPlayer; scene: number }) => (
+    <canvas data-bpm={guest.timing?.bpm} data-subscription={typeof guest.subscribeVisualizer} data-visualizer={scene} />
   ),
 }))
 
@@ -115,6 +115,7 @@ const click = (name: string | RegExp) => userEvent.click(button(name))
 
 afterEach(() => {
   sessionStorage.clear()
+  localStorage.removeItem('squirmy.visualizer.scene')
   vi.unstubAllGlobals()
 })
 
@@ -195,6 +196,10 @@ describe('a guest link', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Visualizer' })
     expect(dialog.querySelector('canvas')).toHaveAttribute('data-bpm', '117')
     expect(dialog.querySelector('canvas')).toHaveAttribute('data-subscription', 'function')
+    await click('Visualizer scenes')
+    await userEvent.click(await screen.findByRole('option', { name: 'Bloom' }))
+    expect(dialog.querySelector('canvas')).toHaveAttribute('data-visualizer', '2')
+    expect(localStorage.getItem('squirmy.visualizer.backdrop')).toBeNull()
     await userEvent.keyboard('l')
     expect(await within(dialog).findByRole('listbox', { name: 'Lyrics' })).toBeVisible()
     expect(guest.commands).toHaveLength(0)

@@ -91,7 +91,6 @@ vi.mock('../player/engine/output', () => ({
   useEqualizerSetting: () => [{ preset: 'flat', custom: { bandsDb: [], preampDb: null } }, vi.fn()] as const,
   useSmartTransitionsSetting: () => [false, vi.fn()] as const,
 }));
-vi.mock('../player/visualizerSettings', () => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false, landscape: false }) }));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat',
   transportModesSupporting: 'Show shuffle and repeat controls on Now Playing', useShowTransportModes: () => false,
@@ -211,11 +210,13 @@ afterEach(cleanup);
 describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', () => {
   it('only offers the visualizer settings when the native renderer is installed', () => {
     const root = render(<SettingsScreen />);
-    expect(screen.getByText('Liquid background')).toBeTruthy();
+    expect(screen.getByText('Visualizer scene')).toBeTruthy();
+    expect(screen.getByText('Visualizer background')).toBeTruthy();
     expect(screen.getByText('Landscape visualizer')).toBeTruthy();
     harness.visualizerAvailable = false;
     root.rerender(<SettingsScreen />);
-    expect(screen.queryByText('Liquid background')).toBeNull();
+    expect(screen.queryByText('Visualizer scene')).toBeNull();
+    expect(screen.queryByText('Visualizer background')).toBeNull();
     expect(screen.queryByText('Landscape visualizer')).toBeNull();
   });
 

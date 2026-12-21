@@ -18,6 +18,7 @@ internal class VisualizerRenderer {
   private var surface = EGL14.EGL_NO_SURFACE
   private var program = 0
   private var uniforms = -1
+  private var previous: FloatArray? = null
   private val target = IntArray(1)
   private val buffer = IntArray(1)
   private var width = 0
@@ -93,6 +94,7 @@ internal class VisualizerRenderer {
     val u = scene.uniforms(scene.positionMs + elapsed * scene.rate, input)
     u[0] = width.toFloat()
     u[1] = height.toFloat()
+    smoothVisualizerAudio(u, previous)
     glUniform4fv(uniforms, u.size / 4, u, 0)
     glBindFramebuffer(GL_FRAMEBUFFER, target[0])
     glViewport(0, 0, width, height)
@@ -100,6 +102,7 @@ internal class VisualizerRenderer {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0)
     glBlitFramebuffer(0, 0, width, height, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR)
     check(EGL14.eglSwapBuffers(display, surface))
+    previous = u
   }
 
   fun close() {

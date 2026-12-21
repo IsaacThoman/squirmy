@@ -176,6 +176,7 @@ export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {
 
 export type VisualizerProps = {
   style?: StyleProp<ViewStyle>;
+  sceneIndex: number;
   /** Four RGB triples, 0 to 1. */
   palette: number[];
   dim: number;

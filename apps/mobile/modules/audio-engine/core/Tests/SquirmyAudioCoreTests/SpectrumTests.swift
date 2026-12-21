@@ -105,6 +105,44 @@ final class SpectrumTests: XCTestCase {
     XCTAssertNotNil(meter.levels(at: 1))
   }
 
+  func testVisualizerKeepsTheLouderBandOfEachPairOnBothDevices() throws {
+    var local = VisualizerFrame()
+    local.bands[0] = 0.7
+    local.bands[1] = 0.2
+    local.bands[62] = 0.3
+    local.bands[63] = 0.9
+    let remote = try XCTUnwrap(VisualizerFrame(remote: local.summary))
+    XCTAssertEqual(local.bandPair(0), 0.7)
+    XCTAssertEqual(local.bandPair(31), 0.9)
+    XCTAssertEqual((0..<32).map(local.bandPair), (0..<32).map(remote.bandPair))
+  }
+
+  func testVisualizerEasesOnlyContinuousAudio() {
+    var previous = [Float](repeating: 0, count: 64)
+    previous[29] = 1
+    previous[26] = 1
+    previous[63] = 1
+    var u = [Float](repeating: 1, count: 64)
+    u[2] = 0.05
+    u[26] = 0
+    u[63] = 0
+    let raw = u
+    smoothVisualizerAudio(&u, previous: previous)
+    XCTAssertEqual(u[20], 0.864665, accuracy: 0.00001)
+    XCTAssertEqual(u[26], 0.659241, accuracy: 0.00001)
+    XCTAssertEqual(u[32], u[20])
+    XCTAssertEqual(u[63], u[26])
+    XCTAssertEqual(u[27...31], raw[27...31])
+    for (scene, dt): (Float, Float) in [(1, 0), (1, -0.1), (1, 0.3), (2, 0.05), (0, 0.05)] {
+      if scene == 0 { previous[29] = 0 }
+      u = raw
+      u[29] = scene
+      u[2] = dt
+      smoothVisualizerAudio(&u, previous: previous)
+      XCTAssertEqual(u[20], 1)
+    }
+  }
+
   // MARK: - Motion, as the web app's tests
 
   private func run(_ motion: inout PlayingBarsMotion, _ levelsDb: [Float], seconds: Double) -> [Float] {

@@ -37,6 +37,7 @@ import { useLeanBack } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
 import { PaneButtons, ArtworkMenu } from './VisualizerControls'
 import { useVisualizerDisplay, type VisualizerDisplay } from './use-visualizer-preference'
+import { ScenePicker } from './visualizers/ScenePicker'
 import { Visualizer } from './visualizers/Visualizer'
 
 export type NowPlayingPane = 'art' | 'lyrics' | 'queue'
@@ -223,7 +224,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       <div aria-hidden className="absolute inset-0 bg-background">
         {visual
           ? <>
-              <Visualizer dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
+              <Visualizer scene={display.scene.index} dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
               <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
             </>
           : <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />}
@@ -234,22 +235,23 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         onKeyDown={leanBack ? onRowKeyDown : undefined}
         onFocusCapture={event => { if (isDesktopRuntime()) setKeyboardFocus(event.target.matches(':focus-visible')) }}
         onBlurCapture={() => { if (isDesktopRuntime()) setKeyboardFocus(false) }}
-        className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5"
+        className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[420px]:gap-1 max-[420px]:px-2 md:px-5"
       >
         <DialogPrimitive.Close asChild>
           <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
         </DialogPrimitive.Close>
-        <div className="min-w-0 text-center lg:absolute lg:left-1/2 lg:max-w-[40%] lg:-translate-x-1/2">
+        <div className="@container min-w-0 flex-1 text-center lg:absolute lg:left-1/2 lg:w-[40%] lg:-translate-x-1/2">
           {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
           {showSource && label && (
             <>
-              <p className={output.remote ? 'sr-only' : 'text-[11px] font-medium uppercase tracking-wider text-muted-foreground'}>{label.heading}</p>
-              <p className="truncate text-sm font-medium">{label.title}</p>
+              <p className={output.remote ? 'sr-only' : 'truncate text-[11px] font-medium uppercase tracking-wider text-muted-foreground @max-[9rem]:sr-only'}>{label.heading}</p>
+              <p className="truncate text-sm font-medium @max-[3rem]:sr-only">{label.title}</p>
             </>
           )}
-          {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
+          {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground @max-[3rem]:hidden">{output.destination}</p>}
         </div>
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
+          {visual && <ScenePicker display={display} artwork={artwork} onMenuChange={setPickerOpen} />}
           <IconButton label={visual ? 'Hide visualizer' : 'Show visualizer'} aria-keyshortcuts="V" pressed={visual} onClick={display.toggle} className="text-foreground max-md:size-11 pointer-coarse:size-11"><AudioWaveform /></IconButton>
           <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
           <IconButton label={leanBack ? 'Exit full screen' : 'Full screen'} aria-keyshortcuts="F" onClick={leanBack ? onLeaveLeanBack : onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11">{leanBack ? <Minimize2 /> : <Maximize2 />}</IconButton>

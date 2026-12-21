@@ -1,4 +1,4 @@
-import { visualizerPalette } from '@squirmy/client-core';
+import { visualizerPalette, visualizerScene } from '@squirmy/client-core';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -11,6 +11,7 @@ import {
   useAppActive, useCurrentDurationMs, useCurrentTrack, usePlaybackOutput, usePlaybackSignal, usePositionClock,
 } from '../playback';
 import { receiveVisualizer } from './visualizerTelemetry';
+import { useVisualizerSettings } from './visualizerSettings';
 
 const Surface = nativeVisualizer();
 
@@ -19,6 +20,7 @@ type Props = { dim: number; backdrop?: boolean };
 /** The same scene for a phone or TV, from the playing copy's clock. Only remotes receive packets. */
 export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Props) {
   const active = useAppActive();
+  const { scene } = useVisualizerSettings();
   const [reduceMotion, setReduceMotion] = useState(useReducedMotion());
   useEffect(() => {
     // A change while connected should stop demand on the other device as well as the renderer here.
@@ -47,7 +49,7 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Pr
   if (!Surface || !active) return null;
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     <Surface style={StyleSheet.absoluteFill} dim={dim} remote={remote} playing={playing} keepAwake={!backdrop}
-      palette={palette} positionMs={clock.positionMs} anchorMs={clock.at} rate={clock.rate}
+      sceneIndex={visualizerScene(scene).index} palette={palette} positionMs={clock.positionMs} anchorMs={clock.at} rate={clock.rate}
       energy={sonic?.energy ?? 0.5}
       introEndMs={timing?.introEndMs ?? 0} outroStartMs={timing?.outroStartMs ?? 0} />
   </View>;

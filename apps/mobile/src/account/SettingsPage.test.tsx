@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parametricResponseDb, type ExternalAccount } from '@squirmy/client-core';
+import { parametricResponseDb, VISUALIZER_SCENES, type ExternalAccount } from '@squirmy/client-core';
 import { accountPage } from './AccountPages';
 import { connectEqualizer, equalizerState, playingEqualizer, saveOutput, setEqualizerProfiles, setOutputPort, storedEqualizer } from '../player/engine/equalizerStore';
 import { chooseEqualizer, defaultEqualizer } from '../player/engine/equalizer';
@@ -178,7 +178,6 @@ vi.mock('../player/outputButtonActions', () => ({
   setOutputButtonActions: (...args: unknown[]) => harness.setOutputButtonActions(...args),
   useOutputButtonActions: () => harness.outputButtonActions,
 }));
-vi.mock('../player/visualizerSettings', () => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false, landscape: false }) }));
 vi.mock('../player/transportModes', () => ({
   setShowTransportModes: vi.fn(), transportModesLabel: 'Shuffle and Repeat', transportModesNote: '', useShowTransportModes: () => false,
 }));
@@ -698,6 +697,11 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     library.unmount();
 
     const iface = wrap(<InterfaceSettingsPage />);
+    const scene = screen.getByLabelText('Scene') as HTMLSelectElement;
+    expect(scene.value).toBe('liquid');
+    expect(scene.options).toHaveLength(VISUALIZER_SCENES.length);
+    fireEvent.change(scene, { target: { value: VISUALIZER_SCENES[1]!.id } });
+    expect(scene.value).toBe(VISUALIZER_SCENES[1]!.id);
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Output Button')).toBeTruthy();

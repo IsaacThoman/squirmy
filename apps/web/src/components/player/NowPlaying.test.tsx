@@ -9,7 +9,7 @@ import { NowPlaying } from './NowPlaying'
 import { LEAN_BACK_IDLE_MS } from './use-idle'
 
 vi.mock('./visualizers/Visualizer', () => ({
-  Visualizer: ({ dim }: { dim: number }) => <canvas data-visualizer="" data-dim={dim} />,
+  Visualizer: ({ dim, scene }: { dim: number; scene: number }) => <canvas data-visualizer={scene} data-dim={dim} />,
 }))
 
 const nowPlaying = () => renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />)
@@ -35,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.removeItem('squirmy.visualizer.artwork')
   localStorage.removeItem('squirmy.visualizer.mode')
+  localStorage.removeItem('squirmy.visualizer.scene')
   localStorage.removeItem('squirmy.visualizer.backdrop')
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -225,6 +226,40 @@ describe('the visualizer', () => {
     fireEvent.keyDown(stage, { key: 'v' })
     expect(canvas()).toBeNull()
     expect(stage.querySelector('img')).not.toBeNull()
+  })
+
+  it('lets the listener browse scenes in full screen and remembers the choice separately from the toggle', async () => {
+    localStorage.setItem('squirmy.visualizer.scene', 'retired')
+    const first = nowPlaying()
+    expect(screen.queryByRole('button', { name: 'Visualizer scenes' })).toBeNull()
+    fireEvent.click(button('Show visualizer'))
+    const original = canvas()
+    expect(original).toHaveAttribute('data-visualizer', '0')
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    const picker = button('Visualizer scenes')
+    fireEvent.click(picker)
+    const liquid = await screen.findByRole('option', { name: 'Liquid', selected: true })
+    expect(liquid).toHaveFocus()
+    expect(screen.getAllByRole('option')).toHaveLength(16)
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
+    expect(stage).not.toHaveAttribute('data-idle')
+    fireEvent.keyDown(liquid, { key: 'v' })
+    fireEvent.keyDown(liquid, { key: 'ArrowRight' })
+    const next = screen.getByRole('option', { name: 'Singularity' })
+    expect(next).toHaveFocus()
+    fireEvent.click(next)
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(picker).toHaveFocus()
+    expect(canvas()).toBe(original)
+    expect(canvas()).toHaveAttribute('data-visualizer', '1')
+    expect(localStorage.getItem('squirmy.visualizer.scene')).toBe('singularity')
+    fireEvent.click(button('Hide visualizer'))
+    first.unmount()
+    nowPlaying()
+    expect(canvas()).toBeNull()
+    fireEvent.click(button('Show visualizer'))
+    expect(canvas()).toHaveAttribute('data-visualizer', '1')
   })
 
   it('keeps requested lyrics when idle, restores full brightness without them and wakes on touch', () => {

@@ -11,10 +11,10 @@ import { AudioFrame, VisualizerTap } from '@/player/visualizer-audio'
 import { useRealtime } from '@/realtime/realtime-context'
 import type { createRenderer } from './gpu'
 
-type Props = { dim?: number; guest?: GuestPlayer }
+type Props = { scene: number; dim?: number; guest?: GuestPlayer }
 type Renderer = ReturnType<typeof createRenderer>
 
-export function Visualizer({ dim = 0, guest }: Props) {
+export function Visualizer({ scene, dim = 0, guest }: Props) {
   const player = useContext(PlayerContext)
   const clock = useContext(PositionContext)
   const visible = useContext(PlaybackVisibilityContext)
@@ -139,7 +139,7 @@ export function Visualizer({ dim = 0, guest }: Props) {
       previous = now
       try {
         renderer.resize(width, height)
-        renderer.draw(dim, clock.get(), song, tap.current?.read(dt) ?? frame)
+        renderer.draw(scene, dim, clock.get(), song, tap.current?.read(dt) ?? frame)
         if (playing) id = win.requestAnimationFrame(draw)
       } catch {
         setFailed(true)
@@ -151,11 +151,11 @@ export function Visualizer({ dim = 0, guest }: Props) {
       win.cancelAnimationFrame(id)
       unsubscribe?.()
     }
-  }, [renderer, enabled, playing, timing, sonic, palette, clock, dim, width, height, frame])
+  }, [renderer, enabled, playing, timing, sonic, palette, clock, scene, dim, width, height, frame])
 
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 size-full" style={{ background: 'radial-gradient(ellipse at 50% 40%, ' + (artwork?.color || '#513674') + ', #080810)' }}>
-      <canvas ref={canvas} data-visualizer={0} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
+      <canvas ref={canvas} data-visualizer={scene} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
       {failed && <span className="absolute inset-x-0 top-1/3 text-center text-sm text-white">Visualizer unavailable · WebGL 2 required</span>}
     </div>
   )

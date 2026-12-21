@@ -15,8 +15,13 @@ struct VisualizerFrame {
   var vocal: Float { bands[26..<49].max() ?? 0 }
   var high: Float { bands[45..<64].max() ?? 0 }
 
+  // Local and remote renderers use the same 32 peaks as the wire format.
+  func bandPair(_ index: Int) -> Float {
+    max(bands[2 * index], bands[2 * index + 1])
+  }
+
   var summary: [Double] {
-    let pairs = stride(from: 0, to: 64, by: 2).map { max(bands[$0], bands[$0 + 1]) }
+    let pairs = (0..<32).map(bandPair)
     return (pairs + [bass, mid, high, onset, leftRms, rightRms, width, centroid]).map(Double.init)
   }
 
@@ -30,6 +35,20 @@ struct VisualizerFrame {
     rightRms = Float(values[37])
     width = Float(values[38])
     centroid = Float(values[39])
+  }
+}
+
+/// Ease geometry at display rate without filtering the meter or the published levels.
+/// Keep Liquid's original response and start fresh after a seek or a scene change.
+func smoothVisualizerAudio(_ u: inout [Float], previous: [Float]?) {
+  guard let previous, u[29] > 0, u[29] == previous[29] else { return }
+  let dt = u[2] - previous[2]
+  guard dt > 0, dt <= 0.25 else { return }
+  let attack = exp(-dt / 0.025)
+  let release = exp(-dt / 0.12)
+  for i in 20..<64 where i < 27 || i >= 32 {
+    let value = u[i]
+    u[i] = value + (previous[i] - value) * (value > previous[i] ? attack : release)
   }
 }
 

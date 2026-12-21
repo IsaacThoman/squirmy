@@ -8,6 +8,7 @@ struct VisualizerScene: Record {
   @Field var playing = false
   @Field var remote = false
   @Field var keepAwake = false
+  @Field var sceneIndex = 0
   @Field var palette: [Double] = []
   @Field var dim = 0.0
   @Field var anchorMs = 0.0
@@ -20,6 +21,7 @@ struct VisualizerScene: Record {
   func uniforms(position: Double, frame: VisualizerFrame) -> [Float] {
     let section: Float = position < introEndMs ? 0 : (outroStartMs > 0 && position >= outroStartMs ? 2 : 1)
     var u: [Float] = [0, 0, Float(position / 1000), Float(dim)]
+    u.reserveCapacity(64)
     for i in 0..<4 {
       if palette.count == 12 { u += palette[(3 * i)..<(3 * i + 3)].map(Float.init) }
       else { u += [0.3, 0.4, 0.8] }
@@ -27,7 +29,8 @@ struct VisualizerScene: Record {
     }
     u += [frame.sub, frame.bass, frame.mid, frame.high]
     u += [frame.onset, frame.centroid, frame.vocal, Float(energy)]
-    u += [section, 0, 0, 0]
+    u += [section, Float(sceneIndex), 0, 0]
+    for i in 0..<32 { u.append(frame.bandPair(i)) }
     return u
   }
 }
@@ -148,7 +151,7 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     let elapsed = surface.isPaused ? 0 : max(0, now - anchor)
     let position = scene.positionMs + elapsed * scene.rate * 1000
     let frame = scene.remote ? RemoteVisualizer.shared.frame(at: now) : SharedEngine.shared.spectrum.visualizerFrame(at: now)
-    let u = scene.uniforms(position: position, frame: frame ?? VisualizerFrame())
-    renderer.draw(drawable: drawable, uniforms: u)
+    var u = scene.uniforms(position: position, frame: frame ?? VisualizerFrame())
+    renderer.draw(drawable: drawable, uniforms: &u)
   }
 }

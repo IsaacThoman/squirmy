@@ -22,6 +22,7 @@ internal class VisualizerScene : Record {
   @Field val playing = false
   @Field val remote = false
   @Field val keepAwake = false
+  @Field val sceneIndex = 0
   @Field val palette: List<Double> = emptyList()
   @Field val dim = 0.0
   @Field val anchorMs = 0.0
@@ -37,17 +38,29 @@ internal class VisualizerScene : Record {
       outroStartMs > 0 && position >= outroStartMs -> 2f
       else -> 1f
     }
-    val u = floatArrayOf(
-      0f, 0f, (position / 1000).toFloat(), dim.toFloat(),
-      0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
-      0.3f, 0.4f, 0.8f, 0f, 0.3f, 0.4f, 0.8f, 0f,
-      frame.sub, frame.bass, frame.mid, frame.high,
-      frame.onset, frame.centroid, frame.vocal, energy.toFloat(),
-      section, 0f, 0f, 0f
-    )
+    val u = FloatArray(64)
+    u[2] = (position / 1000).toFloat()
+    u[3] = dim.toFloat()
     if (palette.size == 12) {
       for (i in palette.indices) u[4 + i + i / 3] = palette[i].toFloat()
+    } else {
+      for (i in 4 until 20 step 4) {
+        u[i] = 0.3f
+        u[i + 1] = 0.4f
+        u[i + 2] = 0.8f
+      }
     }
+    u[20] = frame.sub
+    u[21] = frame.bass
+    u[22] = frame.mid
+    u[23] = frame.high
+    u[24] = frame.onset
+    u[25] = frame.centroid
+    u[26] = frame.vocal
+    u[27] = energy.toFloat()
+    u[28] = section
+    u[29] = sceneIndex.toFloat()
+    for (i in 0 until 32) u[32 + i] = frame.bandPair(i)
     return u
   }
 }

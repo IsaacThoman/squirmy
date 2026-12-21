@@ -47,13 +47,17 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-In **Now Playing**, click the waveform or press **V** to toggle **Liquid**. It uses colors from the album artwork and moves with the bass and percussion. Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on Liquid. Once you choose a layout, it stays in place when you switch backgrounds.
+In **Now Playing**, click the waveform or press **V** to turn the visualizer on or off. **Liquid** opens the first time. Use the grid button (**Visualizer scenes**) to preview all 16 scenes in the album’s colors. Click a scene or use the arrow keys and press **Enter**. The browser remembers your choice, including in the Listen Together remote.
+
+Try **Equalizer** to see 32 frequency bands from bass to treble, **Night Drive** for a neon highway, or **Singularity** for a spinning disc of light around a black hole. For something slower, watch **Lanterns** drift over the mountains or **Aurora** shimmer on the lake.
+
+Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden**. Artwork starts centered on the standard background and hidden on the visualizer. Once you choose a layout, it stays in place when you switch backgrounds.
 
 Press **F** for a larger version of the same layout. On wide screens, the title and artist sit directly below centered artwork and the queue scales up for TV viewing. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. To see lyrics and the queue side by side, select **Compact** or **Hidden** on a wide screen and turn on both panes. On smaller screens, the buttons switch between panes.
 
-Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote.
+All scenes use WebGL 2 and hold still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote.
 
 ## Playlists and custom mixes
 

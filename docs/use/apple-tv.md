@@ -34,7 +34,7 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 **Now Playing** opens in your last view (Queue by default). Select **Lyrics**, **Visualizer** or **Queue** at the bottom right. Select an active button again to close that view.
 
-Choose the waveform to open [Liquid](./web.md#visualizers). **Lyrics** can stay open over the scene. To use the cover colors behind the regular player, turn on **Settings → Now Playing → Liquid Background**. You can [watch a visualizer while another device plays](../server/playback.md#visualizers-on-other-devices).
+Choose the waveform, then select the scene name at the bottom left to switch between [16 visualizers](./web.md#visualizers). **Lyrics** can stay open over the scene. Under **Settings → Now Playing**, choose a **Visualizer Scene** or turn on **Visualizer Background** to show it behind the regular player. You can [watch a visualizer while another device plays](../server/playback.md#visualizers-on-other-devices).
 
 - **Idle auto-hide**: controls fade away during playback so artwork or lyrics fill the screen (artwork shifts subtly once a minute unless **Reduce Motion** is on). Press any direction to bring them back.
 - **Lyrics**: scroll through timed lyrics and press Select to jump; toggle translation or romanization buttons above the lyrics when available.

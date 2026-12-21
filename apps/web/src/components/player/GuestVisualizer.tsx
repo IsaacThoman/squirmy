@@ -12,6 +12,7 @@ import { SeekBar, TransportButtons } from './Transport'
 import { LEAN_BACK_IDLE_MS, useIdle } from './use-idle'
 import type { VisualizerDisplay } from './use-visualizer-preference'
 import { ArtworkMenu, PaneButtons } from './VisualizerControls'
+import { ScenePicker } from './visualizers/ScenePicker'
 import { Visualizer } from './visualizers/Visualizer'
 
 const onVisuals = artworkVariables('dark', '#08080a') as CSSProperties
@@ -70,10 +71,11 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
       className="absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none"
     >
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-        <Visualizer dim={pane !== 'art' ? 0.68 : idle ? 0 : 0.12} guest={player} />
+        <Visualizer scene={display.scene.index} dim={pane !== 'art' ? 0.68 : idle ? 0 : 0.12} guest={player} />
         <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
       </div>
       <div data-own-keys="" onKeyDown={onRowKeyDown} className="now-playing-toolbar flex h-14 shrink-0 items-center justify-end gap-2 px-4">
+        <ScenePicker display={display} artwork={artwork} onMenuChange={setPickerOpen} />
         <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
         <IconButton label="Exit full screen" className="text-foreground max-md:size-11 pointer-coarse:size-11" onClick={onExit}><Minimize2 /></IconButton>
       </div>
