@@ -312,6 +312,9 @@ html[data-desktop="true"][data-desktop-fullscreen="true"][data-desktop-window="m
   --desktop-left: 0px;
   --desktop-right: 0px;
 }
+/* In a wide Mac window the page header shares the title bar with the traffic lights.
+   The controls below opt out of dragging, including links inside a scrolling tab row. */
+html[data-desktop="true"] [data-titlebar-header="drag"] [data-page-header].sticky,
 html[data-desktop="true"] .desktop-drag {
   -webkit-app-region: drag;
   user-select: none;
@@ -330,6 +333,30 @@ html[data-desktop="true"] [data-shell-frame] > :is(aside.fixed, button.fixed),
 html[data-desktop="true"] .dialog-overlay {
   top: var(--desktop-top);
   height: auto;
+}
+/* The expanded pane already reaches the top of the window. Its backdrop and
+   modal scrim should start there too, even while an open dialog disables dragging. */
+html[data-desktop="true"]:has([data-titlebar-header]) .dialog-overlay,
+html[data-desktop="true"] [data-shell-frame] [data-titlebar-header] [data-slot="artwork-backdrop"] {
+  top: 0;
+}
+/* Join the folded rail to the full-width strip with a continuous inside corner. */
+[data-desktop-band]::before,
+[data-desktop-band]::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+}
+[data-desktop-band]::before {
+  left: 51px;
+  width: 16px;
+  height: 16px;
+  background: radial-gradient(circle at bottom right, transparent 15px, var(--sidebar-border) 15px 16px, var(--sidebar) 16px);
+}
+[data-desktop-band]::after {
+  left: 67px;
+  right: 0;
+  border-top: 1px solid var(--sidebar-border);
 }
 html[data-desktop="true"] [href="#main-content"]:focus { top: calc(var(--desktop-top) + 8px); }
 html[data-desktop="true"] [data-shell-frame] [data-slot="artwork-backdrop"] {

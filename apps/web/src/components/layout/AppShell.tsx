@@ -1,5 +1,5 @@
 import { useDesktop } from '@/desktop/context'
-import { desktopBridge, isDesktopRuntime, type DesktopCommand } from '@/lib/desktop'
+import { desktopBridge, desktopOs, isDesktopRuntime, type DesktopCommand } from '@/lib/desktop'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
@@ -163,6 +163,8 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const popOut = usePopOut()
   const desktop = useDesktop()
+  const macWindow = desktopOs() === 'darwin' && !desktop?.fullscreen
+  const besideLights = macWindow && !mobile && !collapsed
   const setChrome = desktop?.setChrome
   useLayoutEffect(() => {
     setChrome?.(previous => ({
@@ -434,7 +436,15 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
 
           {/* Everything behind the open drawer is inert, and covered while Now Playing fills the viewport. */}
           <PlaybackVisibilityContext value={!nowPlaying.open}>
-          <div className="flex min-w-0 flex-1 flex-col" inert={drawerShown}>
+          <div
+            className={cn(
+              'flex min-w-0 flex-1 flex-col',
+              besideLights && '-mt-(--desktop-top)',
+              macWindow && transitions && !tracking && 'transition-[margin-top] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none',
+            )}
+            data-titlebar-header={besideLights ? (nowPlaying.open || desktop?.chrome?.modalOpen ? 'idle' : 'drag') : undefined}
+            inert={drawerShown}
+          >
             <div className="relative flex min-h-0 flex-1">
               {/*
                 * A page with no header bar (an album, an artist, a playlist) has the drawer button
