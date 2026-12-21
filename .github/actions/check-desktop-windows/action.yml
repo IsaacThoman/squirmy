@@ -1,0 +1,85 @@
+name: Check Windows desktop package
+description: Build and validate unsigned Squirrel.Windows desktop client artifacts for one architecture
+
+inputs:
+  arch:
+    description: Target Windows architecture (x64 or arm64)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: 24.23.0
+        cache: npm
+
+    - name: Install desktop dependencies
+      shell: pwsh
+      run: |
+        npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+        npm rebuild electron esbuild electron-winstaller
+
+    - name: Build shared packages
+      shell: pwsh
+      run: npm run build:packages
+
+    - name: Build unsigned Squirrel.Windows artifacts
+      shell: pwsh
+      run: npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ inputs.arch }}
+
+    - name: Validate Squirrel.Windows artifacts
+      shell: pwsh
+      run: |
+        $makeDirectory = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop/out/make/squirrel.windows/${{ inputs.arch }}'
+        $appPath = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop/out/Squirmy-win32-${{ inputs.arch }}/Squirmy.exe'
+        $artifacts = @(Get-ChildItem -Path $makeDirectory -File)
+        $setupFiles = @(Get-ChildItem -Path $makeDirectory -File -Filter '*Setup.exe')
+        $packages = @(Get-ChildItem -Path $makeDirectory -File -Filter '*-full.nupkg')
+        $manifests = @(Get-ChildItem -Path $makeDirectory -File -Filter 'RELEASES')
+
+        if ($artifacts.Count -ne 3 -or $setupFiles.Count -ne 1 -or $setupFiles[0].Name -ne 'Setup.exe' -or $packages.Count -ne 1 -or $manifests.Count -ne 1) {
+          throw "Expected one Setup.exe, one full NUPKG, and one RELEASES manifest."
+        }
+
+        $manifest = Get-Content -Raw $manifests[0].FullName
+        if ($manifest -notmatch [regex]::Escape($packages[0].Name)) {
+          throw "The RELEASES manifest does not reference $($packages[0].Name)."
+        }
+
+        $stream = [System.IO.File]::OpenRead($appPath)
+        $reader = [System.IO.BinaryReader]::new($stream)
+        try {
+          $stream.Position = 0x3c
+          $peOffset = $reader.ReadInt32()
+          $stream.Position = $peOffset + 4
+          $machine = $reader.ReadUInt16()
+        } finally {
+          $reader.Dispose()
+          $stream.Dispose()
+        }
+        $expectedMachine = if ('${{ inputs.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
+        if ($machine -ne $expectedMachine) {
+          throw ('Squirmy.exe has PE machine 0x{0:x4}; expected 0x{1:x4} for ${{ inputs.arch }}.' -f $machine, $expectedMachine)
+        }
+
+        $stageDirectory = Join-Path $env:RUNNER_TEMP 'squirmy-windows-${{ inputs.arch }}'
+        node apps/desktop/scripts/stage-windows-artifacts.mjs $makeDirectory $stageDirectory '${{ inputs.arch }}'
+        if ($LASTEXITCODE -ne 0) {
+          throw 'Failed to stage architecture-specific Windows artifacts.'
+        }
+        $staged = @(Get-ChildItem -Path $stageDirectory -File)
+        $expectedSetup = if ('${{ inputs.arch }}' -eq 'x64') { 'Setup.exe' } else { 'Squirmy-win32-arm64-Setup.exe' }
+        $expectedPackagePattern = if ('${{ inputs.arch }}' -eq 'x64') { 'Squirmy-*-full.nupkg' } else { 'Squirmy-win32-arm64-*-full.nupkg' }
+        $stagedPackages = @(Get-ChildItem -Path $stageDirectory -File -Filter $expectedPackagePattern)
+        $expectedManifest = if ('${{ inputs.arch }}' -eq 'x64') { 'RELEASES' } else { 'RELEASES-win32-arm64' }
+        $expectedInstaller = "Squirmy-*-Windows-${{ inputs.arch }}-Setup.exe"
+        $stagedInstallers = @(Get-ChildItem -Path $stageDirectory -File -Filter $expectedInstaller)
+        if ($staged.Count -ne 4 -or
+            !(Test-Path (Join-Path $stageDirectory $expectedSetup)) -or
+            !(Test-Path (Join-Path $stageDirectory $expectedManifest)) -or
+            $stagedInstallers.Count -ne 1 -or
+            $stagedPackages.Count -ne 1) {
+          throw 'The staged Windows artifact names are invalid.'
+        }
