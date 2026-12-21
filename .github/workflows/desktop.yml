@@ -27,7 +27,7 @@
 #   - Secret:   SQUIRMY_UPDATE_SIGNING_KEY   Base64 Ed25519 private signing key
 #   - Variable: SQUIRMY_UPDATE_PUBLIC_KEY    Base64 Ed25519 public key embedded into squirmy-tray via -ldflags
 
-name: Server desktop release
+name: Server release
 
 on:
   workflow_call:
@@ -65,7 +65,7 @@ concurrency:
 
 jobs:
   prepare:
-    name: Prepare server release metadata
+    name: Metadata
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -111,8 +111,8 @@ jobs:
             echo "checkout_ref=${checkout_ref}"
           } >> "$GITHUB_OUTPUT"
 
-  build-macos:
-    name: Build Squirmy Server (${{ matrix.target }})
+  macos:
+    name: macOS (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -318,8 +318,8 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
-  build-windows:
-    name: Build Squirmy Server (${{ matrix.target }})
+  windows:
+    name: Windows (${{ matrix.arch }})
     needs: prepare
     runs-on: windows-2025
     timeout-minutes: 60
@@ -543,8 +543,8 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
-  build-linux:
-    name: Build Squirmy Server (${{ matrix.target }})
+  linux:
+    name: Linux (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -667,9 +667,9 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
-  publish-manifest:
-    name: Generate signed update manifest & publish server release
-    needs: [prepare, build-macos, build-windows, build-linux]
+  publish:
+    name: Publish
+    needs: [prepare, macos, windows, linux]
     runs-on: ubuntu-24.04
     environment:
       name: desktop-release
