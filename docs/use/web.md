@@ -47,9 +47,11 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-In **Now Playing**, click the waveform or press **V** to turn the visualizer on or off. **Liquid** opens the first time. Use the grid button (**Visualizer scenes**) to preview all 16 scenes in the album’s colors. Click a scene or use the arrow keys and press **Enter**. The browser remembers your choice, including in the Listen Together remote.
+In **Now Playing**, click the waveform or press **V** to turn the visualizer on or off. **Liquid** opens the first time. Use the grid button (**Visualizer scenes**) to preview all seven scenes in the album’s colors. Click a scene or use the arrow keys and press **Enter**. The browser remembers your choice, including in the Listen Together remote.
 
-Try **Equalizer** to see 32 frequency bands from bass to treble, **Night Drive** for a neon highway, or **Singularity** for a spinning disc of light around a black hole. For something slower, watch **Lanterns** drift over the mountains or **Aurora** shimmer on the lake.
+In **Night Drive**, watch the mountains on either side of the sun. Bass lifts the slopes near the valley, while treble lights up peaks toward the edges. Each note hits the nearest ridge first and ripples back through the other two.
+
+Try **Ferrofluid** for spikes of liquid metal, **Interference** for rippling patterns of light or **Molten Glass** for rolling waves of color. **Feedback** draws each note into smaller and smaller loops. In **Silk**, individual threads light up as the music changes.
 
 Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden**. Artwork starts centered on the standard background and hidden on the visualizer. Once you choose a layout, it stays in place when you switch backgrounds.
 

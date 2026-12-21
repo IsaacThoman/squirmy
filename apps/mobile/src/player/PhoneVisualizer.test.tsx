@@ -17,7 +17,7 @@ const state = vi.hoisted(() => ({
   announce: vi.fn(),
   onShow: () => {},
 }));
-vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ mode: 5, landscape: 'wrong' }), writeAsync: state.writeAsync }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ scene: 'retired', mode: 5, landscape: 'wrong' }), writeAsync: state.writeAsync }) }));
 vi.mock('../playback', () => ({
   useAppActive: () => state.active,
   useCurrentEntryId: () => 'song',
@@ -91,8 +91,11 @@ it('mounts only when open and uncovered, ignores old modes and layers timed word
   expect(state.announce).toHaveBeenCalledWith(last.name);
   expect(state.writeAsync).toHaveBeenLastCalledWith({ scene: last.id, backdrop: true, landscape: false });
   fireEvent.click(view.getByLabelText('Show lyrics'));
-  fireEvent.click(view.getByLabelText('Next visualizer'));
-  expect(view.getByText('Liquid')).toBeTruthy();
+  for (const scene of VISUALIZER_SCENES) {
+    fireEvent.click(view.getByLabelText('Next visualizer'));
+    expect(view.getByText(scene.name)).toBeTruthy();
+    expect(state.writeAsync).toHaveBeenLastCalledWith({ scene: scene.id, backdrop: true, landscape: false });
+  }
   expect(state.next).not.toHaveBeenCalled();
   expect(state.previous).not.toHaveBeenCalled();
   expect(view.getByText('along')).toBeTruthy();

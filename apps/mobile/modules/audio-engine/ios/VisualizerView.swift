@@ -21,7 +21,7 @@ struct VisualizerScene: Record {
   func uniforms(position: Double, frame: VisualizerFrame) -> [Float] {
     let section: Float = position < introEndMs ? 0 : (outroStartMs > 0 && position >= outroStartMs ? 2 : 1)
     var u: [Float] = [0, 0, Float(position / 1000), Float(dim)]
-    u.reserveCapacity(64)
+    u.reserveCapacity(288)
     for i in 0..<4 {
       if palette.count == 12 { u += palette[(3 * i)..<(3 * i + 3)].map(Float.init) }
       else { u += [0.3, 0.4, 0.8] }
@@ -30,7 +30,9 @@ struct VisualizerScene: Record {
     u += [frame.sub, frame.bass, frame.mid, frame.high]
     u += [frame.onset, frame.centroid, frame.vocal, Float(energy)]
     u += [section, Float(sceneIndex), 0, 0]
-    for i in 0..<32 { u.append(frame.bandPair(i)) }
+    u += frame.bands
+    // The renderer fills the remaining three rows from its own display history.
+    u.append(contentsOf: repeatElement(0, count: 3 * 64))
     return u
   }
 }

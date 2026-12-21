@@ -33,12 +33,10 @@ function useScenePreviews(open: boolean, artwork: Artwork | null) {
 }
 
 function navigate(event: KeyboardEvent<HTMLDivElement>) {
-  const grid = event.currentTarget
-  const choices = [...grid.querySelectorAll('button')]
+  const choices = [...event.currentTarget.querySelectorAll('button')]
   const at = choices.indexOf(event.target as HTMLButtonElement)
-  const row = getComputedStyle(grid).gridTemplateColumns.split(' ').length
   const next = {
-    ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - row, ArrowDown: at + row,
+    ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowDown: at + 1,
     Home: 0, End: choices.length - 1,
   }[event.key]
   if (next === undefined) return
@@ -63,7 +61,7 @@ export function ScenePicker({ display, artwork, onMenuChange }: Props) {
       </PopoverTrigger>
       <PopoverContent
         align="end" aria-label="Visualizer scenes"
-        className="max-h-(--radix-popover-content-available-height) w-[32rem] overflow-y-auto overscroll-contain rounded-xl p-3"
+        className="max-h-(--radix-popover-content-available-height) w-72 overflow-y-auto overscroll-contain rounded-xl"
         onCloseAutoFocus={() => queueMicrotask(closeTooltips)}
         onOpenAutoFocus={event => {
           event.preventDefault()
@@ -74,10 +72,10 @@ export function ScenePicker({ display, artwork, onMenuChange }: Props) {
           requestAnimationFrame(() => choice?.scrollIntoView({ block: 'nearest' }))
         }}
       >
-        <h3 className="mb-2 px-1 text-sm font-semibold">Visualizer scenes</h3>
+        <h3 className="px-2 pt-1 pb-2 text-sm font-semibold">Visualizer scenes</h3>
         <div
           role="listbox" aria-label="Scenes" onKeyDown={navigate}
-          className="grid grid-cols-2 gap-1 min-[340px]:grid-cols-3 min-[460px]:grid-cols-4"
+          className="flex flex-col gap-0.5"
           style={image ? { '--scene-image': `url(${image})` } as CSSProperties : undefined}
         >
           {VISUALIZER_SCENES.map(({ id, name, index }) => {
@@ -86,21 +84,19 @@ export function ScenePicker({ display, artwork, onMenuChange }: Props) {
               <button
                 key={id} type="button" role="option" aria-selected={selected} tabIndex={selected ? 0 : -1}
                 onClick={() => { display.saveScene(id); change(false) }}
-                className="flex min-h-11 min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg p-1 pb-1.5 text-xs font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-primary aria-selected:text-primary-foreground"
+                className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg p-1 pr-3 text-left text-sm font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-selected:bg-accent aria-selected:text-accent-foreground"
               >
                 {image !== null && <span
                   aria-hidden
-                  className="block aspect-video w-full rounded-md bg-muted"
+                  className="block aspect-video w-24 shrink-0 rounded-md bg-muted"
                   style={{
                     backgroundImage: 'var(--scene-image)',
                     backgroundSize: `100% ${VISUALIZER_SCENES.length * 100}%`,
                     backgroundPositionY: `${100 * index / (VISUALIZER_SCENES.length - 1)}%`,
                   }}
                 />}
-                <span className="flex items-center gap-1">
-                  {selected && <Check aria-hidden className="size-3 shrink-0" strokeWidth={3} />}
-                  {name}
-                </span>
+                {name}
+                {selected && <Check aria-hidden className="ml-auto size-4 shrink-0 text-primary" strokeWidth={2.5} />}
               </button>
             )
           })}

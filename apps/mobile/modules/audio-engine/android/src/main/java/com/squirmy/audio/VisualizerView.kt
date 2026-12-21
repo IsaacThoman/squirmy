@@ -38,7 +38,7 @@ internal class VisualizerScene : Record {
       outroStartMs > 0 && position >= outroStartMs -> 2f
       else -> 1f
     }
-    val u = FloatArray(64)
+    val u = FloatArray(288)
     u[2] = (position / 1000).toFloat()
     u[3] = dim.toFloat()
     if (palette.size == 12) {
@@ -60,7 +60,7 @@ internal class VisualizerScene : Record {
     u[27] = energy.toFloat()
     u[28] = section
     u[29] = sceneIndex.toFloat()
-    for (i in 0 until 32) u[32 + i] = frame.bandPair(i)
+    frame.bands.copyInto(u, destinationOffset = 32)
     return u
   }
 }

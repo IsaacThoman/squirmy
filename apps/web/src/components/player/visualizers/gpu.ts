@@ -1,7 +1,7 @@
 import { VISUALIZER_SCENES } from '@squirmy/client-core'
 import fragment from '../../../../../../packages/visualizers/visualizer.frag?raw'
 import { AudioFrame } from '@/player/visualizer-audio'
-import { setFrame, setSong, smoothLevels, type Song } from './scene'
+import { setFrame, setSong, smoothLevels, UNIFORM_FLOATS, type Song } from './scene'
 
 const vertex = `#version 300 es
 void main() {
@@ -33,8 +33,8 @@ function createPipeline(canvas: HTMLCanvasElement) {
   const pipeline = program(gl)
   gl.useProgram(pipeline)
   const uniforms = gl.getUniformLocation(pipeline, 'u[0]')
-  const u = new Float32Array(64)
-  const previous = new Float32Array(64)
+  const u = new Float32Array(UNIFORM_FLOATS)
+  const previous = new Float32Array(UNIFORM_FLOATS)
 
   return {
     gl, u,

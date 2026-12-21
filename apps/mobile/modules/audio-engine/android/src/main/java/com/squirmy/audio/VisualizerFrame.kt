@@ -39,11 +39,8 @@ internal class VisualizerFrame {
     centroid = max(centroid, frame.centroid * volume)
   }
 
-  /** Local and remote renderers use the same 32 peaks as the wire format. */
-  fun bandPair(index: Int) = max(bands[2 * index], bands[2 * index + 1])
-
   /** Same wire summary as the Apple meter. PCM stays on device. */
-  fun summary(): List<Double> = List(32) { bandPair(it).toDouble() } +
+  fun summary(): List<Double> = List(32) { max(bands[it * 2], bands[it * 2 + 1]).toDouble() } +
     listOf(bass, mid, high, onset, leftRms, rightRms, width, centroid).map { it.toDouble() }
 
   companion object {
@@ -61,17 +58,37 @@ internal class VisualizerFrame {
   }
 }
 
-/** As on Apple, ease only the displayed audio. Liquid, scene changes and seeks use raw levels. */
+/** Each display-only trail follows the new row before it, with twice the response time. */
 internal fun smoothVisualizerAudio(u: FloatArray, previous: FloatArray?) {
-  if (previous == null || u[29] <= 0f || u[29] != previous[29]) return
-  val dt = u[2] - previous[2]
-  if (!(dt > 0f && dt <= 0.25f)) return
+  val dt = if (previous == null) 0f else u[2] - previous[2]
+  val sameScene = previous != null && u[29] > 0f && u[29] == previous[29]
+  if (!sameScene || !(dt > 0f && dt <= 0.25f)) {
+    // A paused redraw can change the shade or levels without moving the scene.
+    u[7] = if (sameScene && dt == 0f) previous[7] else 0f
+    for (i in 96 until 288) u[i] = u[i - 64]
+    return
+  }
   val attack = exp(-dt / 0.025f)
   val release = exp(-dt / 0.12f)
-  for (i in 20 until 64) {
-    if (i in 27..31) continue
+  for (i in 20 until 27) {
     val value = u[i]
     u[i] = value + (previous[i] - value) * (if (value > previous[i]) attack else release)
+  }
+  u[7] = previous[7] + dt * (0.75f * u[21] + 0.5f * u[24])
+
+  val rise = exp(-dt / 0.012f)
+  val fall = exp(-dt / 0.085f)
+  val medium = exp(-dt / 0.17f)
+  val slow = exp(-dt / 0.34f)
+  for (i in 32 until 96) {
+    val value = u[i]
+    val live = value + (previous[i] - value) * (if (value > previous[i]) rise else fall)
+    val first = live + (previous[i + 64] - live) * fall
+    val second = first + (previous[i + 128] - first) * medium
+    u[i] = live
+    u[i + 64] = first
+    u[i + 128] = second
+    u[i + 192] = second + (previous[i + 192] - second) * slow
   }
 }
 

@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
 const receive = vi.hoisted(() => vi.fn(() => state.stop));
 
 vi.mock('../../modules/audio-engine', () => ({ default: {}, nativeVisualizer: () => state.scene }));
-vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ scene: 'retired' }), writeAsync: vi.fn() }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => ({ scene: 'nightDrive' }), writeAsync: vi.fn() }) }));
 vi.mock('../data/realtime', () => {
   const socket = {};
   return { useRealtime: () => ({ socket }) };
@@ -49,7 +49,7 @@ it('anchors to the delivered file, hands off to the remote and releases telemetr
   expect(state.scene.mock.lastCall![0].palette).toHaveLength(12);
   expect(state.scene.mock.lastCall![0]).not.toHaveProperty('mode');
   expect(state.scene.mock.lastCall![0]).toMatchObject({
-    sceneIndex: 0, playing: true, remote: false, keepAwake: true, positionMs: 7000, anchorMs: 1000, rate: 1.5,
+    sceneIndex: 1, playing: true, remote: false, keepAwake: true, positionMs: 7000, anchorMs: 1000, rate: 1.5,
     energy: 0.6, introEndMs: 810, outroStartMs: 122000,
   });
   expect(receive).not.toHaveBeenCalled();

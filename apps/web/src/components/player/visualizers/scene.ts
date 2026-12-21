@@ -1,6 +1,11 @@
 import type { PlaybackTiming, TrackSonic } from '@squirmy/contracts'
 import type { AudioFrame } from '@/player/visualizer-audio'
 
+const spectrum = 32
+const bands = 64
+const historySeconds = [.085, .17, .34]
+export const UNIFORM_FLOATS = spectrum + (1 + historySeconds.length) * bands
+
 export interface Song {
   palette: number[]
   timing?: PlaybackTiming | null
@@ -24,8 +29,16 @@ export function setFrame(u: Float32Array, scene: number, data: AudioFrame) {
   u[25] = data.centroid
   u[26] = data.vocal
   u[29] = scene
-  // Remote frames already have 32 bands, duplicated in pairs by AudioFrame.remote.
-  for (let i = 0; i < 32; i++) u[32 + i] = Math.max(data.bands[i * 2], data.bands[i * 2 + 1])
+  // AudioFrame.remote expands the 32 Connect bands to the local analyzer's resolution.
+  u.set(data.bands, spectrum)
+}
+
+function envelope(u: Float32Array, previous: Float32Array, start: number, end: number, dt: number, rise: number, fall: number) {
+  const attack = Math.exp(-dt / rise)
+  const release = Math.exp(-dt / fall)
+  for (let i = start; i < end; i++) {
+    u[i] += (previous[i] - u[i]) * (u[i] > previous[i] ? attack : release)
+  }
 }
 
 // Match the native renderers. A fast attack keeps the beat, while a longer
@@ -33,12 +46,23 @@ export function setFrame(u: Float32Array, scene: number, data: AudioFrame) {
 export function smoothLevels(u: Float32Array, previous: Float32Array) {
   const dt = u[2] - previous[2]
   if (u[29] > 0 && u[29] === previous[29] && dt > 0 && dt <= .25) {
-    const attack = Math.exp(-dt / .025)
-    const release = Math.exp(-dt / .12)
-    for (let i = 20; i < u.length; i++) {
-      if (i >= 27 && i < 32) continue
-      u[i] += (previous[i] - u[i]) * (u[i] > previous[i] ? attack : release)
+    envelope(u, previous, 20, 27, dt, .025, .12)
+    envelope(u, previous, spectrum, spectrum + bands, dt, .012, .085)
+    // Integrating bass and onsets changes speed without jumping to a new phase on each hit.
+    u[7] = previous[7] + dt * (.75 * u[21] + .5 * u[24])
+    // Each row trails the one before it, giving the shader three progressively older spectra.
+    for (let row = 0; row < historySeconds.length; row++) {
+      const keep = Math.exp(-dt / historySeconds[row])
+      const start = spectrum + (row + 1) * bands
+      for (let i = start; i < start + bands; i++) {
+        const target = u[i - bands]
+        u[i] = target + (previous[i] - target) * keep
+      }
     }
+  } else {
+    // A repeated clock sample must not snap the scene back to its starting angle.
+    u[7] = dt === 0 && u[29] > 0 && u[29] === previous[29] ? previous[7] : 0
+    for (let i = spectrum + bands; i < u.length; i += bands) u.copyWithin(i, spectrum, spectrum + bands)
   }
   previous.set(u)
 }
