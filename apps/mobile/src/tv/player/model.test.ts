@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  canIdle, containerTitle, displayView, elapsedLeft, progressOf, seekStep, statusLine, steppedPosition, togglePanel,
+  canIdle, containerTitle, displayView, progressOf, seekStep, statusLine, steppedPosition, togglePanel,
 } from './model';
 
 describe('the remote and the playhead', () => {
@@ -25,17 +25,6 @@ describe('the remote and the playhead', () => {
     expect(progressOf(50, 200)).toBe(0.25);
     expect(progressOf(500, 200)).toBe(1);
     expect(progressOf(5, 0)).toBe(0);
-  });
-
-  it('centres the elapsed time under the playhead without leaving the bar', () => {
-    expect(elapsedLeft(0.5, 1000, 100)).toBe(450);
-    expect(elapsedLeft(0, 1000, 100)).toBe(0);
-    expect(elapsedLeft(1, 1000, 100)).toBe(900);
-  });
-
-  it('stops the elapsed time before the time left, near the end of the song', () => {
-    expect(elapsedLeft(1, 1000, 100, 100)).toBe(800);
-    expect(elapsedLeft(0.5, 1000, 100, 100)).toBe(450);
   });
 });
 

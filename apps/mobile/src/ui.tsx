@@ -18,7 +18,7 @@ const material: Record<string, AndroidSymbol> = {
   'pause.fill': 'pause', 'play.fill': 'play_arrow', 'forward.end.fill': 'skip_next',
   'backward.end.fill': 'skip_previous', 'heart': 'favorite', 'heart.fill': 'favorite',
   'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac', 'applewatch': 'watch', 'applewatch.slash': 'watch_off',
-  'laptopcomputer': 'laptop_mac', 'laptopcomputer.and.iphone': 'devices', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle', 'ellipsis.vertical': 'more_vert', 'opticaldisc': 'album',
+  'laptopcomputer': 'laptop_mac', 'laptopcomputer.and.iphone': 'devices', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle', 'ellipsis.vertical': 'more_vert', 'opticaldisc': 'album', 'photo': 'image',
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
   'plus': 'add', 'plus.circle.fill': 'add_circle', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',
   'speaker.fill': 'volume_mute', 'speaker.wave.3.fill': 'volume_up', 'speaker.wave.2': 'volume_up', 'speaker.wave.2.fill': 'volume_up',

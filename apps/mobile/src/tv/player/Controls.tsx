@@ -1,15 +1,13 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { useRouter, type Href } from 'expo-router';
 import { memo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native';
 import { usePlaybackSpeed, useSleepTimer, type PlaybackActions } from '../../playback';
 import type { HeartButton } from '../../library/heart';
-import { Button, SystemButton } from '../Button';
-import { Icon } from '../../ui';
+import { PlayerButtons, type PlayerItem } from '../../../modules/tv-menu/player';
 import { useTrackMenu } from '../menus';
 import { chosenSleepTimer, sleepTimerSubmenu } from '../menuModel';
-import { colors, tv, type } from '../theme';
-import { ink } from './ink';
+import { tv } from '../theme';
 import type { Art, PanelButton } from './model';
 import { nativeVisualizer } from '../../../modules/audio-engine';
 import { PLAYBACK_SPEEDS } from '../../player/speed';
@@ -19,7 +17,6 @@ type PlaybackProps = {
   shuffle: boolean;
   repeat: 'off' | 'all' | 'one';
   autoplay: boolean;
-  playing: boolean;
   outputIcon: string;
   elsewhere: boolean;
   heart: HeartButton;
@@ -46,9 +43,9 @@ const layouts = [
   { id: 'hidden', title: 'Hidden' },
 ] as const;
 
-/** Keep transport centered, with viewing choices on the left and playback options on the right. */
+/** Keep session actions here and let UIKit handle layout, menus and remote focus. */
 export const Controls = memo(function Controls({
-  track, shuffle, repeat, autoplay, heart, onHeart, actions, awake, live, playing, outputIcon, elsewhere,
+  track, shuffle, repeat, autoplay, heart, onHeart, actions, awake, live, outputIcon, elsewhere,
   artwork, visual, lyrics, queue, onPanel, onArtwork, toggleLiquid,
 }: PlaybackProps & DisplayProps) {
   const router = useRouter();
@@ -57,7 +54,7 @@ export const Controls = memo(function Controls({
   const speed = usePlaybackSpeed();
   const menu = {
     actions: [
-      ...songMenu.actions,
+      ...songMenu.actions.filter(action => action.id !== 'info'),
       ...(speed.available ? [{
         id: 'speed', image: 'gauge.with.dots.needle.67percent', title: `Playback speed, ${speed.rate}×`,
         children: PLAYBACK_SPEEDS.map(rate => ({ id: `speed:${rate}`, title: `${rate}×`, checked: rate === speed.rate })),
@@ -72,56 +69,60 @@ export const Controls = memo(function Controls({
       else actions.setSleepTimer(timer);
     },
   };
-  const guard = (run: () => void) => () => { if (awake()) run(); };
-  const artworkMenu = {
-    actions: layouts.map(item => ({ ...item, checked: item.id === artwork })),
-    onAction: (id: string) => {
-      const layout = layouts.find(item => item.id === id);
-      if (layout) onArtwork(layout.id);
-    },
-  };
-  return <View style={styles.row}>
-    <View style={styles.group}>
-      {nativeVisualizer() && <SystemButton icon="waveform" accessibilityLabel={visual ? 'Turn off Liquid' : 'Turn on Liquid'}
-        selected={visual} onPress={guard(toggleLiquid)} />}
-      <SystemButton icon="square.stack" accessibilityLabel={`Album artwork, ${artwork}`} menu={artworkMenu} />
-      <SystemButton icon="quote.bubble" accessibilityLabel={lyrics ? 'Hide lyrics' : 'Show lyrics'} selected={lyrics}
-        onPress={guard(() => onPanel('lyrics'))} />
-      <SystemButton icon="list.bullet" accessibilityLabel={queue ? 'Hide queue' : 'Show queue'} selected={queue}
-        onPress={guard(() => onPanel('queue'))} />
-    </View>
-    <View style={[styles.group, styles.transport]}>
-      <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} selected={shuffle}
-        onPress={guard(actions.toggleShuffle)} />
-      <SystemButton icon="backward.fill" accessibilityLabel="Previous" onPress={guard(actions.previous)} />
-      <Button prominent icon={playing ? 'pause.fill' : 'play.fill'} accessibilityLabel={playing ? 'Pause' : 'Play'}
-        onPress={guard(actions.playPause)} />
-      <SystemButton icon="forward.fill" accessibilityLabel="Next" onPress={guard(actions.next)} />
-      <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} selected={repeat !== 'off'}
-        accessibilityLabel={repeat === 'off' ? 'Repeat, off' : repeat === 'all' ? 'Repeat, all' : 'Repeat, one song'}
-        onPress={guard(actions.cycleRepeat)} />
-    </View>
-    <View style={styles.group}>
-      {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
-        <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
-        <Text style={styles.sleepText}>{sleep.label}</Text>
-      </View>}
-      <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} selected={autoplay}
-        onPress={guard(actions.toggleAutoplay)} />
-      <SystemButton icon={heart.icon} accessibilityLabel={heart.label} disabled={!track}
-        tint={heart.failed ? colors.danger : undefined} onPress={guard(onHeart)} />
-      <SystemButton icon="ellipsis" accessibilityLabel={track ? `More options for ${track.title}` : 'More options'}
-        disabled={!track || !menu.actions.length} menu={menu} />
-      <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" selected={elsewhere}
-        onPress={guard(() => router.push('/devices' as Href))} />
-    </View>
-  </View>;
+  const items: PlayerItem[] = [
+    { id: 'modes', label: 'Playback options', icon: 'slider.horizontal.3', actions: [
+      { id: 'previous', image: 'backward.fill', title: 'Previous song' },
+      { id: 'next', image: 'forward.fill', title: 'Next song' },
+      { id: 'modes', title: '', inline: true, children: [
+        { id: 'shuffle', image: 'shuffle', title: 'Shuffle', checked: shuffle },
+        { id: 'repeat', image: repeat === 'one' ? 'repeat.1' : 'repeat', checked: repeat !== 'off',
+          title: repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat all' : 'Repeat' },
+        { id: 'autoplay', image: 'infinity', title: 'Autoplay', checked: autoplay },
+      ] },
+    ] },
+    { id: 'heart', label: heart.label, icon: heart.icon, failed: heart.failed, disabled: !track },
+    { id: 'more', label: track ? `More options for ${track.title}` : 'More options', icon: 'ellipsis',
+      actions: menu.actions, disabled: !track || !menu.actions.length },
+    { id: 'info', label: 'Info', disabled: !track },
+    { id: 'artwork', label: `Album artwork, ${artwork}`, icon: 'photo',
+      actions: layouts.map(item => ({ ...item, checked: item.id === artwork })) },
+    { id: 'device', label: 'Playback device', icon: elsewhere ? outputIcon : 'airplay.audio', active: elsewhere },
+    { id: 'lyrics', label: lyrics ? 'Hide lyrics' : 'Show lyrics', icon: 'quote.bubble', active: lyrics },
+    { id: 'queue', label: queue ? 'Hide queue' : 'Show queue', icon: 'list.bullet', active: queue },
+  ];
+  if (nativeVisualizer()) items.push({ id: 'liquid', label: visual ? 'Turn off Liquid' : 'Turn on Liquid', icon: 'waveform', active: visual });
+  return <PlayerButtons style={styles.buttons} items={items} timer={sleep.label ?? undefined}
+    onCommand={({ nativeEvent: { id, action } }) => {
+      // Native menu selections are already deliberate, even immediately after waking.
+      if (action) {
+        if (id === 'more') return menu.onAction(action);
+        if (id === 'artwork') {
+          const choice = layouts.find(item => item.id === action);
+          if (choice) onArtwork(choice.id);
+          return;
+        }
+        if (id === 'modes') {
+          switch (action) {
+            case 'previous': return actions.previous();
+            case 'next': return actions.next();
+            case 'shuffle': return actions.toggleShuffle();
+            case 'repeat': return actions.cycleRepeat();
+            case 'autoplay': return actions.toggleAutoplay();
+          }
+        }
+        return;
+      }
+      if (!awake()) return;
+      switch (id) {
+        case 'lyrics': case 'queue': return onPanel(id);
+        case 'liquid': return toggleLiquid();
+        case 'heart': return onHeart();
+        case 'info': return router.push('/track-info' as Href);
+        case 'device': return router.push('/devices' as Href);
+      }
+    }} />;
 });
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: tv.gutter, height: 90 },
-  group: { flexDirection: 'row', alignItems: 'center', gap: 32 },
-  transport: { position: 'absolute', width: 500, left: 710, justifyContent: 'center', gap: 38 },
-  sleep: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  sleepText: { ...type.caption, color: ink.muted, fontVariant: ['tabular-nums'] },
+  buttons: { flex: 1, marginHorizontal: tv.gutter },
 });

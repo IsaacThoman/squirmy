@@ -84,7 +84,7 @@ function Playing() {
   const lyricTop = idle ? 0 : 104;
   const albumLeft = (split ? columnCenter : 960) - coverSize / 2;
   const albumOffset = useAlbumOffset(albumLeft, centered && !shift.reduceMotion);
-  const lyricBottom = compact ? 700 : idle ? 1080 : 818;
+  const lyricBottom = compact ? 700 : idle ? 1080 : 782;
   const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
   return <View style={styles.screen}>
     {visible && visual
@@ -122,14 +122,14 @@ function Playing() {
     </Animated.View>
     <SidebarPill fixed hidden={chrome !== 'shown'} />
     <View style={styles.controls}>
-      <Scrubber ref={position} opacity={scrubber} awake={scrubberAwake} disabled={failed} live={visible} hasTVPreferredFocus />
       <Animated.View style={[styles.buttons, { opacity: controls }]}>
-        <Controls track={track} playing={session.playing} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
+        <Controls track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
           artwork={artwork} visual={visual} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
           onPanel={pressed => setView(togglePanel(view, pressed))}
           onArtwork={art => setView({ ...view, artwork: art })} toggleLiquid={toggleLiquid} />
       </Animated.View>
+      <Scrubber ref={position} opacity={scrubber} awake={scrubberAwake} disabled={failed} live={visible} hasTVPreferredFocus />
     </View>
   </View>;
 }
@@ -250,12 +250,12 @@ const styles = StyleSheet.create({
   smallTitle: { fontSize: 34 },
   smallArtist: { fontSize: 26 },
   lyrics: { position: 'absolute', width: paneWidth },
-  queue: { position: 'absolute', width: paneWidth, top: 112, height: 702 },
+  queue: { position: 'absolute', width: paneWidth, top: 88, height: 702 },
   right: { right: tv.gutter },
   soloLyrics: { left: 400, width: 1120 },
   soloQueue: { left: (1920 - paneWidth) / 2 },
-  controls: { position: 'absolute', left: 0, right: 0, top: 836 },
-  buttons: { marginTop: 18 },
+  controls: { position: 'absolute', left: 0, right: 0, top: 806, height: 236, justifyContent: 'center' },
+  buttons: { ...StyleSheet.absoluteFill },
   statusLine: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   statusText: { ...type.callout, flexShrink: 1, fontSize: 27, color: ink.muted, textAlign: 'center' },
   notice: { color: ink.text, fontWeight: '600' },
