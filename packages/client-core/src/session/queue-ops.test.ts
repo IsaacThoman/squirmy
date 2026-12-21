@@ -79,6 +79,7 @@ describe('diffQueue and applyQueueOps', () => {
       [6, () => ({ type: 'trackEnded', entryId: current() })],
       [2, () => ({ type: 'setEntryState', trackId: track(1 + int(40)), state: pick(['ready', 'preparing', 'failed'] as const) })],
       [1, () => ({ type: 'setAutoplayQueue', tracks: random() < 0.2 ? [] : someSeeds(20) })],
+      [1, () => ({ type: 'appendAutoplayQueue', tracks: someSeeds(6) })],
       [1, () => ({ type: 'updateTracks', tracks: [{ trackId: track(1 + int(40)), id: track(1 + int(40)), durationMs: int(400_000) }] })],
     ]
     const total = commands.reduce((sum, [weight]) => sum + weight, 0)

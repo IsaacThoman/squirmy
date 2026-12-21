@@ -27,6 +27,7 @@ export {
   publicArtworkUrl,
   registerExternalArtwork,
   streamUrl,
+  visualizerEnvelopeUrl,
   type AbortSignalLike,
   type ApiClient,
   type ApiClientOptions,
@@ -59,6 +60,7 @@ export * from './versions.js'
 export * from './backdrop.js'
 export * from './cover-art.js'
 export * from './visualizer-palette.js'
+export * from './visualizer-timeline.js'
 export * from './detail-wait.js'
 export * from './home.js'
 export * from './played.js'

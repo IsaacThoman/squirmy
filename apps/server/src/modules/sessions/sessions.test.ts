@@ -1841,6 +1841,47 @@ describe('sessions', () => {
     expect(a.queues().at(-1)?.queue.autoplayQueue ?? []).toEqual([])
   })
 
+  it('tops up autoplay continuously as it drains, keeping existing entry ids and excluding dismissed tracks', async () => {
+    const pool = await createAlbum({ owned: true, tracks: Array.from({ length: 16 }, (_, index) => ({ title: `Auto ${index + 1}` })) })
+    const toSeed = (index: number): QueueSeed => ({
+      trackId: pool.tracks[index]!.recordingId, albumId: pool.albumId, durationMs: pool.tracks[index]!.durationMs, state: 'ready',
+    })
+    const batch1 = Array.from({ length: 10 }, (_, index) => toSeed(index))
+    const batch2 = Array.from({ length: 5 }, (_, index) => toSeed(10 + index))
+    const extra = toSeed(15)
+    vi.mocked(suggestAutoplay)
+      .mockResolvedValueOnce(batch1)
+      .mockResolvedValueOnce(batch2)
+      .mockResolvedValueOnce([extra])
+    const a = await device('device-a-0013d')
+    const [first] = album.tracks
+
+    await a.send({ type: 'playTracks', tracks: seeds([first!]), seed: 1 })
+    await eventually(() => a.queues().at(-1)?.queue.autoplayQueue.length ?? 0, (len) => expect(len).toBe(10))
+    const initialEntries = a.queues().at(-1)!.queue.autoplayQueue
+
+    // Advance through the first 5 autoplay tracks: the first 4 keep playable count above 5; the 5th hits low water (5).
+    for (let step = 0; step < 5; step += 1) await a.send({ type: 'next' })
+    await eventually(() => a.queues().at(-1)?.queue.autoplayQueue.length ?? 0, (len) => expect(len).toBe(10))
+    expect(suggestAutoplay).toHaveBeenCalledTimes(2)
+    const secondCall = vi.mocked(suggestAutoplay).mock.calls[1]![0]
+    expect(secondCall.limit).toBe(5)
+    expect(secondCall.instantFirst).toBe(false)
+    expect(secondCall.seeds).toEqual(batch1.map(item => item.trackId))
+    const afterTopUp = a.queues().at(-1)!.queue.autoplayQueue
+    expect(afterTopUp.slice(0, 5).map(entry => entry.id)).toEqual(initialEntries.slice(5).map(entry => entry.id))
+    expect(afterTopUp.map(entry => entry.trackId)).toEqual([...batch1.slice(5), ...batch2].map(item => item.trackId))
+
+    // Removing 5 entries from autoplayQueue triggers a top-up that excludes the dismissed tracks.
+    const removed = afterTopUp.slice(5)
+    for (const entry of removed) await a.send({ type: 'removeFromQueue', entryId: entry.id })
+    await eventually(() => vi.mocked(suggestAutoplay).mock.calls.length, (calls) => expect(calls).toBe(3))
+    const thirdCall = vi.mocked(suggestAutoplay).mock.calls[2]![0]
+    for (const entry of removed) expect(thirdCall.exclude).toContain(entry.trackId)
+    await eventually(() => a.queues().at(-1)?.queue.autoplayQueue.map(entry => entry.trackId),
+      (ids) => expect(ids).toEqual([...batch1.slice(5).map(item => item.trackId), extra.trackId]))
+  })
+
   it('accounts plays from the anchor arithmetic and records early skips with their context', async () => {
     const clock = stoppedClock()
     const start = clock.now()

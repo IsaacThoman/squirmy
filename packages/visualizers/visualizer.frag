@@ -2,7 +2,7 @@
 precision highp float;
 
 // Resolution, seconds, dim | four sRGB colors | sub, bass, mid, high |
-// onset, centroid, vocal band, energy | section, padding.
+// onset, centroid, vocal band, energy | section, stereoWidth, beatPulse, flowPhase.
 #ifdef METAL
 layout(std140, binding=0) uniform Scene { vec4 u[8]; };
 #else
@@ -23,6 +23,9 @@ layout(location=0) out vec4 color;
 #define brightness u[6].y
 #define vocal u[6].z
 #define intensity u[6].w
+#define stereoWidth u[7].y
+#define beatPulse u[7].z
+#define flowPhase u[7].w
 
 float sq(float x) { return x*x; }
 float glow(float d, float thickness) { return 1./(1.+sq(d/thickness)); }
@@ -33,27 +36,31 @@ float hash(vec2 p) {
     return fract((h.x+h.y)*h.z);
 }
 
-// Fold a slowly moving sheet into silk. Bands and edges share a domain, so a hit
-// displaces the existing folds instead of switching the entire frame's brightness.
+// Fold a living sheet of silk driven by smoothed envelopes, stereo width and beat phase.
+// Bands and transients warp the shared fold domain so kicks breathe and surge organically
+// without strobing or washing out foreground lyrics.
 vec3 liquid(vec2 p) {
-    float t = time*.19;
-    p = turn(.36+.23*sin(.55*t))*p*(2.-.16*sub);
-    p += .042*hit*sin(15.*length(p)-t*14.);
+    float t = flowPhase + time*.06;
+    float breathe = 2.0 - .28*sub - .14*beatPulse;
+    p.x *= 1.0 - .14*stereoWidth;
+    p = turn(.36 + .23*sin(.55*t) + .06*stereoWidth)*p*breathe;
+    float r = length(p);
+    p += (.095*hit + .035*beatPulse)*sin(12.*r - t*11.)*(p/max(r, .15));
     vec2 q = p;
     for(int i=1;i<=5;++i) {
         float k = float(i);
-        q += (.78+.17*intensity+.09*mid)/k * cos(k*q.yx + vec2(t,1.7-t) + .9*k);
-        q = turn(.49+.012*brightness)*q;
+        q += (.74 + .20*intensity + .19*mid)/k * cos(k*q.yx + vec2(t, 1.7-t) + .9*k);
+        q = turn(.49 + .028*brightness + .018*bass)*q;
     }
-    float bend = q.y*.73+q.x*.41;
-    float a = sin(2.4*bend-.75*t);
-    vec3 dye = mix(shadowInk,ink,smoothstep(-1.,1.,q.x));
-    dye = mix(dye,accent,.65*smoothstep(-.8,.9,sin(q.y+t)));
-    float fold = pow(.5+.5*a, 2.);
-    vec3 c = dye*(.13+.64*fold+.10*bass);
-    c += lightInk*(.25+.25*vocal)*glow(a-.88,.095);
-    c += (.22+.14*high)*mix(ink,vec3(1.),.65)*glow(a-.90,.021);
-    return c*(.45+.55*glow(p.y,.85)) + ink*.07;
+    float bend = q.y*.73 + q.x*.41;
+    float a = sin(2.4*bend - .75*t - .28*beatPulse);
+    vec3 dye = mix(shadowInk, ink, smoothstep(-1., 1., q.x));
+    dye = mix(dye, accent, (.58 + .24*stereoWidth)*smoothstep(-.8, .9, sin(q.y + t)));
+    float fold = pow(.5 + .5*a, 2.);
+    vec3 c = dye*(.12 + .62*fold + .22*bass + .10*beatPulse);
+    c += lightInk*(.22 + .48*vocal + .16*hit)*glow(a - .87, .095 + .03*vocal);
+    c += (.18 + .34*high + .12*brightness)*mix(ink, vec3(1.), .68)*glow(a - .90, .022 + .012*high);
+    return c*(.44 + .56*glow(p.y, .85 + .12*sub)) + ink*(.06 + .05*beatPulse);
 }
 
 void main() {

@@ -958,6 +958,16 @@ export function artworkUrl(baseUrl: string, artwork: Artwork | null | undefined,
   return `${trimSlash(baseUrl)}${API_PREFIX}/art/${encodeURIComponent(artwork.id)}/${served}.webp`
 }
 
+/** Binary visualizer envelope URL for a track (optionally pinned to the playing file or album). */
+export function visualizerEnvelopeUrl(
+  baseUrl: string,
+  trackId: string,
+  options?: { fileId?: string | null; albumId?: string | null },
+): string {
+  const query = queryString({ fileId: options?.fileId ?? undefined, albumId: options?.albumId ?? undefined })
+  return `${trimSlash(baseUrl)}${API_PREFIX}/tracks/${encodeURIComponent(trackId)}/visualizer${query}`
+}
+
 /** Playable URL of a descriptor: its signed `url` resolved against the server root. */
 export function streamUrl(baseUrl: string, descriptor: Pick<PlaybackDescriptor, 'url'>): string {
   if (/^[a-z][a-z0-9+.-]*:/i.test(descriptor.url)) return descriptor.url

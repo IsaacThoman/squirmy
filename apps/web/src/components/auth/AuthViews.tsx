@@ -61,6 +61,7 @@ type LoginProps = {
 }
 
 export function LoginView({ serverName, version, newAccounts, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError, onExternal, initialUsername }: LoginProps) {
+  const desktop = useDesktop()
   const [value, setValue] = useState<Credentials>({ username: initialUsername ?? '', password: '' })
   const form = useFormSubmit(LoginRequest, onSubmit)
   const [passkeyPending, setPasskeyPending] = useState(false)
@@ -84,7 +85,7 @@ export function LoginView({ serverName, version, newAccounts, notice, onSubmit, 
   return (
     <AuthFrame
       title={`Sign in to ${serverName}`}
-      description="Welcome back. Your music is where you left it."
+      description={desktop ? undefined : 'Welcome back. Your music is where you left it.'}
       version={version}
       // Sign-up makes a password account, which cannot sign in while passwords are off.
       footer={passwordLogin && newAccounts !== 'off' ? <>New here? <Link to="/signup" className={quietLinkClass}>Create an account</Link></> : undefined}

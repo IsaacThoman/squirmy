@@ -26,7 +26,7 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
   public var state: QueueEntryState
   public var addedBy: String?
   public var blocked: Bool?
-  /// One of the server's suggestions (`setAutoplayQueue`): it keeps the mark as it plays, so a player says it plays from Autoplay.
+  /// One of the server's suggestions (`setAutoplayQueue` or `appendAutoplayQueue`): it keeps the mark as it plays, so a player says it plays from Autoplay.
   public var autoplay: Bool?
 
   public init(id: String, trackId: String, albumId: String? = nil, durationMs: Int, state: QueueEntryState = .ready, addedBy: String? = nil, blocked: Bool? = nil, autoplay: Bool? = nil) {
@@ -671,6 +671,7 @@ public enum ServerSessionCommand: Sendable, Hashable {
   case setBlockedTracks(trackIds: [String], blocked: Bool)
   case updateTracks(tracks: [TrackUpdate], albums: [AlbumUpdate])
   case setAutoplayQueue([QueueSeed])
+  case appendAutoplayQueue([QueueSeed])
   case endSleepTimer
   case deviceLost(deviceId: String)
   case syncPosition(entryId: String, positionMs: Double, stalled: Bool)

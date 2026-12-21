@@ -329,6 +329,12 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       if (!command.tracks.length && !s.autoplayQueue.length) return s
       return { ...s, autoplayQueue: command.tracks.slice(0, QUEUE_LIMIT).map(seed => ({ ...toEntry(seed, context.nextId()), autoplay: true as const })) }
     }
+    case 'appendAutoplayQueue': {
+      const space = QUEUE_LIMIT - s.autoplayQueue.length
+      if (!command.tracks.length || space <= 0) return s
+      const added = command.tracks.slice(0, space).map(seed => ({ ...toEntry(seed, context.nextId()), autoplay: true as const }))
+      return { ...s, autoplayQueue: [...s.autoplayQueue, ...added] }
+    }
     case 'deviceLost':
       if (s.activeDeviceId !== command.deviceId) return s
       return { ...reanchor(s, now), playing: false, activeDeviceId: null, stalled: isPreparing(s.current) }

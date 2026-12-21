@@ -25,8 +25,12 @@ type RetiringBranch = {
   timer: ReturnType<typeof setTimeout>
 }
 
-/** `AudioContext.setSinkId`, in Chromium 110 and later; not in TypeScript's DOM types yet. */
-type SinkContext = BaseAudioContext & { setSinkId?: (sinkId: string) => Promise<void> }
+/** `AudioContext.setSinkId` and latency properties not always present on `BaseAudioContext`. */
+type SinkContext = BaseAudioContext & {
+  setSinkId?: (sinkId: string) => Promise<void>
+  baseLatency?: number
+  outputLatency?: number
+}
 
 export type OutputOptions = {
   /**
@@ -143,6 +147,13 @@ export class OutputChain {
   /** `gain`, or 1 if it is more than that and the limiter is not in the chain. */
   headroom(gain: number): number {
     return this.limiting ? gain : Math.min(gain, 1)
+  }
+
+  /** Estimated hardware + Web Audio output latency in milliseconds. */
+  outputLatencyMs(): number {
+    const base = typeof this.context.baseLatency === 'number' && Number.isFinite(this.context.baseLatency) ? this.context.baseLatency : 0
+    const out = typeof this.context.outputLatency === 'number' && Number.isFinite(this.context.outputLatency) ? this.context.outputLatency : 0
+    return Math.max(0, Math.min(1000, (base + out) * 1000))
   }
 
   /** Sets the equalizer curve (or legacy graphic bands in dB); flat or null bypasses to the dry path. Ramped, so a change mid-song does not click. */
@@ -408,6 +419,10 @@ export class EngineOutput {
   /** The chain's analyser, once the chain exists; null for an engine that plays into another's graph. */
   analyser(): AnalyserNode | null {
     return this.chain?.analyser ?? null
+  }
+
+  outputLatencyMs(): number {
+    return this.chain?.outputLatencyMs() ?? 0
   }
 
   async setSink(sinkId: string, unavailable?: () => void): Promise<void> {

@@ -61,7 +61,14 @@ function useGuestPlayer(remote: JamRemote, { session, volume, timing }: Snapshot
     autoplayQueue: useHydratedQueue(tracks, session.autoplayQueue, version),
     history: empty, previous: empty,
   }
-  return { state, controls, timing, subscribeVisualizer: remote.subscribeVisualizer }
+  return {
+    state,
+    controls,
+    timing,
+    subscribeVisualizer: remote.subscribeVisualizer,
+    subscribeVisualizerSync: remote.subscribeVisualizerSync,
+    visualizerEnvelopeRequest: remote.visualizerEnvelopeRequest,
+  }
 }
 
 export type GuestPlayer = ReturnType<typeof useGuestPlayer>

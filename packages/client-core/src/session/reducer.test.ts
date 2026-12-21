@@ -1038,6 +1038,26 @@ describe('reduceSession', () => {
       const suggested = run(playing(1), { type: 'setAutoplayQueue', tracks: many(QUEUE_LIMIT + 5) })
       expect(suggested.autoplayQueue).toHaveLength(QUEUE_LIMIT)
       expect(currentTrack(suggested)).toBe(1)
+      expect(run(suggested, { type: 'appendAutoplayQueue', tracks: seeds(99) })).toBe(suggested)
+    })
+
+    it('appendAutoplayQueue appends suggestions while keeping existing entry ids and caps at QUEUE_LIMIT', () => {
+      const initial = run(playing(1), { type: 'setAutoplayQueue', tracks: seeds(50, 51) })
+      expect(run(initial, { type: 'appendAutoplayQueue', tracks: [] })).toBe(initial)
+      const head = initial.autoplayQueue
+      const appended = run(initial, { type: 'appendAutoplayQueue', tracks: seeds(52, 53) })
+      expect(appended.autoplayQueue.slice(0, 2)).toEqual(head)
+      expect(appended.autoplayQueue[0]).toBe(head[0])
+      expect(appended.autoplayQueue[1]).toBe(head[1])
+      expect(trackNumbers(appended.autoplayQueue)).toEqual([50, 51, 52, 53])
+      expect(appended.autoplayQueue.every(entry => entry.autoplay === true)).toBe(true)
+      const almostFull = run(playing(1), {
+        type: 'setAutoplayQueue',
+        tracks: Array.from({ length: QUEUE_LIMIT - 1 }, (_, index) => seed(index + 1)),
+      })
+      const topped = run(almostFull, { type: 'appendAutoplayQueue', tracks: seeds(9001, 9002) })
+      expect(topped.autoplayQueue).toHaveLength(QUEUE_LIMIT)
+      expect(topped.autoplayQueue.at(-1)?.trackId).toBe(track(9001))
     })
 
     it('clearQueue empties the songs queued by hand only; clearHistory the history', () => {

@@ -18,9 +18,9 @@ Each user has **one playback session** on the server—queue, current track and 
 
 Leave music playing on one device and open a visualizer in **Now Playing** on another. For example, you can watch on Apple TV while a [Squirmy speaker](./speaker.md#visualizers) plays through your stereo. Opening a visualizer keeps playback on the selected device.
 
-While a remote screen is watching, a compatible player sends 32 frequency levels and other sound measurements through the server about 25 times a second. Each update fits in 48 bytes before transport overhead. The server forwards these measurements to the watching screens and keeps no recording. The audio samples stay on the player.
+Instead of streaming live FFT frames over the network, the server computes a compact 50 Hz binary feature timeline (`<data>/visualizers/`, ~120–160 KB compressed per song, streamed progressively on first play and cached on disk) containing 32 frequency bands, onset transients, stereo width, and loudness levels—never raw audio. Watching screens interpolate that timeline locally at native 60 or 120 fps, locked to lightweight playhead sync beacons from the active player (accounting for output latency). This eliminates network transit latency and jitter, works even when the playing phone is locked or a browser tab is backgrounded, and falls back to live 25 Hz frames for older clients.
 
-The display buffers about 100 ms of updates to smooth out network delays. If the player can't send levels or the connection drops, the visualizer can still follow the session clock and use the song’s intro and outro timings when available. The live feed follows playback transfers and stops when playback pauses or the last viewer closes. A device playing separately stays out of this feed.
+If you listen through a Bluetooth speaker or HDMI receiver that adds unreported delay, open the visualizer artwork menu to adjust the per-device **Sync offset** (`−250 ms` to `+250 ms`). Sync beacons follow playback transfers and stop when playback pauses or the last viewer closes. A device playing separately stays out of this feed.
 
 ### Playing separately
 
@@ -45,7 +45,7 @@ Playing separately survives reloads and automatically rejoins after a week away.
 
 For guests on another network, set `PUBLIC_URL` to your public HTTPS address, forward `/jam/*` and `/api/v1/jam/*` through your [reverse proxy](./reverse-proxy.md), and exclude `/jam/` paths and the `X-Jam-Token` header from proxy logs.
 
-Guests can open **Show visualizer** in the browser remote. Removing a guest or ending the session also closes their visualizer stream. If the display lags or updates in bursts, disable response buffering for `/api/v1/jam/visualizer` on the reverse proxy. This route uses the same guest credential as the other remote controls.
+Guests can open **Show visualizer** in the browser remote. Guests receive the current song's feature timeline (`/api/v1/jam/visualizer/envelope`) and precision playhead updates (`/api/v1/jam/visualizer/sync`) without ever receiving raw audio or internal file IDs. Removing a guest or ending the session closes their stream immediately. If updates arrive in bursts behind a reverse proxy, disable response buffering for `/api/v1/jam/visualizer/sync` (and `/api/v1/jam/visualizer` for older clients). These routes use the same guest credential as the other remote controls.
 
 ### iOS App Clip
 

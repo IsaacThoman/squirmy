@@ -32,6 +32,8 @@ export interface BrowserEngine extends PlayerEngine {
    * play (the context is made then) and for an engine that plays into another's graph.
    */
   analyser?(): AnalyserNode | null
+  /** Hardware + Web Audio output latency in milliseconds, for subtracting from heard playhead beacons. */
+  outputLatencyMs?(): number
   /** Stops playback and releases the elements and the audio context. */
   dispose(): void
 }

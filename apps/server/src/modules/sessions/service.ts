@@ -22,7 +22,7 @@ import { resolveOne } from '../catalog/redirects.js'
 import { emitPlaybackWebhook } from '../integrations/playback.js'
 import { rememberDevice } from '../auth/service.js'
 import { suggestAutoplay } from '../radio/suggest.js'
-import { AUTOPLAY_BATCH, autoplayRequest } from './autoplay.js'
+import { AUTOPLAY_BATCH, AUTOPLAY_DISMISSED_LIMIT, autoplayRequest, playableAutoplayCount } from './autoplay.js'
 import { recordCollectionPlay } from './collection-plays.js'
 import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
@@ -810,29 +810,84 @@ function finish(record: SessionRecord, next: Session, now: number): void {
   afterChange(record)
 }
 
+/** Invalidates any in-flight autoplay request and resets dismissal/exhaustion state for a new queue. */
+function resetAutoplay(record: SessionRecord): void {
+  record.autoplayGeneration += 1
+  record.autoplayInFlight = null
+  record.autoplayExhaustedFor = null
+  record.autoplayDismissed.clear()
+}
+
+/** Keeps a track removed from `autoplayQueue` out of top-ups until a new queue starts. */
+function rememberDismissedAutoplay(record: SessionRecord, trackId: string): void {
+  record.autoplayDismissed.delete(trackId)
+  record.autoplayDismissed.add(trackId)
+  while (record.autoplayDismissed.size > AUTOPLAY_DISMISSED_LIMIT) {
+    const oldest = record.autoplayDismissed.values().next().value
+    if (oldest === undefined) break
+    record.autoplayDismissed.delete(oldest)
+  }
+}
+
 /**
- * Asks the radio module for suggestions whenever something plays with autoplay on and there
- * are none, from the start of a queue rather than its end, so a device can show what will
- * play after it (`autoplayRequest`). Asked at most once per current entry, so an empty answer
- * is not repeated. Refilling only an empty autoplay queue keeps the ids of entries a device
- * may have preloaded.
+ * Asks the radio module for suggestions whenever something plays with autoplay on and playable
+ * suggestions drop to `AUTOPLAY_LOW_WATER` or fewer, appending to the tail so preloaded head
+ * entries keep their ids. A short, empty or failed answer pauses further asks until `current`
+ * changes or a new queue starts, so a small library never loops.
  */
 function refillAutoplay(record: SessionRecord): void {
   if (stopping) return
   const { userId, session } = record
   const { current } = session
-  const request = autoplayRequest(session)
-  if (!request || !current || record.autoplayAskedFor === current.id) return
-  record.autoplayAskedFor = current.id
-  const { seeds, exclude } = request
-  trackBackground(suggestAutoplay({ userId, seeds, exclude, limit: AUTOPLAY_BATCH })
-    .then(tracks => serial(userId, () => {
-      const latest = recordOf(record.key)
-      // Only the latest ask's answer is used: one for a queue played over since would follow the new one.
-      if (stopping || !tracks.length || latest !== record || latest.autoplayAskedFor !== current.id || latest.session.current?.id !== current.id
-        || !latest.session.autoplay || latest.session.autoplayQueue.some(entry => entry.state !== 'failed' && !entry.blocked)) return
-      applyServer(latest, { type: 'setAutoplayQueue', tracks })
-    })))
+  if (!current || record.autoplayInFlight === record.autoplayGeneration || record.autoplayExhaustedFor === current.id) return
+  const request = autoplayRequest(session, record.autoplayDismissed)
+  if (!request) return
+  const generation = record.autoplayGeneration
+  record.autoplayInFlight = generation
+  const { seeds, exclude, limit, instantFirst } = request
+  const query = instantFirst
+    ? { userId, seeds, exclude, limit }
+    : { userId, seeds, exclude, limit, instantFirst: false }
+  trackBackground(suggestAutoplay(query)
+    .then(
+      tracks => serial(userId, () => {
+        const latest = recordOf(record.key)
+        if (latest === record && latest.autoplayInFlight === generation) latest.autoplayInFlight = null
+        // Only an answer for the current queue generation is used: one for a queue played over since is dropped.
+        if (stopping || latest !== record || latest.autoplayGeneration !== generation
+          || !latest.session.current || !latest.session.autoplay) return
+        const existing = new Set<string>([
+          latest.session.current.trackId,
+          ...latest.session.manual.map(entry => entry.trackId),
+          ...latest.session.queue.map(entry => entry.trackId),
+          ...latest.session.autoplayQueue.map(entry => entry.trackId),
+          ...latest.autoplayDismissed,
+        ])
+        const unique: QueueSeed[] = []
+        for (const track of tracks) {
+          if (existing.has(track.trackId)) continue
+          existing.add(track.trackId)
+          unique.push(track)
+        }
+        const needed = Math.max(0, AUTOPLAY_BATCH - playableAutoplayCount(latest.session.autoplayQueue))
+        const toAdd = unique.slice(0, needed)
+        const addedPlayable = toAdd.filter(track => !track.blocked).length
+        if (tracks.length < limit || (needed > 0 && addedPlayable === 0)) {
+          latest.autoplayExhaustedFor = latest.session.current.id
+        } else {
+          latest.autoplayExhaustedFor = null
+        }
+        if (toAdd.length > 0) applyServer(latest, { type: 'appendAutoplayQueue', tracks: toAdd })
+      }),
+      error => serial(userId, () => {
+        const latest = recordOf(record.key)
+        if (latest === record && latest.autoplayInFlight === generation) {
+          latest.autoplayInFlight = null
+          if (latest.session.current) latest.autoplayExhaustedFor = latest.session.current.id
+        }
+        throw error
+      }),
+    ))
 }
 
 /**
@@ -1059,7 +1114,8 @@ export function detach(userId: string, deviceId: string | null, socketId: string
       failedInARow: shared.failedInARow,
       skippedTracks: new Set(shared.skippedTracks),
       deferred: new Map(shared.deferred),
-      autoplayAskedFor: shared.autoplayAskedFor,
+      autoplayExhaustedFor: shared.autoplayExhaustedFor,
+      autoplayDismissed: new Set(shared.autoplayDismissed),
       unconfirmedReadyEntryId: shared.unconfirmedReadyEntryId,
       lastSeenAt: now,
     })
@@ -1154,7 +1210,10 @@ export function attach(userId: string, deviceId: string | null, socketId: string
       shared.skippedTracks = new Set(own.skippedTracks)
       shared.deferred = new Map(own.deferred)
       shared.attemptedTiers = cloneAttemptedTiers(own.attemptedTiers)
-      shared.autoplayAskedFor = own.autoplayAskedFor
+      shared.autoplayGeneration += 1
+      shared.autoplayInFlight = null
+      shared.autoplayExhaustedFor = own.autoplayExhaustedFor
+      shared.autoplayDismissed = new Set(own.autoplayDismissed)
       // The shared queue is replaced: its edits are no longer there to undo.
       shared.undo = []
       const brought = bringSession(shared.session, own.session, { now, commandId: newId(), deviceId: device.canPlay ? device.id : undefined })
@@ -1306,7 +1365,19 @@ async function applyCommand(
     record.attemptedTiers.clear()
   }
   // The queue the edits kept for undo were made to is gone.
-  if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) record.undo = []
+  if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) {
+    record.undo = []
+    resetAutoplay(record)
+  }
+  if (command.type === 'removeFromQueue' && next !== record.session) {
+    const removedAutoplay = record.session.autoplayQueue.find(entry => entry.id === command.entryId)
+    if (removedAutoplay) rememberDismissedAutoplay(record, removedAutoplay.trackId)
+  } else if (command.type === 'undo' && next !== record.session && next.autoplayQueue !== record.session.autoplayQueue) {
+    const had = new Set(record.session.autoplayQueue.map(entry => entry.id))
+    for (const entry of next.autoplayQueue) {
+      if (!had.has(entry.id)) record.autoplayDismissed.delete(entry.trackId)
+    }
+  }
   // A song started by name (its row, or an entry of the queue) is the one the listener wants. A
   // whole list started (a header's Play, Shuffle, a radio, or a client that does not say) moves
   // on past a first song that cannot be had.
@@ -1653,6 +1724,7 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
     record.failedInARow = 0
     record.skippedTracks.clear()
     record.undo = []
+    resetAutoplay(record)
     const change = commit(record, next)
     if (change) {
       broadcast(record, change)

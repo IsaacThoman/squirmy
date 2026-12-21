@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PlaybackDescriptor } from './playback.js'
-import { ServerEvent, SessionCommand, SessionHelloAck, SignalReport } from './session.js'
+import { ServerEvent, SessionCommand, SessionHelloAck, SignalReport, VisualizerSync } from './session.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -77,5 +77,16 @@ describe('moveInQueue', () => {
     expect(SessionCommand.safeParse({ type: 'moveInQueue', entryId: 'e1', toIndex: 0, toList: 'history' }).success).toBe(false)
     expect(SessionCommand.safeParse({ type: 'moveInQueue', entryId: 'e1', toIndex: 0, toList: 'playedInCycle' }).success).toBe(false)
     expect(SessionCommand.safeParse({ type: 'moveInQueue', entryId: 'e1', toIndex: -1, toList: 'manual' }).success).toBe(false)
+  })
+})
+
+describe('VisualizerSync', () => {
+  it('validates precision playhead beacons with optional fileId and crossfade', () => {
+    const sync = { entryId: 'e1', fileId: id, positionMs: 12_340, at: 1_700_000_000_000, rate: 1 }
+    expect(VisualizerSync.parse(sync)).toEqual(sync)
+    const withFade = { ...sync, crossfade: { fileId: id, positionMs: 180_000, mix: 0.4 } }
+    expect(VisualizerSync.parse(withFade)).toEqual(withFade)
+    expect(VisualizerSync.safeParse({ ...sync, rate: 3 }).success).toBe(false)
+    expect(VisualizerSync.safeParse({ ...sync, positionMs: -1 }).success).toBe(false)
   })
 })

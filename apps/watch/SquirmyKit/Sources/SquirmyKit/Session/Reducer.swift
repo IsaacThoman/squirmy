@@ -360,6 +360,16 @@ private func apply(_ s: Session, _ command: AnySessionCommand, _ context: Reduce
         return entry
       }
       return next
+    case .appendAutoplayQueue(let tracks):
+      let space = queueLimit - s.autoplayQueue.count
+      if tracks.isEmpty || space <= 0 { return s }
+      var next = s
+      next.autoplayQueue.append(contentsOf: tracks.prefix(space).map {
+        var entry = toEntry($0, context.nextId())
+        entry.autoplay = true
+        return entry
+      })
+      return next
     case .deviceLost(let deviceId):
       guard s.activeDeviceId == deviceId else { return s }
       var next = reanchor(s, now)
