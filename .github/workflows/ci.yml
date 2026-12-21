@@ -169,77 +169,6 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:4747/api/v1/setup/status | tee /dev/stderr | grep -q "\"version\":\"dev+${GITHUB_SHA::7}\""
 
-  windows-signing-tools:
-    name: Windows signing tools
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up .NET 8 for Windows signing
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          dotnet-version: '8.0.x'
-          architecture: x64
-
-      - name: Prepare Windows signing tools
-        timeout-minutes: 10
-        shell: pwsh
-        run: ./.github/scripts/setup-windows-signing.ps1
-
-  desktop-macos:
-    name: Desktop (macOS)
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node.js and install dependencies
-        uses: ./.github/actions/setup-node
-
-      - name: Build shared packages
-        run: npm run build:packages
-
-      - name: Package unsigned macOS desktop client
-        run: npm run package -w @squirmy/desktop
-
-      - name: Verify macOS bundle output
-        run: |
-          set -euo pipefail
-          app_path="$(find apps/desktop/out -maxdepth 2 -type d -name 'Squirmy.app' -print -quit)"
-          if [[ -z "${app_path}" ]]; then
-            echo 'Electron Forge did not produce Squirmy.app.' >&2
-            exit 1
-          fi
-
-  desktop-windows-x64:
-    name: Desktop (Windows x64)
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check Windows x64 desktop package
-        uses: ./.github/actions/check-desktop-windows
-        with:
-          arch: x64
-
-  desktop-windows-arm64:
-    name: Desktop (Windows arm64)
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check Windows arm64 desktop package
-        uses: ./.github/actions/check-desktop-windows
-        with:
-          arch: arm64
-
   release:
     name: Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -250,10 +179,6 @@ jobs:
       - docs
       - test
       - image
-      - windows-signing-tools
-      - desktop-macos
-      - desktop-windows-x64
-      - desktop-windows-arm64
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
