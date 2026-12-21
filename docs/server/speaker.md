@@ -99,7 +99,7 @@ At **Original** quality, the speaker plays original files directly for FLAC, ALA
 
 Select the speaker for playback, then open a [visualizer on another device](./playback.md#visualizers-on-other-devices). The speaker uses its existing connection to Squirmy. No additional ports or configuration are needed.
 
-The speaker measures the stereo samples queued for the sound card after software volume and normalization. It reads slightly ahead to compensate for buffering on the screen. The measurements leave the audio unchanged, including during bit-perfect playback. The speaker stops analyzing when the last remote visualizer closes.
+For modern screens, the speaker only sends lightweight playhead sync beacons from its sound card clock while the server supplies each track's feature timeline, leaving the audio pipeline completely untouched. When an older client connects without timeline support, the speaker falls back to measuring the stereo samples queued for the sound card (reading slightly ahead to offset receiver buffering) and stops analyzing as soon as the viewer closes.
 
 ## Troubleshooting
 

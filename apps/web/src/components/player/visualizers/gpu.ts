@@ -1,5 +1,5 @@
+import type { VisualizerMotion } from '@squirmy/client-core'
 import fragment from '../../../../../../packages/visualizers/visualizer.frag?raw'
-import type { AudioFrame } from '@/player/visualizer-audio'
 import { setSong, type Song } from './scene'
 
 const vertex = `#version 300 es
@@ -45,17 +45,20 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       canvas.height = u[1] = height
       gl.viewport(0, 0, width, height)
     },
-    draw(dim: number, position: number, song: Song, data: AudioFrame) {
+    draw(dim: number, position: number, song: Song, motion: VisualizerMotion) {
       u[2] = position / 1000
       u[3] = dim
       setSong(u, song, position)
-      u[20] = data.sub
-      u[21] = data.bass
-      u[22] = data.mid
-      u[23] = data.high
-      u[24] = data.onset
-      u[25] = data.centroid
-      u[26] = data.vocal
+      u[20] = motion.sub
+      u[21] = motion.bass
+      u[22] = motion.mid
+      u[23] = motion.high
+      u[24] = motion.onset
+      u[25] = motion.centroid
+      u[26] = motion.vocal
+      u[29] = motion.width
+      u[30] = motion.beatPulse
+      u[31] = motion.flowPhase
       gl.uniform4fv(uniforms, u)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     },

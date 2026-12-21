@@ -589,7 +589,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
       const android = engine.androidNowPlaying;
       android?.attachMediaSession(account);
-      const stopVisualizer = socket ? offerVisualizer(socket, NativeAudio, engine) : undefined;
+      const stopVisualizer = socket ? offerVisualizer(socket, NativeAudio, engine, {
+        serverNow: () => client.serverNow(),
+        getRate: () => client.getSnapshot().session.rate ?? 1,
+        getFileId: () => client.getSnapshot().signal?.fileId,
+        resyncClock: () => client.resyncClock(),
+        subscribeEngine: listener => engine.subscribe(() => listener()),
+      }) : undefined;
       client.start();
       if (saved && !live.current.offline) refreshCurrent();
       const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
@@ -1057,6 +1063,7 @@ export function useSessionRuntime() {
     snapshot: () => runtime.client.getSnapshot(),
     subscribe: (listener: () => void) => runtime.client.subscribe(listener),
     positionMs: () => runtime.seeks.position(),
+    serverNow: () => runtime.client.serverNow(),
     settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
   }, [runtime]);
 }

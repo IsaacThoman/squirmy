@@ -1,5 +1,5 @@
 import { ApiError, createInitialSession, newlyReady, positionAt, randomSeed, reduceParsedSession, TrackStore } from '@squirmy/client-core'
-import type { VisualizerListener } from '@squirmy/client-core/socket'
+import type { VisualizerListener, VisualizerSyncListener } from '@squirmy/client-core/socket'
 import { COMMAND_TRACK_LIMIT } from '@squirmy/contracts/runtime'
 import type { JamCommand, JamCommandRequest, JamJoined, JamSnapshot, QueueEntry, QueueMoveList, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { QueryClient } from '@tanstack/react-query'
@@ -10,7 +10,7 @@ import { LibraryFailures, type LibraryTarget } from '@/player/library-context'
 import { PositionClock } from '@/player/player-context'
 import { seedOf } from '@/player/queue-items'
 import { STATUS_ERROR_MS, STATUS_UNDO_MS, StatusLine } from '@/player/status'
-import { guestVisualizer } from './visualizer'
+import { guestVisualizer, guestVisualizerRequest, guestVisualizerSync } from './visualizer'
 import { exitReason, guestApi, type Exit, type LibraryEditor } from './api'
 
 // Availability is already limited to what the host may play, including 'on_demand'.
@@ -55,6 +55,8 @@ export class JamRemote {
   readonly api: ReturnType<typeof guestApi>
   readonly participantId: string
   readonly subscribeVisualizer: (listener: VisualizerListener) => () => void
+  readonly subscribeVisualizerSync: (listener: VisualizerSyncListener) => () => void
+  readonly visualizerEnvelopeRequest: () => { url: string; init: RequestInit }
   readonly tracks: TrackStore
   readonly queries = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })
   readonly libraryFailures = new LibraryFailures()
@@ -80,6 +82,8 @@ export class JamRemote {
   constructor(token: string, joined: JamJoined, onExit: (reason: Exit) => void) {
     this.api = guestApi(token, joined.guestToken)
     this.subscribeVisualizer = listener => guestVisualizer(joined.guestToken, listener)
+    this.subscribeVisualizerSync = listener => guestVisualizerSync(joined.guestToken, listener)
+    this.visualizerEnvelopeRequest = () => guestVisualizerRequest(joined.guestToken)
     this.participantId = joined.participantId
     this.onExit = onExit
     this.last = checkpoint(joined.snapshot)

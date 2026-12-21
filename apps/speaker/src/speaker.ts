@@ -102,7 +102,34 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
   }
 
   const cleanup: (() => void)[] = []
-  cleanup.push(publishVisualizer(socket, (send, entryId) => engine.observeVisualizer(entryId, send)))
+  cleanup.push(publishVisualizer(socket, {
+    sync: (send, entryId) => {
+      const emit = () => {
+        const status = engine.getStatus()
+        if (status.entryId !== entryId || status.state !== 'playing') return
+        const snap = client.getSnapshot()
+        send({
+          entryId,
+          fileId: snap.signal?.fileId,
+          positionMs: status.positionMs,
+          at: client.serverNow(),
+          rate: snap.session.rate ?? 1,
+        })
+      }
+      emit()
+      const unsub = engine.subscribe(() => emit())
+      const beacon = setInterval(emit, 1500)
+      beacon.unref()
+      const resync = setInterval(() => client.resyncClock(), 60_000)
+      resync.unref()
+      return () => {
+        unsub()
+        clearInterval(beacon)
+        clearInterval(resync)
+      }
+    },
+    frames: (send, entryId) => engine.observeVisualizer(entryId, send),
+  }))
   cleanup.push(engine.subscribe(event => {
     if (event.type === 'error') {
       onLog(`Could not play entry ${event.entryId}: ${event.message}`)

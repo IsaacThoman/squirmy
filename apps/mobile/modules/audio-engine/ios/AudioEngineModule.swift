@@ -72,6 +72,13 @@ struct EqualizerRecord: Record {
   }
 }
 
+/// Precision playhead anchor for remote envelope visualizers.
+struct RemoteSyncRecord: Record {
+  @Field var positionMs: Double = 0
+  @Field var anchorMs: Double = 0
+  @Field var rate: Double = 0
+}
+
 /**
  * The native engine for JavaScript (`NativeEngine`): commands go to the process's one engine
  * and its events come back as `status`, `ended`, `error`, `interrupted`, `resumed` and `log`.
@@ -106,6 +113,10 @@ public class AudioEngineModule: Module {
       return SharedEngine.shared.spectrum.visualizerFrame(at: ProcessInfo.processInfo.systemUptime)?.summary
     }
     Function("setRemoteVisualizer") { (values: [Double]?) in RemoteVisualizer.shared.set(values) }
+    Function("setRemoteEnvelope") { (bytes: Data?) in RemoteVisualizer.shared.setEnvelope(bytes) }
+    Function("setRemoteSync") { (sync: RemoteSyncRecord?) in
+      RemoteVisualizer.shared.setSync(sync.map { (positionMs: $0.positionMs, anchorMs: $0.anchorMs, rate: $0.rate) })
+    }
 
     Events("status", "ended", "error", "interrupted", "resumed", "log", "cacheComplete", "cacheDropped")
 
@@ -128,6 +139,8 @@ public class AudioEngineModule: Module {
     OnDestroy {
       self.publish(false)
       RemoteVisualizer.shared.set(nil)
+      RemoteVisualizer.shared.setEnvelope(nil)
+      RemoteVisualizer.shared.setSync(nil)
       if let listener = self.listener { SharedEngine.shared.removeListener(listener) }
     }
 

@@ -74,6 +74,10 @@ export type SquirmyAudio = {
   /** 32 normalized bands, bass, mid, high, onset, L/R RMS, width and centroid. Never sends PCM. */
   readVisualizer?(): number[] | null;
   setRemoteVisualizer?(values: number[] | null): void;
+  /** Binary `SVIS` v1 feature timeline for zero-latency native 60/120 fps remote playback. */
+  setRemoteEnvelope?(bytes: Uint8Array | null): void;
+  /** Precision heard-position anchor for the remote envelope timeline (local epoch ms). */
+  setRemoteSync?(sync: { positionMs: number; anchorMs: number; rate: number } | null): void;
   /** Android drops the system browser's local snapshot when the signed-in account leaves. */
   forgetMediaSession?(): void;
   startMediaResumeTask?(): void;
@@ -189,6 +193,10 @@ export type VisualizerProps = {
   energy?: number;
   introEndMs?: number;
   outroStartMs?: number;
+  bpm?: number;
+  beatOffsetMs?: number;
+  /** Per-device sync trim in ms (-250..+250) applied on top of remote playhead beacons. */
+  syncOffsetMs?: number;
 };
 
 type VisualizerViewProps = Pick<VisualizerProps, 'style'> & { scene: Omit<VisualizerProps, 'style'> };

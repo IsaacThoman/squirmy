@@ -392,6 +392,10 @@ export class MseEngine implements BrowserEngine {
     return this.output.analyser()
   }
 
+  outputLatencyMs(): number {
+    return this.output.outputLatencyMs()
+  }
+
   setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void {
     this.output.setEqualizer(gains, preamp)
   }

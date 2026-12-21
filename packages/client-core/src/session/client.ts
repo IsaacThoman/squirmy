@@ -1105,6 +1105,15 @@ export class SessionClient {
     this.setConnection('offline')
   }
 
+  /**
+   * Re-measures clock offset against the server (3 round trips, keeping the lowest RTT)
+   * so long playback sessions do not accumulate local crystal drift.
+   */
+  resyncClock(): void {
+    if (this.connection !== 'online') return
+    this.syncClockBurst(this.attempt, 3, Infinity)
+  }
+
   /** Takes `remaining` more samples, one after another. */
   private syncClock(attempt: number, remaining: number): void {
     if (remaining <= 0) return
@@ -1112,6 +1121,24 @@ export class SessionClient {
       if (attempt !== this.attempt || !reply) return
       this.addClockSample(reply.clientTime, reply.serverTime, this.now())
       this.syncClock(attempt, remaining - 1)
+    })
+  }
+
+  private syncClockBurst(attempt: number, remaining: number, burstBestRtt: number): void {
+    if (remaining <= 0) return
+    this.transport.request('time:sync', this.now(), REQUEST_TIMEOUT_MS, (_error, reply) => {
+      if (attempt !== this.attempt || !reply) return
+      const receivedAt = this.now()
+      const rtt = receivedAt - reply.clientTime
+      let nextBest = burstBestRtt
+      if (rtt >= 0 && rtt < nextBest) {
+        nextBest = rtt
+        this.bestRtt = rtt
+        this.offset = reply.serverTime - (reply.clientTime + rtt / 2)
+        this.clockMark = this.steadyNow ? { local: receivedAt, steady: this.steadyNow() } : null
+        this.clockSettling = false
+      }
+      this.syncClockBurst(attempt, remaining - 1, nextBest)
     })
   }
 
@@ -2123,7 +2150,7 @@ function shallowEqual<T extends object>(a: T, b: T): boolean {
 
 function sameSignalPath(a: SignalPath, b: SignalPath): boolean {
   if (a === b) return true
-  if (a.deviceId !== b.deviceId || a.entryId !== b.entryId || a.trackId !== b.trackId) return false
+  if (a.deviceId !== b.deviceId || a.entryId !== b.entryId || a.trackId !== b.trackId || a.fileId !== b.fileId) return false
   const ta = a.timing
   const tb = b.timing
   if (ta !== tb && (
