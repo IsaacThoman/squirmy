@@ -30,8 +30,7 @@ import { useNowPlayingView } from './viewSetting';
  */
 export function NowPlayingScreen() {
   const { current } = usePlaybackState();
-  // The sidebar opens over it as over any tab; it has no pill, as the system's has none here.
-  return <TabRoot pill={false}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
+  return <TabRoot>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
 }
 
 function Playing() {

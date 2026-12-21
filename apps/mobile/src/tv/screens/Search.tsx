@@ -94,12 +94,16 @@ export function SearchScreen() {
   const firstResult = useRef<FocusView>(null);
   const filters = useRef<FocusView>(null);
   const onScreen = useIsFocused();
-  const resultsOffset = fieldBottom - (showResults ? queryHeight : 48);
+  const resultsOffset = fieldBottom - (showResults ? queryHeight : tv.top);
   const focusTop = useCallback(() => {
     resultFocus.current = null;
     setFolded(false);
     focusAfterScroll(keyboard);
   }, []);
+  const returnToKeyboard = useCallback(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    focusTop();
+  }, [focusTop]);
   const onScroll = useTabScroll(listRef, true, focusTop);
   const changeQuery = (text: string) => {
     setQuery(text);
@@ -141,8 +145,7 @@ export function SearchScreen() {
       case 'clear': return <TVFocusGuideView autoFocus style={styles.clear}>
         <Button label="Clear all" accessibilityLabel="Clear all recently viewed" onPress={() => {
           recents.clear();
-          listRef.current?.scrollToOffset({ offset: 0, animated: false });
-          focusTop();
+          returnToKeyboard();
         }} />
       </TVFocusGuideView>;
       case 'results': return <View ref={row.first ? firstResult : undefined} collapsable={false} style={[styles.row, stale && styles.stale]}>
@@ -152,7 +155,7 @@ export function SearchScreen() {
         {row.names.map((name, index) => <GenreTile key={name} name={name} artwork={covers[row.start + index]} fallback={genreColors[(row.start + index) % genreColors.length]!} />)}
       </View>;
     }
-  }, [covers, focusTop, recents.add, recents.clear, stale]);
+  }, [covers, recents.add, recents.clear, returnToKeyboard, stale]);
 
   const header = <View>
     <SidebarPill hidden={folded} />
@@ -183,6 +186,10 @@ export function SearchScreen() {
       {folded && <View pointerEvents="none" style={styles.query}>
         {showResults ? <Text style={type.title3} numberOfLines={1}>{`Results for “${term}”`}</Text> : null}
       </View>}
+      {/* The keyboard can be entirely outside the viewport. Leave a focus target
+          above the first row so Up unfolds the field before requesting native focus. */}
+      {folded && <Focusable accessibilityLabel="Return to search" remember={false} shadow={false} scale={1}
+        style={styles.keyboardReturn} onFocus={returnToKeyboard} onPress={returnToKeyboard}>{null}</Focusable>}
     </View>
     {showResults && <View ref={filters} collapsable={false} style={styles.filters}>
       {searchFilters.map(option => <FilterChip key={option} label={searchFilterLabels[option]} selected={filter === option} onSelect={() => setFilter(option)} />)}
@@ -425,6 +432,7 @@ const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   list: { overflow: 'visible' },
   content: { paddingBottom: 120 },
+  keyboardReturn: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 52 },
   query: { ...StyleSheet.absoluteFill, backgroundColor: colors.background,
     alignItems: 'center', justifyContent: 'flex-end', paddingHorizontal: tv.gutter, paddingBottom: 12 },
   clear: { alignItems: 'flex-start', marginHorizontal: tv.gutter },

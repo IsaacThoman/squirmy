@@ -252,6 +252,16 @@ describe('Sidebar', () => {
     expect(mocks.focusFirst).not.toHaveBeenCalled();
   });
 
+  it.each([['settings', 'Settings'], ['now-playing', 'Now Playing']])('opens %s on swipe focus before any key event', (route, label) => {
+    mocks.segments = ['(tabs)', route];
+    const view = render(<SidebarProvider><TabRoot>{null}</TabRoot></SidebarProvider>);
+    vi.advanceTimersByTime(1);
+    focusClock.last = Date.now();
+    focusMemory.last = { requestTVFocus: vi.fn() };
+    act(() => { view.getByRole('button', { name: label + ', open the sidebar' }).focus(); });
+    expect(view.getByRole('button', { name: label })).toBeTruthy();
+  });
+
   it('keeps the keyboard focus timestamp when Search unfolds', () => {
     mocks.segments = ['(tabs)', '(search)'];
     const tab = (hidden: boolean) => createElement(SidebarProvider, null, createElement(SidebarPill, { hidden }), createElement(SidebarPanel));
@@ -260,7 +270,7 @@ describe('Sidebar', () => {
     focusClock.last = Date.now();
     focusMemory.last = { requestTVFocus: vi.fn() };
     view.rerender(tab(false));
-    act(() => { mocks.fireRemote('up'); view.getByRole('button', { name: 'Search, open the sidebar' }).focus(); });
+    act(() => { view.getByRole('button', { name: 'Search, open the sidebar' }).focus(); });
     expect(view.getByRole('button', { name: 'Search' })).toBeTruthy();
   });
 

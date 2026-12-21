@@ -30,8 +30,6 @@ type SidebarActions = {
   setOpen: (open: boolean) => void;
 };
 
-type NavTimes = { up: number; left: number };
-
 const navGraceMs = 600;
 
 type Chrome = SidebarActions & {
@@ -39,8 +37,8 @@ type Chrome = SidebarActions & {
   isOpen: boolean;
   /** The sidebar has just closed: the pill takes no focus for a moment, so focus goes on into the page. */
   settling: boolean;
-  /** Timestamps of the last remote directional presses that may open the sidebar. */
-  lastNav: { current: NavTimes };
+  /** The invisible left edge needs a deliberate move to distinguish it from layout changes. */
+  lastLeft: { current: number };
 };
 
 const ChromeContext = createContext<Chrome | null>(null);
@@ -95,12 +93,9 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   const [settling, setSettling] = useState(false);
   const wasOpen = useRef(false);
   const scrollToTop = useRef<(() => void) | null>(null);
-  const lastNav = useRef<NavTimes>({ up: 0, left: 0 });
-  // Only open the sidebar on pill/edge focus after an actual directional key press so background
-  // refetches or layout updates on launch can never pop the sidebar open on their own.
-  useTVEventHandler(event => {
-    if (event.eventType === 'up') lastNav.current.up = Date.now();
-    else if (event.eventType === 'left') lastNav.current.left = Date.now();
+  const lastLeft = useRef(0);
+  useTVEventHandler(({ eventType }) => {
+    if (eventType === 'left' || eventType === 'swipeLeft') lastLeft.current = Date.now();
   });
   useEffect(() => {
     if (isOpen) {
@@ -156,7 +151,7 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
     setMenuOwner,
     setOpen,
   }), []);
-  const chrome = useMemo<Chrome>(() => ({ ...actions, isOpen, settling, lastNav }), [actions, isOpen, settling]);
+  const chrome = useMemo<Chrome>(() => ({ ...actions, isOpen, settling, lastLeft }), [actions, isOpen, settling]);
   return <ActionsContext.Provider value={actions}>
     <ChromeContext.Provider value={chrome}>{children}</ChromeContext.Provider>
   </ActionsContext.Provider>;
@@ -164,8 +159,7 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
 
 /**
  * A tab's first screen: its content, the sidebar's pill at the top left (`pill={false}` for a
- * screen that places it itself, such as a page that scrolls it away, or has none, like Now
- * Playing), and the sidebar's panel over it while open.
+ * screen that places it itself, such as a page that scrolls it away), and the sidebar's panel over it while open.
  */
 export function TabRoot({ children, pill = true }: { children: ReactNode; pill?: boolean }) {
   return <View style={styles.root}>
@@ -176,7 +170,7 @@ export function TabRoot({ children, pill = true }: { children: ReactNode; pill?:
 }
 
 /** Ignore UIKit's initial focus, background refetches, and focus left over from the previous tab. */
-function useSidebarEntry(edge: 'up' | 'left' | 'both') {
+function useSidebarEntry(edge: 'pill' | 'left') {
   const chrome = useSidebarChrome();
   const onScreen = useIsFocused();
   const shownAt = useRef(Infinity);
@@ -187,12 +181,9 @@ function useSidebarEntry(edge: 'up' | 'left' | 'both') {
   const enabled = Boolean(onScreen && chrome && !chrome.isOpen && !chrome.settling);
   const openOnFocus = () => {
     if (!enabled || !(focusClock.previous > shownAt.current) || !focusMemory.last) return false;
-    const now = Date.now();
-    const nav = chrome!.lastNav.current;
-    const recentUp = now - nav.up < navGraceMs;
-    const recentLeft = now - nav.left < navGraceMs;
-    const deliberate = edge === 'left' ? recentLeft : edge === 'up' ? recentUp : recentUp || recentLeft;
-    if (!deliberate) return false;
+    // A touch swipe can move focus before (or without) a remote key event. Reaching
+    // the visible pill from content is enough, even on the first swipe.
+    if (edge === 'left' && Date.now() - chrome!.lastLeft.current >= navGraceMs) return false;
     chrome?.setOpen(true);
     return true;
   };
@@ -216,7 +207,7 @@ export function SidebarEdgeTrigger({ hidden = false }: { hidden?: boolean }) {
  * so it scrolls away with the page as the system's does.
  */
 export function SidebarPill({ hidden = false, fixed = false }: { hidden?: boolean; fixed?: boolean }) {
-  const { chrome, enabled, openOnFocus } = useSidebarEntry(fixed ? 'both' : 'up');
+  const { chrome, enabled, openOnFocus } = useSidebarEntry('pill');
   const { tab } = useCurrentSidebarTab();
   const [pill, setPill] = useState<ComponentRef<typeof Pressable> | null>(null);
   const [pillFocused, setPillFocused] = useState(false);
