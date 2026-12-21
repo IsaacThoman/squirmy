@@ -29,7 +29,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   const centered = display.artwork === 'center'
   const { pane, lyrics, queue, toggle, tv } = useStagePane(true, centered, 'art')
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || pickerOpen)
+  const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || pickerOpen)
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => root.current?.focus({ preventScroll: true }), [])
   useEffect(() => { if (idle) closeTooltips() }, [idle])
@@ -66,13 +66,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
     <div
       ref={root} tabIndex={-1} aria-label="Full screen player"
       data-lean-back="" data-idle={idle || undefined} data-no-cover={display.artwork === 'hidden' || undefined}
-      onKeyDownCapture={event => {
-        wake()
-        if (idle && (event.key === 'Enter' || event.key === ' ') && (event.target as Element).closest('.now-playing-toolbar, .now-playing-controls')) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      }}
+      onKeyDownCapture={onKeyDownCapture}
       onKeyDown={onKeyDown} style={onVisuals}
       className="absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none"
     >

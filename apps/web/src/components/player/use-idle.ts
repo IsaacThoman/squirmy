@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEventHandler } from 'react'
 
 /** With nothing moved or pressed for this long while music plays, lean-back mode's controls and the pointer fade away, in ms. */
 export const LEAN_BACK_IDLE_MS = 3500
 
 /**
  * Whether the viewer has left the screen alone for `ms`: no pointer moved, no tap, no wheel, and
- * no key (call `wake` from a key handler). Keep the controls while paused or choosing a mode.
+ * no key. Keep the controls while paused or choosing a mode.
  */
-export function useIdle(ms: number, hold: boolean): [idle: boolean, wake: () => void] {
+export function useIdle(ms: number, hold: boolean): [idle: boolean, onKeyDownCapture: KeyboardEventHandler<HTMLDivElement>] {
   const [idle, setIdle] = useState(false)
   if (hold && idle) setIdle(false)
   const timer = useRef<number | undefined>(undefined)
@@ -26,5 +26,14 @@ export function useIdle(ms: number, hold: boolean): [idle: boolean, wake: () => 
       for (const event of events) window.removeEventListener(event, wake)
     }
   }, [hold, ms, wake])
-  return [idle && !hold, wake]
+  const onKeyDownCapture: KeyboardEventHandler<HTMLDivElement> = event => {
+    wake()
+    // The first press on a faded control reveals it without changing playback.
+    if (!idle || hold || (event.key !== 'Enter' && event.key !== ' ')) return
+    if ((event.target as Element).closest('.now-playing-toolbar, .now-playing-controls, .now-playing-track > button, .queue-toolbar > button, .now-playing-queue [role="switch"]')) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }
+  return [idle && !hold, onKeyDownCapture]
 }

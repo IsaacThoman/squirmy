@@ -107,7 +107,7 @@
   }
 
   .now-playing-queue [data-radix-scroll-area-viewport] {
-    mask-image: linear-gradient(black calc(100% - 0.625rem), transparent);
+    mask-image: linear-gradient(black calc(100% - 0.625rem), transparent), linear-gradient(to right, black 3rem, transparent 3rem);
   }
 
   .now-playing-stage[data-pane='queue'] {
@@ -278,6 +278,7 @@
 /* The desktop stage stays mounted. Fading the chrome must not move the active lyric. */
 [data-lean-back] .now-playing-toolbar,
 [data-lean-back] .now-playing-playback,
+[data-lean-back] .now-playing-queue :is(.queue-toolbar > button, [role="switch"]),
 [data-lean-back] .now-playing-track,
 [data-lean-back] .now-playing-track > button,
 [data-lean-back] .now-playing-shade {
@@ -290,6 +291,7 @@
 
 [data-lean-back][data-idle] .now-playing-toolbar,
 [data-lean-back][data-idle] .now-playing-playback,
+[data-lean-back][data-idle] .now-playing-queue :is(.queue-toolbar > button, [role="switch"]),
 [data-lean-back][data-idle] .now-playing-track > button,
 [data-lean-back][data-idle][data-no-cover] .now-playing-track,
 [data-lean-back][data-idle][data-no-cover] .now-playing-shade {
@@ -298,13 +300,17 @@
 }
 
 @media (width >= 64rem) and (height >= 40rem) {
+  [data-lean-back] {
+    --tv-zoom: clamp(1, min(calc(100vw / 1200px), calc(100vh / 800px)), 1.6);
+  }
+
   [data-lean-back] .now-playing-controls {
     max-width: min(86vw, 70rem);
   }
 
   [data-lean-back] .now-playing-toolbar,
   [data-lean-back] .now-playing-controls {
-    zoom: clamp(1, min(calc(100vw / 1200px), calc(100vh / 800px)), 1.6);
+    zoom: var(--tv-zoom);
   }
 
   [data-lean-back] .now-playing-stage {
@@ -384,7 +390,10 @@
   }
 
   [data-lean-back] .now-playing-queue [data-radix-scroll-area-viewport] {
-    mask-image: linear-gradient(black calc(100% - var(--queue-row) * 0.6), transparent);
+    /* Fade clipped text, keeping the artwork column fully opaque. */
+    --cover-edge: calc(0.5rem + var(--queue-row) * 0.73);
+    mask-image: linear-gradient(black calc(100% - var(--queue-row) * 0.6), transparent),
+      linear-gradient(to right, black var(--cover-edge), transparent var(--cover-edge));
   }
 
   [data-lean-back] .now-playing-queue [data-drop-target] {
@@ -408,6 +417,33 @@
   [data-lean-back] .now-playing-queue button > svg {
     width: calc(var(--queue-row) * 0.24);
     height: calc(var(--queue-row) * 0.24);
+  }
+
+  /* Extend the synced scroller equally in both directions so scrollIntoView
+     keeps its center. Only the mask moves as the toolbar and transport fade. */
+  [data-lean-back] .now-playing-stage[data-pane='lyrics'] .now-playing-details {
+    overflow: clip visible;
+  }
+
+  [data-lean-back] .now-playing-stage[data-pane='lyrics'] .now-playing-lyrics:has(.lyrics-follow) {
+    overflow: visible;
+  }
+
+  [data-lean-back] .now-playing-stage[data-pane='lyrics'] .lyrics-follow {
+    margin-block: -40vh;
+    scroll-padding-block: 40vh;
+    clip-path: inset(40vh 0);
+    mask-size: 100% calc(100% - 80vh);
+    mask-position: 0 40vh;
+    mask-repeat: no-repeat;
+    transition: mask-size 350ms ease, mask-position 350ms ease, clip-path 350ms ease;
+  }
+
+  [data-lean-back][data-idle] .now-playing-stage[data-pane='lyrics'] .lyrics-follow {
+    clip-path: inset(0);
+    mask-size: 100% 100vh;
+    mask-position: 0 calc(40vh - 3.5rem * var(--tv-zoom) - 1rem);
+    pointer-events: none;
   }
 
   [data-lean-back] .now-playing-lyrics [role='option'] {

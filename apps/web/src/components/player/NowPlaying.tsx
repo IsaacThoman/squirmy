@@ -128,7 +128,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const { state, controls } = player
   const root = useRef<HTMLDivElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !leanBack || !state.playing || pickerOpen)
+  const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !leanBack || !state.playing || pickerOpen)
   useLayoutEffect(() => {
     if (leanBack) root.current?.focus({ preventScroll: true })
   }, [leanBack])
@@ -211,13 +211,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       data-no-cover={display.artwork === 'hidden' || undefined}
       className="now-playing-surface flex min-h-0 flex-1 flex-col text-foreground outline-none" style={onArtwork}
       onKeyDown={leanBack ? onKeyDown : undefined}
-      onKeyDownCapture={leanBack ? event => {
-        wake()
-        if (idle && (event.key === 'Enter' || event.key === ' ') && (event.target as Element).closest('.now-playing-toolbar, .now-playing-controls')) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      } : undefined}
+      onKeyDownCapture={leanBack ? onKeyDownCapture : undefined}
     >
       <div aria-hidden className="absolute inset-0 bg-background">
         {visual
