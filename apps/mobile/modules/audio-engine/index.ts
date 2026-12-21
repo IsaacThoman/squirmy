@@ -1,7 +1,7 @@
 import { requireNativeView, requireOptionalNativeModule, type EventSubscription } from 'expo';
 import type { EngineState } from '@squirmy/client-core';
 import { createElement, type ComponentType } from 'react';
-import type { ColorValue, StyleProp, ViewStyle } from 'react-native';
+import { Platform, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 
 /** The exact numbers of a delivered stream, from the playback descriptor. */
 export type NativeGapless = { sampleRate: number; primingFrames: number; frames: number };
@@ -205,6 +205,8 @@ let visualizer: ComponentType<VisualizerProps> | null | undefined;
 
 /** The player sends a clock anchor and palette. The GPU view reads the local meter on its own. */
 export function nativeVisualizer(): ComponentType<VisualizerProps> | null {
+  // Only Apple TV offers Liquid. Phones can still supply levels to a remote viewer.
+  if (!Platform.isTV) return null;
   if (visualizer === undefined) {
     try {
       if (!NativeAudio?.readVisualizer) return null;
