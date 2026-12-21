@@ -150,7 +150,7 @@ function Section({ section }: { section: TrackInfoSection }) {
 
 /** What reaches the device, as a format pill under Now Playing's titles: "FLAC", "AAC 256kbps". */
 export function QualityBadge({ signal }: { signal: SignalPath | null }) {
-  return <FormatPill format={streamFormat(signal)} style={styles.badge} />;
+  return <FormatPill format={streamFormat(signal)} />;
 }
 
 const styles = StyleSheet.create({
@@ -186,5 +186,4 @@ const styles = StyleSheet.create({
   versionsNote: { ...type.footnote, color: colors.secondary, marginTop: 10 },
   failure: { color: colors.danger },
   done: { marginTop: 24, alignSelf: 'flex-start' },
-  badge: { marginTop: 12 },
 });

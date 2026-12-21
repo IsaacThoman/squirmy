@@ -51,7 +51,7 @@ In **Now Playing**, click the waveform or press **V** to toggle **Liquid**. It u
 
 Press **F** for a larger version of the same layout. On wide screens, the title and artist sit directly below centered artwork and the queue scales up for TV viewing. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
 
-Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. To see lyrics and the queue side by side, select **Compact** or **Hidden** on a wide screen and turn on both panes. On smaller screens, the buttons switch between panes.
+Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. Choosing the other pane replaces the first. Select the active pane again to close it.
 
 Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote, and use **Sync offset** in the artwork menu if a Bluetooth speaker or receiver adds extra audio delay.
 

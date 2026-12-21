@@ -80,6 +80,21 @@ public class TVMenuModule: Module {
       }
     }
 
+    View(TVPlayerView.self) {
+      Events("onCommand")
+      Prop("items") { (view: TVPlayerView, items: [PlayerItem]) in view.update(items) }
+      Prop("timer") { (view: TVPlayerView, timer: String?) in view.timer.text = timer }
+    }
+
+    View(TVTimelineView.self) {
+      Prop("progress") { (view: TVTimelineView, value: Double) in view.progress = value }
+      Prop("elapsed") { (view: TVTimelineView, value: String) in view.elapsed.text = value }
+      Prop("remaining") { (view: TVTimelineView, value: String) in view.remaining.text = value }
+      Prop("active") { (view: TVTimelineView, value: Bool) in view.active = value }
+      Prop("preview") { (view: TVTimelineView, value: Bool) in view.preview = value }
+      OnViewDidUpdateProps { (view: TVTimelineView) in view.setNeedsLayout() }
+    }
+
     View(TVButtonView.self) {
       // Avoid `onPress`: react-native-tvos registers `topPress` as a bubbling event on every view.
       Events("onButtonPress", "onAction")
@@ -242,7 +257,7 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
   }
 }
 
-private final class TrackedMenuButton: UIButton {
+final class TrackedMenuButton: UIButton {
   private(set) var isMenuOpen = false
   var onMenuDidClose: (() -> Void)?
 

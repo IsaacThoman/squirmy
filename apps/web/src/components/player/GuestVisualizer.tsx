@@ -27,7 +27,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const centered = display.artwork === 'center'
-  const { pane, lyrics, queue, toggle, tv } = useStagePane(true, centered, 'art')
+  const { pane, lyrics, queue, toggle, tv } = useStagePane(true, 'art')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !state.playing || pickerOpen)
   const root = useRef<HTMLDivElement>(null)
@@ -53,7 +53,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   const caption = centered && tv
   const trackInfo = (
     <div className="now-playing-track mb-4 flex items-center gap-3">
-      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg" />}
+      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-cover-sm" />}
       <div className="min-w-0">
         <h2 dir="auto" className="truncate text-2xl font-semibold">{item?.track.title}</h2>
         <p dir="auto" className="truncate text-muted-foreground">{item?.track.artistCredit}</p>
@@ -65,6 +65,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
     <div
       ref={root} tabIndex={-1} aria-label="Full screen player"
       data-lean-back="" data-idle={idle || undefined} data-no-cover={display.artwork === 'hidden' || undefined}
+      data-compact-cover={display.artwork === 'corner' || undefined}
       onKeyDownCapture={onKeyDownCapture}
       onKeyDown={onKeyDown} style={onVisuals}
       className="absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none"

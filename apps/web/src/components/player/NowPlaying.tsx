@@ -155,7 +155,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const { resolved } = useAppearance()
   const visual = display.enabled
   const centered = display.artwork === 'center'
-  const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, centered, desktopPane, onPaneChange)
+  const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, desktopPane, onPaneChange)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()
@@ -189,7 +189,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       {centered && <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">
         <Cover artwork={artwork} size={96} crossfade className="size-12 max-w-none" />
       </div>}
-      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-lg shadow-lg" />}
+      {display.artwork === 'corner' && <Cover artwork={artwork} size={96} crossfade className="size-14 shrink-0 rounded-cover-sm shadow-lg" />}
       {song(<div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight min-[375px]:text-2xl [@media(min-height:35rem)]:line-clamp-2 [@media(min-height:35rem)]:leading-tight [@media(min-height:35rem)]:whitespace-normal [@media(min-height:35rem)]:text-balance [@media(min-height:35rem)]:wrap-anywhere">{item?.track.title ?? 'Nothing playing'}</h2>
@@ -216,6 +216,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       ref={root} tabIndex={leanBack ? -1 : undefined} aria-label={leanBack ? 'Full screen player' : undefined}
       data-lean-back={leanBack ? '' : undefined} data-idle={idle || undefined}
       data-no-cover={display.artwork === 'hidden' || undefined}
+      data-compact-cover={display.artwork === 'corner' || undefined}
       className="now-playing-surface flex min-h-0 flex-1 flex-col text-foreground outline-none" style={onArtwork}
       onKeyDown={leanBack ? onKeyDown : undefined}
       onKeyDownCapture={leanBack ? onKeyDownCapture : undefined}

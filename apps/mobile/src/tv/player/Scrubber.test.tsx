@@ -69,6 +69,8 @@ vi.mock('../../playback', () => ({
   usePlaybackActions: () => ({ seek: mocks.seek, playPause: mocks.playPause }),
 }));
 
+vi.mock('../../../modules/tv-menu/player', () => ({ PlayerTimeline: () => null }));
+
 vi.mock('../../../modules/tv-menu', () => ({
   tvMenuModule: () => ({
     isMenuOpen: () => mocks.menuOpen,

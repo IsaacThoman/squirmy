@@ -62,10 +62,10 @@ vi.mock('react-native', () => {
       event: () => () => undefined,
       createAnimatedComponent: (component: unknown) => component,
     },
-    Pressable: ({ children, accessibilityLabel, onFocus, onBlur, onPress, style }: {
-      children: ReactNode; accessibilityLabel: string; onFocus: () => void; onBlur: () => void; onPress: () => void; style: unknown[];
+    Pressable: ({ children, focusable, accessibilityLabel, onFocus, onBlur, onPress, style }: {
+      children: ReactNode; focusable?: boolean; accessibilityLabel: string; onFocus: () => void; onBlur: () => void; onPress: () => void; style: unknown[];
     }) => createElement('button', {
-      'aria-label': accessibilityLabel, onFocus, onBlur, onClick: onPress, 'data-highlight': Boolean(style[1]),
+      'aria-label': accessibilityLabel, disabled: focusable === false, onFocus, onBlur, onClick: onPress, 'data-highlight': Boolean(style[1]),
     }, children),
     useTVEventHandler: (handler: typeof mocks.tvHandler) => { mocks.tvHandler = handler; },
     ScrollView: host('div'),
@@ -138,8 +138,24 @@ describe('TV Lyrics', () => {
     mocks.wordsStartedCalls = [];
   });
 
+  it('keeps lines out of remote navigation until Select and resets after idle', () => {
+    const screen = render(createElement(Lyrics, props));
+    const line = screen.getByRole('button', { name: 'Hello world' }) as HTMLButtonElement;
+    const entry = screen.getByRole('button', { name: 'Browse lyrics' });
+    fireEvent.focus(entry);
+    remote('up');
+    expect(line.disabled).toBe(true);
+    fireEvent.click(entry);
+    expect(line.disabled).toBe(false);
+    expect(mocks.seek).not.toHaveBeenCalled();
+    screen.rerender(createElement(Lyrics, { ...props, idle: true }));
+    screen.rerender(createElement(Lyrics, props));
+    expect(line.disabled).toBe(true);
+  });
+
   it('exits with Left on a lyric or Down on the last line only', () => {
     const screen = render(createElement(Lyrics, props));
+    fireEvent.click(screen.getByRole('button', { name: 'Browse lyrics' }));
     remote('left');
     const first = screen.getByRole('button', { name: 'Hello world' });
     fireEvent.focus(first);
@@ -157,6 +173,7 @@ describe('TV Lyrics', () => {
 
   it('resumes follow and drops the browsing highlight immediately after seeking', () => {
     const screen = render(createElement(Lyrics, props));
+    fireEvent.click(screen.getByRole('button', { name: 'Browse lyrics' }));
     const line = screen.getByRole('button', { name: 'Plain line' });
     fireEvent.focus(line);
     expect(line.dataset.highlight).toBe('true');
@@ -167,6 +184,12 @@ describe('TV Lyrics', () => {
 
   it('ignores overscan in each timed host and consumes a wake press on toggles and lines', () => {
     const screen = render(createElement(Lyrics, { ...props, awake: () => false }));
+    const entry = screen.getByRole('button', { name: 'Browse lyrics' });
+    fireEvent.click(entry);
+    expect(screen.queryByRole('button', { name: 'Translation' })).toBeNull();
+    screen.rerender(createElement(Lyrics, props));
+    fireEvent.click(entry);
+    screen.rerender(createElement(Lyrics, { ...props, awake: () => false }));
     expect(screen.container.querySelectorAll('[data-swift="host"][data-ignore="all"]')).toHaveLength(2);
     const toggle = screen.getByRole('button', { name: 'Translation' });
     fireEvent.click(toggle);
@@ -182,7 +205,8 @@ describe('TV Lyrics', () => {
 
   it('animates the next sung line even when focus is following playback', () => {
     const screen = render(createElement(Lyrics, props));
-    act(() => mocks.layouts.forEach((layout, index) => layout({ nativeEvent: { layout: { y: 400 + index * 100, height: 80 } } })));
+    fireEvent.click(screen.getByRole('button', { name: 'Browse lyrics' }));
+    act(() => mocks.layouts.slice(-2).forEach((layout, index) => layout({ nativeEvent: { layout: { y: 400 + index * 100, height: 80 } } })));
     expect(mocks.scrollTo).toHaveBeenLastCalledWith({ y: 40, animated: false });
     const first = screen.getByRole('button', { name: 'Hello world' });
     fireEvent.focus(first);
@@ -216,6 +240,7 @@ describe('TV Lyrics', () => {
     mocks.activeLine = 1;
     const screen = render(createElement(Lyrics, props));
 
+    fireEvent.click(screen.getByRole('button', { name: 'Browse lyrics' }));
     // With translation shown, both lines stack inside a VStack.
     expect(screen.container.querySelectorAll('[data-swift="vstack"]')).toHaveLength(2);
 
@@ -236,6 +261,18 @@ describe('TV Lyrics', () => {
     mocks.activeLine = 0;
     screen.rerender(createElement(Lyrics, props));
     expect(getMainLineKinds()).toEqual(['runs', 'plain']);
+  });
+
+  it('hides only the translation control when the lyrics expand, keeping the chosen lines', () => {
+    const screen = render(createElement(Lyrics, props));
+    fireEvent.click(screen.getByRole('button', { name: 'Browse lyrics' }));
+    const translation = () => screen.queryByRole('button', { name: 'Translation' });
+    expect(translation()).toBeTruthy();
+    screen.rerender(createElement(Lyrics, { ...props, idle: true, height: 1080, middle: 404 }));
+    expect(translation()).toBeNull();
+    expect(screen.container.querySelectorAll('[data-swift="vstack"]')).toHaveLength(2);
+    screen.rerender(createElement(Lyrics, props));
+    expect(translation()).toBeNull();
   });
 
   it('passes live to useWordsStarted so off-screen lyrics do not tick timers', () => {

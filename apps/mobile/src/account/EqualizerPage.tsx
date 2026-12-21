@@ -134,6 +134,7 @@ function OutputPage({ uid }: { uid: string }) {
   const saved = devices.find(d => d.uid === uid);
   // A route change during editing must never redirect a save to the new output.
   const [original] = useState<OutputPort | null>(() => saved ?? (port?.uid === uid ? port : null));
+  const [detectedIcon] = useState<string | null>(() => (port?.uid === uid ? port.icon : null));
   const [name, setName] = useState(() => original?.name.slice(0, 60) ?? '');
   const [icon, setIcon] = useState(original?.icon ?? 'headphones');
   const [color, setColor] = useState<string>(saved?.color ?? swatches[0][0]);
@@ -158,9 +159,12 @@ function OutputPage({ uid }: { uid: string }) {
     { text: 'Cancel', style: 'cancel' },
     { text: 'Forget', style: 'destructive', onPress: () => { forgetOutput(uid); pop(); } },
   ]);
-  const choices: readonly (readonly [string, string])[] = icons.some(([id]) => id === original.icon)
-    ? icons
-    : [[original.icon, 'Original'], ...icons];
+  const originalIcon = [original.icon, detectedIcon].find(
+    (id): id is string => Boolean(id) && !icons.some(([known]) => known === id),
+  );
+  const choices: readonly (readonly [string, string])[] = originalIcon
+    ? [[originalIcon, 'Original'], ...icons]
+    : icons;
   const iconRows: (readonly [string, string])[][] = [];
   for (let i = 0; i < choices.length; i += iconColumns) iconRows.push(choices.slice(i, i + iconColumns));
   return <SheetPage title={saved ? 'Edit Device' : 'Save Device'}
