@@ -224,6 +224,35 @@ export function searchItemsOfKind(merged: MergedSearch, kind: SearchResultKind):
 }
 
 /**
+ * Maximum fast initial results shown while a broader search (server or catalog) is still in
+ * flight. Keeps top library matches immediate without pushing broader catalog hits off-screen
+ * once those rows are locked in place.
+ */
+export const FAST_SEARCH_LIMIT = 5
+
+/**
+ * Keeps rows already on screen for a query where they were. A later answer for the same
+ * query (broader catalog results arriving, or a refresh after a play or availability change)
+ * may rank them differently; rows moving under the pointer or finger read as a glitch. Rows
+ * the earlier answer did not have go after them, in their new order.
+ *
+ * While `pending` is true (fast local/library hits shown ahead of broader results), caps the
+ * initial batch at `limit` (or `previous.length` if more were already shown) so broad results
+ * appear cleanly underneath without scrolling past dozens of partial library hits.
+ */
+export function progressiveOrder(
+  items: readonly SearchItem[],
+  previous: readonly string[] | null,
+  options: { pending: boolean; limit?: number },
+): { items: SearchItem[]; order: string[] } {
+  const kept = keepOrder(items, previous)
+  if (!options.pending) return kept
+  const cap = Math.max(options.limit ?? FAST_SEARCH_LIMIT, previous?.length ?? 0)
+  const shown = kept.items.slice(0, cap)
+  return { items: shown, order: shown.map(searchItemKey) }
+}
+
+/**
  * Keeps rows already on screen for a query where they were. A later answer for the same
  * query (a refresh after a play, or after music becomes playable) may rank them differently;
  * rows moving under the pointer or finger read as a glitch. Rows the earlier answer did not
@@ -253,6 +282,11 @@ export function tooShortToSearch(query: string): boolean {
   return key.length > 0 && [...key].length < 2
 }
 
-
 /** Check a pending catalog page only while the user is still viewing that search. */
 export const searchPollMs = 500
+
+/** Delay before a follow-up `wait` request attaches to a pending catalog lookup (or retries an older server). */
+export const searchPendingRetryMs = 150
+
+/** How long a follow-up request asks the server to hold on a pending catalog lookup. */
+export const SEARCH_WAIT_MS = 10_000

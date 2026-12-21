@@ -2,7 +2,7 @@ import type { AlbumSummary, ArtistSummary, PlaylistSummary, SearchRanked, Search
 import { describe, expect, it } from 'vitest'
 import type { Viewer } from './availability.js'
 import { addRecentSearch, parseRecentSearches, RECENT_SEARCH_LIMIT, removeRecentSearch } from './recent-searches.js'
-import { continuesQuery, keepOrder, mergeSearch, playlistScore, searchItemKey, tooShortToSearch, type SearchItem } from './search.js'
+import { continuesQuery, FAST_SEARCH_LIMIT, keepOrder, mergeSearch, playlistScore, progressiveOrder, searchItemKey, tooShortToSearch, type SearchItem } from './search.js'
 
 const fetcher: Viewer = { role: 'member', canAcquire: true }
 const member: Viewer = { role: 'member', canAcquire: false }
@@ -177,6 +177,32 @@ describe('keepOrder', () => {
     const again = keepOrder(items(3, 4, 1, 2), first.order)
     expect(keys(again.items)).toEqual([1, 2, 3, 4])
     expect(again.order).toEqual(again.items.map(searchItemKey))
+  })
+})
+
+describe('progressiveOrder', () => {
+  const items = (...ns: number[]): SearchItem[] => ns.map(n => ({ type: 'track', track: track(n) }))
+  const keys = (list: readonly SearchItem[]) => list.map(item => Number(searchItemKey(item).slice(-12)))
+
+  it('caps pending fast results and appends broader results underneath without moving shown rows', () => {
+    const fast = progressiveOrder(items(1, 2, 3, 4, 5, 6, 7), null, { pending: true })
+    expect(fast.items).toHaveLength(FAST_SEARCH_LIMIT)
+    expect(keys(fast.items)).toEqual([1, 2, 3, 4, 5])
+    // Broader catalog hits (99, 98) outrank the library hits, but already-shown rows stay anchored.
+    const complete = progressiveOrder(items(99, 98, 2, 1, 6, 3, 4, 5, 7), fast.order, { pending: false })
+    expect(keys(complete.items)).toEqual([1, 2, 3, 4, 5, 99, 98, 6, 7])
+  })
+
+  it('returns the full ranked list immediately when the first answer is already complete', () => {
+    const complete = progressiveOrder(items(1, 2, 3, 4, 5, 6, 7), null, { pending: false })
+    expect(keys(complete.items)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  it('lets broader results lead when the pending fast pass had no matches', () => {
+    const empty = progressiveOrder([], null, { pending: true })
+    expect(empty.items).toEqual([])
+    const complete = progressiveOrder(items(99, 98), empty.order, { pending: false })
+    expect(keys(complete.items)).toEqual([99, 98])
   })
 })
 

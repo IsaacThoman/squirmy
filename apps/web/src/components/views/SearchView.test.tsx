@@ -29,17 +29,6 @@ const none = { top: null, ranked: [] }
 
 const libraryOnly = (library: SearchResults, catalogStatus: SearchResponse['catalogStatus'] = 'ready'): SearchResponse => ({ library, catalog: null, catalogStatus })
 
-/** The first answer is local. A later check can see the completed catalog. */
-function withSlowCatalog() {
-  const fake = fakeServices()
-  const complete = fake.api.search.find.getMockImplementation()!
-  let released = false
-  fake.api.search.find.mockImplementation(async params => released
-    ? complete(params)
-    : libraryOnly(searchPage(searchFixtures(params.q).library, params), 'pending'))
-  return { ...fake, release: () => { released = true } }
-}
-
 afterEach(() => localStorage.clear())
 
 describe('search page', () => {
@@ -304,17 +293,60 @@ describe('search page', () => {
     expect(rows()).toEqual(['Late Train — Playlist · alex'])
   })
 
-  it('shows the library immediately and fills in the pending catalog where it ranks', async () => {
-    const { services, api, release } = withSlowCatalog()
-    renderWithApp(<AppRoutes />, '/search?q=mira%20vale', services)
+  it('shows a small fast batch immediately and appends the pending catalog underneath without moving shown rows', async () => {
+    const { services, api } = fakeServices()
+    const owned = Array.from({ length: 7 }, (_, n) => ({
+      ...track('amber'), id: `00000000-0000-4000-8a00-${String(n).padStart(12, '0')}`, title: `Owned ${n + 1}`,
+    }))
+    const catalogHit = { ...track('amber'), id: '00000000-0000-4000-8b00-000000000001', title: 'Catalog Top Hit' }
+    let released = false
+    api.search.find.mockImplementation(async () => {
+      const library: SearchResults = {
+        artists: [], albums: [], tracks: owned, playlists: [], provider: null, top: null,
+        ranked: owned.map((item, i) => ({ type: 'track', id: item.id, score: 0.7 - i * 0.01 })),
+      }
+      if (!released) return libraryOnly(library, 'pending')
+      return {
+        library,
+        catalog: {
+          artists: [], albums: [], tracks: [catalogHit], provider: 'deezer', top: { type: 'track', id: catalogHit.id, score: 3 },
+          ranked: [{ type: 'track', id: catalogHit.id, score: 0.99 }],
+        },
+        catalogStatus: 'ready',
+      }
+    })
+    renderWithApp(<AppRoutes />, '/search?q=owned', services)
     await results()
     const first = rows()
+    expect(first).toHaveLength(5)
     expect(screen.getByText('Searching for more…')).toBeInTheDocument()
     expect(api.search.find).toHaveBeenCalledOnce()
-    release()
-    await waitFor(() => expect(rows().length).toBeGreaterThan(first.length))
+    released = true
+    await waitFor(() => expect(rows().length).toBe(8))
     expect(screen.queryByText('Searching for more…')).toBeNull()
+    // The 5 fast rows stay locked at the top; the higher-scoring catalog hit and remaining library hits follow underneath.
+    expect(rows().slice(0, 5)).toEqual(first)
+    expect(rows()[5]).toContain('Catalog Top Hit')
     expect(api.search.find).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the loading skeleton while waiting on a pending catalog when the library has no matches', async () => {
+    const { services, api } = fakeServices()
+    let released = false
+    const hit = track('amber')
+    api.search.find.mockImplementation(async () => released
+      ? {
+          library: { artists: [], albums: [], tracks: [], playlists: [], provider: null, ...none },
+          catalog: { artists: [], albums: [], tracks: [hit], provider: 'deezer', top: null, ranked: rankedTracks([hit]) },
+          catalogStatus: 'ready',
+        }
+      : libraryOnly({ artists: [], albums: [], tracks: [], playlists: [], provider: null, ...none }, 'pending'))
+    renderWithApp(<AppRoutes />, '/search?q=amber', services)
+    expect(await screen.findByRole('status', { name: 'Searching' })).toBeInTheDocument()
+    expect(screen.queryByText('Searching for more…')).toBeNull()
+    released = true
+    await results()
+    expect(rows()[0]).toContain(hit.title)
   })
 
   it('keeps the results faded while what is typed on is answered, and never opens one of them with Enter', async () => {

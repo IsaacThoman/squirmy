@@ -435,8 +435,9 @@ describe('GET /search catalog results', () => {
       expect(first.library.albums.map((one) => one.id)).toContain(owned.albumId)
       const whileWaiting = await answer('OK Computer', 3, '&type=album')
       expect(whileWaiting.catalogStatus).toBe('pending')
-      resolve(remote)
-      const complete = await answer('OK Computer', 3, '&type=album')
+      const waited = answer('OK Computer', 3, '&type=album&wait=2000')
+      setTimeout(() => resolve(remote), 30)
+      const complete = await waited
       expect(complete).toMatchObject({
         catalogStatus: 'ready',
         catalog: { provider: 'deezer', albums: [{ title: 'OK Computer Sessions' }] },

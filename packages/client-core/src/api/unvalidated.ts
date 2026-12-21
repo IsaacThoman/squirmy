@@ -375,7 +375,7 @@ type Query = Record<string, string | number | boolean | null | undefined>
 type RequestOptions = { query?: Query; body?: unknown; signal?: AbortSignalLike; variant?: string }
 /** Request bodies accept the schema's input type, so fields with defaults are optional. */
 type Input<T extends z.ZodType> = z.input<T>
-type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
+type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server'; wait?: number }
 type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary; mix: MixSummary }
 
 /**

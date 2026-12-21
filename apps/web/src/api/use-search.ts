@@ -1,7 +1,7 @@
-import { continuesQuery, keepOrder, mergeSearch, searchItemKey, searchItemsOfKind, searchPageItems, searchPollMs, type MergedSearch, type SearchItem } from '@squirmy/client-core'
+import { continuesQuery, FAST_SEARCH_LIMIT, mergeSearch, progressiveOrder, SEARCH_WAIT_MS, searchItemKey, searchItemsOfKind, searchPageItems, searchPendingRetryMs, type MergedSearch, type SearchItem } from '@squirmy/client-core'
 import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
 import type { PlaylistSummary, SearchFacets, SearchResultKind, SearchResponse } from '@squirmy/contracts'
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
 import { useEventCallback } from '@/lib/use-event-callback'
@@ -39,16 +39,23 @@ const filterKey = ({ quality, decade, liked }: SearchFacets) => `${quality ?? ''
 
 /** Keep the previous answer faded until the current term answers. */
 export function useMergedSearch(typed: string, { active = true, playlists, facets = noFacets }: { active?: boolean; playlists?: readonly PlaylistSummary[]; facets?: SearchFacets } = {}): SearchState {
+  const api = useApi()
+  const queryClient = useQueryClient()
   const viewer = useViewer()
   const filters = filterKey(facets)
   const term = typed.trim()
   // Initial deep links can use cached results immediately. Debounce the raw text before trimming.
   const asked = useDebounced(typed, 250, typed).trim()
+  const base = searchQuery(api, asked, facets)
   const query = useQuery({
-    ...searchQuery(useApi(), asked, facets),
+    ...base,
+    queryFn: ({ signal }) => {
+      const wait = queryClient.getQueryData<SearchResponse>(base.queryKey)?.catalogStatus === 'pending' ? SEARCH_WAIT_MS : undefined
+      return api.search.find({ q: asked, limit: 20, scope: 'server', ...facets, ...(wait ? { wait } : {}) }, { signal })
+    },
     enabled: active && asked.length > 0,
     retry: 1,
-    refetchInterval: ({ state }) => active && asked === term && state.data?.catalogStatus === 'pending' && !state.error && searchPollMs,
+    refetchInterval: ({ state }) => active && asked === term && state.data?.catalogStatus === 'pending' && !state.error && searchPendingRetryMs,
   })
   const exact = term.length > 0 && asked === term
   const response = exact ? query.data : undefined
@@ -65,15 +72,16 @@ export function useMergedSearch(typed: string, { active = true, playlists, facet
     }
   }, [term, response, catalogPending, playlists, viewer, filters, withPlaylists])
 
-  // Once both answers are in, a later answer for the same query (refetched after music became
-  // playable, or after a play) keeps the rows where they were shown.
+  // Show a small fast batch while the catalog is pending and lock those rows in place, so broader
+  // catalog results (and any later refreshes for the same query) append underneath without jumping.
   const [order, setOrder] = useState<{ term: string; filters: string; keys: string[] } | null>(null)
   const steady = useMemo(() => {
-    if (!current?.complete) return current
-    const kept = keepOrder(current.results.items, order?.term === current.term && order.filters === current.filters ? order.keys : null)
+    if (!current) return null
+    const previous = order?.term === current.term && order.filters === current.filters ? order.keys : null
+    const kept = progressiveOrder(current.results.items, previous, { pending: !current.complete })
     return { ...current, results: { ...current.results, items: kept.items }, order: kept.order }
   }, [current, order])
-  if (steady && 'order' in steady && (order?.term !== steady.term || order.filters !== steady.filters || order.keys.join() !== steady.order.join())) {
+  if (steady && (order?.term !== steady.term || order.filters !== steady.filters || order.keys.join() !== steady.order.join())) {
     setOrder({ term: steady.term, filters: steady.filters, keys: steady.order })
   }
 
@@ -84,11 +92,11 @@ export function useMergedSearch(typed: string, { active = true, playlists, facet
   const retry = useEventCallback(() => { void query.refetch() })
   const retrying = (failed || catalogFailed) && query.isFetching
   return useMemo(() => {
-    const base = { catalogPending, retry, retrying, catalogFailed, failed }
-    if (!term || failed) return { ...base, results: null, stale: false }
-    if (steady) return { ...base, results: steady.results, stale: false }
-    if (shown?.results && shown.filters === filters && shown.term !== term && continuesQuery(term, shown.term)) return { ...base, results: { ...shown.results, top: null }, stale: true }
-    return { ...base, results: null, stale: false }
+    const baseState = { catalogPending, retry, retrying, catalogFailed, failed }
+    if (!term || failed) return { ...baseState, results: null, stale: false }
+    if (steady) return { ...baseState, results: steady.results, stale: false }
+    if (shown?.results && shown.filters === filters && shown.term !== term && continuesQuery(term, shown.term)) return { ...baseState, results: { ...shown.results, top: null }, stale: true }
+    return { ...baseState, results: null, stale: false }
   }, [term, steady, shown, catalogPending, retry, retrying, filters, failed, catalogFailed])
 }
 
@@ -109,15 +117,19 @@ type Page = SearchResponse & { term: string; kind: SearchResultKind; filters: st
  */
 export function useSearchPages(typed: string, kind: SearchResultKind | null, facets: SearchFacets = noFacets) {
   const api = useApi()
+  const queryClient = useQueryClient()
   const viewer = useViewer()
   const term = useDebounced(typed, 250, typed).trim()
   const filters = filterKey(facets)
+  const queryKey = useMemo(() => [...queryKeys.search(), 'combined-pages', kind, term, filters] as const, [kind, term, filters])
   const query = useInfiniteQuery({
-    queryKey: [...queryKeys.search(), 'combined-pages', kind, term, filters],
+    queryKey,
     enabled: kind !== null && term.length > 0,
     initialPageParam: 0,
     queryFn: async ({ pageParam: offset, signal }): Promise<Page> => {
-      const params = { q: term, limit: SEARCH_PAGE_SIZE, type: kind!, offset, scope: 'server' as const, ...facets }
+      const existing = queryClient.getQueryData<InfiniteData<Page>>(queryKey)?.pages.find(page => page.offset === offset)
+      const wait = existing?.catalogStatus === 'pending' ? SEARCH_WAIT_MS : undefined
+      const params = { q: term, limit: SEARCH_PAGE_SIZE, type: kind!, offset, scope: 'server' as const, ...facets, ...(wait ? { wait } : {}) }
       return { ...await api.search.find(params, { signal }), term, kind: kind!, filters, offset }
     },
     getNextPageParam: (last: Page) => {
@@ -126,11 +138,16 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
       return last.catalogStatus !== 'pending' && full && next <= lastOffset ? next : undefined
     },
     placeholderData: keepPreviousData,
-    refetchInterval: ({ state }) => term === typed.trim() && state.data?.pages.some(page => page.catalogStatus === 'pending') && !state.error && searchPollMs,
+    refetchInterval: ({ state }) => term === typed.trim() && state.data?.pages.some(page => page.catalogStatus === 'pending') && !state.error && searchPendingRetryMs,
     staleTime: 60_000,
     retry: 1,
   })
-  const items = useMemo(() => {
+  const answered = query.data?.pages[0]
+  // Pages kept from another kind or an unrelated term answer nothing that is asked: none stand in.
+  const related = answered !== undefined && answered.kind === kind && answered.filters === filters && (answered.term === typed.trim() || continuesQuery(typed.trim(), answered.term))
+  const exact = related && answered.term === typed.trim() && !query.isPlaceholderData
+  const catalogPending = query.data?.pages.some(page => page.catalogStatus === 'pending') ?? false
+  const rawItems = useMemo(() => {
     const seen = new Set<string>()
     const list: SearchItem[] = []
     for (const page of query.data?.pages ?? []) {
@@ -146,10 +163,20 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
     }
     return list
   }, [query.data, viewer, kind, term])
-  const answered = query.data?.pages[0]
-  // Pages kept from another kind or an unrelated term answer nothing that is asked: none stand in.
-  const related = answered !== undefined && answered.kind === kind && answered.filters === filters && (answered.term === typed.trim() || continuesQuery(typed.trim(), answered.term))
-  const catalogPending = query.data?.pages.some(page => page.catalogStatus === 'pending') ?? false
+
+  const [order, setOrder] = useState<{ kind: SearchResultKind; term: string; filters: string; keys: string[] } | null>(null)
+  const steady = useMemo(() => {
+    if (!exact || !kind) return null
+    const previous = order?.kind === kind && order.term === term && order.filters === filters ? order.keys : null
+    const pageCount = query.data?.pages.length ?? 1
+    const limit = pageCount > 1 ? (previous?.length ?? 0) + FAST_SEARCH_LIMIT : FAST_SEARCH_LIMIT
+    return progressiveOrder(rawItems, previous, { pending: catalogPending && !query.isError, limit })
+  }, [exact, kind, order, term, filters, query.data?.pages.length, rawItems, catalogPending, query.isError])
+  if (steady && kind && (order?.kind !== kind || order.term !== term || order.filters !== filters || order.keys.join() !== steady.order.join())) {
+    setOrder({ kind, term, filters, keys: steady.order })
+  }
+  const items = steady ? steady.items : rawItems
+
   return {
     items: related ? items : null,
     /** The pages shown are another term's, kept while this one's load. */

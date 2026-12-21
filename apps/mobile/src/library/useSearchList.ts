@@ -1,4 +1,4 @@
-import { mergeSearch, continuesQuery, filterKind, keepOrder, searchItemKey, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { FAST_SEARCH_LIMIT, mergeSearch, continuesQuery, filterKind, progressiveOrder, searchItemKey, searchItemsOfKind, tooShortToSearch, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import {
   addRecentSearch, parseRecentSearches, type RecentSearch,
 } from '@squirmy/client-core';
@@ -39,7 +39,7 @@ export type SearchList = {
   local?: boolean;
 };
 
-/** The Search tab shows the first answer and fills in a slow catalog while the query is open. */
+/** The Search tab shows fast local/library hits immediately and fills in broader catalog matches underneath without moving them. */
 export function useSearchList(text: string, filter: SearchFilter, { acrossScopes = false }: {
   /**
    * iOS: on a change from everything to one kind, everything's results of that kind stand in,
@@ -51,7 +51,14 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
   const viewer = useViewer();
   const { offline } = useRealtime();
   const term = text.trim();
-  const local = useLocalSearch(offline ? text : '', 'all', offline && !needsSearchServer(filter));
+  // Search what the phone already holds while online too, so synced library matches can show
+  // immediately ahead of the server and stay anchored as broader results arrive underneath.
+  const localAllowed = Boolean(term) && !needsSearchServer(filter) && (offline || filter === 'playlist' || !tooShortToSearch(term));
+  const local = useLocalSearch(localAllowed ? text : '', 'all', localAllowed);
+  const localMatches = useMemo(() => {
+    if (!local) return local;
+    return filter === 'all' ? local : local.filter(item => item.type === filter);
+  }, [local, filter]);
   // The server may be down even when the phone has a network. Don't send a request for
   // every edit while searching the device. Reconnecting restores the same text and scope.
   const onlineText = offline ? '' : text;
@@ -62,20 +69,21 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
   const catalogFailed = response?.catalogStatus === 'failed' || (response?.catalogStatus === 'pending' && search.isError);
   const pending = response?.catalogStatus === 'pending' && !search.isError;
 
-  // The order rows were shown in for this query once both answers were in, so a refreshed answer does not move them.
-  const shownOrder = useRef<{ term: string; order: string[] } | null>(null);
+  // The order rows were shown in for this query and filter: locked from the first fast batch so
+  // broader server/catalog matches and later refreshes append underneath without shifting rows.
+  const shownOrder = useRef<{ term: string; filter: SearchFilter; order: string[] } | null>(null);
   const all = useMemo(() => {
     if (!response) return null;
     const items = searchItems(response.library, response.catalog ?? undefined, viewer, term);
-    if (pending) return items;
-    const kept = keepOrder(items, shownOrder.current?.term === term ? shownOrder.current.order : null);
-    shownOrder.current = { term, order: kept.order };
+    const previous = shownOrder.current?.term === term && shownOrder.current.filter === 'all' ? shownOrder.current.order : null;
+    const kept = progressiveOrder(items, previous, { pending });
+    shownOrder.current = { term, filter: 'all', order: kept.order };
     return kept.items;
   }, [response, pending, viewer, term]);
 
   const paged = useMemo(() => {
     const kind = filterKind(filter);
-    if (!kind || !pages.data) return null;
+    if (!kind || !pages.data || pageTerm !== term || pages.isPlaceholderData) return null;
     const seen = new Set<string>();
     const items: SearchItem[] = [];
     for (const page of pages.data.pages) {
@@ -88,8 +96,13 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
         }
       }
     }
-    return items;
-  }, [filter, pages.data, viewer, term]);
+    const catalogPending = pages.data.pages.some(page => page.catalogStatus === 'pending') && !pages.isError;
+    const previous = shownOrder.current?.term === term && shownOrder.current.filter === filter ? shownOrder.current.order : null;
+    const limit = pages.data.pages.length > 1 ? (previous?.length ?? 0) + FAST_SEARCH_LIMIT : FAST_SEARCH_LIMIT;
+    const kept = progressiveOrder(items, previous, { pending: catalogPending, limit });
+    shownOrder.current = { term, filter, order: kept.order };
+    return kept.items;
+  }, [filter, pages.data, pages.isError, pages.isPlaceholderData, pageTerm, viewer, term]);
 
   const current = useMemo((): SearchList | null => {
     if (!term) return null;
@@ -118,26 +131,41 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
     };
   }, [term, filter, all, paged, pageTerm, pages, answered, search, response, pending, catalogFailed]);
 
+  // Show the top local library matches immediately while the online request is still in flight.
+  const localPreview = useMemo((): SearchList | null => {
+    if (offline || !term || current || !localMatches?.length) return null;
+    const previous = shownOrder.current?.term === term && shownOrder.current.filter === filter ? shownOrder.current.order : null;
+    const kept = progressiveOrder(localMatches, previous, { pending: true });
+    shownOrder.current = { term, filter, order: kept.order };
+    return {
+      items: kept.items, stale: false, pending: true, failed: false, catalogFailed: false,
+      refetch: filter === 'all' ? search.refetch : pages.refetch,
+    };
+  }, [offline, term, current, localMatches, filter, search.refetch, pages.refetch]);
+
+  const live = current ?? localPreview;
+
   // The last results shown stand in, faded, while the next ones are on their way: for the same
   // filter and the same search typed on or deleted back (any search on iOS, `acrossScopes`).
   // Kept in a ref so recording an answer does not force an extra render pass.
   const shownRef = useRef<{ term: string; filter: SearchFilter; signature: string; list: SearchList } | null>(null);
-  const signature = current?.items ? `${term}\n${filter}\n${current.items.map(searchItemKey).join(',')}` : null;
-  if (current && signature !== null && signature !== shownRef.current?.signature) {
-    shownRef.current = { term, filter, signature, list: current };
+  const signature = live?.items ? `${term}\n${filter}\n${live.items.map(searchItemKey).join(',')}` : null;
+  if (live && signature !== null && signature !== shownRef.current?.signature) {
+    shownRef.current = { term, filter, signature, list: live };
   }
   const shown = shownRef.current;
   // A query the local index cannot answer must never fall through to cached online results.
   if (offline && term) {
-    const items = !local ? [] : filter === 'all' ? local : local.filter(item => item.type === filter);
+    const items = localMatches ?? [];
     return { items, stale: false, pending: local === undefined, failed: false, catalogFailed: false, local: true, refetch: async () => {} };
   }
   if (!term) {
     // The landing page is back. A new search must not briefly resurrect the cleared rows.
     shownRef.current = null;
+    shownOrder.current = null;
     return { items: null, stale: false, pending: false, failed: false, catalogFailed: false, refetch: async () => {} };
   }
-  if (current) return current;
+  if (live) return live;
   if (shown?.list.items && shown.filter === filter && (acrossScopes || continuesQuery(term, shown.term))) {
     return { ...shown.list, stale: true, pending: true, loadMore: undefined, moreFailed: false };
   }

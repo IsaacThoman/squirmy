@@ -69,11 +69,13 @@ export async function catalogPage(
     shown?: Promise<StubIds>
     types?: SearchKind[]
     interactive?: boolean
+    waitMs?: number
+    signal?: AbortSignal
     allowsExplicit?: boolean | Promise<boolean>
     librarySummaries?: Promise<Found>
   } = {},
 ) {
-  const { q, limit, type, offset, scope, ...facets } = query
+  const { q, limit, type, offset, scope, wait: _wait, ...facets } = query
   const key = matchKey(q)
   if (tooShort(q, key)) return emptyPage
   if (type === 'playlist' || type === 'lyrics' || type === 'credits' || hasSearchFacets(facets)) return emptyPage
@@ -84,7 +86,7 @@ export async function catalogPage(
   // without this the user's own albums would come back a second time as "not in your library".
   const [answer, library, allowsExplicit] = await Promise.all([
     options.interactive
-      ? interactiveLookup(q, limit, { offset, types })
+      ? interactiveLookup(q, limit, { offset, types }, { waitMs: options.waitMs, signal: options.signal })
       : searchCatalog(q, limit, undefined, { offset, types }).then((lookup) => ({ status: 'ready', lookup } as const)),
     options.shown ?? (key ? searchLibrary(userId, key, limit + offset, { types, scope }) : { artists: [], albums: [], tracks: [] }),
     options.allowsExplicit ?? explicitAllowed(userId),
