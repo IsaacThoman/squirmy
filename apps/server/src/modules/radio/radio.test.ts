@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
-import { acquisitionHoldings, albums, externalIds, likes, mediaFiles, plays, recordingArtists, recordings } from '../../database/schema.js'
+import { acquisitionHoldings, albums, externalIds, likes, mediaFiles, plays, recordingArtists, recordings, releaseTracks } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { createHolding, createHoldingProvider, createPlay } from '../../test/catalog.js'
@@ -438,5 +438,59 @@ describe('radio', () => {
       expect(names).toContain('The Beatles')
       expect(names).not.toContain('Jeff Buckley')
     })
+  })
+
+  it('suggests the standard album rather than a compilation or alternative edition row', async () => {
+    const requester = await createUser({ canAcquire: true })
+    const artist = await createArtist({ name: 'Autoplay Pop' })
+    const seedAlbum = await createAlbum({ artist, title: 'Seed Record', year: 2024, owned: true, tracks: [{ title: 'Opener' }] })
+
+    // 1. Unowned song on both a compilation (earlier albumId UUID) and its artist's standard mixtape/album.
+    const compilation = await createAlbum({
+      artist, title: 'Double Pack', type: 'compilation', year: 2018, mbid: newId(),
+      tracks: [{ title: 'Unlock It' }],
+    })
+    const standardMixtape = await createAlbum({
+      artist, title: 'Pop 2', type: 'album', year: 2017, mbid: newId(),
+      tracks: [{ title: 'Unlock It' }],
+    })
+    await db.update(albums).set({ secondaryTypes: ['Mixtape/Street'] }).where(eq(albums.id, standardMixtape.albumId))
+    const unlockId = compilation.tracks[0]!.recordingId
+    await db.update(releaseTracks).set({ recordingId: unlockId }).where(eq(releaseTracks.id, standardMixtape.tracks[0]!.releaseTrackId))
+    onDemand.add(unlockId)
+
+    // 2. Cached provider file on an alternative edition row (earlier albumId UUID), while also on the standard album.
+    const editionRow = await createAlbum({
+      artist, title: 'Japan Vinyl', type: 'album', year: 2026, owned: true, source: 'provider:test',
+      tracks: [{ title: 'Unknown Loverz' }],
+    })
+    const standardAlbum = await createAlbum({
+      artist, title: 'Standard LP', type: 'album', year: 2026, mbid: newId(),
+      tracks: [{ title: 'Unknown Loverz' }],
+    })
+    await db.update(albums).set({ editionOfId: standardAlbum.albumId }).where(eq(albums.id, editionRow.albumId))
+    const loverzId = editionRow.tracks[0]!.recordingId
+    await db.update(releaseTracks).set({ recordingId: loverzId }).where(eq(releaseTracks.id, standardAlbum.tracks[0]!.releaseTrackId))
+
+    const exclude = tracks.map((track) => track.recordingId)
+    try {
+      const result = await suggestAutoplay({
+        userId: requester.id,
+        seeds: [seedAlbum.tracks[0]!.recordingId],
+        exclude,
+        limit: WINDOW,
+      })
+      const byTrack = new Map(result.map((item) => [item.trackId, item.albumId]))
+      expect(byTrack.get(unlockId)).toBe(standardMixtape.albumId)
+      expect(byTrack.get(loverzId)).toBe(standardAlbum.albumId)
+    } finally {
+      await db.delete(mediaFiles).where(inArray(mediaFiles.id, [seedAlbum.tracks[0]!.fileId!, editionRow.tracks[0]!.fileId!]))
+      await db.delete(albums).where(inArray(albums.id, [
+        seedAlbum.albumId, compilation.albumId, standardMixtape.albumId, editionRow.albumId, standardAlbum.albumId,
+      ]))
+      await db.delete(recordings).where(inArray(recordings.id, [
+        seedAlbum.tracks[0]!.recordingId, unlockId, standardMixtape.tracks[0]!.recordingId, loverzId, standardAlbum.tracks[0]!.recordingId,
+      ]))
+    }
   })
 })
