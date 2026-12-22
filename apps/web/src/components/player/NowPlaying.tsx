@@ -2,7 +2,7 @@ import { useDesktop } from '@/desktop/context'
 import { isDesktopRuntime } from '@/lib/desktop'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
-import { AudioWaveform, ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
+import { ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
@@ -35,8 +35,8 @@ import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
 import { useLeanBack } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
-import { PaneButtons, ArtworkMenu } from './VisualizerControls'
-import { useVisualizerDisplay, type VisualizerDisplay } from './use-visualizer-preference'
+import { ArtworkMenu, PaneButtons, PresetCaption, VisualizerMenu } from './VisualizerControls'
+import { handlePresetKey, useMilkdropAutoCycle, usePresetCaption, useVisualizerDisplay, type VisualizerDisplay } from './use-visualizer-preference'
 import { Visualizer } from './visualizers/Visualizer'
 
 export type NowPlayingPane = 'art' | 'lyrics' | 'queue'
@@ -67,6 +67,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
   // item, and whose keys bubble here through its portal) and a dialog over this one keep it.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
+    handlePresetKey(event, display)
     const key = event.key.toLowerCase()
     if (key === 'v') {
       event.preventDefault()
@@ -127,6 +128,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
 }) {
   const player = usePlayer()
   const { state, controls } = player
+  useMilkdropAutoCycle(display, open && state.playing)
   const root = useRef<HTMLDivElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [keyboardFocus, setKeyboardFocus] = useState(false)
@@ -149,7 +151,6 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   // In short landscape the song, seek bar and transport already use the full height.
   // Temporarily replace the source label so Undo never pushes Play off screen.
   const statusInToolbar = useMediaQuery('(orientation: landscape) and (max-height: 32rem)')
-  const showSource = !(statusInToolbar && state.status)
   const late = useStillLoading(item?.entry, state.waiting)
   const creditLine = useRef<HTMLParagraphElement>(null)
   const { resolved } = useAppearance()
@@ -182,6 +183,9 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
     void library.setSaved({ type: 'track', id, title }, !liked)
   }
 
+  const presetCaption = usePresetCaption(display, idle, pane !== 'art')
+  const pill = presetCaption && <PresetCaption caption={presetCaption} idle={idle} />
+  const showSource = !(statusInToolbar && state.status) && !presetCaption?.inline
   const caption = centered && tv
   useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, caption])
   const trackInfo = (
@@ -224,7 +228,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       <div aria-hidden className="absolute inset-0 bg-background">
         {visual
           ? <>
-              <Visualizer dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
+              <Visualizer mode={display.mode} presetId={display.presetId} blendSeconds={display.blendSeconds} dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
               <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
             </>
           : <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />}
@@ -242,22 +246,24 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         </DialogPrimitive.Close>
         <div className="min-w-0 text-center lg:absolute lg:left-1/2 lg:max-w-[40%] lg:-translate-x-1/2">
           {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
+          {!(statusInToolbar && state.status) && presetCaption?.inline && pill}
           {showSource && label && (
             <>
-              <p className={output.remote ? 'sr-only' : 'text-[11px] font-medium uppercase tracking-wider text-muted-foreground'}>{label.heading}</p>
+              <p className={output.remote ? 'sr-only' : 'truncate text-[11px] font-medium uppercase tracking-wider text-muted-foreground'}>{label.heading}</p>
               <p className="truncate text-sm font-medium">{label.title}</p>
             </>
           )}
           {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
         </div>
-        <div className="flex min-w-0 items-center gap-1">
-          <IconButton label={visual ? 'Hide visualizer' : 'Show visualizer'} aria-keyshortcuts="V" pressed={visual} onClick={display.toggle} className="text-foreground max-md:size-11 pointer-coarse:size-11"><AudioWaveform /></IconButton>
+        <div className="flex shrink-0 items-center gap-1">
+          <VisualizerMenu display={display} onMenuChange={setPickerOpen} />
           <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
           <IconButton label={leanBack ? 'Exit full screen' : 'Full screen'} aria-keyshortcuts="F" onClick={leanBack ? onLeaveLeanBack : onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11">{leanBack ? <Minimize2 /> : <Maximize2 />}</IconButton>
           {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
         </div>
       </div>
 
+      {!presetCaption?.inline && pill}
       {/*
         On a phone on its side the controls go beside the artwork, lyrics or queue, which keep the height.
         They come first in the document, drawn after: Tab reaches Play and Seek before the lines of a

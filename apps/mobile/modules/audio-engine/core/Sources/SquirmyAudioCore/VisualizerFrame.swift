@@ -1,13 +1,19 @@
 import Foundation
 
-/// One hop of the local meter. Only the normalized summary leaves the device.
+/// One hop of the local meter. Only the normalized summary leaves the device; raw stereo PCM
+/// stays strictly local so native visualizers (e.g. MilkDrop on Apple TV) can read exact waveforms.
 struct VisualizerFrame {
+  static let pcmSampleCount = 1024
+
   var bands = [Float](repeating: 0, count: 64)
   var onset: Float = 0
   var centroid: Float = 0
   var width: Float = 0
   var leftRms: Float = 0
   var rightRms: Float = 0
+  /// Latest chronological 1024 stereo samples for local playback; empty for remote frames.
+  var pcmLeft: [Float] = []
+  var pcmRight: [Float] = []
 
   var sub: Float { bands[0..<11].max() ?? 0 }
   var bass: Float { bands[11..<24].max() ?? 0 }
@@ -33,18 +39,24 @@ struct VisualizerFrame {
   }
 }
 
-/// Lives on the feed queue. Reuse the playing bars' FFT and keep only the latest 256 stereo
-/// pairs of each step for the stereo summary. The circular buffer wraps at every step boundary.
+/// Lives on the feed queue. Reuses the playing bars' FFT and keeps a 1024-sample stereo PCM
+/// circular buffer (exact hop length) for both stereo RMS/width and local MilkDrop waveforms.
 final class VisualizerAnalyzer {
-  private var stereo = [Float](repeating: 0, count: 512)
+  private static let pcmCount = VisualizerFrame.pcmSampleCount
+  private static let pcmMask = VisualizerFrame.pcmSampleCount - 1
+  private static let rmsWindow = 256
+  private var pcmLeft = [Float](repeating: 0, count: VisualizerFrame.pcmSampleCount)
+  private var pcmRight = [Float](repeating: 0, count: VisualizerFrame.pcmSampleCount)
+  private var pcmWrite = 0
   private var ceiling: Float = -50
   private var previous = [Float](repeating: 0, count: 64)
   private static let edges = (0...64).map { 20 * pow(800, Double($0) / 64) }
 
   func append(_ left: Float, _ right: Float, at index: Int) {
-    let offset = (index & 255) * 2
-    stereo[offset] = left
-    stereo[offset + 1] = right
+    let slot = index & Self.pcmMask
+    pcmLeft[slot] = left
+    pcmRight[slot] = right
+    pcmWrite = (slot + 1) & Self.pcmMask
   }
 
   func measure(power: [Float], sampleRate: Double, scale: Float) -> VisualizerFrame {
@@ -74,18 +86,45 @@ final class VisualizerAnalyzer {
       previous[index] = value
     }
     result.onset = min(1, result.onset / 5)
+
+    // Stereo RMS and width over the latest 256 stereo pairs.
     var side: Float = 0
     var mid: Float = 0
-    for offset in stride(from: 0, to: stereo.count, by: 2) {
-      let l = stereo[offset], r = stereo[offset + 1]
+    let rmsStart = (pcmWrite - Self.rmsWindow) & Self.pcmMask
+    for offset in 0..<Self.rmsWindow {
+      let slot = (rmsStart + offset) & Self.pcmMask
+      let l = pcmLeft[slot], r = pcmRight[slot]
       side += (l - r) * (l - r)
       mid += (l + r) * (l + r)
       result.leftRms += l * l
       result.rightRms += r * r
     }
-    result.leftRms = min(1, sqrt(result.leftRms / 256))
-    result.rightRms = min(1, sqrt(result.rightRms / 256))
+    result.leftRms = min(1, sqrt(result.leftRms / Float(Self.rmsWindow)))
+    result.rightRms = min(1, sqrt(result.rightRms / Float(Self.rmsWindow)))
     result.width = sqrt(side / max(1e-10, mid + side))
+
+    // Export chronological 1024-sample stereo PCM for local visualizers (never serialized to remote).
+    var leftOut = [Float](repeating: 0, count: Self.pcmCount)
+    var rightOut = [Float](repeating: 0, count: Self.pcmCount)
+    let tail = Self.pcmCount - pcmWrite
+    leftOut.withUnsafeMutableBufferPointer { dst in
+      pcmLeft.withUnsafeBufferPointer { src in
+        dst.baseAddress!.update(from: src.baseAddress! + pcmWrite, count: tail)
+        if pcmWrite > 0 {
+          (dst.baseAddress! + tail).update(from: src.baseAddress!, count: pcmWrite)
+        }
+      }
+    }
+    rightOut.withUnsafeMutableBufferPointer { dst in
+      pcmRight.withUnsafeBufferPointer { src in
+        dst.baseAddress!.update(from: src.baseAddress! + pcmWrite, count: tail)
+        if pcmWrite > 0 {
+          (dst.baseAddress! + tail).update(from: src.baseAddress!, count: pcmWrite)
+        }
+      }
+    }
+    result.pcmLeft = leftOut
+    result.pcmRight = rightOut
     return result
   }
 }

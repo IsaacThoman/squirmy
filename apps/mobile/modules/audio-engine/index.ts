@@ -1,5 +1,5 @@
 import { requireNativeView, requireOptionalNativeModule, type EventSubscription } from 'expo';
-import type { EngineState } from '@squirmy/client-core';
+import type { EngineState, VisualizerModeId } from '@squirmy/client-core';
 import { createElement, type ComponentType } from 'react';
 import { Platform, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 
@@ -197,6 +197,9 @@ export type VisualizerProps = {
   beatOffsetMs?: number;
   /** Per-device sync trim in ms (-250..+250) applied on top of remote playhead beacons. */
   syncOffsetMs?: number;
+  mode?: VisualizerModeId;
+  presetId?: string;
+  blendSeconds?: number;
 };
 
 type VisualizerViewProps = Pick<VisualizerProps, 'style'> & { scene: Omit<VisualizerProps, 'style'> };

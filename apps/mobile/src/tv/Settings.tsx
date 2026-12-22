@@ -1,3 +1,4 @@
+import { visualizerMode } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import Constants from 'expo-constants';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -218,8 +219,14 @@ export function TvSettingsScreen() {
     <Section title="Now Playing">
       <Row title={idleReturnLabel} value={optionLabel(idleReturnOptions, idleReturn)} chevron note={idleReturnNote} onNote={setNote}
         onPress={() => open('idleReturn')} />
-      {nativeVisualizer() && <Row title="Liquid Background" value={onOff(visualizer.backdrop)} note="Move the cover colors with the music on Now Playing." onNote={setNote}
-        onPress={() => setVisualizerSettings({ backdrop: !visualizer.backdrop })} />}
+      {nativeVisualizer() && <Row title="Visualizer Background"
+        value={visualizer.backdrop ? visualizerMode(visualizer.mode).name : 'Off'}
+        note="Show Liquid cover colors or MilkDrop presets reacting to the music on Now Playing." onNote={setNote}
+        onPress={() => {
+          if (!visualizer.backdrop) setVisualizerSettings({ backdrop: true, mode: 'liquid' });
+          else if (visualizer.mode === 'liquid') setVisualizerSettings({ backdrop: true, mode: 'milkdrop' });
+          else setVisualizerSettings({ backdrop: false });
+        }} />}
     </Section>
 
     <Section title="Storage">

@@ -47,11 +47,16 @@ it('anchors to the delivered file, hands off to the remote and releases telemetr
   const show = (dim: number) => <Visualizer dim={dim} />;
   const view = render(show(0));
   expect(state.scene.mock.lastCall![0].palette).toHaveLength(12);
-  expect(state.scene.mock.lastCall![0]).not.toHaveProperty('mode');
   expect(state.scene.mock.lastCall![0]).toMatchObject({
+    mode: 'liquid',
     playing: true, remote: false, keepAwake: true, positionMs: 7000, anchorMs: 1000, rate: 1.5,
     energy: 0.6, introEndMs: 810, outroStartMs: 122000,
   });
+  view.rerender(<Visualizer dim={0.1} mode="milkdrop" presetId="martin - glass corridor" blendSeconds={1.5} />);
+  expect(state.scene.mock.lastCall![0]).toMatchObject({
+    mode: 'milkdrop', presetId: 'martin - glass corridor', blendSeconds: 1.5,
+  });
+  view.rerender(show(0));
   expect(receive).not.toHaveBeenCalled();
   state.remote = true;
   view.rerender(show(0.2));

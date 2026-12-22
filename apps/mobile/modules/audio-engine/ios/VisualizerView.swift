@@ -19,6 +19,9 @@ struct VisualizerScene: Record {
   @Field var bpm = 0.0
   @Field var beatOffsetMs = 0.0
   @Field var syncOffsetMs = 0.0
+  @Field var mode = "liquid"
+  @Field var presetId = ""
+  @Field var blendSeconds = 2.7
 
   func uniforms(position: Double, motion: VisualizerMotion) -> [Float] {
     let section: Float = position < introEndMs ? 0 : (outroStartMs > 0 && position >= outroStartMs ? 2 : 1)
@@ -219,6 +222,7 @@ final class RemoteVisualizer {
 
 final class VisualizerView: ExpoView, MTKViewDelegate {
   private let surface = MTKView()
+  private var milkdropView: MilkdropSurfaceView?
   private var renderer: VisualizerRenderer?
   private var motion = VisualizerMotion()
   private var lastDraw = 0.0
@@ -245,6 +249,7 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     surface.delegate = self
     addSubview(surface)
     for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
+                 UIApplication.didReceiveMemoryWarningNotification,
                  UIAccessibility.reduceMotionStatusDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
       NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)), name: name, object: nil)
     }
@@ -259,9 +264,25 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     }
   }
 
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    milkdropView?.teardown()
+    milkdropView = nil
+    if observing {
+      observing = false
+      SharedEngine.shared.spectrum.endObserving(visualizer: true)
+    }
+    if awake {
+      awake = false
+      Self.wakeCount = max(0, Self.wakeCount - 1)
+      UIApplication.shared.isIdleTimerDisabled = Self.wakeCount > 0 || Self.previousIdleSetting
+    }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     surface.frame = bounds
+    milkdropView?.frame = bounds
     let length = max(1, bounds.width, bounds.height)
     let scale = min(traitCollection.displayScale, 1600 / length)
     surface.drawableSize = CGSize(width: floor(bounds.width * scale), height: floor(bounds.height * scale))
@@ -270,39 +291,88 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil {
+      teardownMilkdrop()
+    }
     update()
   }
 
   @objc private func changed(_ notification: Notification) {
+    if notification.name == UIApplication.didReceiveMemoryWarningNotification, scene.mode != "milkdrop" {
+      teardownMilkdrop()
+      return
+    }
     update(stopping: notification.name == UIApplication.willResignActiveNotification)
   }
 
+  private func ensureMilkdropView() -> MilkdropSurfaceView {
+    if let existing = milkdropView { return existing }
+    let view = MilkdropSurfaceView(frame: bounds)
+    addSubview(view)
+    milkdropView = view
+    return view
+  }
+
+  private func teardownMilkdrop() {
+    guard let view = milkdropView else { return }
+    view.teardown()
+    view.removeFromSuperview()
+    milkdropView = nil
+  }
+
   private func update(stopping: Bool = false) {
-    let visible = !stopping && window != nil && !bounds.isEmpty && !isHidden && renderer != nil
+    let isMilkdrop = scene.mode == "milkdrop"
+    let baseVisible = !stopping && window != nil && !bounds.isEmpty && !isHidden
       && UIApplication.shared.applicationState == .active
-    let moving = visible && scene.playing && !UIAccessibility.isReduceMotionEnabled
+    let liquidVisible = baseVisible && !isMilkdrop && renderer != nil
+    let milkdropVisible = baseVisible && isMilkdrop
+    let activeVisible = isMilkdrop ? milkdropVisible : liquidVisible
+    let moving = activeVisible && scene.playing && !UIAccessibility.isReduceMotionEnabled
     let local = moving && !scene.remote
     if local != observing {
       observing = local
       let meter = SharedEngine.shared.spectrum
       if local { meter.beginObserving(visualizer: true) } else { meter.endObserving(visualizer: true) }
     }
-    let wake = visible && scene.playing && scene.keepAwake
+    let wake = activeVisible && scene.playing && scene.keepAwake
     if awake != wake {
       awake = wake
       if wake && Self.wakeCount == 0 { Self.previousIdleSetting = UIApplication.shared.isIdleTimerDisabled }
-      Self.wakeCount += wake ? 1 : -1
+      Self.wakeCount = max(0, Self.wakeCount + (wake ? 1 : -1))
       UIApplication.shared.isIdleTimerDisabled = Self.wakeCount > 0 || Self.previousIdleSetting
     }
     #if os(iOS)
-    surface.preferredFramesPerSecond = ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : (window?.screen.maximumFramesPerSecond ?? 60)
+    let preferredFPS = ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : (window?.screen.maximumFramesPerSecond ?? 60)
     #else
-    surface.preferredFramesPerSecond = 60
+    let preferredFPS = 60
     #endif
-    surface.isPaused = !moving
-    if !moving {
+
+    if isMilkdrop {
+      surface.isPaused = true
+      surface.isHidden = true
       lastDraw = 0
-      if visible { surface.draw() }
+      let view = ensureMilkdropView()
+      view.frame = bounds
+      view.isHidden = false
+      view.configure(
+        scene: scene,
+        anchor: anchor,
+        visible: milkdropVisible,
+        moving: moving,
+        preferredFPS: preferredFPS
+      )
+    } else {
+      if let view = milkdropView {
+        view.configure(scene: scene, anchor: anchor, visible: false, moving: false, preferredFPS: preferredFPS)
+        view.isHidden = true
+      }
+      surface.isHidden = false
+      surface.preferredFramesPerSecond = preferredFPS
+      surface.isPaused = !moving
+      if !moving {
+        lastDraw = 0
+        if liquidVisible { surface.draw() }
+      }
     }
   }
 

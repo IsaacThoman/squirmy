@@ -1,3 +1,4 @@
+import { nextMilkdropPreset, randomMilkdropPreset, type VisualizerModeId } from '@squirmy/client-core';
 import { useEffect, useState } from 'react';
 import { accountItem } from '../../data/accountStorage';
 import { setVisualizerSettings, useVisualizerSettings } from '../../player/visualizerSettings';
@@ -21,7 +22,8 @@ export function readView(value: unknown): PlayerView {
 export function useNowPlayingView() {
   const [initial] = useState(() => viewItem.read());
   const [view, update] = useState(() => readView(initial));
-  const { backdrop } = useVisualizerSettings();
+  const { backdrop, mode, presetId, autoCycle, cycleSeconds } = useVisualizerSettings();
+  const selectPreset = (id: string) => setVisualizerSettings({ presetId: id });
   useEffect(() => {
     if (initial === 'visualizer' || initial === 'visualizerLyrics') {
       setVisualizerSettings({ backdrop: true });
@@ -29,11 +31,17 @@ export function useNowPlayingView() {
     }
   }, [initial]);
   return {
-    view, backdrop,
+    view, backdrop, mode, presetId, autoCycle, cycleSeconds,
     setView(next: PlayerView) {
       update(next);
       viewItem.write(next);
     },
+    setMode: (mode: VisualizerModeId) => setVisualizerSettings({ mode, backdrop: true }),
+    selectPreset,
+    nextPreset: () => selectPreset(nextMilkdropPreset(presetId).id),
+    prevPreset: () => selectPreset(nextMilkdropPreset(presetId, -1).id),
+    randomPreset: () => selectPreset(randomMilkdropPreset(presetId).id),
+    toggleAutoCycle: () => setVisualizerSettings({ autoCycle: !autoCycle }),
     toggleLiquid: () => setVisualizerSettings({ backdrop: !backdrop }),
   };
 }

@@ -1,4 +1,4 @@
-import { visualizerEnvelopeUrl, visualizerPalette } from '@squirmy/client-core';
+import { MILKDROP_BLEND_SECONDS, type VisualizerModeId, visualizerEnvelopeUrl, visualizerPalette } from '@squirmy/client-core';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -29,11 +29,17 @@ function rememberEnvelope(key: string, bytes: Uint8Array) {
   }
 }
 
-type Props = { dim: number; backdrop?: boolean };
+type Props = {
+  dim: number;
+  backdrop?: boolean;
+  mode?: VisualizerModeId;
+  presetId?: string;
+  blendSeconds?: number;
+};
 
 /** The same scene for a phone or TV, from the playing copy's clock. Remotes use pre-computed
  * binary envelopes + precision playhead beacons, falling back to live frames on older servers. */
-export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Props) {
+export const Visualizer = memo(function Visualizer({ dim, backdrop = false, mode, presetId, blendSeconds }: Props) {
   const active = useAppActive();
   const [reduceMotion, setReduceMotion] = useState(useReducedMotion());
   useEffect(() => {
@@ -49,7 +55,14 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Pr
   const { socket } = useRealtime();
   const { state: account } = useAccount();
   const runtime = useSessionRuntime();
-  const { syncOffsetMs } = useVisualizerSettings();
+  const visualizerSettings = useVisualizerSettings() as ReturnType<typeof useVisualizerSettings> & {
+    mode?: VisualizerModeId;
+    presetId?: string;
+  };
+  const { syncOffsetMs } = visualizerSettings;
+  const effectiveMode: VisualizerModeId = mode ?? visualizerSettings.mode ?? 'liquid';
+  const effectivePresetId = presetId ?? visualizerSettings.presetId ?? '';
+  const effectiveBlendSeconds = blendSeconds ?? MILKDROP_BLEND_SECONDS;
   const { remote } = usePlaybackOutput();
   const track = useCurrentTrack();
   const artwork = useArtworkPreview(track?.album?.artwork);
@@ -135,6 +148,7 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false }: Pr
       energy={sonic?.energy ?? 0.5}
       introEndMs={timing?.introEndMs ?? 0} outroStartMs={timing?.outroStartMs ?? 0}
       bpm={timing?.bpm ?? sonic?.bpm ?? 0} beatOffsetMs={timing?.beatOffsetMs ?? 0}
-      syncOffsetMs={syncOffsetMs} />
+      syncOffsetMs={syncOffsetMs}
+      mode={effectiveMode} presetId={effectivePresetId} blendSeconds={effectiveBlendSeconds} />
   </View>;
 });

@@ -16,7 +16,7 @@ apps/watch             (Swift, not npm)       Apple Watch app, embedded in the i
 apps/clip              Swift + static bridge  optional Listen Together App Clip, installed iOS guest remote, and static launch bridge (`apps/clip/bridge`)
 packages/contracts     @squirmy/contracts     zod schemas and types for every API
 packages/client-core   @squirmy/client-core   session reducer, session client, API client
-packages/visualizers   shared GLSL source and generator for Liquid on native devices
+packages/visualizers   shared Liquid GLSL shader and MilkDrop preset/runtime generators
 packages/relay-go      Go module              shared relay wire protocol, Ed25519 identity and yamux tunnel client
 adapters/kit           @squirmy/provider-kit  the provider side of the acquisition protocol
 adapters/cold-storage  @squirmy/adapter-cold-storage  reference provider: a folder of your own files
