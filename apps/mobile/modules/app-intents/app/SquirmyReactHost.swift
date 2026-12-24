@@ -23,12 +23,14 @@ enum SquirmyReactHost {
     }
     NSLog("[surfaces] Starting React Native without a window")
     // Fabric starts the surface when the bundle has loaded, with or without a window.
+    // Use the 3-argument overload so Objective-C supplies the default devMenuConfiguration:
+    // in Release builds (`RCT_DEV_MENU == 0`), `RCTDevMenuConfiguration.default()` returns nil
+    // through an unannotated Objective-C header, which traps in Swift when unwrapped for the
+    // non-null `devMenuConfiguration` parameter of the 5-argument overload.
     let view = factory.rootViewFactory.view(
       withModuleName: provider.reactNativeFactoryModuleName,
       initialProperties: nil,
-      launchOptions: nil,
-      bundleConfiguration: factory.bundleConfiguration,
-      devMenuConfiguration: factory.devMenuConfiguration ?? RCTDevMenuConfiguration.default()
+      launchOptions: nil
     )
     let root = delegate.createRootViewController()
     delegate.setRootView(view, toRootViewController: root)
