@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Static site image serving squirmy.fm (site/) and docs.squirmy.fm (VitePress docs/).
+# Static site image serving squirmy.fm (site/), docs.squirmy.fm (VitePress docs/),
+# and jam.squirmy.fm (Listen Together App Clip launch bridge).
 
 FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS build
 WORKDIR /app
@@ -25,10 +26,24 @@ RUN npm run docs:build && npm run docs:check
 COPY site /tmp/site
 RUN rm -f /tmp/site/nginx.conf
 
+COPY apps/clip/bridge apps/clip/bridge
+ARG SQUIRMY_IOS_APP_CLIP_PARENT_ID=
+ARG SQUIRMY_IOS_APP_STORE_ID=
+RUN if [ -n "$SQUIRMY_IOS_APP_CLIP_PARENT_ID" ]; then \
+      SQUIRMY_IOS_APP_CLIP_PARENT_ID="$SQUIRMY_IOS_APP_CLIP_PARENT_ID" \
+      SQUIRMY_IOS_APP_STORE_ID="$SQUIRMY_IOS_APP_STORE_ID" \
+      node apps/clip/bridge/build.mjs --out /tmp/jam; \
+    else \
+      mkdir -p /tmp/jam \
+      && cp apps/clip/bridge/index.html apps/clip/bridge/bridge.js apps/clip/bridge/bridge.css apps/clip/bridge/robots.txt /tmp/jam/; \
+    fi \
+ && rm -f /tmp/jam/_headers /tmp/jam/_redirects
+
 FROM nginx:1.29-alpine AS runtime
 COPY site/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /tmp/site /usr/share/nginx/site
 COPY --from=build /app/docs/.vitepress/dist /usr/share/nginx/docs
+COPY --from=build /tmp/jam /usr/share/nginx/jam
 
 EXPOSE 80
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \

@@ -3,10 +3,13 @@
 !package-lock.json
 !apps/desktop/vendor/appdmg-image-size
 !apps/desktop/vendor/appdmg-image-size/**
+!apps/clip/bridge
+!apps/clip/bridge/**
 !docs
 !docs/**
 !site
 !site/**
 !scripts/check-doc-anchors.mjs
+apps/clip/bridge/dist
 docs/.vitepress/cache
 docs/.vitepress/dist
