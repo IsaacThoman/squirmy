@@ -391,7 +391,7 @@
     height: calc(var(--queue-row) * 0.84);
   }
 
-  [data-lean-back] .now-playing-queue .queue-toolbar h2 {
+  [data-lean-back] .now-playing-queue .queue-toolbar .queue-toolbar-title {
     font-size: calc(var(--queue-row) * 0.34);
     letter-spacing: -0.025em;
   }
@@ -441,6 +441,7 @@
     zoom: clamp(1, calc(var(--queue-row) / 64px), 2.5);
   }
 
+  [data-lean-back] .now-playing-queue .queue-toolbar svg,
   [data-lean-back] .now-playing-queue .queue-heading svg,
   [data-lean-back] .now-playing-queue button > svg {
     width: calc(var(--queue-row) * 0.24);

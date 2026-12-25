@@ -1,9 +1,9 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, FlatList, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useLiked, useTrack } from '../../data/library';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
-import { useAddedBy, useCurrentTrackId, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../../playback';
+import { useAddedBy, useCurrentFromAutoplay, useCurrentTrackId, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../../playback';
 import type { QueuePageItem } from '../../player/queueLayout';
 import { autoplayHint, queueHistoryPrompt } from '../../player/queueList';
 import { pendingQueueRow, queuedEntryActions, queuePlacementEntries, queueRow, runQueuedEntry, type QueuePosition } from '../../player/session';
@@ -15,7 +15,7 @@ import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
 import { type } from '../theme';
 import { ink } from './ink';
-import { queuePaneItems, type SongItem } from './queuePaneItems';
+import { queueBarState, queuePaneItems, type SongItem } from './queuePaneItems';
 
 type Props = { awake: () => boolean; idle: boolean; live: boolean };
 const rowHeight = 104;
@@ -26,13 +26,27 @@ export function QueuePane({ awake, idle, live }: Props) {
   const queue = useSessionQueue();
   const { autoplay, context } = usePlaybackModes();
   const currentTrackId = useCurrentTrackId();
-  const { items, home } = useMemo(() => queuePaneItems({ queue, autoplay, context, currentTrackId }),
-    [queue, autoplay, context, currentTrackId]);
+  const currentFromAutoplay = useCurrentFromAutoplay();
+  const { items, home, pastCount, autoplayOnly } = useMemo(
+    () => queuePaneItems({ queue, autoplay, context, currentTrackId, currentFromAutoplay }),
+    [queue, autoplay, context, currentTrackId, currentFromAutoplay],
+  );
   const list = useRef<FlatList<QueuePageItem>>(null);
   const inQueue = useRef(false);
+  const [scrollIndex, setScrollIndex] = useState(home);
   useEffect(() => {
-    if (idle || !live || !inQueue.current) list.current?.scrollToOffset({ offset: home * rowHeight, animated: false });
+    if (idle || !live || !inQueue.current) {
+      list.current?.scrollToOffset({ offset: home * rowHeight, animated: false });
+      setScrollIndex(home);
+    }
   }, [home, idle, live]);
+  const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    setScrollIndex(event.nativeEvent.contentOffset.y / rowHeight);
+  }, []);
+  const bar = useMemo(
+    () => queueBarState(items, { home, pastCount, autoplayOnly }, scrollIndex),
+    [autoplayOnly, home, items, pastCount, scrollIndex],
+  );
   // Reserve the rest of the six-row viewport even when only a heading is left.
   const paddingBottom = Math.max(0, 6 - (items.length - home)) * rowHeight;
   const empty = items.length === home + 1 && home > 0;
@@ -52,15 +66,23 @@ export function QueuePane({ awake, idle, live }: Props) {
 
   return <View style={styles.pane}>
     <View style={styles.bar}>
-      <Text accessibilityRole="header" style={styles.title}>Queue</Text>
-      {home > 0 && !idle && <View style={styles.history}>
-        <Text style={styles.switchLabel}>History</Text>
-        <Icon name="chevron.up" size={20} color={ink.text} />
+      <View style={styles.barTitle}>
+        {bar.heading && (bar.heading.detail || bar.heading.autoplay ? <>
+          <View style={styles.line}>
+            {bar.heading.autoplay && <Icon name="infinity" color={ink.text} size={27} />}
+            <Text accessibilityRole="header" numberOfLines={1} style={styles.section}>{bar.heading.title}</Text>
+          </View>
+          {bar.heading.detail && <Text numberOfLines={1} style={styles.detail}>{bar.heading.detail}</Text>}
+        </> : <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{bar.heading.title}</Text>)}
+      </View>
+      {pastCount > 0 && !idle && <View style={styles.history}>
+        <Text style={styles.switchLabel}>{bar.inPast ? 'Up next' : 'History'}</Text>
+        <Icon name={bar.inPast ? 'chevron.down' : 'chevron.up'} size={20} color={ink.text} />
       </View>}
     </View>
     <View style={styles.viewport} onFocusCapture={() => { inQueue.current = true; }}
       onBlurCapture={() => { inQueue.current = false; }}>
-      <FlatList ref={list} data={items} initialScrollIndex={home}
+      <FlatList ref={list} data={items} initialScrollIndex={home} onScroll={onScroll} scrollEventThrottle={16}
         getItemLayout={itemLayout} renderItem={render} windowSize={5} initialNumToRender={8}
         showsVerticalScrollIndicator={false} contentContainerStyle={[styles.list, { paddingBottom }]} />
     </View>
@@ -126,8 +148,9 @@ const styles = StyleSheet.create({
   pane: { flex: 1 },
   // tvOS lets focused list children draw outside a scroll view, across the transport below.
   viewport: { flex: 1, overflow: 'hidden' },
-  bar: { height: 78, paddingLeft: 24, paddingRight: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+  bar: { height: 88, paddingLeft: 24, paddingRight: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16,
     borderBottomColor: 'rgba(255,255,255,0.16)', borderBottomWidth: 1 },
+  barTitle: { flex: 1, justifyContent: 'center', gap: 2 },
   title: { ...type.title3, color: ink.text },
   history: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, height: 58, borderRadius: 16 },
   switchLabel: { ...type.caption, color: ink.text },

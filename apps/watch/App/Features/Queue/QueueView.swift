@@ -72,8 +72,11 @@ private struct QueueList: View {
           })
           rows(queue.manual, part: .manual)
         }
-        header(QueuePart.upNext.title(context), detail: upNextDetail(queue))
-        rows(queue.queue, part: .upNext)
+        let sourceExhausted = queue.queue.isEmpty && autoplayOn && (current?.autoplay == true || !queue.autoplayQueue.isEmpty)
+        if !sourceExhausted {
+          header(QueuePart.upNext.title(context), detail: upNextDetail(queue))
+          rows(queue.queue, part: .upNext)
+        }
         autoplay(queue: queue)
       }
     }
