@@ -7,7 +7,7 @@ import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { dismissKeyboard } from './keyboard';
 import { shade } from './data/color';
 import {
-  libraryMatchLimit, libraryMatchMinLength, useAllLikedMixes, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
+  libraryMatchLimit, libraryMatchMinLength, useAllLikedMixes, useAllPlaylists, useDiscoverMixes, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
   useLibraryItems, useLibraryList, useLibraryMatches, useServerAlbums,
 } from './data/queries';
 import { useLibraryActions, useLikeFailures, useTrackStore } from './data/library';
@@ -446,10 +446,13 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const serverCollection = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link, albumSubtitle(album)), [albumSubtitle, link]));
   const playlistItem = useMadeOnce(useCallback((playlist: PlaylistSummary) => playlistCollection(playlist, link), [link]));
   const mixItem = useMadeOnce(useCallback((mix: MixSummary) => mixCollection(mix, link), [link]));
+  const discoverMixes = useDiscoverMixes(mixScope && !server && !offline && capabilities.customMixes);
   const madeForYou = useMemo(() => {
+    const discoverDaily = discoverMixes.data?.sections.find(one => one.category === 'daily')?.items;
+    if (discoverDaily?.length) return discoverDaily.map(mixItem);
     const section = home.data?.sections.find(one => one.id === 'made-for-you');
     return section?.kind === 'items' ? section.items.flatMap(item => item.kind === 'mix' ? [mixItem(item.mix)] : []) : [];
-  }, [home.data, mixItem]);
+  }, [discoverMixes.data, home.data, mixItem]);
   const albumItem = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link), [link]));
   const artistItem = useMadeOnce(useCallback((artist: ArtistSummary) => artistCollection(artist, link), [link]));
   const liked = useMemo(() => likedCollection(link), [link]);
@@ -537,19 +540,34 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // mix appears once, with its Library pin and menu. An unsaved suggestion has neither pin state
   // nor membership in the Library's other searches.
   const groups = useMemo((): LibraryGroup[] | undefined => {
-    if (!mixScope || server || !madeForYou.length) return undefined;
+    if (!mixScope || server) return undefined;
     const byKey = new Map(items.map(item => [item.key, item]));
     const suggestions = madeForYou.filter(item => !filtering || matches(query, item.title, item.subtitle))
       .map(item => byKey.get(item.key) ?? collectionDim(item));
-    if (!suggestions.length) return undefined;
-    const daily = {
-      id: 'made', title: materialTabs ? 'Made for you' : 'Made for You',
-      items: offline ? playableFirst(suggestions) : suggestions,
-    };
+    const discoverGroups: LibraryGroup[] = (discoverMixes.data?.sections ?? [])
+      .filter(section => section.category !== 'daily')
+      .map(section => ({
+        id: `discover:${section.category}`,
+        title: materialTabs ? section.title : headingTitle(section.title),
+        items: section.items
+          .map(mix => byKey.get(mix.id) ?? collectionDim(mixItem(mix)))
+          .filter(item => !filtering || matches(query, item.title, item.subtitle, section.title)),
+      }))
+      .filter(group => group.items.length > 0);
+    if (!suggestions.length && !discoverGroups.length) return undefined;
     const made = new Set(suggestions.map(item => item.key));
     const saved = items.filter(item => !made.has(item.key));
-    return saved.length ? [{ id: 'saved', title: materialTabs ? 'Your mixes' : 'Your Mixes', items: saved }, daily] : [daily];
-  }, [collectionDim, filtering, items, madeForYou, mixScope, offline, query, server]);
+    const result: LibraryGroup[] = [];
+    if (saved.length) result.push({ id: 'saved', title: materialTabs ? 'Your mixes' : 'Your Mixes', items: saved });
+    if (suggestions.length) {
+      result.push({
+        id: 'made', title: materialTabs ? 'Made for you' : 'Made for You',
+        items: offline ? playableFirst(suggestions) : suggestions,
+      });
+    }
+    result.push(...discoverGroups);
+    return result;
+  }, [collectionDim, discoverMixes.data, filtering, items, madeForYou, mixItem, mixScope, offline, query, server]);
   const empty = !items.length && !tracks.length && !groups?.some(group => group.items.length);
   const grid = gridView && !rowsOnly;
   // The Library always lists Liked Songs, so only the server's music can be empty here.
@@ -786,7 +804,7 @@ const searchMenuLabel = (filter: SearchFilter) => filter === 'all' ? 'Everything
 /** iOS: each scope's symbol in the title's menu, as the Library's categories have theirs. */
 const scopeIcons: Record<SearchFilter, string> = {
   all: 'magnifyingglass', track: 'music.note', album: 'square.stack', artist: 'music.mic', playlist: 'music.note.list',
-  lyrics: 'quote.bubble', credits: 'person.2',
+  mix: 'waveform', lyrics: 'quote.bubble', credits: 'person.2',
 };
 const scopeIcon = (filter: SearchFilter) => scopeIcons[filter];
 const recentItems = 10;
@@ -967,6 +985,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     }
     if (item.type === 'artist') {
       return offline ? open(run().link('artist', item.artist.id)) : saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
+    }
+    if (item.type === 'mix') {
+      return open(mixCollection(item.mix, run().link).href);
     }
     return open(run().link('playlist', item.playlist.id));
   }, [capabilities.playlists, capabilities.similarAlbum, likeFailures, offline, viewer]);

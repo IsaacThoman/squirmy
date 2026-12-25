@@ -3,7 +3,7 @@ import type { UseQueryResult } from '@tanstack/react-query'
 import { lazy, Suspense, useState } from 'react'
 import { useParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
-import { useCustomMixMutations, useHome, useMix, useMixRefreshing, useSimilarMix } from '@/api/queries'
+import { useCustomMixMutations, useHome, useMix, useMixRefreshing, usePresetMix, useSimilarMix } from '@/api/queries'
 import { useIsExternal } from '@/auth/external'
 import { mixMenuEntries } from '@/components/music/mix-menu'
 import { CollectionSkeleton } from '@/components/music/Skeletons'
@@ -21,6 +21,12 @@ const MixRunsDialog = lazy(() => import('@/components/views/MixRunsDialog').then
 /** `/mix/:id`: a mix made for the user, read-only, from Home's Made for you or Jump back in. */
 export function MixPage() {
   const query = useMix(useParams().id ?? '')
+  return <LoadedMix query={query} />
+}
+
+/** `/mix/preset/:slug`: a lazy preset mix, generated on demand and cached for the day. */
+export function PresetMixPage() {
+  const query = usePresetMix(useParams().slug ?? '')
   return <LoadedMix query={query} />
 }
 

@@ -3,11 +3,11 @@ import type { PlaylistSummary, SearchResults } from '@squirmy/contracts';
 import type { DeviceNoun } from '../thisDevice';
 
 /** The filters above the results, as the segmented control names them. */
-export const searchFilterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' };
+export const searchFilterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', mix: 'Mixes', lyrics: 'Lyrics', credits: 'Credits' };
 /** What the search field asks for under each filter. */
 export const searchPlaceholders: Record<SearchFilter, string> = {
-  all: 'Songs, albums, artists, playlists', track: 'Song titles', album: 'Album titles', artist: 'Artist names',
-  playlist: 'Playlist names', lyrics: 'Words from the lyrics', credits: 'Songwriters, producers, players',
+  all: 'Songs, albums, artists, playlists, mixes', track: 'Song titles', album: 'Album titles', artist: 'Artist names',
+  playlist: 'Playlist names', mix: 'Mixes, genres, moods', lyrics: 'Words from the lyrics', credits: 'Songwriters, producers, players',
 };
 
 /**

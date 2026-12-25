@@ -1,4 +1,4 @@
-import type { AlbumSummary, ArtistSummary, PlaylistSummary, SearchResultKind, SearchResults, SearchTopResult, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, SearchResultKind, SearchResults, SearchTopResult, TrackSummary } from '@squirmy/contracts'
 import { albumPresentation, isPlayable, type Viewer } from './availability.js'
 
 /** The result to lead with, carrying the item it names. */
@@ -13,6 +13,7 @@ export type SearchItem =
   | { type: 'album'; album: AlbumSummary }
   | { type: 'track'; track: TrackSummary; matchDetail?: string }
   | { type: 'playlist'; playlist: PlaylistSummary }
+  | { type: 'mix'; mix: MixSummary }
 
 /** One result set for a query: the ranked list, the top result, and each kind in display order. */
 export type MergedSearch = {
@@ -26,7 +27,7 @@ export type MergedSearch = {
   creditItems: SearchItem[]
 }
 
-type Answer = Pick<SearchResults, 'artists' | 'albums' | 'tracks' | 'top' | 'ranked' | 'playlists' | 'lyrics' | 'credits'>
+type Answer = Pick<SearchResults, 'artists' | 'albums' | 'tracks' | 'top' | 'ranked' | 'playlists' | 'mixes' | 'mixRank' | 'lyrics' | 'credits'>
 
 export type MergeOptions = {
   /** What was typed: scores the playlists an answer lists by how well their names match. */
@@ -44,6 +45,7 @@ export function itemId(item: SearchItem): string {
     case 'album': return item.album.id
     case 'track': return item.track.id
     case 'playlist': return item.playlist.id
+    case 'mix': return item.mix.id
   }
 }
 
@@ -87,7 +89,7 @@ export function mergeSearch(
   const fromCatalog = find(merged, catalog?.top)
   const catalogWins = fromCatalog && (!fromLibrary || catalog!.top!.score > library!.top!.score)
   merged.top = (catalogWins ? fromCatalog : fromLibrary) ?? null
-  merged.items = rankItems(merged, [library?.ranked, catalog?.ranked], { albumPlays, trackPlays }, options, library?.playlists)
+  merged.items = rankItems(merged, [library?.ranked, catalog?.ranked], { albumPlays, trackPlays }, options, library?.playlists, library?.mixes, library?.mixRank)
   return merged
 }
 
@@ -97,6 +99,8 @@ function rankItems(
   plays: { albumPlays: (album: AlbumSummary) => boolean; trackPlays: (track: TrackSummary) => boolean },
   options: MergeOptions,
   playlists: PlaylistSummary[] | undefined,
+  mixes: MixSummary[] | undefined,
+  mixRank: Answer['mixRank'],
 ): SearchItem[] {
   const byKey = new Map<string, SearchItem>()
   for (const artist of merged.artists) byKey.set(`artist:${artist.id}`, { type: 'artist', artist })
@@ -118,6 +122,15 @@ function rankItems(
   for (const playlist of playlists ?? options.playlists?.items ?? []) {
     const score = playlistScore(options.query ?? options.playlists?.query ?? '', playlist.name)
     if (score > 0 || playlists) scored.push({ item: { type: 'playlist', playlist }, score: score || 0.4 })
+  }
+  const mixScores = new Map((mixRank ?? []).map(entry => [entry.id, entry.score]))
+  const seenMixes = new Set<string>()
+  for (const mix of mixes ?? []) {
+    if (seenMixes.has(mix.id)) continue
+    seenMixes.add(mix.id)
+    const explicit = mixScores.get(mix.id)
+    const fallback = playlistScore(options.query ?? options.playlists?.query ?? '', mix.name)
+    scored.push({ item: { type: 'mix', mix }, score: explicit ?? (fallback || 0.4) })
   }
   // A stable sort keeps each answer's own order between equal scores.
   scored.sort((a, b) => b.score - a.score)
@@ -197,7 +210,7 @@ function find(merged: MergedSearch, hint: SearchTopResult | null | undefined): S
 }
 
 /** The kinds a client's filter offers, in its order. `all` is the mixed list. */
-export const searchFilters = ['all', 'track', 'album', 'artist', 'playlist', 'lyrics', 'credits'] as const
+export const searchFilters = ['all', 'track', 'album', 'artist', 'playlist', 'mix', 'lyrics', 'credits'] as const
 export type SearchFilter = (typeof searchFilters)[number]
 
 /** The server's kind for a filter that pages through one, else null. */
@@ -211,6 +224,7 @@ export function searchPageItems(answer: SearchResults | null, kind: SearchResult
     case 'album': return answer.albums
     case 'track': return answer.tracks
     case 'playlist': return answer.playlists ?? []
+    case 'mix': return answer.mixes ?? []
     case 'lyrics': return answer.lyrics?.map(({ track }) => track) ?? []
     case 'credits': return answer.credits?.map(({ track }) => track) ?? []
   }

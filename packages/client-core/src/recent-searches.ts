@@ -1,6 +1,6 @@
 import type {
   AlbumAvailability, AlbumRef, AlbumSummary, AlbumType, ArtistRef, ArtistSummary,
-  Artwork, PlaylistSummary, TrackAvailability, TrackSummary,
+  Artwork, MixSummary, PlaylistSummary, TrackAvailability, TrackSummary,
 } from '@squirmy/contracts'
 import { searchItemKey } from './search.js'
 
@@ -13,6 +13,7 @@ export type RecentSearch =
   | { type: 'album'; album: AlbumSummary }
   | { type: 'track'; track: TrackSummary }
   | { type: 'playlist'; playlist: PlaylistSummary }
+  | { type: 'mix'; mix: MixSummary }
 
 /** How many recently viewed results are kept. */
 export const RECENT_SEARCH_LIMIT = 20
@@ -108,6 +109,27 @@ function isPlaylistSummary(v: unknown): v is PlaylistSummary {
     && (v.collaboratorRole === undefined || v.collaboratorRole === null || (typeof v.collaboratorRole === 'string' && COLLABORATOR_ROLES.has(v.collaboratorRole)))
 }
 
+const SEED_TYPES = new Set<string>(['track', 'album', 'artist'])
+
+function isMixSeed(v: unknown): boolean {
+  return isObj(v) && typeof v.type === 'string' && SEED_TYPES.has(v.type) && isUuid(v.id)
+}
+
+function isMixSummary(v: unknown): v is MixSummary {
+  return isObj(v)
+    && isUuid(v.id)
+    && typeof v.name === 'string'
+    && typeof v.description === 'string'
+    && Array.isArray(v.artworks) && v.artworks.every(isArtwork)
+    && isInt(v.trackCount)
+    && isInt(v.durationMs)
+    && typeof v.generatedAt === 'string'
+    && (v.seed === null || isMixSeed(v.seed))
+    && isOptBool(v.liked)
+    && isOptBool(v.custom)
+    && (v.presetSlug === undefined || typeof v.presetSlug === 'string')
+}
+
 function isRecentSearch(v: unknown): v is RecentSearch {
   if (!isObj(v)) return false
   switch (v.type) {
@@ -115,6 +137,7 @@ function isRecentSearch(v: unknown): v is RecentSearch {
     case 'album': return isAlbumSummary(v.album)
     case 'track': return isTrackSummary(v.track)
     case 'playlist': return isPlaylistSummary(v.playlist)
+    case 'mix': return isMixSummary(v.mix)
     default: return false
   }
 }

@@ -2,10 +2,12 @@ import {
   CreateCustomMixRequest,
   CustomMixConfig,
   Id,
+  MixDiscoverQuery,
   MixSnapshotRequest,
   UpdateCustomMixRequest,
   type CustomMixRunList,
   type MixDetail,
+  type MixDiscoverResponse,
   type MixPage,
   type MixPreview,
   type Ok,
@@ -27,10 +29,12 @@ import {
   updateCustomMix,
 } from './custom-mixes.js'
 import { mixDetail } from './mixes.js'
+import { discoverMixes, openPresetMix } from './preset-mixes.js'
 import { openSimilarMix } from './similar-mixes.js'
 
 const IdParams = z.object({ id: Id })
 const RunParams = z.object({ id: Id, runId: Id })
+const SlugParams = z.object({ slug: z.string().trim().min(1).max(160) })
 
 const customMixList: CacheTag[] = ['mixes', 'library', 'likes', 'album', 'artist', 'track', 'blocked-artists']
 const mixPage: CacheTag[] = ['home', 'mixes', 'library', 'likes', 'history', 'album', 'artist', 'track', 'blocked-artists']
@@ -48,6 +52,13 @@ export async function radioRoutes(app: FastifyInstance) {
   })
   app.post('/mixes/preview', async (request): Promise<MixPreview> =>
     previewCustomMix(requireUser(request).id, CustomMixConfig.parse(request.body)))
+  app.get('/mixes/discover', async (request, reply) => {
+    const userId = requireUser(request).id
+    const query = MixDiscoverQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDiscoverResponse> => discoverMixes(userId, query))
+  })
+  app.get('/mixes/preset/:slug', async (request): Promise<MixDetail> =>
+    openPresetMix(requireUser(request).id, SlugParams.parse(request.params).slug))
 
   // Similar songs mixes (before `/mixes/:id`). GET: to a client it is a read, made once a day.
   app.get('/mixes/track/:id', async (request): Promise<MixDetail> =>

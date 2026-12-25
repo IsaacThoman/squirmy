@@ -237,3 +237,14 @@ export const CustomMixRunList = z.object({
   items: z.array(CustomMixRun),
 })
 export type CustomMixRunList = z.infer<typeof CustomMixRunList>
+
+/** Categories of browsable system mixes (`GET /mixes/discover`). */
+export const MixPresetCategory = z.enum(['daily', 'mood', 'activity', 'genre', 'decade', 'discovery'])
+export type MixPresetCategory = z.infer<typeof MixPresetCategory>
+
+/** Query of `GET /mixes/discover`: optionally narrow to one category or search term. */
+export const MixDiscoverQuery = z.object({
+  category: MixPresetCategory.optional(),
+  q: z.string().trim().max(120).optional(),
+})
+export type MixDiscoverQuery = z.infer<typeof MixDiscoverQuery>

@@ -1,6 +1,6 @@
-import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixDiscoverSection, MixPresetCategory, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { ArrowDownUp, CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { Link } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { usePrefetch } from '@/api/prefetch'
@@ -80,6 +80,8 @@ export type LibraryViewProps = {
   /** The day's suggestions under Mixes, separate from the user's own mixes. */
   madeForYou?: Extract<LibraryItem, { kind: 'mix' }>[]
   madeForYouFailure?: Failure
+  /** Categorized preset mixes for Library → Mixes discovery (`GET /mixes/discover`). */
+  discoverSections?: MixDiscoverSection[]
   tracks?: TrackSummary[]
   /** Under All, the songs a search of the whole library matched, shown after the collections. */
   songMatches?: TrackSummary[]
@@ -155,6 +157,9 @@ export function LibraryView(props: LibraryViewProps) {
   const { filter, filterHref, query, onQueryChange, genre, onClearGenre, count, sort, sorts, onSortChange, layout, onLayoutChange, capped, loadingMore, pending } = props
   const songs = filter === 'songs'
   const daily = props.madeForYou?.length ? props.madeForYou : undefined
+  const discover = props.discoverSections?.length ? props.discoverSections : undefined
+  const [discoverCategory, setDiscoverCategory] = useState<MixPresetCategory | 'all'>('all')
+  const activeDiscoverCategory = discoverCategory === 'all' || discover?.some(section => section.category === discoverCategory) ? discoverCategory : 'all'
   const shown = songs ? props.tracks : props.items
   const searching = query.trim().length > 0
   const songMatches = songs ? [] : props.songMatches ?? []
@@ -205,7 +210,7 @@ export function LibraryView(props: LibraryViewProps) {
       <Page className="max-md:pt-0">
         {narrow && <HeaderNav label={filterLabel} className="-mx-2 mb-2 justify-between gap-0">{chips}</HeaderNav>}
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <SearchField value={query} onValueChange={onQueryChange} placeholder={server ? 'Find on this server' : 'Find in your library'} className="min-w-32 flex-1 md:w-64 md:flex-none" />
+          <SearchField value={query} onValueChange={onQueryChange} aria-label={server ? 'Find on this server' : 'Find in your library'} placeholder={server ? 'Find on this server' : filter === 'mixes' ? 'Find mixes, genres, moods' : 'Find in your library'} className="min-w-32 flex-1 md:w-64 md:flex-none" />
           {genre && (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-input pl-2.5 pr-1 text-sm max-md:order-last max-md:h-11 md:h-8">
               <span className="text-muted-foreground">Genre:</span><span className="truncate">{genre}</span>
@@ -229,11 +234,11 @@ export function LibraryView(props: LibraryViewProps) {
         {searchFailure
           ? <EmptyState icon={<CloudOff />} title={server ? 'Couldn’t search this server' : 'Couldn’t search your library'} description={errorMessage(searchFailure.error)} action={<Button variant="primary" onClick={searchFailure.onRetry}>Try again</Button>} />
           // Nothing else to show: the message takes the list's place.
-          : listFailed && !shown?.length && !daily && !madeForYouFailure
+          : listFailed && !shown?.length && !daily && !discover && !madeForYouFailure
             ? failedList
           : shown === undefined
             ? (songs || layout === 'list' ? <TrackRowsSkeleton rows={12} art /> : <GridSkeleton round={filter === 'artists'} />)
-            : shown.length === 0 && !daily && !madeForYouFailure && songMatches.length === 0
+            : shown.length === 0 && !daily && !discover && !madeForYouFailure && songMatches.length === 0
               ? (
                 <>
                   <Nothing {...props} searching={searching} />
@@ -246,7 +251,7 @@ export function LibraryView(props: LibraryViewProps) {
                     ? <Songs tracks={props.tracks!} onPlay={props.onPlaySong} onEndReached={props.onEndReached} />
                     : (
                       <>
-                        {shown.length > 0 && daily && <SectionHeader title="Your mixes" />}
+                        {shown.length > 0 && (daily || discover) && <SectionHeader title="Your mixes" />}
                         {shown.length > 0 && <Collections {...props} items={props.items!} />}
                         {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint />}
                         {failedList}
@@ -256,6 +261,16 @@ export function LibraryView(props: LibraryViewProps) {
                             <SectionHeader id="daily-mixes" title="Made for you" />
                             <Collections {...props} items={daily} label="Made for you" />
                           </section>
+                        )}
+                        {discover && (
+                          <MixDiscovery
+                            props={props}
+                            sections={discover}
+                            category={activeDiscoverCategory}
+                            onCategoryChange={setDiscoverCategory}
+                            searching={searching}
+                            spaced={Boolean(shown.length > 0 || daily || listFailed)}
+                          />
                         )}
                         {songMatches.length > 0 && <SongMatches tracks={songMatches} />}
                       </>
@@ -270,6 +285,74 @@ export function LibraryView(props: LibraryViewProps) {
         {capped && !props.stale && !searchFailure && <p className="py-6 text-center text-sm text-muted-foreground">Showing the best matches. Type more to narrow them down.</p>}
       </Page>
     </>
+  )
+}
+
+/** How many cards each category shows under "All" before offering "Show all". */
+const DISCOVER_PREVIEW = 12
+
+/** Browsable catalog of lazy preset mixes under Library → Mixes, grouped by category with filter chips. */
+function MixDiscovery({ props, sections, category, onCategoryChange, searching, spaced }: {
+  props: LibraryViewProps
+  sections: MixDiscoverSection[]
+  category: MixPresetCategory | 'all'
+  onCategoryChange: (next: MixPresetCategory | 'all') => void
+  searching: boolean
+  spaced: boolean
+}) {
+  const total = sections.reduce((sum, section) => sum + section.items.length, 0)
+  const visible = category === 'all' ? sections : sections.filter(section => section.category === category)
+  return (
+    <section aria-labelledby="explore-mixes" className={cn(spaced && 'mt-8')}>
+      <SectionHeader id="explore-mixes" title="Explore mixes" />
+      {sections.length > 1 && (
+        <div role="group" aria-label="Mix categories" className="mb-5 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            aria-pressed={category === 'all'}
+            onClick={() => onCategoryChange('all')}
+            className={cn(
+              'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+              category === 'all' ? 'border-foreground bg-foreground text-background' : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
+            )}
+          >
+            All <span className="tabular opacity-75">{total}</span>
+          </button>
+          {sections.map(section => (
+            <button
+              key={section.category}
+              type="button"
+              aria-pressed={category === section.category}
+              onClick={() => onCategoryChange(section.category)}
+              className={cn(
+                'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+                category === section.category ? 'border-foreground bg-foreground text-background' : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
+              )}
+            >
+              {section.title} <span className="tabular opacity-75">{section.items.length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-col gap-7">
+        {visible.map(section => {
+          const previewing = category === 'all' && !searching && section.items.length > DISCOVER_PREVIEW
+          const shownItems = (previewing ? section.items.slice(0, DISCOVER_PREVIEW) : section.items)
+            .map(mix => ({ kind: 'mix' as const, mix }))
+          return (
+            <div key={section.category}>
+              <SectionHeader
+                title={section.title}
+                action={previewing
+                  ? <Button variant="ghost" size="sm" onClick={() => onCategoryChange(section.category)}>Show all {section.items.length}</Button>
+                  : undefined}
+              />
+              <Collections {...props} items={shownItems} label={section.title} />
+            </div>
+          )
+        })}
+      </div>
+    </section>
   )
 }
 

@@ -32,7 +32,7 @@ function homeSongsLabel(pathname: string): string | undefined {
 }
 
 /** Pages a breadcrumb leads back from: the ones opened from a list, Liked Songs and Home's song rows among the playlists. */
-const detailPages = ['/album/:id', '/artist/:id', '/playlist/:id', '/liked', '/home/:section', '/mix/:id', '/similar/track/:id', '/similar/album/:id', '/similar/artist/:id']
+const detailPages = ['/album/:id', '/artist/:id', '/playlist/:id', '/liked', '/home/:section', '/mix/preset/:slug', '/mix/:id', '/similar/track/:id', '/similar/album/:id', '/similar/artist/:id']
 
 /**
  * Keep the source of each history entry so the breadcrumb can go back through the router.

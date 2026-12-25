@@ -57,7 +57,7 @@ export function SearchPage() {
   const term = typed.trim()
   const facets = useMemo(() => (isExternal ? {} : parseSearchFacets(params)), [isExternal, params])
   const all = useMergedSearch(typed, { active: filter === 'all', playlists: library.ownPlaylists, facets })
-  const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' ? {} : facets)
+  const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' || filter === 'mix' ? {} : facets)
   const { choose, reasonFor, recents } = useSearchChoice(term, 'page')
   const show = (q: string, next: SearchFilter, selected = facets) => {
     const nextParams = new URLSearchParams()

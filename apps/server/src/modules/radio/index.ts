@@ -1,6 +1,7 @@
 import { schedule } from '../../jobs/index.js'
 import type { ServerModule } from '../types.js'
 import { runDueCustomMixes } from './custom-mixes.js'
+import { prunePresetMixes } from './preset-mixes.js'
 import { radioRoutes } from './routes.js'
 import { pruneSimilarMixes } from './similar-mixes.js'
 
@@ -22,6 +23,7 @@ export {
 export { computeNextRunAt } from './custom-schedule.js'
 export { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, mixOwnedByUser, type HomeMixSlug } from './home-mixes.js'
 export { listMixes, makeMixes, mixSummaries, savedMixCollectionRows, savedMixTrackRefs, saveMixes, storedMixDetails, userMixExists } from './mixes.js'
+export { discoverMixes, openPresetMix, prunePresetMixes, searchMixesForQuery, type ArtistSearchCandidate, type MixSearchResult } from './preset-mixes.js'
 export { isRequester } from './ranking.js'
 export { similarArtists } from './similar.js'
 
@@ -40,6 +42,7 @@ export const radioModule: ServerModule = {
   async jobs(registry) {
     registry.define('radio.similar-mixes-prune', { retryLimit: 1 }, async () => {
       await pruneSimilarMixes()
+      await prunePresetMixes()
     })
     registry.define('radio.custom-mixes-sweep', { retryLimit: 1 }, async () => {
       await runDueCustomMixes()

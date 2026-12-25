@@ -2,14 +2,14 @@ import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, TrackCredit, TrackSummary } from './catalog.js'
 import { Id } from './common.js'
 import { MAX_DETAIL_WAIT_MS } from './runtime.js'
-import { PlaylistSummary } from './userdata.js'
+import { MixSummary, PlaylistSummary } from './userdata.js'
 export { hasSearchFacets, isCatalogSearchKind } from './runtime.js'
 
 /** The kinds of result a search lists. */
 export const SearchKind = z.enum(['artist', 'album', 'track'])
 export type SearchKind = z.infer<typeof SearchKind>
 
-export const SearchResultKind = z.enum([...SearchKind.options, 'playlist', 'lyrics', 'credits'])
+export const SearchResultKind = z.enum([...SearchKind.options, 'playlist', 'mix', 'lyrics', 'credits'])
 export type SearchResultKind = z.infer<typeof SearchResultKind>
 
 export const SearchFacets = z.object({
@@ -90,6 +90,9 @@ export const SearchResults = z.object({
   albums: z.array(AlbumSummary),
   tracks: z.array(TrackSummary),
   playlists: z.array(PlaylistSummary).optional(),
+  mixes: z.array(MixSummary).optional(),
+  /** Server-computed relevance scores (0..1) for `mixes`, on the same scale as `ranked`. */
+  mixRank: z.array(z.object({ id: Id, score: z.number().min(0).max(1) })).optional(),
   lyrics: z.array(LyricSearchResult).optional(),
   credits: z.array(CreditSearchResult).optional(),
   /** Which provider answered a catalog search: deezer, musicbrainz, local-index. */

@@ -117,6 +117,8 @@ import type {
   MatchReviewList,
   MatchReviewQuery,
   MixDetail,
+  MixDiscoverQuery,
+  MixDiscoverResponse,
   MixPage,
   MixPreview,
   MixSnapshotRequest,
@@ -774,6 +776,10 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
     radio: {
       /** The user's custom mixes, newest first. */
       mixes: () => get<MixPage>('radio.mixes', '/mixes'),
+      /** Categorized daily and lazy preset mixes available for discovery. */
+      discoverMixes: (query: Partial<MixDiscoverQuery> = {}) => get<MixDiscoverResponse>('radio.discoverMixes', '/mixes/discover', query),
+      /** Opens a lazy preset mix by slug (`mood:chill`, `genre:indie-folk`, etc.), generating it for today if needed. */
+      presetMix: (slug: string) => get<MixDetail>('radio.presetMix', `/mixes/preset/${encodeURIComponent(slug)}`),
       /** Creates a custom mix and runs its initial generation. */
       createMix: (body: CreateCustomMixRequest) => send<MixDetail>('radio.createMix', 'POST', '/mixes', body),
       /** Dry-runs a custom mix recipe and returns sample tracks and totals. */

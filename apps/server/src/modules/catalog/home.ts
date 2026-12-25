@@ -15,6 +15,8 @@ import { uuidArray } from './sql.js'
 import { albumSummaries, artistSummaries, artistSummaryMap, trackSummaries } from './summaries.js'
 
 const RAIL = 20
+/** Daily mixes surfaced on Home's Made for you rail; Library → Mixes discovers all of them plus presets. */
+const HOME_MADE_FOR_YOU_LIMIT = 6
 /** Cards in Jump back in, and how many places are read to fill them past ones that cannot be played now. */
 const JUMP_BACK_IN = 12
 const JUMP_BACK_IN_READ = 30
@@ -105,7 +107,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
 
   const fit = (cards: string[][]) => (daypart ? fitOf(daypart, cards) : 0)
   const eachArtist = (ids: string[]) => ids.map((id) => [id])
-  const orderedMixes = byTimeOfDay(mixes, (one) => fit(eachArtist(one.artistIds))).map((one) => one.mix)
+  const orderedMixes = byTimeOfDay(mixes, (one) => fit(eachArtist(one.artistIds))).slice(0, HOME_MADE_FOR_YOU_LIMIT).map((one) => one.mix)
   const becauseArtists = becauseSeed ? because : []
   const rediscoverMix = homeMixSummaryOf({
     userId, slug: 'rediscover', tracks: rediscover, generatedAt: picks?.generatedAt ?? new Date(0),

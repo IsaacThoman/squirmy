@@ -1,7 +1,7 @@
 import type { SearchItem } from '@squirmy/client-core'
 import type { AlbumSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { AudioWaveform, Ban, ListMusic, MicVocal, Play, Share2 } from 'lucide-react'
+import { AudioWaveform, Ban, ListMusic, MicVocal, Play, Share2, Shuffle, Sparkles } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -9,6 +9,7 @@ import type { MenuEntry } from '@/components/ui/menu'
 import { albumMenuEntries } from './album-menu'
 import { cachePinEntry, librarySaveEntry } from './library-save-entry'
 import { albumPresentation, artistBlocked, canFetch, isArtistBlocked, isPlayable } from '@/lib/catalog'
+import { mixPath } from '@/lib/mix-recipe'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -27,7 +28,7 @@ export function useResultMenus() {
   const controls = usePlayerControls()
   const library = useLibrary()
   const viewer = useViewer()
-  const { playAlbum, playPlaylist } = usePlayCollections()
+  const { playAlbum, playMix, enqueueMix, playPlaylist } = usePlayCollections()
 
   // The entry waits for the album's songs, and says on itself when they did not load.
   const withTracks = <T,>(album: AlbumSummary, use: (tracks: TrackSummary[]) => T) =>
@@ -67,6 +68,17 @@ export function useResultMenus() {
         ...(library.sharingEnabled ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) }] : []),
         { kind: 'separator' },
         { label: 'Go to playlist', icon: <ListMusic />, onSelect: () => navigate(`/playlist/${playlist.id}`) },
+      ]
+    }
+    if (item.type === 'mix') {
+      const { mix } = item
+      return [
+        { label: 'Play', icon: <Play />, onSelect: () => void playMix(mix) },
+        { label: 'Shuffle', icon: <Shuffle />, onSelect: () => void playMix(mix, { shuffle: true }) },
+        { label: 'Play next', onSelect: () => enqueueMix(mix, 'next') },
+        { label: 'Add to queue', onSelect: () => enqueueMix(mix, 'last') },
+        { kind: 'separator' },
+        { label: 'Open mix', icon: <Sparkles />, onSelect: () => navigate(mixPath(mix)) },
       ]
     }
     const { album } = item

@@ -131,7 +131,7 @@ export function visibleLibraryCategories(capabilities: Pick<LibraryCapabilities,
   return capabilities.customMixes ? allLibraryCategories : allLibraryCategories.filter(category => category !== 'Mixes');
 }
 
-const basicSearchFilters = searchFilters.filter(filter => filter !== 'lyrics' && filter !== 'credits');
+const basicSearchFilters = searchFilters.filter(filter => filter !== 'mix' && filter !== 'lyrics' && filter !== 'credits');
 const wordSearchFilters = ['lyrics', 'credits'] as const satisfies readonly SearchFilter[];
 
 /** Search scopes available for this server. External servers omit native lyrics and credits search. */

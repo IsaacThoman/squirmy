@@ -67,7 +67,7 @@ describe('search page', () => {
     expect(screen.queryByRole('heading', { name: /Top result|Artists|Albums|Songs/ })).toBeNull()
     expect(document.body.textContent).not.toMatch(/in your library|more to discover|deezer/i)
     expect(within(screen.getByRole('group', { name: 'Show' })).getAllByRole('button').map(button => button.textContent))
-      .toEqual(['All', 'Songs', 'Albums', 'Artists', 'Playlists', 'Lyrics', 'Credits'])
+      .toEqual(['All', 'Songs', 'Albums', 'Artists', 'Playlists', 'Mixes', 'Lyrics', 'Credits'])
   })
 
   it('shows a visible playlist, and lyric snippets on the Lyrics filter', async () => {
@@ -576,5 +576,39 @@ describe('search page', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: `${song.title}, Not available` })).toBeInTheDocument())
     expect(within(screen.getByRole('list', { name: /^Results for/ })).getByText(song.title)).not.toHaveClass('text-primary')
     expect(within(screen.getByRole('list', { name: /^Results for/ })).getByText('Not available ·')).toBeVisible()
+  })
+
+  it('shows preset mixes and artist mixes in Search and opens their lazy routes', async () => {
+    const { services, api } = fakeServices()
+    const presetMix = {
+      id: '00000000-0000-5000-8000-000000000201', name: 'Shoegaze Mix', description: 'Shoegaze favorites',
+      artworks: [], trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+      seed: null, liked: false, custom: false, presetSlug: 'genre:shoegaze', presetCategory: 'genre' as const,
+    }
+    const artistMix = {
+      id: '00000000-0000-5000-8000-000000000202', name: `${artists[0]!.name} Mix`, description: `Songs by ${artists[0]!.name}`,
+      artworks: [], trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+      seed: { type: 'artist' as const, id: artists[0]!.id }, liked: false, custom: false,
+    }
+    api.search.find.mockResolvedValue({
+      library: {
+        artists: [artists[0]!], albums: [], tracks: [], playlists: [],
+        mixes: [presetMix, artistMix],
+        mixRank: [{ id: presetMix.id, score: 0.92 }, { id: artistMix.id, score: 0.5 }],
+        provider: null, top: null,
+        ranked: [{ type: 'artist', id: artists[0]!.id, score: 0.8 }],
+      },
+      catalog: null,
+      catalogStatus: 'ready',
+    })
+
+    renderWithApp(<><AppRoutes /><Where /></>, '/search?q=shoegaze', services)
+    await results()
+    const links = within(screen.getByRole('list', { name: /^Results for/ })).getAllByRole('link')
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      '/mix/preset/genre%3Ashoegaze',
+      `/artist/${artists[0]!.id}`,
+      `/similar/artist/${artists[0]!.id}`,
+    ])
   })
 })

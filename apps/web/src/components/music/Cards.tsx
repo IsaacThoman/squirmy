@@ -9,6 +9,7 @@ import { usePrefetch, type PrefetchHandlers } from '@/api/prefetch'
 import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
 import { albumPresentation, ARTIST_BLOCKED_LABEL, artistBlocked, canFetch, isArtistBlocked, releaseSubtitle, UNAVAILABLE_LABEL } from '@/lib/catalog'
+import { mixPath } from '@/lib/mix-recipe'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
@@ -364,16 +365,17 @@ function mixSubtitle(mix: MixSummary): string {
   return mix.lastRunError ? 'Last refresh failed' : mixRefreshPhrase(mix.schedule) ?? mix.description
 }
 
-/** A mix (Home's Made for you, saved in Library, or the user's own): its cover, name and subtitle. */
+/** A mix (Home's Made for you, saved in Library, discoverable preset, or the user's own): its cover, name and subtitle. */
 export function MixCard({ mix, onPlay, menu, pin, compact }: { compact?: boolean; mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
+  const playable = mix.trackCount > 0 || Boolean(mix.presetSlug) || mix.seed?.type === 'artist'
   return (
     <Card
       compact={compact}
-      to={`/mix/${mix.id}`}
+      to={mixPath(mix)}
       title={mix.name}
       subtitle={mixSubtitle(mix)}
       art={<MixCover artworks={mix.artworks} name={mix.name} custom={mix.custom} />}
-      onPlay={mix.trackCount ? onPlay : undefined}
+      onPlay={playable ? onPlay : undefined}
       pin={pin}
       menu={menu}
       drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
@@ -384,13 +386,14 @@ export function MixCard({ mix, onPlay, menu, pin, compact }: { compact?: boolean
 /** A mix as a row, for the Library's list layout. */
 export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; className?: string; pin?: CardPin }) {
   const subtitle = ['Mix', mixSubtitle(mix)].filter(Boolean).join(' · ')
+  const playable = mix.trackCount > 0 || Boolean(mix.presetSlug) || mix.seed?.type === 'artist'
   return (
     <CollectionRow
-      to={`/mix/${mix.id}`}
+      to={mixPath(mix)}
       title={mix.name}
       subtitle={subtitle}
       art={<MixCover artworks={mix.artworks} name={mix.name} custom={mix.custom} className={className} />}
-      onPlay={mix.trackCount ? onPlay : undefined}
+      onPlay={playable ? onPlay : undefined}
       menu={menu}
       pin={pin}
       drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}

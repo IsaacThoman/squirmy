@@ -849,4 +849,37 @@ describe('saved mixes in Library', () => {
     await waitFor(() => expect(fake.api.catalog.collectionAlbums).toHaveBeenCalled())
     expect(main().queryByRole('note')).toBeNull()
   })
+
+  it('discovers categorized preset mixes under Library → Mixes with category filtering and lazy preset links', async () => {
+    const fake = fakeServices()
+    const chillPreset = {
+      id: '00000000-0000-5000-8000-000000000101', name: 'Chill Mix', description: 'Laid-back tracks',
+      artworks: [], trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+      seed: null, liked: false, custom: false, presetSlug: 'mood:chill', presetCategory: 'mood' as const,
+    }
+    const shoegazePreset = {
+      id: '00000000-0000-5000-8000-000000000102', name: 'Shoegaze Mix', description: 'Shoegaze favorites',
+      artworks: [], trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+      seed: null, liked: false, custom: false, presetSlug: 'genre:shoegaze', presetCategory: 'genre' as const,
+    }
+    fake.api.radio.discoverMixes.mockResolvedValue({
+      sections: [
+        { category: 'mood', title: 'Moods & vibes', items: [chillPreset] },
+        { category: 'genre', title: 'Genres', items: [shoegazePreset] },
+      ],
+      totalCount: 2,
+    })
+
+    await renderLibrary('/library?filter=mixes', fake)
+    expect(await main().findByRole('heading', { name: 'Explore mixes' })).toBeInTheDocument()
+    const chillLink = await main().findByRole('link', { name: /Chill Mix/ })
+    expect(chillLink).toHaveAttribute('href', '/mix/preset/mood%3Achill')
+    expect(main().getByRole('link', { name: /Shoegaze Mix/ })).toHaveAttribute('href', '/mix/preset/genre%3Ashoegaze')
+
+    // Filtering by category narrows the visible shelves.
+    const chips = main().getByRole('group', { name: 'Mix categories' })
+    await userEvent.click(within(chips).getByRole('button', { name: /Genres/ }))
+    expect(main().queryByRole('link', { name: /Chill Mix/ })).toBeNull()
+    expect(main().getByRole('link', { name: /Shoegaze Mix/ })).toBeInTheDocument()
+  })
 })

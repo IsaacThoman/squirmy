@@ -29,7 +29,7 @@
 import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
 import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { customMixes, mixes, similarMixes } from '../../database/schema.js'
+import { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
@@ -41,19 +41,21 @@ import { sonicPoints } from '../sonic/index.js'
 import { artistMixDetails, artistMixRows, hydrateArtistMixRows } from './artist-mixes.js'
 import { homeMixDetail, homeMixDetails, homeMixId, homeMixSlugOf, homeMixTitle, mixOwnedByUser } from './home-mixes.js'
 import { addGenre, artistLine, cosine, genreKey, MIX_LENGTH, mixDetailOf, mixDetailsOf, onTopic, resolveSeeds, seededRandom, smoothOrder, summaries, type MixTrack, type StoredMix } from './mix-shared.js'
+import { findPresetDefinition } from './preset-catalog.js'
+import { refreshPresetMix } from './preset-mixes.js'
 import { isRequester, playable, suggest } from './ranking.js'
 import { similarArtists } from './similar.js'
 import { refreshSimilarMix } from './similar-mixes.js'
 import { artistSoundAffinity, pairKey, seedSound } from './sonic.js'
 
-/** Most mixes a user has. */
-export const MIX_LIMIT = 6
+/** Most daily artist-cluster mixes generated for a user (Home surfaces a subset; Library discovers all). */
+export const MIX_LIMIT = 12
 /** How far back a user's listening shapes their mixes. */
 const LISTENING_DAYS = 90
 /** Half-life-ish of a play's weight: a play this many days old counts a third as much. */
 const DECAY_DAYS = 30
 /** The user's most played artists that mixes are made from. */
-const TOP_ARTISTS = 40
+const TOP_ARTISTS = 60
 /** Artists, most played first, whose similar artists are looked up. */
 const SIMILAR_LOOKUPS = 12
 /** Longest wait for the similar-artist lookups, all together. */
@@ -409,7 +411,7 @@ export async function savedMixCollectionRows(
   const savedAtOf = new Map(saved.map((row) => [row.id, row.savedAt]))
   const customCreatedAt = new Map(custom.map((row) => [row.id, row.createdAt.toISOString()]))
   const homeSlugs = [...new Set(ids.flatMap((id) => homeMixSlugOf(userId, id) ?? []))]
-  const [home, similar, builtIn, artists] = ids.length > 0
+  const [home, similar, presets, builtIn, artists] = ids.length > 0
     ? await Promise.all([
         db.select({
           id: mixes.id,
@@ -423,15 +425,21 @@ export async function savedMixCollectionRows(
           seedId: similarMixes.seedId,
           artistIds: similarMixes.artistIds,
         }).from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
+        db.select({
+          id: presetMixes.id,
+          name: presetMixes.name,
+          description: presetMixes.description,
+          artistIds: presetMixes.artistIds,
+        }).from(presetMixes).where(and(eq(presetMixes.userId, userId), sql`${presetMixes.id} = any(${uuidArray(ids)})`)),
         includeDescription && homeSlugs.length > 0
           ? homeMixDetails(userId, homeSlugs)
           : homeSlugs.map((slug) => ({ id: homeMixId(userId, slug), name: homeMixTitle(slug), description: '' })),
         artistMixRows(userId, ids),
       ])
-    : [[], [], [], []]
+    : [[], [], [], [], []]
 
   const storedArtistIds = includeDescription
-    ? [...new Set([...home, ...similar].flatMap((row) => row.artistIds))]
+    ? [...new Set([...home, ...similar, ...presets].flatMap((row) => row.artistIds))]
     : []
   const [seeds, resolvedArtists, blockedArtists] = await Promise.all([
     similar.length > 0 ? resolveSeeds(similar) : null,
@@ -465,6 +473,11 @@ export async function savedMixCollectionRows(
         description: describeArtists(row.artistIds),
       }
     }),
+    ...presets.map((row) => ({
+      id: row.id,
+      name: row.name,
+      description: row.description.trim() || describeArtists(row.artistIds),
+    })),
     ...custom.map((row) => ({
       id: row.id,
       name: row.name,
@@ -508,12 +521,13 @@ export async function storedMixDetails(userId: string, ids?: readonly string[]):
   ])
   const allIds = [...new Set([...saved.map((row) => row.id), ...custom.map((row) => row.id)])].sort()
   if (allIds.length === 0) return []
-  const [home, similar, builtIn] = await Promise.all([
+  const [home, similar, presets, builtIn] = await Promise.all([
     db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(allIds)})`)),
     db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(allIds)})`)),
+    db.select().from(presetMixes).where(and(eq(presetMixes.userId, userId), sql`${presetMixes.id} = any(${uuidArray(allIds)})`)),
     liveMixDetails(userId, allIds),
   ])
-  const storedById = new Map<string, StoredMix>([...home, ...similar, ...custom].map((row) => [row.id, row]))
+  const storedById = new Map<string, StoredMix>([...home, ...similar, ...presets, ...custom].map((row) => [row.id, row]))
   const builtInById = new Map(builtIn.map((detail) => [detail.id, detail]))
   const storedRows = allIds.flatMap((id) => (builtInById.has(id) ? [] : storedById.get(id) ?? []))
   const storedDetails = await mixDetailsOf(userId, storedRows)
@@ -532,20 +546,21 @@ export async function savedMixTrackRefs(userId: string, recordingIds: readonly s
   ])
   if (saved.length === 0 && custom.length === 0) return []
   const ids = saved.map((row) => row.id)
-  const [home, similar, live] = ids.length > 0
+  const [home, similar, presets, live] = ids.length > 0
     ? await Promise.all([
         db.select({ tracks: mixes.tracks }).from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
         db.select({ tracks: similarMixes.tracks }).from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
+        db.select({ tracks: presetMixes.tracks }).from(presetMixes).where(and(eq(presetMixes.userId, userId), sql`${presetMixes.id} = any(${uuidArray(ids)})`)),
         liveMixDetails(userId, ids, wanted),
       ])
-    : [[], [], []]
+    : [[], [], [], []]
   const refs: { id: string; albumId: string | null }[] = []
   for (const mix of live) {
     for (const track of mix.tracks) {
       if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.album?.id ?? null })
     }
   }
-  for (const row of [...home, ...similar, ...custom]) {
+  for (const row of [...home, ...similar, ...presets, ...custom]) {
     for (const track of row.tracks) {
       if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.albumId })
     }
@@ -566,13 +581,14 @@ export async function listMixes(userId: string): Promise<{ mix: MixSummary; arti
  */
 export async function mixSummaries(userId: string, ids: readonly string[]): Promise<MixSummary[]> {
   if (ids.length === 0) return []
-  const [home, similar, custom, builtIn] = await Promise.all([
+  const [home, similar, presets, custom, builtIn] = await Promise.all([
     db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray([...ids])})`)),
     db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray([...ids])})`)),
+    db.select().from(presetMixes).where(and(eq(presetMixes.userId, userId), sql`${presetMixes.id} = any(${uuidArray([...ids])})`)),
     db.select().from(customMixes).where(and(eq(customMixes.userId, userId), sql`${customMixes.id} = any(${uuidArray([...ids])})`)),
     liveMixSummaries(userId, ids),
   ])
-  const listed = [...await summaries(userId, [...home, ...similar, ...custom]), ...builtIn]
+  const listed = [...await summaries(userId, [...home, ...similar, ...presets, ...custom]), ...builtIn]
   const byId = new Map(listed.map((mix) => [mix.id, mix]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
@@ -586,9 +602,12 @@ export async function mixDetail(userId: string, id: string): Promise<MixDetail> 
     const live = await homeMixDetail(userId, id)
     if (live) return live
   }
-  const [[row], [custom], artistRows, [similar]] = await Promise.all([
+  const [[row], [custom], [preset], artistRows, [similar]] = await Promise.all([
     db.select().from(mixes).where(and(eq(mixes.id, id), eq(mixes.userId, userId))),
     db.select().from(customMixes).where(and(eq(customMixes.id, id), eq(customMixes.userId, userId))),
+    db.update(presetMixes).set({ openedAt: sql`now()` })
+      .where(and(eq(presetMixes.id, id), eq(presetMixes.userId, userId)))
+      .returning(),
     artistMixRows(userId, [id]),
     db.update(similarMixes).set({ openedAt: sql`now()` })
       .where(and(eq(similarMixes.id, id), eq(similarMixes.userId, userId)))
@@ -596,6 +615,12 @@ export async function mixDetail(userId: string, id: string): Promise<MixDetail> 
   ])
   if (row) return mixDetailOf(userId, row)
   if (custom) return mixDetailOf(userId, custom)
+  if (preset) {
+    const refreshed = await refreshPresetMix(userId, preset)
+    const detail = await mixDetailOf(userId, refreshed)
+    const definition = findPresetDefinition(refreshed.slug)
+    return definition ? { ...detail, config: definition.config } : detail
+  }
   if (artistRows.length > 0) {
     const [artist] = await hydrateArtistMixRows(userId, artistRows)
     if (artist) return artist

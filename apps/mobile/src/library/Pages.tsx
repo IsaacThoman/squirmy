@@ -13,7 +13,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, usePresetMix, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useHideTabBarWhile, useTabBarHidden } from '../tabBarHidden';
@@ -797,6 +797,7 @@ export function SongsScreen(props: PageProps) {
   const { external } = useCapabilities();
   const [source, ref] = splitId(props.id);
   if (source === 'mix') return <SavedMixScreen mixId={ref} props={props} />;
+  if (source === 'preset') return <PresetMixScreen slug={ref} props={props} />;
   const seed = similarSongsSeed(source, ref);
   if (seed) return <SimilarMixScreen seed={seed} props={props} />;
   if (source === 'home') return <HomeSongsScreen sectionId={ref} props={props} />;
@@ -807,6 +808,10 @@ export function SongsScreen(props: PageProps) {
 
 function SavedMixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
   return <MixScreen mix={useMix(mixId)} props={props} />;
+}
+
+function PresetMixScreen({ slug, props }: { slug: string; props: PageProps }) {
+  return <MixScreen mix={usePresetMix(slug)} props={props} />;
 }
 
 function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) {

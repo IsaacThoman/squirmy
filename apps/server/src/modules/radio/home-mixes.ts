@@ -72,6 +72,7 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
   return sql`(
     exists (select 1 from mixes m where m.id = ${idExpr} and m.user_id = ${userId})
     or exists (select 1 from similar_mixes sm where sm.id = ${idExpr} and sm.user_id = ${userId})
+    or exists (select 1 from preset_mixes pm where pm.id = ${idExpr} and pm.user_id = ${userId})
     or exists (select 1 from artist_song_mixes am where am.id = ${idExpr} and am.user_id = ${userId})
     or exists (select 1 from custom_mixes cm where cm.id = ${idExpr} and cm.user_id = ${userId})
     or ${idExpr} = any(${uuidArray(homeMixIds(userId))})
