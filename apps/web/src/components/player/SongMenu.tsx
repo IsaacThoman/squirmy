@@ -1,5 +1,5 @@
 import { MoreHorizontal } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { IconButton, type IconButtonProps } from '@/components/ui/icon-button'
 import { ContextMenu, DropdownMenu } from '@/components/ui/menu'
 import { useSongMenuEntries, type SongMenuOptions } from './use-song-menu'
@@ -7,14 +7,16 @@ import { useSongMenuEntries, type SongMenuOptions } from './use-song-menu'
 type SongMenuButtonProps = SongMenuOptions & {
   size?: IconButtonProps['size']
   className?: string
+  onOpenChange?: (open: boolean) => void
+  ref?: Ref<HTMLButtonElement>
 }
 
-export function SongMenuButton({ size = 'sm', className, ...options }: SongMenuButtonProps) {
+export function SongMenuButton({ size = 'sm', className, onOpenChange, ref, ...options }: SongMenuButtonProps) {
   const entries = useSongMenuEntries(options)
   return (
     <DropdownMenu
-      entries={entries()}
-      trigger={<IconButton label={`More options for ${options.track.title}`} tooltip={false} size={size} className={className}><MoreHorizontal /></IconButton>}
+      entries={entries()} onOpenChange={onOpenChange}
+      trigger={<IconButton ref={ref} label={`More options for ${options.track.title}`} tooltip={false} size={size} className={className}><MoreHorizontal /></IconButton>}
     />
   )
 }

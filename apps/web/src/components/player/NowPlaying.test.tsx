@@ -355,6 +355,37 @@ describe('the visualizer', () => {
     expect(document.querySelector('.now-playing-art img')).not.toBeNull()
   })
 
+  it('keeps a phone\'s toolbar for the source, with the display choices in the song\'s menu', async () => {
+    const media = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(width < 48rem)' ? { ...media(query), matches: true } : media(query))
+    nowPlaying()
+    for (const name of ['Show visualizer', 'Visualizer mode', 'Album artwork', 'Full screen']) expect(screen.queryByRole('button', { name })).toBeNull()
+    const menu = async () => {
+      fireEvent.keyDown(button('More options for Night Swimming'), { key: 'ArrowDown' })
+      return screen.findByRole('menuitem', { name: 'Visualizer' })
+    }
+    const choose = async (name: string, role = 'menuitemradio') => {
+      fireEvent.keyDown(await menu(), { key: 'ArrowRight' })
+      fireEvent.click(await screen.findByRole(role, { name }))
+      await act(() => vi.advanceTimersByTimeAsync(50))
+    }
+    await choose('MilkDrop')
+    expect(canvas()).toHaveAttribute('data-mode', 'milkdrop')
+    await choose('MilkDrop presets', 'menuitem')
+    expect(screen.getByRole('dialog', { name: 'Visualizer settings' })).toBeVisible()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(button('More options for Night Swimming')).toHaveFocus()
+    await choose('Off')
+    expect(canvas()).toBeNull()
+
+    await menu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Full screen' }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    fireEvent.click(button('Exit full screen'))
+    expect(screen.queryByLabelText('Full screen player')).toBeNull()
+  })
+
   it('groups the caption with TV artwork and resizes the queue with the screen', () => {
     const media = window.matchMedia
     vi.spyOn(window, 'matchMedia').mockImplementation(query =>
