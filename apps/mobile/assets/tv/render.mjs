@@ -16,7 +16,6 @@ const out = process.argv[2] ?? here;
 
 // The iOS icon's violet, the TV app's accents and its charcoal.
 const violet = '#9D99D6';
-const lilac = '#CBC1FF';
 const deep = '#5B52B8';
 const ink = '#14121C';
 
@@ -81,27 +80,10 @@ async function stack(width, height, layers) {
 
 const svg = (width, height, body) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${body}</svg>`);
 
-/** Rings of sound spreading from (cx, cy), fading as they go. */
-function ripples(cx, cy, { first, step, count, width, from, to }) {
-  return Array.from({ length: count }, (_, ring) => {
-    const opacity = from + (to - from) * (ring / Math.max(1, count - 1));
-    return `<circle cx="${cx}" cy="${cy}" r="${first + step * ring}" fill="none" stroke="#FFFFFF" stroke-width="${width}" stroke-opacity="${opacity.toFixed(3)}"/>`;
-  }).join('');
-}
-
-/** A seeded generator, so the sparkles land in the same places on every run. */
-function random(seed) {
-  let state = seed;
-  return () => {
-    state = (state * 1664525 + 1013904223) % 4294967296;
-    return state / 4294967296;
-  };
-}
-
 /**
- * The app icon at `width` (tvOS icons are 5:3): a violet back layer with rings of sound from the
- * worm's head, the worm's body in the middle, and its googly eyes in front, so focus tilts them
- * apart. Geometry is laid out on the 1280 pt App Store icon and scaled.
+ * The app icon at `width` (tvOS icons are 5:3): a violet back layer glowing behind
+ * the worm's head, the worm's body in the middle, and its googly eyes in front, so focus tilts
+ * them apart. Geometry is laid out on the 1280 pt App Store icon and scaled.
  */
 async function icon(width) {
   const height = Math.round(width * 0.6);
@@ -125,7 +107,6 @@ async function icon(width) {
     <rect width="${width}" height="${height}" fill="url(#wash)"/>
     <rect width="${width}" height="${height}" fill="url(#glow)"/>
     <rect width="${width}" height="${height}" fill="url(#corner)"/>
-    ${ripples(centre.x, centre.y, { first: 300 * k, step: 118 * k, count: 7, width: 9 * k, from: 0.34, to: 0.06 })}
   `)).flatten({ background: violet }).removeAlpha().png().toBuffer();
 
   const body = await place(await bodySource(), { scale, x: origin.x - bleed * scale, y: origin.y, width, height });
@@ -138,8 +119,8 @@ async function icon(width) {
 }
 
 /**
- * A Top Shelf banner (720 pt tall) at `scale`: night violet, a field of soft sparkles and rings of
- * sound, and the worm, mirrored, rising from the bottom right to look across it.
+ * A Top Shelf banner (720 pt tall) at `scale`: night violet, glowing behind the worm,
+ * which rises, mirrored, from the bottom right to look across it.
  */
 async function topShelf(widthPt, pixelScale) {
   const width = widthPt * pixelScale;
@@ -151,14 +132,6 @@ async function topShelf(widthPt, pixelScale) {
   const top = height - 820 * p;
   const left = right - source * wormScale;
   const centre = { x: right - head.x * wormScale, y: top + head.y * wormScale };
-
-  const next = random(20261126 + widthPt);
-  const sparkles = Array.from({ length: Math.round(widthPt / 18) }, () => {
-    const x = next() * (centre.x - 160 * p);
-    const y = next() * height;
-    const r = (1.5 + next() * next() * 7) * p;
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${next() > 0.6 ? lilac : '#FFFFFF'}" fill-opacity="${(0.08 + next() * 0.32).toFixed(2)}"/>`;
-  }).join('');
 
   const backdrop = svg(width, height, `
     <defs>
@@ -175,8 +148,6 @@ async function topShelf(widthPt, pixelScale) {
     </defs>
     <rect width="${width}" height="${height}" fill="url(#night)"/>
     <rect width="${width}" height="${height}" fill="url(#glow)"/>
-    ${ripples(centre.x, centre.y, { first: 280 * p, step: 120 * p, count: 9, width: 4 * p, from: 0.3, to: 0.02 })}
-    ${sparkles}
     <rect width="${width}" height="${height}" fill="url(#floor)"/>
   `);
 
