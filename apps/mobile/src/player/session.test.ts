@@ -77,6 +77,15 @@ describe('deviceRows', () => {
     ]);
   });
 
+  it('calls an Android tablet a tablet, with its icon, and an Android phone a phone', () => {
+    const android: DeviceInfo = { ...phone, id: 'android', name: 'Pixel', kind: 'android' };
+    expect(deviceRows([android, phone], android, { ...idle, onTablet: true }).map(row => [row.name, row.icon])).toEqual([
+      ['This tablet', 'ipad'],
+      ['Isa’s iPhone', 'iphone'],
+    ]);
+    expect(deviceRows([android], android, idle).map(row => [row.name, row.icon])).toEqual([['This phone', 'iphone']]);
+  });
+
   it('lists this device even before the server has', () => {
     expect(deviceRows([], phone, idle).map(row => row.id)).toEqual(['phone']);
   });

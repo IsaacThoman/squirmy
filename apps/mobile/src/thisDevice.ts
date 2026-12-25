@@ -1,19 +1,26 @@
 import type { ClientDevice } from '@squirmy/contracts';
-import { Platform } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 
 /**
  * What this device is, decided once here so every screen agrees: an iPad is never called an
- * iPhone. The copy says "this iPhone", "this iPad", "this Apple TV" or, on Android, "this phone".
+ * iPhone. The copy says "this iPhone", "this iPad", "this Apple TV" or, on Android, "this phone"
+ * or "this tablet".
  */
-export type DeviceNoun = 'iPhone' | 'iPad' | 'phone' | 'Apple TV';
+export type DeviceNoun = 'iPhone' | 'iPad' | 'phone' | 'tablet' | 'Apple TV';
 
-/** The parts of `Platform` that tell devices apart. tvOS reports its OS as `ios` too. */
-type PlatformInfo = { OS: string; isPad?: boolean; isTV?: boolean };
+/**
+ * What tells devices apart: parts of `Platform` (tvOS reports its OS as `ios` too), and the
+ * screen's shorter side in dp, as Android's `Platform` does not say which devices are tablets.
+ */
+type PlatformInfo = { OS: string; isPad?: boolean; isTV?: boolean; shortestSide?: number };
 
-export function deviceNounOf({ OS, isPad = false, isTV = false }: PlatformInfo): DeviceNoun {
+/** Android's own line between phones and tablets (`sw600dp`). */
+const tabletShortestSide = 600;
+
+export function deviceNounOf({ OS, isPad = false, isTV = false, shortestSide = 0 }: PlatformInfo): DeviceNoun {
   if (isTV) return 'Apple TV';
   if (OS === 'ios') return isPad ? 'iPad' : 'iPhone';
-  return 'phone';
+  return shortestSide >= tabletShortestSide ? 'tablet' : 'phone';
 }
 
 /** The kind the server is told, so other devices' pickers show an iPad as one. */
@@ -25,7 +32,9 @@ export function deviceKindOf({ OS, isPad = false, isTV = false }: PlatformInfo):
 
 /** This device's noun, for copy: "Nothing on this iPad matches". */
 export function deviceNoun(): DeviceNoun {
-  return deviceNounOf(Platform);
+  if (Platform.OS !== 'android') return deviceNounOf(Platform);
+  const { width, height } = Dimensions.get('screen');
+  return deviceNounOf({ OS: Platform.OS, isTV: Platform.isTV, shortestSide: Math.min(width, height) });
 }
 
 /** This device's kind, as `ClientDevice` sends it. */

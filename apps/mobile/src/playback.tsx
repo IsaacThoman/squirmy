@@ -967,7 +967,7 @@ function useDeviceRows(
       // Its own row never says how long it has been quiet.
       lastSeenAt: 0,
     };
-    return deviceRows(devices, self, { activeDeviceId, playing, away, onTv: Platform.isTV, route: Platform.isTV ? null : route });
+    return deviceRows(devices, self, { activeDeviceId, playing, away, onTv: Platform.isTV, onTablet: deviceNoun() === 'tablet', route: Platform.isTV ? null : route });
   }, [activeDeviceId, away, device, devices, playing, route]);
 }
 

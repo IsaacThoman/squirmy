@@ -19,7 +19,7 @@ import { announce } from '../inlineFeedback';
 import { Cover, Icon } from '../ui';
 import {
   movableParts, moveQueueRow, queueDragParts, queueDropSlot, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSlotTop,
-  queueSwipeOutcome, queueSwipeThreshold, type QueueDragPart, type QueuePageItem,
+  queueSwipeOutcome, queueSwipeThreshold, toggleLabelScale, type QueueDragPart, type QueuePageItem,
 } from './queueLayout';
 import {
   autoplayHint, isUpcoming, queueAcross, queueHistoryPrompt, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
@@ -526,6 +526,7 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
   const colors = useM3Colors();
   const { shuffle, repeat, autoplay } = usePlaybackModes();
   const actions = usePlaybackActions();
+  const { width } = useWindowDimensions();
   const value = useMemo(() => [shuffle && 'shuffle', repeat !== 'off' && 'repeat', autoplay && 'autoplay'].filter(Boolean) as Mode[], [autoplay, repeat, shuffle]);
   const options = useMemo(() => [
     { key: 'shuffle', icon: 'shuffle', label: 'Shuffle' },
@@ -541,7 +542,8 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
     else if (toggled === 'autoplay') actions.toggleAutoplay();
   };
   return <View style={[styles.toggles, { height }]}>
-    <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off} style={styles.toggleGroup} />
+    <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off}
+      labelScale={toggleLabelScale(width)} style={styles.toggleGroup} />
   </View>;
 });
 
