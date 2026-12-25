@@ -232,6 +232,10 @@ export const queryKeys = {
   mixRuns: (id: string) => ['home', 'mix', id, 'runs'] as const,
   /** The user's custom mixes (`GET /mixes`). */
   customMixes: () => ['mixes'] as const,
+  /** Categorized daily and preset mixes for discovery (`GET /mixes/discover`). */
+  mixDiscover: () => ['home', 'mixes', 'discover'] as const,
+  /** A lazy preset mix (`GET /mixes/preset/:slug`), by slug. Under `home()`. */
+  presetMix: (slug: string) => ['home', 'mix', 'preset', slug] as const,
   /** A song's, album's or artist's Similar songs (`GET /mixes/track/:id`, `GET /mixes/album/:id`, `GET /mixes/artist/:id`), by the seed. Under `home()` too. */
   similarMix: (type: 'track' | 'album' | 'artist', id: string) => ['home', 'similar', type, id] as const,
   libraryAlbums: () => ['library', 'albums'] as const,

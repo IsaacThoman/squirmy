@@ -4,6 +4,7 @@ import { requireUser } from '../../lib/auth.js'
 import { matchKey } from '../../lib/text.js'
 import { explicitAllowed, withoutExplicit } from '../catalog/explicit.js'
 import { trackSummaries } from '../catalog/summaries.js'
+import { searchMixesForQuery, type ArtistSearchCandidate } from '../radio/index.js'
 import { catalogPage, distinct, empty, oncePerTitle, ranked, summaries, tooShort } from './catalog.js'
 import type { StubIds } from './materialize.js'
 import { searchLibrary } from './library.js'
@@ -26,6 +27,11 @@ async function libraryPage(
   guestExplicit?: boolean,
 ): Promise<SearchResults> {
   const { q, limit, type, offset, genre, scope, catalog: _catalog, wait: _wait, ...facets } = query
+  if (type === 'mix') {
+    if (guestExplicit !== undefined || hasSearchFacets(facets)) return { ...empty, mixes: [], mixRank: [] }
+    const foundMixes = await searchMixesForQuery(userId, q, { limit, offset, findArtists: true })
+    return { ...empty, ...foundMixes }
+  }
   const universal = !type && scope === 'server' && !genre
   // Global search (everything, or songs) lists songs whose lyrics hold the query strongly
   // enough among the others, on its first page; weaker lyric matches stay in the Lyrics filter.
@@ -73,7 +79,7 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
   const key = matchKey(q)
   const libraryOnlyKind = type !== undefined && !isCatalogSearchKind(type)
   const withCatalog = catalog !== false && !genre && !libraryOnlyKind && !hasSearchFacets(facets) && !tooShort(q, key)
-  const withLibrary = key !== '' && (type === 'playlist' || !tooShort(q, key))
+  const withLibrary = key !== '' && (type === 'playlist' || type === 'mix' || !tooShort(q, key))
   const allowsExplicit = guestExplicit !== undefined
     ? Promise.resolve(guestExplicit)
     : (withLibrary || withCatalog ? explicitAllowed(userId) : Promise.resolve(true))
@@ -104,7 +110,28 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
       return { result: empty, status: 'failed' as const }
     }) : { result: empty, status: 'ready' as const },
   ])
-  return { library, catalog: remote.result.provider ? remote.result : null, catalogStatus: remote.status }
+  const catalogResult = remote.result.provider ? remote.result : null
+  let finalLibrary = library
+  if (withLibrary && guestExplicit === undefined && !type && scope === 'server' && !genre && !hasSearchFacets(facets)) {
+    const scoreByArtist = new Map<string, number>()
+    for (const entry of [...library.ranked, ...(catalogResult?.ranked ?? [])]) {
+      if (entry.type === 'artist') {
+        scoreByArtist.set(entry.id, Math.max(scoreByArtist.get(entry.id) ?? 0, entry.score))
+      }
+    }
+    const artistMap = new Map<string, ArtistSearchCandidate>()
+    for (const artist of [...library.artists, ...(catalogResult?.artists ?? [])]) {
+      const score = scoreByArtist.get(artist.id) ?? 0
+      const existing = artistMap.get(artist.id)
+      if (!existing || score > existing.score) artistMap.set(artist.id, { artist, score })
+    }
+    const artistCandidates = [...artistMap.values()].sort((a, b) => b.score - a.score).slice(0, 3)
+    const foundMixes = await searchMixesForQuery(userId, q, { limit: Math.min(limit, 8), artistCandidates })
+    if (foundMixes.mixes.length > 0) {
+      finalLibrary = { ...library, ...foundMixes }
+    }
+  }
+  return { library: finalLibrary, catalog: catalogResult, catalogStatus: remote.status }
 }
 
 export async function searchRoutes(app: FastifyInstance) {

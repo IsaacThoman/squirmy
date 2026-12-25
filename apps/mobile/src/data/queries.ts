@@ -183,6 +183,29 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
   });
 }
 
+/** Opens a lazy preset mix by slug (`GET /mixes/preset/:slug`), generating it for today if needed. */
+export function usePresetMix(slug: string, enabled = true) {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  const active = enabled && Boolean(api) && slug.length > 0;
+  useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
+  return useQuery({
+    queryKey: queryKeys.presetMix(slug),
+    queryFn: async () => {
+      const mix = await api!.radio.presetMix(slug);
+      queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+      return prime(mix, value => value.tracks);
+    },
+    enabled: active,
+  });
+}
+
+/** Categorized daily and preset mixes for Library → Mixes discovery (`GET /mixes/discover`). */
+export function useDiscoverMixes(enabled = true) {
+  return useApiQuery(queryKeys.mixDiscover(), api => api.radio.discoverMixes(), { enabled });
+}
+
 /** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
 export function useLibraryItems(sort: LibraryItemsSort, enabled = true) {
   const stored = useStoredLibraryItems(sort, enabled && sort === 'played');

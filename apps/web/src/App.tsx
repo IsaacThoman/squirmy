@@ -18,6 +18,7 @@ const ArtistReleasesPage = artist('ArtistReleasesPage')
 const ArtistSongsPage = artist('ArtistSongsPage')
 const mix = <K extends keyof typeof import('@/pages/music/mix')>(name: K) => lazy(() => import('@/pages/music/mix').then(module => ({ default: module[name] })))
 const MixPage = mix('MixPage')
+const PresetMixPage = mix('PresetMixPage')
 const SimilarMixPage = mix('SimilarMixPage')
 const HomeSongsPage = mix('HomeSongsPage')
 const playlist = <K extends keyof typeof import('@/pages/music/playlist')>(name: K) => lazy(() => import('@/pages/music/playlist').then(module => ({ default: module[name] })))
@@ -127,6 +128,7 @@ export function AppRoutes() {
               <Route path="artist/:id/songs/:kind" element={<Loading><ArtistSongsPage /></Loading>} />
               <Route path="artist/:id/releases/:section" element={<Loading><ArtistReleasesPage /></Loading>} />
               <Route path="playlist/:id" element={<Loading><PlaylistPage /></Loading>} />
+              <Route path="mix/preset/:slug" element={<NativeOnly><Loading><PresetMixPage /></Loading></NativeOnly>} />
               <Route path="mix/:id" element={<NativeOnly><Loading><MixPage /></Loading></NativeOnly>} />
               <Route path="similar/track/:id" element={<Loading><SimilarMixPage type="track" /></Loading>} />
               <Route path="similar/album/:id" element={<Loading><SimilarMixPage type="album" /></Loading>} />

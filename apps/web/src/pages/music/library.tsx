@@ -5,7 +5,7 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { usePlaylistFolders } from '@/api/playlist-folders'
 import {
-  itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, useUserSettings,
+  itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useDiscoverMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, useUserSettings,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useExternalSession, useIsExternal } from '@/auth/external'
@@ -122,6 +122,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const playlists = playlistList.data?.items
   const wantsMixes = !isExternal && (filter === 'mixes' || (filter === 'all' && searchesServer(query)))
   const daily = useDailyMixes(!isExternal && filter === 'mixes')
+  const discover = useDiscoverMixes(!isExternal && filter === 'mixes')
   const likedMixList = useLikedMixes(wantsMixes)
   const customMixList = useCustomMixes(wantsMixes)
   // The user's own mixes first, then those saved from Home or Similar songs; a mix in both shows once.
@@ -131,14 +132,30 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     const ids = new Set(own.map(mix => mix.id))
     return [...own, ...likedMixList.data.items.filter(mix => !ids.has(mix.id))]
   }, [likedMixList.data, customMixList.data])
-  // A saved suggestion stays in Made for you with its up-to-date save state. The All
-  // filter and searches of the whole library continue to contain only library items.
+  // A saved suggestion stays in Made for you with its up-to-date save state. Prefer discover's
+  // full daily list (up to 12) when available, falling back to Home's surfaced daily mixes.
   const madeForYou = useMemo(() => {
-    if (filter !== 'mixes' || !daily.data?.length) return undefined
+    if (filter !== 'mixes') return undefined
+    const discoverDaily = discover.data?.sections.find(section => section.category === 'daily')?.items
+    const source = discoverDaily?.length ? discoverDaily : daily.data
+    if (!source?.length) return undefined
     const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
-    return daily.data.map(mix => saved.get(mix.id) ?? mix)
+    return source.map(mix => saved.get(mix.id) ?? mix)
       .filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
-  }, [filter, daily.data, savedMixes, query])
+  }, [filter, discover.data, daily.data, savedMixes, query])
+  const discoverSections = useMemo(() => {
+    if (filter !== 'mixes' || !discover.data?.sections.length) return undefined
+    const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
+    return discover.data.sections
+      .filter(section => section.category !== 'daily')
+      .map(section => ({
+        ...section,
+        items: section.items
+          .map(mix => saved.get(mix.id) ?? mix)
+          .filter(mix => matches(query, mix.name, mix.description, section.title)),
+      }))
+      .filter(section => section.items.length > 0)
+  }, [filter, discover.data, savedMixes, query])
   const mixList = likedMixList.error ? likedMixList : customMixList
   const retryMixes = () => {
     if (likedMixList.error) void likedMixList.refetch()
@@ -214,10 +231,11 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const { onEndReached, loadingMore, moreFailure } = useNextPage(listed ?? undefined, searching)
 
   const matchedCount = !matched ? 0 : filter === 'songs' ? matched.tracks.length : filter === 'artists' ? matched.artists.length : matched.albums.length
+  const discoverCount = discoverSections?.reduce((sum, section) => sum + section.items.length, 0) ?? 0
   const count = filter === 'albums' ? listCount(albums, 'album')
     : filter === 'artists' ? listCount(artists, 'artist')
       : filter === 'songs' ? listCount(songs, 'song')
-        : filter === 'mixes' && items ? plural(items.length + (madeForYou?.length ?? 0), 'mix', 'mixes')
+        : filter === 'mixes' && items ? plural(items.length + (madeForYou?.length ?? 0) + discoverCount, 'mix', 'mixes')
           // Liked Songs is listed, and labeled, as a playlist, so it counts as one.
           : filter === 'playlists' && items ? plural(items.length, 'playlist') : undefined
   const api = useApi()
@@ -271,9 +289,10 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
       madeForYou={madeForYou}
-      madeForYouFailure={filter === 'mixes' && daily.error && !daily.data
+      madeForYouFailure={filter === 'mixes' && daily.error && !daily.data && !discover.data?.sections.length
         ? { error: daily.error, retrying: daily.isFetching, onRetry: () => void daily.refetch() }
         : undefined}
+      discoverSections={discoverSections}
       playlistFolders={filter === 'playlists' && folders && (
         <Suspense fallback={null}>
           <LibraryPlaylistFolders folders={folders} selected={selectedFolder}

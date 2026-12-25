@@ -70,7 +70,7 @@ describe('personal home', () => {
   it('plays a mix from its card as a whole, with the mix as its context', async () => {
     const fake = renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Made for you' })
-    expect(within(rail).getAllByRole('link').map(link => link.textContent)).toEqual(mixes.map(mix => mix.name))
+    expect(within(rail).getAllByRole('link').map(link => link.textContent)).toEqual(['See all', ...mixes.map(mix => mix.name)])
     // The cover wears the mix's label as a title, as the phone's does ("Dream Pop, Electronic Mix").
     expect(within(rail).getByText('Dream Pop, Electronic Mix')).toBeInTheDocument()
     await userEvent.click(within(rail).getByRole('button', { name: `Play ${mixes[0]!.name}` }))

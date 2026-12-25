@@ -1,9 +1,9 @@
-import type { SearchFilter, SearchItem, Viewer } from '@squirmy/client-core'
+import { mixTitle, type SearchFilter, type SearchItem, type Viewer } from '@squirmy/client-core'
 import { albumPresentation, albumTypeLabel, ARTIST_BLOCKED_LABEL, artistBlocked, canFetch, explicitBlocked, isArtistBlocked, isPlayable, isTrackBlocked, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { downloadedTrack, type DownloadIndex } from '@/lib/offline-downloads'
 import { cn } from '@/lib/utils'
 
-export const filterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' }
+export const filterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', mix: 'Mixes', lyrics: 'Lyrics', credits: 'Credits' }
 
 /** How a result reads in a list: its artwork (round for artists), its name, and "Kind · Artist" under it. */
 export function searchItemText(item: SearchItem): { title: string; detail: string } {
@@ -12,6 +12,7 @@ export function searchItemText(item: SearchItem): { title: string; detail: strin
     case 'album': return { title: item.album.title, detail: `${albumTypeLabel(item.album.type)} · ${item.album.artistCredit}` }
     case 'track': return { title: item.track.title, detail: `Song · ${item.track.artistCredit}` }
     case 'playlist': return { title: item.playlist.name, detail: `Playlist · ${item.playlist.ownerName}` }
+    case 'mix': return { title: mixTitle(item.mix.name), detail: item.mix.description ? `Mix · ${item.mix.description}` : 'Mix' }
   }
 }
 
@@ -37,6 +38,7 @@ export function searchItemReason(item: SearchItem, viewer: Viewer | null | undef
       return isTrackBlocked(saved, viewer) || explicitBlocked(saved, viewer) ? unavailableLabel(saved, viewer) : undefined
     }
     case 'playlist':
+    case 'mix':
       return undefined
   }
 }

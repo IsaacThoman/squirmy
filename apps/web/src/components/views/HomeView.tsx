@@ -105,7 +105,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
                 )
               }
               return (
-                <Rail key={section.id} title={section.title}>
+                <Rail key={section.id} title={section.title} href={section.id === 'made-for-you' || section.id === 'your-mixes' ? '/library?filter=mixes' : undefined}>
                   {section.items.map(item => <RailItem key={itemKey(item)}><ItemCard item={item} {...handlers} /></RailItem>)}
                 </Rail>
               )

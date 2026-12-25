@@ -138,8 +138,8 @@ describe('visible categories and search scopes', () => {
     expect(visibleLibraryCategories({ customMixes: false })).toEqual(['Library', 'Playlists', 'Albums', 'Artists', 'Songs']);
   });
 
-  it('omits native-only lyrics and credits search kinds on external accounts', () => {
-    expect(visibleSearchFilters({ external: false })).toEqual(['all', 'track', 'album', 'artist', 'playlist', 'lyrics', 'credits']);
+  it('omits native-only mix, lyrics and credits search kinds on external accounts', () => {
+    expect(visibleSearchFilters({ external: false })).toEqual(['all', 'track', 'album', 'artist', 'playlist', 'mix', 'lyrics', 'credits']);
     expect(visibleSearchFilters({ external: true })).toEqual(['all', 'track', 'album', 'artist', 'playlist']);
     expect(visibleSearchSections({ external: false })).toHaveLength(2);
     expect(visibleSearchSections({ external: false }, { titleCase: true })[1]?.title).toBe('Words in Songs');

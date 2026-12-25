@@ -63,6 +63,7 @@ import {
   MatchReviewDetail,
   MatchReviewList,
   MixDetail,
+  MixDiscoverResponse,
   MixPage,
   MixPreview,
   Ok,
@@ -395,6 +396,8 @@ const responseSchemas: Record<Exclude<ApiRouteKey, 'userdata.likes'>, LazySchema
   'scrobble.disconnectLastFm': () => ScrobblingStatus,
 
   'radio.mixes': () => MixPage,
+  'radio.discoverMixes': () => MixDiscoverResponse,
+  'radio.presetMix': () => MixDetail,
   'radio.createMix': () => MixDetail,
   'radio.previewMix': () => MixPreview,
   'radio.mix': () => MixDetail,

@@ -6,7 +6,7 @@ import { ChevronDown, Clock } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { useParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
-import { useCustomMixMutations, useHome, useMix, useMixRefreshing, useSimilarMix, useUserSettings } from '@/api/queries'
+import { useCustomMixMutations, useHome, useMix, useMixRefreshing, usePresetMix, useSimilarMix, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useIsExternal } from '@/auth/external'
 import { mixMenuEntries } from '@/components/music/mix-menu'
@@ -26,6 +26,12 @@ const MixRunsDialog = lazy(() => import('@/components/views/MixRunsDialog').then
 /** `/mix/:id`: a mix made for the user, read-only, from Home's Made for you or Jump back in. */
 export function MixPage() {
   const query = useMix(useParams().id ?? '')
+  return <LoadedMix query={query} />
+}
+
+/** `/mix/preset/:slug`: a lazy preset mix, generated on demand and cached for the day. */
+export function PresetMixPage() {
+  const query = usePresetMix(useParams().slug ?? '')
   return <LoadedMix query={query} />
 }
 

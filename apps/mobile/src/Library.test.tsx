@@ -36,6 +36,7 @@ let downloadsSummary: { count: number; pending: number; failed: number; collecti
 function emptyList() { return { data: [], items: [] }; }
 vi.mock('./data/queries', () => ({
   useHome: (enabled: boolean) => ({ isError: dailyError, refetch: retryDaily, data: enabled && !dailyError ? { sections: [{ id: 'made-for-you', kind: 'items', items: suggestions.map(mix => ({ kind: 'mix', mix })) }] } : undefined }),
+  useDiscoverMixes: () => ({ data: undefined }),
   useAllLikedMixes: (enabled: boolean) => likedMixes(enabled),
   useLibraryItems: (sort: string, enabled: boolean) => libraryItemsQuery(sort, enabled),
   useAllPlaylists: emptyList, useServerAlbums: emptyList,

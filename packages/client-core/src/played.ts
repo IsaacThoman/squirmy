@@ -66,6 +66,8 @@ export function mixSummaryOf(mix: MixSummary): MixSummary {
     ...mix.schedule !== undefined ? { schedule: mix.schedule } : {},
     ...mix.nextRunAt !== undefined ? { nextRunAt: mix.nextRunAt } : {},
     ...mix.lastRunError !== undefined ? { lastRunError: mix.lastRunError } : {},
+    ...mix.presetSlug !== undefined ? { presetSlug: mix.presetSlug } : {},
+    ...mix.presetCategory !== undefined ? { presetCategory: mix.presetCategory } : {},
   }
 }
 

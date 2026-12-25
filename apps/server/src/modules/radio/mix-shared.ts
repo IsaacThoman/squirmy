@@ -3,10 +3,10 @@
  * filter, the order that flows, the seeded random choices, and reading a stored mix of
  * either kind (`summaries`, `mixDetailOf`).
  */
-import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
+import type { MixDetail, MixPresetCategory, MixSummary, TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import type { customMixes, mixes, similarMixes } from '../../database/schema.js'
+import type { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveMerged } from '../catalog/redirects.js'
@@ -23,10 +23,12 @@ export type MixTrack = { id: string; albumId: string | null; durationMs: number 
 export type HomeMixRow = typeof mixes.$inferSelect
 export type SimilarMixRow = typeof similarMixes.$inferSelect
 export type CustomMixRow = typeof customMixes.$inferSelect
-export type StoredMix = HomeMixRow | SimilarMixRow | CustomMixRow
+export type PresetMixRow = typeof presetMixes.$inferSelect
+export type StoredMix = HomeMixRow | SimilarMixRow | CustomMixRow | PresetMixRow
 
 const isSimilar = (row: StoredMix): row is SimilarMixRow => 'seedType' in row
 const isCustom = (row: StoredMix): row is CustomMixRow => 'config' in row
+const isPreset = (row: StoredMix): row is PresetMixRow => 'slug' in row
 
 export const genreKey = (genre: string) => genre.trim().toLowerCase()
 
@@ -303,6 +305,22 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
         schedule: row.schedule,
         nextRunAt: row.nextRunAt ? row.nextRunAt.toISOString() : null,
         lastRunError: row.lastRunError ?? null,
+      }
+    }
+    if (isPreset(row)) {
+      return {
+        id: row.id,
+        name: row.name,
+        description: row.description.trim() || fallbackDescription,
+        artworks,
+        trackCount: row.tracks.length,
+        durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
+        generatedAt: row.generatedAt.toISOString(),
+        seed: null,
+        liked: likedIds.has(row.id),
+        custom: false,
+        presetSlug: row.slug,
+        presetCategory: row.category as MixPresetCategory,
       }
     }
     const similar = isSimilar(row)

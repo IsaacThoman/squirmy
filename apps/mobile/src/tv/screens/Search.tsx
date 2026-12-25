@@ -1,5 +1,5 @@
 import { ARTIST_BLOCKED_LABEL, isArtistBlocked, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
-import type { AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
@@ -12,7 +12,7 @@ import { useRealtime } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
 import { pageHref, type Page } from '../../library/links';
 import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from '../../library/search';
-import { albumCollection, albumTypeLabels, artistCollection, playlistCollection, useCollectionDim } from '../../library/shared';
+import { albumCollection, albumTypeLabels, artistCollection, mixCollection, playlistCollection, useCollectionDim } from '../../library/shared';
 import { libraryEntry } from '../../library/albumActions';
 import { useRecentSearches, useSearchList } from '../../library/useSearchList';
 import { usePlaybackActions } from '../../playback';
@@ -235,7 +235,7 @@ export function SearchScreen() {
   </View></TabRoot>;
 }
 
-const resultId = (item: SearchItem) => (item.type === 'track' ? item.track.id : item.type === 'album' ? item.album.id : item.type === 'artist' ? item.artist.id : item.playlist.id);
+const resultId = (item: SearchItem) => (item.type === 'track' ? item.track.id : item.type === 'album' ? item.album.id : item.type === 'artist' ? item.artist.id : item.type === 'mix' ? item.mix.id : item.playlist.id);
 
 type ResultProps = { item: SearchItem; term: RefObject<string>; stale: boolean; onViewed: (item: SearchItem) => void };
 
@@ -246,6 +246,7 @@ const Result = memo(function Result({ item, term, stale, onViewed }: ResultProps
     case 'album': return <AlbumResult album={item.album} stale={stale} onViewed={onViewed} />;
     case 'artist': return <ArtistResult artist={item.artist} stale={stale} onViewed={onViewed} />;
     case 'playlist': return <PlaylistResult playlist={item.playlist} stale={stale} onViewed={onViewed} />;
+    case 'mix': return <MixResult mix={item.mix} stale={stale} onViewed={onViewed} />;
   }
 });
 
@@ -356,6 +357,21 @@ function PlaylistResult({ playlist, stale, onViewed }: { playlist: PlaylistSumma
       if (stale) return;
       onViewed({ type: 'playlist', playlist });
       open('playlist', playlist.id);
+    }} />;
+}
+
+function MixResult({ mix, stale, onViewed }: { mix: MixSummary; stale: boolean; onViewed: ResultProps['onViewed'] }) {
+  const link = useLink();
+  const menuFor = useCollectionMenu();
+  const { open } = useNavigate();
+  const dim = useCollectionDim();
+  const item = dim(mixCollection(mix, link));
+  const songId = mix.presetSlug ? `preset~${mix.presetSlug}` : mix.seed?.type === 'artist' && mix.trackCount === 0 ? `similar~artist~${mix.seed.id}` : `mix~${mix.id}`;
+  return <ResultCard artwork={mix.artworks[0]} icon="waveform" color="#4A4850" title={mix.name} subtitle={item.subtitle}
+    dim={item.dim} width={cardWidth} menu={menuFor(item)} onPress={() => {
+      if (stale) return;
+      onViewed({ type: 'mix', mix });
+      open('songs', songId);
     }} />;
 }
 

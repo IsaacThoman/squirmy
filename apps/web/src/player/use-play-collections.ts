@@ -2,7 +2,7 @@ import { albumNeedsPreparing } from '@squirmy/client-core'
 import type { AlbumSummary, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { errorMessage } from '@/api/errors'
-import { albumQuery, loadItems, mixQuery, playlistQuery, useUserSettings, type PagedResult } from '@/api/queries'
+import { albumQuery, loadItems, mixDetailQuery, playlistQuery, useUserSettings, type PagedResult } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useEngine } from './engine/engine-context'
 import { useViewer } from './on-demand-context'
@@ -65,11 +65,11 @@ export function usePlayCollections() {
       }),
     ),
     playPlaylist: (playlist: PlaylistSummary) => play(playlist.name, playlistQuery(api, playlist.id), detail => detail.items.map(item => item.track), detail => ({ type: 'playlist', id: detail.id, title: detail.name })),
-    playMix: (mix: MixSummary, options?: PlayOptions) => play(mix.name, mixQuery(api, mix.id), detail => detail.tracks, detail => ({ type: 'mix', id: detail.id, title: detail.name }), options),
+    playMix: (mix: MixSummary, options?: PlayOptions) => play(mix.name, mixDetailQuery(api, mix), detail => detail.tracks, detail => ({ type: 'mix', id: detail.id, title: detail.name }), options),
     /** Adds a mix's songs after the current one or at the end of the queue. */
     enqueueMix: async (mix: MixSummary, placement: 'next' | 'last') => {
       try {
-        return controls.enqueue((await queryClient.fetchQuery(mixQuery(api, mix.id))).tracks, placement)
+        return controls.enqueue((await queryClient.fetchQuery(mixDetailQuery(api, mix))).tracks, placement)
       } catch (error) {
         controls.tell({ message: `Couldn’t add “${mix.name}”`, detail: errorMessage(error), tone: 'error' })
         return false
