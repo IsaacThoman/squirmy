@@ -20,7 +20,7 @@ import { getServerSettings } from '../../lib/settings.js'
 import { matchKey } from '../../lib/text.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { deezer } from '../metadata/index.js'
-import { deezerRadioTrackRow } from './deezer-rows.js'
+import { deezerRadioTrackRow, deezerTopTrackRow } from './deezer-rows.js'
 import { currentId, externalIdOf } from './rows.js'
 
 /**
@@ -30,12 +30,16 @@ import { currentId, externalIdOf } from './rows.js'
 const REUSE_MS = 60 * 60_000
 /** Artists whose rows are kept for reuse; the oldest goes first. */
 const KEPT = 500
+/** Default number of top tracks written when populating a similar artist for discovery. */
+const DEFAULT_TOP_TRACKS = 5
 
-/** A run writing one artist's radio rows: those written so far, in Deezer's order, and the end. */
+/** A run writing one artist's radio or top-track rows: those written so far and the end. */
 type Run = { written: (string | null)[]; done: Promise<string[]> }
 
 const kept = new Map<string, { at: number; ids: string[] }>()
 const running = new Map<string, Run>()
+const keptTop = new Map<string, { at: number; ids: string[] }>()
+const runningTop = new Map<string, Run>()
 
 async function deezerIdOf(artistId: string): Promise<string | null> {
   const linked = await externalIdOf('deezer', 'artist', artistId)
@@ -72,29 +76,29 @@ async function load(artistId: string, written: (string | null)[]): Promise<strin
   return [...new Set(written.filter((one): one is string => one !== null))]
 }
 
-/**
- * The recordings of Deezer's radio of the artist, in its order. Empty when Deezer is off
- * or does not know the artist. Concurrent callers share one run. With `waitMs`, a run
- * still writing rows by then answers with the rows written so far and carries on, so the
- * next call has the rest.
- */
-export async function artistRadioRows(artistId: string, { waitMs }: { waitMs?: number } = {}): Promise<string[]> {
-  const reuse = kept.get(artistId)
+async function runCached(
+  cache: Map<string, { at: number; ids: string[] }>,
+  inflight: Map<string, Run>,
+  key: string,
+  loader: (written: (string | null)[]) => Promise<string[]>,
+  waitMs?: number,
+): Promise<string[]> {
+  const reuse = cache.get(key)
   if (reuse && Date.now() - reuse.at < REUSE_MS) return reuse.ids
-  let run = running.get(artistId)
+  let run = inflight.get(key)
   if (!run) {
     const written: (string | null)[] = []
-    const done = load(artistId, written).then((ids) => {
+    const done = loader(written).then((ids) => {
       // An empty answer is not kept: Deezer may be switched on, or know the artist, later.
       if (ids.length > 0) {
-        kept.delete(artistId)
-        kept.set(artistId, { at: Date.now(), ids })
-        if (kept.size > KEPT) kept.delete(kept.keys().next().value!)
+        cache.delete(key)
+        cache.set(key, { at: Date.now(), ids })
+        if (cache.size > KEPT) cache.delete(cache.keys().next().value!)
       }
       return ids
-    }).finally(() => running.delete(artistId))
+    }).finally(() => inflight.delete(key))
     run = { written, done }
-    running.set(artistId, run)
+    inflight.set(key, run)
   }
   if (waitMs === undefined) return run.done
   const current = run
@@ -104,4 +108,39 @@ export async function artistRadioRows(artistId: string, { waitMs }: { waitMs?: n
   current.done.catch(() => {})
   const finished = await Promise.race([current.done, deadline]).finally(() => clearTimeout(timer))
   return finished ?? [...new Set(current.written.filter((one): one is string => one !== null))]
+}
+
+/**
+ * The recordings of Deezer's radio of the artist, in its order. Empty when Deezer is off
+ * or does not know the artist. Concurrent callers share one run. With `waitMs`, a run
+ * still writing rows by then answers with the rows written so far and carries on, so the
+ * next call has the rest.
+ */
+export async function artistRadioRows(artistId: string, { waitMs }: { waitMs?: number } = {}): Promise<string[]> {
+  return runCached(kept, running, artistId, (written) => load(artistId, written), waitMs)
+}
+
+async function loadTopTracks(artistId: string, limit: number, written: (string | null)[]): Promise<string[]> {
+  if (!(await getServerSettings()).deezerEnabled) return []
+  const id = await currentId('artist', artistId)
+  if (!id) return []
+  const deezerId = await deezerIdOf(id)
+  if (!deezerId) return []
+  // Ask for the same page size (25) artist pages cache, then keep only the top `limit` rows.
+  const tracks = (await deezer.getArtistTopTracks(Number(deezerId), { limit: Math.max(25, limit) })).slice(0, limit)
+  const known = await linkedRecordings(tracks.map((track) => track.id))
+  written.push(...tracks.map((track) => known.get(String(track.id)) ?? null))
+  for (const [index, track] of tracks.entries()) written[index] ??= await deezerTopTrackRow(id, deezerId, track)
+  return [...new Set(written.filter((one): one is string => one !== null))]
+}
+
+/**
+ * Popular Deezer tracks of an artist as catalog rows, so newly discovered similar artists
+ * (stubs created by `similarArtists`) have playable on-demand recordings to rank.
+ */
+export async function artistTopTrackRows(
+  artistId: string,
+  { limit = DEFAULT_TOP_TRACKS, waitMs }: { limit?: number; waitMs?: number } = {},
+): Promise<string[]> {
+  return runCached(keptTop, runningTop, `${artistId}:${limit}`, (written) => loadTopTracks(artistId, limit, written), waitMs)
 }

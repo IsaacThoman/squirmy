@@ -18,7 +18,7 @@ import { fitStrayFilesNow } from './fit.js'
 import { fetchLyrics } from './lyrics.js'
 import { queueEditionCheck } from './named-editions.js'
 import { trendingChartRows } from './chart.js'
-import { artistRadioRows } from './radio.js'
+import { artistRadioRows, artistTopTrackRows } from './radio.js'
 import { changed } from './rows.js'
 import { whenInvalidated } from '../../realtime/index.js'
 import { blockingBudgetMs, holdRun, inBackground, joinRun, onBudget, runOf, shared, warn, type Outcome } from './runner.js'
@@ -264,6 +264,19 @@ export async function artistRadioTracks(artistId: string, options: { waitMs?: nu
     return await artistRadioRows(artistId, options)
   } catch (error) {
     warn(`Deezer radio of artist ${artistId} failed`, error)
+    return []
+  }
+}
+
+/**
+ * Popular Deezer tracks of an artist as catalog rows, for populating newly discovered
+ * similar artists in discovery-oriented mixes. Never throws.
+ */
+export async function artistTopTracks(artistId: string, options: { limit?: number; waitMs?: number } = {}): Promise<string[]> {
+  try {
+    return await artistTopTrackRows(artistId, options)
+  } catch (error) {
+    warn(`Deezer top tracks of artist ${artistId} failed`, error)
     return []
   }
 }
