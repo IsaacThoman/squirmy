@@ -1,10 +1,10 @@
-import { MixDetail } from '@squirmy/contracts'
+import { MixDetail, type TrackSummary } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, artists, blockedArtists, blockedTracks, likes, recordings, similarMixes } from '../../database/schema.js'
+import { albums, artists, blockedArtists, blockedTracks, likes, recordings, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -12,13 +12,17 @@ import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
+import { resetSonicIndex } from '../sonic/vectors.js'
 import { radioModule } from './index.js'
 import { seededRandom } from './mix-shared.js'
 import { mixSummaries } from './mixes.js'
 import { suggest } from './ranking.js'
+import { balanceMix, songKey } from './similar-mixes.js'
 
+const onDemand = vi.hoisted(() => new Set<string>())
 vi.mock('../acquisition/coverage.js', () => ({
-  onDemandRecordings: vi.fn(async () => new Set<string>()),
+  onDemandRecordings: vi.fn(async (ids: readonly string[]) => new Set(ids.filter((id) => onDemand.has(id)))),
   requestRecording: vi.fn(async () => {}),
 }))
 vi.mock('../../jobs/index.js', async (importOriginal) => ({ ...(await importOriginal<object>()), schedule: vi.fn(async () => {}) }))
@@ -63,6 +67,7 @@ describe('similar songs', () => {
   afterAll(async () => {
     await app.close()
   })
+  beforeEach(() => onDemand.clear())
 
   it('opens a song’s mix on the song, the same all day, and remakes it the next day with the same id', async () => {
     const user = await signIn()
@@ -283,5 +288,144 @@ describe('similar songs', () => {
     expect(reopened.seed).toEqual({ type: 'track', id: winnerAlbum.tracks[0]!.recordingId })
     const [stored] = await db.select().from(similarMixes).where(eq(similarMixes.id, mixId))
     expect(stored!.seedId).toBe(winnerAlbum.tracks[0]!.recordingId)
+  })
+
+  it('deduplicates remixes/versions of a song and balances ~70% discovery with ~30% familiar anchors', () => {
+    const mk = (id: string, artistId: string, title: string, liked = false) => ({
+      id,
+      title,
+      liked,
+      artistCredit: artistId,
+      artists: [{ id: artistId, name: artistId }],
+    }) as TrackSummary
+
+    // Remix and remaster tags collapse to the same key; numbered parts stay distinct.
+    expect(songKey(mk('1', 'a', 'if you wanna party, come over to my house (Eli Escobar remix)'))).toBe(
+      songKey(mk('2', 'a', 'if you wanna party, come over to my house')),
+    )
+    expect(songKey(mk('3', 'a', 'Track Name - 2024 Remaster'))).toBe(songKey(mk('4', 'a', 'Track Name')))
+    expect(songKey(mk('5', 'a', 'Beatback (Part 2)'))).not.toBe(songKey(mk('6', 'a', 'Beatback')))
+
+    const opener = mk('seed-1', 'seed-artist', 'Beatback', true)
+    const candidates: TrackSummary[] = [
+      // Remix of opener should be dropped.
+      mk('seed-1-remix', 'seed-artist', 'Beatback (Club Remix)'),
+      // Many seed-artist tracks (should be capped at 2 extra).
+      ...Array.from({ length: 6 }, (_, i) => mk(`seed-extra-${i}`, 'seed-artist', `Seed Song ${i}`, true)),
+      // Duplicate original + remix by another artist (only one should survive).
+      mk('dup-orig', 'art-dup', 'Come Over'),
+      mk('dup-remix', 'art-dup', 'Come Over (Eli Escobar Remix)'),
+      // 20 liked/played familiar tracks from various artists.
+      ...Array.from({ length: 20 }, (_, i) => mk(`fam-${i}`, `fam-art-${i % 10}`, `Familiar ${i}`, true)),
+      // 45 unplayed discovery tracks from 25 fresh artists.
+      ...Array.from({ length: 45 }, (_, i) => mk(`disc-${i}`, `disc-art-${i % 25}`, `Discovery ${i}`, false)),
+    ]
+    const played = new Set(['seed-1', ...Array.from({ length: 20 }, (_, i) => `fam-${i}`)])
+    const { tracks, anchors } = balanceMix(opener, candidates, new Set(['seed-artist']), played, 50)
+
+    expect(tracks).toHaveLength(50)
+    expect(tracks[0]!.id).toBe('seed-1')
+    expect(tracks.some((t) => t.id === 'seed-1-remix')).toBe(false)
+    expect(tracks.filter((t) => t.id === 'dup-orig' || t.id === 'dup-remix')).toHaveLength(1)
+
+    // Seed artist capped at opener + 2 extra = 3 total.
+    expect(tracks.filter((t) => t.artists[0]!.id === 'seed-artist')).toHaveLength(3)
+    // Every other artist capped at 2 tracks across the whole 50-track mix.
+    const counts = new Map<string, number>()
+    for (const t of tracks.slice(1)) counts.set(t.artists[0]!.id, (counts.get(t.artists[0]!.id) ?? 0) + 1)
+    expect(Math.max(...counts.values())).toBeLessThanOrEqual(2)
+
+    // ~70% discovery (34) / ~30% familiar (15) across the 49 non-opener slots.
+    const nonOpener = tracks.slice(1)
+    const familiarCount = nonOpener.filter((t) => anchors.has(t.id)).length
+    const discoveryCount = nonOpener.length - familiarCount
+    expect(familiarCount).toBe(15)
+    expect(discoveryCount).toBe(34)
+    // Discovery leads right after the opener.
+    expect(anchors.has(tracks[1]!.id)).toBe(false)
+  })
+
+  it('surfaces unplayed library cuts and unanalyzed on-demand tracks alongside analyzed owned tracks', async () => {
+    const user = await signIn({ canAcquire: true })
+    const seedArtist = await createArtist({ name: 'Synth Seed' })
+    const vector = (offset: number) => Array.from({ length: VECTOR_LENGTH }, (_, d) => (d % 3) + offset * (d % 2 ? 1 : -1))
+    const makeAnalyzed = async (artistName: string, genre: string, offset: number, trackTitles: string[]) => {
+      const artist = await createArtist({ name: artistName })
+      const album = await createAlbum({ artist, owned: true, title: `${artistName} LP`, tracks: trackTitles.map((title) => ({ title })) })
+      await db.update(albums).set({ genres: [genre] }).where(eq(albums.id, album.albumId))
+      for (const track of album.tracks) {
+        await db.insert(sonicAnalyses).values({
+          fileId: track.fileId!, version: 1, bpm: 126, bpmConfidence: 0.9, key: 0, mode: 'major', keyStrength: 0.8, energy: 0.8,
+          vector: vector(offset),
+        })
+      }
+      return { artist, album }
+    }
+
+    const seedAlbum = await createAlbum({
+      artist: seedArtist,
+      owned: true,
+      title: 'Synth Seed LP',
+      tracks: [
+        { title: 'Pulse' },
+        { title: 'Pulse (Club Remix)' },
+        { title: 'Seed Cut 2' },
+        { title: 'Seed Cut 3' },
+        { title: 'Seed Cut 4' },
+        { title: 'Seed Cut 5' },
+      ],
+    })
+    await db.update(albums).set({ genres: ['synthpop'] }).where(eq(albums.id, seedAlbum.albumId))
+    for (const [index, track] of seedAlbum.tracks.entries()) {
+      await db.insert(sonicAnalyses).values({
+        fileId: track.fileId!, version: 1, bpm: 126, bpmConfidence: 0.9, key: 0, mode: 'major', keyStrength: 0.8, energy: 0.8,
+        vector: vector(index === 0 ? 0 : 0.08 + index * 0.02),
+      })
+    }
+
+    // Familiar played & liked synthpop artists + unplayed owned synthpop artists + unanalyzed on-demand synthpop artists.
+    const familiarIds = new Set<string>()
+    for (let i = 0; i < 6; i++) {
+      const { album } = await makeAnalyzed(`Familiar Synth ${i}`, 'synthpop', 0.1 + i * 0.02, [`Fam ${i}.1`, `Fam ${i}.2`])
+      for (const t of album.tracks) {
+        familiarIds.add(t.recordingId)
+        await db.insert(likes).values({ userId: user.id, entityType: 'recording', entityId: t.recordingId })
+        await createPlay({ userId: user.id, recordingId: t.recordingId, albumId: album.albumId, minutesAgo: 60 * 24 })
+      }
+    }
+    const unplayedOwnedIds = new Set<string>()
+    for (let i = 0; i < 8; i++) {
+      const { album } = await makeAnalyzed(`Fresh Synth ${i}`, 'synthpop', 0.12 + i * 0.02, [`Fresh ${i}.1`, `Fresh ${i}.2`])
+      for (const t of album.tracks) unplayedOwnedIds.add(t.recordingId)
+    }
+    const onDemandIds = new Set<string>()
+    for (let i = 0; i < 6; i++) {
+      const artist = await createArtist({ name: `Remote Synth ${i}` })
+      const album = await createAlbum({ artist, owned: false, title: `Remote Synth ${i} LP`, tracks: [{ title: `Remote ${i}.1` }, { title: `Remote ${i}.2` }] })
+      await db.update(albums).set({ genres: ['synthpop'] }).where(eq(albums.id, album.albumId))
+      for (const t of album.tracks) {
+        onDemand.add(t.recordingId)
+        onDemandIds.add(t.recordingId)
+      }
+    }
+    // A track with a completely different genre that sounds nearly identical to the seed: rescued by sonic onTopic.
+    const sonicTwin = await makeAnalyzed('Cross Genre Twin', 'experimental', 0.01, ['Twin Sound'])
+    resetSonicIndex()
+
+    const mix = await open(user, 'track', seedAlbum.tracks[0]!.recordingId)
+    const rest = mix.tracks.slice(1)
+    expect(mix.tracks[0]!.id).toBe(seedAlbum.tracks[0]!.recordingId)
+    // Opener remix is excluded, and seed artist is capped at 2 extra tracks.
+    expect(rest.some((t) => t.id === seedAlbum.tracks[1]!.recordingId)).toBe(false)
+    expect(rest.filter((t) => t.artists[0]!.id === seedArtist.id).length).toBeLessThanOrEqual(2)
+    // Both unplayed owned cuts AND unanalyzed on-demand tracks appear, outnumbering familiar tracks.
+    const foundOwnedDiscovery = rest.filter((t) => unplayedOwnedIds.has(t.id)).length
+    const foundOnDemand = rest.filter((t) => onDemandIds.has(t.id)).length
+    const foundFamiliar = rest.filter((t) => familiarIds.has(t.id)).length
+    expect(foundOwnedDiscovery).toBeGreaterThan(0)
+    expect(foundOnDemand).toBeGreaterThan(0)
+    expect(foundOwnedDiscovery + foundOnDemand).toBeGreaterThan(foundFamiliar)
+    // Strong sonic match passes onTopic even though its genre tag ('experimental') doesn't match 'synthpop'.
+    expect(rest.some((t) => t.id === sonicTwin.album.tracks[0]!.recordingId)).toBe(true)
   })
 })

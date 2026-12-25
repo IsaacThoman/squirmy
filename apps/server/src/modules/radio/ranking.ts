@@ -52,7 +52,7 @@ import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
 import { albumForTrackNoContext } from '../catalog/summaries.js'
-import { artistRadioTracks } from '../enrichment/detail.js'
+import { artistRadioTracks, artistTopTracks } from '../enrichment/detail.js'
 import { sonicPoints, type SonicPoint } from '../sonic/index.js'
 import { seedSound, similarity, transitionCost, type SeedSound } from './sonic.js'
 import { similarArtists } from './similar.js'
@@ -65,6 +65,12 @@ export type SuggestRequest = {
   limit: number
   /** `sonic`: tracks that sound like the seeds above all (Similar songs, and the sonic radio). */
   mode?: 'default' | 'sonic'
+  /**
+   * Tilt ranking toward discovery: populate top tracks for sparse similar artists, boost
+   * unplayed tracks, cool down recently played ones, dial back familiarity bonuses, and stop
+   * zeroing out unanalyzed/on-demand tracks in sonic mode.
+   */
+  discover?: boolean
   /**
    * Break a near tie for the first pick in favour of an owned track (`INSTANT_MARGIN`), so
    * playback starts without waiting for a fetch. Defaults to true; set false when topping up
@@ -132,9 +138,40 @@ export const weights = {
 /** The `sonic` weight in `mode: 'sonic'`, where sounding alike is the point. */
 export const SONIC_RADIO_WEIGHT = 6
 
+/** The `sonic` weight in `mode: 'sonic'` with `discover: true`: strong, without burying unanalyzed tracks. */
+export const SONIC_DISCOVERY_WEIGHT = 4
+
+/**
+ * Weights when `discover: true` (Similar songs mixes): lean harder on similar artists,
+ * Deezer radio and unplayed tracks, dial back familiarity bonuses, and cool down tracks
+ * played in the last two weeks so underplayed library cuts and new on-demand artists surface
+ * alongside familiar anchors.
+ */
+export const discoveryWeights = {
+  ...weights,
+  sameArtist: 0.5,
+  similarArtist: 3.5,
+  radio: 3,
+  coListened: 1.5,
+  liked: 0.5,
+  likedArtist: 0.25,
+  likedAlbum: 0,
+  unplayed: 1.5,
+  playedLately: -1.5,
+}
+
 /** Variety rules apply to any run of this many tracks. */
 export const WINDOW = 10
 const RECENT_HOURS = 3
+/** Cooldown window for `discover: true` so songs played in the last two weeks yield to fresher ones. */
+const RECENT_DISCOVERY_DAYS = 14
+/** Maximum baseline sonic score given to unanalyzed tracks in `discover: true`. */
+const DISCOVERY_UNKNOWN_SONIC_CAP = 0.45
+/** Sparse similar artists whose Deezer top tracks are populated on the fly for requesters. */
+const SIMILAR_TOP_TRACK_LOOKUPS = 6
+const SIMILAR_TOP_TRACK_LIMIT = 5
+/** Similar artists with fewer catalog recordings than this get their top tracks populated. */
+const SPARSE_ARTIST_TRACKS = 3
 /** Days of playing a track near a seed that earn the full `coListened` weight. */
 const CO_LISTENED_FULL = 4
 /** Seed artists whose similar artists are looked up, most recent first. */
@@ -171,6 +208,8 @@ type Candidate = Seed & {
   likedAlbum: boolean
   popularity: number
   recentlyPlayed: boolean
+  playedEver: boolean
+  playedLately: boolean
   repeatedlySkipped: boolean
   coListened: number
   /** 0..1, see `weights.sonic`. */
@@ -192,6 +231,7 @@ type Profile = {
   /** Sonic facts of the seeds and candidates, once gathered. */
   points: Map<string, SonicPoint>
   sonicWeight: number
+  discover: boolean
 }
 
 const genreKey = (genre: string) => genre.trim().toLowerCase()
@@ -280,7 +320,38 @@ async function artistsOf(ids: readonly string[]): Promise<string[]> {
   return rows.map((row) => row.id)
 }
 
-function profileOf(seeds: Seed[], similar: Map<string, number>, radio: Map<string, number>, radioArtists: readonly string[], sound: SeedSound, sonicWeight: number): Profile {
+/**
+ * Populates popular Deezer tracks for top similar artists that have few or no recordings in
+ * the catalog yet, so `gather()` has playable on-demand candidates from newly discovered
+ * artists instead of empty artist stubs.
+ */
+async function populateSparseSimilar(similar: ReadonlyMap<string, number>, timeoutMs: number): Promise<void> {
+  const candidates = [...similar.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SIMILAR_TOP_TRACK_LOOKUPS * 2)
+    .map(([id]) => id)
+  if (candidates.length === 0) return
+  const counts = await db.execute<{ artistId: string; count: number }>(sql`
+    select artist_id as "artistId", count(distinct recording_id)::int as count from (
+      select r.primary_artist_id as artist_id, r.id as recording_id from recordings r
+      where r.primary_artist_id = any(${uuidArray(candidates)}) and r.merged_into_id is null
+      union all
+      select ra.artist_id, ra.recording_id from recording_artists ra
+      join recordings r on r.id = ra.recording_id and r.merged_into_id is null
+      where ra.artist_id = any(${uuidArray(candidates)})
+    ) tracks
+    group by artist_id`)
+  const trackCount = new Map(counts.map((row) => [row.artistId, row.count]))
+  const sparse = candidates.filter((id) => (trackCount.get(id) ?? 0) < SPARSE_ARTIST_TRACKS).slice(0, SIMILAR_TOP_TRACK_LOOKUPS)
+  if (sparse.length === 0) return
+  await within(
+    Promise.all(sparse.map((id) => artistTopTracks(id, { limit: SIMILAR_TOP_TRACK_LIMIT, waitMs: timeoutMs }))),
+    timeoutMs + 250,
+    [],
+  )
+}
+
+function profileOf(seeds: Seed[], similar: Map<string, number>, radio: Map<string, number>, radioArtists: readonly string[], sound: SeedSound, sonicWeight: number, discover: boolean): Profile {
   for (const id of radioArtists) similar.set(id, Math.max(similar.get(id) ?? 0, RADIO_ARTIST_SIMILARITY))
   const genres = new Map<string, number>()
   seeds.forEach((seed, index) => {
@@ -300,6 +371,7 @@ function profileOf(seeds: Seed[], similar: Map<string, number>, radio: Map<strin
     sound,
     points: new Map(),
     sonicWeight,
+    discover,
   }
 }
 
@@ -369,6 +441,50 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
         group by p.recording_id having ${ownership('p.recording_id')}
         order by days desc, p.recording_id limit 150`,
     )
+    if (profile.discover && profile.genres.size > 0) {
+      // Dedicated pool of unplayed owned tracks sharing the seed's genres so deep library cuts
+      // enter the pool reliably instead of losing the general album lottery.
+      pools.push(
+        sql`select file.recording_id, 0 from (
+            select a.id from albums a left join artists ar on ar.id = a.primary_artist_id
+            where a.merged_into_id is null
+              and (a.genres && ${genres} or ar.genres && ${genres})
+              and exists (
+                select 1 from media_files mf where mf.album_id = a.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
+              )
+            order by ${shuffle('a.id')} limit 30
+          ) pick
+          cross join lateral (
+            select mf.recording_id from media_files mf
+            where mf.album_id = pick.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
+              and not exists (
+                select 1 from plays p where p.user_id = ${userId} and p.recording_id = mf.recording_id and not p.skipped
+              )
+            order by ${shuffle('mf.recording_id')} limit 3
+          ) file`,
+      )
+    }
+  } else if (profile.discover && profile.genres.size > 0) {
+    // Unowned catalog tracks on albums sharing the seed's genres, expanding on-demand discovery
+    // beyond Deezer's radio and similar-artist lists when the catalog already knows genre peers.
+    pools.push(
+      sql`select track.id, 0 from (
+          select a.id from albums a left join artists ar on ar.id = a.primary_artist_id
+          where a.merged_into_id is null
+            and (a.genres && ${genres} or ar.genres && ${genres})
+          order by ${shuffle('a.id')} limit 25
+        ) pick
+        cross join lateral (
+          select r.id from recordings r
+          where r.merged_into_id is null
+            and (r.album_hint_id = pick.id or exists (
+              select 1 from release_tracks rt join releases rel on rel.id = rt.release_id
+              where rt.recording_id = r.id and rel.album_id = pick.id
+            ))
+            and ${ownership('r.id')}
+          order by r.popularity desc nulls last, ${shuffle('r.id')} limit 3
+        ) track`,
+    )
   }
   const rows = await db.execute<{ id: string; near: number }>(sql`
     select id, max(near)::int as near from (${sql.join(pools.map((pool) => sql`(${pool})`), sql` union all `)}) pool(id, near)
@@ -379,7 +495,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
 /** Features of the candidates that can be suggested: not merged away, owned (or not, per `owned`). */
 type Features = Omit<Candidate, 'owned' | 'related' | 'coListened' | 'sonic' | 'score'>
 
-async function features(userId: string, ids: readonly string[], owned: boolean): Promise<Features[]> {
+async function features(userId: string, ids: readonly string[], owned: boolean, discover: boolean): Promise<Features[]> {
   if (ids.length === 0) return []
   const rows = await db.execute<Features>(sql`
     select r.id, r.primary_artist_id as "primaryArtistId", al.id as "albumId", al.year,
@@ -395,6 +511,15 @@ async function features(userId: string, ids: readonly string[], owned: boolean):
         select 1 from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped
           and p.started_at > now() - ${`${RECENT_HOURS} hours`}::interval
       ) as "recentlyPlayed",
+      ${discover
+        ? sql`exists (select 1 from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped)`
+        : sql`false`} as "playedEver",
+      ${discover
+        ? sql`exists (
+            select 1 from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped
+              and p.started_at > now() - ${`${RECENT_DISCOVERY_DAYS} days`}::interval
+          )`
+        : sql`false`} as "playedLately",
       exists (
         select 1 from plays p where p.recording_id = r.id and p.user_id = ${userId} and p.skipped
           and p.started_at > now() - interval '30 days'
@@ -427,20 +552,23 @@ function score(candidate: Omit<Candidate, 'score' | 'related'>, profile: Profile
   const coListened = Math.min(1, Math.max(0, candidate.coListened - 1) / (CO_LISTENED_FULL - 1))
   const soundsLike = profile.sound.neighbours.has(candidate.id)
   const related = sameArtist || similar > 0 || radio > 0 || genre >= GENRE_RELATED || coListened > 0 || soundsLike
-  const total = weights.sameArtist * Number(sameArtist)
-    + weights.similarArtist * similar
-    + weights.radio * radio
-    + weights.genre * genre
-    + weights.era * era
-    + weights.coListened * coListened
-    + weights.liked * Number(candidate.liked)
-    + weights.likedArtist * Number(candidate.likedArtist)
-    + weights.likedAlbum * Number(candidate.likedAlbum)
-    + weights.popularity * candidate.popularity
-    + weights.recentlyPlayed * Number(candidate.recentlyPlayed)
-    + weights.repeatedlySkipped * Number(candidate.repeatedlySkipped)
+  const w = profile.discover ? discoveryWeights : weights
+  const total = w.sameArtist * Number(sameArtist)
+    + w.similarArtist * similar
+    + w.radio * radio
+    + w.genre * genre
+    + w.era * era
+    + w.coListened * coListened
+    + w.liked * Number(candidate.liked)
+    + w.likedArtist * Number(candidate.likedArtist)
+    + w.likedAlbum * Number(candidate.likedAlbum)
+    + w.popularity * candidate.popularity
+    + w.recentlyPlayed * Number(candidate.recentlyPlayed)
+    + (profile.discover ? discoveryWeights.unplayed * Number(!candidate.playedEver) : 0)
+    + (profile.discover ? discoveryWeights.playedLately * Number(candidate.playedLately && !candidate.recentlyPlayed) : 0)
+    + w.repeatedlySkipped * Number(candidate.repeatedlySkipped)
     + profile.sonicWeight * candidate.sonic
-    + weights.noise * random()
+    + w.noise * random()
   return { score: total, related }
 }
 
@@ -572,8 +700,16 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   const similar = seeds.length ? await similarTo(seeds, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started))) : new Map<string, number>()
   const banned = new Set([...request.seeds, ...request.exclude])
   const sonicMode = request.mode === 'sonic'
-  const [radioArtists, sound] = await Promise.all([artistsOf([...radio.keys()]), seedSound(seeds.map((seed) => seed.id), banned, sonicMode)])
-  const profile = profileOf(seeds, similar, radio, radioArtists, sound, sonicMode ? SONIC_RADIO_WEIGHT : weights.sonic)
+  const discover = request.discover === true
+  const [radioArtists, sound] = await Promise.all([
+    artistsOf([...radio.keys()]),
+    seedSound(seeds.map((seed) => seed.id), banned, sonicMode),
+    ...(discover && requester && similar.size > 0
+      ? [populateSparseSimilar(similar, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started)))]
+      : []),
+  ])
+  const sonicWeight = sonicMode ? (discover ? SONIC_DISCOVERY_WEIGHT : SONIC_RADIO_WEIGHT) : weights.sonic
+  const profile = profileOf(seeds, similar, radio, radioArtists, sound, sonicWeight, discover)
   // Seeds count towards the artist and album limits, not the limit on seed artists.
   const history: Placed[] = seeds.map((seed) => ({
     id: seed.id,
@@ -585,7 +721,7 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
 
   const found = await Promise.all((requester ? [true, false] : [true]).map(async (owned) => {
     const near = await gather(request.userId, profile, owned, salt)
-    let rows = await features(request.userId, [...near.keys()].filter((id) => !banned.has(id)), owned)
+    let rows = await features(request.userId, [...near.keys()].filter((id) => !banned.has(id)), owned, discover)
     if (!allowsExplicit) {
       const explicit = await explicitRecordings(rows.map((candidate) => candidate.id))
       rows = rows.filter((candidate) => !explicit.has(candidate.id))
@@ -608,8 +744,10 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   profile.points = points
   const sonic = candidates.map((candidate) => similarity(sound, candidate.id))
   const known = sonic.filter((value) => value !== null)
-  // Unknown sound counts as average, except in `mode: 'sonic'`, where sounding alike is the point.
-  const unknown = sonicMode || known.length === 0 ? 0 : known.reduce((sum, value) => sum + value, 0) / known.length
+  // Unknown sound counts as average (capped in discovery mode so unanalyzed on-demand tracks
+  // compete fairly without beating close local sonic matches), except in strict `mode: 'sonic'`.
+  const meanSonic = known.length === 0 ? 0 : known.reduce((sum, value) => sum + value, 0) / known.length
+  const unknown = discover ? Math.min(DISCOVERY_UNKNOWN_SONIC_CAP, meanSonic) : (sonicMode ? 0 : meanSonic)
   const ranked = candidates
     .map((candidate, index) => ({ ...candidate, sonic: sonic[index] ?? unknown }))
     .map((candidate) => ({ ...candidate, ...score(candidate, profile, random) }))

@@ -1,19 +1,22 @@
 /**
- * Similar songs: a mix made from one song or one album, opened from its menu
- * (`GET /mixes/track/:id`, `GET /mixes/album/:id`). It is a mix as Home's are (mixes.ts): up
- * to `MIX_LENGTH` songs, stored (`similar_mixes`), made at most once a (UTC) day, with an id
- * of the user and the seed that stays from day to day while its songs change.
+ * Similar songs: a mix made from one song, album or artist, opened from its menu
+ * (`GET /mixes/track/:id`, `GET /mixes/album/:id`, `GET /mixes/artist/:id`). It is a mix as
+ * Home's are (mixes.ts): up to `MIX_LENGTH` songs, stored (`similar_mixes`), made at most
+ * once a (UTC) day, with an id of the user and the seed that stays from day to day while its
+ * songs change.
  *
  * - From a song: the song, then songs like it.
  * - From an album: its best-known song first (the user's most played on it, else the most
  *   popular, else its first track), then songs like the album and none of its own. Up to
  *   `ALBUM_SEEDS` of its songs seed the suggestions, the best known weighing most.
+ * - From an artist: their best-known song first, seeded with up to `ALBUM_SEEDS` of their
+ *   songs.
  *
- * Songs like it are radio's ranking in `mode: 'sonic'` (sound weighs most), with random
- * choices seeded by the user, the seed and the day; then the theme filter of Home's mixes
- * (`onTopic`), with the seed's artists and its album's and artists' genres as the theme,
- * topped up from what it left out (best ranked first) when fewer than `MIN_KEPT` remain;
- * then `smoothOrder`, which keeps the first song first.
+ * Suggestions come from radio's ranking with `discover: true` (`mode: 'sonic'` for songs and
+ * albums, `mode: 'default'` for artists), seeded deterministically per user, seed and day;
+ * then `onTopic` (with sonic rescue), deduplication of remixes/alternate versions of the same
+ * song, a ~70% discovery / ~30% familiar anchor balance with global per-artist caps, and
+ * `smoothOrder`, which keeps the opener first and preserves anchor pacing and artist spacing.
  *
  * A mix is made on the first open of the day; `GET /mixes/:id` also makes one made on an
  * earlier day again. Rows not opened for `KEPT_DAYS` are deleted by `radio.similar-mixes-prune`.
@@ -24,6 +27,7 @@ import { db } from '../../database/client.js'
 import { similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
+import { matchKey } from '../../lib/text.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { canonicalRelease } from '../catalog/availability.js'
 import { albumByBlockedArtist, blockedRecordingsFor, isArtistBlockedFor, recordingBlockedFor } from '../catalog/blocked.js'
@@ -36,13 +40,18 @@ import { addGenre, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, 
 import { isRequester, playable, suggest } from './ranking.js'
 import { seedSound } from './sonic.js'
 
-/** Suggestions asked for: enough that the theme filter still leaves a full mix. */
-const SUGGESTIONS = 70
+/** Suggestions asked for: enough that theme filtering, dedup and 70/30 balancing still fill a mix. */
+const SUGGESTIONS = 100
 /** Most of an album's or artist's songs that seed its suggestions. */
 const ALBUM_SEEDS = 10
 const ARTIST_CANDIDATES = 50
 /** Fewest suggestions a mix keeps; below it, ones the theme filter left out come back. */
 const MIN_KEPT = 10
+/** Share of non-opener slots reserved for familiar anchors (liked, played, or seed artist). */
+const FAMILIAR_SHARE = 0.3
+/** Strict global per-artist caps across the full mix (relaxed only if a small library needs more). */
+const MAX_SEED_ARTIST_EXTRA = 2
+const MAX_PER_ARTIST = 2
 /** Artists in a mix's description, the seed's first. */
 const LEADING_ARTISTS = 4
 /** A mix not opened for this long is deleted. */
@@ -209,13 +218,155 @@ function leadingArtists(tracks: readonly TrackSummary[], lead: string | undefine
   return [...(lead ? [lead] : []), ...ranked].slice(0, LEADING_ARTISTS)
 }
 
-/** Today's list for the seed: the opener, then suggestions on its theme, in an order that flows. */
+const VERSION_TAG = /\s*(?:\(([^)]*)\)|\[([^\]]*)\])\s*$/
+const VERSION_WORDS = /\b(?:remix|mix|edit|version|remaster(?:ed)?|live|acoustic|demo|instrumental|radio|extended|club|dub|vip|sped\s+up|slowed|reverb|clean|explicit|deluxe|bonus|mono|stereo|feat\.?|ft\.?|featuring)\b/i
+const DASH_VERSION = /\s+-\s+.*$/
+
+/** Normalized `(lead artist, base title)` key so remixes, edits and remasters of one song deduplicate. */
+export function songKey(track: Pick<TrackSummary, 'title' | 'artistCredit' | 'artists'>): string {
+  let title = track.title.trim()
+  while (true) {
+    const match = title.match(VERSION_TAG)
+    if (!match) break
+    const inner = match[1] ?? match[2] ?? ''
+    if (!VERSION_WORDS.test(inner)) break
+    title = title.slice(0, match.index).trim()
+  }
+  const dash = title.match(DASH_VERSION)
+  if (dash && VERSION_WORDS.test(dash[0])) title = title.slice(0, dash.index).trim()
+  const artist = track.artists[0]?.id ?? matchKey(track.artistCredit)
+  return `${artist}|${matchKey(title)}`
+}
+
+/**
+ * Balances discovery (~70%) and familiar anchors (~30%) with global per-artist caps and
+ * remix/version deduplication, then interleaves them so discoveries lead while familiar
+ * anchors recur steadily without clustering one artist near the top.
+ */
+export function balanceMix(
+  opener: TrackSummary,
+  candidates: readonly TrackSummary[],
+  seedArtistIds: ReadonlySet<string>,
+  playedIds: ReadonlySet<string>,
+  length = MIX_LENGTH,
+): { tracks: TrackSummary[]; anchors: Set<string> } {
+  const slots = Math.max(0, length - 1)
+  if (slots === 0 || candidates.length === 0) return { tracks: [opener], anchors: new Set([opener.id]) }
+
+  // Deduplicate alternate versions / remixes of the same song (including the opener's own song).
+  const seenSongs = new Set<string>([songKey(opener)])
+  const unique: TrackSummary[] = []
+  for (const track of candidates) {
+    const key = songKey(track)
+    if (seenSongs.has(key)) continue
+    seenSongs.add(key)
+    unique.push(track)
+  }
+
+  const isSeedArtist = (track: TrackSummary) => track.artists.some((artist) => seedArtistIds.has(artist.id))
+  const isFamiliar = (track: TrackSummary) => track.liked || playedIds.has(track.id) || isSeedArtist(track)
+  const leadOf = (track: TrackSummary) => track.artists[0]?.id ?? track.artistCredit
+
+  const discoveryPool = unique.filter((track) => !isFamiliar(track))
+  const familiarPool = unique.filter((track) => isFamiliar(track))
+
+  const familiarTarget = Math.round(slots * FAMILIAR_SHARE)
+  const discoveryTarget = slots - familiarTarget
+
+  const artistCounts = new Map<string, number>()
+  const takenIds = new Set<string>()
+  let seedExtra = 0
+
+  const take = (pool: readonly TrackSummary[], maxToAdd: number, perArtistCap: number, seedExtraCap: number, into: TrackSummary[]) => {
+    let added = 0
+    for (const track of pool) {
+      if (added >= maxToAdd) break
+      if (takenIds.has(track.id)) continue
+      const seedTrack = isSeedArtist(track)
+      if (seedTrack && seedExtra >= seedExtraCap) continue
+      const lead = leadOf(track)
+      if ((artistCounts.get(lead) ?? 0) >= perArtistCap) continue
+      takenIds.add(track.id)
+      artistCounts.set(lead, (artistCounts.get(lead) ?? 0) + 1)
+      if (seedTrack) seedExtra += 1
+      into.push(track)
+      added += 1
+    }
+  }
+
+  const discovery: TrackSummary[] = []
+  const familiar: TrackSummary[] = []
+
+  // Pass 1: hit the ~70/30 target under strict per-artist caps, then spill any shortfall to the other bucket.
+  take(discoveryPool, discoveryTarget, MAX_PER_ARTIST, MAX_SEED_ARTIST_EXTRA, discovery)
+  take(familiarPool, familiarTarget, MAX_PER_ARTIST, MAX_SEED_ARTIST_EXTRA, familiar)
+  if (discovery.length + familiar.length < slots) {
+    take(discoveryPool, slots - (discovery.length + familiar.length), MAX_PER_ARTIST, MAX_SEED_ARTIST_EXTRA, discovery)
+  }
+  if (discovery.length + familiar.length < slots) {
+    take(familiarPool, slots - (discovery.length + familiar.length), MAX_PER_ARTIST, MAX_SEED_ARTIST_EXTRA, familiar)
+  }
+
+  // Pass 2: for smaller libraries where strict per-artist caps leave slots empty, relax other
+  // artists' caps first while keeping the seed artist capped; only relax the seed artist cap
+  // when there are still fewer than `MIN_KEPT` suggestions.
+  for (const perArtistCap of [3, 4, slots]) {
+    if (discovery.length + familiar.length >= slots) break
+    take(discoveryPool, slots - (discovery.length + familiar.length), perArtistCap, MAX_SEED_ARTIST_EXTRA, discovery)
+    if (discovery.length + familiar.length >= slots) break
+    take(familiarPool, slots - (discovery.length + familiar.length), perArtistCap, MAX_SEED_ARTIST_EXTRA, familiar)
+  }
+  if (discovery.length + familiar.length < MIN_KEPT) {
+    take(familiarPool, Math.min(slots, MIN_KEPT) - (discovery.length + familiar.length), slots, slots, familiar)
+  }
+
+  // Interleave discoveries and familiar anchors at their actual ratio, starting with discovery after the opener.
+  const ordered: TrackSummary[] = [opener]
+  const dLeft = [...discovery]
+  const fLeft = [...familiar]
+  const totalPicks = dLeft.length + fLeft.length
+  const familiarRate = totalPicks > 0 ? fLeft.length / totalPicks : 0
+  let familiarBudget = 0
+
+  const pullNext = (pool: TrackSummary[]): TrackSummary => {
+    const recent = new Set(ordered.slice(-2).map(leadOf))
+    const prev = leadOf(ordered.at(-1)!)
+    let index = pool.findIndex((track) => !recent.has(leadOf(track)))
+    if (index < 0) index = pool.findIndex((track) => leadOf(track) !== prev)
+    if (index < 0) index = 0
+    return pool.splice(index, 1)[0]!
+  }
+
+  while (dLeft.length > 0 || fLeft.length > 0) {
+    familiarBudget += familiarRate
+    const wantFamiliar = fLeft.length > 0 && (dLeft.length === 0 || familiarBudget >= 1)
+    if (wantFamiliar) {
+      ordered.push(pullNext(fLeft))
+      familiarBudget -= 1
+    } else {
+      ordered.push(pullNext(dLeft))
+    }
+  }
+
+  return { tracks: ordered, anchors: new Set([opener.id, ...familiar.map((track) => track.id)]) }
+}
+
+/** Today's list for the seed: the opener, then discovery-balanced suggestions on its theme, in an order that flows. */
 async function makeList(userId: string, key: SeedKey, seed: Seed, day: string): Promise<{ artistIds: string[]; tracks: MixTrack[] }> {
   // Unanalysed seeds are measured ahead of the backlog, for the next time; this mix does without.
   await analyzeSoon(seed.seeds).catch(() => {})
+  const sonicMode = key.type !== 'artist'
   const [suggested, requester, allowsExplicit] = await Promise.all([
     suggest(
-      { userId, seeds: seed.seeds, exclude: seed.exclude, limit: SUGGESTIONS, mode: 'sonic' },
+      {
+        userId,
+        seeds: seed.seeds,
+        exclude: seed.exclude,
+        limit: SUGGESTIONS,
+        mode: sonicMode ? 'sonic' : 'default',
+        discover: true,
+        instantFirst: false,
+      },
       { random: seededRandom(`${userId}:${key.type}:${key.id}:${day}`) },
     ),
     isRequester(userId),
@@ -225,15 +376,25 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string): 
   // A mix made for this seed lists no song the user would only see skipped.
   const ranked = (await trackSummaries(userId, suggested.filter((one) => !one.blocked).map((one) => ({ id: one.trackId, albumId: one.albumId }))))
     .filter((track) => !excluded.has(track.id) && playable(track, requester, allowsExplicit) && (!seed.albumId || track.album?.id !== seed.albumId))
-  const topic: Topic = { artists: new Set(seed.artistIds), theme: seed.theme }
-  const kept = new Set((await onTopic(ranked, topic, await seedSound(seed.seeds, new Set(), false))).map((track) => track.id))
+  const seedArtists = new Set(seed.artistIds)
+  const topic: Topic = { artists: seedArtists, theme: seed.theme }
+  const [onTopicList, playedRows] = await Promise.all([
+    onTopic(ranked, topic, await seedSound(seed.seeds, excluded, sonicMode)),
+    ranked.length > 0
+      ? db.execute<{ id: string }>(sql`
+          select distinct p.recording_id as id from plays p
+          where p.user_id = ${userId} and not p.skipped and p.recording_id = any(${uuidArray(ranked.map((track) => track.id))})`)
+      : [],
+  ])
+  const kept = new Set(onTopicList.map((track) => track.id))
   let topUp = MIN_KEPT - kept.size
   const fresh = ranked.filter((track) => {
     if (kept.has(track.id)) return true
     return topUp-- > 0
   })
-  const list = [seed.opener, ...fresh].slice(0, MIX_LENGTH)
-  const tracks = smoothOrder(list, new Set([seed.opener.id]), await sonicPoints(list.map((track) => track.id)))
+  const playedIds = new Set(playedRows.map((row) => row.id))
+  const { tracks: balanced, anchors } = balanceMix(seed.opener, fresh, seedArtists, playedIds, MIX_LENGTH)
+  const tracks = smoothOrder(balanced, anchors, await sonicPoints(balanced.map((track) => track.id)))
   return {
     artistIds: leadingArtists(tracks, seed.artistIds[0]),
     tracks: tracks.map((track) => ({ id: track.id, albumId: track.album?.id ?? null, durationMs: track.durationMs })),
