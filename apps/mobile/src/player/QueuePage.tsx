@@ -526,7 +526,9 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
   const colors = useM3Colors();
   const { shuffle, repeat, autoplay } = usePlaybackModes();
   const actions = usePlaybackActions();
-  const { width } = useWindowDimensions();
+  // The row's own width, once laid out: the queue need not be as wide as the window.
+  const { width: windowWidth } = useWindowDimensions();
+  const [width, setWidth] = useState(windowWidth);
   const value = useMemo(() => [shuffle && 'shuffle', repeat !== 'off' && 'repeat', autoplay && 'autoplay'].filter(Boolean) as Mode[], [autoplay, repeat, shuffle]);
   const options = useMemo(() => [
     { key: 'shuffle', icon: 'shuffle', label: 'Shuffle' },
@@ -541,7 +543,7 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
     else if (toggled === 'repeat') actions.cycleRepeat();
     else if (toggled === 'autoplay') actions.toggleAutoplay();
   };
-  return <View style={[styles.toggles, { height }]}>
+  return <View style={[styles.toggles, { height }]} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
     <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off}
       labelScale={toggleLabelScale(width)} style={styles.toggleGroup} />
   </View>;
