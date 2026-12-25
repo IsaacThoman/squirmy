@@ -7,8 +7,9 @@ import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
-import { invalidate } from '../../realtime/index.js'
+import { invalidate, publishChanges } from '../../realtime/index.js'
 import { invalidateAuthUser } from '../auth/service.js'
+import { homeMixId } from '../radio/index.js'
 
 const libraryRoots = [['library'], ['home'], ['album'], ['artist'], ['track'], ['search'], ['likes'], ['playlists']] as const
 
@@ -74,13 +75,18 @@ export async function updateUserSettings(userId: string, patch: UpdateUserSettin
   invalidateAuthUser(userId)
   // The scrobbling status reports each service's switch.
   const scrobbling = patch.scrobbleListenBrainz !== undefined || patch.scrobbleLastFm !== undefined
+  const mostPlayedId = patch.mostPlayedWindow !== undefined ? homeMixId(userId, 'most-played') : null
   await invalidate({ user: userId }, [
     queryKeys.settings(),
     ...scrobbling ? [queryKeys.scrobbling()] : [],
+    ...mostPlayedId ? [queryKeys.home(), queryKeys.mix(mostPlayedId), queryKeys.likes(), queryKeys.library()] : [],
     // Whether the collection is in the library changes membership on every list and page
     // that shows it (`inLibrary`, an album's `library`), so all of them are read again.
     ...patch.libraryIncludesServerMusic !== undefined ? libraryRoots : [],
     ...patch.allowExplicit !== undefined ? explicitRoots : [],
   ])
+  if (mostPlayedId) {
+    await publishChanges({ user: userId }, [{ kind: 'updated', entity: 'mix', ids: [mostPlayedId] }])
+  }
   return parseUserSettings(row.settings)
 }

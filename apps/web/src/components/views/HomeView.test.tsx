@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { AppRoutes } from '@/App'
 import { setSignedInUser } from '@/auth/session'
 import { album, artists, home, libraryTracks, mixes, personalHome, similarMixDetail, summary, track } from '@/fixtures/catalog'
+import { userSettings } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { dataTransfer } from '@/test/data-transfer'
 import { renderWithApp } from '@/test/render'
@@ -178,6 +179,46 @@ describe('Home song rows', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Save to library' }))
     await waitFor(() => expect(fake.api.userdata.like).toHaveBeenCalledWith('mix', homeMix.id))
     expect(await screen.findByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
+  })
+
+  it('switches the Most played lookback window from the header menu and stays open when the chosen window is empty', async () => {
+    const fake = fakeServices()
+    const homeMix = {
+      id: '00000000-0000-5000-8000-000000000001',
+      name: 'Most played',
+      description: 'Mira Vale and North Index',
+      artworks: [],
+      trackCount: songs.length,
+      durationMs: songs.reduce((sum, track) => sum + track.durationMs, 0),
+      generatedAt: '2026-11-28T05:00:00.000Z',
+      seed: null,
+      mostPlayedWindow: '90d' as const,
+      liked: false,
+      custom: false,
+    }
+    let activeWindow: '7d' | '30d' | '90d' | '365d' | 'all' = '90d'
+    fake.api.catalog.home.mockImplementation(async () => ({
+      sections: activeWindow === '7d' ? [] : [{ ...mostPlayed, mix: { ...homeMix, mostPlayedWindow: activeWindow } }],
+    }))
+    fake.api.radio.mix.mockImplementation(async () => ({
+      ...homeMix,
+      mostPlayedWindow: activeWindow,
+      trackCount: activeWindow === '7d' ? 0 : songs.length,
+      tracks: activeWindow === '7d' ? [] : songs,
+    }))
+    fake.api.userdata.updateSettings.mockImplementation(async patch => {
+      if (patch.mostPlayedWindow) activeWindow = patch.mostPlayedWindow
+      return { ...userSettings, mostPlayedWindow: activeWindow }
+    })
+
+    renderWithApp(<AppRoutes />, '/home/most-played', fake.services)
+    const trigger = await screen.findByRole('button', { name: 'Time range, Last 90 days' })
+    await userEvent.click(trigger)
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 7 days' }))
+
+    await waitFor(() => expect(fake.api.userdata.updateSettings).toHaveBeenCalledWith({ mostPlayedWindow: '7d' }))
+    expect(await screen.findByRole('button', { name: 'Time range, Last 7 days' })).toBeInTheDocument()
+    expect(await screen.findByText(/haven’t played any songs in the last 7 days/i)).toBeInTheDocument()
   })
 
   it('says a row Home no longer has is not here', async () => {

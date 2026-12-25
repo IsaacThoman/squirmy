@@ -35,6 +35,7 @@ export function movedTitle(button: AlbumNavProps): string {
     case 'reorder': return 'Reorder songs';
     case 'share': return 'Share';
     case 'versions': return button.failed ? 'Audio format: try again' : 'Audio format';
+    case 'timeRange': return button.failed ? 'Time range: try again' : 'Time range';
     default: return button.label;
   }
 }
@@ -49,14 +50,17 @@ export function movedTitle(button: AlbumNavProps): string {
 export function overflowMenu(menu: readonly RowAction[], moved: readonly AlbumNavProps[], openChoices: (button: AlbumNavProps) => void,
   { submenus = false }: { submenus?: boolean } = {}): RowAction[] {
   if (!moved.length) return [...menu];
-  const entries: RowAction[] = moved.map(button => (submenus && button.role === 'versions' && button.choices ? {
-    title: 'Audio format',
-    icon: 'square.stack',
+  const entries: RowAction[] = moved.map(button => (submenus && (button.role === 'versions' || button.role === 'timeRange') && button.choices ? {
+    title: button.role === 'timeRange' ? 'Time range' : 'Audio format',
+    icon: button.role === 'timeRange' ? 'clock' : 'square.stack',
     onPress: noop,
     choices: button.choices,
   } : {
     title: movedTitle(button),
-    icon: button.role === 'reorder' ? 'arrow.up.arrow.down' : button.role === 'share' ? 'square.and.arrow.up' : 'square.stack',
+    icon: button.role === 'reorder' ? 'arrow.up.arrow.down'
+      : button.role === 'share' ? 'square.and.arrow.up'
+        : button.role === 'timeRange' ? 'clock'
+          : 'square.stack',
     onPress: button.choices ? () => openChoices(button) : button.onPress ?? noop,
     // iOS's Share, a submenu of how long its link works.
     ...button.role === 'share' && button.menu ? { children: button.menu } : {},
@@ -79,7 +83,7 @@ export function planNavGroup(nav: readonly (AlbumNavProps | false | null | undef
   const buttons = nav.filter((button): button is AlbumNavProps => Boolean(button));
   const reorder = buttons.find(button => button.role === 'reorder');
   if (reorder?.selected) return { group: [], done: reorder };
-  const moved = buttons.filter(button => button.role === 'reorder' || button.role === 'share' || button.role === 'versions');
+  const moved = buttons.filter(button => button.role === 'reorder' || button.role === 'share' || button.role === 'versions' || button.role === 'timeRange');
   const kept = buttons.filter(button => !moved.includes(button));
   if (!moved.length) return { group: kept };
   const busy = moved.some(button => button.busy);

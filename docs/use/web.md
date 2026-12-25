@@ -16,7 +16,7 @@ To run Squirmy in its own window with an app icon, install it from your browser:
 
 ## Finding music
 
-- **Home** shows **Jump back in** (what you last started playing from), daily **Made for you** mixes, **Similar to** artists you play, **Your top artists**, **Rediscover**, **Most played**, **Your playlists**, **New releases**, **New on this server**, and your wantlist when enabled (see [Library](../server/library.md)).
+- **Home** shows **Jump back in** (what you last started playing from), daily **Made for you** mixes, **Similar to** artists you play, **Your top artists**, **Rediscover**, **Most played** (switch its time range between **Last 7 days**, **Last 30 days**, **Last 90 days**, **Last year**, and **All time** from its header or menu), **Your playlists**, **New releases**, **New on this server**, and your wantlist when enabled (see [Library](../server/library.md)).
 - **Search** matches your server and the music catalog as you type—including combined queries (`Radiohead Karma Police`, `Karma Police OK Computer`), typos, and non-Latin scripts. Narrow by **All**, **Songs**, **Albums**, **Artists**, **Playlists**, **Lyrics**, or **Credits**, and filter server tracks by **Audio quality** (**Lossless**, **Hi-res**), **Release decade**, and **Liked only**. Before typing, pick from **Recently viewed** or browse by genre.
 - **Command palette**: press `Ctrl+K` (`⌘K` on Mac) or `/` anywhere to search music, jump to pages, or run commands (start with `>`, like `>shuffle`, for commands only).
 

@@ -14,6 +14,7 @@ import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColor
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, titleFitsBeside, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
+import type { InfoMenu } from './InfoMenuButton';
 import { planNavGroup } from './headerActions';
 import { NavDone, NavGroup, navGroupSlot } from './NavGroup';
 import { CollectionGridRow } from './BrowseControls';
@@ -71,6 +72,7 @@ export type DetailProps = {
   artist?: string;
   artistLinks?: AlbumMetadataProps['artistLinks'];
   info: string;
+  infoMenu?: InfoMenu;
   buttons?: AlbumPlaybackProps['actions'];
   nav: readonly (AlbumNavProps | false)[];
   /** Lines under the buttons, such as why something did not work. */
@@ -130,7 +132,7 @@ export function DetailPage(props: DetailProps) {
 }
 
 function DetailPageContent({
-  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, explicit, download, hero,
+  item, tint, title, artist, artistLinks, info, infoMenu, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, explicit, download, hero,
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
@@ -216,7 +218,7 @@ function DetailPageContent({
   // rather than in lines across the whole window.
   const descriptionBeside = Boolean(wideCover) && besideTitle && Boolean(description);
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
-  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={besideTitle} under={under} explicit={explicit}
+  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} infoMenu={infoMenu} beside={besideTitle} under={under} explicit={explicit}
     wide={Boolean(wideCover)} details={download ? [...details ?? [], download] : details} style={descriptionBeside && styles.metadataOverDescription} />;
   const descriptionBlock = description ? <ExpandableText text={description} lines={descriptionBeside ? 4 : 6} beside={descriptionBeside} /> : null;
   const header = hero ? <>

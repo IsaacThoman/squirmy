@@ -4,6 +4,7 @@ import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { explicitMarkLift } from './explicitMark';
+import { InfoMenuButton, type InfoMenu } from './InfoMenuButton';
 
 /**
  * A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its
@@ -23,7 +24,7 @@ export type DetailLine = { text: string; spoken?: string; action?: { label: stri
  */
 export type AlbumMetadataProps = {
   /** Left out where the page draws the title itself, such as over an artist's banner. */
-  title?: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
+  title?: string; info: string; infoMenu?: InfoMenu; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
   beside?: boolean; under?: boolean; wide?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
   /** An "E" after the title, as Apple Music marks a record with an explicit song. */
   explicit?: boolean;
@@ -42,7 +43,7 @@ const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
  * mid-bounce. Its styles resolve here, inside the page's `ArtworkSurface`, so on a cover's
  * backdrop they all take the artwork palette.
  */
-export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, wide, details, explicit, style, onLayout }: AlbumMetadataProps) {
+export function AlbumMetadata({ title, info, infoMenu, artist, artistLinks = noArtistLinks, beside, under, wide, details, explicit, style, onLayout }: AlbumMetadataProps) {
   const plain = useStyles();
   const besideStyles = useBesideStyles();
   const wideStyles = useWideStyles();
@@ -86,10 +87,12 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
         </Text>
       </Pressable>
       : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist} numberOfLines={2} lineBreakStrategyIOS="standard">{artist}</Text>)}
-    {facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]} numberOfLines={2}
-      accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>
-      {facts.map(line => line.role === 'fact' ? line.text.replaceAll(' ', '\u00a0') : line.text).join('\u00a0· ')}
-    </Text>}
+    {infoMenu
+      ? <InfoMenuButton menu={infoMenu} beside={Boolean(beside || under)} wide={Boolean(wide)} />
+      : facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]} numberOfLines={2}
+        accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>
+        {facts.map(line => line.role === 'fact' ? line.text.replaceAll(' ', '\u00a0') : line.text).join('\u00a0· ')}
+      </Text>}
     {rest.map((line, index) => {
       const { action } = line;
       const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken} lineBreakStrategyIOS="standard">
