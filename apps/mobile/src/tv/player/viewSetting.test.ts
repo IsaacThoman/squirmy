@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
+import { milkdropPreset } from '@squirmy/client-core';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { readView, useNowPlayingView } from './viewSetting';
 
-const storage = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
-const settings = vi.hoisted(() => ({ setVisualizerSettings: vi.fn(), useVisualizerSettings: () => ({ backdrop: false }) }));
+const storage = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), writeAsync: vi.fn() }));
+const settings = vi.hoisted(() => ({
+  setVisualizerSettings: vi.fn(),
+  useVisualizerSettings: vi.fn(() => ({ backdrop: false, mode: 'liquid', presetId: '', autoCycle: true, cycleSeconds: 30 })),
+}));
 vi.mock('../../data/accountStorage', () => ({ accountItem: () => storage }));
 vi.mock('../../player/visualizerSettings', () => settings);
 
@@ -45,4 +49,32 @@ it('saves artwork and panels without changing the Liquid setting', () => {
   act(() => result.current.toggleLiquid());
   expect(settings.setVisualizerSettings).toHaveBeenCalledWith({ backdrop: true });
   expect(result.current.view).toEqual(choice);
+});
+
+it('switches the mode, wraps the catalog and cycles without changing artwork', () => {
+  const presetId = milkdropPreset(0).id;
+  settings.useVisualizerSettings.mockReturnValueOnce({ backdrop: true, mode: 'milkdrop', presetId, autoCycle: true, cycleSeconds: 30 });
+  const { result } = renderHook(useNowPlayingView);
+  result.current.setMode('milkdrop');
+  expect(settings.setVisualizerSettings).toHaveBeenLastCalledWith({ mode: 'milkdrop', backdrop: true });
+  result.current.prevPreset();
+  expect(settings.setVisualizerSettings).toHaveBeenLastCalledWith({ presetId: milkdropPreset(99).id });
+  result.current.nextPreset();
+  expect(settings.setVisualizerSettings).toHaveBeenLastCalledWith({ presetId: milkdropPreset(1).id });
+  result.current.randomPreset();
+  expect(settings.setVisualizerSettings.mock.lastCall?.[0].presetId).not.toBe(presetId);
+  result.current.toggleAutoCycle();
+  expect(settings.setVisualizerSettings).toHaveBeenLastCalledWith({ autoCycle: false });
+  expect(storage.write).not.toHaveBeenCalled();
+});
+
+it('sanitizes older device settings and saves non-default MilkDrop choices with the existing sync offset', async () => {
+  storage.read.mockReturnValueOnce({ mode: 'retired', presetId: 'unknown', autoCycle: null, cycleSeconds: -3, syncOffsetMs: -25 });
+  const real = await vi.importActual<typeof import('../../player/visualizerSettings')>('../../player/visualizerSettings');
+  const { result } = renderHook(real.useVisualizerSettings);
+  expect(result.current).toMatchObject({ mode: 'liquid', presetId: milkdropPreset(0).id, autoCycle: true, cycleSeconds: 30 });
+  const choices = { mode: 'milkdrop', presetId: milkdropPreset(3).id, autoCycle: false, cycleSeconds: 60 } as const;
+  act(() => real.setVisualizerSettings(choices));
+  expect(storage.writeAsync).toHaveBeenCalledWith({ ...choices, backdrop: false, landscape: false, syncOffsetMs: -25 });
+  expect(result.current).toMatchObject(choices);
 });

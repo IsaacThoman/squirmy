@@ -87,7 +87,7 @@ function offlineShell(): Plugin {
 
         const files = [...paths]
           .filter(file => diskFiles.includes(file) && file !== 'sw.js' && !file.endsWith('.map'))
-          .filter(file => !/^assets\/(?:autoeq|admin|settings|schemas|external-adapters)/i.test(file))
+          .filter(file => !/^assets\/(?:autoeq|admin|settings|schemas|external-adapters|milkdrop)/i.test(file))
           .sort()
         const worker = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8')
         const hash = createHash('sha256').update(worker)

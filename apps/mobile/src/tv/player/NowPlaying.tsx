@@ -1,8 +1,9 @@
+import { milkdropPreset } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { useIsFocused, useRouter, type Href } from 'expo-router';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, StyleSheet, Text, View } from 'react-native';
-import { useAddedBy, useLoading, usePlaybackState } from '../../playback';
+import { useAddedBy, useAppActive, useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
 import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
 import { usePlaybackStatus } from '../../player/usePlaybackStatus';
@@ -29,7 +30,7 @@ import { useChrome } from './useChrome';
 import { useMenuKey } from './useMenuKey';
 import { useNowPlayingView } from './viewSetting';
 
-/** One stage for the current song, lyrics and queue. Changing the layout leaves Liquid mounted. */
+/** One stage for the current song, lyrics and queue. Changing the layout leaves the visualizer mounted. */
 export function NowPlayingScreen() {
   const { current } = usePlaybackState();
   return <TabRoot pill={!current}>{current ? <Playing /> : <NothingPlaying />}</TabRoot>;
@@ -48,7 +49,8 @@ function Playing() {
   const focused = useIsFocused();
   const { session, track, actions, output, remote, detached, signal } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
-  const { view, setView, backdrop, toggleLiquid } = useNowPlayingView();
+  const display = useNowPlayingView();
+  const { view, setView, backdrop, mode, presetId, autoCycle, cycleSeconds } = display;
   const visual = backdrop && !!nativeVisualizer();
   const { panel, artwork, lyrics, queue } = displayView(view, visual);
   const centered = artwork === 'center';
@@ -59,6 +61,15 @@ function Playing() {
   const { chrome, controls, scrubber, awake, scrubberAwake, wake, hide } = useChrome(visible, canIdle({ playing: session.playing, failed }));
   const idle = chrome === 'idle';
   const shift = useIdleShift(visible && idle);
+  const active = useAppActive();
+  const milkdrop = active && visible && visual && mode === 'milkdrop';
+  const cycle = milkdrop && autoCycle && session.playing && !failed && !shift.reduceMotion;
+  const advance = useEffectEvent(display.randomPreset);
+  useEffect(() => {
+    if (!cycle) return;
+    const timer = setTimeout(() => advance(), cycleSeconds * 1000);
+    return () => clearTimeout(timer);
+  }, [cycle, cycleSeconds, presetId]);
   const position = useRef<ScrubberRef>(null);
   const focusScrubber = useCallback(() => position.current?.requestTVFocus(), []);
   const exitLyrics = useCallback(() => {
@@ -93,10 +104,10 @@ function Playing() {
   const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
   return <View style={styles.screen}>
     {visible && visual
-      ? <Visualizer dim={panel !== 'none' ? 0.78 : centered ? 0.4 : idle ? 0 : 0.22} />
+      ? <Visualizer mode={mode} presetId={presetId} blendSeconds={shift.reduceMotion ? 0 : undefined} dim={panel !== 'none' ? 0.78 : centered ? 0.4 : idle ? 0 : 0.22} />
       : <Ambience artwork={track?.album?.artwork} />}
     <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
-      <Animated.View style={[styles.header, { opacity: controls }]}>
+      <Animated.View style={[styles.header, milkdrop && styles.headerWithPreset, { opacity: controls }]}>
         <Status awake={awake} remote={elsewhere} where={where} detached={detached}
           fallback={source} song={!centered && !showCaption ? [track?.title, artist].filter(Boolean).join(' · ') : undefined} />
         <QualityBadge signal={signal} />
@@ -125,18 +136,38 @@ function Playing() {
         </View>}
       </View>
     </Animated.View>
+    {milkdrop && <PresetCaption key={presetId} id={presetId} reduceMotion={shift.reduceMotion} />}
     <SidebarPill fixed hidden={chrome !== 'shown'} />
     <View style={styles.controls}>
       <Animated.View style={[styles.buttons, { opacity: controls }]}>
         <Controls track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
-          artwork={artwork} visual={visual} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
+          artwork={artwork} visualizer={display} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
           onPanel={pressed => setView(togglePanel(view, pressed))}
-          onArtwork={art => setView({ ...view, artwork: art })} toggleLiquid={toggleLiquid} />
+          onArtwork={art => setView({ ...view, artwork: art })} />
       </Animated.View>
       <Scrubber ref={position} opacity={scrubber} awake={scrubberAwake} disabled={failed} live={visible} hasTVPreferredFocus />
     </View>
   </View>;
+}
+
+function PresetCaption({ id, reduceMotion }: { id: string; reduceMotion: boolean }) {
+  const preset = milkdropPreset(id);
+  const opacity = useRef(new Animated.Value(1)).current;
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (reduceMotion) return setShown(false);
+      Animated.timing(opacity, { toValue: 0, duration: 400, useNativeDriver: true, isInteraction: false })
+        .start(({ finished }) => { if (finished) setShown(false); });
+    }, 3500);
+    return () => { clearTimeout(timer); opacity.stopAnimation(); };
+  }, [opacity, reduceMotion]);
+  if (!shown) return null;
+  return <Animated.View pointerEvents="none" style={[styles.preset, { opacity }]}>
+    <Text numberOfLines={1} style={styles.presetName}>{preset.name}</Text>
+    <Text numberOfLines={1} style={styles.presetAuthor}>{preset.author}</Text>
+  </Animated.View>;
 }
 
 function Caption({ track, artist, small }: { track?: TrackSummary; artist: string; small?: boolean }) {
@@ -243,6 +274,11 @@ function NothingPlaying() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
   header: { position: 'absolute', top: 40, height: 62, left: 320, right: 320, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 18 },
+  headerWithPreset: { left: 580, right: 580 },
+  preset: { position: 'absolute', top: 34, right: tv.gutter, maxWidth: 480, paddingVertical: 8, paddingHorizontal: 24,
+    borderRadius: 40, backgroundColor: 'rgba(0,0,0,0.58)', alignItems: 'center' },
+  presetName: { ...type.caption, color: ink.text },
+  presetAuthor: { ...type.footnote, color: ink.muted },
   source: { ...type.caption, color: ink.muted, flexShrink: 1 },
   album: { position: 'absolute', top: coverTop, width: coverSize },
   shadow: { shadowColor: colors.shadow, shadowOpacity: 0.38, shadowOffset: { width: 0, height: 20 }, shadowRadius: 32 },

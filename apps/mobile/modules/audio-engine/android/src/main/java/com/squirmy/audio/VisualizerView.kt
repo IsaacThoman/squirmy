@@ -33,6 +33,9 @@ internal class VisualizerScene : Record {
   @Field val bpm = 0.0
   @Field val beatOffsetMs = 0.0
   @Field val syncOffsetMs = 0.0
+  @Field val mode = "liquid"
+  @Field val presetId = ""
+  @Field val blendSeconds = 2.7
 
   fun uniforms(position: Double, motion: VisualizerMotion): FloatArray {
     val section = when {

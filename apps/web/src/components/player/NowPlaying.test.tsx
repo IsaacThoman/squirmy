@@ -1,3 +1,4 @@
+import { milkdropPreset } from '@squirmy/client-core'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
@@ -9,7 +10,8 @@ import { NowPlaying } from './NowPlaying'
 import { LEAN_BACK_IDLE_MS } from './use-idle'
 
 vi.mock('./visualizers/Visualizer', () => ({
-  Visualizer: ({ dim }: { dim: number }) => <canvas data-visualizer="" data-dim={dim} />,
+  Visualizer: ({ dim, mode, presetId }: { dim: number; mode: string; presetId: string }) =>
+    <canvas data-visualizer="" data-dim={dim} data-mode={mode} data-preset={presetId} />,
 }))
 
 const nowPlaying = () => renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />)
@@ -35,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.removeItem('squirmy.visualizer.artwork')
   localStorage.removeItem('squirmy.visualizer.mode')
+  localStorage.removeItem('squirmy.visualizer.milkdrop.preset')
   localStorage.removeItem('squirmy.visualizer.backdrop')
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -219,7 +222,9 @@ describe('the visualizer', () => {
     const stage = screen.getByLabelText('Full screen player')
     fireEvent.keyDown(stage, { key: 'v' })
     expect(canvas()).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Visualizer mode/ })).toBeNull()
+    expect(canvas()).toHaveAttribute('data-mode', 'liquid')
+    expect(button('Visualizer mode')).toBeVisible()
+    expect(fireEvent.keyDown(stage, { key: 'r' })).toBe(true)
     expect(fireEvent.keyDown(stage, { key: '[' })).toBe(true)
     expect(fireEvent.keyDown(stage, { key: ']' })).toBe(true)
     fireEvent.keyDown(stage, { key: 'v', repeat: true })
@@ -227,6 +232,35 @@ describe('the visualizer', () => {
     fireEvent.keyDown(stage, { key: 'v' })
     expect(canvas()).toBeNull()
     expect(stage.querySelector('img')).not.toBeNull()
+  })
+
+  it('keeps MilkDrop controls awake, reserves its shortcuts only while active and fades the caption', async () => {
+    nowPlaying()
+    fireEvent.click(button('Full screen'))
+    const stage = screen.getByLabelText('Full screen player')
+    fireEvent.click(button('Visualizer mode'))
+    fireEvent.click(await screen.findByRole('button', { name: 'MilkDrop' }))
+    expect(canvas()).toHaveAttribute('data-mode', 'milkdrop')
+    act(() => vi.advanceTimersByTime(LEAN_BACK_IDLE_MS * 2))
+    expect(stage).not.toHaveAttribute('data-idle')
+    const field = screen.getByRole('searchbox')
+    for (const key of ['v', 'r', '.', '[']) fireEvent.keyDown(field, { key })
+    expect(canvas()).toHaveAttribute('data-preset', milkdropPreset(0).id)
+    fireEvent.keyDown(field, { key: 'Escape' })
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    for (const key of [']', '.', ',', '[']) expect(fireEvent.keyDown(stage, { key })).toBe(false)
+    expect(canvas()).toHaveAttribute('data-preset', milkdropPreset(0).id)
+    fireEvent.keyDown(stage, { key: ']' })
+    const caption = screen.getByText(milkdropPreset(1).name)
+    expect(caption.parentElement).toHaveTextContent(milkdropPreset(1).author)
+    act(() => vi.advanceTimersByTime(3000))
+    expect(caption.parentElement).toHaveClass('opacity-0')
+    expect(fireEvent.keyDown(stage, { key: 'r' })).toBe(false)
+    expect(canvas()).not.toHaveAttribute('data-preset', milkdropPreset(1).id)
+    fireEvent.keyDown(stage, { key: 'v' })
+    expect(fireEvent.keyDown(stage, { key: 'r' })).toBe(true)
+    expect(canvas()).toBeNull()
   })
 
   it('keeps requested lyrics when idle, restores full brightness without them and wakes on touch', () => {
