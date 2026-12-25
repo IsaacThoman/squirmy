@@ -105,8 +105,9 @@ function useFitTitle({ compact = false, cut = false }: { compact?: boolean; cut?
   if (compact || fontScale > 1) return {};
   const smallest = (typeStyle(titleRole).fontSize ?? 28) * titleMinScale;
   if (cut) return { style: { fontSize: smallest } };
-  // Android ignores `minimumFontScale`. Its floor is a size in pixels, which React Native's types leave out.
-  const floor = { minimumFontSize: PixelRatio.getPixelSizeForLayoutSize(smallest * fontScale) };
+  // Android ignores `minimumFontScale`. Its floor is a size in pixels, which React Native's types leave
+  // out: rounded down, so a title that fits at the size above always fits here too.
+  const floor = { minimumFontSize: Math.floor(PixelRatio.get() * smallest * fontScale) };
   return { adjustsFontSizeToFit: true, ...floor };
 }
 /**
@@ -235,9 +236,8 @@ function NowPlaying() {
   const artworkPage = page === 'player';
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
   const subtitle = slowLoading ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
-  // The song whose title does not fit its line at the smallest size (`useFitTitle`), and the room it was measured in.
-  const [cutTitle, setCutTitle] = useState('');
-  const titleKey = `${artSize} ${title}`;
+  // The song whose title does not fit its line at the smallest size (`useFitTitle`), until it has the room again.
+  const [cutTitle, setCutTitle] = useState<string | null>(null);
   const status = usePlaybackStatus();
   const statusLabel = status ? (status.detail ? `${status.message}. ${status.detail}` : status.message) : undefined;
 
@@ -390,7 +390,7 @@ function NowPlaying() {
     };
   };
   const playerLines = artworkPage ? artworkLines : 1;
-  const titlePath = useTitlePath({ full: fullLines, compact: compactLines, detail, width, cover: coverPath, wrapped: playerLines > 1, cut: cutTitle === titleKey });
+  const titlePath = useTitlePath({ full: fullLines, compact: compactLines, detail, width, cover: coverPath, wrapped: playerLines > 1, cut: cutTitle === title });
   // The heart and ⋮ beside the title ride with the flying title and artist, at their scale.
   const titleActionsPose = () => {
     'worklet';
@@ -512,7 +512,7 @@ function NowPlaying() {
                       <View style={{ height: artSize }} />
                       <Animated.View style={[styles.metadataSlot, { height: metadataHeight }, artworkDetailsStyle]}>
                         <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} maxLines={artworkLines} onTrackMenu={trackMenu}
-                          cut={cutTitle === titleKey} onCut={() => setCutTitle(titleKey)}
+                          cut={cutTitle === title} onCut={cut => setCutTitle(cut ? title : null)}
                           page={pageRef} layoutKey={artSize} onLinesFrame={frame => fullLines.set(frame)} actionsPose={titleActionsPose} />
                       </Animated.View>
                     </View>
@@ -551,7 +551,7 @@ function NowPlaying() {
         <Bubbles width={width} titles={playerLines > 1} />
         {/* The lines turn from the mini-player's colours to the page's as they fly. */}
         <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={chromeColors}
-          path={titlePath} full={fullLines} width={width} maxLines={playerLines} cut={cutTitle === titleKey} />
+          path={titlePath} full={fullLines} width={width} maxLines={playerLines} cut={cutTitle === title} />
         <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize}
           width={width} coverStyle={[styles.artwork, { backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}
           fallback={<NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} color={pageColors.onSurfaceVariant} />} />
@@ -666,7 +666,7 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, ma
   maxLines?: number;
   /** The title is too long for its line even at its smallest (`useFitTitle`); `onCut` reports it from the text as laid out, which ends in an ellipsis. */
   cut?: boolean;
-  onCut?: () => void;
+  onCut?: (cut: boolean) => void;
   onTrackMenu?: () => void;
   /** The page the lines are measured in, and where they are reported (`TitleFlight`). */
   page: RefObject<ComponentRef<typeof View> | null>;
@@ -706,7 +706,7 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, ma
   });
   const lines = <Animated.View ref={linesRef} collapsable={false} style={linesStyle} onLayout={measureLines}>
     <Text variant={compact ? 'titleMediumEmphasized' : titleRole} {...fitTitle} style={compact ? undefined : [titleWeight, fitTitle.style]} numberOfLines={maxLines} maxFontSizeMultiplier={displayFontScale}
-      onTextLayout={fitTitle.adjustsFontSizeToFit ? ({ nativeEvent: { lines } }) => { if (lines.map(line => line.text).join('') !== title) onCut?.(); } : undefined}>{title}</Text>
+      onTextLayout={compact ? undefined : ({ nativeEvent: { lines } }) => onCut?.(lines.map(line => line.text).join('') !== title)}>{title}</Text>
     {status
       ? <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={compact ? 1 : 2} color={colors.primary} maxFontSizeMultiplier={secondaryFontScale}>
         {status.message}{!compact && status.detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{`\n${status.detail}`}</Text> : null}
