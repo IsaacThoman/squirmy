@@ -33,9 +33,10 @@ import { playbackSpeedMenuEntries } from './playback-speed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
+import { useDisplayMenuEntries } from './use-display-menu'
 import { useLeanBack } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
-import { ArtworkMenu, PaneButtons, PresetCaption, VisualizerMenu } from './VisualizerControls'
+import { ArtworkMenu, PaneButtons, PresetCaption, VisualizerMenu, VisualizerSettingsPopover } from './VisualizerControls'
 import { handlePresetKey, useMilkdropAutoCycle, usePresetCaption, useVisualizerDisplay, type VisualizerDisplay } from './use-visualizer-preference'
 import { Visualizer } from './visualizers/Visualizer'
 
@@ -131,15 +132,23 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   useMilkdropAutoCycle(display, open && state.playing)
   const root = useRef<HTMLDivElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [presetsOpen, setPresetsOpen] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
   const [keyboardFocus, setKeyboardFocus] = useState(false)
-  const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !leanBack || !state.playing || pickerOpen || keyboardFocus)
+  const [idle, onKeyDownCapture] = useIdle(LEAN_BACK_IDLE_MS, !leanBack || !state.playing || pickerOpen || presetsOpen || keyboardFocus)
   useLayoutEffect(() => {
     if (leanBack) root.current?.focus({ preventScroll: true })
   }, [leanBack])
   useLayoutEffect(() => { if (idle) closeTooltips() }, [idle])
   const [info, setInfo] = useState(false)
+  // A phone's toolbar has room for where the music comes from or for these buttons, not both.
+  const compactToolbar = useMediaQuery('(width < 48rem)')
+  const displayEntries = useDisplayMenuEntries(display, () => setPresetsOpen(true))
   const menuEntries: MenuEntry[] = [
     { kind: 'separator' },
+    ...(compactToolbar
+      ? [...displayEntries, ...(leanBack ? [] : [{ label: 'Full screen', icon: <Maximize2 />, onSelect: onLeanBack }])]
+      : []),
     ...playbackSpeedMenuEntries(player),
     { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) },
   ]
@@ -211,7 +220,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       </div>)}
       {/* Named after the song, as in the player bar: never the page's own heart. */}
       {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
-      {item && <SongMenuButton track={item.track} onNavigate={close} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
+      {item && <SongMenuButton ref={menuButton} track={item.track} onNavigate={close} extraMenu={menuEntries} onOpenChange={setPickerOpen} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
     </div>
   )
 
@@ -244,7 +253,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         <DialogPrimitive.Close asChild>
           <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
         </DialogPrimitive.Close>
-        <div className="min-w-0 text-center lg:absolute lg:left-1/2 lg:max-w-[40%] lg:-translate-x-1/2">
+        <div className="min-w-0 text-center max-md:flex-1 lg:absolute lg:left-1/2 lg:max-w-[40%] lg:-translate-x-1/2">
           {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
           {!(statusInToolbar && state.status) && presetCaption?.inline && pill}
           {showSource && label && (
@@ -255,10 +264,17 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
           )}
           {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <VisualizerMenu display={display} onMenuChange={setPickerOpen} />
-          <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
-          <IconButton label={leanBack ? 'Exit full screen' : 'Full screen'} aria-keyshortcuts="F" onClick={leanBack ? onLeaveLeanBack : onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11">{leanBack ? <Minimize2 /> : <Maximize2 />}</IconButton>
+        {/* As wide as the close button when empty, so the label stays centered. */}
+        <div className="flex min-w-11 shrink-0 items-center justify-end gap-1">
+          {compactToolbar
+            ? <VisualizerSettingsPopover display={display} returnFocus={menuButton} open={presetsOpen} onOpenChange={setPresetsOpen} />
+            : (
+                <>
+                  <VisualizerMenu display={display} onMenuChange={setPickerOpen} />
+                  <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
+                </>
+              )}
+          {(leanBack || !compactToolbar) && <IconButton label={leanBack ? 'Exit full screen' : 'Full screen'} aria-keyshortcuts="F" onClick={leanBack ? onLeaveLeanBack : onLeanBack} className="text-foreground max-md:size-11 pointer-coarse:size-11">{leanBack ? <Minimize2 /> : <Maximize2 />}</IconButton>}
           {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
         </div>
       </div>

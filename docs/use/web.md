@@ -54,6 +54,8 @@ In **Now Playing**, click the waveform or press **V** to toggle the visualizer (
 
 Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on a visualizer. Once you choose a layout, it stays in place when you switch backgrounds.
 
+On a phone, **Visualizer**, **Album artwork** and **Full screen** are in the song’s ⋯ menu.
+
 Press **F** for a larger version of the same layout. On wide screens, the title and artist sit directly below centered artwork and the queue scales up for TV viewing. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. Choosing the other pane replaces the first. Select the active pane again to close it.
