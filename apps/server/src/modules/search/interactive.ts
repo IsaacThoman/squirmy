@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { SearchKind } from '@squirmy/contracts'
-import { localIndexProvider, searchCatalog, searchProviders } from './providers.js'
+import { localIndexProvider, searchCatalog, searchProviders, type ProviderResults, type SearchProvider } from './providers.js'
 
 type Lookup = Awaited<ReturnType<typeof searchCatalog>>
 type Answer = { status: 'ready'; lookup: Lookup } | { status: 'failed'; error: unknown }
@@ -11,8 +11,16 @@ const providerBudgetMs = 100
 const reuseMs = 30_000
 const maxEntries = 64
 const pending = { status: 'pending' } as const
+const emptyResults: ProviderResults = { artists: [], albums: [], tracks: [] }
 const external = searchProviders.filter((provider) => provider !== localIndexProvider)
 const lookups = new Map<string, Entry>()
+
+async function availableExternalProviders(): Promise<SearchProvider[]> {
+  const checked = await Promise.all(
+    external.map(async (provider) => ((await provider.available()) ? provider : null)),
+  )
+  return checked.filter((provider): provider is SearchProvider => provider !== null)
+}
 
 /** Wait up to `ms` for `answer`, returning `pending` if the budget expires or the caller disconnects. */
 async function waitForAnswer(answer: Promise<Answer>, ms: number, signal?: AbortSignal): Promise<Answer | typeof pending> {
@@ -44,7 +52,15 @@ export async function interactiveLookup(
     localError = error
   }
 
-  const key = JSON.stringify([q.trim().replace(/\s+/g, ' ').toLowerCase(), limit, page.offset, page.types])
+  const available = await availableExternalProviders()
+  if (available.length === 0) {
+    if (localError) return { status: 'failed', error: localError } as const
+    return { status: 'ready', lookup: { provider: null, results: emptyResults } } as const
+  }
+
+  // Scope shared entries to the enabled external providers so toggling one takes effect immediately.
+  const providers = available.map((provider) => provider.name)
+  const key = JSON.stringify([q.trim().replace(/\s+/g, ' ').toLowerCase(), limit, page.offset, page.types, providers])
   const now = Date.now()
   for (const [id, entry] of lookups) {
     if (entry.expires <= now) lookups.delete(id)
@@ -53,7 +69,7 @@ export async function interactiveLookup(
   const existing = lookups.get(key)
   if (existing?.deferred) {
     const answer = existing.result ?? (options.waitMs ? await waitForAnswer(existing.answer, options.waitMs, options.signal) : pending)
-    if (answer.status === 'failed') lookups.delete(key)
+    if (answer.status === 'failed' && lookups.get(key) === existing) lookups.delete(key)
     return answer
   }
 
@@ -71,7 +87,7 @@ export async function interactiveLookup(
   const entry: Entry = existing ?? {
     expires: Infinity,
     deferred: false,
-    answer: searchCatalog(q, limit, external, page).then((lookup): Answer => {
+    answer: searchCatalog(q, limit, available, page).then((lookup): Answer => {
       if (!lookup.provider && localError) return { status: 'failed', error: localError }
       return { status: 'ready', lookup }
     }, (error: unknown): Answer => ({ status: 'failed', error })),
@@ -79,10 +95,10 @@ export async function interactiveLookup(
   if (!existing) {
     lookups.set(key, entry)
     void entry.answer.then((result) => {
-      if (entry.deferred) {
+      if (entry.deferred && (result.status !== 'ready' || result.lookup.provider !== null)) {
         entry.result = result
         entry.expires = Date.now() + reuseMs
-      } else {
+      } else if (lookups.get(key) === entry) {
         lookups.delete(key)
       }
     })
