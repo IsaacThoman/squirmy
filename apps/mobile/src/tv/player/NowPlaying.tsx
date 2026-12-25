@@ -82,7 +82,7 @@ function Playing() {
   const elsewhere = remote && !output.isThisDevice;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
   const artist = [track?.artistCredit, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
-  const source = containerTitle(session.context, track?.album?.title);
+  const source = containerTitle(session.context, track?.album?.title, session.current);
 
   // Back leaves long lists in one press. Back again dismisses the buttons, then opens the sidebar.
   useMenuKey(focused && chrome === 'shown', () => {

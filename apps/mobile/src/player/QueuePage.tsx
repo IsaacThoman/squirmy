@@ -14,7 +14,7 @@ import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import {
   Button, ConnectedButtonGroup, Dialog, elevation, Fab, gutter, haptics, IconButton, listPressDelay, motion, shape, state, Text, useM3Colors, useM3Scheme, withAlpha,
 } from '../material';
-import { useAddedBy, useCurrentTrackId, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
+import { useAddedBy, useCurrentFromAutoplay, useCurrentTrackId, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { announce } from '../inlineFeedback';
 import { Cover, Icon } from '../ui';
 import {
@@ -132,13 +132,14 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const queue = useSessionQueue();
   const modes = usePlaybackModes();
   const currentTrackId = useCurrentTrackId();
+  const currentFromAutoplay = useCurrentFromAutoplay();
   const actions = usePlaybackActions();
   const store = useTrackStore();
   const { fontScale } = useWindowDimensions();
   const heights = useMemo(() => queueItemHeights(fontScale), [fontScale]);
   const { items, home } = useMemo(
-    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId }),
-    [currentTrackId, modes.autoplay, modes.context, queue],
+    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId, currentFromAutoplay }),
+    [currentFromAutoplay, currentTrackId, modes.autoplay, modes.context, queue],
   );
   const offsets = useMemo(() => queueItemOffsets(items, heights), [heights, items]);
   const homeOffset = offsets[home]!;

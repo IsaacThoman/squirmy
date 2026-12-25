@@ -25,6 +25,8 @@ export type QueuePageInput = {
   context: PlaybackContext | null | undefined;
   /** The track playing now, which the player above the page shows. */
   currentTrackId?: string | null;
+  /** Whether the track playing now came from Autoplay. */
+  currentFromAutoplay?: boolean;
 };
 
 const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', manual: 'm:', upNext: 'q:', autoplay: 'a:' };
@@ -52,7 +54,7 @@ export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay
  * nothing is up next, then Autoplay and its suggestions. The Shuffle / Repeat / Autoplay toggles
  * are pinned over the list, never in it, so scrolling into the history never carries them along.
  */
-export function queuePageItems({ queue, autoplay, context, currentTrackId }: QueuePageInput): { items: QueuePageItem[]; home: number } {
+export function queuePageItems({ queue, autoplay, context, currentTrackId, currentFromAutoplay }: QueuePageInput): { items: QueuePageItem[]; home: number } {
   const behind = queueBehind(queue.history, queue.playedInCycle ?? []);
   // An album played again lists its songs once: under Previous from, or as the song playing,
   // not again from the earlier play in the history.
@@ -74,6 +76,7 @@ export function queuePageItems({ queue, autoplay, context, currentTrackId }: Que
   }
   const home = items.length;
 
+  const autoplayActive = autoplay && Boolean(currentFromAutoplay || queue.autoplayQueue.length);
   if (queue.manual.length) {
     items.push({ kind: 'heading', key: 'heading:manual', title: MANUAL_QUEUE_TITLE, detail: plural(queue.manual.length, 'song'), action: 'clearQueue' });
     rows('manual', queue.manual);
@@ -81,7 +84,7 @@ export function queuePageItems({ queue, autoplay, context, currentTrackId }: Que
   if (queue.queue.length) {
     items.push({ kind: 'heading', key: 'heading:upNext', title: nextFromTitle(context), detail: plural(queue.queue.length, 'song') });
     rows('upNext', queue.queue);
-  } else if (!queue.manual.length) {
+  } else if (!queue.manual.length && !autoplayActive) {
     items.push({ kind: 'empty', key: 'empty', autoplay });
   }
 

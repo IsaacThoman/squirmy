@@ -1,5 +1,5 @@
-import { contextLabel } from '@squirmy/client-core';
-import type { PlaybackContext } from '@squirmy/contracts';
+import { playingFromLabel } from '@squirmy/client-core';
+import type { PlaybackContext, QueueEntry } from '@squirmy/contracts';
 import { STILL_LOADING_LABEL } from '../../player/loading';
 
 /** One press of the remote's left or right moves the playhead this far, as the system's players do. */
@@ -34,10 +34,15 @@ export function progressOf(positionMs: number, durationMs: number): number {
 
 /**
  * The quiet line at the top of the screen: where the music comes from (the album, playlist or
- * artist it was started from), or the song's album when it was started from nowhere in particular.
+ * artist it was started from, or Autoplay once it plays a suggestion), or the song's album when it
+ * was started from nowhere in particular.
  */
-export function containerTitle(context: PlaybackContext | null | undefined, albumTitle: string | undefined): string {
-  return contextLabel(context)?.title ?? albumTitle ?? '';
+export function containerTitle(
+  context: PlaybackContext | null | undefined,
+  albumTitle: string | undefined,
+  current?: Pick<QueueEntry, 'autoplay'> | null,
+): string {
+  return playingFromLabel(context, current)?.title ?? albumTitle ?? '';
 }
 
 export type StatusTone = 'notice' | 'quiet';

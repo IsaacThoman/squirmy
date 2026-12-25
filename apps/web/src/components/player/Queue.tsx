@@ -109,12 +109,15 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const above = useRef<HTMLDivElement>(null)
   const historyList = useRef<HTMLElement>(null)
   const previousList = useRef<HTMLElement>(null)
-  const viewHeight = useQueuePlacement(home, above, shown, state.history, state.previous)
+  const viewHeight = useQueuePlacement(home, above, shown, state.history, state.previous, !modes && !state.manual.length && !state.queue.length && state.autoplay && Boolean(state.current?.entry.autoplay || state.autoplayQueue.length > 0))
   const manualList = useRef<HTMLElement>(null)
   const dropArea = useRef<HTMLDivElement>(null)
   const nextList = useRef<HTMLElement>(null)
   const autoplayList = useRef<HTMLElement>(null)
-  const { section, inPast } = useScrolledSection(home, { history: historyList, previous: previousList, manual: manualList, next: nextList, autoplay: autoplayList })
+  const sourceExhausted = !state.queue.length && state.autoplay && Boolean(state.current?.entry.autoplay || state.autoplayQueue.length > 0)
+  const autoplayOnly = sourceExhausted && !state.manual.length
+  const promotedAutoplay = autoplayOnly && !modes
+  const { section, inPast } = useScrolledSection(home, { history: historyList, previous: previousList, manual: manualList, next: nextList, autoplay: autoplayList }, promotedAutoplay)
   const autoplaySwitch = <Switch checked={state.autoplay} onCheckedChange={controls.setAutoplay} aria-label="Autoplay" />
   const headings: Record<QueueSection, { title: string; detail?: string | null; icon?: ReactNode }> = {
     history: { title: 'History' },
@@ -128,11 +131,11 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
     autoplay: {
       title: 'Autoplay',
       detail: state.autoplay ? 'Similar music will keep playing.' : 'Turn on Autoplay to keep listening.',
-      icon: <InfinityIcon aria-hidden className={cn('size-4', state.autoplay ? 'text-primary' : 'text-muted-foreground')} />,
+      icon: <InfinityIcon aria-hidden className={cn('size-4 shrink-0', state.autoplay ? 'text-primary' : 'text-muted-foreground')} />,
     },
   }
-  const autoplayOnly = !state.queue.length && state.autoplay && (state.current?.entry.autoplay || state.autoplayQueue.length > 0)
-  const shownHeading = section && !(section === 'next' && autoplayOnly) ? headings[section] : null
+  const shownHeading = section && !(section === 'next' && sourceExhausted) && !(section === 'autoplay' && promotedAutoplay) ? headings[section] : null
+  const toolbarSwitch = promotedAutoplay && !inPast && !shownHeading
   const drop = useQueueDrop(dropArea, state.manual.length)
   const hasAbove = state.history.length > 0 || state.previous.length > 0
   const jump = () => {
@@ -149,9 +152,21 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
         <div className="queue-toolbar flex h-12 shrink-0 items-center gap-2 border-b border-foreground/10 px-2">
           {/* The list scrolled to, in the place of "Queue": its heading in the list says the same to a screen reader. */}
           <div className="grid min-w-0 flex-1 [&>*]:col-start-1 [&>*]:row-start-1">
-            <h2 className={cn('self-center text-sm font-semibold transition-opacity duration-150', shownHeading && 'opacity-0')}>Queue</h2>
+            {promotedAutoplay ? (
+              <div className={cn('min-w-0 self-center transition-opacity duration-150', (shownHeading || inPast) && 'opacity-0')}>
+                <div className="flex items-center gap-1.5">
+                  {headings.autoplay.icon}
+                  <h2 id={`${id}-autoplay`} className="truncate text-sm font-semibold">{headings.autoplay.title}</h2>
+                </div>
+                {headings.autoplay.detail && <p className="truncate text-xs text-muted-foreground">{headings.autoplay.detail}</p>}
+              </div>
+            ) : (
+              <h2 className={cn('queue-toolbar-title flex items-center gap-1.5 self-center text-sm font-semibold transition-opacity duration-150', shownHeading && 'opacity-0')}>
+                {autoplayOnly ? <>{headings.autoplay.icon}<span className="truncate">Autoplay</span></> : 'Queue'}
+              </h2>
+            )}
             {shownHeading && (
-              <div aria-hidden className="min-w-0">
+              <div aria-hidden className="min-w-0 self-center">
                 <div className="flex items-center gap-1.5">
                   {shownHeading.icon}
                   <p className="truncate text-sm font-semibold">{shownHeading.title}</p>
@@ -160,6 +175,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               </div>
             )}
           </div>
+          {toolbarSwitch && <span className="flex shrink-0 items-center">{autoplaySwitch}</span>}
           {hasAbove && (
             <button type="button" className="touch-target relative inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" onClick={jump}>
               {inPast
@@ -188,6 +204,14 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                     </QueueHeading>
                     <QueueRows items={state.previous} onPlay={controls.playEntry} onNavigate={onNavigate} />
                   </section>
+                )}
+                {/* When Autoplay is promoted to the toolbar, keep an inline separator above home so scrolling up into past songs still marks where Autoplay begins. */}
+                {promotedAutoplay && (
+                  <div aria-hidden className="pt-2">
+                    <QueueHeading id={`${id}-autoplay-separator`} icon={headings.autoplay.icon} detail={headings.autoplay.detail}>
+                      Autoplay
+                    </QueueHeading>
+                  </div>
                 )}
               </div>
             )}
@@ -233,7 +257,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 )}
               </div>
 
-              {!autoplayOnly && (
+              {!sourceExhausted && (
                 <section ref={nextList} aria-labelledby={`${id}-next`} className="pt-2">
                   <QueueHeading id={`${id}-next`} detail={headings.next.detail}>
                     {headings.next.title}
@@ -242,15 +266,17 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 </section>
               )}
 
-              <section ref={autoplayList} aria-labelledby={`${id}-autoplay`} className="pt-3">
-                <QueueHeading
-                  id={`${id}-autoplay`}
-                  icon={headings.autoplay.icon}
-                  detail={headings.autoplay.detail}
-                  action={!modes && autoplaySwitch}
-                >
-                  Autoplay
-                </QueueHeading>
+              <section ref={autoplayList} aria-labelledby={`${id}-autoplay`} className={promotedAutoplay ? 'pt-2' : 'pt-3'}>
+                {!promotedAutoplay && (
+                  <QueueHeading
+                    id={`${id}-autoplay`}
+                    icon={headings.autoplay.icon}
+                    detail={headings.autoplay.detail}
+                    action={!modes && autoplaySwitch}
+                  >
+                    Autoplay
+                  </QueueHeading>
+                )}
                 {state.autoplay && <SortableQueue items={state.autoplayQueue} moveList="autoplayQueue" label="Autoplay" movable={movable} onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />}
               </section>
               {/* Nothing brings a cleared history back, so it is asked first. */}
@@ -274,7 +300,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
  * Which list the queue is scrolled into: the one whose heading has scrolled up out of view while
  * some of its songs are still in view. Null on the song playing and the toggles, and above.
  */
-function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record<QueueSection, RefObject<HTMLElement | null>>) {
+function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record<QueueSection, RefObject<HTMLElement | null>>, layoutKey: boolean) {
   const [section, setSection] = useState<QueueSection | null>(null)
   const [inPast, setInPast] = useState(false)
   // The lists' refs never change, so those of the first render serve.
@@ -290,7 +316,7 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
       let found: QueueSection | null = null
       for (const [key, ref] of Object.entries(latest.current) as [QueueSection, RefObject<HTMLElement | null>][]) {
         const list = ref.current
-        const heading = list?.firstElementChild
+        const heading = list?.firstElementChild?.classList.contains('queue-heading') ? list.firstElementChild : null
         if (list && heading && heading.getBoundingClientRect().bottom <= top && list.getBoundingClientRect().bottom > top) found = key
       }
       setSection(found)
@@ -302,7 +328,7 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
       scroller.removeEventListener('scroll', onScroll)
       cancelAnimationFrame(frame)
     }
-  }, [inside])
+  }, [inside, layoutKey])
   return { section, inPast }
 }
 
@@ -313,7 +339,7 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
  * view follows, so the reader keeps their place; up in the history or previous songs, nothing
  * moves.
  */
-function useQueuePlacement(home: RefObject<HTMLElement | null>, above: RefObject<HTMLElement | null>, shown: boolean, history: readonly QueueItem[], previous: readonly QueueItem[]) {
+function useQueuePlacement(home: RefObject<HTMLElement | null>, above: RefObject<HTMLElement | null>, shown: boolean, history: readonly QueueItem[], previous: readonly QueueItem[], promotedAutoplay: boolean) {
   const rowHeight = useContext(QueueRowHeight)
   const aboveHeight = useRef<number | null>(null)
   // How tall the scroller's view is: the part from the song playing down is at least that.
@@ -340,16 +366,23 @@ function useQueuePlacement(home: RefObject<HTMLElement | null>, above: RefObject
     scroller.scrollTop += home.current.getBoundingClientRect().top - scroller.getBoundingClientRect().top
   }, [home, shown, viewHeight])
   useLayoutEffect(() => {
-    const height = above.current?.offsetHeight ?? 0
-    const before = aboveHeight.current
-    aboveHeight.current = height
-    const grown = before === null ? 0 : height - before
-    const scroller = scrollParent(home.current, { overflowing: false })
-    if (!grown || !scroller || !home.current) return
-    // Where the song playing was drawn before the lists above it changed height.
-    const homeTop = home.current.getBoundingClientRect().top - grown
-    if (homeTop <= scroller.getBoundingClientRect().top + 1) scroller.scrollTop += grown
-  }, [home, above, history, previous, rowHeight])
+    const syncAbove = () => {
+      const height = above.current?.offsetHeight ?? 0
+      const before = aboveHeight.current
+      aboveHeight.current = height
+      const grown = before === null ? 0 : height - before
+      const scroller = scrollParent(home.current, { overflowing: false })
+      if (!grown || !scroller || !home.current) return
+      // Where the song playing was drawn before the lists above it changed height.
+      const homeTop = home.current.getBoundingClientRect().top - grown
+      if (homeTop <= scroller.getBoundingClientRect().top + 1) scroller.scrollTop += grown
+    }
+    syncAbove()
+    const target = above.current
+    const observer = target && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncAbove) : null
+    if (target) observer?.observe(target)
+    return () => observer?.disconnect()
+  }, [home, above, history, previous, rowHeight, promotedAutoplay])
   return viewHeight
 }
 

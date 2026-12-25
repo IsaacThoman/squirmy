@@ -29,8 +29,9 @@ describe('the remote and the playhead', () => {
 });
 
 describe('containerTitle', () => {
-  it('names what the music was started from, or the song’s album', () => {
+  it('names what the music was started from, Autoplay for suggestions, or the song’s album', () => {
     expect(containerTitle({ type: 'playlist', id: 'p', title: 'Road trip' }, 'Album')).toBe('Road trip');
+    expect(containerTitle({ type: 'album', id: 'a', title: 'Comedown Machine' }, 'Album', { autoplay: true })).toBe('Autoplay');
     expect(containerTitle({ type: 'other', id: null, title: null }, 'Album')).toBe('Album');
     expect(containerTitle(null, undefined)).toBe('');
   });

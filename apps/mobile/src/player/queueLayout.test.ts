@@ -49,8 +49,10 @@ describe('queuePageItems', () => {
     expect(items.some(item => (item.kind as string) === 'toggles')).toBe(false);
   });
 
-  it('shows the empty state only when nothing is queued, and the suggestions only with Autoplay on', () => {
+  it('shows the empty state only when nothing is queued and Autoplay has not taken over', () => {
     expect(kinds({ queue: queue({ autoplayQueue: [entry('a1')] }), autoplay: false, context: null })).toEqual(['empty', 'autoplay']);
+    expect(kinds({ queue: queue({ autoplayQueue: [entry('a1')] }), autoplay: true, context: null })).toEqual(['autoplay', 'autoplay:a1']);
+    expect(kinds({ queue: queue(), autoplay: true, context: null, currentFromAutoplay: true })).toEqual(['autoplay']);
     expect(kinds({ queue: queue({ manual: [entry('m1')] }), autoplay: true, context: null })).toEqual(['heading:manual', 'manual:m1', 'autoplay']);
   });
 
