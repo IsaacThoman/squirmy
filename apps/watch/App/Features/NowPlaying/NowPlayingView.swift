@@ -232,6 +232,17 @@ struct NowPlayingView: View {
           .padding(.horizontal, layout.small ? 6 : 8)
           .padding(.bottom, layout.transportMargin)
         }
+        // The playing device's level, under the toolbar's button and beside the pager's dots
+        // (watchOS puts its own crown bar in their place as it turns); it ends above the title.
+        .overlay(alignment: crownLeading ? .topLeading : .topTrailing) {
+          if !app.playsHere, let remoteId, !dimmed {
+            VolumeIndicator(level: app.volume(of: remoteId), color: palette.tint, height: layout.volumeBar(below: inset))
+              .opacity(volumeShown ? 1 : 0)
+              .animation(.easeOut(duration: 0.2), value: volumeShown)
+              .padding(.top, inset)
+              .padding(crownLeading ? .leading : .trailing, 12)
+          }
+        }
       }
       .ignoresSafeArea()
       .onChange(of: inset, initial: true) { _, inset in
@@ -245,20 +256,14 @@ struct NowPlayingView: View {
     .onChange(of: band, initial: true) { _, value in screenRest.band = value }
     .onChange(of: screenRest.wakes) { _, _ in wake() }
     // By the crown: the system's own volume control while this watch plays (it takes the crown
-    // and shows itself as the volume changes), else the playing device's level.
+    // and shows itself as the volume changes).
     .overlay(alignment: crownLeading ? .topLeading : .topTrailing) {
-      if app.playsHere {
-        if !dimmed {
-          SystemVolumeControl(focused: navigator.sheet == nil && onPage)
-            .frame(width: 32, height: 32)
-            .opacity(volumeShown ? 1 : 0.02)
-            .animation(.easeOut(duration: 0.25), value: volumeShown)
-            .padding(.top, 10)
-        }
-      } else if let remoteId, !dimmed {
-        VolumeIndicator(level: app.volume(of: remoteId), color: palette.tint)
-          .opacity(volumeShown ? 1 : 0)
-          .animation(.easeOut(duration: 0.2), value: volumeShown)
+      if app.playsHere, !dimmed {
+        SystemVolumeControl(focused: navigator.sheet == nil && onPage)
+          .frame(width: 32, height: 32)
+          .opacity(volumeShown ? 1 : 0.02)
+          .animation(.easeOut(duration: 0.25), value: volumeShown)
+          .padding(.top, 10)
       }
     }
     .modifier(RemoteVolume(enabled: crownEnabled, value: Binding(
@@ -859,6 +864,11 @@ struct PlayerLayout: Equatable {
     let widest = size.width * (resting ? 0.68 : 0.5)
     cover = max(0, min(widest, room - (showsChip ? chipRoom : 0)))
   }
+
+  /// The height of the crown's volume bar when its indicator starts at `start`: down to the title at most.
+  func volumeBar(below start: CGFloat) -> CGFloat {
+    min(46, max(16, top + cover + gap - start - VolumeIndicator.barTop))
+  }
 }
 
 /// What Now Playing's line under the title says: the scrub's position, trouble or the device, or the artist.
@@ -1206,17 +1216,22 @@ private struct OutputGlyph: View {
 private struct VolumeIndicator: View {
   let level: Double
   let color: Color
+  /// The bar's.
+  let height: CGFloat
+  /// From the indicator's top to its bar: the margin, the speaker and the space between.
+  static let barTop: CGFloat = 2 + 12 + 4
 
   var body: some View {
     VStack(spacing: 4) {
       Image(systemName: level <= 0.001 ? "speaker.slash.fill" : "speaker.wave.2.fill")
         .font(.system(size: 10, weight: .semibold))
+        .frame(height: 12)
         .foregroundStyle(color)
       Capsule()
         .fill(.white.opacity(0.22))
-        .frame(width: 4, height: 46)
+        .frame(width: 4, height: height)
         .overlay(alignment: .bottom) {
-          Capsule().fill(color).frame(width: 4, height: max(4, 46 * level))
+          Capsule().fill(color).frame(width: 4, height: max(4, height * level))
         }
     }
     .padding(.top, 2)
