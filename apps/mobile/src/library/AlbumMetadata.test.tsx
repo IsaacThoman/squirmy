@@ -13,16 +13,16 @@ vi.mock('react-native', () => ({
   useWindowDimensions: () => ({ fontScale: metrics.fontScale }),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => <span aria-label={accessibilityLabel}>{children}</span>,
-  Pressable: ({ children, hitSlop }: { children?: ReactNode; hitSlop: { top: number; bottom: number } }) => {
-    metrics.slop = hitSlop.top + hitSlop.bottom;
-    return <button type="button">{children}</button>;
+  Pressable: ({ children, accessibilityLabel, hitSlop }: { children?: ReactNode; accessibilityLabel?: string; hitSlop?: { top: number; bottom: number } }) => {
+    if (hitSlop) metrics.slop = hitSlop.top + hitSlop.bottom;
+    return <button type="button" aria-label={accessibilityLabel}>{children}</button>;
   },
 }));
 vi.mock('../MenuSheet', () => ({ useMenuSheet: () => ({ sheet: null }) }));
 vi.mock('../theme', () => ({ createThemedStyles: (make: (colors: object) => unknown) => () => make({}), useColors: () => ({}) }));
 vi.mock('../ui', () => ({
-  Icon: ({ style }: { style: { transform: [{ translateY: number }] } }) => {
-    metrics.lift = -style.transform[0].translateY;
+  Icon: ({ style }: { style?: { transform: [{ translateY: number }] } }) => {
+    if (style) metrics.lift = -style.transform[0].translateY;
     return null;
   },
 }));
@@ -37,4 +37,17 @@ it.each([0.823, 1, 1.6])('keeps a single artist line tappable and its chevron ce
 it('keeps the bitrate with its codec and preserves the spoken format', () => {
   render(<AlbumMetadata beside info="Hip-Hop · 2024" details={[{ role: 'fact', text: 'MP3 128kbps', spoken: 'MP3, 128 kilobits per second' }]} />);
   expect(screen.getByLabelText('Hip-Hop · 2024, MP3, 128 kilobits per second').textContent).toContain('MP3\u00a0128kbps');
+});
+
+it('renders an inline info menu in place of static facts text', () => {
+  render(<AlbumMetadata beside info="Mix" infoMenu={{
+    prefix: 'Mix',
+    value: 'Last 90 Days',
+    label: 'Time range, Last 90 Days',
+    heading: 'Time Range',
+    icon: 'clock',
+    choices: [{ id: '90d', title: 'Last 90 Days', checked: true, onPress: vi.fn() }],
+  }} />);
+  const trigger = screen.getByRole('button', { name: 'Time range, Last 90 Days' });
+  expect(trigger.textContent).toContain('Mix\u00a0· Last 90 Days');
 });

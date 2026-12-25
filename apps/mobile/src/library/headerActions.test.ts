@@ -112,6 +112,25 @@ describe('planNavGroup', () => {
     expect(failed.menu!.find(action => action.title === 'Audio format')).toMatchObject({ icon: 'square.stack', choices: versions.choices });
   });
 
+  it('moves Most Played’s Time Range into ⋯ as a submenu on iOS and an overflow choice sheet on Android', () => {
+    const pick = vi.fn();
+    const timeRange: AlbumNavProps = {
+      icon: 'clock', role: 'timeRange', label: 'Time range, Last 90 Days',
+      choices: [{ options: [{ id: '90d', title: 'Last 90 Days', checked: true, onPress: pick }] }],
+    };
+    const play: RowAction = { title: 'Play', icon: 'play.fill', onPress: () => undefined };
+    const mixMenu: AlbumNavProps = { ...menu, menu: [play] };
+    const { group } = planNavGroup([heart, timeRange, mixMenu]);
+    expect(group.map(button => button.icon)).toEqual(['heart', 'ellipsis']);
+    expect(group[1]!.menu!.at(-1)).toMatchObject({ title: 'Time range', icon: 'clock', choices: timeRange.choices });
+
+    const openChoices = vi.fn();
+    const [androidEntry] = overflowMenu([], [timeRange], openChoices);
+    expect(androidEntry).toMatchObject({ title: 'Time range', icon: 'clock' });
+    androidEntry!.onPress();
+    expect(openChoices).toHaveBeenCalledWith(timeRange);
+  });
+
   it('makes a ⋯ when there is none, and leaves a busy one empty', () => {
     expect(planNavGroup([download, share]).group[1]).toMatchObject({ icon: 'ellipsis', menu: [{ title: 'Share' }] });
     const busy: AlbumNavProps = { icon: 'ellipsis', label: 'Deleting A', busy: true, onPress: () => undefined };

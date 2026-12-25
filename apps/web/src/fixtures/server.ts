@@ -76,6 +76,7 @@ export const userSettings: UserSettings = {
   shareNowPlaying: false,
   showRatings: false,
   allowExplicit: true,
+  mostPlayedWindow: '90d',
 }
 
 export const serverSettings: ServerSettings = {

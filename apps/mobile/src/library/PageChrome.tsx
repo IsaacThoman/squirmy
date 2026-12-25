@@ -23,7 +23,8 @@ import { Cover, Icon } from '../ui';
 import { unavailableOpacity } from '../theme';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import type { AlbumMetadataProps, DetailLine } from './AlbumMetadata';
-import { ArtistLine, HeaderBarActions, HeaderButtons } from './HeaderParts';
+import type { InfoMenu } from './InfoMenuButton';
+import { ArtistLine, ChoiceSheet, HeaderBarActions, HeaderButtons } from './HeaderParts';
 import { headerTitleLayout, type HeaderTitleLayout } from './headerTitle';
 import { planHeaderActions } from './headerActions';
 import { CollectionGridRow } from './BrowseControls';
@@ -72,6 +73,7 @@ export type DetailProps = {
   artist?: string;
   artistLinks?: AlbumMetadataProps['artistLinks'];
   info: string;
+  infoMenu?: InfoMenu;
   buttons?: AlbumPlaybackProps['actions'];
   nav: readonly (AlbumNavProps | false)[];
   status?: ReactNode;
@@ -157,7 +159,7 @@ function headerCoverSize(width: number): number {
 }
 
 function DetailPageContent({
-  item, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs,
+  item, title, artist, artistLinks, info, infoMenu, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs,
   details, download, hero, backdrop,
 }: DetailProps) {
   const colors = useM3Colors();
@@ -204,6 +206,7 @@ function DetailPageContent({
   // A tap on the cover, or on an artist's picture, shows the artwork on its own, larger.
   const coverRef = useRef<HostInstance>(null);
   const [viewing, setViewing] = useState<{ origin: Rect; hidden: boolean } | null>(null);
+  const [infoMenuOpen, setInfoMenuOpen] = useState(false);
   // A made cover (a mix's, Top Songs') is not one picture to view larger.
   const viewable = viewableArtwork(item).artwork !== null && !madeCover(item);
   const openViewer = () => {
@@ -280,6 +283,14 @@ function DetailPageContent({
           <View style={styles.facts}>
             {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}
               style={isAccessibilitySize(fontScale) && styles.accessibleFacts}>{info}</Text> : null}
+            {infoMenu ? <Pressable accessibilityRole="button" accessibilityLabel={infoMenu.label} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+              onPress={() => setInfoMenuOpen(true)} style={({ pressed }) => [styles.infoMenuRow, pressed && styles.pressed]}>
+              <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={1}
+                style={isAccessibilitySize(fontScale) && styles.accessibleFacts}>
+                {infoMenu.prefix ? `${infoMenu.prefix}\u00a0· ${infoMenu.value}` : infoMenu.value}
+              </Text>
+              <Icon name="chevron.down" size={14} color={colors.onSurfaceVariant} />
+            </Pressable> : null}
             <DetailLines lines={lines} />
           </View>
         </View>
@@ -320,6 +331,8 @@ function DetailPageContent({
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
         trailing={<><OfflineMark labelled last={!barActions} />{barActions}</>} />}
     {viewer}
+    {infoMenu && infoMenuOpen && <ChoiceSheet title={infoMenu.label} heading={infoMenu.heading} icon={infoMenu.icon}
+      groups={[{ options: infoMenu.choices }]} onClose={() => setInfoMenuOpen(false)} />}
   </View>;
 }
 
@@ -713,6 +726,8 @@ const styles = StyleSheet.create({
   coverStacked: { alignSelf: 'flex-start' },
   coverShadow: { elevation: 3, overflow: 'hidden' },
   facts: { gap: 2, marginTop: 2 },
+  infoMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start' },
+  pressed: { opacity: 0.6 },
   // Android's explicit line height keeps scaling after the font has stopped growing.
   accessibleFacts: { lineHeight: undefined },
   done: { marginHorizontal: 8 },

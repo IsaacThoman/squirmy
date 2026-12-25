@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyDolbyAtmosMode, changeEqualizerProfiles, DEFAULT_AUDIO_FORMATS, dolbyAtmosFromFormats, EqualizerProfile,
-  EqualizerProfileInput, isDefaultStereoFormats, isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS,
-  normalizeAudioFormats, parseUserSettings, ServerSettings, UpdateServerSettings, UpdateUserSettings, UserSettings,
+  EqualizerProfileInput, isDefaultStereoFormats, isParametricEqualizerProfile, MAX_PARAMETRIC_FILTERS, MOST_PLAYED_WINDOWS,
+  mostPlayedWindowDays, normalizeAudioFormats, parseUserSettings, ServerSettings, UpdateServerSettings, UpdateUserSettings, UserSettings,
 } from './settings.js'
 
 describe('settings patches', () => {
@@ -17,6 +17,20 @@ describe('settings patches', () => {
     expect(UserSettings.parse({ adaptiveQuality: false }).adaptiveQuality).toBe(false)
     expect(UpdateUserSettings.parse({ adaptiveQuality: false })).toEqual({ adaptiveQuality: false })
     expect(UpdateUserSettings.safeParse({ adaptiveQuality: 'false' }).success).toBe(false)
+  })
+
+  it('defaults mostPlayedWindow to 90d and validates every supported window', () => {
+    expect(UserSettings.parse({}).mostPlayedWindow).toBe('90d')
+    for (const window of MOST_PLAYED_WINDOWS) {
+      expect(UserSettings.parse({ mostPlayedWindow: window }).mostPlayedWindow).toBe(window)
+      expect(UpdateUserSettings.parse({ mostPlayedWindow: window })).toEqual({ mostPlayedWindow: window })
+    }
+    expect(UpdateUserSettings.safeParse({ mostPlayedWindow: '14d' }).success).toBe(false)
+    expect(mostPlayedWindowDays('7d')).toBe(7)
+    expect(mostPlayedWindowDays('30d')).toBe(30)
+    expect(mostPlayedWindowDays('90d')).toBe(90)
+    expect(mostPlayedWindowDays('365d')).toBe(365)
+    expect(mostPlayedWindowDays('all')).toBeNull()
   })
 
   it('can change every stored setting except profiles with dedicated routes', () => {

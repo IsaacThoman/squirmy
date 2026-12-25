@@ -18,6 +18,8 @@ type CollectionHeaderProps = {
   /** The line under the title: artist links, owner. */
   byline?: ReactNode
   meta?: (string | null | undefined | false)[]
+  /** Optional inline control after `meta` on the same line (such as Most played's time-range menu). */
+  metaAction?: ReactNode
   /** Lines under `meta`: an album's quality and its song count. */
   details?: ReactNode
   /** A few lines about the collection: a playlist's description. */
@@ -38,7 +40,7 @@ type CollectionHeaderProps = {
  * An artist tints the header. Albums, playlists, mixes and Liked Songs put the whole page
  * on the cover's colors, with text in white (black in light appearance) as on iOS.
  */
-export function CollectionHeader({ kind, title, art, byline, meta, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
+export function CollectionHeader({ kind, title, art, byline, meta, metaAction, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
   usePageBackdrop(backdrop)
   const tints = !backdrop && tint ? headerTints(tint) : null
   // Secondary words are a little nearer the text than muted text: over a strong tint, muted text drops under 4.5:1.
@@ -50,7 +52,13 @@ export function CollectionHeader({ kind, title, art, byline, meta, details, desc
         {kind && <span className={cn('text-[11px] font-medium uppercase tracking-wider', secondary)}>{kind}</span>}
         <h1 dir="auto" className={cn('text-balance font-bold tracking-tight md:font-semibold short-landscape:basis-full short-landscape:text-xl! short-landscape:leading-tight!', title.length > 40 ? 'text-lg leading-tight md:text-2xl lg:text-3xl' : 'text-xl leading-tight min-[375px]:text-2xl md:text-3xl lg:text-4xl')}>{title}</h1>
         {byline && <div className="text-base font-medium md:text-lg [&_a]:relative [&_a]:touch-target">{byline}</div>}
-        {meta?.some(Boolean) && <p className={cn('text-sm', secondary)}>{meta.filter(Boolean).join(' · ')}</p>}
+        {(meta?.some(Boolean) || metaAction) && (
+          <p className={cn('text-sm', secondary)}>
+            {meta?.filter(Boolean).join(' · ')}
+            {meta?.some(Boolean) && metaAction ? ' · ' : null}
+            {metaAction}
+          </p>
+        )}
         {details}
       </div>
       {description && <p className={cn('col-span-2 max-w-2xl text-pretty text-sm', secondary)}>{description}</p>}

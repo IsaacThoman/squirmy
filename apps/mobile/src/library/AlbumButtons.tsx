@@ -35,7 +35,7 @@ export type AlbumNavProps = {
    * What the button is, where a platform places it apart from the others: Android moves
    * reordering, sharing and the audio format into the page's ⋮ menu (`PageChrome.tsx`).
    */
-  role?: 'reorder' | 'share' | 'versions';
+  role?: 'reorder' | 'share' | 'versions' | 'timeRange';
   /**
    * iOS: while a mode this button started is on (reordering), the ✕ that leaves it undoing what
    * was done, in place of Back.

@@ -1,7 +1,7 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
-import { artistSongEmpty, describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
+import { artistSongEmpty, describeMixSources, headingTitle, mixRefreshPhrase, mostPlayedEmptyDescription } from '@squirmy/client-core'
 import { ArrowDownUp, AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -172,6 +172,8 @@ type MixViewProps = {
   onToggleSaved?: () => void
   /** For a custom mix: refresh and edit it from its page. */
   custom?: CustomMixControls
+  /** Optional inline control after the header's meta line (such as Most played's time-range picker). */
+  metaAction?: ReactNode
 }
 
 /** "Updated today", "Updated yesterday", "Updated 3 days ago". */
@@ -184,7 +186,7 @@ function updatedPhrase(iso: string, now = Date.now()): string {
  * they were picked. A custom mix's page is a mix's, with what it is made from under its name and
  * when it was and will be refreshed beside its size; it is refreshed and edited from its menu.
  */
-export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
+export function MixView({ mix, menu, onToggleSaved, custom, metaAction }: MixViewProps) {
   const failure = custom?.refreshFailure ?? mix.lastRunError
   const byline = mix.custom && mix.config ? describeMixSources(mix.config.sources) : mix.description
   const context = useMemo<PlaybackContext>(() => ({ type: 'mix', id: mix.id, title: mix.name }), [mix.id, mix.name])
@@ -196,6 +198,7 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
       backdrop={collectionBackdrop(mix.artworks)}
       byline={byline ? <span className="text-muted-foreground">{byline}</span> : undefined}
       meta={mix.custom ? [custom?.refreshing ? 'Refreshing…' : updatedPhrase(mix.generatedAt), mixRefreshPhrase(mix.schedule)] : undefined}
+      metaAction={metaAction}
       tracks={mix.tracks}
       durationMs={mix.durationMs}
       context={context}
@@ -220,9 +223,11 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
               )}
             />
           )
-        : mix.artistSongs
-          ? <EmptyState icon={<AudioLines />} title="No songs yet" description={artistSongEmpty[mix.artistSongs.kind]} />
-          : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
+        : mix.mostPlayedWindow
+          ? <EmptyState icon={<AudioLines />} title="No songs yet" description={mostPlayedEmptyDescription(mix.mostPlayedWindow)} />
+          : mix.artistSongs
+            ? <EmptyState icon={<AudioLines />} title="No songs yet" description={artistSongEmpty[mix.artistSongs.kind]} />
+            : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
     />
   )
 }
@@ -305,6 +310,8 @@ type TrackCollectionProps = {
   description?: string | null
   /** Said after the size, on the same line: when a custom mix was updated and refreshes. */
   meta?: (string | null | undefined)[]
+  /** Optional inline control after `meta` on the same line. */
+  metaAction?: ReactNode
   tracks: TrackSummary[]
   addedAt?: string[]
   addedByNames?: (string | null | undefined)[]
@@ -336,7 +343,7 @@ type TrackCollectionProps = {
   failure?: string
 }
 
-function TrackCollection({ kind, title, art, backdrop, byline, description, meta, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, likeId, liked, onLike, menuEntries, notice, empty, failure }: TrackCollectionProps) {
+function TrackCollection({ kind, title, art, backdrop, byline, description, meta, metaAction, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, likeId, liked, onLike, menuEntries, notice, empty, failure }: TrackCollectionProps) {
   const controls = usePlayerControls()
   const viewer = useViewer()
   const play = onPlay ?? ((index: number, options?: PlayOptions) => controls.playTracks(tracks, index, context, options))
@@ -362,6 +369,7 @@ function TrackCollection({ kind, title, art, backdrop, byline, description, meta
         backdrop={backdrop}
         byline={byline}
         meta={[size, ...(meta ?? [])]}
+        metaAction={metaAction}
         description={description}
         actions={(entries.length > 0 || onLike) && (
           <PlayActions id={likeId} liked={liked} onLike={onLike}>
