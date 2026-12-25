@@ -20,7 +20,7 @@ import {
 } from '../library/trackActions';
 import { quickActions } from '../library/songListItems';
 import { runTrackEntry } from '../native/menuEntries';
-import { useListData, useListId } from '../native/nativeList';
+import { useListData } from '../native/nativeList';
 import {
   useCurrentEntryId, useCurrentTrack, useCurrentTrackState, useJam, usePlaybackActions, usePlaybackModes, useSessionQueue, useSlowLoading,
 } from '../playback';
@@ -70,7 +70,7 @@ const AnimatedList = NativeList && Animated.createAnimatedComponent(NativeList);
  * list is a React view: rows are UIKit cells drawn from data
  * (`queueListSnapshot`), and only rows near the view load their songs.
  */
-export default function QueuePage({ selected = true, nowPlaying = false, nowPlayingShift, nowPlayingArtwork }: QueueProps) {
+export default function QueuePage({ listId = 'queue', selected = true, nowPlaying = false, nowPlayingShift, nowPlayingArtwork }: QueueProps) {
   const colors = useColors();
   const modes = usePlaybackModes();
   const queue = useSessionQueue();
@@ -84,7 +84,6 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const summaries = useSummariesVersion(active);
   const availability = useAvailability();
   const artworkSource = useArtworkSources();
-  const listId = useListId('queue');
   const heart = useCurrentTrackHeart();
   const nowItem = useNowPlayingItem(nowPlaying, heart.heart);
   const status = useStatusLines().line;
@@ -151,6 +150,11 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       if (leaving && !before) scheduleOnRN(readShift);
     },
   );
+  // Made again on the page while open (an unfolded iPhone closes, an iPad's window narrows), the
+  // list takes its place back: the player's own artwork goes to where the song playing is in it.
+  useLayoutEffect(() => {
+    if (selected) readShift();
+  }, []);
   const wasSelected = useRef(selected);
   useLayoutEffect(() => {
     if (selected === wasSelected.current) return;
@@ -352,6 +356,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
 
   // In an iPad's side pane (where the player doesn't hand its song to the list) the rows are set
   // larger, as the player's own type is there, and read from as far away (`tabletPaneTextStep`).
+  // An unfolded iPhone's pane keeps the reader's size, as its player does.
   const dimensions = useWindowDimensions();
   const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying
     ? tabletPaneTextStep(tabletPaneWidth(dimensions.width, dimensions.height, dimensions.fontScale)) : 0;

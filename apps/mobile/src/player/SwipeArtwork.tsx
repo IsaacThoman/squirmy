@@ -18,12 +18,14 @@ const transition = Platform.OS === 'ios' ? { duration: 160, skipOnCacheHit: 'all
  * The neighbouring pages double as the decoded artwork cache. Move the strip, leaving each
  * image laid out at full size. A page keeps its native image when it becomes current.
  */
-export function SwipeArtwork({ swipe, currentId, artwork, width, size, coverStyle, clipStyle, fallback }: {
+export function SwipeArtwork({ swipe, currentId, artwork, width, size, docked = false, coverStyle, clipStyle, fallback }: {
   swipe: SkipSwipe;
   currentId: string | null;
   artwork: Artwork | null | undefined;
   width: number;
   size: number;
+  /** Lyrics and the queue open in a pane beside the artwork. */
+  docked?: boolean;
   coverStyle: ComponentProps<typeof Animated.View>['style'];
   clipStyle?: ComponentProps<typeof Animated.View>['style'];
   fallback: ReactNode;
@@ -37,8 +39,8 @@ export function SwipeArtwork({ swipe, currentId, artwork, width, size, coverStyl
     const image = <Animated.View key={index} style={[coverStyle, { left: index * width, width: size, height: size }]}>
       <CoverImage artwork={art} fallback={fallback} />
     </Animated.View>;
-    // The iPad column can be wider than a page while its side pane slides in or out.
-    return Platform.OS === 'ios' && Platform.isPad
+    // The artwork's column can be wider than a page while the side pane slides in or out.
+    return docked || (Platform.OS === 'ios' && Platform.isPad)
       ? <StripPage key={index} index={index} swipe={index === page ? undefined : swipe} style={StyleSheet.absoluteFill}>{image}</StripPage>
       : image;
   };

@@ -12,6 +12,7 @@ import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { formatDuration, formatPlaybackPosition, formatRemaining } from '@squirmy/client-core';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { heartColor } from './library/heart';
+import { useListId } from './native/nativeList';
 import { OfflineBadge } from './library/shared';
 import { MiniPlayerContent } from './player/MiniPlayerContent.ios';
 import {
@@ -149,6 +150,9 @@ function NowPlaying() {
   const [visualizer, setVisualizer] = useState(false);
   const closeVisualizer = useCallback(() => setVisualizer(false), []);
   const [seenQueue, setSeenQueue] = useState(false);
+  // Kept here, so the queue's list takes its place back when folding or resizing the window moves it
+  // between the side pane and the page.
+  const queueListId = useListId('queue');
   // Lyrics left to play untouched hide the transport and take the screen down to its bottom edge.
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
   const lyricsPage = useRef<LyricsHandle>(null);
@@ -172,13 +176,17 @@ function NowPlaying() {
   const top = insets.top || initialWindowMetrics?.insets.top || 0;
   const bottom = insets.bottom || initialWindowMetrics?.insets.bottom || 0;
   const contentWidth = width - insets.left - insets.right;
-  const tablet = Platform.OS === 'ios' && Platform.isPad;
+  const pad = Platform.OS === 'ios' && Platform.isPad;
+  // Lyrics and the queue go beside the player in any window with room for both: an iPad's, or an
+  // unfolded iPhone's. An iPad keeps the centred stage in its narrower windows too.
+  const paneWidth = tabletPaneWidth(contentWidth, height, fontScale);
+  const docked = paneWidth > 0;
+  const tablet = pad || docked;
   const tabletTransport = tablet && contentWidth >= 540;
   // A regular-width iPad window is read from further away: the title, the transport, the times and
-  // the volume are set larger there, as Apple Music's are, rather than a phone's controls in a wide field.
-  const large = tablet && contentWidth >= 700;
-  const paneWidth = tablet ? tabletPaneWidth(contentWidth, height, fontScale) : 0;
-  const docked = paneWidth > 0;
+  // the volume are set larger there, as Apple Music's are, rather than a phone's controls in a wide
+  // field. An unfolded iPhone is held as near as any other, and keeps a phone's sizes.
+  const large = pad && contentWidth >= 700;
   const rhythm = rhythmFor(tablet ? (large ? 852 : Math.min(height, 667)) : height);
   const deckHeight = availableHeight || height - (tablet ? 245 : 360);
   const creditLines = artistLines(fontScale, deckHeight - rhythm.artworkGap);
@@ -209,7 +217,7 @@ function NowPlaying() {
   const paneOpen = docked && page !== 'player';
   const smallScreen = height < 750;
   const artworkRoom = metadataHeight + rhythm.artworkGap;
-  // On iPad, held either way, the artwork is the centrepiece: as large as the window leaves it, centred,
+  // On that stage, held either way, the artwork is the centrepiece: as large as the window leaves it, centred,
   // with the title and the controls centred under it. Lyrics and the queue open beside it, the artwork
   // and the controls drawing in to the leading column.
   const artSize = tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
@@ -239,7 +247,7 @@ function NowPlaying() {
   const status = useStatusLines().line;
   const statusLabel = status ? (status.detail ? `${status.message}. ${status.detail}` : status.message) : undefined;
   // Phones with a home indicator have rounded displays; a square card would show in their corners.
-  const screenCorner = Platform.OS === 'ios' && !Platform.isPad && bottom > 0 ? 40 : 0;
+  const screenCorner = !pad && bottom > 0 ? 40 : 0;
 
   useEffect(() => {
     detail.set(withTiming(artworkPage ? 0 : 1, modeMotion));
@@ -306,8 +314,8 @@ function NowPlaying() {
     },
   });
 
-  // Keep writing the width when the iPad window becomes too narrow for a pane. Removing
-  // the animated style would leave the last width on the native view.
+  // Keep writing the width when the window becomes too narrow for a pane, an unfolded iPhone's
+  // closing included. Removing the animated style would leave the last width on the native view.
   const deckWidthStyle = useAnimatedStyle(() => ({ width: contentWidth - paneWidth * paneProgress.value }));
   const paneStyle = useAnimatedStyle(() => ({ transform: [{ translateX: paneWidth * (1 - paneProgress.value) }] }));
   const artworkSlotStyle = useAnimatedStyle(() => ({ height: artSize + (artSizeBesidePane - artSize) * paneProgress.value }));
@@ -448,9 +456,10 @@ function NowPlaying() {
     const start = bubble.x + bubble.coverInset + bubble.coverSize;
     return { transform: [{ translateX: (right - start) * follow }] };
   });
-  // A neighbouring cover must never slide over the iPad's lyrics or queue pane.
+  // A neighbouring cover must never slide over the lyrics or queue pane, which ends at the safe area's edge.
+  const paneEdge = paneWidth + insets.right;
   const artworkClipStyle = useAnimatedStyle(() => ({
-    right: docked ? paneWidth * paneProgress.value * (motion.bubble.value ? progress(motion).follow : 1) : 0,
+    right: docked ? paneEdge * paneProgress.value * (motion.bubble.value ? progress(motion).follow : 1) : 0,
   }));
   const artworkDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
@@ -475,7 +484,7 @@ function NowPlaying() {
     bottom: -lyricsExpansion.value * (transportHeight + bottom),
   }));
   const transportStyle = useAnimatedStyle(() => ({ opacity: withTiming(controlsHidden ? 0 : 1, transportFade) }));
-  // On iPad the artwork, the title and the transport stay together, centred as one block: the transport
+  // On the centred stage the artwork, the title and the transport stay together, centred as one block: the transport
   // rises by half the room the artwork leaves, as the artwork and title sit that far down from the top.
   // In the compact Queue and Lyrics views the content uses that room, so the transport stays below it.
   const transportLiftStyle = useAnimatedStyle(() => {
@@ -529,7 +538,7 @@ function NowPlaying() {
     importantForAccessibility={page === 'queue' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, queueStyle]}>
     <QueueScope active={page === 'queue'}>
-      <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
+      <QueuePage listId={queueListId} onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
         nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
     </QueueScope>
   </Animated.View>;
@@ -569,7 +578,7 @@ function NowPlaying() {
               </Animated.View>
             </GestureDetector>
             <View style={styles.playerStage}>
-              <Animated.View style={[styles.deckFrame, tablet && deckWidthStyle]}>
+              <Animated.View style={[styles.deckFrame, deckWidthStyle]}>
                 <View style={styles.deckFrame} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
                   <GestureDetector gesture={artworkGesture} touchAction="none">
                     <View collapsable={false} style={[styles.nowPlaying, tablet && styles.tabletNowPlaying, { gap: rhythm.artworkGap }]}
@@ -628,7 +637,7 @@ function NowPlaying() {
           <Bubbles width={width} titleStyle={previewTitleStyle} />
         </ArtworkSurface>
         <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize}
-          width={width - (paneOpen ? paneWidth : 0)} clipStyle={artworkClipStyle}
+          width={width - (paneOpen ? paneEdge : 0)} docked={docked} clipStyle={artworkClipStyle}
           coverStyle={[styles.artwork, artworkStyle]}
           fallback={<NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} pane={paneProgress} pause={artScale} />} />
       </Animated.View>
