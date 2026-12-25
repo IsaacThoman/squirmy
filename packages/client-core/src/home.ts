@@ -17,7 +17,7 @@ const windowSentenceLabels: Record<MostPlayedWindow, string> = {
   '7d': 'Last 7 days',
   '30d': 'Last 30 days',
   '90d': 'Last 90 days',
-  '365d': 'Last year',
+  '365d': 'Last 365 days',
   all: 'All time',
 }
 
@@ -25,7 +25,7 @@ const windowTitleLabels: Record<MostPlayedWindow, string> = {
   '7d': 'Last 7 Days',
   '30d': 'Last 30 Days',
   '90d': 'Last 90 Days',
-  '365d': 'Last Year',
+  '365d': 'Last 365 Days',
   all: 'All Time',
 }
 
@@ -43,7 +43,7 @@ export function mostPlayedEmptyDescription(window: MostPlayedWindow): string {
     case '7d': return 'You haven’t played any songs in the last 7 days. Try a longer time range.'
     case '30d': return 'You haven’t played any songs in the last 30 days. Try a longer time range.'
     case '90d': return 'You haven’t played any songs in the last 90 days. Try a longer time range.'
-    case '365d': return 'You haven’t played any songs in the last year. Try All time.'
+    case '365d': return 'You haven’t played any songs in the last 365 days. Try All time.'
     case 'all': return 'Play some music and your most played songs show up here.'
   }
 }
