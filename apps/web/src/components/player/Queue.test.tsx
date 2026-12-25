@@ -210,7 +210,7 @@ describe('QueueContent', () => {
     expect(screen.getByText('Songs you add to the queue appear here.')).toBeInTheDocument()
   })
 
-  it.each([true, false])('omits the depleted source when Autoplay takes over (modes %s)', modes => {
+  it.each([true, false])('omits the depleted source and replaces the Queue header when Autoplay takes over (modes %s)', modes => {
     const [current, next] = items
     render(queueState({
       context: { type: 'album', id: 'a1', title: 'Night Drives' },
@@ -218,9 +218,39 @@ describe('QueueContent', () => {
     }), { modes })
     expect(screen.queryByText('Next from: Night Drives')).toBeNull()
     expect(screen.queryByText('Songs you add to the queue appear here.')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Queue' })).toBeNull()
     const autoplay = screen.getByRole('region', { name: 'Autoplay' })
     expect(autoplay).toHaveTextContent(next.track.title)
     expect(autoplay.querySelector('.queue-row-cover')).not.toHaveClass('opacity-60')
+    if (!modes) {
+      expect(screen.getAllByText('Autoplay')).toHaveLength(1)
+      expect(screen.getByRole('switch', { name: 'Autoplay' })).toBeChecked()
+    }
+  })
+
+  it('keeps the Queue header when manual songs sit ahead of Autoplay', () => {
+    const [current, queued, next] = items
+    render(queueState({
+      context: { type: 'album', id: 'a1', title: 'Night Drives' },
+      current, manual: [queued], autoplay: true, autoplayQueue: [next],
+    }), { modes: false })
+    expect(screen.getByRole('heading', { name: 'Queue' })).toBeInTheDocument()
+    expect(screen.queryByText('Next from: Night Drives')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Next in queue' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Autoplay' })).toBeInTheDocument()
+  })
+
+  it('shows the inline Autoplay separator above home when past songs exist', () => {
+    const [previous, current, next] = items
+    render(queueState({
+      context: { type: 'album', id: 'a1', title: 'Night Drives' },
+      previous: [{ ...previous, entry: { ...previous.entry, id: 'p0' } }],
+      current, autoplay: true, autoplayQueue: [next],
+    }), { modes: false })
+    expect(screen.queryByRole('heading', { name: 'Queue' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Autoplay' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous songs' })).toBeEnabled()
+    expect(screen.getByRole('switch', { name: 'Autoplay' })).toBeChecked()
   })
 
   it('has Autoplay among the toggles', () => {
