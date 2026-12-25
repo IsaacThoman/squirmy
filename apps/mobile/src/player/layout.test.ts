@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artistLines, metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
+import { artistLines, groupedControlsWidth, groupsPlayer, metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
 
 describe('metadataHeight', () => {
   it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
@@ -97,5 +97,20 @@ describe('tabletPaneTextStep', () => {
     expect(tabletPaneTextStep(tabletPaneWidth(1032, 1376, 1))).toBe(2);
     expect(tabletPaneTextStep(tabletPaneWidth(1133, 744, 1))).toBe(2);
     expect(tabletPaneTextStep(tabletPaneWidth(1376, 1032, 1))).toBe(2);
+  });
+});
+
+describe("Android's grouped player", () => {
+  it('starts at a tablet or an unfolded foldable, never a phone held either way', () => {
+    expect(groupsPlayer(411, 914)).toBe(false);
+    expect(groupsPlayer(914, 411)).toBe(false);
+    expect(groupsPlayer(673, 841)).toBe(true);
+    expect(groupsPlayer(1280, 800)).toBe(true);
+  });
+
+  it('sets the controls as wide as the cover, but no narrower than a small phone’s, within the column', () => {
+    expect(groupedControlsWidth(752, 800)).toBe(752);
+    expect(groupedControlsWidth(200, 1280)).toBe(312);
+    expect(groupedControlsWidth(352, 400)).toBe(352);
   });
 });
