@@ -3,10 +3,10 @@
  * filter, the order that flows, the seeded random choices, and reading a stored mix of
  * either kind (`summaries`, `mixDetailOf`).
  */
-import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
+import type { MixDetail, MixPresetCategory, MixSummary, TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import type { customMixes, mixes, similarMixes } from '../../database/schema.js'
+import type { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveMerged } from '../catalog/redirects.js'
@@ -23,10 +23,12 @@ export type MixTrack = { id: string; albumId: string | null; durationMs: number 
 export type HomeMixRow = typeof mixes.$inferSelect
 export type SimilarMixRow = typeof similarMixes.$inferSelect
 export type CustomMixRow = typeof customMixes.$inferSelect
-export type StoredMix = HomeMixRow | SimilarMixRow | CustomMixRow
+export type PresetMixRow = typeof presetMixes.$inferSelect
+export type StoredMix = HomeMixRow | SimilarMixRow | CustomMixRow | PresetMixRow
 
 const isSimilar = (row: StoredMix): row is SimilarMixRow => 'seedType' in row
 const isCustom = (row: StoredMix): row is CustomMixRow => 'config' in row
+const isPreset = (row: StoredMix): row is PresetMixRow => 'slug' in row
 
 export const genreKey = (genre: string) => genre.trim().toLowerCase()
 
@@ -78,14 +80,16 @@ export type Topic = { artists: ReadonlySet<string>; theme: ReadonlyMap<string, n
 const ON_TOPIC = 0.15
 /** When they are not: the most of the library that may sound nearer the mix's seeds than it does. */
 const SOUND_ON_TOPIC = 0.5
+/** A track sounding this close to the seeds stays on topic even when album/artist genre tags differ. */
+const SONIC_ON_TOPIC_RESCUE = 0.15
 
 /**
  * Leaves out suggestions whose genres are known and have nothing to do with the mix's.
  * Radio's ranking pads a batch with unrelated songs when the related ones run out (a radio
  * would rather keep playing); a mix is better a few songs shorter than off its theme. Songs
- * by the mix's artists stay. So do songs whose genres nothing says (those come from the
- * similar-artist and radio pools, related by other means), unless they are analysed and sound
- * farther from the mix's seeds than most of the library does.
+ * by the mix's artists stay, as do strong sonic matches (`SONIC_ON_TOPIC_RESCUE`). Songs
+ * whose genres nothing says (or when the seed itself has no genres) stay unless they are
+ * analysed and sound farther from the mix's seeds than most of the library does.
  */
 export async function onTopic(tracks: TrackSummary[], topic: Topic, sound: SeedSound): Promise<TrackSummary[]> {
   const albumIds = [...new Set(tracks.flatMap((track) => (track.album ? [track.album.id] : [])))]
@@ -95,8 +99,11 @@ export async function onTopic(tracks: TrackSummary[], topic: Topic, sound: SeedS
   const genresOf = new Map(rows.map((row) => [row.id, row.genres]))
   return tracks.filter((track) => {
     if (track.artists.some((artist) => topic.artists.has(artist.id))) return true
+    const rank = soundRank(sound, track.id)
+    if (rank !== null && rank <= SONIC_ON_TOPIC_RESCUE) return true
     const genres = track.album ? genresOf.get(track.album.id) ?? [] : []
-    if (genres.length === 0) return (soundRank(sound, track.id) ?? 0) <= SOUND_ON_TOPIC
+    if (genres.length === 0) return (rank ?? 0) <= SOUND_ON_TOPIC
+    if (topic.theme.size === 0) return sound.query ? (rank !== null && rank <= SOUND_ON_TOPIC) : true
     const vector = new Map<string, number>()
     for (const genre of genres) addGenre(vector, genre, 1)
     return cosine(vector, topic.theme) >= ON_TOPIC
@@ -112,15 +119,17 @@ export function sequenceCost(ids: readonly string[], points: ReadonlyMap<string,
 
 /** Rounds of swaps `smoothOrder` makes at most: each is one look at every pair, a few thousand for a mix. */
 const SMOOTHING_ROUNDS = 4
+/** Minimum slot distance `smoothOrder` preserves between two tracks by the same artist. */
+const ARTIST_GAP = 3
 
 /**
  * Orders a mix so each song flows into the next: lower tempo, key and energy jumps
  * (`transitionCost`). The shape stays: the first song stays first, favourites keep their
  * places in the order and trade them only with each other, as suggestions do, and no artist
- * plays twice in a row more often than in the order given. A greedy pass first (at each
- * place, the song of that kind that follows best, ties to the earlier in the mix), then swaps
- * of two songs of one kind while one lowers the total. Deterministic, and with nothing
- * analysed it changes nothing.
+ * plays closer together than in the order given (never back-to-back or within `ARTIST_GAP`).
+ * A greedy pass first (at each place, the song of that kind that follows best, ties to the
+ * earlier in the mix), then swaps of two songs of one kind while one lowers the total.
+ * Deterministic, and with nothing analysed it changes nothing.
  */
 export function smoothOrder(tracks: readonly TrackSummary[], favourites: ReadonlySet<string>, points: ReadonlyMap<string, SonicPoint>): TrackSummary[] {
   if (tracks.length < 3 || !tracks.some((track) => points.has(track.id))) return [...tracks]
@@ -132,6 +141,7 @@ export function smoothOrder(tracks: readonly TrackSummary[], favourites: Readonl
   for (let place = 1; place < tracks.length; place++) {
     const kind = kindOf(tracks[place]!)
     const previous = greedy.at(-1)!
+    const recentArtists = new Set(greedy.slice(-(ARTIST_GAP - 1)).map(artistOf))
     let best = -1
     for (let index = 0; index < left.length; index++) {
       const one = left[index]!
@@ -143,16 +153,40 @@ export function smoothOrder(tracks: readonly TrackSummary[], favourites: Readonl
         if (!sameArtist(one)) best = index
         continue
       }
+      const nearArtist = (track: TrackSummary) => recentArtists.has(artistOf(track))
+      if (nearArtist(one) !== nearArtist(other)) {
+        if (!nearArtist(one)) best = index
+        continue
+      }
       if (cost(previous, one) < cost(previous, other) - 1e-9) best = index
     }
     greedy.push(left.splice(best, 1)[0]!)
   }
   const repeats = (order: readonly TrackSummary[]) => order.reduce((sum, track, at) => sum + Number(at > 0 && artistOf(track) === artistOf(order[at - 1]!)), 0)
+  const closeRepeats = (order: readonly TrackSummary[]) => {
+    let sum = 0
+    for (let at = 0; at < order.length; at++) {
+      const artist = artistOf(order[at]!)
+      for (let d = 1; d < ARTIST_GAP && at + d < order.length; d++) {
+        if (artistOf(order[at + d]!) === artist) sum += 1
+      }
+    }
+    return sum
+  }
   // Picking the best next song can leave only one artist's songs for the end: then the swaps start from the mix as it was.
-  const result = repeats(greedy) <= repeats(tracks) ? greedy : [...tracks]
-  // Swaps: the cost around both places before and after, and no new artist repeats.
-  const repeatsAt = (order: TrackSummary[], at: number) =>
-    (at > 0 && artistOf(order[at]!) === artistOf(order[at - 1]!)) || (at + 1 < order.length && artistOf(order[at]!) === artistOf(order[at + 1]!))
+  const result = repeats(greedy) <= repeats(tracks) && closeRepeats(greedy) <= closeRepeats(tracks) ? greedy : [...tracks]
+  // Swaps: the cost around both places before and after, and no new adjacent or near artist repeats.
+  const pairClashes = (order: TrackSummary[], places: number[], gap: number) => {
+    const seen = new Set<string>()
+    for (const at of places) {
+      const artist = artistOf(order[at]!)
+      for (let d = 1; d < gap; d++) {
+        if (at - d >= 0 && artistOf(order[at - d]!) === artist) seen.add(`${at - d}:${at}`)
+        if (at + d < order.length && artistOf(order[at + d]!) === artist) seen.add(`${at}:${at + d}`)
+      }
+    }
+    return seen.size
+  }
   const around = (order: TrackSummary[], places: number[]) => {
     const edges = new Set(places.flatMap((at) => [at, at + 1]).filter((edge) => edge > 0 && edge < order.length))
     let sum = 0
@@ -165,11 +199,13 @@ export function smoothOrder(tracks: readonly TrackSummary[], favourites: Readonl
       for (let b = a + 1; b < result.length; b++) {
         if (kindOf(result[a]!) !== kindOf(result[b]!)) continue
         const before = around(result, [a, b])
-        const repeatedBefore = Number(repeatsAt(result, a)) + Number(repeatsAt(result, b))
+        const adjacentBefore = pairClashes(result, [a, b], 2)
+        const closeBefore = pairClashes(result, [a, b], ARTIST_GAP)
         ;[result[a], result[b]] = [result[b]!, result[a]!]
         const after = around(result, [a, b])
-        const repeatedAfter = Number(repeatsAt(result, a)) + Number(repeatsAt(result, b))
-        if (after < before - 1e-9 && repeatedAfter <= repeatedBefore) improved = true
+        const adjacentAfter = pairClashes(result, [a, b], 2)
+        const closeAfter = pairClashes(result, [a, b], ARTIST_GAP)
+        if (after < before - 1e-9 && adjacentAfter <= adjacentBefore && closeAfter <= closeBefore) improved = true
         else [result[a], result[b]] = [result[b]!, result[a]!]
       }
     }
@@ -269,6 +305,22 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
         schedule: row.schedule,
         nextRunAt: row.nextRunAt ? row.nextRunAt.toISOString() : null,
         lastRunError: row.lastRunError ?? null,
+      }
+    }
+    if (isPreset(row)) {
+      return {
+        id: row.id,
+        name: row.name,
+        description: row.description.trim() || fallbackDescription,
+        artworks,
+        trackCount: row.tracks.length,
+        durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
+        generatedAt: row.generatedAt.toISOString(),
+        seed: null,
+        liked: likedIds.has(row.id),
+        custom: false,
+        presetSlug: row.slug,
+        presetCategory: row.category as MixPresetCategory,
       }
     }
     const similar = isSimilar(row)

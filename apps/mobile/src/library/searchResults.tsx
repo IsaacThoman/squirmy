@@ -6,7 +6,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { createThemedStyles } from '../theme';
 import { BrowseButton, type RowAction } from './BrowseControls';
 import type { Page } from './links';
-import { albumCollection, artistCollection, playlistCollection, type Collection } from './collections';
+import { albumCollection, artistCollection, mixCollection, playlistCollection, type Collection } from './collections';
 import { albumTypeLabels, tapFeedback } from './shared';
 import type { SongListProps } from './SongList';
 
@@ -54,6 +54,7 @@ export function resultCollection(item: CollectionResult, link: SearchListProps['
     case 'artist': return artistCollection(item.artist, link);
     case 'album': return albumCollection(item.album, link, `${albumTypeLabels[item.album.type]} · ${item.album.artistCredit}`);
     case 'playlist': return playlistCollection(item.playlist, link);
+    case 'mix': return mixCollection(item.mix, link);
   }
 }
 

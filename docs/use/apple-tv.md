@@ -34,8 +34,8 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 **Now Playing** starts with a large cover and remembers your layout on this Apple TV. Use **Play/Pause** on the remote or press Select on the progress bar. Move up from the bar for playback and song options, or down for track info and display controls.
 
-- Choose the waveform to turn [Liquid](./web.md#visualizers) on or off. This also updates **Settings → Now Playing → Liquid Background**. You can [watch Liquid while another device plays](../server/playback.md#visualizers-on-other-devices).
-- Open **Album artwork** to choose **Centered**, **Compact**, or **Hidden**. Liquid starts with the artwork hidden unless you’ve chosen a layout. Compact keeps a small cover, title, and artist in the lower left.
+- Choose the waveform to switch [visualizers](./web.md#visualizers) between **Off**, **Liquid**, and **MilkDrop** (with featured presets, previous/next/random controls, and **Auto-cycle**). This also updates **Settings → Now Playing → Visualizer Background**. You can [watch either visualizer while another device plays](../server/playback.md#visualizers-on-other-devices).
+- Open **Album artwork** to choose **Centered**, **Compact**, or **Hidden**. Visualizers start with the artwork hidden unless you’ve chosen a layout. Compact keeps a small cover, title, and artist in the lower left.
 - Choose **Lyrics** or **Queue** to open a panel beside the large cover. Choosing the other panel replaces the first. Select an active button again to close its panel.
 - Press Select on the **Lyrics** panel to start scrolling. Select a timed line to jump to it. Press Back to return to the progress bar. Translation and romanization buttons appear above the lyrics when available.
 - In **Queue**, move up or down and select a song to play it. Hold Select for actions like reordering or removing a song. Swipe up past the first upcoming song to revisit history. Swipe down to return.

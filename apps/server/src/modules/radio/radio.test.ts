@@ -503,4 +503,21 @@ describe('radio', () => {
       ]))
     }
   })
+
+  it('tilts discovery mode toward unplayed tracks and cools down tracks played in the last two weeks', async () => {
+    const user = await createUser()
+    const peers = tracks.filter((track) => track.genre === 'Rock' && track.owned && track.artistId !== seed.artistId)
+    // Pick two artists: one played recently (2 days ago) and liked; one completely unplayed.
+    const [playedArtist, unplayedArtist] = [...new Set(peers.map((track) => track.artistId))]
+    const playedTrack = peers.find((track) => track.artistId === playedArtist)!
+    const unplayedTrack = peers.find((track) => track.artistId === unplayedArtist)!
+    await db.insert(likes).values({ userId: user.id, entityType: 'recording', entityId: playedTrack.recordingId })
+    await createPlay({ userId: user.id, recordingId: playedTrack.recordingId, minutesAgo: 60 * 48 })
+
+    const exclude = tracks.filter((track) => track !== playedTrack && track !== unplayedTrack).map((track) => track.recordingId)
+    const ordinary = await suggest({ userId: user.id, seeds: [seed.recordingId], exclude, limit: 2 }, { random: () => 0 })
+    const discovery = await suggest({ userId: user.id, seeds: [seed.recordingId], exclude, limit: 2, discover: true }, { random: () => 0 })
+    expect(ordinary[0]!.trackId).toBe(playedTrack.recordingId)
+    expect(discovery[0]!.trackId).toBe(unplayedTrack.recordingId)
+  })
 })

@@ -1,6 +1,6 @@
 import type { MixSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { mixQuery, useCustomMixMutations } from '@/api/queries'
+import { mixDetailQuery, useCustomMixMutations } from '@/api/queries'
 import { useApi } from '@/api/services'
 import type { CardMenu } from '@/components/music/Cards'
 import { recipeFromMix } from '@/lib/mix-recipe'
@@ -18,7 +18,7 @@ export function useMixMenu(mix: MixSummary): CardMenu {
   const library = useLibrary()
   const mixes = useCustomMixMutations()
   const { playMix, enqueueMix } = usePlayCollections()
-  const load = () => queryClient.fetchQuery(mixQuery(api, mix.id))
+  const load = () => queryClient.fetchQuery(mixDetailQuery(api, mix))
   const withTracks = async <T,>(then: (tracks: TrackSummary[]) => T) => then((await load()).tracks)
   return {
     entries: mixMenuEntries({
@@ -32,7 +32,10 @@ export function useMixMenu(mix: MixSummary): CardMenu {
         return false
       }),
       liked: mix.liked,
-      onToggleSaved: () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked),
+      onToggleSaved: async () => {
+        const target = mix.trackCount === 0 && (mix.presetSlug || mix.seed?.type === 'artist') ? await load() : mix
+        return library.setSaved({ type: 'mix', id: target.id, title: target.name }, !mix.liked)
+      },
       // The menu waits for the mix to load, then gives way to the builder.
       onCustomize: async () => {
         library.newMix(recipeFromMix(await load()))

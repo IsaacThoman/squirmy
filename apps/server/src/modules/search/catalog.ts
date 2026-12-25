@@ -78,7 +78,7 @@ export async function catalogPage(
   const { q, limit, type, offset, scope, wait: _wait, ...facets } = query
   const key = matchKey(q)
   if (tooShort(q, key)) return emptyPage
-  if (type === 'playlist' || type === 'lyrics' || type === 'credits' || hasSearchFacets(facets)) return emptyPage
+  if (type === 'playlist' || type === 'mix' || type === 'lyrics' || type === 'credits' || hasSearchFacets(facets)) return emptyPage
   const types: readonly SearchKind[] = options.types ?? (type ? [type] : allKinds)
   // The library answer for the same query runs alongside the provider call, so the
   // catalog answer can leave out what the library answer already shows: on this page or

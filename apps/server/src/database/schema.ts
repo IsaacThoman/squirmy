@@ -1203,6 +1203,28 @@ export const similarMixes = pgTable('similar_mixes', {
 ])
 
 /**
+ * Lazy preset mixes materialized on demand for a user (radio/preset-mixes.ts): mood, activity,
+ * genre, decade, and discovery mixes from the preset catalog. Each `(user_id, slug)` keeps a
+ * deterministic id across days while its tracks refresh at most once per UTC day. Unopened rows
+ * older than 30 days are pruned unless saved to the user's library.
+ */
+export const presetMixes = pgTable('preset_mixes', {
+  id: id(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  slug: text('slug').notNull(),
+  name: text('name').notNull(),
+  category: text('category').notNull(),
+  description: text('description').notNull().default(''),
+  artistIds: uuid('artist_ids').array().notNull(),
+  tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
+  generatedAt: at('generated_at').notNull().defaultNow(),
+  openedAt: at('opened_at').notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('preset_mixes_user_slug').on(t.userId, t.slug),
+  index('preset_mixes_opened_at').on(t.openedAt),
+])
+
+/**
  * User-created custom mixes (radio/custom-mixes.ts): recipe-driven, scheduled mixes that
  * materialize their tracklists on each run. Always part of the owner's library (never
  * requiring a separate heart). `tracks` uses the same shape as `mixes` and `similar_mixes`.

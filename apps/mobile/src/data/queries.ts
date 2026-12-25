@@ -144,7 +144,7 @@ export function useMix(id: string, enabled = true) {
     enabled: active,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
-    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
+    refetchOnMount: query => (query.state.data?.artistSongs || query.state.data?.mostPlayedWindow) ? 'always' : true,
   });
   const tracks = query.data?.tracks;
   usePrimeStored(tracks && tracks === stored?.tracks ? tracks : undefined);
@@ -181,6 +181,29 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
     ...similarMixQuery(api!, queryClient, prime, seed), enabled: active,
     ...quiet ? { notifyOnChangeProps: [] } : {},
   });
+}
+
+/** Opens a lazy preset mix by slug (`GET /mixes/preset/:slug`), generating it for today if needed. */
+export function usePresetMix(slug: string, enabled = true) {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  const active = enabled && Boolean(api) && slug.length > 0;
+  useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
+  return useQuery({
+    queryKey: queryKeys.presetMix(slug),
+    queryFn: async () => {
+      const mix = await api!.radio.presetMix(slug);
+      queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+      return prime(mix, value => value.tracks);
+    },
+    enabled: active,
+  });
+}
+
+/** Categorized daily and preset mixes for Library → Mixes discovery (`GET /mixes/discover`). */
+export function useDiscoverMixes(enabled = true) {
+  return useApiQuery(queryKeys.mixDiscover(), api => api.radio.discoverMixes(), { enabled });
 }
 
 /** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
@@ -786,6 +809,10 @@ export function useUpdateSettings() {
         // The user says whether explicit songs play (`allowsExplicit`), which grays them everywhere.
         ...change.allowExplicit !== undefined
           ? [queryKeys.me(), queryKeys.home(), queryKeys.library(), queryKeys.likes(), queryKeys.playlists(), queryKeys.search(), ['album'], ['artist'], ['track']]
+          : [],
+        // Changing Most played's lookback refreshes Home, the live mix, and saved library views.
+        ...change.mostPlayedWindow !== undefined
+          ? [queryKeys.home(), ['mix'], queryKeys.library(), queryKeys.likes()]
           : [],
       ];
       if (keys.length) return Promise.all(keys.map(queryKey => queryClient.invalidateQueries({ queryKey })));

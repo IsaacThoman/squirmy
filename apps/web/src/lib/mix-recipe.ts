@@ -1,6 +1,6 @@
 import { defaultCustomMixConfig, defaultMixSchedule, defaultMixSource } from '@squirmy/client-core'
 import { CUSTOM_MIX_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
-import type { CreateCustomMixRequest, MixDetail, MixSource, MixSourceKind } from '@squirmy/contracts'
+import type { CreateCustomMixRequest, MixDetail, MixSource, MixSourceKind, MixSummary } from '@squirmy/contracts'
 import type { SelectOption } from '@/components/ui/select'
 import { CalendarPlus, Compass, History, Library, Radar, Sprout, TrendingUp, type LucideIcon } from 'lucide-react'
 
@@ -13,11 +13,27 @@ export function browserTimeZone(): string {
   }
 }
 
+/** Route for opening any mix (daily, custom, lazy preset, or synthesized artist mix). */
+export function mixPath(mix: Pick<MixSummary, 'id' | 'presetSlug' | 'seed' | 'trackCount'>): string {
+  if (mix.presetSlug) return `/mix/preset/${encodeURIComponent(mix.presetSlug)}`
+  if (mix.seed?.type === 'artist' && mix.trackCount === 0) return `/similar/artist/${mix.seed.id}`
+  return `/mix/${mix.id}`
+}
+
 /**
- * A recipe like a mix made for the user, for Customize as mix: a Similar songs mix starts from
- * its seed; a daily mix from the artists it leans on most, with recommendations beside them.
+ * A recipe like a mix made for the user, for Customize as mix: a preset carries its own recipe;
+ * a Similar songs mix starts from its seed; a daily mix from the artists it leans on most, with
+ * recommendations beside them.
  */
 export function recipeFromMix(mix: MixDetail, timezone = browserTimeZone()): CreateCustomMixRequest {
+  if (mix.config) {
+    return {
+      name: mix.name.slice(0, CUSTOM_MIX_NAME_MAX_LENGTH),
+      description: mix.description || null,
+      config: JSON.parse(JSON.stringify(mix.config)),
+      schedule: defaultMixSchedule(timezone),
+    }
+  }
   const base = defaultCustomMixConfig()
   const seeds = defaultMixSource('seeds', 70)
   if (seeds.kind !== 'seeds') throw new Error('unreachable')

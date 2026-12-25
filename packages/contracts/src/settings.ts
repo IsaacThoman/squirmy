@@ -4,16 +4,20 @@ import { AudioTier } from './catalog.js'
 import { Id } from './common.js'
 import { FileDownloads, NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
 import {
-  DEFAULT_AUDIO_FORMATS, DEFAULT_PENDING_MESSAGE, MAX_PARAMETRIC_FILTERS,
+  DEFAULT_AUDIO_FORMATS, DEFAULT_MOST_PLAYED_WINDOW, DEFAULT_PENDING_MESSAGE, MAX_PARAMETRIC_FILTERS, MOST_PLAYED_WINDOWS,
   applyDolbyAtmosMode, changeEqualizerProfiles, defaultAudioFormats, dolbyAtmosFromFormats,
-  isDefaultStereoFormats, isParametricEqualizerProfile, normalizeAudioFormats, type EqualizerProfileChange,
+  isDefaultStereoFormats, isParametricEqualizerProfile, mostPlayedWindowDays, normalizeAudioFormats, type EqualizerProfileChange,
 } from './runtime.js'
 import { SharePlayback } from './share.js'
 export {
-  DEFAULT_AUDIO_FORMATS, MAX_PARAMETRIC_FILTERS, applyDolbyAtmosMode, changeEqualizerProfiles,
-  defaultAudioFormats, dolbyAtmosFromFormats, isDefaultStereoFormats, isParametricEqualizerProfile,
-  normalizeAudioFormats, type EqualizerProfileChange,
+  DEFAULT_AUDIO_FORMATS, DEFAULT_MOST_PLAYED_WINDOW, MAX_PARAMETRIC_FILTERS, MOST_PLAYED_WINDOWS,
+  applyDolbyAtmosMode, changeEqualizerProfiles, defaultAudioFormats, dolbyAtmosFromFormats,
+  isDefaultStereoFormats, isParametricEqualizerProfile, mostPlayedWindowDays, normalizeAudioFormats, type EqualizerProfileChange,
 }
+
+/** Lookback window for the user's built-in Most played mix (`90d` by default). */
+export const MostPlayedWindow = z.enum(MOST_PLAYED_WINDOWS)
+export type MostPlayedWindow = z.infer<typeof MostPlayedWindow>
 
 /** Whether Dolby Atmos copies play automatically on devices that decode them natively. */
 export const DolbyAtmosMode = z.enum(['auto', 'off'])
@@ -131,6 +135,8 @@ export const UserSettings = z.object({
    * user's own choice, which applies again once the restriction is lifted.
    */
   allowExplicit: z.boolean().default(true),
+  /** Lookback window for the user's built-in Most played mix (`90d` by default). */
+  mostPlayedWindow: MostPlayedWindow.default(DEFAULT_MOST_PLAYED_WINDOW),
 })
 export type UserSettings = z.infer<typeof UserSettings>
 
@@ -178,6 +184,7 @@ export const UpdateUserSettings = z.object({
   showRatings: z.boolean(),
   /** Turning it on while an admin restricts the user is 403 `explicit_restricted`. */
   allowExplicit: z.boolean(),
+  mostPlayedWindow: MostPlayedWindow,
 }).partial()
 export type UpdateUserSettings = z.infer<typeof UpdateUserSettings>
 

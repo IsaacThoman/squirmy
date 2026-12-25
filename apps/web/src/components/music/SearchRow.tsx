@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { ExplicitBadge } from '@/components/ui/feedback'
 import { cn } from '@/lib/utils'
 import { Monogram } from './Cards'
-import { PlaylistCover } from './CollectionArt'
+import { MixCover, PlaylistCover } from './CollectionArt'
 import { Cover } from './Cover'
 
 /** The artwork of a result, at the size `className` gives it. */
@@ -16,6 +16,7 @@ export function SearchItemArt({ item, dimmed, className }: { item: SearchItem; d
     case 'album': return <Cover artwork={item.album.artwork} dimmed={dimmed} size={96} className={cn(className, 'rounded-cover-sm')} />
     case 'track': return <Cover artwork={item.track.album?.artwork ?? null} dimmed={dimmed} size={96} className={cn(className, 'rounded-cover-sm')} />
     case 'playlist': return <PlaylistCover artworks={item.playlist.artworks} name={item.playlist.name} size={96} className={cn(className, 'rounded-cover-sm')} />
+    case 'mix': return <MixCover artworks={item.mix.artworks} name={item.mix.name} custom={item.mix.custom} className={cn(className, 'rounded-cover-sm')} />
   }
 }
 

@@ -42,7 +42,7 @@ const ownedProminence = 0.55;
 const likedBonus = 0.1;
 /** What can't play now still lists, lower, as client-core's `mergeSearch` does. */
 const unplayablePenalty = 0.7;
-const kindOrder: Record<SearchItem['type'], number> = { artist: 0, album: 1, playlist: 2, track: 3 };
+const kindOrder: Record<SearchItem['type'], number> = { artist: 0, album: 1, playlist: 2, mix: 3, track: 4 };
 
 const withoutArticle = (key: string) => key.replace(/^(the|a|an) (?=.)/, '');
 const compact = (key: string) => key.replaceAll(' ', '');
@@ -218,7 +218,7 @@ export function searchLocalIndex(query: string, index: LocalIndex, { plays, limi
   if (!term.key) return [];
   const scored: { item: SearchItem; score: number; order: number }[] = [];
   const seen = new Set<string>();
-  const counts: Record<SearchItem['type'], number> = { artist: 0, album: 0, playlist: 0, track: 0 };
+  const counts: Record<SearchItem['type'], number> = { artist: 0, album: 0, playlist: 0, mix: 0, track: 0 };
   let order = 0;
   for (const { item, key, titles, artists, liked } of index) {
     // Only the first copy of an item that matches counts; once one has, later copies need no comparing.

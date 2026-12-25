@@ -2,6 +2,7 @@ import { searchContext, type SearchItem } from '@squirmy/client-core'
 import { useNavigate } from 'react-router'
 import { useCurrentUser } from '@/auth/session'
 import { downloadsPath, NOT_DOWNLOADED, searchItemReason } from '@/components/music/search-row'
+import { mixPath } from '@/lib/mix-recipe'
 import { downloadedTrack } from '@/lib/offline-downloads'
 import { useRecentSearches } from '@/lib/recent-searches'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
@@ -32,6 +33,7 @@ export function useSearchChoice(term: string, source: 'page' | 'dialog') {
       case 'artist': return void navigate(`/artist/${item.artist.id}`)
       case 'album': return void navigate(`/album/${item.album.id}`)
       case 'playlist': return void navigate(`/playlist/${item.playlist.id}`)
+      case 'mix': return void navigate(mixPath(item.mix))
       case 'track': {
         // A cached on-demand result would wait for the server to prepare a song we already have.
         if (!reason) {

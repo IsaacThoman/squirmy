@@ -228,7 +228,7 @@ const rowGroups: Record<string, MenuGroup> = {
   'exclamationmark.circle': 'library',
   'square.and.arrow.up': 'share',
   'music.note.list': 'goTo', 'music.mic': 'goTo', 'waveform': 'goTo', 'person.2': 'goTo', 'info.circle': 'goTo',
-  'pencil': 'edit', 'arrow.up.arrow.down': 'edit', 'square.stack': 'edit', 'slider.horizontal.3': 'edit', 'arrow.clockwise': 'edit', 'clock.arrow.circlepath': 'edit',
+  'pencil': 'edit', 'arrow.up.arrow.down': 'edit', 'square.stack': 'edit', 'slider.horizontal.3': 'edit', 'arrow.clockwise': 'edit', 'clock.arrow.circlepath': 'edit', 'clock': 'edit',
   'nosign': 'destructive', 'trash': 'destructive', 'minus.circle': 'destructive',
 };
 
@@ -296,6 +296,7 @@ export function runRowEntry(actions: readonly RunnableRow[], id: string): void {
 const titleWords = new Set([
   'next', 'queue', 'playlist', 'library', 'wantlist', 'songs', 'song', 'artist', 'album', 'mix', 'top', 'download', 'info',
   'here', 'runs', 'rating', 'similar', 'track', 'again', 'versions', 'stars', 'star', 'format', 'songs', 'checking', 'formats',
+  'range', 'days', 'day', 'year', 'time', 'last', 'all',
 ]);
 const smallWords = new Set(['to', 'from', 'by', 'of', 'in', 'on', 'for', 'a', 'an', 'the', 'and', 'or', 'at']);
 

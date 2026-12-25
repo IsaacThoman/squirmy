@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { AlbumSummary, ArtistSongsQuery, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
-import { CustomMixConfig, MixSchedule } from './mixes.js'
+import { CustomMixConfig, MixPresetCategory, MixSchedule } from './mixes.js'
+import { MostPlayedWindow } from './settings.js'
 import {
   BLOCKED_ARTIST_LIMIT, BLOCKED_TRACK_LIMIT, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID,
   PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PLAYLIST_NAME_MAX_LENGTH,
@@ -146,6 +147,8 @@ export const MixSummary = z.object({
   seed: MixSeed.nullable(),
   /** A live artist list. Its songs and ranking are resolved on each read. */
   artistSongs: ArtistSongsQuery.extend({ artistId: Id }).optional(),
+  /** Lookback window for the built-in Most played live mix; omitted on every other mix. */
+  mostPlayedWindow: MostPlayedWindow.optional(),
   /** The heart: the viewer saved this mix to their library (`PUT /me/likes/mix/:id`). Always true for custom mixes. */
   liked: z.boolean().default(false),
   /** True for a user-created custom mix with its own recipe and schedule. */
@@ -156,8 +159,27 @@ export const MixSummary = z.object({
   nextRunAt: IsoDateTime.nullable().optional(),
   /** Last run error message for a custom mix, if the latest refresh failed. */
   lastRunError: z.string().nullable().optional(),
+  /** Stable preset slug (`mood:chill`, `genre:indie-folk`) for lazy preset mixes (`GET /mixes/preset/:slug`). */
+  presetSlug: z.string().optional(),
+  /** Discovery category for system mixes (`daily`, `mood`, `activity`, `genre`, `decade`, `discovery`). */
+  presetCategory: MixPresetCategory.optional(),
 })
 export type MixSummary = z.infer<typeof MixSummary>
+
+/** One category shelf returned by `GET /mixes/discover`. */
+export const MixDiscoverSection = z.object({
+  category: MixPresetCategory,
+  title: z.string(),
+  items: z.array(MixSummary),
+})
+export type MixDiscoverSection = z.infer<typeof MixDiscoverSection>
+
+/** `GET /mixes/discover`: categorized daily mixes and lazy preset mixes available to the user. */
+export const MixDiscoverResponse = z.object({
+  sections: z.array(MixDiscoverSection),
+  totalCount: z.number().int().nonnegative(),
+})
+export type MixDiscoverResponse = z.infer<typeof MixDiscoverResponse>
 
 /** `GET /me/likes/mix` or `GET /mixes`: mixes in the user's library, newest first. */
 export const MixPage = page(MixSummary)

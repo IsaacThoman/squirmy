@@ -210,6 +210,7 @@ function idOfSearch(item: SearchItem): string {
     case 'album': return item.album.id;
     case 'artist': return item.artist.id;
     case 'playlist': return item.playlist.id;
+    case 'mix': return item.mix.id;
     case 'track': return item.track.id;
   }
 }
@@ -231,6 +232,7 @@ export function intentItem(item: SearchItem, serverUrl: string): IntentItem {
     case 'album': return { id: `album:${item.album.id}`, kind: 'album', title: item.album.title, subtitle: `Album · ${item.album.artistCredit}`, ...art(item.album.artwork) };
     case 'artist': return { id: `artist:${item.artist.id}`, kind: 'artist', title: item.artist.name, subtitle: 'Artist', ...art(item.artist.image) };
     case 'playlist': return { id: `playlist:${item.playlist.id}`, kind: 'playlist', title: item.playlist.name, subtitle: `Playlist · ${item.playlist.ownerName}`, ...art(item.playlist.artworks[0]) };
+    case 'mix': return { id: `mix:${item.mix.id}`, kind: 'mix', title: item.mix.name, subtitle: mixSubtitle(item.mix), ...art(item.mix.artworks[0]) };
     case 'track': return { id: `track:${item.track.id}`, kind: 'track', title: item.track.title, subtitle: `Song · ${item.track.artistCredit}`, ...art(item.track.album?.artwork) };
   }
 }

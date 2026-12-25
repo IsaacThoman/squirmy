@@ -27,6 +27,7 @@ import { LoadError } from '@/components/ui/query-state'
 import { SearchField } from '@/components/ui/search-field'
 import { Select } from '@/components/ui/select'
 import { genreColor, UNAVAILABLE_LABEL } from '@/lib/catalog'
+import { mixPath } from '@/lib/mix-recipe'
 import { localStorageLocation } from '@/lib/device'
 import { formatDuration } from '@/lib/format'
 import { downloadedTrack } from '@/lib/offline-downloads'
@@ -123,7 +124,7 @@ export function SearchView(props: SearchViewProps) {
           onValueChange={onQueryChange}
           onKeyDown={onFieldKeyDown}
           aria-label="Search"
-          placeholder="Songs, albums, artists, playlists"
+          placeholder="Songs, albums, artists, playlists, mixes"
           autoFocus={!touch}
           className="w-full max-w-md"
         />
@@ -192,7 +193,7 @@ function SearchControls({ filter, filters = searchFilters, onFilterChange, facet
   const [expanded, setExpanded] = useState(false)
   const id = useId()
   const count = facetCount(facets)
-  const controls = filter !== 'playlist' && facets && onFacetsChange && <FacetControls value={facets} onChange={onFacetsChange} />
+  const controls = filter !== 'playlist' && filter !== 'mix' && facets && onFacetsChange && <FacetControls value={facets} onChange={onFacetsChange} />
   return (
     <div className="flex flex-col gap-3">
       {narrow ? (
@@ -286,7 +287,7 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
       />
     )
   }
-  if (tooShortToSearch(term) && filter !== 'playlist') return <p className="text-sm text-muted-foreground">Keep typing: search needs at least two letters or digits.</p>
+  if (tooShortToSearch(term) && filter !== 'playlist' && filter !== 'mix') return <p className="text-sm text-muted-foreground">Keep typing: search needs at least two letters or digits.</p>
   if (!items || (!items.length && !creditItems?.length && pending && !stale && !catalogFailed)) return <ResultsSkeleton />
   const kind = filter === 'all' ? 'results' : filterLabels[filter].toLowerCase()
   // A catalog that could not be searched is no answer: "No results" would say there is nothing to find.
@@ -423,7 +424,9 @@ const ResultRow = memo(function ResultRow({ item, reason: itemReason, stale, onC
     )
     : item.type === 'playlist'
       ? <Link to={`/playlist/${item.playlist.id}`} data-search-row="" aria-label={`${title}, ${detail}`} onClick={onLinkClick} className={overlay} />
-      : (
+      : item.type === 'mix'
+        ? <Link to={mixPath(item.mix)} data-search-row="" aria-label={`${title}, ${detail}`} onClick={onLinkClick} className={overlay} />
+        : (
         <PrefetchLink
           kind={item.type}
           id={item.type === 'artist' ? item.artist.id : item.album.id}

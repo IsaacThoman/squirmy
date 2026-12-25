@@ -16,9 +16,13 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.source_files = ['ios/**/*.swift', 'core/Sources/**/*.swift']
-  s.frameworks = 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'Accelerate'
+  s.resource_bundles = {
+    'SquirmyAudioEngineResources' => ['ios/Resources/milkdrop-runtime.js']
+  }
+  s.frameworks = 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'Accelerate', 'JavaScriptCore', 'OpenGLES'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
-    'SWIFT_COMPILATION_MODE' => 'wholemodule'
+    'SWIFT_COMPILATION_MODE' => 'wholemodule',
+    'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) GLES_SILENCE_DEPRECATION=1'
   }
 end

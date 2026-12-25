@@ -1,9 +1,9 @@
-import type { AlbumSummary, HomeItem, HomeQuery, HomeResponse, HomeSection, MixSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, HomeItem, HomeQuery, HomeResponse, HomeSection, MixSummary, MostPlayedWindow, TrackSummary } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
-import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listCustomMixes, listMixes, mixOwnedByUser, mixSummaries } from '../radio/index.js'
+import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listCustomMixes, listMixes, mixOwnedByUser, mixSummaries, mostPlayedWindowFor } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
@@ -15,6 +15,8 @@ import { uuidArray } from './sql.js'
 import { albumSummaries, artistSummaries, artistSummaryMap, trackSummaries } from './summaries.js'
 
 const RAIL = 20
+/** Daily mixes surfaced on Home's Made for you rail; Library → Mixes discovers all of them plus presets. */
+const HOME_MADE_FOR_YOU_LIMIT = 6
 /** Cards in Jump back in, and how many places are read to fill them past ones that cannot be played now. */
 const JUMP_BACK_IN = 12
 const JUMP_BACK_IN_READ = 30
@@ -40,8 +42,9 @@ const MIN_ARTIST_PLAYS = 3
  *   when there are at least three.
  * - `rediscover` (tracks): songs the user played a lot six to 24 months ago and not lately
  *   (without explicit ones for a user who has explicit content off, as Most played).
- * - `most-played`: the user's tracks with the most completed plays over the last 90 days,
- *   without explicit ones for a user who has explicit content off.
+ * - `most-played`: the user's tracks with the most completed plays over their chosen
+ *   `mostPlayedWindow` (90 days by default), without explicit ones for a user who has explicit
+ *   content off.
  * - `playlists`: the user's own playlists, recently updated first.
  * - `new-releases`: recent albums by the user's own artists that their library lacks,
  *   newest first (`newReleaseAlbumIds`).
@@ -57,7 +60,7 @@ const MIN_ARTIST_PLAYS = 3
  * and the mixes among themselves too (`byTimeOfDay`); nothing says so.
  */
 export async function home(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
-  const [{ wantlistEnabled }, picks, mixes, requester, allowsExplicit, blockedArtists, savedHomeMixes] = await Promise.all([
+  const [{ wantlistEnabled }, picks, mixes, requester, allowsExplicit, blockedArtists, savedHomeMixes, mostPlayedWindow] = await Promise.all([
     getServerSettings(),
     homePicksOf(userId),
     listMixes(userId),
@@ -67,6 +70,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes
       where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(homeMixIds(userId))})`),
+    mostPlayedWindowFor(userId),
   ])
   const likedHomeMixIds = new Set(savedHomeMixes.map((row) => row.id))
   const playable = (track: TrackSummary) =>
@@ -84,7 +88,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
       const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
       return tracks.filter((track) => !blocked.has(track.id) && playable(track)).slice(0, RAIL)
     }) : [],
-    mostPlayedTracks(userId, allowsExplicit, blockedArtists),
+    mostPlayedTracks(userId, allowsExplicit, blockedArtists, mostPlayedWindow),
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
     listCustomMixes(userId),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
@@ -105,7 +109,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
 
   const fit = (cards: string[][]) => (daypart ? fitOf(daypart, cards) : 0)
   const eachArtist = (ids: string[]) => ids.map((id) => [id])
-  const orderedMixes = byTimeOfDay(mixes, (one) => fit(eachArtist(one.artistIds))).map((one) => one.mix)
+  const orderedMixes = byTimeOfDay(mixes, (one) => fit(eachArtist(one.artistIds))).slice(0, HOME_MADE_FOR_YOU_LIMIT).map((one) => one.mix)
   const becauseArtists = becauseSeed ? because : []
   const rediscoverMix = homeMixSummaryOf({
     userId, slug: 'rediscover', tracks: rediscover, generatedAt: picks?.generatedAt ?? new Date(0),
@@ -113,7 +117,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   })
   const mostPlayedMix = homeMixSummaryOf({
     userId, slug: 'most-played', tracks: mostPlayed.tracks, generatedAt: mostPlayed.generatedAt,
-    liked: likedHomeMixIds.has(homeMixId(userId, 'most-played')), blockedArtists,
+    liked: likedHomeMixIds.has(homeMixId(userId, 'most-played')), blockedArtists, mostPlayedWindow,
   })
   const personal: { section: HomeSection; cards: string[][] }[] = [
     { section: { kind: 'items', id: 'made-for-you', title: 'Made for you', items: orderedMixes.map(mixItem) }, cards: mixes.map((one) => one.artistIds) },
@@ -157,8 +161,13 @@ async function homeWantedAlbums(userId: string): Promise<AlbumSummary[]> {
   return ids.length ? albumSummaries(ids) : []
 }
 
-async function mostPlayedTracks(userId: string, allowed: boolean, blockedArtists: ReadonlySet<string>): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
-  const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId))
+async function mostPlayedTracks(
+  userId: string,
+  allowed: boolean,
+  blockedArtists: ReadonlySet<string>,
+  window: MostPlayedWindow,
+): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
+  const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId, window))
   const latest = rows.reduce((max, row) => {
     const time = new Date(row.lastPlayed).getTime()
     return time > max ? time : max

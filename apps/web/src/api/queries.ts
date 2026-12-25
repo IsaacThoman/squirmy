@@ -72,11 +72,48 @@ export function useDailyMixes(enabled = true) {
 
 export const mixQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.mix(id), queryFn: () => byId(id, () => api.radio.mix(id)) })
 
+export const presetMixQuery = (api: ApiClient, slug: string) => ({
+  queryKey: queryKeys.presetMix(slug),
+  queryFn: () => api.radio.presetMix(slug),
+})
+
+/** Resolves the right query for any mix summary (lazy preset, synthesized artist mix, or stored mix). */
+export function mixDetailQuery(
+  api: ApiClient,
+  mix: Pick<MixSummary, 'id' | 'presetSlug' | 'seed' | 'trackCount'>,
+): { queryKey: readonly unknown[]; queryFn: () => Promise<MixDetail> } {
+  if (mix.presetSlug) return presetMixQuery(api, mix.presetSlug)
+  if (mix.seed?.type === 'artist' && mix.trackCount === 0) {
+    return { queryKey: queryKeys.similarMix('artist', mix.seed.id), queryFn: () => api.radio.artistMix(mix.seed!.id) }
+  }
+  return mixQuery(api, mix.id)
+}
+
 /** A mix made for the user. Under Home's key, so a new day's mixes refresh an open mix too. */
-export function useMix(id: string) {
+export function useMix(id: string, enabled = true) {
   return useQuery({
     ...mixQuery(useApi(), id),
-    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
+    enabled: Boolean(id) && enabled,
+    refetchOnMount: query => (query.state.data?.artistSongs || query.state.data?.mostPlayedWindow) ? 'always' : true,
+  })
+}
+
+/** A lazy preset mix (`GET /mixes/preset/:slug`), generated on demand and cached for the day. */
+export function usePresetMix(slug: string) {
+  return useQuery({
+    ...presetMixQuery(useApi(), slug),
+    enabled: slug.length > 0,
+  })
+}
+
+/** Categorized daily and preset mixes for Library → Mixes discovery (`GET /mixes/discover`). */
+export function useDiscoverMixes(enabled = true) {
+  const api = useApi()
+  return useQuery({
+    queryKey: queryKeys.mixDiscover(),
+    queryFn: () => api.radio.discoverMixes(),
+    enabled,
+    staleTime: 60_000,
   })
 }
 

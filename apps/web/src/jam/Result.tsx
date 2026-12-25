@@ -60,7 +60,7 @@ function Song({ item, actions, context, list, extra, onPlay }: ResultProps & { i
 export function Result(props: ResultProps) {
   const { item, actions } = props
   if (item.type === 'track') return <Song {...props} item={item} />
-  if (item.type === 'playlist') return null
+  if (item.type === 'playlist' || item.type === 'mix') return null
   const open = () => actions.open({ kind: item.type, id: item.type === 'artist' ? item.artist.id : item.album.id })
   return (
     <div className="flex items-center gap-0.5">

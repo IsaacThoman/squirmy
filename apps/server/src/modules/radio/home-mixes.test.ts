@@ -1,4 +1,4 @@
-import { HomeResponse, LibraryItemPage, MixDetail, MixPage, SyncSnapshotPage } from '@squirmy/contracts'
+import { HomeResponse, LibraryItemPage, MixDetail, MixPage, SyncSnapshotPage, UserSettings } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -53,7 +53,7 @@ describe('home live mixes (Most played & Rediscover)', () => {
     expect(mostPlayedSection?.kind).toBe('tracks')
     expect(rediscoverSection?.kind).toBe('tracks')
     if (mostPlayedSection?.kind === 'tracks') {
-      expect(mostPlayedSection.mix).toMatchObject({ id: mostPlayedId, name: 'Most played', liked: false, trackCount: 2, seed: null })
+      expect(mostPlayedSection.mix).toMatchObject({ id: mostPlayedId, name: 'Most played', liked: false, trackCount: 2, seed: null, mostPlayedWindow: '90d' })
       expect(mostPlayedSection.mix?.artworks).toHaveLength(2)
     }
     if (rediscoverSection?.kind === 'tracks') {
@@ -105,5 +105,80 @@ describe('home live mixes (Most played & Rediscover)', () => {
     expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/mix/${rediscoverId}`, headers: user.headers })).statusCode).toBe(200)
     const afterRemove = body(await app.inject({ url: '/api/v1/me/likes/mix', headers: user.headers }), MixPage)
     expect(afterRemove.items.map((mix) => mix.id)).toEqual([mostPlayedId])
+  })
+
+  it('respects the user’s mostPlayedWindow preference across Home and /mixes/:id', async () => {
+    const user = await signIn()
+    const artist = await createArtist({ name: 'Chronos' })
+    const album = await createAlbum({
+      artist,
+      owned: true,
+      title: 'Eras',
+      tracks: [
+        { title: 'This Week' },
+        { title: 'This Month' },
+        { title: 'This Quarter' },
+        { title: 'This Year' },
+        { title: 'Ancient' },
+      ],
+    })
+    const [week, month, quarter, year, ancient] = album.tracks.map((t) => t.recordingId) as [string, string, string, string, string]
+    const days = 24 * 60
+    // Spread plays across every timeframe bucket, with older tracks having more plays so
+    // wider windows visibly change the ranking.
+    await createPlay({ userId: user.id, recordingId: week, albumId: album.albumId, minutesAgo: 2 * days })
+    for (let i = 0; i < 2; i++) await createPlay({ userId: user.id, recordingId: month, albumId: album.albumId, minutesAgo: (15 + i) * days })
+    for (let i = 0; i < 3; i++) await createPlay({ userId: user.id, recordingId: quarter, albumId: album.albumId, minutesAgo: (50 + i) * days })
+    for (let i = 0; i < 4; i++) await createPlay({ userId: user.id, recordingId: year, albumId: album.albumId, minutesAgo: (180 + i) * days })
+    for (let i = 0; i < 5; i++) await createPlay({ userId: user.id, recordingId: ancient, albumId: album.albumId, minutesAgo: (500 + i) * days })
+
+    const mostPlayedId = homeMixId(user.id, 'most-played')
+    const setWindow = async (mostPlayedWindow: '7d' | '30d' | '90d' | '365d' | 'all') => {
+      const updated = body(await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/me/settings',
+        headers: user.headers,
+        payload: { mostPlayedWindow },
+      }), UserSettings)
+      expect(updated.mostPlayedWindow).toBe(mostPlayedWindow)
+    }
+
+    // Default 90d: quarter (3), month (2), week (1).
+    expect(body(await app.inject({ url: `/api/v1/mixes/${mostPlayedId}`, headers: user.headers }), MixDetail)).toMatchObject({
+      mostPlayedWindow: '90d',
+      tracks: [{ id: quarter }, { id: month }, { id: week }],
+    })
+
+    // 7d: only week.
+    await setWindow('7d')
+    const seven = body(await app.inject({ url: `/api/v1/mixes/${mostPlayedId}`, headers: user.headers }), MixDetail)
+    expect(seven.mostPlayedWindow).toBe('7d')
+    expect(seven.tracks.map((t) => t.id)).toEqual([week])
+    const homeSeven = body(await app.inject({ url: '/api/v1/home', headers: user.headers }), HomeResponse)
+    const sectionSeven = homeSeven.sections.find((s) => s.id === 'most-played')
+    expect(sectionSeven?.kind === 'tracks' && sectionSeven.tracks.map((t) => t.id)).toEqual([week])
+    expect(sectionSeven?.kind === 'tracks' && sectionSeven.mix?.mostPlayedWindow).toBe('7d')
+
+    // 30d: month (2), week (1).
+    await setWindow('30d')
+    expect(body(await app.inject({ url: `/api/v1/mixes/${mostPlayedId}`, headers: user.headers }), MixDetail).tracks.map((t) => t.id)).toEqual([month, week])
+
+    // 365d: year (4), quarter (3), month (2), week (1).
+    await setWindow('365d')
+    expect(body(await app.inject({ url: `/api/v1/mixes/${mostPlayedId}`, headers: user.headers }), MixDetail).tracks.map((t) => t.id)).toEqual([year, quarter, month, week])
+
+    // All time: ancient (5) leads the full list.
+    await setWindow('all')
+    const allTime = body(await app.inject({ url: `/api/v1/mixes/${mostPlayedId}`, headers: user.headers }), MixDetail)
+    expect(allTime.mostPlayedWindow).toBe('all')
+    expect(allTime.tracks.map((t) => t.id)).toEqual([ancient, year, quarter, month, week])
+
+    // A user with no recent plays still gets an empty live mix carrying the chosen window so
+    // clients can keep the screen open and switch back.
+    const quiet = await signIn()
+    await createPlay({ userId: quiet.id, recordingId: ancient, albumId: album.albumId, minutesAgo: 500 * days })
+    body(await app.inject({ method: 'PATCH', url: '/api/v1/me/settings', headers: quiet.headers, payload: { mostPlayedWindow: '7d' } }), UserSettings)
+    const emptySeven = body(await app.inject({ url: `/api/v1/mixes/${homeMixId(quiet.id, 'most-played')}`, headers: quiet.headers }), MixDetail)
+    expect(emptySeven).toMatchObject({ mostPlayedWindow: '7d', trackCount: 0, tracks: [] })
   })
 })

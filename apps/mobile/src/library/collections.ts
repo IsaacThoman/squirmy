@@ -95,11 +95,17 @@ export function likedCollection(link: Link): Collection {
   return { key: likedId, kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist', href: link('playlist', likedId), special: 'liked' };
 }
 
-/** A mix made for the user (Home's Made for you, or one they made): its covers as a mosaic; it opens as a page of its songs. */
+/** A mix made for the user (Home's Made for you, discoverable preset, artist mix, or custom): opens as a page of its songs. */
 export function mixCollection(mix: MixSummary, link: Link): Collection {
+  const href = mix.presetSlug
+    ? link('songs', `preset~${mix.presetSlug}`)
+    : mix.seed?.type === 'artist' && mix.trackCount === 0
+      ? link('songs', similarSongsId('artist', mix.seed.id))
+      : link('songs', `mix~${mix.id}`);
+  const lazy = Boolean(mix.presetSlug) || mix.seed?.type === 'artist';
   return {
-    key: mix.id, kind: 'mix', title: mix.name, subtitle: mixSubtitle(mix), href: link('songs', `mix~${mix.id}`),
-    artworks: mix.artworks, special: 'mix', ...mix.custom && { custom: true }, ...mix.trackCount === 0 && { empty: true },
+    key: mix.id, kind: 'mix', title: mix.name, subtitle: mixSubtitle(mix), href,
+    artworks: mix.artworks, special: 'mix', ...mix.custom && { custom: true }, ...mix.trackCount === 0 && !lazy && { empty: true },
   };
 }
 

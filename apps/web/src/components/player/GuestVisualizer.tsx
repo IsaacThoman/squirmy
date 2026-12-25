@@ -10,8 +10,8 @@ import { NowPlayingStage } from './NowPlayingStage'
 import { useStagePane, onRowKeyDown } from './use-stage-pane'
 import { SeekBar, TransportButtons } from './Transport'
 import { LEAN_BACK_IDLE_MS, useIdle } from './use-idle'
-import type { VisualizerDisplay } from './use-visualizer-preference'
-import { ArtworkMenu, PaneButtons } from './VisualizerControls'
+import { handlePresetKey, useMilkdropAutoCycle, usePresetCaption, type VisualizerDisplay } from './use-visualizer-preference'
+import { ArtworkMenu, PaneButtons, PresetCaption, VisualizerMenu } from './VisualizerControls'
 import { Visualizer } from './visualizers/Visualizer'
 
 const onVisuals = artworkVariables('dark', '#08080a') as CSSProperties
@@ -24,6 +24,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
   lyrics: ReactNode
 }) {
   const { state, controls } = player
+  useMilkdropAutoCycle(display, state.playing)
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const centered = display.artwork === 'center'
@@ -36,6 +37,7 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
+    handlePresetKey(event, display)
     const key = event.key.toLowerCase()
     if (key === 'enter' && event.target === root.current && item) {
       event.preventDefault()
@@ -50,6 +52,8 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
     else toggle('lyrics')
   }
 
+  const presetCaption = usePresetCaption(display, idle, pane !== 'art')
+  const pill = presetCaption && <PresetCaption caption={presetCaption} idle={idle} />
   const caption = centered && tv
   const trackInfo = (
     <div className="now-playing-track mb-4 flex items-center gap-3">
@@ -71,13 +75,16 @@ export function GuestVisualizer({ display, player, onExit, lyrics: lines }: {
       className="absolute inset-0 isolate flex flex-col overflow-clip text-foreground outline-none"
     >
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-        <Visualizer dim={pane !== 'art' ? 0.68 : idle ? 0 : 0.12} guest={player} />
+        <Visualizer mode={display.mode} presetId={display.presetId} blendSeconds={display.blendSeconds} dim={pane !== 'art' ? 0.68 : idle ? 0 : 0.12} guest={player} />
         <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
       </div>
       <div data-own-keys="" onKeyDown={onRowKeyDown} className="now-playing-toolbar flex h-14 shrink-0 items-center justify-end gap-2 px-4">
+        {presetCaption?.inline && <div className="mr-auto min-w-0">{pill}</div>}
+        <VisualizerMenu guest display={display} onMenuChange={setPickerOpen} />
         <ArtworkMenu display={display} onMenuChange={setPickerOpen} />
         <IconButton label="Exit full screen" className="text-foreground max-md:size-11 pointer-coarse:size-11" onClick={onExit}><Minimize2 /></IconButton>
       </div>
+      {!presetCaption?.inline && pill}
       <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} guest lines={lines} centered={centered} player={player} open pane={pane} artwork={artwork} onClose={onExit} />
       <div className="now-playing-controls mx-auto w-full max-w-3xl shrink-0 px-6 pb-6">
         {!caption && trackInfo}

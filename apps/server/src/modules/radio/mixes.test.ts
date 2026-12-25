@@ -115,6 +115,27 @@ describe('mix rules', () => {
       expect(repeats(sameArtist)).toBe(0)
       expect(repeats(smoothOrder(sameArtist, favourites, points))).toBe(0)
     })
+
+    it('preserves artist spacing when tracks by the same artist have matching sound', () => {
+      // Seed artist 'seed' at 0 and 6; both at 128 BPM / 0.9 energy, while others are at 90 BPM / 0.2.
+      // Smoothing must not pull the second 'seed' track within 3 slots of the opener.
+      const spaced = [
+        track('t0', 'seed'),
+        track('t1', 'a1'),
+        track('t2', 'a2'),
+        track('t3', 'a3'),
+        track('t4', 'a4'),
+        track('t5', 'a5'),
+        track('t6', 'seed'),
+      ]
+      const spacedPoints = new Map(spaced.map((one) => [
+        one.id,
+        one.artists[0]!.id === 'seed' ? point(one.id, 128, 0.9) : point(one.id, 90, 0.2, 6),
+      ]))
+      const ordered = smoothOrder(spaced, new Set(['t0']), spacedPoints)
+      const secondSeedAt = ordered.findIndex((one, index) => index > 0 && one.artists[0]!.id === 'seed')
+      expect(secondSeedAt).toBeGreaterThanOrEqual(3)
+    })
   })
 })
 

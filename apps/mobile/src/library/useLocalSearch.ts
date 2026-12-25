@@ -69,6 +69,7 @@ export function useLocalSearch(text: string, scope: 'all' | 'library', enabled: 
         case 'album': return offline ? kept.albums.has(item.album.id) : albumPresentation(item.album, viewer) === 'normal';
         case 'artist': return !offline || kept.artists.has(item.artist.id);
         case 'playlist': return !offline || kept.playlists.has(item.playlist.id);
+        case 'mix': return !offline || kept.mixes.has(item.mix.id);
       }
     };
     return searchLocalIndex(term, index, { plays });

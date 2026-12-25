@@ -144,6 +144,21 @@ describe('mergeSearch', () => {
       expect(playlistScore('caf', 'cafe')).toBeGreaterThan(0)
       expect(playlistScore('xyz', 'cafe')).toBe(0)
     })
+
+    it('ranks mixes from mixRank alongside artists, albums and tracks', () => {
+      const mix = (n: number, name: string, extra: Record<string, unknown> = {}) => ({
+        id: uuid(n), name, description: 'Songs', artworks: [], trackCount: 0, durationMs: 0,
+        generatedAt: '1970-01-01T00:00:00.000Z', seed: null, liked: false, custom: false, ...extra,
+      })
+      const library = results({
+        artists: [artist(1)],
+        ranked: [rank('artist', 1, 0.85)],
+        mixes: [mix(50, 'Shoegaze Mix', { presetSlug: 'genre:shoegaze' }), mix(51, 'Artist 1 Mix', { seed: { type: 'artist', id: uuid(1) } })],
+        mixRank: [{ id: uuid(50), score: 0.92 }, { id: uuid(51), score: 0.61 }],
+      })
+      const merged = mergeSearch(library, null, fetcher, { query: 'shoegaze' })
+      expect(keys(merged.items)).toEqual(['mix:50', 'artist:1', 'mix:51'])
+    })
   })
 })
 
