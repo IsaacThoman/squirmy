@@ -87,6 +87,7 @@ vi.mock('../data/queries', () => ({
     } };
   },
   useSimilarMix: () => ({}),
+  useUpdateSettings: () => ({ mutate: vi.fn(), isPending: false }),
   useUserSettings: () => ({ data: undefined }),
 }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));

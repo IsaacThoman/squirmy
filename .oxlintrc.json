@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react", "typescript", "oxc"],
-  "ignorePatterns": ["**/dist/**", "**/drizzle/**", "apps/mobile/ios/**", "apps/mobile/android/**", "apps/desktop/out/**", "apps/desktop/.vite/**", "apps/desktop/vendor/**", "docs/.vitepress/**"],
+  "ignorePatterns": ["**/dist/**", "**/drizzle/**", "apps/mobile/ios/**", "apps/mobile/android/**", "apps/mobile/modules/audio-engine/ios/Resources/**", "apps/desktop/out/**", "apps/desktop/.vite/**", "apps/desktop/vendor/**", "docs/.vitepress/**", "packages/visualizers/milkdrop/**"],
   "rules": {
     "oxc/no-accumulating-spread": "warn",
     "preserve-caught-error": "warn",

@@ -4,11 +4,14 @@
  * it, jumping back into it and syncing it offline all work through the mix endpoints with no
  * extra table, while its songs always reflect the user's current listening.
  */
-import type { Artwork, MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
+import {
+  DEFAULT_MOST_PLAYED_WINDOW, mostPlayedWindowDays, parseUserSettings,
+  type Artwork, type MixDetail, type MixSummary, type MostPlayedWindow, type TrackSummary,
+} from '@squirmy/contracts'
 import { createHash } from 'node:crypto'
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { homePicks } from '../../database/schema.js'
+import { homePicks, users } from '../../database/schema.js'
 import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
@@ -19,7 +22,7 @@ import { isRequester, playable } from './ranking.js'
 export const HOME_MIX_SLUGS = ['most-played', 'rediscover'] as const
 export type HomeMixSlug = (typeof HOME_MIX_SLUGS)[number]
 
-/** Days of listening behind Most played, matching Home's rail. */
+/** Default days of listening behind Most played (`90d`), matching Home's rail. */
 export const MOST_PLAYED_DAYS = 90
 /** Songs in a Home live mix, matching Home's rail. */
 export const HOME_MIX_LIMIT = 20
@@ -79,18 +82,28 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
   )`
 }
 
-/** The user's most played tracks over the last 90 days, with when the most recent play occurred. */
-export const homeMostPlayedQuery = (userId: string) => sql`
+/** The lookback window configured for `userId`'s built-in Most played mix. */
+export async function mostPlayedWindowFor(userId: string): Promise<MostPlayedWindow> {
+  const [row] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
+  return row ? parseUserSettings(row.settings).mostPlayedWindow : DEFAULT_MOST_PLAYED_WINDOW
+}
+
+/** The user's most played tracks over `window` (90 days by default), with when the most recent play occurred. */
+export const homeMostPlayedQuery = (userId: string, window: MostPlayedWindow = DEFAULT_MOST_PLAYED_WINDOW) => {
+  const days = mostPlayedWindowDays(window)
+  const cutoff = days === null ? sql`` : sql`and p.started_at > now() - make_interval(days => ${days})`
+  return sql`
   select p.recording_id as id,
     (array_agg(p.album_id order by p.started_at desc))[1] as "albumId",
     max(p.started_at) as "lastPlayed"
   from plays p
   join recordings r on r.id = p.recording_id
-  where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
+  where p.user_id = ${userId} and ${tastePlay('p')} ${cutoff}
     and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
   group by p.recording_id
   order by count(*) desc, max(p.started_at) desc
   limit ${HOME_MIX_LIMIT}`
+}
 
 /** Up to four distinct covers from playable, unblocked tracks in play order. */
 export function mosaicArtworks(tracks: readonly TrackSummary[], blockedArtists: ReadonlySet<string>): Artwork[] {
@@ -121,13 +134,14 @@ function leadingArtistNames(tracks: readonly TrackSummary[], blockedArtists: Rea
 }
 
 /** Builds a `MixSummary` for a Home live mix from its already-resolved tracks. */
-export function homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked, blockedArtists }: {
+export function homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked, blockedArtists, mostPlayedWindow }: {
   userId: string
   slug: HomeMixSlug
   tracks: readonly TrackSummary[]
   generatedAt: Date
   liked: boolean
   blockedArtists: ReadonlySet<string>
+  mostPlayedWindow?: MostPlayedWindow
 }): MixSummary {
   const names = leadingArtistNames(tracks, blockedArtists)
   return {
@@ -139,14 +153,22 @@ export function homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked, blo
     durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0),
     generatedAt: generatedAt.toISOString(),
     seed: null,
+    ...(slug === 'most-played' ? { mostPlayedWindow: mostPlayedWindow ?? DEFAULT_MOST_PLAYED_WINDOW } : {}),
     liked,
     custom: false,
   }
 }
 
-async function resolveTracks(userId: string, slug: HomeMixSlug, requester: boolean, allowsExplicit: boolean, blockedArtists: ReadonlySet<string>): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
+async function resolveTracks(
+  userId: string,
+  slug: HomeMixSlug,
+  requester: boolean,
+  allowsExplicit: boolean,
+  blockedArtists: ReadonlySet<string>,
+  mostPlayedWindow: MostPlayedWindow,
+): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
   if (slug === 'most-played') {
-    const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(homeMostPlayedQuery(userId))
+    const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(homeMostPlayedQuery(userId, mostPlayedWindow))
     const tracks = rows.length ? await trackSummaries(userId, rows) : []
     const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
     const latest = rows.reduce((max, row) => {
@@ -172,20 +194,22 @@ async function resolveTracks(userId: string, slug: HomeMixSlug, requester: boole
 export async function homeMixDetails(userId: string, slugs: readonly HomeMixSlug[]): Promise<MixDetail[]> {
   if (slugs.length === 0) return []
   const ids = slugs.map((slug) => homeMixId(userId, slug))
-  const [requester, allowsExplicit, blockedArtists, saved] = await Promise.all([
+  const needsWindow = slugs.includes('most-played')
+  const [requester, allowsExplicit, blockedArtists, saved, mostPlayedWindow] = await Promise.all([
     isRequester(userId),
     explicitAllowed(userId),
     blockedArtistIds(userId).then((list) => new Set(list)),
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes
       where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(ids)})`),
+    needsWindow ? mostPlayedWindowFor(userId) : Promise.resolve<MostPlayedWindow>(DEFAULT_MOST_PLAYED_WINDOW),
   ])
   const likedIds = new Set(saved.map((row) => row.id))
-  const resolved = await Promise.all(slugs.map((slug) => resolveTracks(userId, slug, requester, allowsExplicit, blockedArtists)))
+  const resolved = await Promise.all(slugs.map((slug) => resolveTracks(userId, slug, requester, allowsExplicit, blockedArtists, mostPlayedWindow)))
   return slugs.map((slug, index) => {
     const { tracks, generatedAt } = resolved[index]!
     const id = homeMixId(userId, slug)
-    const summary = homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked: likedIds.has(id), blockedArtists })
+    const summary = homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked: likedIds.has(id), blockedArtists, mostPlayedWindow })
     return { ...summary, tracks }
   })
 }

@@ -92,7 +92,8 @@ export function MiniPlayerContent({
             leadingInset={miniTitleInset} maxFontSizeMultiplier={limit} titleStyle={titleStyle}
             currentTitle={<MarqueeTitle key={`${current}-${compact}`} title={title || ' '} mini visible={!preview}
               maxFontSizeMultiplier={limit} style={titleStyle} />}
-            subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
+            // Not `muted`: the glass turns mid-gray over bright covers, where secondary gray falls to 1.4:1.
+            subtitleStyle={[styles.subtitle, { color: colors.text }]} />
         </Animated.View>
       </Pressable>
       {!compact && <Destination onDevices={preview ? undefined : onDevices} preview={preview} />}

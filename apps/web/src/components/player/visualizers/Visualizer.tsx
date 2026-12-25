@@ -1,9 +1,14 @@
 import {
   createTimelineSample,
+  MILKDROP_BLEND_SECONDS,
+  milkdropPreset,
+  MilkdropWaveformSynth,
   VisualizerClock,
   VisualizerMotion,
   visualizerEnvelopeUrl,
   visualizerPalette,
+  type MilkdropAudioLevels,
+  type VisualizerModeId,
 } from '@squirmy/client-core'
 import { subscribeVisualizer, subscribeVisualizerSync } from '@squirmy/client-core/socket'
 import { queryKeys } from '@squirmy/contracts/runtime'
@@ -23,11 +28,28 @@ import {
 import { useRealtime } from '@/realtime/realtime-context'
 import { useVisualizerSyncOffset } from '../use-visualizer-preference'
 import type { createRenderer } from './gpu'
+import type { createMilkdropStereoTap, MilkdropRenderer, MilkdropStereoTap } from './milkdrop'
 
-type Props = { dim?: number; guest?: GuestPlayer }
-type Renderer = ReturnType<typeof createRenderer>
+type Props = {
+  dim?: number
+  guest?: GuestPlayer
+  mode?: VisualizerModeId
+  presetId?: string
+  blendSeconds?: number
+}
 
-export function Visualizer({ dim = 0, guest }: Props) {
+type LiquidRenderer = ReturnType<typeof createRenderer>
+type ActiveRenderer =
+  | { mode: 'liquid'; renderer: LiquidRenderer }
+  | { mode: 'milkdrop'; renderer: MilkdropRenderer; createStereoTap: typeof createMilkdropStereoTap }
+
+export function Visualizer({
+  dim = 0,
+  guest,
+  mode = 'liquid',
+  presetId,
+  blendSeconds = MILKDROP_BLEND_SECONDS,
+}: Props) {
   const player = useContext(PlayerContext)
   const clock = useContext(PositionContext)
   const visible = useContext(PlaybackVisibilityContext)
@@ -48,19 +70,29 @@ export function Visualizer({ dim = 0, guest }: Props) {
   const { data: sonic } = useQuery({
     queryKey: [...queryKeys.track(track?.id ?? ''), 'sonic'],
     queryFn: () => services!.api.catalog.sonic(track!.id),
-    enabled: !!track && !!services && !guest && !player?.state.singleDevice,
+    enabled: mode === 'liquid' && !!track && !!services && !guest && !player?.state.singleDevice,
     retry: false,
     staleTime: 60_000,
   })
   const timing = guest?.timing ?? signal?.timing
+  const resolvedPresetId = milkdropPreset(presetId).id
+  const presetIdRef = useRef(resolvedPresetId)
+  useEffect(() => {
+    presetIdRef.current = resolvedPresetId
+  }, [resolvedPresetId])
+
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [renderer, setRenderer] = useState<Renderer | null>(null)
+  const [activeRenderer, setActiveRenderer] = useState<ActiveRenderer | null>(null)
   const [active, setActive] = useState(false)
   const [moving, setMoving] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failedMode, setFailedMode] = useState<VisualizerModeId | null>(null)
   const [size, setSize] = useState([0, 0])
   const [failedEnvelopeKey, setFailedEnvelopeKey] = useState<string | null>(null)
   const playing = !!state?.playing && !state.waiting && !player?.state.blocked && moving
+  const failed = failedMode === mode
+  const liquidRenderer = activeRenderer?.mode === 'liquid' && mode === 'liquid' ? activeRenderer.renderer : null
+  const milkdropReady = activeRenderer?.mode === 'milkdrop' && mode === 'milkdrop' ? activeRenderer : null
+  const milkdropRenderer = milkdropReady?.renderer ?? null
 
   useEffect(() => {
     const el = canvas.current!
@@ -91,42 +123,59 @@ export function Visualizer({ dim = 0, guest }: Props) {
       reduce.removeEventListener('change', update)
       doc.removeEventListener('visibilitychange', update)
     }
-  }, [visible])
+  }, [visible, mode])
 
   useEffect(() => {
     const el = canvas.current!
-    let current: Renderer | null = null
+    let current: ActiveRenderer | null = null
     let stopped = false
     function setup() {
+      if (mode === 'milkdrop') {
+        void import('./milkdrop').then(({ createMilkdropRenderer, createMilkdropStereoTap }) => {
+          if (stopped) return
+          const created = createMilkdropRenderer(el, presetIdRef.current)
+          current = { mode: 'milkdrop', renderer: created, createStereoTap: createMilkdropStereoTap }
+          setActiveRenderer(current)
+          setFailedMode(prev => (prev === 'milkdrop' ? null : prev))
+        }).catch(() => { if (!stopped) setFailedMode('milkdrop') })
+        return
+      }
       void import('./gpu').then(({ createRenderer }) => {
         if (stopped) return
-        current = createRenderer(el)
-        setRenderer(current)
-        setFailed(false)
-      }).catch(() => { if (!stopped) setFailed(true) })
+        current = { mode: 'liquid', renderer: createRenderer(el) }
+        setActiveRenderer(current)
+        setFailedMode(prev => (prev === 'liquid' ? null : prev))
+      }).catch(() => { if (!stopped) setFailedMode('liquid') })
     }
     function lost(event: Event) {
       event.preventDefault()
       current = null
-      setRenderer(null)
-      setFailed(true)
+      setActiveRenderer(null)
+      setFailedMode(mode)
     }
     el.addEventListener('webglcontextlost', lost)
     el.addEventListener('webglcontextrestored', setup)
     setup()
     return () => {
       stopped = true
-      current?.dispose()
       el.removeEventListener('webglcontextlost', lost)
       el.removeEventListener('webglcontextrestored', setup)
+      current?.renderer.dispose()
+      current = null
     }
-  }, [])
+  }, [mode])
+
+  useEffect(() => {
+    if (!milkdropRenderer) return
+    milkdropRenderer.loadPreset(resolvedPresetId, playing ? blendSeconds : 0)
+  }, [milkdropRenderer, resolvedPresetId, blendSeconds, playing])
 
   const [width, height] = size
-  const enabled = active && !!renderer && !failed && width > 0 && height > 0
+  const enabled = active && (!!liquidRenderer || !!milkdropRenderer) && !failed && width > 0 && height > 0
   const [frame] = useState(() => new AudioFrame())
   const [visClock] = useState(() => new VisualizerClock())
   const [motion] = useState(() => new VisualizerMotion())
+  const [milkdropSynth] = useState(() => new MilkdropWaveformSynth())
   const [sample] = useState(() => createTimelineSample())
   const [scratch] = useState(() => createTimelineSample())
   const envelopeRef = useRef<EnvelopeHandle | null>(null)
@@ -225,7 +274,7 @@ export function Visualizer({ dim = 0, guest }: Props) {
 
   const tap = useRef<VisualizerTap | null>(null)
   useEffect(() => {
-    if (!enabled || !playing || remote || !engine) return
+    if (!liquidRenderer || !enabled || !playing || remote || !engine) return
     const connect = () => {
       const node = engine.analyser?.()
       if (node !== tap.current?.node) tap.current = node ? new VisualizerTap(node) : null
@@ -233,10 +282,34 @@ export function Visualizer({ dim = 0, guest }: Props) {
     connect()
     const unsubscribe = engine.subscribe(connect)
     return () => { unsubscribe(); tap.current = null }
-  }, [engine, enabled, playing, remote])
+  }, [liquidRenderer, engine, enabled, playing, remote])
+
+  const milkdropTap = useRef<MilkdropStereoTap | null>(null)
+  useEffect(() => {
+    if (!milkdropReady || !enabled || !playing || remote || !engine) {
+      milkdropTap.current?.dispose()
+      milkdropTap.current = null
+      return
+    }
+    const createStereoTap = milkdropReady.createStereoTap
+    const connect = () => {
+      const node = engine.analyser?.()
+      if (node !== milkdropTap.current?.node) {
+        milkdropTap.current?.dispose()
+        milkdropTap.current = node ? createStereoTap(node) : null
+      }
+    }
+    connect()
+    const unsubscribe = engine.subscribe(connect)
+    return () => {
+      unsubscribe()
+      milkdropTap.current?.dispose()
+      milkdropTap.current = null
+    }
+  }, [milkdropReady, engine, enabled, playing, remote])
 
   useEffect(() => {
-    if (!renderer || !enabled) return
+    if (!liquidRenderer || !enabled) return
     const win = canvas.current!.ownerDocument.defaultView!
     const song = { timing, sonic, palette }
     const bpm = timing?.bpm ?? sonic?.bpm ?? null
@@ -246,7 +319,7 @@ export function Visualizer({ dim = 0, guest }: Props) {
       const dt = previous ? Math.min(.1, (now - previous) / 1000) : 1 / 60
       previous = now
       try {
-        renderer.resize(width, height)
+        liquidRenderer.resize(width, height)
         let position = clock.get()
         if (remote) {
           const playhead = visClock.positionAt(now)
@@ -265,10 +338,10 @@ export function Visualizer({ dim = 0, guest }: Props) {
           const local = tap.current?.read(dt) ?? frame
           motion.step(local, dt, position, bpm, beatOffsetMs)
         }
-        renderer.draw(dim, position, song, motion)
+        liquidRenderer.draw(dim, position, song, motion)
         if (playing) id = win.requestAnimationFrame(draw)
       } catch {
-        setFailed(true)
+        setFailedMode('liquid')
       }
     }
     const unsubscribe = playing ? clock.subscribe(() => {}) : undefined
@@ -277,11 +350,70 @@ export function Visualizer({ dim = 0, guest }: Props) {
       win.cancelAnimationFrame(id)
       unsubscribe?.()
     }
-  }, [renderer, enabled, playing, remote, entryId, timing, sonic, palette, clock, visClock, motion, sample, scratch, dim, width, height, frame])
+  }, [liquidRenderer, enabled, playing, remote, entryId, timing, sonic, palette, clock, visClock, motion, sample, scratch, dim, width, height, frame])
+
+  useEffect(() => {
+    if (!milkdropRenderer || !enabled) return
+    const win = canvas.current!.ownerDocument.defaultView!
+    let previous = 0, id = 0
+    const draw = (now: number) => {
+      const dt = previous ? Math.min(.1, (now - previous) / 1000) : 1 / 60
+      previous = now
+      try {
+        milkdropRenderer.resize(width, height)
+        let audioLevels: MilkdropAudioLevels
+        if (remote) {
+          let position = clock.get()
+          const playhead = visClock.positionAt(now)
+          if (playhead.entryId === entryId) position = playhead.positionMs
+          const envelope = envelopeRef.current?.envelope
+          if (envelope && envelope.sampleAt(position, sample)) {
+            if (playhead.crossfade) {
+              const outgoing = peekVisualizerEnvelope(`file:${playhead.crossfade.fileId}`)
+              outgoing?.blendInto(playhead.crossfade.positionMs, playhead.crossfade.mix, sample, scratch)
+            }
+            audioLevels = milkdropSynth.synthesize(sample, dt)
+          } else {
+            audioLevels = milkdropSynth.synthesize(frame, dt)
+          }
+        } else if (milkdropTap.current) {
+          audioLevels = milkdropTap.current.read()
+        } else {
+          audioLevels = milkdropSynth.synthesize(frame, dt)
+        }
+        milkdropRenderer.draw(dt, audioLevels)
+        if (playing) id = win.requestAnimationFrame(draw)
+      } catch {
+        setFailedMode('milkdrop')
+      }
+    }
+    const unsubscribe = playing ? clock.subscribe(() => {}) : undefined
+    id = win.requestAnimationFrame(draw)
+    return () => {
+      win.cancelAnimationFrame(id)
+      unsubscribe?.()
+    }
+  }, [milkdropRenderer, enabled, playing, remote, entryId, clock, visClock, milkdropSynth, sample, scratch, width, height, frame, resolvedPresetId])
+
+  const dimOpacity = Math.max(0, Math.min(1, dim)) * 0.78
 
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 size-full" style={{ background: 'radial-gradient(ellipse at 50% 40%, ' + (artwork?.color || '#513674') + ', #080810)' }}>
-      <canvas ref={canvas} data-visualizer={0} className="block size-full" style={{ opacity: failed ? 0 : 1 }} />
+      <canvas
+        key={mode}
+        ref={canvas}
+        data-visualizer={mode}
+        data-milkdrop-preset={mode === 'milkdrop' ? resolvedPresetId : undefined}
+        className="block size-full"
+        style={{ opacity: failed ? 0 : 1 }}
+      />
+      {mode === 'milkdrop' && !failed && dimOpacity > 0 && (
+        <div
+          data-milkdrop-dim=""
+          className="pointer-events-none absolute inset-0"
+          style={{ backgroundColor: `rgba(0, 0, 0, ${dimOpacity})` }}
+        />
+      )}
       {failed && <span className="absolute inset-x-0 top-1/3 text-center text-sm text-white">Visualizer unavailable · WebGL 2 required</span>}
     </div>
   )

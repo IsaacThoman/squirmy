@@ -1,8 +1,8 @@
-import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixSeed, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
+import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixDetail, MixSeed, MostPlayedWindow, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
 import { LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime';
 import { useQuery } from '@tanstack/react-query';
 import {
-  albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, releaseSubtitle, songCountLabel,
+  albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, mostPlayedEmptyDescription, mostPlayedWindowLabel, mostPlayedWindows, releaseSubtitle, songCountLabel,
 } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -13,7 +13,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, usePresetMix, useSimilarMix, useUserSettings } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, usePresetMix, useSimilarMix, useUpdateSettings, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useHideTabBarWhile, useTabBarHidden } from '../tabBarHidden';
@@ -25,6 +25,7 @@ import { usePlaybackActions } from '../playback';
 import { atmosCapable } from '../audioFormats';
 import { supportedCodecs } from '../player/engine';
 import { type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
+import type { InfoMenu } from './InfoMenuButton';
 import { useDownloadControl } from './DownloadControl';
 import { playAllFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
 import { heartButton } from './heart';
@@ -341,12 +342,13 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, byline, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
+function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
   item: Collection;
   title: string;
   /** iOS: who the list is of or by, under its title, as an album's artist (a mix's artists, Top Songs' artist). */
   byline?: string;
   info: string;
+  infoMenu?: InfoMenu;
   tracks: readonly TrackSummary[];
   /** Every page of the list is loaded, so its count and length are the whole list's. */
   complete?: boolean;
@@ -398,7 +400,7 @@ function TrackListPage({ item, title, byline, info, tracks, complete = true, pla
   }).concat(watchActions), ...extraMenu ?? []];
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
-  return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} artist={byline || undefined} info={info}
+  return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} artist={byline || undefined} info={info} infoMenu={infoMenu}
     details={onIos
       // iOS: the facts (when a mix was made, when it refreshes) in the header, the count under the songs.
       ? [Boolean(meta?.length) && { text: meta!.join(' · ') }, tracks.length > 0 && { text: songCount(tracks, undefined, complete), role: 'count' }]
@@ -823,11 +825,14 @@ function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) 
  * has a heart to save it to the library; a custom mix is always there, and says when it is made
  * again instead, with Refresh now, Edit mix, its past runs and Delete mix in its menu.
  */
-function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: PageProps }) {
-  const data = mix.data;
+function MixScreen({ mix, fallback, props }: { mix: ReturnType<typeof useMix>; fallback?: MixDetail; props: PageProps }) {
+  const data = mix.data ?? fallback;
   const api = useSignedInApi();
   const capabilities = useCapabilities();
   const { offline } = useRealtime();
+  const settings = useUserSettings();
+  const updateSettings = useUpdateSettings();
+  const windowFailures = useBriefFailures();
   const liked = useLiked('mix', data?.id, data?.liked);
   const likeFailure = useLikeFailure('mix', data?.id);
   const { setLiked } = useLibraryActions();
@@ -841,6 +846,48 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
   });
   if (!data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   const past = runs.data?.items ?? [];
+  const mostPlayedWindow = !capabilities.external ? (data.mostPlayedWindow ? (settings.data?.mostPlayedWindow ?? data.mostPlayedWindow) : undefined) : undefined;
+  const windowFailed = windowFailures.failures.has('mostPlayedWindow');
+  const chooseWindow = (next: MostPlayedWindow) => {
+    if (next === mostPlayedWindow) return;
+    tapFeedback();
+    windowFailures.drop('mostPlayedWindow');
+    updateSettings.mutate({ mostPlayedWindow: next }, {
+      onError: () => {
+        windowFailures.fail('mostPlayedWindow', true);
+        announce('Couldn’t change the time range. Try again.');
+      },
+    });
+  };
+  const windowLabel = mostPlayedWindow ? mostPlayedWindowLabel(mostPlayedWindow, { titleCase: onIos }) : null;
+  const windowChoices = mostPlayedWindow
+    ? mostPlayedWindows.map(option => ({
+        id: option,
+        title: mostPlayedWindowLabel(option, { titleCase: onIos }),
+        checked: option === mostPlayedWindow,
+        onPress: () => chooseWindow(option),
+      }))
+    : undefined;
+  const infoMenu: InfoMenu | undefined = mostPlayedWindow && windowLabel && windowChoices && !offline
+    ? {
+        prefix: 'Mix',
+        value: windowLabel,
+        label: `Time range, ${windowLabel}`,
+        heading: onIos ? 'Time Range' : 'Time range',
+        icon: 'clock',
+        choices: windowChoices,
+      }
+    : undefined;
+  const windowNav: AlbumNavProps | false = mostPlayedWindow && windowLabel && windowChoices && !offline
+    ? {
+        icon: windowFailed ? 'exclamationmark.circle' : 'clock',
+        role: 'timeRange',
+        busy: updateSettings.isPending,
+        failed: windowFailed,
+        label: windowFailed ? 'Couldn’t change the time range. Try again.' : `Time range, ${windowLabel}`,
+        choices: [{ options: windowChoices }],
+      }
+    : false;
   const extraMenu = mixActions({ custom }, { offline, titleCase: Platform.OS === 'ios', featured: true, snapshot: capabilities.mixSnapshot }, {
     refresh: () => commands.refresh(data),
     edit: () => props.onOpen({ pathname: '/custom-mix', params: { id: data.id } }),
@@ -851,8 +898,8 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     remove: () => commands.remove(data, props.onBack),
   });
   const busy = commands.busy === data.id ? `Updating ${data.name}` : null;
-  // Only the server's suffix takes title case. Keep the dot with the artist on the cover and in the heading.
-  let title = onIos && !data.custom ? mixTitle(data.name) : data.name;
+  // Only the server's names take title case. Keep the dot with the artist on the cover and in the heading.
+  let title = onIos && !data.custom ? headingTitle(mixTitle(data.name)) : data.name;
   if (onIos && data.artistSongs) {
     const { kind } = data.artistSongs;
     const suffix = ` · ${artistSongTitles[kind]}`;
@@ -861,19 +908,37 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
   const displayTitle = onIos && data.artistSongs ? title.replaceAll(' · ', '\u00a0· ') : title;
   // iOS: its artists (or a custom mix's description) under the title, then what it is and when it was made.
   const header = onIos
-    // One fact about time: when it refreshes, or for one refreshed by hand, when it last was.
-    ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
-    : { info: mixInfo(data), meta: mixMeta(data) };
+    // One fact about time: when it refreshes, or for Most Played its active window, or when it last refreshed.
+    ? {
+        byline: mixInfo(data),
+        info: mostPlayedWindow && windowLabel
+          ? `Mix · ${windowLabel}`
+          : ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · '),
+        infoMenu,
+      }
+    : {
+        info: mixInfo(data),
+        infoMenu,
+        meta: mostPlayedWindow && windowLabel && offline ? [`Mix · ${windowLabel}`] : mixMeta(data),
+      };
   return <TrackListPage item={mixCollection(data, props.link)} title={displayTitle} {...header} tracks={data.tracks}
-    nav={custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
+    nav={[
+      ...custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }],
+      windowNav,
+    ]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
+      {windowFailed && <FailureLine message="Couldn’t change the time range. Try again." />}
       {runsSheet.sheet}
     </>}
     extraMenu={extraMenu} busy={busy}
     context={{ type: 'mix', id: data.id, title }} loadMore={noop} loadingMore={false}
     watch={capabilities.watch ? { kind: 'mix', id: data.id, title: data.name } : undefined}
-    empty={data.artistSongs ? { title: 'No songs yet', description: artistSongEmpty[data.artistSongs.kind] } : custom ? emptyCustomMix : emptyMix} props={props} />;
+    empty={mostPlayedWindow
+      ? { title: 'No songs yet', description: mostPlayedEmptyDescription(mostPlayedWindow) }
+      : data.artistSongs ? { title: 'No songs yet', description: artistSongEmpty[data.artistSongs.kind] }
+        : custom ? emptyCustomMix : emptyMix}
+    props={props} />;
 }
 
 function ArtistSongsScreen({ artistId, kind, props }: { artistId: string; kind: ArtistSongKind; props: PageProps }) {
@@ -892,23 +957,24 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
     empty={emptyTopSongs} props={props} />;
 }
 
+function HomeMixScreen({ mixId, fallback, props }: { mixId: string; fallback?: MixDetail; props: PageProps }) {
+  return <MixScreen mix={useMix(mixId)} fallback={fallback} props={props} />;
+}
+
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {
   const home = useHome();
-  const capabilities = useCapabilities();
+  const [remembered, setRemembered] = useState<{ sectionId: string; mixId: string } | null>(null);
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
-  const mix = section?.mix;
-  const liked = useLiked('mix', mix?.id, mix?.liked);
-  const likeFailure = useLikeFailure('mix', mix?.id);
-  const { setLiked } = useLibraryActions();
-  if (!section) return <PageFallback query={home} what="these songs" onBack={props.onBack} />;
-  if (mix) {
-    // The server's names are sentence case ("Most played"); iOS titles them as Home's headings.
-    const title = onIos ? headingTitle(mix.name) : mix.name;
-    return <TrackListPage item={mixCollection(mix, props.link)} title={title} {...onIos ? { byline: mix.description, info: 'Mix' } : { info: mix.description }} tracks={section.tracks}
-      nav={mix.custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
-      context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
-      empty={emptyHomeSongs} props={props} />;
+  const liveMixId = section?.mix?.id ?? null;
+  if (liveMixId && (remembered?.sectionId !== sectionId || remembered.mixId !== liveMixId)) {
+    setRemembered({ sectionId, mixId: liveMixId });
   }
+  const mixId = liveMixId ?? (remembered?.sectionId === sectionId ? remembered.mixId : null);
+  if (mixId) {
+    const fallback: MixDetail | undefined = section?.mix ? { ...section.mix, tracks: section.tracks } : undefined;
+    return <HomeMixScreen mixId={mixId} fallback={fallback} props={props} />;
+  }
+  if (!section) return <PageFallback query={home} what="these songs" onBack={props.onBack} />;
   const item: Collection = {
     key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id),
     // A cover made of its name and its songs' covers (`madeCover`).

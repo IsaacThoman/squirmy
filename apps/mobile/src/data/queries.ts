@@ -144,7 +144,7 @@ export function useMix(id: string, enabled = true) {
     enabled: active,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
-    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
+    refetchOnMount: query => (query.state.data?.artistSongs || query.state.data?.mostPlayedWindow) ? 'always' : true,
   });
   const tracks = query.data?.tracks;
   usePrimeStored(tracks && tracks === stored?.tracks ? tracks : undefined);
@@ -809,6 +809,10 @@ export function useUpdateSettings() {
         // The user says whether explicit songs play (`allowsExplicit`), which grays them everywhere.
         ...change.allowExplicit !== undefined
           ? [queryKeys.me(), queryKeys.home(), queryKeys.library(), queryKeys.likes(), queryKeys.playlists(), queryKeys.search(), ['album'], ['artist'], ['track']]
+          : [],
+        // Changing Most played's lookback refreshes Home, the live mix, and saved library views.
+        ...change.mostPlayedWindow !== undefined
+          ? [queryKeys.home(), ['mix'], queryKeys.library(), queryKeys.likes()]
           : [],
       ];
       if (keys.length) return Promise.all(keys.map(queryKey => queryClient.invalidateQueries({ queryKey })));

@@ -16,6 +16,7 @@ const recordedButtons: RecordedButton[] = [];
 const recordedSymbols: RecordedSymbol[] = [];
 const recordedPressables: RecordedPressable[] = [];
 const recordedViews: RecordedView[] = [];
+const recordedSubtitleStyles: { color?: string }[] = [];
 const mocks = vi.hoisted(() => ({
   scheme: 'dark' as 'dark' | 'light',
   heart: { icon: 'heart.fill' as const, label: 'Remove Trying on Shoes from library', selected: true, failed: false },
@@ -111,7 +112,10 @@ vi.mock('./usePlaybackStatus', () => ({
 vi.mock('./MarqueeTitle.ios', () => ({ miniTitleInset: 7, MarqueeTitle: ({ title }: { title: string }) => <span>{title}</span> }));
 vi.mock('./SwipeTitles', () => ({
   skipActions: () => ({}),
-  SwipeTitles: ({ currentTitle }: { currentTitle: ReactNode }) => currentTitle,
+  SwipeTitles: ({ currentTitle, subtitleStyle }: { currentTitle: ReactNode; subtitleStyle: object[] }) => {
+    recordedSubtitleStyles.push(Object.assign({}, ...subtitleStyle) as { color?: string });
+    return currentTitle;
+  },
   useSkipNeighbours: () => ({ previous: null, next: null }),
 }));
 
@@ -128,6 +132,7 @@ describe('MiniPlayerContent (iOS)', () => {
     recordedSymbols.length = 0;
     recordedPressables.length = 0;
     recordedViews.length = 0;
+    recordedSubtitleStyles.length = 0;
     mocks.scheme = 'dark';
     mocks.heart = { icon: 'heart.fill', label: 'Remove Trying on Shoes from library', selected: true, failed: false };
     mocks.loading = 'none';
@@ -201,6 +206,12 @@ describe('MiniPlayerContent (iOS)', () => {
     const heart = recordedButtons.find(button => button.symbol === 'heart.fill');
     expect(heart?.color).toBe(palettesFor(false, false).lightArtwork.liked);
     expect(heart?.color).toBe('#523C94');
+  });
+
+  it.each(['dark', 'light'] as const)('draws the artist in the primary text color in %s mode, readable on the glass over any cover', (scheme) => {
+    mocks.scheme = scheme;
+    render(<MiniPlayerContent native />);
+    expect(recordedSubtitleStyles.at(-1)?.color).toBe(palettesFor(false, false)[scheme].text);
   });
 
   it('uses the plain text color when unliked and danger color on failure', () => {

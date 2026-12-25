@@ -17,7 +17,7 @@ import { createAlbum, createArtist } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { albumSummaries } from '../catalog/summaries.js'
 import { materialize } from './materialize.js'
-import { deezerProvider, searchCatalog, type ProviderAlbum, type ProviderResults } from './providers.js'
+import { deezerProvider, musicBrainzProvider, searchCatalog, type ProviderAlbum, type ProviderResults } from './providers.js'
 
 const radioheadMbid = 'a74b1b7f-71a5-4011-9441-d0b5e4122711'
 const okComputerGroup = 'b1392450-e666-3926-a536-22c65f834433'
@@ -382,8 +382,8 @@ describe('GET /search catalog results', () => {
 
   it('returns usable library results when every provider fails', async () => {
     await updateServerSettings({ musicBrainzEnabled: false })
-    const answer = body(await app.inject({ url: '/api/v1/search?q=karma+police&limit=3', headers: user.headers }), SearchResponse)
-    expect(answer).toMatchObject({ catalog: null, catalogStatus: 'failed' })
+    const result = await completed('karma police', 3)
+    expect(result).toMatchObject({ catalog: null, catalogStatus: 'failed' })
   })
 
   it('answers nothing for queries under two characters or with every provider off', async () => {
@@ -448,6 +448,76 @@ describe('GET /search catalog results', () => {
       clearTimeout(timeout)
       resolve(remote)
       provider.mockRestore()
+    }
+  })
+
+  it('stops returning cached or in-flight catalog results immediately when providers are disabled', async () => {
+    const remote: ProviderResults = {
+      artists: [],
+      albums: [album('10011', 'Cached Radiohead Session', { id: '10012', name: 'Radiohead' })],
+      tracks: [],
+    }
+    const mbAlbumId = '11111111-1111-4111-8111-111111111111'
+    const mbRemote: ProviderResults = {
+      artists: [],
+      albums: [{
+        ...album(mbAlbumId, 'MusicBrainz Radiohead Session', { id: radioheadMbid, name: 'Radiohead' }),
+        mbid: mbAlbumId,
+        artists: [{ id: radioheadMbid, mbid: radioheadMbid, name: 'Radiohead', joinPhrase: '' }],
+      }],
+      tracks: [],
+    }
+    let resolveCached!: (result: ProviderResults) => void
+    let resolvePending!: (result: ProviderResults) => void
+    const cachedPromise = new Promise<ProviderResults>((done) => { resolveCached = done })
+    const pendingPromise = new Promise<ProviderResults>((done) => { resolvePending = done })
+    const timeout = setTimeout(() => {
+      resolveCached(remote)
+      resolvePending(remote)
+    }, 3000)
+    const deezerSpy = vi.spyOn(deezerProvider, 'search')
+      .mockReturnValueOnce(cachedPromise)
+      .mockReturnValueOnce(pendingPromise)
+    const mbSpy = vi.spyOn(musicBrainzProvider, 'search').mockResolvedValue(mbRemote)
+    try {
+      // Force the lookup to defer so interactiveLookup caches its completed result.
+      expect(await answer('cacheprobe', 3, '&type=album')).toMatchObject({ catalog: null, catalogStatus: 'pending' })
+      const waited = answer('cacheprobe', 3, '&type=album&wait=2000')
+      setTimeout(() => resolveCached(remote), 30)
+      expect(await waited).toMatchObject({
+        catalogStatus: 'ready',
+        catalog: { provider: 'deezer', albums: [{ title: 'Cached Radiohead Session' }] },
+      })
+      // With the same providers enabled, the cached entry is reused without another provider call.
+      expect(await answer('cacheprobe', 3, '&type=album')).toMatchObject({
+        catalogStatus: 'ready',
+        catalog: { provider: 'deezer', albums: [{ title: 'Cached Radiohead Session' }] },
+      })
+      expect(deezerSpy).toHaveBeenCalledTimes(1)
+
+      // Start a second lookup that stays in flight while providers are turned off.
+      expect(await answer('pendingprobe', 3, '&type=album')).toMatchObject({ catalog: null, catalogStatus: 'pending' })
+      expect(deezerSpy).toHaveBeenCalledTimes(2)
+
+      // Disabling every provider immediately stops returning both cached and in-flight entries.
+      await updateServerSettings({ deezerEnabled: false, musicBrainzEnabled: false })
+      expect(await answer('cacheprobe', 3, '&type=album')).toMatchObject({ catalog: null, catalogStatus: 'ready' })
+      expect(await answer('pendingprobe', 3, '&type=album&wait=2000')).toMatchObject({ catalog: null, catalogStatus: 'ready' })
+      expect(mbSpy).not.toHaveBeenCalled()
+
+      // Disabling only Deezer queries MusicBrainz instead of serving the cached Deezer result.
+      await updateServerSettings({ deezerEnabled: false, musicBrainzEnabled: true })
+      expect(await completed('cacheprobe', 3, '&type=album')).toMatchObject({
+        catalogStatus: 'ready',
+        catalog: { provider: 'musicbrainz', albums: [{ title: 'MusicBrainz Radiohead Session' }] },
+      })
+      expect(mbSpy).toHaveBeenCalledOnce()
+    } finally {
+      clearTimeout(timeout)
+      resolveCached(remote)
+      resolvePending(remote)
+      deezerSpy.mockRestore()
+      mbSpy.mockRestore()
     }
   })
 

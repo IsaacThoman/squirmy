@@ -1,7 +1,7 @@
 import type { ArtistSongsQuery, AudioTier, TrackSummary } from './catalog.js'
 import type { ChangedEntity } from './realtime.js'
 import type { SearchFacets, SearchKind, SearchResultKind } from './search.js'
-import type { AudioFormatRule, DolbyAtmosMode, EqualizerProfile, EqualizerProfileInput } from './settings.js'
+import type { AudioFormatRule, DolbyAtmosMode, EqualizerProfile, EqualizerProfileInput, MostPlayedWindow } from './settings.js'
 
 /**
  * Pure runtime constants and helpers with zero Zod dependency.
@@ -72,6 +72,21 @@ export const PLAYLIST_LIMIT = 1000
 /** Longest playlist name, counted after trimming. */
 export const PLAYLIST_NAME_MAX_LENGTH = 120
 export const PLAYLIST_ITEM_LIMIT = 10_000
+
+/** Lookback windows available for the built-in Most played mix, in menu order. */
+export const MOST_PLAYED_WINDOWS = ['7d', '30d', '90d', '365d', 'all'] as const
+export const DEFAULT_MOST_PLAYED_WINDOW = '90d' as const
+
+/** Lookback span in days for a Most played window, or null for all time. */
+export function mostPlayedWindowDays(window: MostPlayedWindow): number | null {
+  switch (window) {
+    case '7d': return 7
+    case '30d': return 30
+    case '90d': return 90
+    case '365d': return 365
+    case 'all': return null
+  }
+}
 
 /** Most custom mixes one user may own. */
 export const CUSTOM_MIX_LIMIT = 100

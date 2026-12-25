@@ -6,7 +6,7 @@ import { updateServerSettings } from '../../lib/settings.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
-import { artistRadioTracks } from './detail.js'
+import { artistRadioTracks, artistTopTracks } from './detail.js'
 
 describe("an artist's Deezer radio", () => {
   useTestDatabase()
@@ -55,11 +55,28 @@ describe("an artist's Deezer radio", () => {
     expect(all.slice(0, early.length)).toEqual(early)
   })
 
+  it('populates top tracks of an artist as catalog rows and reuses them on repeat calls', async () => {
+    const tate = await createArtist({ name: 'Tate McRae' })
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'artist', externalId: '13817211', entityId: tate.id })
+
+    const ids = await artistTopTracks(tate.id, { limit: 5 })
+    expect(ids).toHaveLength(5)
+    expect(new Set(ids).size).toBe(5)
+
+    // Repeat call serves from cache without hitting Deezer or creating extra rows.
+    const requests = http.requests.length
+    const before = (await db.select({ n: sql<number>`count(*)::int` }).from(recordings))[0]!.n
+    expect(await artistTopTracks(tate.id, { limit: 5 })).toEqual(ids)
+    expect(http.requests).toHaveLength(requests)
+    expect((await db.select({ n: sql<number>`count(*)::int` }).from(recordings))[0]!.n).toBe(before)
+  })
+
   it('is empty, and asks nothing, while Deezer is off', async () => {
     await updateServerSettings({ deezerEnabled: false })
     const requests = http.requests.length
     const artist = await createArtist({ name: 'Portishead' })
     expect(await artistRadioTracks(artist.id)).toEqual([])
+    expect(await artistTopTracks(artist.id)).toEqual([])
     expect(http.requests).toHaveLength(requests)
     await updateServerSettings({ deezerEnabled: true })
   })

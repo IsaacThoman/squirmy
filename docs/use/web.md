@@ -16,7 +16,7 @@ To run Squirmy in its own window with an app icon, install it from your browser:
 
 ## Finding music
 
-- **Home** shows **Jump back in** (what you last started playing from), daily **Made for you** mixes, **Similar to** artists you play, **Your top artists**, **Rediscover**, **Most played**, **Your playlists**, **New releases**, **New on this server**, and your wantlist when enabled (see [Library](../server/library.md)).
+- **Home** shows **Jump back in** (what you last started playing from), daily **Made for you** mixes, **Similar to** artists you play, **Your top artists**, **Rediscover**, **Most played** (switch its time range between **Last 7 days**, **Last 30 days**, **Last 90 days**, **Last 365 days**, and **All time** from its header or menu), **Your playlists**, **New releases**, **New on this server**, and your wantlist when enabled (see [Library](../server/library.md)).
 - **Search** matches your server and the music catalog as you type—including combined queries (`Radiohead Karma Police`, `Karma Police OK Computer`), typos, non-Latin scripts, and mixes (genre, mood, decade, custom, and artist mixes). Narrow by **All**, **Songs**, **Albums**, **Artists**, **Playlists**, **Mixes**, **Lyrics**, or **Credits**, and filter server tracks by **Audio quality** (**Lossless**, **Hi-res**), **Release decade**, and **Liked only**. Before typing, pick from **Recently viewed** or browse by genre.
 - **Command palette**: press `Ctrl+K` (`⌘K` on Mac) or `/` anywhere to search music, jump to pages, or run commands (start with `>`, like `>shuffle`, for commands only).
 
@@ -47,13 +47,18 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 ### Visualizers
 
-In **Now Playing**, click the waveform or press **V** to toggle **Liquid**. It uses colors from the album artwork and moves with the bass and percussion. Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on Liquid. Once you choose a layout, it stays in place when you switch backgrounds.
+In **Now Playing**, click the waveform or press **V** to toggle the visualizer (**Liquid** by default). Open the adjacent visualizer button to switch between **Liquid** and **MilkDrop**:
+
+- **Liquid** uses colors from the album artwork and moves with the bass and percussion.
+- **MilkDrop** runs 100 classic MilkDrop presets (powered by Butterchurn in WebGL 2) with smooth crossfades, a searchable **Featured** / **All** preset browser, previous/next/random controls, and configurable **Auto-cycle** (15 s – 2 min). While MilkDrop is active, press **`[` / `,`** or **`]` / `.`** to step through presets and **`R`** for a random preset.
+
+Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on a visualizer. Once you choose a layout, it stays in place when you switch backgrounds.
 
 Press **F** for a larger version of the same layout. On wide screens, the title and artist sit directly below centered artwork and the queue scales up for TV viewing. In **Compact** mode, the small cover stays beside the song title and artist above the seek bar when the controls fade. Move the pointer or tap to bring them back.
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. Choosing the other pane replaces the first. Select the active pane again to close it.
 
-Liquid uses WebGL 2 and holds still with reduced motion. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote, and use **Sync offset** in the artwork menu if a Bluetooth speaker or receiver adds extra audio delay.
+Visualizers use WebGL 2 and hold still (with auto-cycle paused) when reduced motion is enabled. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote — MilkDrop synthesizes a phase-coherent stereo waveform from the synced spectrum envelope — and use **Sync offset** in the artwork menu if a Bluetooth speaker or receiver adds extra audio delay.
 
 ## Playlists and custom mixes
 

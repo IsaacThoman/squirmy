@@ -76,7 +76,7 @@ export function HeaderBarActions({ plan, title, item, subtitle }: {
     {anchored && <DropdownMenu anchor={anchor} visible={open === 'menu'} onDismiss={() => setOpen(null)} entries={anchored}
       surface={sheetSurface(colors, dark)} />}
     {open === 'menu' && entries && !anchored && <ActionSheet title={title} subtitle={subtitle} item={item} actions={entries} onClose={() => setOpen(null)} />}
-    {open && open !== 'menu' && open.choices && <ChoiceSheet title={open.label} groups={open.choices} onClose={() => setOpen(null)} />}
+    {open && open !== 'menu' && open.choices && <ChoiceSheet title={open.label} heading={choiceHeading(open.role)} icon={choiceIcon(open.role)} groups={open.choices} onClose={() => setOpen(null)} />}
   </View>;
 }
 
@@ -98,7 +98,7 @@ function BarAction({ action }: { action: AlbumNavProps }) {
     {progress !== undefined && <ProgressRing progress={progress} size={40} thickness={2.5} color={colors.primary} track="transparent"
       style={styles.ring} />}
     {open && menu && <ActionSheet title={label} actions={menu} onClose={() => setOpen(false)} />}
-    {open && choices && <ChoiceSheet title={label} groups={choices} onClose={() => setOpen(false)} />}
+    {open && choices && <ChoiceSheet title={label} heading={choiceHeading(action.role)} icon={choiceIcon(action.role)} groups={choices} onClose={() => setOpen(false)} />}
   </View>;
 }
 
@@ -168,21 +168,29 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
   </BottomSheet>;
 }
 
+function choiceHeading(role: AlbumNavProps['role']): string {
+  return role === 'timeRange' ? 'Time range' : 'Audio format';
+}
+
+function choiceIcon(role: AlbumNavProps['role']): string {
+  return role === 'timeRange' ? 'clock' : 'square.stack';
+}
+
 /**
- * Choices such as an album's audio format: each group under its heading, the one in force
- * marked (`secondaryContainer`, a check), each choice's subtitle under it.
+ * Choices such as an album's audio format or Most played's time range: each group under its
+ * heading, the one in force marked (`secondaryContainer`, a check), each choice's subtitle under it.
  */
-function ChoiceSheet({ title, groups, onClose }: {
-  title: string; groups: readonly { heading?: string; options: readonly NavChoice[] }[]; onClose: () => void;
+export function ChoiceSheet({ title, heading = 'Audio format', icon = 'square.stack', groups, onClose }: {
+  title: string; heading?: string; icon?: string; groups: readonly { heading?: string; options: readonly NavChoice[] }[]; onClose: () => void;
 }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
-  return <BottomSheet title="Audio format" sheetRef={sheet} onDismiss={() => finish()}>
+  return <BottomSheet title={heading} sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.sheetTitle}>
-      <Icon name="square.stack" size={24} color={colors.onSurfaceVariant} />
-      <Text variant="titleMediumEmphasized" accessibilityRole="header" style={styles.flex} numberOfLines={2}>Audio format</Text>
+      <Icon name={icon} size={24} color={colors.onSurfaceVariant} />
+      <Text variant="titleMediumEmphasized" accessibilityRole="header" style={styles.flex} numberOfLines={2}>{heading}</Text>
     </View>
     <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={[styles.sheetRows, { paddingBottom: sheetEnd(bottom) }]} accessibilityLabel={title}>
       {groups.map((group, index) => <View key={group.heading ?? `group${index}`} style={styles.choiceGroup}>

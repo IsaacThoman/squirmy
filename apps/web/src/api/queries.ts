@@ -90,10 +90,11 @@ export function mixDetailQuery(
 }
 
 /** A mix made for the user. Under Home's key, so a new day's mixes refresh an open mix too. */
-export function useMix(id: string) {
+export function useMix(id: string, enabled = true) {
   return useQuery({
     ...mixQuery(useApi(), id),
-    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
+    enabled: Boolean(id) && enabled,
+    refetchOnMount: query => (query.state.data?.artistSongs || query.state.data?.mostPlayedWindow) ? 'always' : true,
   })
 }
 
