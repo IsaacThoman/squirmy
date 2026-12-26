@@ -17,37 +17,6 @@ const presetsModulePath = require.resolve('butterchurn-presets/lib/butterchurnPr
 
 const rawPresets = require(presetsModulePath).getPresets()
 
-// Curated opening rotation of iconic, high-contrast, universally acclaimed presets.
-// All 100 presets from butterchurn-presets remain available in the catalog.
-const FEATURED_IDS = [
-  'Flexi, martin + geiss - dedicated to the sherwin maxawow',
-  'Eo.S. + Zylot - skylight (Stained Glass Majesty mix)',
-  'martin - mandelbox explorer - high speed demo version',
-  'martin - glass corridor',
-  'martin - reflections on black tiles',
-  'Flexi + Martin - astral projection',
-  '_Geiss - Desert Rose 2',
-  'Geiss - Spiral Artifact',
-  'Flexi + Martin - cascading decay swing',
-  'yin - 191 - Temporal singularities',
-  'Geiss - Reaction Diffusion 2',
-  'Rovastar - Oozing Resistance',
-  'Fumbling_Foo & Flexi, Martin, Orb, Unchained - Star Nova v7b',
-  'Cope - The Neverending Explosion of Red Liquid Fire',
-  'flexi - what is the matrix',
-  'martin - frosty caves 2',
-  'fiShbRaiN + Flexi - witchcraft 2.0',
-  'Zylot - Paint Spill (Music Reactive Paint Mix)',
-  'Aderrasi - Potion of Spirits',
-  'Martin - liquid arrows',
-  'Flexi - infused with the spiral',
-  'martin - stormy sea (2010 update)',
-  'Geiss + Flexi + Martin - disconnected',
-  'Idiot - Star Of Annon',
-]
-
-const featuredRank = new Map(FEATURED_IDS.map((id, index) => [id, index]))
-
 function parseDisplayMeta(rawKey) {
   const cleaned = rawKey.replace(/^_+/, '').replace(/\.milk$/i, '').trim()
   const dashIndex = cleaned.indexOf(' - ')
@@ -63,18 +32,11 @@ const orderedEntries = Object.entries(rawPresets)
   .map(([id, preset]) => {
     const { name, author } = parseDisplayMeta(id)
     const rating = typeof preset.baseVals?.rating === 'number' ? preset.baseVals.rating : 0
-    const featured = featuredRank.has(id)
-    return { id, name, author, rating, featured, preset }
+    return { id, name, author, rating, preset }
   })
-  .sort((a, b) => {
-    const ra = featuredRank.get(a.id)
-    const rb = featuredRank.get(b.id)
-    if (ra !== undefined && rb !== undefined) return ra - rb
-    if (ra !== undefined) return -1
-    if (rb !== undefined) return 1
-    if (b.rating !== a.rating) return b.rating - a.rating
-    return a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })
-  })
+  .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })
+    || a.author.localeCompare(b.author, 'en', { sensitivity: 'base' })
+    || a.id.localeCompare(b.id))
 
 function emitEqFn(body) {
   if (!body || typeof body !== 'string' || body.trim() === '') return '""'
@@ -112,12 +74,11 @@ const compiledEntriesJs = orderedEntries
   .join(',\n')
 
 // 1. Typed metadata catalog in packages/client-core/src/milkdrop-catalog.ts
-const catalogItems = orderedEntries.map(({ id, name, author, featured, rating }, index) => ({
+const catalogItems = orderedEntries.map(({ id, name, author, rating }, index) => ({
   id,
   index,
   name,
   author,
-  featured,
   rating,
 }))
 
@@ -128,8 +89,14 @@ export type MilkdropPresetMeta = {
   readonly index: number
   readonly name: string
   readonly author: string
-  readonly featured: boolean
   readonly rating: number
+}
+
+export const MILKDROP_CYCLE_SOURCES = ['all', 'liked'] as const
+export type MilkdropCycleSource = typeof MILKDROP_CYCLE_SOURCES[number]
+
+export function milkdropCycleSource(value: unknown): MilkdropCycleSource {
+  return value === 'liked' ? 'liked' : 'all'
 }
 
 export const DEFAULT_MILKDROP_CYCLE_SECONDS = 30
@@ -138,6 +105,10 @@ export const MILKDROP_BLEND_SECONDS = 2.7
 export const MILKDROP_PRESETS: readonly MilkdropPresetMeta[] = ${JSON.stringify(catalogItems, null, 2)} as const
 
 const presetById = new Map<string, MilkdropPresetMeta>(MILKDROP_PRESETS.map(preset => [preset.id, preset]))
+
+export function milkdropPresetById(id: string): MilkdropPresetMeta | undefined {
+  return presetById.get(id)
+}
 
 export function milkdropPreset(value: unknown): MilkdropPresetMeta {
   if (typeof value === 'string') {
@@ -149,21 +120,83 @@ export function milkdropPreset(value: unknown): MilkdropPresetMeta {
   return MILKDROP_PRESETS[0]!
 }
 
-export function nextMilkdropPreset(currentId: string, step = 1): MilkdropPresetMeta {
-  const current = milkdropPreset(currentId)
-  const count = MILKDROP_PRESETS.length
-  const nextIndex = ((current.index + step) % count + count) % count
-  return MILKDROP_PRESETS[nextIndex]!
+/** Valid liked MilkDrop presets in catalog order, dropping unknown or duplicate IDs. */
+export function likedMilkdropPresets(likedIds: readonly string[] | undefined): MilkdropPresetMeta[] {
+  if (!likedIds?.length) return []
+  const likedSet = new Set(likedIds)
+  return MILKDROP_PRESETS.filter(preset => likedSet.has(preset.id))
 }
 
-export function randomMilkdropPreset(excludeId?: string, rng: () => number = Math.random): MilkdropPresetMeta {
-  const count = MILKDROP_PRESETS.length
-  if (count <= 1) return MILKDROP_PRESETS[0]!
-  const excluded = excludeId ? presetById.get(excludeId)?.index : undefined
-  const span = excluded === undefined ? count : count - 1
+/** Active cycling pool: liked presets when selected and non-empty, otherwise all presets. */
+export function milkdropPresetPool(source: MilkdropCycleSource, likedIds?: readonly string[]): readonly MilkdropPresetMeta[] {
+  if (source === 'liked') {
+    const liked = likedMilkdropPresets(likedIds)
+    if (liked.length > 0) return liked
+  }
+  return MILKDROP_PRESETS
+}
+
+/** Returns a new deduplicated list of valid liked preset IDs with \`presetId\` toggled. */
+export function toggleLikedMilkdropPreset(likedIds: readonly string[] | undefined, presetId: string): string[] {
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const id of likedIds ?? []) {
+    if (!presetById.has(id) || seen.has(id)) continue
+    seen.add(id)
+    normalized.push(id)
+  }
+  if (!presetById.has(presetId)) return normalized
+  if (seen.has(presetId)) return normalized.filter(id => id !== presetId)
+  return [...normalized, presetId]
+}
+
+export function nextMilkdropPreset(
+  currentId: string,
+  step = 1,
+  pool: readonly MilkdropPresetMeta[] = MILKDROP_PRESETS,
+): MilkdropPresetMeta {
+  const activePool = pool.length > 0 ? pool : MILKDROP_PRESETS
+  const count = activePool.length
+  const currentIndex = activePool.findIndex(preset => preset.id === currentId)
+  if (currentIndex === -1) {
+    if (step < 0) {
+      const fromEnd = ((count + step) % count + count) % count
+      return activePool[fromEnd]!
+    }
+    const fromStart = step > 0 ? (step - 1) % count : 0
+    return activePool[fromStart]!
+  }
+  const nextIndex = ((currentIndex + step) % count + count) % count
+  return activePool[nextIndex]!
+}
+
+export function randomMilkdropPreset(
+  excludeId?: string,
+  rng: () => number = Math.random,
+  pool: readonly MilkdropPresetMeta[] = MILKDROP_PRESETS,
+): MilkdropPresetMeta {
+  const activePool = pool.length > 0 ? pool : MILKDROP_PRESETS
+  const count = activePool.length
+  if (count <= 1) return activePool[0]!
+  const excluded = excludeId ? activePool.findIndex(preset => preset.id === excludeId) : -1
+  const span = excluded === -1 ? count : count - 1
   const raw = Math.floor(Math.max(0, Math.min(0.999999999, rng())) * span)
-  const index = excluded !== undefined && raw >= excluded ? raw + 1 : raw
-  return MILKDROP_PRESETS[index]!
+  const index = excluded !== -1 && raw >= excluded ? raw + 1 : raw
+  return activePool[index]!
+}
+
+export function cycleMilkdropPreset(
+  currentId: string,
+  options: {
+    source?: MilkdropCycleSource
+    likedIds?: readonly string[]
+    randomize?: boolean
+    rng?: () => number
+  } = {},
+): MilkdropPresetMeta {
+  const pool = milkdropPresetPool(options.source ?? 'all', options.likedIds)
+  if (options.randomize) return randomMilkdropPreset(currentId, options.rng, pool)
+  return nextMilkdropPreset(currentId, 1, pool)
 }
 `
 

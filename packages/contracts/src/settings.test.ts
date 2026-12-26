@@ -33,6 +33,27 @@ describe('settings patches', () => {
     expect(mostPlayedWindowDays('all')).toBeNull()
   })
 
+  it('defaults likedMilkdropPresets to empty, preserves exact IDs, deduplicates and validates patches', () => {
+    expect(UserSettings.parse({}).likedMilkdropPresets).toEqual([])
+    const trailingSpaceId = 'Flexi - truly soft piece of software - this is generic texturing (Jelly) '
+    expect(UserSettings.parse({
+      likedMilkdropPresets: [trailingSpaceId, 'martin - glass corridor', trailingSpaceId, '', '   ', 42],
+    }).likedMilkdropPresets).toEqual([trailingSpaceId, 'martin - glass corridor'])
+    expect(UserSettings.parse({ likedMilkdropPresets: 'garbage' }).likedMilkdropPresets).toEqual([])
+
+    expect(UpdateUserSettings.parse({
+      likedMilkdropPresets: [trailingSpaceId, 'martin - glass corridor', trailingSpaceId],
+    })).toEqual({
+      likedMilkdropPresets: [trailingSpaceId, 'martin - glass corridor'],
+    })
+    expect(UpdateUserSettings.safeParse({ likedMilkdropPresets: [''] }).success).toBe(false)
+    expect(UpdateUserSettings.safeParse({ likedMilkdropPresets: ['   '] }).success).toBe(false)
+    expect(UpdateUserSettings.safeParse({ likedMilkdropPresets: ['x'.repeat(241)] }).success).toBe(false)
+    expect(UpdateUserSettings.safeParse({
+      likedMilkdropPresets: Array.from({ length: 501 }, (_, i) => `preset-${i}`),
+    }).success).toBe(false)
+  })
+
   it('can change every stored setting except profiles with dedicated routes', () => {
     const derived = new Set(['listenBrainzTokenSet', 'acoustIdKeySet', 'fanartKeySet', 'lastFmKeySet', 'ssoClientSecretSet', 'ssoCallbackUrl'])
     const patchable = Object.keys(UpdateServerSettings.shape)

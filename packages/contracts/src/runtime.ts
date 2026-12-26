@@ -131,6 +131,25 @@ export const SYNC_TRACKS_LIMIT = 1000
 
 /** Most filters in one parametric equalizer profile. */
 export const MAX_PARAMETRIC_FILTERS = 20
+/** Most MilkDrop visualizer presets one user may like. */
+export const MAX_LIKED_MILKDROP_PRESETS = 500
+/** Maximum byte/character length of a MilkDrop preset identifier. */
+export const MILKDROP_PRESET_ID_MAX_LENGTH = 240
+
+/** Normalizes stored liked MilkDrop preset IDs: unique non-blank strings within the cap. */
+export function normalizeLikedMilkdropPresets(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length === 0 || item.length > MILKDROP_PRESET_ID_MAX_LENGTH || item.trim().length === 0) continue
+    if (seen.has(item)) continue
+    seen.add(item)
+    result.push(item)
+    if (result.length >= MAX_LIKED_MILKDROP_PRESETS) break
+  }
+  return result
+}
 
 export const HISTORY_IMPORT_MAX_BYTES = 128 * 1024 ** 2
 

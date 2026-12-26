@@ -1,4 +1,4 @@
-import { MILKDROP_PRESETS, milkdropPreset, VISUALIZER_MODES, visualizerMode } from '@squirmy/client-core';
+import { MILKDROP_PRESETS, milkdropPreset, milkdropPresetById, VISUALIZER_MODES, visualizerMode } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { useRouter, type Href } from 'expo-router';
 import { memo } from 'react';
@@ -38,13 +38,14 @@ type DisplayProps = {
   visualizer: ReturnType<typeof useNowPlayingView>;
 };
 
-const featured = MILKDROP_PRESETS.filter(preset => preset.featured);
+const presetActionPrefix = 'preset:';
 
 // UIKit places this button by its original 'liquid' identifier.
 function visualizerButton(display: DisplayProps['visualizer']): PlayerItem {
-  const { backdrop, mode, presetId, autoCycle } = display;
+  const { backdrop, mode, presetId, autoCycle, cycleSource, randomize, likedPresets } = display;
   const active = backdrop && mode === 'milkdrop';
   const preset = milkdropPreset(presetId);
+  const currentLiked = display.isLiked(preset.id);
   const actions: PlayerItem['actions'] = [
     { id: 'mode', title: '', inline: true, children: [
       { id: 'off', title: 'Off', checked: !backdrop },
@@ -56,15 +57,33 @@ function visualizerButton(display: DisplayProps['visualizer']): PlayerItem {
   ];
   if (active) {
     actions.push(
-      { id: 'presets', image: 'square.grid.2x2', title: 'Presets',
-        children: featured.map(item => ({
-          id: item.id, title: item.name, subtitle: item.author, checked: item.id === presetId,
+      { id: 'like', image: currentLiked ? 'heart.fill' : 'heart',
+        title: currentLiked ? 'Unlike preset' : 'Like preset', subtitle: preset.name },
+      ...(likedPresets.length > 0 ? [{
+        id: 'liked-presets', image: 'heart.fill', title: `Liked presets (${likedPresets.length})`,
+        children: likedPresets.map(item => ({
+          id: `${presetActionPrefix}${item.id}`, title: item.name, subtitle: item.author, checked: item.id === presetId,
+        })),
+      }] : []),
+      { id: 'all-presets', image: 'square.grid.2x2', title: 'All presets',
+        children: MILKDROP_PRESETS.map(item => ({
+          id: `${presetActionPrefix}${item.id}`, title: item.name, subtitle: item.author, checked: item.id === presetId,
         })) },
       { id: 'cycle', title: '', inline: true, children: [
         { id: 'next', image: 'forward.fill', title: 'Next preset' },
         { id: 'previous', image: 'backward.fill', title: 'Previous preset' },
         { id: 'random', image: 'shuffle', title: 'Random preset' },
         { id: 'auto', image: 'timer', title: 'Auto-cycle', checked: autoCycle },
+        { id: 'cycle-source', image: 'repeat', title: 'Cycle',
+          subtitle: cycleSource === 'liked' && likedPresets.length > 0 ? 'Liked' : 'All',
+          children: [
+            { id: 'source:all', title: 'All presets', checked: cycleSource === 'all' },
+            { id: 'source:liked', title: 'Liked presets',
+              subtitle: likedPresets.length > 0 ? `${likedPresets.length} liked` : 'Like a preset first',
+              checked: cycleSource === 'liked',
+              disabled: likedPresets.length === 0 && cycleSource !== 'liked' },
+          ] },
+        { id: 'randomize', image: 'shuffle', title: 'Randomize', checked: randomize },
       ] },
     );
   }
@@ -78,11 +97,19 @@ function chooseVisualizer(action: string, display: DisplayProps['visualizer']) {
       if (display.backdrop) display.toggleLiquid();
       return;
     case 'liquid': case 'milkdrop': return display.setMode(action);
+    case 'like': return display.toggleLiked(display.presetId);
     case 'next': return display.nextPreset();
     case 'previous': return display.prevPreset();
     case 'random': return display.randomPreset();
     case 'auto': return display.toggleAutoCycle();
-    default: if (featured.some(preset => preset.id === action)) display.selectPreset(action);
+    case 'randomize': return display.toggleRandomize();
+    case 'source:all': return display.setCycleSource('all');
+    case 'source:liked': return display.setCycleSource('liked');
+    default:
+      if (action.startsWith(presetActionPrefix)) {
+        const id = action.slice(presetActionPrefix.length);
+        if (milkdropPresetById(id)) display.selectPreset(id);
+      }
   }
 }
 

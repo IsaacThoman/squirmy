@@ -50,7 +50,7 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 In **Now Playing**, click the waveform or press **V** to toggle the visualizer (**Liquid** by default). Open the adjacent visualizer button to switch between **Liquid** and **MilkDrop**:
 
 - **Liquid** uses colors from the album artwork and moves with the bass and percussion.
-- **MilkDrop** runs 100 classic MilkDrop presets (powered by Butterchurn in WebGL 2) with smooth crossfades, a searchable **Featured** / **All** preset browser, previous/next/random controls, and configurable **Auto-cycle** (15 s – 2 min). While MilkDrop is active, press **`[` / `,`** or **`]` / `.`** to step through presets and **`R`** for a random preset.
+- **MilkDrop** runs 100 classic MilkDrop presets (powered by Butterchurn in WebGL 2) with smooth crossfades, synced **Liked** presets alongside a searchable **All** preset browser, previous/next/random controls, and configurable **Auto-cycle** (15 s – 2 min) over either **All** or **Liked** presets in order or with **Randomize** turned on. While MilkDrop is active, press **`[` / `,`** or **`]` / `.`** to step through presets and **`R`** for a random preset.
 
 Use the separate image button to choose **Centered**, **Compact** beside the song title, or **Hidden** with either background. Artwork starts centered on the standard background and hidden on a visualizer. Once you choose a layout, it stays in place when you switch backgrounds.
 

@@ -1,5 +1,6 @@
 import {
-  DEFAULT_MILKDROP_CYCLE_SECONDS, milkdropPreset, visualizerMode, type VisualizerModeId,
+  DEFAULT_MILKDROP_CYCLE_SECONDS, milkdropCycleSource, milkdropPreset, visualizerMode,
+  type MilkdropCycleSource, type VisualizerModeId,
 } from '@squirmy/client-core';
 import { useSyncExternalStore } from 'react';
 import { accountItem } from '../data/accountStorage';
@@ -12,6 +13,8 @@ type Settings = {
   presetId: string;
   autoCycle: boolean;
   cycleSeconds: number;
+  cycleSource: MilkdropCycleSource;
+  randomize: boolean;
 };
 const item = accountItem<Partial<Settings>>('visualizer', 'device');
 const listeners = new Set<() => void>();
@@ -33,6 +36,8 @@ function normalize(saved: Partial<Settings> | null): Settings {
     autoCycle: saved?.autoCycle !== false,
     cycleSeconds: saved?.cycleSeconds && [15, 30, 60, 120].includes(saved.cycleSeconds)
       ? saved.cycleSeconds : DEFAULT_MILKDROP_CYCLE_SECONDS,
+    cycleSource: milkdropCycleSource(saved?.cycleSource),
+    randomize: saved?.randomize === true,
   };
 }
 
@@ -59,6 +64,8 @@ export function setVisualizerSettings(patch: Partial<Settings>) {
   if (next.presetId !== milkdropPreset(0).id) stored.presetId = next.presetId;
   if (!next.autoCycle) stored.autoCycle = false;
   if (next.cycleSeconds !== DEFAULT_MILKDROP_CYCLE_SECONDS) stored.cycleSeconds = next.cycleSeconds;
+  if (next.cycleSource !== 'all') stored.cycleSource = next.cycleSource;
+  if (next.randomize) stored.randomize = true;
   item.writeAsync(stored);
   for (const listener of listeners) listener();
 }
