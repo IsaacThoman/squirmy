@@ -136,20 +136,22 @@ struct MenuEntry: Decodable {
   let label: String?
 }
 
-struct CoverSpec: Decodable, Equatable {
-  /** Resolved by JavaScript: the server's rendition, or a cover kept with a download. */
-  let uri: String
-  /** expo-image's cache key for the same source, so both share `SDImageCache.shared`. */
-  let key: String?
-  let thumbhash: String?
-}
-
 struct HeartSpec: Decodable, Equatable {
   let icon: String
   let label: String
   let selected: Bool
   /** `accent` (saved), `danger` (a failure) or `text`. */
   let tone: String?
+  /** A guest in a read-only library can see the saved state but cannot change it. */
+  var disabled: Bool? = nil
+
+  @MainActor
+  func apply(to button: UIControl) {
+    button.isEnabled = disabled != true
+    button.accessibilityLabel = label
+    button.accessibilityTraits = selected ? [.button, .selected] : .button
+    if disabled == true { button.accessibilityTraits.insert(.notEnabled) }
+  }
 }
 
 struct ToggleSpec: Decodable, Equatable {
@@ -189,7 +191,7 @@ struct ItemContent: Decodable, Equatable {
   var cover: CoverSpec?
   /** What VoiceOver reads for the row's button. */
   var label: String?
-  /** The row has a ⋯ menu, whose entries JavaScript gives when it opens. */
+  /** The row has a menu. Song rows default to showing one, queue rows opt in. */
   var menu: Bool?
   var menuLabel: String?
   /** VoiceOver's custom actions; each is chosen as a menu entry of that id. */

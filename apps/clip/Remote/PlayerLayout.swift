@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 #if SWIFT_PACKAGE
 import SquirmyKit
@@ -16,10 +17,14 @@ struct JamPlayerLayout {
   let paneWidth: CGFloat
   let metadata: CGFloat
   let titleLines: Int
+  let creditLines: Int
 
-  init(width: CGFloat, height: CGFloat, tablet: Bool, fontScale: CGFloat) {
-    self.tablet = tablet
-    large = tablet && width >= 700
+  init(width: CGFloat, height: CGFloat, tablet pad: Bool, fontScale: CGFloat, deckHeight: CGFloat? = nil) {
+    let minimum = (320 + 70 * min(1, max(0, fontScale - 1))).rounded()
+    paneWidth = height >= 480 && width >= 400 + minimum
+      ? min(680, width - 400, max(minimum, (width * 0.46).rounded())) : 0
+    tablet = pad || paneWidth > 0
+    large = pad && width >= 700
     compact = height < 750 || (tablet && !large)
     let effectiveHeight = tablet ? (large ? 852 : 667) : height
     let t = max(0, min(1, (effectiveHeight - 667) / 185))
@@ -30,22 +35,26 @@ struct JamPlayerLayout {
     buttonsTop = between(8, 22)
     buttonsBottom = between(8, 32)
     footerTop = between(4, 12)
-    let minimum = (320 + 70 * min(1, max(0, fontScale - 1))).rounded()
-    paneWidth = tablet && height >= 480 && width >= 400 + minimum
-      ? min(680, width - 400, max(minimum, (width * 0.46).rounded())) : 0
     titleLines = fontScale > 1.5 ? 3 : fontScale >= 1.2 ? 2 : 1
     let lineHeight: CGFloat = large ? 34 : 25
-    let lines = tablet ? titleLines + min(titleLines, 2) : titleLines + 2
-    metadata = (lineHeight * CGFloat(lines) * min(fontScale, titleLines == 3 ? 2 : 1.3) + 1).rounded(.up)
+    let scale = min(fontScale, titleLines == 3 ? 2 : 1.3)
+    let fitsThirdLine = (deckHeight ?? 0) - artworkGap >= ceil(6 * lineHeight * scale + 1) + 144
+    creditLines = tablet ? min(titleLines, 2) : titleLines == 3 && fitsThirdLine ? 3 : 2
+    metadata = ceil(lineHeight * CGFloat(titleLines + creditLines) * scale + 1)
   }
 
   func artworkSize(in area: CGSize) -> CGFloat {
     let limit = min(area.width - 48, tablet ? 900 : 440)
-    return max(1, min(limit, max(96, area.height - metadata - artworkGap)))
+    let height = area.height - metadata - artworkGap
+    return max(1, min(limit, tablet ? height : max(96, height)))
   }
 
   /// The resting cover recedes without moving the metadata or controls.
   static let pausedScale: CGFloat = 0.8
+
+  static func dismisses(distance: CGFloat, velocity: CGFloat) -> Bool {
+    velocity > -300 && (distance > 88 || velocity > 760)
+  }
 
   /// Match the thresholds in skipSwipe.ts, including a cancelled flick.
   static func skips(distance: CGFloat, velocity: CGFloat) -> Bool {
@@ -127,5 +136,177 @@ struct JamQueueDestination: Equatable {
     guard parts.indices.contains(section + direction) else { return nil }
     let adjacent = parts[section + direction]
     return Self(list: adjacent, index: down ? 0 : adjacent.entries(in: queue).count)
+  }
+}
+
+/// The album, artist and playlist viewer uses the page's insets, including
+/// the mini-player. Match mobile/src/library/artworkZoom.ts.
+struct JamArtworkLayout {
+  let frame: CGRect
+
+  init(size: CGSize, top: CGFloat, bottom: CGFloat) {
+    let room = size.height - top - bottom
+    let caption: CGFloat = 64
+    let side = floor(max(120, min(size.width - 40, room - 128 - caption, 760)))
+    frame = CGRect(x: (size.width - side) / 2, y: top + (room - side - caption) / 2, width: side, height: side)
+  }
+
+  /// A playlist with fewer than four unique covers shows the first on its own.
+  static func covers(_ artwork: Artwork?, alternatives: [Artwork]) -> [Artwork] {
+    var seen = Set<String>()
+    var covers = [Artwork]()
+    for item in alternatives where seen.insert(item.id).inserted {
+      covers.append(item)
+      if covers.count == 4 { return covers }
+    }
+    return (covers.first ?? artwork).map { [$0] } ?? []
+  }
+}
+
+/// Measure the fingers in the stationary viewer. A third finger suspends
+/// movement until the remaining pair establishes a new midpoint.
+struct JamArtworkContact {
+  let point: CGPoint
+  let span: CGFloat
+
+  init?(_ touches: [CGPoint]) {
+    guard let first = touches.first, touches.count <= 2 else { return nil }
+    if touches.count == 1 {
+      point = first
+      span = 0
+    } else {
+      let second = touches[1]
+      point = CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
+      span = max(16, hypot(first.x - second.x, first.y - second.y))
+    }
+  }
+}
+
+struct JamArtworkTransform: Equatable {
+  var scale: CGFloat = 1
+  var x: CGFloat = 0
+  var y: CGFloat = 0
+
+  static let fit = JamArtworkTransform()
+  var zoomed: Bool { scale > 1.01 }
+
+  func doubleTap(at point: CGPoint, in frame: CGRect) -> Self {
+    zoomed ? .fit : Self(scale: 2.5, x: (frame.midX - point.x) * 1.5, y: (frame.midY - point.y) * 1.5)
+  }
+
+  func moving(from: JamArtworkContact, to: JamArtworkContact, in frame: CGRect) -> Self {
+    if from.span == 0 {
+      guard scale != 1 else { return self }
+      // From outside the picture a finger can pull an edge back into reach,
+      // but cannot push it farther away.
+      func pan(_ offset: CGFloat, _ start: CGFloat, _ end: CGFloat) -> CGFloat {
+        let half = frame.width * scale / 2
+        if start > offset + half && end < start || start < offset - half && end > start { return offset }
+        return offset + end - start
+      }
+      return Self(scale: scale,
+                  x: pan(x, from.point.x - frame.midX, to.point.x - frame.midX),
+                  y: pan(y, from.point.y - frame.midY, to.point.y - frame.midY))
+    }
+    // Preserve the detail beneath the fingers as their midpoint moves. Clamp
+    // the scale at each step so reversing at maximum zoom responds immediately.
+    let next = max(1, min(5, scale * to.span / from.span))
+    return Self(scale: next,
+                x: to.point.x - frame.midX - (from.point.x - frame.midX - x) * next / scale,
+                y: to.point.y - frame.midY - (from.point.y - frame.midY - y) * next / scale)
+  }
+
+  /// While pinching, any corner can move freely. On release the nearest edge
+  /// must still reach the center of the viewer.
+  func resting(in frame: CGRect) -> Self {
+    guard zoomed else { return .fit }
+    let half = frame.width * scale / 2
+    return Self(scale: scale, x: min(half, max(-half, x)), y: min(half, max(-half, y)))
+  }
+
+  func startsDismissal(from: JamArtworkContact, to: JamArtworkContact) -> Bool {
+    scale == 1 && from.span == 0 && to.span == 0 && to.point.y - from.point.y > abs(to.point.x - from.point.x)
+  }
+
+  static func dismisses(distance: CGFloat, elapsed: TimeInterval) -> Bool {
+    distance >= 88 || (distance >= 28 && distance > 760 * elapsed)
+  }
+}
+
+/// The session sends the context in play order, including shuffle. Previous
+/// songs and the order of a new repeat-all cycle are private to the host.
+struct JamSkipEntries {
+  struct Target: Equatable {
+    let current: String?
+    let next: String?
+    let canAdvance: Bool
+  }
+
+  let target: Target
+  let next: QueueEntry?
+  let ahead: QueueEntry?
+
+  init(_ live: JamSnapshot) {
+    let current = live.state.current?.id
+    let repeatAll = live.state.repeat == .all
+    var preview = [QueueEntry]()
+    if current != nil, let queue = live.queue {
+      lists: for list in live.visibleLists {
+        if list == .autoplayQueue && repeatAll { break }
+        for entry in list.entries(in: queue) where entry.isPlayable {
+          preview.append(entry)
+          if preview.count == 2 { break lists }
+        }
+      }
+    }
+    next = preview.first
+    ahead = preview.dropFirst().first
+    target = Target(current: current, next: next?.id, canAdvance: current != nil && (next != nil || repeatAll))
+  }
+}
+
+/// Axis ownership, rubber band and release timing follow SwipeStrip and
+/// skipSwipe.ts. An opaque destination still accepts the skip command.
+struct JamSkipDrag {
+  enum Axis { case pending, horizontal, opening, rejected }
+  enum Action { case next, previous, open }
+
+  let target: JamSkipEntries.Target
+  let mini: Bool
+  private(set) var axis = Axis.pending
+
+  mutating func move(_ travel: CGSize) {
+    guard axis == .pending else { return }
+    let x = abs(travel.width)
+    if mini && travel.height < -8 && x <= 16 {
+      axis = .opening
+    } else if abs(travel.height) > (mini ? 10 : 12) {
+      axis = .rejected
+    } else if x > (mini ? 12 : 14) {
+      axis = .horizontal
+    }
+  }
+
+  func release(_ travel: CGSize, velocity: CGSize) -> Action? {
+    if axis == .opening {
+      return velocity.height < 300 && (-travel.height >= 60 || velocity.height <= -500) ? .open : nil
+    }
+    // The full player simultaneously recognises downward dismissals. A drag
+    // that turns into one must never send a skip on its way out.
+    guard axis == .horizontal, target.current != nil, mini || travel.height <= abs(travel.width),
+          JamPlayerLayout.skips(distance: travel.width, velocity: velocity.width) else { return nil }
+    if travel.width > 0 { return .previous }
+    return target.canAdvance ? .next : nil
+  }
+
+  func offset(_ distance: CGFloat, width: CGFloat) -> CGFloat {
+    guard axis == .horizontal, target.current != nil, width > 0 else { return 0 }
+    if distance < 0, target.next != nil { return max(-width, distance) }
+    let amount = 36 * (1 - 1 / (abs(distance) * 0.55 / 36 + 1))
+    return distance < 0 ? -amount : amount
+  }
+
+  static func duration(remaining: CGFloat, velocity: CGFloat) -> TimeInterval {
+    min(0.26, max(0.14, abs(remaining) / max(abs(velocity), 900) * 1.5))
   }
 }

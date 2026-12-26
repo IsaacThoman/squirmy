@@ -1,5 +1,4 @@
 #if os(iOS)
-import SDWebImage
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
@@ -707,7 +706,7 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   private var size: CGFloat = 0
   private var colors: ListColors?
   private var category = UIContentSizeCategory.large
-  private var prefetches: [String: SDWebImageCombinedOperation] = [:]
+  private var prefetches: [String: ListArtworkOperation] = [:]
   /** The page's gutter, before the first tile and after the last. */
   static let gutter: CGFloat = 22
 
@@ -833,9 +832,9 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
     for indexPath in indexPaths where indexPath.item < tiles.count {
       for cover in tiles[indexPath.item].cover.covers ?? [] {
-        let key = Artwork.key(cover)
-        guard prefetches[key] == nil, Artwork.memoryImage(cover) == nil else { continue }
-        prefetches[key] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
+        let key = ListArtwork.key(cover)
+        guard prefetches[key] == nil, ListArtwork.memoryImage(cover) == nil else { continue }
+        prefetches[key] = ListArtwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
       }
     }
   }
@@ -843,7 +842,7 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
     for indexPath in indexPaths where indexPath.item < tiles.count {
       for cover in tiles[indexPath.item].cover.covers ?? [] {
-        prefetches.removeValue(forKey: Artwork.key(cover))?.cancel()
+        prefetches.removeValue(forKey: ListArtwork.key(cover))?.cancel()
       }
     }
   }

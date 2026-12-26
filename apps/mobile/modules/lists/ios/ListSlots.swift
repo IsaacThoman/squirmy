@@ -1,5 +1,4 @@
 #if os(iOS)
-import ExpoModulesCore
 import UIKit
 
 /** What a slot tells the list it belongs to. */
@@ -9,7 +8,7 @@ protocol ListSlotOwner: AnyObject {
 }
 
 /**
- * React Native content inside a native list (`ListSlot` in `modules/lists`): a page's header, a
+ * Content inside a native list (`ListSlot` in `modules/lists`, a hosted SwiftUI view in the guest): a page's header, a
  * heading of its own, a footer. React Native lays it out at the list's width (it is positioned
  * absolutely at the list's top) and its height says how much room the list leaves for it at the
  * start of the section whose `slot` names it. The list keeps it in a container of its own among
@@ -19,7 +18,7 @@ protocol ListSlotOwner: AnyObject {
  * An `overlay` slot is drawn over the list instead and does not scroll; with `reveal`, it fades
  * in as the list scrolls from the first offset to the second (a status bar's edge).
  */
-final class ListSlotView: ExpoView {
+final class ListSlotView: ListHostView {
   weak var owner: ListSlotOwner?
   var name = "" {
     didSet { if name != oldValue { owner?.slotDidResize(self) } }

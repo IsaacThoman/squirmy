@@ -45,173 +45,189 @@ private struct MiniContent: View {
   var body: some View {
     let track = client.currentSummary
     let title = track?.title ?? (live.state.current == nil ? "Not Playing" : "")
-    let detail = client.confirmation ?? track?.artistCredit
+    let status = client.confirmation ?? live.playbackStatus
+    let detail = status ?? track?.artistCredit
+    let twoLines = !compact && (status != nil || (live.state.current != nil && type <= .xLarge))
     HStack(spacing: 0) {
-      Button(action: expand) {
-        HStack(spacing: 9) {
+      JamSkipSurface(live: live, visible: visible, leading: cover, open: expand) { pages in
+        HStack(spacing: 0) {
           JamCover(artwork: track?.album?.artwork)
             .frame(width: cover, height: cover)
-          VStack(alignment: .leading, spacing: 0) {
-            if visible {
-              JamMarquee(text: title, font: .subheadline.weight(.semibold), mini: true)
-            } else {
-              Text(title).font(.subheadline.weight(.semibold))
+          VStack(alignment: .leading, spacing: 1) {
+            pages.sliding(headline(title).padding(.leading, 7)) {
+              headline(pages.next?.title, marquee: false).padding(.leading, 7)
             }
-            if let detail, !compact && (type <= .xLarge || client.confirmation != nil) {
-              Text(detail).font(.caption).foregroundStyle(Color.jamMuted)
+            if twoLines {
+              if status != nil || !pages.hasNext || detail == pages.next?.artistCredit {
+                subtitle(detail)
+              } else {
+                pages.sliding(subtitle(detail)) { subtitle(pages.next?.artistCredit) }
+              }
             }
           }
-          .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+          .dynamicTypeSize(...(compact || twoLines ? DynamicTypeSize.xLarge : .accessibility1))
           .frame(maxWidth: .infinity, alignment: .leading)
-          .modifier(JamSkipGesture())
-          .clipped()
         }
+        .frame(minHeight: 44)
         .lineLimit(1)
-        .padding(.trailing, 4)
-        .contentShape(Rectangle())
       }
-      .accessibilityLabel([title, detail].compactMap { $0 }.joined(separator: ", "))
-      .accessibilityHint("Show Now Playing")
-      .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { gesture in
-        if -gesture.translation.height > max(26, abs(gesture.translation.width)) { expand() }
-      })
+      .accessibilityLabel(["Open Now Playing", title, track?.artistCredit, status]
+        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
       if client.confirmation != nil, let undo = client.undoID {
         Button("Undo") { client.send(.undo(commandId: undo)) }
           .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
       } else if !compact {
         Button(action: session) {
-          Image(systemName: live.outputSymbol).font(.system(size: 14))
+          Image(systemName: live.outputSymbol).font(.system(size: 19))
             .foregroundStyle(Color.jamAccent)
-            .frame(width: 40, height: 44).contentShape(Rectangle())
+            .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Playback device: \(live.deviceName ?? "None")")
-        if let track { JamHeart(item: .track(track), size: 18) }
+        if let track { JamHeart(item: .track(track), size: 19) }
       }
-      JamPlayButton(live: live, size: compact ? 19 : 21, width: compact ? 40 : 44)
+      JamPlayButton(live: live, size: compact ? 19 : 21, width: 44)
         .disabled(live.state.current == nil && !live.canPlayQueue)
     }
-    .padding(.leading, compact ? 2 : 12)
-    .padding(.trailing, compact ? 0 : 6)
+    .padding(.leading, compact ? 10 : 12)
+    .padding(.trailing, 4)
     .buttonStyle(.plain)
     .foregroundStyle(Color.jamText)
   }
+
+  @ViewBuilder private func headline(_ title: String?, marquee: Bool = true) -> some View {
+    let text = title.flatMap { $0.isEmpty ? nil : $0 } ?? " "
+    let font = Font.subheadline.weight(.semibold)
+    if visible && marquee {
+      JamMarquee(text: text, font: font, mini: true)
+    } else {
+      Text(text).font(font).frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private func subtitle(_ text: String?) -> some View {
+    Text(text ?? " ").font(.caption)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.leading, 7)
+  }
 }
 
-/// The cover shelf comes from the shared player, never the host's private
-/// history. The same album only needs one tile, even for a whole release.
+/// The first shelf comes from the shared player. The guest does not have
+/// access to the listener's history or personal recommendations.
 struct JamHome: View {
   let live: JamSnapshot
   let session: () -> Void
   let expand: (JamPlayerPage) -> Void
   let browse: (JamPage?) -> Void
+  let homeRequest: Int
   @EnvironmentObject private var client: JamClient
   @EnvironmentObject private var trackStore: JamTrackStore
   @Environment(\.dynamicTypeSize) private var type
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+  @State private var mixes: [LibraryItem] = []
+  @State private var playlists: [LibraryItem] = []
+  private var source = JamListSource()
 
   private var upcoming: [QueueEntry] {
     guard let queue = live.queue else { return [] }
     return Array(live.visibleLists.flatMap { $0.entries(in: queue).prefix(6) }.prefix(6))
   }
 
-  private var albums: [AlbumRef] {
+  private var albums: [LibraryItem] {
     var seen = Set<String>()
-    return ([live.state.current].compactMap { $0 } + upcoming)
-      .compactMap { trackStore.summary($0)?.album }
-      .filter { seen.insert($0.id).inserted }
+    return ([live.state.current].compactMap { $0 } + upcoming).compactMap { entry in
+      guard let song = trackStore.summary(entry), let ref = song.album, seen.insert(ref.id).inserted else { return nil }
+      let album = AlbumSummary(id: ref.id, title: ref.title, artistCredit: song.artistCredit,
+                               artists: song.artists, artwork: ref.artwork)
+      return .album(album, playedAt: nil, pinned: false)
+    }
   }
 
   var body: some View {
     let next = upcoming
-    let shelf = albums
-    GeometryReader { area in
-      let columns = jamColumns(area.size.width, type)
-      let side = max(1, floor((area.size.width - 44 - 12 * CGFloat(columns - 1)) / CGFloat(columns)))
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          HStack {
-            Text("Home").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button(action: session) {
-              Text(String((client.name ?? "Guest").prefix(1)).uppercased())
-                .font(.headline).foregroundStyle(.white)
-                .frame(width: 36, height: 36).background(Color.jamMuted, in: Circle())
-                .frame(height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Listening with \(live.hostName). Edit name and session")
-          }
-          .padding(.top, 14).padding(.bottom, 25)
-          if !shelf.isEmpty {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .topLeading), count: columns),
-                      alignment: .leading, spacing: 18) {
-              ForEach(shelf) { album in
-                Button { browse(.album(album.id)) } label: {
-                  VStack(alignment: .leading, spacing: 6) {
-                    JamCover(artwork: album.artwork, size: 300, radius: 9).frame(width: side, height: side)
-                    Text(album.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                  }
-                  .frame(width: side, alignment: .leading)
-                  .contentShape(Rectangle())
-                }
-                .accessibilityHint("Go to Album")
-              }
-            }
-            .padding(.bottom, 44)
-          }
-          if !next.isEmpty {
-            HStack(alignment: .firstTextBaseline) {
-              Text("Up Next").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-              Spacer()
-              Button { expand(.queue) } label: {
-                HStack(spacing: 5) {
-                  Text("See All")
-                  Image(systemName: "chevron.right").imageScale(.small)
-                }
-                .font(.subheadline).foregroundStyle(Color.jamMuted).frame(minHeight: 44)
-              }
-              .accessibilityLabel("Show queue")
-            }
-            .padding(.bottom, 3)
-            ForEach(next) { entry in
-              let track = trackStore.summary(entry)
-              HStack(spacing: 0) {
-                Button { client.send(.playQueueEntry(entryId: entry.id)) } label: {
-                  HStack(spacing: 12) {
-                    JamCover(artwork: track?.album?.artwork).frame(width: 42, height: 42)
-                    VStack(alignment: .leading, spacing: 2) {
-                      Text(track?.title ?? "Loading…").font(.body)
-                      Text(track?.artistCredit ?? "").font(.subheadline).foregroundStyle(Color.jamMuted)
-                    }
-                    .lineLimit(type.isAccessibilitySize ? 2 : 1)
-                    Spacer(minLength: 0)
-                  }
-                  .frame(minHeight: 56)
-                  .contentShape(Rectangle())
-                }
-                .disabled(!entry.isPlayable || track?.playableInJam == false)
-                if let track { JamHeart(item: .track(track)).foregroundStyle(Color.jamMuted) }
-              }
-              .task(id: client.summaryRequest(entry)) { client.request(entry) }
-              if entry.id != next.last?.id { Divider().padding(.leading, 54) }
-            }
-          } else {
-            RemoteEmpty(title: "Listening with \(live.hostName)", symbol: "music.note",
-                        message: "Search for music to play on \(live.deviceName ?? "the host’s device").") {
-              Button("Search Music") { browse(nil) }.buttonStyle(.borderedProminent)
-            }
-          }
-        }
-        .padding(.horizontal, 22).padding(.bottom, 24)
-      }
-      .foregroundStyle(Color.jamText)
-      .buttonStyle(.plain)
+    JamTabPage { _, _ in
+      titleRow(inline: true)
+    } content: { width, row in
+      list(width: width, entries: next, row: row)
+    }
+    .task(id: next.map { client.summaryRequest($0) }) {
+      for entry in next { client.request(entry) }
+    }
+    .task(id: client.connected ? client.libraryRevision : nil) {
+      guard client.connected, live.allowLibraryEdits != nil else { return }
+      // One page of already-shared cards, with no detail fetch per album.
+      // A failed refresh preserves the current shelves and live queue.
+      guard let page = try? await client.api.library(.items, sort: .played, cursor: nil), !Task.isCancelled else { return }
+      var seen = Set<String>()
+      let unique = page.items.filter { seen.insert($0.id).inserted }
+      mixes = Array(unique.filter { if case .mix = $0 { true } else { false } }.prefix(12))
+      playlists = Array(unique.filter { if case .playlist = $0 { true } else { false } }.prefix(12))
     }
   }
-}
 
-func jamColumns(_ width: CGFloat, _ type: DynamicTypeSize) -> Int {
-  if type.isAccessibilitySize { return 1 }
-  if width < 360 || type >= .xxLarge { return 2 }
-  return max(3, Int(width / 162))
+  private func list(width: CGFloat, entries: [QueueEntry], row: JamTabRow?) -> some View {
+    let grid = JamBrowseLayout.recent(width: width, wrap: type >= .xxxLarge)
+    let rail = JamTileLayout.rail(JamBrowseLayout.rail(width: width, base: 146, accessibility: type.isAccessibilitySize))
+    let shelf = Array(albums.prefix(grid.recentLimit))
+    var list = JamListContent()
+    var slots = ["header": AnyView(header(row))]
+    list.addSection("header", slot: "header", kind: "tiles")
+    if !shelf.isEmpty {
+      list.addCollections(shelf, source: source, section: "recent", layout: .grid(grid, compact: true))
+    }
+    if live.allowLibraryEdits != nil && !mixes.isEmpty {
+      list.addTitle("Saved Mixes", section: "mixesTitle", top: shelf.isEmpty ? 0 : 26)
+      list.addCollections(mixes, source: source, section: "mixes", layout: rail, subtitle: { item in
+        if case .mix(let mix, _, _) = item, !mix.description.isEmpty { return mix.description }
+        return item.jamByline
+      })
+    }
+    if !entries.isEmpty {
+      list.addTitle("Up Next", section: "nextTitle", top: shelf.isEmpty && mixes.isEmpty ? 0 : 26, seeAll: { expand(.queue) })
+      let selection = JamSelection(tracks: entries.map(trackStore.preview), context: .init(type: .other, title: "Up Next"))
+      list.addShortSongs(selection, source: source, width: width, slots: &slots, section: "next",
+                         entryIDs: entries.map(\.id), separatorTrailing: 16)
+    } else {
+      list.addSection("empty", slot: "empty")
+      slots["empty"] = AnyView(RemoteEmpty(title: "Listening with \(live.hostName)", symbol: "music.note",
+                                           message: "Search for music to play on \(live.deviceName ?? "the host’s device").") {
+        Button("Search Music") { browse(nil) }.buttonStyle(.borderedProminent)
+      })
+    }
+    if live.allowLibraryEdits != nil && !playlists.isEmpty {
+      list.addTitle("Playlists", section: "playlistsTitle", top: 26)
+      list.addCollections(playlists, source: source, section: "playlists", layout: rail)
+    }
+    return JamNativeList(content: list, slots: slots, tabRow: row, homeRequest: homeRequest)
+  }
+
+  @ViewBuilder private func header(_ row: JamTabRow?) -> some View {
+    if let row {
+      Color.clear.frame(height: row.contentTop)
+    } else {
+      titleRow(inline: false)
+        .frame(minHeight: 48)
+        .padding(.horizontal, 22).padding(.top, 12).padding(.bottom, 19)
+    }
+  }
+
+  private func titleRow(inline: Bool) -> some View {
+    HStack {
+      Text("Home")
+        .font(.system(size: inline ? 34 : 34 * min(scale, 1.3), weight: .bold))
+        .foregroundStyle(Color.jamText)
+        .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 0)
+      Button(action: session) {
+        Text(String((client.name ?? "Guest").prefix(1)).uppercased())
+          .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+          .frame(width: 36, height: 36).background(Color.jamMuted, in: Circle())
+          .frame(width: 44, height: 44).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Listening with \(live.hostName). Edit name and session")
+      .padding(.trailing, -4)
+    }
+  }
 }
 
 struct JamSessionSheet: View {

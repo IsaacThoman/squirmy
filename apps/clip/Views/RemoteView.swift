@@ -126,6 +126,13 @@ struct RemoteEmpty<Actions: View>: View {
 
 private enum RemoteTab { case home, library, search }
 
+struct JamHideAccessory: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
 /// As in the phone app, the mini-player is a bottom accessory and the
 /// expanded player covers the tabs. Collapse it without discarding a search.
 private struct JamShell: View {
@@ -133,12 +140,19 @@ private struct JamShell: View {
   let close: (() -> Void)?
   @EnvironmentObject private var client: JamClient
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.horizontalSizeClass) private var horizontalSize
   @State private var selected: RemoteTab
-  @State private var paths: [RemoteTab: [JamPage]] = [:]
+  @State private var paths: [RemoteTab: [JamRoute]] = [:]
+  @State private var retaps: [RemoteTab: Int] = [:]
   @State private var expanded: Bool
   @State private var page: JamPlayerPage = .cover
   @State private var sessionOpen = false
-  @State private var miniFrame: CGRect = .zero
+  @State private var hideAccessory = false
+  // iOS 26 can lay out both the inline and expanded accessory as it installs
+  // the tab bar. Publishing each measurement back into the tab view makes it
+  // replace the accessory again. Only read the frame on a player transition.
+  private final class AccessoryFrame { var bounds: CGRect = .zero }
+  @State private var accessory = AccessoryFrame()
 
   init(live: JamSnapshot, close: (() -> Void)?) {
     self.live = live
@@ -155,15 +169,19 @@ private struct JamShell: View {
       ZStack {
         browser
           .environment(\.jamPlayerCovering, expanded)
+          .environment(\.jamWindowTop, window.safeAreaInsets.top)
+          .onPreferenceChange(JamHideAccessory.self) { hideAccessory = $0 }
           .allowsHitTesting(!expanded)
           .accessibilityHidden(expanded)
         if expanded {
           JamNowPlaying(live: live, insets: window.safeAreaInsets, page: $page,
                         collapse: { present(false) }, browse: browse, session: session)
             .ignoresSafeArea(.container)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
             .transition(reduceMotion ? .opacity : .modifier(
-              active: JamPanelTransition(progress: 0, mini: miniFrame),
-              identity: JamPanelTransition(progress: 1, mini: miniFrame)))
+              active: JamPanelTransition(progress: 0, mini: accessory.bounds),
+              identity: JamPanelTransition(progress: 1, mini: accessory.bounds)))
             .zIndex(1)
         }
       }
@@ -176,42 +194,63 @@ private struct JamShell: View {
         .tint(.primary)
     }
     .sheet(item: $client.playlistPicker) { picker in
-      JamPlaylistSheet(tracks: picker.tracks) { playlist in
+      JamPlaylistSheet(picker: picker) { playlist in
         selected = .library
-        paths[.library] = [.playlist(playlist.id)]
+        paths[.library] = [JamRoute(page: .playlist(playlist.id))]
         present(false)
       }
       .presentationDetents([.medium, .large])
       .presentationBackground(Color(uiColor: .systemGroupedBackground))
     }
-    .onChange(of: live.state.current?.id) { id in
+    .onChange(of: live.state.current?.id) { _, id in
       if id == nil && page == .lyrics { page = .cover }
       if id == nil && !live.canPlayQueue { present(false) }
     }
-    .onChange(of: client.confirmation) { message in
+    .onChange(of: client.confirmation) { _, message in
       if let message { UIAccessibility.post(notification: .announcement, argument: message) }
     }
   }
 
   @ViewBuilder private var browser: some View {
-    if #available(iOS 26, *) {
+    if #available(iOS 26.1, *) {
       tabs
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory { compact }
+        .tabViewBottomAccessory(isEnabled: !hideAccessory) { compact }
+    } else if #available(iOS 26, *) {
+      tabs
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory { if !hideAccessory { compact } }
     } else {
       tabs
     }
   }
 
+  // As in the installed app's useTabRetap, only a second tap at the
+  // selected tab's root focuses Search or scrolls the current list.
+  // Programmatic switches from the player and playlist picker bypass it.
+  private var tabSelection: Binding<RemoteTab> {
+    Binding(get: { selected }, set: { tab in
+      guard !expanded else { return }
+      if selected != tab {
+        selected = tab
+      } else if paths[tab]?.isEmpty == false {
+        paths[tab] = []
+      } else {
+        retaps[tab, default: 0] += 1
+      }
+    })
+  }
+
   @ViewBuilder private var tabs: some View {
     if #available(iOS 18, *) {
-      TabView(selection: $selected) {
+      TabView(selection: tabSelection) {
         Tab("Home", systemImage: "music.note.house", value: RemoteTab.home) { stack(.home) }
         Tab("Library", systemImage: "music.note.list", value: RemoteTab.library) { stack(.library) }
-        Tab(value: RemoteTab.search, role: .search) { stack(.search) }
+        Tab("Search", systemImage: "magnifyingglass", value: RemoteTab.search,
+            role: horizontalSize == .regular ? nil : .search) { stack(.search) }
       }
     } else {
-      TabView(selection: $selected) {
+      TabView(selection: tabSelection) {
         stack(.home).tabItem { Label("Home", systemImage: "music.note.house") }.tag(RemoteTab.home)
         stack(.library).tabItem { Label("Library", systemImage: "music.note.list") }.tag(RemoteTab.library)
         stack(.search).tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(RemoteTab.search)
@@ -220,33 +259,36 @@ private struct JamShell: View {
   }
 
   private func stack(_ tab: RemoteTab) -> some View {
-    NavigationStack(path: Binding(get: { paths[tab] ?? [] }, set: { paths[tab] = $0 })) {
+    let retap = retaps[tab, default: 0]
+    return NavigationStack(path: Binding(get: { paths[tab] ?? [] }, set: { paths[tab] = $0 })) {
       Group {
         switch tab {
-        case .home: JamHome(live: live, session: session, expand: { page = $0; present(true) }, browse: browse)
-        case .library: JamLibrary()
-        case .search: JamSearch()
+        case .home: JamHome(live: live, session: session, expand: { page = $0; present(true) }, browse: browse, homeRequest: retap)
+        case .library: JamLibrary(retap: retap)
+        case .search: JamSearch(focusRequest: retap)
         }
       }
       .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(for: JamPage.self) { page in
-        switch page {
-        case .album(let id): JamAlbum(id: id)
-        case .artist(let id): JamArtist(id: id)
-        case .liked: JamLibrarySongs(liked: true)
-        case .playlist(let id): JamPlaylistPage(id: id)
-        case .mix(let id): JamMixPage(id: id)
-        case .releases(let id, let key, let title): JamReleases(id: id, section: key, title: title)
+      .navigationDestination(for: JamRoute.self) { route in
+        route.destination { page in
+          switch page {
+          case .album(let id): JamAlbum(id: id, preview: route.preview)
+          case .artist(let id): JamArtist(id: id, preview: route.preview)
+          case .liked: JamLikedSongs()
+          case .playlist(let id): JamPlaylistPage(id: id, preview: route.preview)
+          case .mix(let id): JamMixPage(id: id, preview: route.preview)
+          case .releases(let id, let key, let title): JamReleases(id: id, section: key, title: title)
+          }
         }
       }
     }
-    .environment(\.openJamPage, { destination in paths[tab, default: []].append(destination) })
+    .environment(\.openJamRoute, { route in paths[tab, default: []].append(route) })
     .safeAreaInset(edge: .bottom, spacing: 0) { legacyCompact }
   }
 
   @ViewBuilder private var legacyCompact: some View {
     if #available(iOS 26, *) { EmptyView() }
-    else {
+    else if !hideAccessory {
       compact.frame(minHeight: 56).padding(.horizontal, 12)
         .background(.regularMaterial)
     }
@@ -254,18 +296,16 @@ private struct JamShell: View {
 
   private var compact: some View {
     JamMiniPlayer(live: live, visible: !expanded, session: session, expand: { present(true) })
-      .background {
-        GeometryReader { item in
-          Color.clear
-            .onAppear { miniFrame = item.frame(in: .global) }
-            .onChange(of: item.frame(in: .global)) { miniFrame = $0 }
-        }
+      // Match the cap in tabChrome.ts and the phone's native tab accessory.
+      .frame(maxWidth: 600)
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+        if !frame.isEmpty { accessory.bounds = frame }
       }
   }
 
   private func browse(_ destination: JamPage?) {
     if let destination {
-      if paths[selected]?.last != destination { paths[selected, default: []].append(destination) }
+      if paths[selected]?.last?.page != destination { paths[selected, default: []].append(JamRoute(page: destination)) }
     } else {
       paths[.search] = []
       selected = .search

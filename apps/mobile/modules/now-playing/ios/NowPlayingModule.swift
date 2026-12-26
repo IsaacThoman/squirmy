@@ -135,8 +135,8 @@ public class NowPlayingModule: Module {
       Prop("held") { (view: SliderBarView, held: Double) in
         view.held = held < 0 ? nil : Float(min(1, max(0, held)))
       }
-      Prop("clock") { (view: SliderBarView, clock: PlaybackClock?) in
-        view.clock = clock
+      Prop("clock") { (view: SliderBarView, clock: PlaybackClockProp?) in
+        view.clock = clock?.clock
       }
       Prop("running") { (view: SliderBarView, running: Bool?) in
         view.running = running ?? true

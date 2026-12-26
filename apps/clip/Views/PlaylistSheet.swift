@@ -13,6 +13,13 @@ struct JamPlaylistSheet: View {
   @State private var error: String?
   @FocusState private var naming: Bool
 
+  init(picker: JamPlaylistPicker, open: @escaping (JamPlaylist) -> Void) {
+    tracks = picker.tracks
+    self.open = open
+    _creating = State(initialValue: picker.newName != nil)
+    _name = State(initialValue: picker.newName ?? "")
+  }
+
   private var newList: Bool { creating || tracks.isEmpty }
   private var clean: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 

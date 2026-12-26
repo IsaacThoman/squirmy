@@ -26,14 +26,14 @@ struct JamMarquee: View {
         GeometryReader { geometry in
           let width = geometry.size.width
           let scrolls = length > width && !reduceMotion && scene == .active
-          let fade = min(width * 0.4, mini ? 9 : 16)
+          let fade = min(width * 0.4, mini ? 7 : 16)
           HStack(spacing: 32) {
             line.fixedSize()
               .background {
                 GeometryReader { measure in
                   Color.clear
                     .onAppear { length = measure.size.width }
-                    .onChange(of: measure.size.width) { length = $0 }
+                    .onChange(of: measure.size.width) { length = measure.size.width }
                 }
               }
             if scrolls { line.fixedSize() }
@@ -69,55 +69,158 @@ struct JamMarquee: View {
   }
 }
 
-/// Skip from the cover or the mini-player. A vertical pull remains a dismissal.
-struct JamSkipGesture: ViewModifier {
-  @EnvironmentObject private var client: JamClient
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @GestureState private var drag: CGFloat = 0
+/// Only the cover in Now Playing and the changing lines in the mini-player
+/// travel. Measure each page inside the clip so that resizing the tab accessory
+/// never exposes a neighbouring title, even before the gesture's width updates.
+struct JamSkipPages {
+  let hasNext: Bool
+  let next: TrackSummary?
+  let offset: CGFloat
+  let opacity: Double
 
-  func body(content: Content) -> some View {
-    content
-      .offset(x: reduceMotion ? 0 : drag)
-      .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.85), value: drag == 0)
-      .simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
-        .updating($drag) { move, delta, _ in
-          if abs(move.translation.width) > abs(move.translation.height) { delta = move.translation.width }
+  func sliding<Current: View, Neighbor: View>(_ current: Current, @ViewBuilder neighbor: () -> Neighbor) -> some View {
+    let page = neighbor()
+    return current
+      .overlay {
+        if hasNext {
+          GeometryReader { area in
+            page.frame(width: area.size.width, height: area.size.height, alignment: .leading)
+              .offset(x: area.size.width)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
         }
-        .onEnded { move in
-          let x = move.translation.width
-          guard abs(x) > abs(move.translation.height), client.connected else { return }
-          let velocity: CGFloat
-          if #available(iOS 17.0, *) { velocity = move.velocity.width }
-          else { velocity = (move.predictedEndTranslation.width - x) * 2 }
-          guard JamPlayerLayout.skips(distance: x, velocity: velocity) else { return }
-          UISelectionFeedbackGenerator().selectionChanged()
-          client.send(x < 0 ? .next : .previous())
-        })
+      }
+      .offset(x: offset)
+      .opacity(opacity)
+      .clipped()
   }
 }
 
-/// The phone uses its synthetic levels for a remote output. Draw that same
-/// six-bar indicator without loading a player, meter or audio session.
-struct JamPlayingBars: View {
-  let playing: Bool
-  @Environment(\.jamPlayerCovering) private var covered
+/// A release slides to the real queue entry, then asks the host to play it.
+/// If another participant beats us to it, discard the gesture before dispatch.
+struct JamSkipSurface<Content: View>: View {
+  let live: JamSnapshot
+  var visible = true
+  var leading: CGFloat = 0
+  var imageSize = 160
+  var open: (() -> Void)?
+  @ViewBuilder let content: (JamSkipPages) -> Content
+
+  @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var tracks: JamTrackStore
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.scenePhase) private var scene
+  @GestureState private var touching = false
+  @State private var drag: JamSkipDrag?
+  @State private var pending: Slide?
+  @State private var width: CGFloat = 0
+  @State private var offset: CGFloat = 0
+  @State private var fade = 1.0
+
+  private struct Slide: Equatable {
+    let target: JamSkipEntries.Target
+    let duration: TimeInterval
+    let crossFade: Bool
+  }
 
   var body: some View {
-    let active = playing && !covered && !reduceMotion && scene == .active
-    TimelineView(.animation(minimumInterval: 1 / 30, paused: !active)) { _ in
-      let levels = active ? PlayingBarsMotion.synthetic(ProcessInfo.processInfo.systemUptime) : PlayingBarsMotion.resting
-      Path { path in
-        for (index, level) in levels.enumerated() {
-          let height = 2.5 + 11.5 * CGFloat(level)
-          let rect = CGRect(x: 4.5 * CGFloat(index), y: (14 - height) / 2, width: 2.5, height: height)
-          path.addRoundedRect(in: rect, cornerSize: CGSize(width: 1.25, height: 1.25))
+    let entries = JamSkipEntries(live)
+    let target = entries.target
+    let active = visible && client.connected
+    let requests = active ? [entries.next, open == nil ? entries.ahead : nil].compactMap { $0 } : []
+    let warm = active ? tracks.summary(open == nil ? entries.ahead : entries.next)?.album?.artwork : nil
+    let valid = (drag?.target ?? pending?.target ?? target) == target
+    let pages = JamSkipPages(hasNext: visible && entries.next != nil, next: tracks.summary(entries.next),
+                             offset: valid ? offset : 0, opacity: valid ? fade : 1)
+    let surface = content(pages).contentShape(Rectangle())
+    let pan = gesture(target)
+    Group {
+      if let open {
+        surface
+          .gesture(pan.exclusively(before: TapGesture().onEnded { open() }))
+          .accessibilityElement(children: .ignore)
+          .accessibilityAddTraits(.isButton)
+          .accessibilityAction(.default, open)
+          .accessibilityActions {
+            if active && target.current != nil {
+              if target.canAdvance { Button("Next track") { client.skip(target) } }
+              Button("Previous track") { client.skip(target, previous: true) }
+            }
+          }
+      } else {
+        surface.simultaneousGesture(pan)
+      }
+    }
+    .onGeometryChange(for: CGFloat.self) { max(0, $0.size.width - leading) } action: { width = $0 }
+    .task(id: requests.map { client.summaryRequest($0) }) {
+      for entry in requests { client.request(entry) }
+    }
+    .task(id: warm.map { JamArtworkLoader.key(origin: client.artworkAPI.invitation.origin, artworkId: $0.id, size: imageSize) }) {
+      guard let warm else { return }
+      _ = await JamArtworkLoader.shared.image(artworkId: warm.id, size: imageSize, api: client.artworkAPI)
+    }
+    .onChange(of: touching) { if !touching && drag != nil { restore() } }
+    .onChange(of: active) { if !active { restore(animated: false) } }
+    .onChange(of: target) { if pending != nil { restore(animated: false) } }
+    .task(id: pending) {
+      guard let pending else { return }
+      do {
+        try await Task.sleep(for: .seconds(pending.duration))
+        guard client.connected, let latest = client.live, JamSkipEntries(latest).target == pending.target else {
+          restore(animated: false)
+          return
+        }
+        client.skip(pending.target)
+        if pending.crossFade {
+          offset = -width
+          withAnimation(.easeOut(duration: 0.16)) { fade = 1 }
+        }
+        // Rejected or unconfirmed commands must never strand us on a preview.
+        try await Task.sleep(for: .milliseconds(600))
+        restore()
+      } catch { /* Session changed or the player closed. */ }
+    }
+  }
+
+  private func gesture(_ target: JamSkipEntries.Target) -> some Gesture {
+    DragGesture(minimumDistance: 8, coordinateSpace: .global)
+      .updating($touching) { _, active, _ in active = true }
+      .onChanged { move in
+        guard visible, pending == nil else { return }
+        var gesture = drag ?? JamSkipDrag(target: target, mini: open != nil)
+        gesture.move(move.translation)
+        drag = gesture
+        if !reduceMotion && client.connected { offset = gesture.offset(move.translation.width, width: width) }
+      }
+      .onEnded { move in
+        guard let gesture = drag else { return }
+        drag = nil
+        guard let action = gesture.release(move.translation, velocity: move.velocity) else { return restore() }
+        if action == .open { open?(); return }
+        guard client.connected, gesture.target == target, let latest = client.live,
+              JamSkipEntries(latest).target == target else { return restore(animated: false) }
+        UISelectionFeedbackGenerator().selectionChanged()
+        guard action == .next, target.next != nil else {
+          // No prior history or next-cycle order is exposed to guests.
+          client.skip(target, previous: action == .previous)
+          return restore()
+        }
+        let duration = reduceMotion ? 0.09 : JamSkipDrag.duration(remaining: width + offset, velocity: move.velocity.width)
+        pending = Slide(target: target, duration: duration, crossFade: reduceMotion)
+        if reduceMotion {
+          withAnimation(.easeOut(duration: duration)) { fade = 0 }
+        } else {
+          withAnimation(.timingCurve(0.215, 0.61, 0.355, 1, duration: duration)) { offset = -width }
         }
       }
-      .fill()
+  }
+
+  private func restore(animated: Bool = true) {
+    drag = nil
+    pending = nil
+    withAnimation(animated && !reduceMotion ? .interpolatingSpring(stiffness: 320, damping: 30) : nil) {
+      offset = 0
+      fade = 1
     }
-    .frame(width: 25, height: 14)
-    .accessibilityHidden(true)
   }
 }

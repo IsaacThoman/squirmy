@@ -1,183 +1,239 @@
 import SwiftUI
 
-enum JamPage: Hashable {
-  case liked
-  case playlist(String)
-  case mix(String)
-  case album(String)
-  case artist(String)
-  case releases(String, ArtistSectionKey, String)
-}
+/// A namespace belongs to a single list. Opening the same album twice in
+/// a stack can therefore return to two different covers.
+struct JamRoute: Hashable {
+  let page: JamPage
+  let zoom: Namespace.ID?
+  let preview: JamBrowsePreview?
 
-private struct OpenJamPage: EnvironmentKey {
-  static let defaultValue: (JamPage) -> Void = { _ in }
-}
+  init(page: JamPage) {
+    self.page = page
+    self.zoom = nil
+    self.preview = nil
+  }
 
-extension EnvironmentValues {
-  var openJamPage: (JamPage) -> Void {
-    get { self[OpenJamPage.self] }
-    set { self[OpenJamPage.self] = newValue }
+  init(item: LibraryItem, revision: Int, zoom: Namespace.ID?) {
+    self.page = item.jamPage
+    self.zoom = zoom
+    self.preview = JamBrowsePreview(item: item, revision: revision)
+  }
+
+  @MainActor @ViewBuilder func destination<Content: View>(@ViewBuilder content: (JamPage) -> Content) -> some View {
+    if let zoom {
+      content(page).navigationTransition(.zoom(sourceID: "cover", in: zoom))
+    } else {
+      content(page)
+    }
   }
 }
 
-private extension JamScope {
+private struct OpenJamRoute: EnvironmentKey {
+  static let defaultValue: (JamRoute) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+  var openJamRoute: (JamRoute) -> Void {
+    get { self[OpenJamRoute.self] }
+    set { self[OpenJamRoute.self] = newValue }
+  }
+
+  var openJamPage: (JamPage) -> Void {
+    let open = openJamRoute
+    return { open(JamRoute(page: $0)) }
+  }
+}
+
+private extension JamSearchScope {
   var icon: String {
     switch self {
-    case .all: "magnifyingglass"
-    case .track: "music.note"
-    case .album: "square.stack"
-    case .artist: "music.mic"
-    case .lyrics: "quote.bubble"
-    case .credits: "person.2"
+    case .catalog(.all): "magnifyingglass"
+    case .catalog(.track): "music.note"
+    case .catalog(.album): "square.stack"
+    case .catalog(.artist): "music.mic"
+    case .catalog(.lyrics): "quote.bubble"
+    case .catalog(.credits): "person.2"
+    case .playlists: "music.note.list"
+    case .mixes: "waveform"
     }
   }
 
   var placeholder: String {
     switch self {
-    case .all: "Songs, albums, artists"
-    case .track: "Song titles"
-    case .album: "Album titles"
-    case .artist: "Artist names"
-    case .lyrics: "Words from the lyrics"
-    case .credits: "Songwriters, producers, players"
+    case .catalog(.all): "Songs, albums, artists, playlists, mixes"
+    case .catalog(.track): "Song titles"
+    case .catalog(.album): "Album titles"
+    case .catalog(.artist): "Artist names"
+    case .catalog(.lyrics): "Words from the lyrics"
+    case .catalog(.credits): "Songwriters, producers, players"
+    case .playlists: "Playlist names"
+    case .mixes: "Mix names"
     }
   }
 }
 
 struct JamSearch: View {
+  let focusRequest: Int
   @State private var input = ""
-  @State private var scope = JamScope.all
+  @State private var scope = JamSearchScope.catalog(.all)
   @State private var filter = JamFilter()
   @State private var filtering = false
   @State private var previous: [JamResult] = []
-  // Keep a guest's recents in this session only. Never read or write the host's history.
+  // Guests' recents last only for this session and never update the host's history.
   @State private var recents: [JamResult] = []
+  @State private var albums: [AlbumSummary]?
+  @State private var index = JamSearchIndex.pending
+  @State private var retry = 0
+  @State private var focused = false
+  @State private var blurRequest = 0
+  @EnvironmentObject private var client: JamClient
   @Environment(\.dynamicTypeSize) private var size
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
-  @FocusState private var focused: Bool
+  private var query: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var active: Bool { query.unicodeScalars.count >= 2 }
+  private var shared: Bool { client.live?.allowLibraryEdits != nil }
+  private var searchLibrary: Bool {
+    shared && scope.usesLibrary && active && query.utf16.count <= 200 && (scope != .catalog(.all) || !filter.collectionOnly)
+  }
+  private var needsIndex: Bool {
+    searchLibrary || (shared && !active && recents.contains(where: \.needsSummary))
+  }
 
   var body: some View {
-    VStack(spacing: 0) {
-      VStack(spacing: 8) {
-        HStack(spacing: 12) {
-          scopeMenu
-          Spacer(minLength: 0)
-          if filter.collectionOnly { filters }
+    let revision = client.libraryRevision
+    JamTabPage { _, titleWidth in
+      titleRow(width: titleWidth)
+    } content: { _, row in
+      VStack(spacing: 0) {
+        VStack(spacing: 6) {
+          if row == nil { titleRow(width: nil).frame(minHeight: 48) }
+          BrowseSearchField(placeholder: shared ? scope.placeholder : "Songs, albums, artists", text: $input,
+                            focusRequest: focusRequest, blurRequest: blurRequest, cancels: true,
+                            textColor: .jamText, mutedColor: .jamMuted,
+                            onFocusChange: { focused = $0 })
         }
-        .frame(minHeight: 44)
-        HStack(spacing: 7) {
-          HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Color.jamMuted)
-            TextField(scope.placeholder, text: $input)
-              .focused($focused)
-              .textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-              .submitLabel(.search)
-              .onSubmit { focused = false }
-              .accessibilityLabel("Search \(scope.label)")
-            if !input.isEmpty {
-              Button { input = ""; focused = true } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(Color.jamMuted)
-                  .frame(width: 44, height: 44)
-              }.accessibilityLabel("Clear search")
-            }
-          }
-          .padding(.leading, 16).padding(.trailing, input.isEmpty ? 14 : 2)
-          .frame(minHeight: 46)
-          .jamGlass()
-          .contentShape(Capsule())
-          .onTapGesture { focused = true }
-          if focused {
-            Button { input = ""; focused = false } label: {
-              Image(systemName: "xmark").font(.body.weight(.medium)).frame(width: 46, height: 46)
-            }
-            .jamGlass()
-            .accessibilityLabel("Cancel search")
-          }
-        }
+        .padding(.horizontal, 22).padding(.top, row?.contentTop ?? 12).padding(.bottom, 12)
+        .foregroundStyle(Color.jamText).buttonStyle(.plain)
+        results.frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      .padding(.horizontal, 22).padding(.top, 14).padding(.bottom, 12)
-      .foregroundStyle(Color.jamText).buttonStyle(.plain)
-      results.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .sheet(isPresented: $filtering) {
       JamFilterEditor(draft: filter) { filter = $0 }
         .presentationDetents([.medium, .large])
     }
+    .task(id: client.libraryRevision) {
+      guard shared else { albums = []; return }
+      let page = try? await client.api.library(.albums, sort: .recent, cursor: nil)
+      guard !Task.isCancelled else { return }
+      albums = JamSearchLibrary.representatives(page?.items ?? [])
+    }
+    // Typing another letter does not reload every playlist. A new Library
+    // revision invalidates the in-memory index without disturbing the cursor.
+    .task(id: needsIndex ? [revision, retry] : nil) {
+      guard needsIndex, index.current(at: revision) == nil else { return }
+      index = .pending
+      do {
+        try await Task.sleep(for: .milliseconds(190))
+        let updated = try await JamSearchLibrary.load(client.api, revision: revision)
+        try Task.checkCancellation()
+        guard revision == client.libraryRevision, shared else { return }
+        recents = JamSearchIndex.refreshed(recents, from: updated)
+        index = .ready(updated)
+      } catch {
+        if !Task.isCancelled, revision == client.libraryRevision { index = .failed(revision: revision) }
+      }
+    }
+  }
+
+  private var landing: some View {
+    let visible = index.visible(recents, at: client.libraryRevision, shared: shared)
+    let showRecents = !visible.isEmpty || (!active && needsIndex)
+    return SearchRows(items: Array(visible.prefix(10)), query: "", mixed: true, onSelect: remember,
+                      header: showRecents ? AnyView(recentTitle) : nil,
+                      footer: showRecents && focused ? nil : AnyView(SearchLanding(albums: albums, empty: !showRecents, blur: { blurRequest += 1 })))
   }
 
   @ViewBuilder private var results: some View {
-    let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    if query.isEmpty {
-      if recents.isEmpty {
-        ScrollView {
-          RemoteEmpty(title: "Search Music", symbol: "magnifyingglass",
-                      message: "Find songs, albums and artists by name.")
-            .padding(.top, 25)
-        }
-        .scrollDismissesKeyboard(.immediately)
-      } else {
-        List {
-          let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                                                : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
-          layout {
-            Text("Recently Viewed").font(.title2.bold()).foregroundStyle(Color.jamText).accessibilityAddTraits(.isHeader)
-            if !size.isAccessibilitySize { Spacer() }
-            Button("Clear") { recents.removeAll() }
-              .font(.subheadline).buttonStyle(.plain).foregroundStyle(Color.jamMuted).frame(minHeight: 44)
-              .accessibilityLabel("Clear all recently viewed")
-          }
-          .padding(.horizontal, 22).padding(.top, 8).catalogRow()
-          SearchRows(items: recents, query: "", mixed: true, onSelect: remember)
-        }
-        .catalogList()
+    let library = index.current(at: client.libraryRevision)
+    let libraryFailed = searchLibrary && index.canRetry(at: client.libraryRevision)
+    let matches = searchLibrary ? library?.matches(query, scope: scope) ?? [] : []
+    if !active {
+      landing
         .modifier(RefreshSearchHearts(items: $recents))
-        .scrollDismissesKeyboard(.immediately)
-      }
+        .onAppear { previous = [] }
     } else if query.utf16.count > 200 {
       RemoteEmpty(title: "Search Too Long", symbol: "text.magnifyingglass", message: "Try a shorter search.")
+    } else if case .catalog(let kind) = scope {
+      let search = JamQuery(text: query, scope: kind, filter: filter)
+      ResultsList(query: search, previous: $previous, library: matches,
+                  indexing: searchLibrary && library == nil && !libraryFailed,
+                  retryLibrary: libraryFailed ? { retry += 1 } : nil,
+                  landing: AnyView(landing), onSelect: remember, reset: reset)
+        .id(search)
+    } else if libraryFailed {
+      RemoteEmpty(title: "Can’t Search", symbol: "wifi.slash", message: "Try searching again in a moment.") {
+        Button("Retry") { retry += 1 }
+      }
+    } else if !matches.isEmpty {
+      SearchRows(items: matches, query: query, mixed: false, onSelect: remember)
+        .onChange(of: matches, initial: true) { previous = matches }
+    } else if !shared || library != nil {
+      RemoteEmpty(title: "No Results", symbol: "magnifyingglass", message: "Try another search.") {
+        Button("Search Everything", action: reset)
+      }
     } else {
-      let search = JamQuery(text: query, scope: scope, filter: filter)
-      ResultsList(query: search, previous: $previous, onSelect: remember) {
-        scope = .all
-        filter = JamFilter()
-      }
-      .id(search)
+      SearchPending(previous: previous, landing: AnyView(landing))
     }
   }
 
-  private var scopeMenu: some View {
-    Menu {
-      Section { scopes([.all, .track, .artist, .album]) }
-      Section("Words in Songs") { scopes([.lyrics, .credits]) }
-      Section { filters }
-    } label: {
-      HStack(spacing: 7) {
-        Text(scope == .all ? "Search" : scope.label)
-          .font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.65)
-        Image(systemName: "chevron.down").font(.body.weight(.semibold)).imageScale(.small).foregroundStyle(Color.jamMuted)
+  private var recentTitle: some View {
+    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                                         : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+    return VStack(alignment: .leading, spacing: 0) {
+      layout {
+        Text("Recently Viewed").font(.title2.bold()).foregroundStyle(Color.jamText).accessibilityAddTraits(.isHeader)
+        if !size.isAccessibilitySize { Spacer() }
+        Button("Clear") { recents.removeAll() }
+          .font(.subheadline).buttonStyle(.plain).foregroundStyle(Color.jamMuted).frame(minHeight: 44)
+          .accessibilityLabel("Clear all recently viewed")
       }
-      .foregroundStyle(Color.jamText)
-      .frame(minHeight: 44)
-      .contentShape(Rectangle())
+      if !active && needsIndex && index.current(at: client.libraryRevision) == nil {
+        if index.canRetry(at: client.libraryRevision) {
+          LibraryRetry { retry += 1 }
+        } else {
+          ProgressView().accessibilityLabel("Refreshing Library").frame(maxWidth: .infinity, minHeight: 56)
+        }
+      }
     }
-    .menuOrder(.fixed)
-    .buttonStyle(.plain)
-    .menuIndicator(.hidden)
-    .accessibilityAddTraits(.isHeader)
-    .accessibilityLabel("Search \(scope.label)")
-    .accessibilityHint("Chooses what Search finds")
+    .padding(.horizontal, 22).padding(.top, 8)
   }
 
-  private func scopes(_ scopes: [JamScope]) -> some View {
-    ForEach(scopes) { kind in
-      Toggle(isOn: Binding(get: { kind == scope }, set: { _ in
-        UISelectionFeedbackGenerator().selectionChanged()
-        scope = kind
-      })) {
-        Label(kind.label, systemImage: kind.icon)
+  private func titleRow(width: CGFloat?) -> some View {
+    let options: [JamSearchScope] = [.catalog(.all), .catalog(.track), .catalog(.artist), .catalog(.album)]
+    return HStack(spacing: 12) {
+      BrowseTitleMenu(title: scope == .catalog(.all) ? "Search" : scope.label, hint: "Chooses what Search finds",
+                      size: width == nil ? 34 * min(scale, 1.3) : 34, singleLine: width != nil,
+                      textColor: .jamText, chevronColor: .jamMuted) {
+        Section { scopes(shared ? options + [.playlists, .mixes] : options) }
+        Section("Words in Songs") { scopes([.catalog(.lyrics), .catalog(.credits)]) }
+        if case .catalog = scope { Section { filters } }
+      }
+      .menuOrder(.fixed)
+      .frame(width: width, alignment: .leading)
+      if width != nil { Spacer(minLength: 0) }
+      if case .catalog = scope, filter.collectionOnly { filters }
+    }
+    .foregroundStyle(Color.jamText).buttonStyle(.plain)
+  }
+
+  private func scopes(_ choices: [JamSearchScope]) -> some View {
+    Picker(selection: $scope, label: EmptyView()) {
+      ForEach(choices, id: \.self) { kind in
+        Label(kind.label, systemImage: kind.icon).tag(kind)
       }
     }
+    .pickerStyle(.inline)
   }
 
   private var filters: some View {
@@ -187,11 +243,24 @@ struct JamSearch: View {
     .accessibilityValue(filter.collectionOnly ? "Collection only" : "All music")
   }
 
+  private func reset() {
+    scope = .catalog(.all)
+    filter = JamFilter()
+  }
+
   private func remember(_ item: JamResult) {
-    focused = false
+    blurRequest += 1
     recents.removeAll { $0.id == item.id }
     recents.insert(item, at: 0)
     recents = Array(recents.prefix(20))
+  }
+}
+
+private struct LibraryRetry: View {
+  let retry: () -> Void
+  var body: some View {
+    Button("Couldn’t Load Library · Retry", action: retry)
+      .buttonStyle(.plain).foregroundStyle(Color.jamAccent).frame(maxWidth: .infinity, minHeight: 56)
   }
 }
 
@@ -210,18 +279,89 @@ private struct SearchRows: View {
   let query: String
   let mixed: Bool
   let onSelect: (JamResult) -> Void
+  var header: AnyView?
+  var footer: AnyView?
+  var more: (() -> Void)?
+  private var source = JamListSource()
+
+  var body: some View { results() }
+
+  private func results() -> some View {
+    var list = JamListContent()
+    var slots = [String: AnyView]()
+    if let header {
+      list.addSection("header", slot: "header")
+      slots["header"] = header
+    }
+    var offset = 0
+    for (run, group) in JamSearchRun.group(items).enumerated() {
+      let id = "results:\(run)"
+      let start = offset
+      let select: (Int) -> Void = { index in onSelect(items[start + index]) }
+      switch group {
+      case .songs(let tracks):
+        let selection = JamSelection(tracks: tracks, context: .search(query))
+        list.addSongs(selection, source: source, section: id, insetTrailing: 22, mixed: mixed, onSelect: select)
+        offset += tracks.count
+      case .collections(let rows):
+        list.addCollections(rows, source: source, section: id, layout: .rows(42), onSelect: select, subtitle: { item in
+          switch item {
+          case .artist: "Artist"
+          case .album(let album, _, _): "\(albumTypeLabel(album.type)) · \(album.artistCredit)"
+          default: item.jamByline
+          }
+        })
+        offset += rows.count
+      case .note(let note): list.addNote(note, section: id)
+      }
+    }
+    if let footer {
+      list.addSection("footer", slot: "footer")
+      slots["footer"] = footer
+    }
+    return JamNativeList(content: list, slots: slots, onEnd: more)
+  }
+}
+
+/// The remote has no account genre directory. Use the same cover cards for
+/// artists from albums the host has shared, without fetching each detail.
+private struct SearchLanding: View {
+  let albums: [AlbumSummary]?
+  let empty: Bool
+  let blur: () -> Void
+  @State private var width: CGFloat = 0
+  @Environment(\.displayScale) private var scale
+  @EnvironmentObject private var client: JamClient
+  @Environment(\.openJamPage) private var open
+  @Environment(\.dynamicTypeSize) private var size
 
   var body: some View {
-    ForEach(items) { item in
-      switch item {
-      case .artist(let artist):
-        CollectionRow(collection: .artist(artist)) { onSelect(item) }
-      case .album(let album):
-        CollectionRow(collection: .album(album)) { onSelect(item) }
-      case .track(let track, let detail):
-        SongRow(selection: JamSelection(tracks: [track], context: .search(query)), index: 0,
-                note: detail, mixed: mixed, onSelect: { onSelect(item) })
+    VStack(alignment: .leading, spacing: 0) {
+      if let albums, !albums.isEmpty {
+        Text("Browse by Artist").font(.title2.bold()).foregroundStyle(Color.jamText)
+          .accessibilityAddTraits(.isHeader).padding(.top, 22).padding(.bottom, 12)
+        if width > 0 { cards(albums) }
+      } else if albums != nil && empty {
+        RemoteEmpty(title: "Search Music", symbol: "magnifyingglass", message: "Find songs, albums and artists by name.")
+          .padding(.top, 25)
       }
+    }
+    .padding(.horizontal, 22)
+    .frame(maxWidth: .infinity, minHeight: 1, alignment: .leading)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+  }
+
+  private func cards(_ albums: [AlbumSummary]) -> some View {
+    let grid = JamBrowseLayout.cards(width: width, count: albums.count, accessibility: size.isAccessibilitySize)
+    let items = albums.compactMap { album -> BrowseCard? in
+      guard let artist = album.artists.first else { return nil }
+      let tone = Color(uiColor: UIColor(hex: JamCoverTone.hex(album.artwork)))
+      return BrowseCard(id: artist.id, title: artist.name, width: grid.side, color: tone,
+                        cover: client.artworkAPI.cover(album.artwork, size: JamBrowseLayout.artworkSize(grid.side, scale: scale)), dim: false)
+    }
+    return BrowseCardGrid(items: items, columns: grid.columns, quietColor: .jamMuted, radius: 12) { id in
+      blur()
+      open(.artist(id))
     }
   }
 }
@@ -239,15 +379,17 @@ private struct RefreshSearchHearts: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    let request = Request(revision: client.libraryRevision, ids: items.map(\.id))
+    let catalog = items.filter { !$0.isCollection }
+    let request = Request(revision: client.libraryRevision, ids: catalog.map(\.id))
     content.task(id: request) {
-      guard client.live?.libraryVersion != nil, originalRevision != request.revision, !items.isEmpty else { return }
+      guard client.live?.libraryVersion != nil, originalRevision != request.revision, !catalog.isEmpty else { return }
       do {
         try await Task.sleep(for: .milliseconds(120))
-        let updated = try await client.api.refreshedLikes(items)
+        let updated = try await client.api.refreshedLikes(catalog)
         try Task.checkCancellation()
-        guard request.revision == client.libraryRevision, request.ids == items.map(\.id) else { return }
-        items = updated
+        guard request.revision == client.libraryRevision,
+              request.ids == items.compactMap({ $0.isCollection ? nil : $0.id }) else { return }
+        items = JamSearchLikes.merging(updated, into: items)
       } catch {
         if !Task.isCancelled { client.notice = "Couldn’t refresh Library hearts. Try again." }
       }
@@ -298,9 +440,42 @@ private struct JamFilterEditor: View {
   }
 }
 
+/// Hold the previous list while typing, including the first search over the
+/// landing page. A slow result fades the stale rows without a second spinner.
+private struct SearchPending: View {
+  let previous: [JamResult]
+  let landing: AnyView
+  @State private var slow = false
+
+  var body: some View {
+    Group {
+      if !previous.isEmpty {
+        SearchRows(items: previous, query: "", mixed: true, onSelect: { _ in })
+          .opacity(slow ? 0.6 : 1)
+          .accessibilityHidden(slow)
+      } else if slow {
+        ProgressView().accessibilityLabel("Searching")
+      } else {
+        landing
+      }
+    }
+    .allowsHitTesting(false)
+    .task {
+      do {
+        try await Task.sleep(for: .milliseconds(300))
+        slow = true
+      } catch {}
+    }
+  }
+}
+
 private struct ResultsList: View {
   let query: JamQuery
   @Binding var previous: [JamResult]
+  let library: [JamResult]
+  let indexing: Bool
+  let retryLibrary: (() -> Void)?
+  let landing: AnyView
   let onSelect: (JamResult) -> Void
   let reset: () -> Void
   @EnvironmentObject private var client: JamClient
@@ -312,7 +487,6 @@ private struct ResultsList: View {
   @State private var failed = false
   @State private var catalogFailed = false
   @State private var completed: Request?
-  @State private var showProgress = false
   @State private var firstRevision: Int?
 
   private struct Request: Equatable {
@@ -322,53 +496,44 @@ private struct ResultsList: View {
 
   var body: some View {
     let request = Request(page: page, retry: retry)
-    let stale = loading && items.isEmpty && !previous.isEmpty
-    List {
-      SearchRows(items: stale ? previous : items, query: query.text, mixed: query.scope == .all, onSelect: onSelect)
-        .disabled(stale)
-        .allowsHitTesting(!stale)
-        .accessibilityHidden(stale)
-        .opacity(stale && showProgress ? 0.45 : 1)
-      if !items.isEmpty {
-        Group {
-          if loading {
-            ProgressView()
-          } else if failed || catalogFailed {
-            Button(catalogFailed ? "Catalog Unavailable · Retry" : "Search Failed · Retry") { retry += 1 }
-          } else if more {
-            Button("Show More") { page += 1 }
+    let found = items + library
+    let paging = !loading && more && !failed && !catalogFailed
+    Group {
+      if !found.isEmpty {
+        SearchRows(items: found, query: query.text, mixed: query.scope == .all, onSelect: onSelect,
+                   header: retryLibrary.map { AnyView(LibraryRetry(retry: $0)) },
+                   footer: loading || failed || catalogFailed ? AnyView(footer) : nil,
+                   more: paging ? { page += 1 } : nil)
+          .onChange(of: found, initial: true) { previous = found }
+      } else if loading || indexing {
+        SearchPending(previous: previous, landing: landing)
+      } else if failed || catalogFailed || retryLibrary != nil {
+        RemoteEmpty(title: "Can’t Search", symbol: "wifi.slash", message: "Try searching again in a moment.") {
+          Button("Retry") {
+            if failed || catalogFailed { retry += 1 }
+            retryLibrary?()
           }
         }
-        .frame(maxWidth: .infinity).padding().catalogRow()
+      } else {
+        RemoteEmpty(title: "No Results", symbol: "magnifyingglass", message: "Try another search or change the filters.") {
+          if query.scope != .all || query.filter.collectionOnly { Button("Search Everything", action: reset) }
+        }
       }
     }
-    .catalogList()
     .modifier(RefreshSearchHearts(items: $items, originalRevision: firstRevision))
     .scrollDismissesKeyboard(.immediately)
-    .overlay {
-      if items.isEmpty {
-        if loading {
-          if showProgress { ProgressView().accessibilityLabel("Searching") }
-        } else if failed || catalogFailed {
-          RemoteEmpty(title: "Can’t Search", symbol: "wifi.slash", message: "Try searching again in a moment.") {
-            Button("Retry") { retry += 1 }
-          }
-        } else {
-          RemoteEmpty(title: "No Results", symbol: "magnifyingglass", message: "Try another search or change the filters.") {
-            if query.scope != .all || query.filter.collectionOnly { Button("Search Everything", action: reset) }
-          }
-        }
+    .task(id: request) { await load(request) }
+  }
+
+  private var footer: some View {
+    Group {
+      if loading {
+        ProgressView()
+      } else if failed || catalogFailed {
+        Button(catalogFailed ? "Catalog Unavailable · Retry" : "Search Failed · Retry") { retry += 1 }
       }
     }
-    .task(id: request) { await load(request) }
-    .task(id: loading) {
-      showProgress = false
-      guard loading else { return }
-      do {
-        try await Task.sleep(for: .milliseconds(300))
-        showProgress = true
-      } catch {}
-    }
+    .frame(maxWidth: .infinity, minHeight: 56)
   }
 
   private func load(_ request: Request) async {
@@ -391,7 +556,6 @@ private struct ResultsList: View {
         let results = try await client.api.search(query.text, scope: query.scope, filter: query.filter, offset: offset)
         try Task.checkCancellation()
         items = prior + results.items.filter { !seen.contains($0.id) }
-        if offset == 0 { previous = items }
         more = results.hasMore && offset + JamResults.pageSize <= 450
         attempts += 1
         pending = results.status == .pending && attempts < 15

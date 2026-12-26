@@ -1,8 +1,45 @@
 import SwiftUI
 
+/// Reuse the finished page's header while its details load. No menu, heart
+/// or playback action is available until the host answers for this page.
+struct JamCollectionPreview: View {
+  let item: LibraryItem
+  let bounds: CGSize
+  @State private var waiting = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Group {
+        switch item {
+        case .album(let album, _, _): AlbumHeader(album: album, width: bounds.width)
+        case .artist(let artist, _, _): ArtistHeader(artist: artist, bounds: bounds)
+        case .playlist, .mix, .liked: JamListHeader(item: item, width: bounds.width)
+        }
+      }
+      .allowsHitTesting(false)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(item.jamTitle)
+      .accessibilityAddTraits(.isHeader)
+      if waiting {
+        ProgressView().accessibilityLabel("Loading music")
+          .frame(maxWidth: .infinity).padding(.top, 20)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .task {
+      do {
+        try await Task.sleep(for: .milliseconds(300))
+        waiting = true
+      } catch {}
+    }
+  }
+}
+
 private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
   let load: (JamAPI, Bool) async throws -> Item
   let pending: KeyPath<Item, Bool?>
+  var preview: JamBrowsePreview?
+  var banner = false
   let collection: (Item) -> CatalogCollection
   let selection: (Item) -> JamSelection
   @ViewBuilder let content: (Item, CGSize, JamSelection) -> Content
@@ -14,22 +51,27 @@ private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
 
   var body: some View {
     let item = value.map(collection)
+    let summary = value == nil && !failed ? preview?.summary(at: client.libraryRevision) : nil
     GeometryReader { bounds in
-      List {
-        if let value {
-          content(value, bounds.size, selection(value))
-          if failed {
-            Button("Try Again") { retry += 1 }.padding().catalogRow()
-          } else if value[keyPath: pending] == true {
-            ProgressView().frame(maxWidth: .infinity).padding().catalogRow()
+      if let value {
+        content(value, bounds.size, selection(value))
+          .ignoresSafeArea(.container, edges: banner && item?.artwork != nil ? .top : [])
+          .safeAreaInset(edge: .bottom, spacing: 0) {
+            if failed {
+              Button("Try Again") { retry += 1 }.padding()
+            } else if value[keyPath: pending] == true {
+              ProgressView().padding()
+            }
           }
-        }
+      } else if let summary {
+        JamCollectionPreview(item: summary, bounds: bounds.size)
+          .ignoresSafeArea(.container, edges: banner && summary.previewArtwork != nil ? .top : [])
+      } else {
+        Color.clear
       }
-      .catalogList()
-      .ignoresSafeArea(.container, edges: item?.isArtist == true && item?.artwork != nil ? .top : [])
     }
     .environment(\.jamArtworkPage, true)
-    .background { JamBackdrop(artwork: item?.artwork) }
+    .background { JamBackdrop(artwork: item?.artwork ?? summary?.previewArtwork) }
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.visible, for: .navigationBar)
     .toolbarBackground(.hidden, for: .navigationBar)
@@ -49,7 +91,7 @@ private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
     }
     .tint(.primary)
     .overlay {
-      if value == nil {
+      if value == nil && summary == nil {
         if failed {
           RemoteEmpty(title: "Can’t Load Music", symbol: "music.note", message: "Try again in a moment.") {
             Button("Retry") { retry += 1 }
@@ -73,73 +115,60 @@ private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
   }
 }
 
-private struct CoverButton<Content: View>: View {
-  let artwork: Artwork?
-  @ViewBuilder let content: () -> Content
-  @State private var presenting = false
-
-  var body: some View {
-    Button { presenting = true } label: { content() }
-      .buttonStyle(.plain)
-      .disabled(artwork == nil)
-      .accessibilityLabel("View Artwork")
-      .fullScreenCover(isPresented: $presenting) {
-        NavigationStack {
-          JamCover(artwork: artwork, size: 1200, radius: 0)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { JamBackdrop(artwork: artwork) }
-            .toolbar {
-              ToolbarItem(placement: .cancellationAction) {
-                Button { presenting = false } label: { Label("Close", systemImage: "xmark") }
-              }
-            }
-        }
-        .tint(.primary)
-      }
-  }
-}
-
 struct JamAlbum: View {
   let id: String
-  @Environment(\.dynamicTypeSize) private var size
+  var preview: JamBrowsePreview?
+  @Environment(\.openJamPage) private var open
+  private var source = JamListSource()
 
   var body: some View {
-    JamDetail(load: { try await $0.album(id, wait: $1) }, pending: \AlbumDetail.detailPending,
+    JamDetail(load: { try await $0.album(id, wait: $1) }, pending: \AlbumDetail.detailPending, preview: preview,
               collection: { .album($0.summary) },
               selection: { JamSelection(tracks: $0.tracks, context: .album($0.summary)) }) { album, bounds, selection in
-      AlbumHeader(album: album, width: bounds.width)
-        .padding(.horizontal, 22)
-        .padding(.top, size.isAccessibilitySize ? 12 : 8)
-        .padding(.bottom, 22)
-        .catalogRow()
-      let discs = album.discs.filter { !$0.tracks.isEmpty }
-      ForEach(discs.indices, id: \.self) { discIndex in
-        let disc = discs[discIndex]
-        let offset = discs.prefix(discIndex).reduce(0) { $0 + $1.tracks.count }
-        if discs.count > 1 {
-          Text(["Disc \(disc.disc)", disc.title].compactMap { $0 }.joined(separator: " · "))
-            .font(.headline).accessibilityAddTraits(.isHeader)
-            .padding(.horizontal, 22).padding(.top, discIndex == 0 ? 0 : 20).padding(.bottom, 8)
-            .catalogRow()
-        }
-        ForEach(disc.tracks.indices, id: \.self) { index in
-          SongRow(selection: selection, index: offset + index, number: disc.tracks[index].position ?? index + 1,
-                  albumCredit: album.artistCredit)
-        }
-      }
-      AlbumFooter(album: album).catalogRow()
-      if let text = album.description, !text.isEmpty {
-        ReadMore(text: text, lines: 6).padding(.top, 18).catalogRow()
-      }
-      let versions = album.versions.filter { $0.id != album.id }
-      if !versions.isEmpty {
-        AlbumShelf(title: "Other Versions", albums: versions, width: bounds.width)
-      }
-      if let more = album.moreBy, !more.albums.isEmpty {
-        AlbumShelf(title: "More by \(more.artist.name)", albums: more.albums, width: bounds.width,
-                   page: .artist(more.artist.id))
-      }
+      albumList(album, width: bounds.width, selection: selection)
     }
+  }
+
+  private func albumList(_ album: AlbumDetail, width: CGFloat, selection: JamSelection) -> some View {
+    var list = JamListContent()
+    var slots = [String: AnyView]()
+    list.addSection("header", slot: "header")
+    slots["header"] = AnyView(AlbumHeader(album: album.summary, width: width, detail: album))
+    // The page's context includes every disc. A row needs its absolute position even
+    // when the same recording appears several times or earlier tracks can't play.
+    let discs = album.discs.filter { !$0.tracks.isEmpty }
+    var offset = 0
+    for (i, disc) in discs.enumerated() {
+      let key = "disc:\(i)"
+      if discs.count > 1 {
+        let title = ["Disc \(disc.disc)", disc.title].compactMap { $0 }.joined(separator: " · ")
+        list.addSection("heading:\(key)", slot: key)
+        slots[key] = AnyView(Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 22).padding(.top, i == 0 ? 0 : 20).padding(.bottom, 8))
+      }
+      let numbers = disc.tracks.enumerated().map { index, song in song.position ?? index + 1 }
+      list.addSongs(selection, source: source, section: key,
+                    indices: Array(offset..<(offset + disc.tracks.count)), numbers: numbers, albumCredit: album.artistCredit)
+      offset += disc.tracks.count
+    }
+    list.addSection("footer", slot: "footer")
+    slots["footer"] = AnyView(VStack(alignment: .leading, spacing: 18) {
+      AlbumFooter(album: album)
+      if let text = album.description, !text.isEmpty {
+        ReadMore(text: text, lines: 6)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading))
+    let versions = album.versions.filter { $0.id != album.id }
+    if !versions.isEmpty {
+      list.addTitle("Other Versions", section: "versionsTitle", top: 28)
+      list.addTiles(versions.map(CatalogCollection.album), source: source, width: width, section: "versions", rail: true)
+    }
+    if let more = album.moreBy, !more.albums.isEmpty {
+      list.addTitle("More by \(more.artist.name)", section: "moreTitle", top: 28, seeAll: { open(.artist(more.artist.id)) })
+      list.addTiles(more.albums.map(CatalogCollection.album), source: source, width: width, section: "more", rail: true)
+    }
+    return JamNativeList(content: list, slots: slots)
   }
 }
 
@@ -150,8 +179,9 @@ func jamCollectionCoverSide(_ width: CGFloat, centered: Bool) -> CGFloat {
 }
 
 private struct AlbumHeader: View {
-  let album: AlbumDetail
+  let album: AlbumSummary
   let width: CGFloat
+  var detail: AlbumDetail?
   @Environment(\.openJamPage) private var open
   @Environment(\.dynamicTypeSize) private var size
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
@@ -161,9 +191,9 @@ private struct AlbumHeader: View {
   private var wide: Bool { width >= 700 && !centered }
   private var gap: CGFloat { wide ? 28 : 16 }
   private var side: CGFloat { jamCollectionCoverSide(width, centered: centered) }
-  private var explicit: Bool { album.tracks.contains { $0.explicit == true } }
+  private var explicit: Bool { detail?.tracks.contains { $0.explicit == true } == true }
   private var facts: String {
-    [album.type == .album ? nil : albumTypeLabel(album.type), album.genres.first, album.year.map(String.init)]
+    [album.type == .album ? nil : albumTypeLabel(album.type), detail?.genres.first, album.year.map(String.init)]
       .compactMap { $0 }.joined(separator: " · ")
   }
 
@@ -181,17 +211,20 @@ private struct AlbumHeader: View {
   }
 
   var body: some View {
-    if !centered && fitsBeside {
-      HStack(spacing: gap) { cover; metadata }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    } else {
-      VStack(alignment: centered ? .center : .leading, spacing: centered ? 21 : 16) { cover; metadata }
-        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+    Group {
+      if !centered && fitsBeside {
+        HStack(spacing: gap) { cover; metadata }
+          .frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        VStack(alignment: centered ? .center : .leading, spacing: centered ? 21 : 16) { cover; metadata }
+          .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+      }
     }
+    .padding(.horizontal, 22).padding(.top, centered ? 6 : 8).padding(.bottom, 22)
   }
 
   private var cover: some View {
-    CoverButton(artwork: album.artwork) {
+    CoverButton(artwork: album.artwork, title: album.title, credit: album.artistCredit) {
       JamCover(artwork: album.artwork, size: wide ? 1200 : 600, radius: wide || centered ? 12 : 9)
         .frame(width: side, height: side)
         .shadow(color: .black.opacity(centered ? 0.42 : (wide ? 0.34 : 0.28)),
@@ -270,83 +303,122 @@ private struct AlbumFooter: View {
 
 struct JamArtist: View {
   let id: String
+  var preview: JamBrowsePreview?
   @State private var allSongs = false
+  @Environment(\.openJamPage) private var open
+  private var source = JamListSource()
 
   var body: some View {
-    JamDetail(load: { try await $0.artist(id, wait: $1) }, pending: \ArtistDetail.detailPending,
+    JamDetail(load: { try await $0.artist(id, wait: $1) }, pending: \ArtistDetail.detailPending, preview: preview, banner: true,
               collection: { .artist($0.summary) },
               selection: { JamSelection(tracks: $0.topTracks, context: .artist($0.summary)) }) { artist, bounds, selection in
-      ArtistHeader(artist: artist, bounds: bounds).catalogRow()
-      if !artist.topTracks.isEmpty {
-        ShelfHeading(title: "Top Songs", seeAll: artist.topTracks.count > 5 ? { allSongs = true } : nil)
-          .catalogRow()
-        ForEach(artist.topTracks.indices.prefix(5), id: \.self) { index in
-          SongRow(selection: selection, index: index)
-        }
-      }
-      ForEach(artist.sections, id: \.key) { section in
-        if !section.items.isEmpty {
-          let more = section.total > min(section.items.count, 20)
-          AlbumShelf(title: section.title, albums: Array(section.items.prefix(20)), width: bounds.width,
-                     page: more ? .releases(artist.id, section.key, section.title) : nil, showArtist: section.key == .appearsOn)
-        }
-      }
-      if !artist.similar.isEmpty {
-        VStack(alignment: .leading, spacing: 0) {
-          ShelfHeading(title: "Similar Artists")
-          CollectionShelf(width: bounds.width, artists: true) { side in
-            ForEach(artist.similar) { item in CollectionTile(collection: .artist(item), side: side) }
-          }
-        }
-        .catalogRow()
-      }
-      if let bio = artist.bio, !bio.isEmpty {
-        VStack(alignment: .leading, spacing: 0) {
-          ShelfHeading(title: "About")
-          ReadMore(text: bio, lines: 3)
-        }
-        .catalogRow()
-      }
+      artistList(artist, bounds: bounds, selection: selection)
     }
-    .navigationDestination(isPresented: $allSongs) { ArtistSongs(id: id) }
+  }
+
+  private func artistList(_ artist: ArtistDetail, bounds: CGSize, selection: JamSelection) -> some View {
+    var list = JamListContent()
+    var slots = ["header": AnyView(ArtistHeader(artist: artist.summary, bounds: bounds, detail: artist))]
+    list.addSection("header", slot: "header")
+    if !artist.topTracks.isEmpty {
+      list.addTitle("Top Songs", section: "topTitle", top: 40, seeAll: artist.topTracks.count > 5 ? { allSongs = true } : nil)
+      list.addShortSongs(selection, source: source, width: bounds.width, slots: &slots,
+                         indices: Array(artist.topTracks.indices.prefix(5)))
+    }
+    for section in artist.sections where !section.items.isEmpty {
+      let key = section.key.rawValue
+      let albums = section.items.prefix(20)
+      let more = section.total > albums.count
+      list.addTitle(section.title, section: "title:\(key)", top: 28, seeAll: more ? {
+        open(.releases(artist.id, section.key, section.title))
+      } : nil)
+      list.addTiles(albums.map(CatalogCollection.album), source: source, width: bounds.width,
+                    section: "rail:\(key)", rail: true, showArtist: section.key == .appearsOn, excludingArtist: artist.id)
+    }
+    if !artist.similar.isEmpty {
+      list.addTitle("Similar Artists", section: "similarTitle", top: 28)
+      list.addTiles(artist.similar.map(CatalogCollection.artist), source: source, width: bounds.width, section: "similar", rail: true)
+    }
+    if let bio = artist.bio, !bio.isEmpty {
+      list.addTitle("About", section: "aboutTitle", top: 28)
+      list.addSection("about", slot: "about")
+      slots["about"] = AnyView(ReadMore(text: bio, lines: 3).frame(maxWidth: .infinity, alignment: .leading))
+    }
+    return JamNativeList(content: list, slots: slots)
+      .navigationDestination(isPresented: $allSongs) {
+        ArtistSongs(artist: artist, selection: selection)
+      }
   }
 }
 
 private struct ArtistSongs: View {
-  let id: String
+  let artist: ArtistDetail
+  let selection: JamSelection
+  @EnvironmentObject private var client: JamClient
+  private var source = JamListSource()
 
   var body: some View {
-    JamDetail(load: { try await $0.artist(id, wait: $1) }, pending: \ArtistDetail.detailPending,
-              collection: { .artist($0.summary) },
-              selection: { JamSelection(tracks: $0.topTracks, context: .artist($0.summary)) }) { artist, _, selection in
-      VStack(alignment: .leading, spacing: 4) {
-        Text("Top Songs").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-        Text(artist.name).font(.title3)
-      }
-      .padding(.horizontal, 22).padding(.vertical, 18)
-      .catalogRow()
-      ForEach(artist.topTracks.indices, id: \.self) { index in
-        SongRow(selection: selection, index: index)
+    // Top Songs uses the same made cover as a mix. Its artwork and name are
+    // display metadata only. Playback keeps the artist context and track order.
+    let title = "\(artist.name)\u{00A0}· Top Songs"
+    let mix = MixSummary(id: artist.id, name: title, artworks: artist.topTracks.compactMap { $0.album?.artwork },
+                         trackCount: artist.topTracks.count, custom: true)
+    GeometryReader { bounds in
+      JamNativeList(content: songs, slots: [
+        "header": AnyView(JamListHeader(item: .mix(mix, playedAt: nil, pinned: false), width: bounds.size.width,
+                                        byline: "Updates with the artist’s top songs")),
+        "footer": AnyView(JamListFooter(count: artist.topTracks.count,
+                                        durationMs: artist.topTracks.reduce(0) { $0 + $1.durationMs }))
+      ])
+    }
+    .environment(\.jamArtworkPage, true)
+    .background { JamBackdrop(artwork: mix.artworks.first ?? artist.image) }
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar(.visible, for: .navigationBar)
+    .toolbarBackground(.hidden, for: .navigationBar)
+    .toolbar {
+      ToolbarItem(placement: .navigationBarTrailing) {
+        Menu {
+          JamPlayActions(selection: selection)
+          if client.canEditLibrary && !selection.tracks.isEmpty && selection.tracks.count <= 1_000 {
+            Button {
+              client.playlistPicker = JamPlaylistPicker(tracks: selection.tracks, newName: "\(artist.name) · Top Songs")
+            } label: { Label("Save as Playlist", systemImage: "text.badge.plus") }
+          }
+        } label: { Image(systemName: "ellipsis") }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Options for \(title)")
       }
     }
+    .tint(.primary)
+  }
+
+  private var songs: JamListContent {
+    var list = JamListContent()
+    list.addSongs(selection, source: source, slot: "header")
+    list.addSection("footer", slot: "footer")
+    return list
   }
 }
 
 private struct ArtistHeader: View {
-  let artist: ArtistDetail
+  let artist: ArtistSummary
   let bounds: CGSize
+  var detail: ArtistDetail?
   @Environment(\.colorScheme) private var scheme
   @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 40
   private var ink = CatalogInk()
 
   private var facts: String {
-    ([artist.disambiguation].compactMap { $0 } + artist.genres.prefix(2)).filter { !$0.isEmpty }.joined(separator: " · ")
+    guard let detail else { return "" }
+    return ([detail.disambiguation].compactMap { $0 } + detail.genres.prefix(2)).filter { !$0.isEmpty }.joined(separator: " · ")
   }
 
   private var summary: String {
+    guard let detail else { return "" }
     let kinds: [ArtistSectionKey: String] = [.album: "album", .mixtape: "mixtape", .ep: "EP", .single: "single",
                                             .live: "live album", .compilation: "compilation", .soundtrack: "soundtrack"]
-    return artist.sections.compactMap { section -> String? in
+    return detail.sections.compactMap { section -> String? in
       guard section.total > 0, let noun = kinds[section.key] else { return nil }
       return plural(section.total, noun)
     }.prefix(3).joined(separator: " · ")
@@ -364,11 +436,11 @@ private struct ArtistHeader: View {
       }
       if !facts.isEmpty {
         Text(facts).font(.footnote.weight(.semibold)).foregroundStyle(ink.muted)
-          .padding(.horizontal, 22).padding(.top, 7)
+          .padding(.horizontal, 22).padding(.top, 10)
       }
       if !summary.isEmpty {
         Text(summary).font(.subheadline).foregroundStyle(ink.muted)
-          .padding(.horizontal, 22).padding(.top, 5)
+          .padding(.horizontal, 22).padding(.top, 2)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -389,7 +461,7 @@ private struct ArtistHeader: View {
     let side = max(width, height)
     let ratio = height / width
     let focus: CGFloat = wide && ratio < 1 ? min(1, max(0, (0.40 - ratio / 2) / (1 - ratio))) : 0.30
-    return CoverButton(artwork: image) {
+    return CoverButton(artwork: image, title: artist.name) {
       JamCover(artwork: image, size: 1200, radius: 0)
         .frame(width: side, height: side)
         .offset(y: (height - side) * (focus - 0.5))
@@ -405,73 +477,6 @@ private struct ArtistHeader: View {
                                  .init(color: .black.opacity(0.55), location: wide ? 0.86 : 0.8),
                                  .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
         }
-    }
-  }
-}
-
-private struct ShelfHeading: View {
-  let title: String
-  var seeAll: (() -> Void)?
-  private var ink = CatalogInk()
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Text(title).font(.title2.bold()).foregroundStyle(ink.text).accessibilityAddTraits(.isHeader)
-      Spacer(minLength: 0)
-      if let seeAll {
-        Button(action: seeAll) {
-          HStack(spacing: 4) {
-            Text("See All")
-            Image(systemName: "chevron.right").imageScale(.small)
-          }
-        }
-          .font(.subheadline).foregroundStyle(ink.muted)
-          .buttonStyle(.plain)
-          .accessibilityLabel("See All \(title)")
-      }
-    }
-    .padding(.horizontal, 22).padding(.top, 28).padding(.bottom, 10)
-  }
-}
-
-private struct AlbumShelf: View {
-  let title: String
-  let albums: [AlbumSummary]
-  let width: CGFloat
-  var page: JamPage?
-  var showArtist = false
-  @Environment(\.openJamPage) private var open
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ShelfHeading(title: title, seeAll: page.map { page in { open(page) } })
-      CollectionShelf(width: width, artists: false) { side in
-        ForEach(albums) { album in
-          CollectionTile(collection: .album(album), side: side, showArtist: showArtist)
-        }
-      }
-    }
-    .catalogRow()
-  }
-}
-
-private struct CollectionShelf<Content: View>: View {
-  let width: CGFloat
-  let artists: Bool
-  @ViewBuilder let content: (CGFloat) -> Content
-  @Environment(\.dynamicTypeSize) private var size
-
-  private var side: CGFloat {
-    if size.isAccessibilitySize { return max(1, (width - 44) * 0.72) }
-    guard width >= 700 else { return artists ? 110 : 131 }
-    let columns = max(3, ((width - 44 + 12) / (artists ? 162 : 192)).rounded())
-    return floor((width - 44 - (columns - 1) * 12) / columns)
-  }
-
-  var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      LazyHStack(alignment: .top, spacing: 12) { content(side) }
-        .padding(.horizontal, 22)
     }
   }
 }
@@ -504,8 +509,8 @@ private struct ReadMore: View {
           .font(.subheadline.weight(.semibold)).buttonStyle(.plain)
       }
     }
-    .font(.body).foregroundStyle(ink.text)
-    .padding(.horizontal, 22)
+    .font(.subheadline).foregroundStyle(ink.muted)
+    .padding(.horizontal, 22).padding(.top, 4)
   }
 }
 
@@ -513,26 +518,23 @@ struct JamReleases: View {
   let id: String
   let section: ArtistSectionKey
   let title: String
-  @Environment(\.dynamicTypeSize) private var size
+  private var source = JamListSource()
 
   var body: some View {
     JamPaged(load: { try await $0.releases(id, section: section, cursor: $1) }) { albums, footer in
       GeometryReader { bounds in
-        let width = max(1, bounds.size.width - 44)
-        let columns = size.isAccessibilitySize ? 1 : max(2, Int(((width + 12) / 192).rounded()))
-        let side = max(1, floor((width + 12) / CGFloat(columns)) - 12)
-        ScrollView {
-          LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .top), count: columns), spacing: 19) {
-            ForEach(albums) { album in
-              CollectionTile(collection: .album(album), side: side, showArtist: section == .appearsOn)
-            }
-          }
-          .padding(.vertical, 16)
-          footer
-        }
-        .frame(maxWidth: .infinity)
+        releases(albums, width: bounds.size.width, footer: footer)
       }
     }
     .navigationTitle(title)
+    .toolbar(.visible, for: .navigationBar)
+  }
+
+  private func releases(_ albums: [AlbumSummary], width: CGFloat, footer: JamPageFooter) -> some View {
+    var list = JamListContent()
+    list.addTiles(albums.map(CatalogCollection.album), source: source, width: width, section: "releases",
+                  showArtist: section == .appearsOn, excludingArtist: id)
+    list.addSection("footer", slot: "footer")
+    return JamNativeList(content: list, slots: ["footer": AnyView(footer)], onEnd: footer.loadMore)
   }
 }
