@@ -651,6 +651,25 @@ describe('userdata', () => {
       expect(invalidated).toHaveBeenCalledWith({ user: person.id }, [queryKeys.settings(), queryKeys.scrobbling()])
     })
 
+    it('stores synced likedMilkdropPresets, deduplicates preserving exact IDs, and validates patches', async () => {
+      const person = await signIn()
+      const trailingSpaceId = 'Flexi - truly soft piece of software - this is generic texturing (Jelly) '
+      expect(body(await call(person, { url: '/me/settings' }), UserSettings).likedMilkdropPresets).toEqual([])
+      invalidated.mockClear()
+      const updated = body(await call(person, {
+        method: 'PATCH',
+        url: '/me/settings',
+        payload: { likedMilkdropPresets: [trailingSpaceId, 'martin - glass corridor', trailingSpaceId] },
+      }), UserSettings)
+      expect(updated.likedMilkdropPresets).toEqual([trailingSpaceId, 'martin - glass corridor'])
+      expect(invalidated).toHaveBeenCalledWith({ user: person.id }, [queryKeys.settings()])
+      expect(body(await call(person, { url: '/me/settings' }), UserSettings).likedMilkdropPresets).toEqual([
+        trailingSpaceId,
+        'martin - glass corridor',
+      ])
+      expect(errorCode(await call(person, { method: 'PATCH', url: '/me/settings', payload: { likedMilkdropPresets: ['   '] } }), 400)).toBe('invalid_request')
+    })
+
     it('stores prioritized audioFormats, syncs legacy dolbyAtmos both ways, and reads legacy rows cleanly', async () => {
       const person = await signIn()
       const custom = [

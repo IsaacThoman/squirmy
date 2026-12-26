@@ -4,15 +4,19 @@ import { AudioTier } from './catalog.js'
 import { Id } from './common.js'
 import { FileDownloads, NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
 import {
-  DEFAULT_AUDIO_FORMATS, DEFAULT_MOST_PLAYED_WINDOW, DEFAULT_PENDING_MESSAGE, MAX_PARAMETRIC_FILTERS, MOST_PLAYED_WINDOWS,
+  DEFAULT_AUDIO_FORMATS, DEFAULT_MOST_PLAYED_WINDOW, DEFAULT_PENDING_MESSAGE, MAX_LIKED_MILKDROP_PRESETS,
+  MAX_PARAMETRIC_FILTERS, MILKDROP_PRESET_ID_MAX_LENGTH, MOST_PLAYED_WINDOWS,
   applyDolbyAtmosMode, changeEqualizerProfiles, defaultAudioFormats, dolbyAtmosFromFormats,
-  isDefaultStereoFormats, isParametricEqualizerProfile, mostPlayedWindowDays, normalizeAudioFormats, type EqualizerProfileChange,
+  isDefaultStereoFormats, isParametricEqualizerProfile, mostPlayedWindowDays, normalizeAudioFormats,
+  normalizeLikedMilkdropPresets, type EqualizerProfileChange,
 } from './runtime.js'
 import { SharePlayback } from './share.js'
 export {
-  DEFAULT_AUDIO_FORMATS, DEFAULT_MOST_PLAYED_WINDOW, MAX_PARAMETRIC_FILTERS, MOST_PLAYED_WINDOWS,
+  DEFAULT_AUDIO_FORMATS, DEFAULT_MOST_PLAYED_WINDOW, MAX_LIKED_MILKDROP_PRESETS, MAX_PARAMETRIC_FILTERS,
+  MILKDROP_PRESET_ID_MAX_LENGTH, MOST_PLAYED_WINDOWS,
   applyDolbyAtmosMode, changeEqualizerProfiles, defaultAudioFormats, dolbyAtmosFromFormats,
-  isDefaultStereoFormats, isParametricEqualizerProfile, mostPlayedWindowDays, normalizeAudioFormats, type EqualizerProfileChange,
+  isDefaultStereoFormats, isParametricEqualizerProfile, mostPlayedWindowDays, normalizeAudioFormats,
+  normalizeLikedMilkdropPresets, type EqualizerProfileChange,
 }
 
 /** Lookback window for the user's built-in Most played mix (`90d` by default). */
@@ -46,6 +50,24 @@ const StoredAudioFormats = z.preprocess(
   (value) => (value === undefined ? undefined : normalizeAudioFormats(value)),
   z.array(AudioFormatRule),
 )
+
+// Preserve exact preset IDs (some Butterchurn preset keys have trailing spaces).
+const MilkdropPresetId = z.string().min(1).max(MILKDROP_PRESET_ID_MAX_LENGTH).refine(
+  (value) => value.trim().length > 0,
+  'Preset id cannot be blank',
+)
+
+/** Forgiving read schema for stored `UserSettings.likedMilkdropPresets`: deduplicates and drops invalid entries. */
+const StoredLikedMilkdropPresets = z.preprocess(
+  (value) => (value === undefined ? undefined : normalizeLikedMilkdropPresets(value)),
+  z.array(z.string().min(1).max(MILKDROP_PRESET_ID_MAX_LENGTH)),
+)
+
+/** Strict validation for `PATCH /api/v1/me/settings`: valid preset IDs, deduplicated in order. */
+export const LikedMilkdropPresets = z.array(MilkdropPresetId)
+  .max(MAX_LIKED_MILKDROP_PRESETS)
+  .transform((ids) => [...new Set(ids)])
+export type LikedMilkdropPresets = z.infer<typeof LikedMilkdropPresets>
 
 export const ParametricFilterType = z.enum(['peaking', 'lowshelf', 'highshelf'])
 export type ParametricFilterType = z.infer<typeof ParametricFilterType>
@@ -137,6 +159,8 @@ export const UserSettings = z.object({
   allowExplicit: z.boolean().default(true),
   /** Lookback window for the user's built-in Most played mix (`90d` by default). */
   mostPlayedWindow: MostPlayedWindow.default(DEFAULT_MOST_PLAYED_WINDOW),
+  /** MilkDrop visualizer preset IDs the user has liked, synced across devices. */
+  likedMilkdropPresets: StoredLikedMilkdropPresets.default([]),
 })
 export type UserSettings = z.infer<typeof UserSettings>
 
@@ -185,6 +209,7 @@ export const UpdateUserSettings = z.object({
   /** Turning it on while an admin restricts the user is 403 `explicit_restricted`. */
   allowExplicit: z.boolean(),
   mostPlayedWindow: MostPlayedWindow,
+  likedMilkdropPresets: LikedMilkdropPresets,
 }).partial()
 export type UpdateUserSettings = z.infer<typeof UpdateUserSettings>
 

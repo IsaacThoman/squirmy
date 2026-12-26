@@ -64,12 +64,13 @@ function Playing() {
   const active = useAppActive();
   const milkdrop = active && visible && visual && mode === 'milkdrop';
   const cycle = milkdrop && autoCycle && session.playing && !failed && !shift.reduceMotion;
-  const advance = useEffectEvent(display.randomPreset);
+  const likedCount = display.likedPresets.length;
+  const advance = useEffectEvent(display.cycleNextPreset);
   useEffect(() => {
     if (!cycle) return;
     const timer = setTimeout(() => advance(), cycleSeconds * 1000);
     return () => clearTimeout(timer);
-  }, [cycle, cycleSeconds, presetId]);
+  }, [cycle, cycleSeconds, presetId, display.cycleSource, display.randomize, likedCount]);
   const position = useRef<ScrubberRef>(null);
   const focusScrubber = useCallback(() => position.current?.requestTVFocus(), []);
   const exitLyrics = useCallback(() => {

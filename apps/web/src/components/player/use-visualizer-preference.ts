@@ -1,12 +1,28 @@
 import {
-  DEFAULT_MILKDROP_CYCLE_SECONDS, MILKDROP_BLEND_SECONDS, milkdropPreset, nextMilkdropPreset,
-  randomMilkdropPreset, visualizerMode, type VisualizerModeId,
+  cycleMilkdropPreset, DEFAULT_MILKDROP_CYCLE_SECONDS, likedMilkdropPresets, MILKDROP_BLEND_SECONDS,
+  milkdropCycleSource, milkdropPreset, milkdropPresetPool, nextMilkdropPreset, randomMilkdropPreset,
+  toggleLikedMilkdropPreset, visualizerMode, type MilkdropCycleSource, type VisualizerModeId,
 } from '@squirmy/client-core'
-import { useEffect, useEffectEvent, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import type { UserSettings } from '@squirmy/contracts'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import { QueryClient, QueryClientContext, useMutation, useQuery } from '@tanstack/react-query'
+import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { ServicesContext } from '@/api/services'
 import { useMediaQuery } from '@/lib/use-media-query'
 
+type PreferenceSetting =
+  | 'backdrop'
+  | 'artwork'
+  | 'mode'
+  | 'milkdrop.preset'
+  | 'milkdrop.autoCycle'
+  | 'milkdrop.cycleSeconds'
+  | 'milkdrop.cycleSource'
+  | 'milkdrop.randomize'
+  | 'milkdrop.liked'
+
 /** A display choice belongs to this browser, even when it is controlling another player. */
-function useVisualizerPreference(setting: 'backdrop' | 'artwork' | 'mode' | 'milkdrop.preset' | 'milkdrop.autoCycle' | 'milkdrop.cycleSeconds') {
+function useVisualizerPreference(setting: PreferenceSetting) {
   const key = 'squirmy.visualizer.' + setting
   const [value, setValue] = useState(() => {
     try {
@@ -15,14 +31,17 @@ function useVisualizerPreference(setting: 'backdrop' | 'artwork' | 'mode' | 'mil
       return null
     }
   })
-  const save = (next: string | null) => {
-    setValue(next)
-    try {
-      if (next === null) localStorage.removeItem(key)
-      else localStorage.setItem(key, next)
-    } catch {
-      // The setting still works in a private window that refuses storage.
-    }
+  const save = (next: string | null | ((prev: string | null) => string | null)) => {
+    setValue(prev => {
+      const resolved = typeof next === 'function' ? next(prev) : next
+      try {
+        if (resolved === null) localStorage.removeItem(key)
+        else localStorage.setItem(key, resolved)
+      } catch {
+        // The setting still works in a private window that refuses storage.
+      }
+      return resolved
+    })
   }
   return [value, save] as const
 }
@@ -71,6 +90,92 @@ function interval(value: number) {
   return cycleIntervals.includes(value) ? value : DEFAULT_MILKDROP_CYCLE_SECONDS
 }
 
+function parseLocalLiked(raw: string | null): string[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const likedMutationKey = ['settings', 'likedMilkdropPresets'] as const
+const emptyIds: readonly string[] = []
+
+/** Syncs liked MilkDrop presets through UserSettings when signed in, falling back to browser storage for guests. */
+function useLikedMilkdropPresets(guest: boolean) {
+  const services = useContext(ServicesContext)
+  const contextClient = useContext(QueryClientContext)
+  const [fallbackClient] = useState<QueryClient | null>(() => (contextClient ? null : new QueryClient()))
+  const queryClient = contextClient ?? fallbackClient!
+  const canSync = !guest && Boolean(services && contextClient)
+  const [localRaw, saveLocalRaw] = useVisualizerPreference('milkdrop.liked')
+  const localLikedIds = useMemo(() => parseLocalLiked(localRaw), [localRaw])
+
+  const settingsQuery = useQuery({
+    queryKey: queryKeys.settings(),
+    queryFn: () => services!.api.userdata.settings(),
+    enabled: canSync,
+  }, queryClient)
+
+  const pendingIdsRef = useRef<string[] | null>(null)
+
+  const saveMutation = useMutation({
+    mutationKey: likedMutationKey,
+    mutationFn: (nextIds: string[]) => services!.api.userdata.updateSettings({ likedMilkdropPresets: nextIds }),
+    onMutate: async nextIds => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.settings() })
+      const previous = queryClient.getQueryData<UserSettings>(queryKeys.settings())
+      if (previous) {
+        queryClient.setQueryData<UserSettings>(queryKeys.settings(), { ...previous, likedMilkdropPresets: nextIds })
+      }
+      return { previous }
+    },
+    onError: (_error, _nextIds, context) => {
+      pendingIdsRef.current = null
+      if (context?.previous) queryClient.setQueryData(queryKeys.settings(), context.previous)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings() })
+    },
+    onSuccess: updated => {
+      if (queryClient.isMutating({ mutationKey: likedMutationKey }) <= 1) {
+        pendingIdsRef.current = null
+        queryClient.setQueryData(queryKeys.settings(), updated)
+      }
+    },
+  }, queryClient)
+
+  const rawLikedIds = canSync
+    ? (settingsQuery.data?.likedMilkdropPresets ?? (saveMutation.isPending ? saveMutation.variables : undefined) ?? emptyIds)
+    : localLikedIds
+  const likedPresets = useMemo(() => likedMilkdropPresets(rawLikedIds), [rawLikedIds])
+  const likedPresetIds = useMemo(() => likedPresets.map(preset => preset.id), [likedPresets])
+  const likedSet = useMemo(() => new Set(likedPresetIds), [likedPresetIds])
+
+  const toggleLiked = (id: string) => {
+    if (canSync) {
+      const currentIds = pendingIdsRef.current
+        ?? queryClient.getQueryData<UserSettings>(queryKeys.settings())?.likedMilkdropPresets
+        ?? rawLikedIds
+      const nextIds = toggleLikedMilkdropPreset(currentIds, id)
+      pendingIdsRef.current = nextIds
+      saveMutation.mutate(nextIds)
+      return
+    }
+    saveLocalRaw(prev => {
+      const nextIds = toggleLikedMilkdropPreset(parseLocalLiked(prev), id)
+      return nextIds.length ? JSON.stringify(nextIds) : null
+    })
+  }
+
+  return {
+    likedPresets,
+    likedPresetIds,
+    isLiked: (id: string) => likedSet.has(id),
+    toggleLiked,
+  }
+}
+
 export type VisualizerDisplay = ReturnType<typeof useVisualizerDisplay>
 
 export function useVisualizerDisplay(guest = false) {
@@ -80,9 +185,16 @@ export function useVisualizerDisplay(guest = false) {
   const [preset, savePreset] = useVisualizerPreference('milkdrop.preset')
   const [auto, saveAuto] = useVisualizerPreference('milkdrop.autoCycle')
   const [seconds, saveSeconds] = useVisualizerPreference('milkdrop.cycleSeconds')
+  const [savedCycleSource, saveCycleSource] = useVisualizerPreference('milkdrop.cycleSource')
+  const [savedRandomize, saveRandomize] = useVisualizerPreference('milkdrop.randomize')
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const { likedPresets, likedPresetIds, isLiked, toggleLiked } = useLikedMilkdropPresets(guest)
+
   const presetId = milkdropPreset(preset).id
   const autoCycle = auto !== 'false'
+  const cycleSource = milkdropCycleSource(savedCycleSource)
+  const randomize = savedRandomize === 'true'
+  const pool = milkdropPresetPool(cycleSource, likedPresetIds)
   const enabled = guest || !!backdrop
   // Only use the background's default until the listener explicitly chooses a layout.
   const artwork = art === 'corner' || art === 'center' || art === 'hidden'
@@ -97,10 +209,22 @@ export function useVisualizerDisplay(guest = false) {
     },
     presetId, autoCycle, cycleSeconds: interval(Number(seconds)), reducedMotion,
     blendSeconds: reducedMotion ? 0 : MILKDROP_BLEND_SECONDS,
+    likedPresets, likedPresetIds, isLiked, toggleLiked,
+    cycleSource, randomize,
+    setCycleSource(source: MilkdropCycleSource) {
+      const next = milkdropCycleSource(source)
+      saveCycleSource(next)
+      if (next === 'liked' && likedPresets.length > 0 && !isLiked(presetId)) {
+        const chosen = randomize ? randomMilkdropPreset(undefined, Math.random, likedPresets) : likedPresets[0]!
+        savePreset(chosen.id)
+      }
+    },
+    toggleRandomize: () => saveRandomize(String(!randomize)),
     selectPreset: (id: string) => savePreset(milkdropPreset(id).id),
-    nextPreset: () => savePreset(nextMilkdropPreset(presetId).id),
-    prevPreset: () => savePreset(nextMilkdropPreset(presetId, -1).id),
-    randomPreset: () => savePreset(randomMilkdropPreset(presetId).id),
+    nextPreset: () => savePreset(nextMilkdropPreset(presetId, 1, pool).id),
+    prevPreset: () => savePreset(nextMilkdropPreset(presetId, -1, pool).id),
+    randomPreset: () => savePreset(randomMilkdropPreset(presetId, Math.random, pool).id),
+    cycleNextPreset: () => savePreset(cycleMilkdropPreset(presetId, { source: cycleSource, likedIds: likedPresetIds, randomize }).id),
     toggleAutoCycle: () => saveAuto(String(!autoCycle)),
     setCycleSeconds: (value: number) => saveSeconds(String(interval(value))),
   }
@@ -108,8 +232,9 @@ export function useVisualizerDisplay(guest = false) {
 
 /** A manual selection gets its own full interval. Playback updates leave the timer alone. */
 export function useMilkdropAutoCycle(display: VisualizerDisplay, playing: boolean) {
-  const { enabled, mode, reducedMotion, autoCycle, presetId, cycleSeconds } = display
-  const advance = useEffectEvent(display.randomPreset)
+  const { enabled, mode, reducedMotion, autoCycle, presetId, cycleSeconds, cycleSource, randomize } = display
+  const likedCount = display.likedPresets.length
+  const advance = useEffectEvent(display.cycleNextPreset)
   useEffect(() => {
     if (!enabled || mode !== 'milkdrop' || reducedMotion || !autoCycle || !playing) return
     let timer: number | undefined
@@ -123,7 +248,7 @@ export function useMilkdropAutoCycle(display: VisualizerDisplay, playing: boolea
       document.removeEventListener('visibilitychange', restart)
       window.clearTimeout(timer)
     }
-  }, [enabled, mode, reducedMotion, autoCycle, playing, presetId, cycleSeconds])
+  }, [enabled, mode, reducedMotion, autoCycle, playing, presetId, cycleSeconds, cycleSource, randomize, likedCount])
 }
 
 /** Called after letterIsTaken. Consuming R here also reserves it from the shell's repeat action. */
