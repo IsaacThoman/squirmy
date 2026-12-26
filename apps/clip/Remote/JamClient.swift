@@ -82,6 +82,15 @@ final class JamTrackStore: ObservableObject {
     entry.flatMap { tracks[JamTrackKey($0)] }
   }
 
+  /// Home keeps one row per queue entry, including duplicates. A placeholder
+  /// is for display only and must never enter the library or summary cache.
+  func preview(_ entry: QueueEntry) -> TrackSummary {
+    var song = summary(entry) ?? TrackSummary(id: entry.trackId, title: "Loading…", artistCredit: "",
+                                               durationMs: entry.durationMs)
+    if !entry.isPlayable { song.availability = .none }
+    return song
+  }
+
   func contains(_ key: JamTrackKey) -> Bool {
     tracks[key] != nil
   }
@@ -392,6 +401,19 @@ final class JamClient: ObservableObject {
     if live?.state.current?.id == ifEntryId { send(.seek(positionMs: value)) }
   }
 
+  /// A swipe previews a particular transition. A command queued ahead of
+  /// it can take longer than the animation, so check again at dispatch.
+  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) {
+    guard let current = target.current, previous || target.canAdvance else { return }
+    let command: SessionCommand = previous ? .previous(restart: false) : .next
+    submit(command, ifEntryId: current, preview: previous ? nil : target)
+  }
+
+  func playQueued(_ id: String) {
+    guard let row = live?.upcoming(id), row.canPlay(summary(row.entry)) else { return }
+    send(.playQueueEntry(entryId: id))
+  }
+
   /// Both requests must still target the tapped song, even if another
   /// participant changes the queue between the seek and the resume.
   func playCurrent(_ entry: QueueEntry, restart: Bool) {
@@ -426,13 +448,15 @@ final class JamClient: ObservableObject {
 
   /// HTTP requests may otherwise overtake one another (two skips, a move and its undo).
   private func submit(_ command: some Encodable & Sendable, undoable: Bool = false, resetsUndo: Bool = false,
-                      feedback: String? = nil, ifOutputId: String? = nil, ifEntryId: String? = nil) {
+                      feedback: String? = nil, ifOutputId: String? = nil, ifEntryId: String? = nil,
+                      preview: JamSkipEntries.Target? = nil) {
     guard connected else { return }
     let envelope = JamCommand(commandId: UUID().uuidString, command: command, ifOutputId: ifOutputId, ifEntryId: ifEntryId)
     let previous = commandTail
     commandTail = Task { [weak self] in
       await previous?.value
       guard let self, self.connected && !Task.isCancelled, envelope.stillApplies(to: self.live) else { return }
+      if let preview, self.live.map({ JamSkipEntries($0).target }) != preview { return }
       do {
         try await self.api.command(envelope)
         guard !Task.isCancelled && self.ended == nil else { return }

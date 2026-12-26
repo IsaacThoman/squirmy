@@ -220,6 +220,7 @@ struct JamLibrary: View {
         }
       }
       .menuOrder(.fixed)
+      .tint(.jamText)
       .frame(width: titleWidth, alignment: .leading)
       if titleWidth != nil { Spacer(minLength: 0) }
       if client.live?.allowLibraryEdits != nil { controls(width: width, option: option, inline: titleWidth != nil) }
@@ -277,25 +278,28 @@ struct JamLibrary: View {
       }
       if showViews || showSort {
         Menu {
+          // Match NavChoices in the phone app. An inline Picker hides the
+          // section headings that distinguish the two groups of checkmarks.
           if showSort {
             Section("Sort By") {
-              Picker(selection: Binding(get: { sort }, set: { value in
-                if category == .tracks { songOrder = value } else { order = value }
-              }), label: EmptyView()) {
-                ForEach(category.sorts, id: \.self) { sort in Text(sort.label).tag(sort) }
-              }.pickerStyle(.inline)
+              ForEach(category.sorts, id: \.self) { value in
+                Toggle(value.label, isOn: Binding(get: { sort == value }, set: { _ in
+                  UISelectionFeedbackGenerator().selectionChanged()
+                  if category == .tracks { songOrder = value } else { order = value }
+                  homeRequest += 1
+                }))
+              }
             }
           }
           if showViews {
             Section("View As") {
-              Picker(selection: Binding(get: { option }, set: { value in
-                view = value
-                homeRequest += 1
-              }), label: EmptyView()) {
-                ForEach(JamLibraryView.choices(width: width), id: \.self) { view in
-                  Label(view.title, systemImage: view.symbol).tag(view)
-                }
-              }.pickerStyle(.inline)
+              ForEach(JamLibraryView.choices(width: width), id: \.self) { value in
+                Toggle(isOn: Binding(get: { option == value }, set: { _ in
+                  UISelectionFeedbackGenerator().selectionChanged()
+                  view = value
+                  homeRequest += 1
+                })) { Label(value.title, systemImage: value.symbol) }
+              }
             }
           }
         } label: {
@@ -304,6 +308,7 @@ struct JamLibrary: View {
         }
         .buttonStyle(.plain)
         .menuOrder(.fixed)
+        .tint(.jamText)
         .accessibilityLabel(showSort && showViews ? "Sort and View" : showSort ? "Sort" : "View")
       }
     }

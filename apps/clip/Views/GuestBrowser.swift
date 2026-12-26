@@ -183,19 +183,9 @@ struct JamHome: View {
     }
     if !entries.isEmpty {
       list.addTitle("Up Next", section: "nextTitle", top: shelf.isEmpty && mixes.isEmpty ? 0 : 26, seeAll: { expand(.queue) })
-      let rows = entries.compactMap { entry -> (String, TrackSummary)? in
-        guard var song = trackStore.summary(entry) else { return nil }
-        if !entry.isPlayable { song.availability = .none }
-        return (entry.id, song)
-      }
-      if rows.isEmpty {
-        list.addSection("loading", slot: "loading")
-        slots["loading"] = AnyView(ProgressView().accessibilityLabel("Loading queue").frame(minHeight: 56))
-      } else {
-        let selection = JamSelection(tracks: rows.map(\.1), context: .init(type: .other, title: "Up Next"))
-        list.addShortSongs(selection, source: source, width: width, slots: &slots, section: "next",
-                           entryIDs: rows.map(\.0), separatorTrailing: 16)
-      }
+      let selection = JamSelection(tracks: entries.map(trackStore.preview), context: .init(type: .other, title: "Up Next"))
+      list.addShortSongs(selection, source: source, width: width, slots: &slots, section: "next",
+                         entryIDs: entries.map(\.id), separatorTrailing: 16)
     } else {
       list.addSection("empty", slot: "empty")
       slots["empty"] = AnyView(RemoteEmpty(title: "Listening with \(live.hostName)", symbol: "music.note",

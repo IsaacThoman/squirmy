@@ -195,8 +195,7 @@ struct JamQueue: View {
     let entry = row.entry, list = row.list
     let song = trackStore.summary(entry)
     switch action {
-    case "play":
-      if row.canPlay(song) { client.send(.playQueueEntry(entryId: entry.id)) }
+    case "play": client.playQueued(entry.id)
     case "remove": client.send(.removeFromQueue(entryId: entry.id))
     case "end" where list == .manual && row.canAppend:
       // The swipe reorders even an unavailable entry without playing it.

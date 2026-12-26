@@ -124,6 +124,9 @@ struct JamSong {
   private var currentEntry: QueueEntry? { entryID == nil ? client.live?.currentEntry(for: track.id) : nil }
   private var current: Bool { currentEntry != nil }
   private var queued: JamUpcomingEntry? { entryID.flatMap { client.live?.upcoming($0) } }
+  private var libraryTrack: TrackSummary? {
+    entryID == nil ? track : queued.flatMap { client.summary($0.entry) }
+  }
   private var elsewhere: Bool { selection.isOtherList(than: client.live?.state.context) }
   private var canContinue: Bool { current && elsewhere && track.playableInJam && selection.tracks.count > 1 }
   private var canRemove: Bool { group.remove != nil && client.canEditLibrary }
@@ -135,7 +138,8 @@ struct JamSong {
     let state = client.live?.state
     let indicator = state?.current?.state == .preparing ? "loading" : state?.playing == true && state?.stalled == false ? "playing" : "paused"
     let credit = (group.mixed ? "Song · " : "") + track.artistCredit
-    let editLabel = "\(track.title) by \(track.artistCredit)"
+    let metadata = libraryTrack
+    let editLabel = metadata == nil ? "queued song \(index + 1)" : "\(track.title) by \(track.artistCredit)"
     var label = (playable ? current && !elsewhere ? "Restart " : "Play " : "") + editLabel
     if track.explicit == true { label += ", Explicit" }
     if number != nil, track.durationMs > 0 {
@@ -152,9 +156,10 @@ struct JamSong {
       detail: track.artistCredit == group.albumCredit || credit.isEmpty ? nil : credit,
       mark: nil, number: number.map(String.init),
       cover: number == nil ? client.artworkAPI.cover(track.album?.artwork, size: JamBrowseLayout.artworkSize(42, scale: source.displayScale)) : nil,
-      state: current ? indicator : nil, unavailable: !playable, heart: source.heart(.track(track), title: track.title),
+      state: current ? indicator : nil, unavailable: !playable,
+      heart: metadata.flatMap { source.heart(.track($0), title: $0.title) },
       continueLabel: canContinue ? "Continue from Here" : nil, label: label,
-      editLabel: editLabel, menuLabel: "More options for \(track.title)",
+      editLabel: editLabel, menuLabel: "More options for \(metadata?.title ?? editLabel)",
       leading: leading, trailing: trailing, separator: nil))
   }
 
@@ -172,8 +177,8 @@ struct JamSong {
       }
       play.append(.last)
     }
-    if client.canEditLibrary {
-      library.append(source.saveEntry(.track(track)))
+    if client.canEditLibrary, let metadata = libraryTrack {
+      library.append(source.saveEntry(.track(metadata)))
       if track.playableInJam { library.append(.playlist) }
       edit = group.extraActions?(index) ?? []
       if canRemove { edit.append(.action("remove", "Remove from Playlist", "minus.circle", destructive: true)) }
@@ -193,7 +198,7 @@ struct JamSong {
       guard action == "play" || canContinue else { return }
       group.onSelect?(index)
       if let entryID {
-        if queued?.canPlay(track) == true { client.send(.playQueueEntry(entryId: entryID)) }
+        client.playQueued(entryID)
       } else if let currentEntry, !elsewhere {
         client.playCurrent(currentEntry, restart: true)
       } else if let command = selection.playRow(index, continuing: action == "continue") {
@@ -210,10 +215,11 @@ struct JamSong {
       guard track.playableInJam, action == "last" || !current else { return }
       group.onSelect?(index)
       client.send(.enqueue(tracks: [.init(track: track)], placement: action == "next" ? .next : .last))
-    case "heart", "like", "unlike": source.save(.track(track), action: action)
+    case "heart", "like", "unlike":
+      if let metadata = libraryTrack { source.save(.track(metadata), action: action) }
     case "playlist":
-      guard client.canEditLibrary, track.playableInJam else { return }
-      client.playlistPicker = JamPlaylistPicker(tracks: [track])
+      guard client.canEditLibrary, track.playableInJam, let metadata = libraryTrack else { return }
+      client.playlistPicker = JamPlaylistPicker(tracks: [metadata])
     case "remove":
       if canRemove { group.remove?(index) }
     default:

@@ -250,8 +250,7 @@ struct JamHTTPTests {
     #expect(requests[1].guest == nil)
   }
 
-  @Test("Home and Queue act on the chosen entry even before a repeated song's metadata loads")
-  func queuedEntries() async throws {
+  private func withGuest(_ check: @MainActor (JamClient) async throws -> Void) async throws {
     let suite = UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -261,71 +260,135 @@ struct JamHTTPTests {
     let loop = Task { await client.follow() }
     defer { loop.cancel() }
     try await eventually { client.connected }
-    func entry(_ id: String, state: QueueEntryState = .ready) -> QueueEntry {
-      QueueEntry(id: id, trackId: RoomProtocol.songID, albumId: "album", durationMs: 16_000, state: state)
+    try await check(client)
+  }
+
+  @Test("Home and Queue act on the chosen entry even before a repeated song's metadata loads")
+  func queuedEntries() async throws {
+    try await withGuest { client in
+      func entry(_ id: String, state: QueueEntryState = .ready) -> QueueEntry {
+        QueueEntry(id: id, trackId: RoomProtocol.songID, albumId: "album", durationMs: 16_000, state: state)
+      }
+      let live = JamSnapshot(version: 13, queueVersion: 5, libraryVersion: 8, serverTime: 0, hostName: "Host",
+                             members: [], deviceName: "Room", volume: 1, state: SessionState(autoplay: true),
+                             queue: SessionQueue(manual: [entry("first"), entry("second")],
+                                                 queue: [entry("album"), entry("failed", state: .failed)],
+                                                 autoplayQueue: [entry("suggestion")]))
+      try client.accept(live, received: Date())
+      #expect(live.upcoming("second")?.canPlay(nil) == true)
+      #expect(live.upcoming("failed")?.canPlay(nil) == false)
+      #expect(live.upcoming("first")?.canPromote == false)
+      #expect(live.upcoming("second")?.canAppend == false)
+      client.queue("first", placement: .next)
+      client.queue("second", placement: .last)
+      client.queue("failed", placement: .next)
+      client.queue("removed", placement: .last)
+      client.queue("second", placement: .next)
+      client.queue("first", placement: .last)
+      client.queue("album", placement: .next)
+      client.queue("suggestion", placement: .next)
+      client.queue("album", placement: .last)
+      // A trailing command marks the end of the serialized requests.
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 6 } }
+      let commands = RoomProtocol.requests.withLock { $0 }.compactMap { $0.json["command"] as? [String: Any] }
+      #expect(commands.compactMap { $0["type"] as? String } ==
+              ["moveInQueue", "moveInQueue", "moveInQueue", "moveInQueue", "enqueue", "pause"])
+      #expect(commands.compactMap { $0["entryId"] as? String } == ["second", "first", "album", "suggestion"])
+      #expect(commands.compactMap { $0["toList"] as? String } == Array(repeating: "manual", count: 4))
+      #expect(commands.compactMap { $0["toIndex"] as? Int } == [0, 1, 0, 0])
+      let append = try #require(commands.first { $0["type"] as? String == "enqueue" })
+      #expect(append["placement"] as? String == "last")
+      #expect((append["tracks"] as? [[String: Any]])?.first?["trackId"] as? String == RoomProtocol.songID)
     }
-    let live = JamSnapshot(version: 13, queueVersion: 5, libraryVersion: 8, serverTime: 0, hostName: "Host",
-                           members: [], deviceName: "Room", volume: 1, state: SessionState(autoplay: true),
-                           queue: SessionQueue(manual: [entry("first"), entry("second")],
-                                               queue: [entry("album"), entry("failed", state: .failed)],
-                                               autoplayQueue: [entry("suggestion")]))
-    try client.accept(live, received: Date())
-    #expect(live.upcoming("second")?.canPlay(nil) == true)
-    #expect(live.upcoming("failed")?.canPlay(nil) == false)
-    #expect(live.upcoming("first")?.canPromote == false)
-    #expect(live.upcoming("second")?.canAppend == false)
-    client.queue("first", placement: .next)
-    client.queue("second", placement: .last)
-    client.queue("failed", placement: .next)
-    client.queue("removed", placement: .last)
-    client.queue("second", placement: .next)
-    client.queue("first", placement: .last)
-    client.queue("album", placement: .next)
-    client.queue("suggestion", placement: .next)
-    client.queue("album", placement: .last)
-    // A trailing command marks the end of the serialized requests.
-    client.send(.pause)
-    try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 6 } }
-    let commands = RoomProtocol.requests.withLock { $0 }.compactMap { $0.json["command"] as? [String: Any] }
-    #expect(commands.compactMap { $0["type"] as? String } ==
-            ["moveInQueue", "moveInQueue", "moveInQueue", "moveInQueue", "enqueue", "pause"])
-    #expect(commands.compactMap { $0["entryId"] as? String } == ["second", "first", "album", "suggestion"])
-    #expect(commands.compactMap { $0["toList"] as? String } == Array(repeating: "manual", count: 4))
-    #expect(commands.compactMap { $0["toIndex"] as? Int } == [0, 1, 0, 0])
-    let append = try #require(commands.first { $0["type"] as? String == "enqueue" })
-    #expect(append["placement"] as? String == "last")
-    #expect((append["tracks"] as? [[String: Any]])?.first?["trackId"] as? String == RoomProtocol.songID)
+  }
+
+  @Test("Home keeps queue order and plays an entry while its summary is pending")
+  func pendingQueueRows() async throws {
+    try await withGuest { client in
+      let pending = QueueEntry(id: "pending", trackId: "p", durationMs: 11_000)
+      let loaded = QueueEntry(id: "ready", trackId: "r", durationMs: 12_000)
+      let failed = QueueEntry(id: "failed", trackId: "p", durationMs: 11_000, state: .failed)
+      let rows = [pending, loaded, failed]
+      let live = JamSnapshot(version: 13, queueVersion: 5, libraryVersion: 8, serverTime: 0, hostName: "Host",
+                             members: [], deviceName: "Room", volume: 1, state: SessionState(),
+                             queue: SessionQueue(manual: rows))
+      try client.accept(live, received: Date())
+      let store = client.trackStore
+      store.merge([JamTrackKey(loaded): TrackSummary(id: "r", title: "Ready", artistCredit: "Artist")])
+      let preview = rows.map(store.preview)
+      #expect(preview.map(\.title) == ["Loading…", "Ready", "Loading…"])
+      #expect(preview.map(\.playableInJam) == [true, true, false])
+      #expect(store.summary(pending) == nil)
+      client.playQueued("pending")
+      client.playQueued("failed")
+      client.playQueued("gone")
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 2 } }
+      let commands = RoomProtocol.requests.withLock { $0 }.compactMap { $0.json["command"] as? [String: Any] }
+      #expect(commands.compactMap { $0["type"] as? String } == ["playQueueEntry", "pause"])
+      #expect(commands.first?["entryId"] as? String == "pending")
+      store.merge([JamTrackKey(pending): TrackSummary(id: "p", title: "Found", artistCredit: "Artist")])
+      #expect(rows.map(store.preview).map(\.title) == ["Found", "Ready", "Found"])
+      #expect(store.preview(failed).playableInJam == false)
+      #expect(store.preview(pending).playableInJam)
+    }
+  }
+
+  @Test("a swipe waiting behind another command rechecks both entries and binds the host request")
+  func queuedSwipe() async throws {
+    try await withGuest { client in
+      @MainActor func change(_ version: Int, _ current: String, _ next: String) throws -> JamSkipEntries.Target {
+        func entry(_ id: String) -> QueueEntry { QueueEntry(id: id, trackId: "same", durationMs: 16_000) }
+        let snapshot = JamSnapshot(version: version, queueVersion: version, libraryVersion: 8, serverTime: 0,
+                                   hostName: "Host", members: [], deviceName: "Room", volume: 1,
+                                   state: SessionState(current: entry(current)), queue: SessionQueue(queue: [entry(next)]))
+        try client.accept(snapshot, received: Date())
+        return JamSkipEntries(snapshot).target
+      }
+      let first = try change(13, "a", "b")
+      client.send(.pause)
+      client.skip(first)
+      let reordered = try change(14, "a", "c")
+      // Yield with the original song still current. Only the destination changed.
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 2 } }
+      client.skip(reordered)
+      client.skip(reordered, previous: true)
+      let replacement = try change(15, "b", "c")
+      client.skip(replacement)
+      client.skip(replacement, previous: true)
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 5 } }
+      let requests = RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") } }
+      let commands = requests.compactMap { $0.json["command"] as? [String: Any] }
+      #expect(commands.compactMap { $0["type"] as? String } == ["pause", "pause", "next", "previous", "pause"])
+      #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == ["b", "b"])
+    }
   }
 
   @Test("both halves of a restart target the tapped entry, even as another listener replaces it")
   func restartCurrent() async throws {
-    let suite = UUID().uuidString
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let session = RoomProtocol.session()
-    defer { session.invalidateAndCancel() }
-    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
-    try await eventually { client.connected }
-    let current = try #require(client.live?.currentEntry(for: "song"))
-    client.playCurrent(current, restart: true)
-    client.playCurrent(current, restart: false)
-    try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 3 } }
-    // Another listener changes the entry before the queued requests run.
-    client.playCurrent(current, restart: true)
-    let failed = QueueEntry(id: "failed", trackId: "song", durationMs: 9_000, state: .failed)
-    let changed = JamSnapshot(version: 13, queueVersion: 4, libraryVersion: 8, serverTime: 0, hostName: "Host",
-                              members: [], deviceName: "Room", volume: 1,
-                              state: SessionState(current: failed), queue: nil)
-    try client.accept(changed, received: Date())
-    #expect(changed.currentEntry(for: "song") == nil)
-    client.playCurrent(failed, restart: true)
-    client.send(.pause)
-    try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 4 } }
-    let requests = RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") } }
-    #expect(requests.compactMap { ($0.json["command"] as? [String: Any])?["type"] as? String } == ["seek", "play", "play", "pause"])
-    #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == Array(repeating: current.id, count: 3))
+    try await withGuest { client in
+      let current = try #require(client.live?.currentEntry(for: "song"))
+      client.playCurrent(current, restart: true)
+      client.playCurrent(current, restart: false)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 3 } }
+      // Another listener changes the entry before the queued requests run.
+      client.playCurrent(current, restart: true)
+      let failed = QueueEntry(id: "failed", trackId: "song", durationMs: 9_000, state: .failed)
+      let changed = JamSnapshot(version: 13, queueVersion: 4, libraryVersion: 8, serverTime: 0, hostName: "Host",
+                                members: [], deviceName: "Room", volume: 1,
+                                state: SessionState(current: failed), queue: nil)
+      try client.accept(changed, received: Date())
+      #expect(changed.currentEntry(for: "song") == nil)
+      client.playCurrent(failed, restart: true)
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 4 } }
+      let requests = RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") } }
+      #expect(requests.compactMap { ($0.json["command"] as? [String: Any])?["type"] as? String } == ["seek", "play", "play", "pause"])
+      #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == Array(repeating: current.id, count: 3))
+    }
   }
 
   @Test("missing lyrics are an empty state, while missing songs still fail")

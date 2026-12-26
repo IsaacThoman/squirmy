@@ -143,8 +143,8 @@ struct JamSkipSurface<Content: View>: View {
           .accessibilityAction(.default, open)
           .accessibilityActions {
             if active && target.current != nil {
-              if target.canAdvance { Button("Next track") { client.send(.next) } }
-              Button("Previous track") { client.send(.previous(restart: false)) }
+              if target.canAdvance { Button("Next track") { client.skip(target) } }
+              Button("Previous track") { client.skip(target, previous: true) }
             }
           }
       } else {
@@ -170,7 +170,7 @@ struct JamSkipSurface<Content: View>: View {
           restore(animated: false)
           return
         }
-        client.send(.next)
+        client.skip(pending.target)
         if pending.crossFade {
           offset = -width
           withAnimation(.easeOut(duration: 0.16)) { fade = 1 }
@@ -202,7 +202,7 @@ struct JamSkipSurface<Content: View>: View {
         UISelectionFeedbackGenerator().selectionChanged()
         guard action == .next, target.next != nil else {
           // No prior history or next-cycle order is exposed to guests.
-          client.send(action == .previous ? .previous(restart: false) : .next)
+          client.skip(target, previous: action == .previous)
           return restore()
         }
         let duration = reduceMotion ? 0.09 : JamSkipDrag.duration(remaining: width + offset, velocity: move.velocity.width)
