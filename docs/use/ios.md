@@ -12,6 +12,7 @@ Open your TestFlight invitation on an iPhone or iPad and install **Squirmy** onc
 
 - Requires **iOS 26** or **iPadOS 26** or later.
 - On iPad, the app uses top tabs, shows side-by-side Lyrics and Queue panes in Now Playing, and identifies itself as **This iPad** across devices.
+- An unfolded iPhone shows Lyrics and Queue beside the player too.
 
 To build from source on a Mac with Xcode and Node.js 22.13+, clone the repo, run `npm ci`, and build from `apps/mobile` (`npm run ios` or `npx expo run:ios --device --configuration Release`). See the [mobile app README](https://github.com/IsaacThoman/squirmy#mobile-app) for signing and extension flags.
 

@@ -29,10 +29,12 @@ import { pendingQueueRow, queueRow, type QueueList } from './session';
 import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
 export type QueueProps = {
+  /** The id of the iOS page's native list, whose place outlives the page being made again elsewhere on the player. */
+  listId?: string;
   onTrackMenu: (trackId: string, albumId: string | null) => void;
   /** Whether the page is the one shown; opened again, the iOS page goes back to the song playing. */
   selected?: boolean;
-  /** The page shows the song playing in its own scrolling (`queueShowsNowPlaying`); not in the iPad's pane. */
+  /** The page shows the song playing in its own scrolling (`queueShowsNowPlaying`); not in the side pane. */
   nowPlaying?: boolean;
   /**
    * Set by such a page to how far the song playing is from where it rests: as it comes to rest,

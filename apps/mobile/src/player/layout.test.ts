@@ -79,6 +79,17 @@ describe('tablet Now Playing', () => {
     expect(tabletPaneWidth(834, 1194, 2)).toBeGreaterThanOrEqual(390);
   });
 
+  it('gives an unfolded iPhone both columns, and folded and ordinary iPhones one', () => {
+    // An iPhone Duo's inner window, less the clock's column in its trailing corner.
+    const pane = tabletPaneWidth(951 - 84, 669, 1);
+    expect(pane).toBeGreaterThanOrEqual(320);
+    expect(867 - pane).toBeGreaterThanOrEqual(400);
+    expect(tabletPaneWidth(867, 669, 3.571)).toBeGreaterThanOrEqual(390);
+    for (const [width, height] of [[466, 678], [402, 874], [440, 956], [375, 667]] as const) {
+      expect(tabletPaneWidth(width, height, 1)).toBe(0);
+    }
+  });
+
   it('leaves room for metadata and fits the artwork to its column, as large as the height allows', () => {
     expect(tabletArtworkSize(1024, 530, 60)).toBe(470);
     expect(tabletArtworkSize(410, 530, 60)).toBe(362);
