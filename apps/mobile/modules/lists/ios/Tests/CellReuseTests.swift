@@ -584,7 +584,7 @@ final class CellReuseTests: XCTestCase {
   }
 }
 
-private extension UIView {
+extension UIView {
   func descendants<T: UIView>(of type: T.Type) -> [T] {
     subviews.compactMap { $0 as? T } + subviews.flatMap { $0.descendants(of: type) }
   }

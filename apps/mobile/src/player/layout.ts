@@ -69,7 +69,11 @@ export function rhythm(screenHeight: number): Rhythm {
   return { artworkGap: step(8, 16), buttonsTop: step(8, 22), buttonsBottom: step(8, 32), footerTop: step(4, 12) };
 }
 
-/** The pane needs room for lyrics and queue actions alongside the playback controls. */
+/**
+ * How wide the pane beside the player is, or 0 where the window has no room for both. It goes by
+ * the room inside the safe area alone, so an unfolded iPhone gets the iPad's two columns. The pane
+ * needs room for lyrics and queue actions alongside the playback controls.
+ */
 export function tabletPaneWidth(width: number, height: number, fontScale: number): number {
   const playerMinimum = 400;
   const paneMinimum = Math.round(320 + 70 * Math.min(1, Math.max(0, fontScale - 1)));

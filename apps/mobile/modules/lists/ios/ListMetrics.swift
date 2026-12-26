@@ -103,6 +103,13 @@ enum ListMetrics {
   /** The cover, then 12 pt, then the text, then at least 4 pt before the heart. */
   static let rowTextLead: CGFloat = rowCover + 12
   static let rowTextTrail: CGFloat = 4
+  /** Between the heart and the reorder handle, so the 44 pt heart never crowds or overlaps it. */
+  static let rowHeartTrail: CGFloat = 10
+  /**
+   * The reorder handle's column at accessibility text sizes. The system's own grows with the text
+   * by amounts it doesn't publish; the text's width, and so the row's height, has to be known.
+   */
+  static let rowHandleWidth: CGFloat = 44
 
   /** The least height of a row: 56 pt, as dense as Apple Music's, or the system's row height as text grows. */
   static func rowFloor(_ category: UIContentSizeCategory) -> CGFloat {
@@ -114,15 +121,36 @@ enum ListMetrics {
     category.isAccessibilityCategory
   }
 
-  static func rowHeight(_ content: ItemContent, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
-    let title = font(.body, category)
-    let detail = font(.subheadline, category)
-    let wraps = rowWraps(category)
-    let textWidth = width - rowTextLead - rowTextTrail - rowHeartWidth
-    let titleHeight = wraps ? textHeight(content.title ?? "", font: title, width: textWidth, lines: 0) : lineHeight(title)
-    var text = max(titleHeight, lineHeight(title))
+  /** The room for a row's text between its cover and its heart, in a content view `width` wide. */
+  static func rowTextWidth(_ width: CGFloat, heart: Bool, reorders: Bool) -> CGFloat {
+    max(0, width - rowTextLead - rowTextTrail - (heart ? rowHeartWidth + (reorders ? rowHeartTrail : 0) : 0))
+  }
+
+  private static let rowLabel: UILabel = {
+    let label = UILabel()
+    label.numberOfLines = 0
+    return label
+  }()
+
+  /**
+   * A line of a row's text: one line, or at accessibility sizes as many as it takes. Measured by a
+   * label, as the cell draws it: string drawing breaks some lines elsewhere (a label hyphenates a
+   * long word), and a line short the text runs into the next row.
+   */
+  static func rowTextHeight(_ text: String, font: UIFont, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
+    guard rowWraps(category), !text.isEmpty else { return lineHeight(font) }
+    rowLabel.font = font
+    rowLabel.text = text
+    return max(lineHeight(font), ceil(rowLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+  }
+
+  /** A queue row's height in a list that gives it `width`, its reorder handle's column included. */
+  static func rowHeight(_ content: ItemContent, width: CGFloat, reorders: Bool, category: UIContentSizeCategory) -> CGFloat {
+    let contentWidth = reorders ? width - PinnedListLayout.handleMargin - rowHandleWidth : width
+    let textWidth = rowTextWidth(contentWidth, heart: content.heart != nil, reorders: reorders)
+    var text = rowTextHeight(content.title ?? "", font: font(.body, category), width: textWidth, category: category)
     if let line = content.detail, !line.isEmpty {
-      text += 2 + (wraps ? textHeight(line, font: detail, width: textWidth, lines: 0) : lineHeight(detail))
+      text += 2 + rowTextHeight(line, font: font(.subheadline, category), width: textWidth, category: category)
     }
     // The song's button is at least 44 pt tall, padded 4 pt above and below.
     return max(rowFloor(category), max(44, rowCover, text) + 8)
