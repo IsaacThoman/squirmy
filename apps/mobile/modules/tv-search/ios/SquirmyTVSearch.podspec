@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'The system search field and keyboard for Apple TV'
   s.description    = 'Hosts a UISearchController with the one-row tvOS keyboard and reports what is typed.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :tvos => '17.0' }

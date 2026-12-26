@@ -5,7 +5,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Squirmy’s native audio engine'
   s.description    = 'Gapless playback through AVSampleBufferAudioRenderer, with Apple’s decoders and a sparse byte cache.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0', :tvos => '16.4' }

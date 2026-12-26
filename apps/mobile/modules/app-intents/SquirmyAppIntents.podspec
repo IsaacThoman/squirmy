@@ -5,7 +5,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Squirmy’s widgets, Siri and Shortcuts, and Live Activity'
   s.description    = 'Answers App Intents from JavaScript, writes the widgets’ snapshot into the App Group, and keeps the downloads Live Activity.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0' }
