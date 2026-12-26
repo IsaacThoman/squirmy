@@ -55,6 +55,8 @@ export type Guest = {
   reads: ReturnType<typeof tokenBucket>
   polls: ReturnType<typeof tokenBucket>
   waiting: number
+  /** The latest of their commands that the session includes. */
+  applied: string | null
   visualizers: Set<() => void>
 }
 
@@ -89,7 +91,7 @@ function behind({ shared, record: { session: { history, playedInCycle } } }: Roo
 
 /** Return only what a remote can display. In particular nothing played before the session,
  * personal context, other devices, link token, or host account id, including in queue attribution. */
-function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapshot {
+function snapshot({ room, applied }: Guest, serverTime: number, heldQueue?: number): JamSnapshot {
   const { session, version, queueVersion, userId, signal } = room.record
   const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId, context } = session
   const members = session.jam!.members.map(member => member.userId === userId ? { ...member, userId: room.publicHostId } : member)
@@ -111,6 +113,7 @@ function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapsh
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
     timing: signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal.timing : undefined,
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
+    appliedCommandId: applied,
     state: {
       current: current && entry(current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
       context: context?.type === 'album' || context?.type === 'artist' ? context : null,
@@ -280,7 +283,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
       prior?.check()
       // Rotation and removal may have run while waiting for the host's serial queue.
       if (room.expiresAt <= clock.now() || (byLink.get(invitedWith) !== room && invitedWith !== prior?.invitedWith)) throw missing()
-      if (prior) return { guestToken: request.guestToken!, participantId: prior.id, snapshot: snapshot(room, clock.now()) }
+      if (prior) return { guestToken: request.guestToken!, participantId: prior.id, snapshot: snapshot(prior, clock.now()) }
       // The list is sent on every host state change. Bound its memory and wire cost.
       if (room.guests.size >= 256) throw conflict('This listening session is full.', 'jam_full')
       const id = newId()
@@ -289,16 +292,17 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
         if (!byKey.has(room.key) || room.expiresAt <= clock.now()) throw ended()
         if (!room.guests.has(id)) throw removed()
       }
-      room.guests.set(id, {
-        id, room, record, invitedWith, defaultName, check, waiting: 0, visualizers: new Set(),
+      const guest: Guest = {
+        id, room, record, invitedWith, defaultName, check, waiting: 0, applied: null, visualizers: new Set(),
         commands: tokenBucket({ capacity: 40, perSecond: 20 }),
         reads: tokenBucket({ capacity: 40, perSecond: 8 }),
         polls: tokenBucket({ capacity: 60, perSecond: 30 }),
-      })
+      }
+      room.guests.set(id, guest)
       const info = record.session.jam!
       const member = { userId: id, name: request.name || defaultName, joinedAt: clock.now() }
       update(record, { ...info, members: [...info.members, member] })
-      return { guestToken: credential(room, id), participantId: id, snapshot: snapshot(room, clock.now()) }
+      return { guestToken: credential(room, id), participantId: id, snapshot: snapshot(guest, clock.now()) }
     })
   }
 
@@ -342,7 +346,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
       })
     }
     guest.check()
-    return snapshot(room, clock.now(), query.queueVersion)
+    return snapshot(guest, clock.now(), query.queueVersion)
   }
 
   function endForUser(userId: string, deleted = false) {

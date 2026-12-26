@@ -37,7 +37,7 @@ function entry(slug: string): QueueEntry {
 function session(): JamSnapshot {
   const now = Date.now()
   return {
-    version: 7, queueVersion: 3, hostName: 'Kai', deviceName: 'Kitchen', outputId: 'speaker-1', volume: 0.5, serverTime: now,
+    version: 7, queueVersion: 3, hostName: 'Kai', deviceName: 'Kitchen', outputId: 'speaker-1', volume: 0.5, appliedCommandId: null, serverTime: now,
     members: [{ userId: host, name: 'Kai', joinedAt: now }, { userId: participantId, name: 'Guest 1', joinedAt: now }],
     state: { ...createInitialSession(), current: entry('night-swimming'), playing: false, anchorAt: now, positionMs: 10_000 },
     queue: { manual: [entry('soft-signal'), entry('blue-in-the-dark')], queue: [entry('underwater-light')], autoplayQueue: [], history: [], playedInCycle: [] },

@@ -18,6 +18,7 @@ import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { blockedTracks, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
+import { hashToken } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
 import { startRealtime } from '../../realtime/index.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
@@ -353,6 +354,33 @@ describe('listen together', () => {
     expect(errorCode(await get(one.guestToken), 403)).toBe('jam_removed')
     expect(await invite()).toBe(token)
     expect((await read(two.guestToken)).members).toHaveLength(2)
+  })
+
+  it('names the guest’s own latest command in the first snapshot that includes it', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key, participantId, snapshot } = body(await join(token), JamJoined)
+    const other = body(await join(token), JamJoined).guestToken
+    expect(snapshot.appliedCommandId).toBeNull()
+    await rawCommand(speaker, playAlbum())
+    // No engine reports while paused, so the polls below wait for the command.
+    await rawCommand(speaker, { type: 'pause' })
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('paused'))
+    for (const [id, command] of Object.entries({ seek: { type: 'seek', positionMs: 9000 }, add: { type: 'enqueue', placement: 'next', tracks: [playAlbum().tracks[0]] } })) {
+      const before = await read(key)
+      const waiting = get(key, `/session?version=${before.version}`)
+      const watching = get(other, `/session?version=${before.version}`)
+      await eventually(() => expect(remotes.guestFor(key).waiting + remotes.guestFor(other).waiting).toBe(2))
+      await send(key, command, id)
+      const update = body(await waiting, JamSnapshot)
+      expect(update).toMatchObject({ appliedCommandId: id })
+      expect(update.version).toBeGreaterThan(before.version)
+      expect(body(await watching, JamSnapshot).appliedCommandId).toBeNull()
+    }
+    // A guest can name the entries their command makes before the server does.
+    expect((await read(key)).queue!.manual[0]!.id).toBe(`${hashToken(`${participantId}:add`)}.0`)
+    // Refused, so nothing in the session comes from it.
+    expect((await post(key, '/command', { commandId: 'late', command: { type: 'seek', positionMs: 0 }, ifEntryId: 'gone' })).statusCode).toBe(409)
+    expect((await read(key)).appliedCommandId).toBe('add')
   })
 
   it('changes the audio on the host alone, even with a different account cookie on the joining browser', async () => {

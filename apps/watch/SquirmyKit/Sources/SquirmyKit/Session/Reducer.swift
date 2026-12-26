@@ -56,6 +56,23 @@ public struct Session: Sendable, Hashable {
   public var playOrder: [String] { get { queue.playOrder } set { queue.playOrder = newValue } }
   public var playedInCycle: [QueueEntry] { get { queue.playedInCycle } set { queue.playedInCycle = newValue } }
 
+  public subscript(list: QueueMoveList) -> [QueueEntry] {
+    get {
+      switch list {
+      case .manual: manual
+      case .queue: upcoming
+      case .autoplayQueue: autoplayQueue
+      }
+    }
+    set {
+      switch list {
+      case .manual: manual = newValue
+      case .queue: upcoming = newValue
+      case .autoplayQueue: autoplayQueue = newValue
+      }
+    }
+  }
+
   /// What plays after the current entry before any repeat or suggestion: `manual`, then `queue`.
   public var upcomingEntries: [QueueEntry] { manual.isEmpty ? upcoming : manual + upcoming }
 
@@ -266,23 +283,8 @@ private func apply(_ s: Session, _ command: AnySessionCommand, _ context: Reduce
       next.autoplayQueue = autoplayQueue
       if queue.count != s.upcoming.count { next.playOrder = s.playOrder.filter { $0 != entryId } }
       return next
-    case .moveInQueue(let entryId, let toIndex):
-      let manual = moveEntry(s.manual, entryId, toIndex)
-      let queue = moveEntry(s.upcoming, entryId, toIndex)
-      let autoplayQueue = moveEntry(s.autoplayQueue, entryId, toIndex)
-      if manual == s.manual && queue == s.upcoming && autoplayQueue == s.autoplayQueue { return s }
-      var next = s
-      if !s.shuffle || queue == s.upcoming {
-        next.manual = manual
-        next.upcoming = queue
-        next.autoplayQueue = autoplayQueue
-        return next
-      }
-      // The queue's new order is the one shuffle-off restores, all of it after the current entry.
-      let queued = Set(queue.map(\.id))
-      next.upcoming = queue
-      next.playOrder = s.playOrder.filter { !queued.contains($0) } + queue.map(\.id)
-      return next
+    case .moveInQueue(let entryId, let toIndex, let toList):
+      return moveInQueue(s, entryId, toIndex, toList)
     case .clearQueue:
       if s.manual.isEmpty { return s }
       var next = s
@@ -760,6 +762,39 @@ private func toEntry(_ seed: QueueSeed, _ id: String) -> QueueEntry {
 
 private func isPreparing(_ entry: QueueEntry?) -> Bool {
   entry?.state == .preparing
+}
+
+private func moveInQueue(_ s: Session, _ entryId: String, _ toIndex: Int, _ target: QueueMoveList?) -> Session {
+  guard let from = QueueMoveList.allCases.first(where: { s[$0].contains { $0.id == entryId } }),
+        let fromIndex = s[from].firstIndex(where: { $0.id == entryId }) else { return s }
+  let to = target ?? from
+  var next = s
+  if to == from {
+    let moved = moveEntry(s[from], entryId, toIndex)
+    if moved == s[from] { return s }
+    next[from] = moved
+    if s.shuffle && from == .queue { next.playOrder = reordered(s.playOrder, moved) }
+    return next
+  }
+  // Moving out of autoplayQueue grows manual + queue; moving into autoplayQueue stays within its cap.
+  if from == .autoplayQueue && queuedCount(s.queue) >= queueLimit { return s }
+  if to == .autoplayQueue && s.autoplayQueue.count >= queueLimit { return s }
+  let entry = next[from].remove(at: fromIndex)
+  next[to].insert(entry, at: min(toIndex, s[to].count))
+  if s.shuffle {
+    if from == .queue {
+      next.playOrder = s.playOrder.filter { $0 != entry.id }
+    } else if to == .queue {
+      next.playOrder = reordered(s.playOrder, next.upcoming)
+    }
+  }
+  return next
+}
+
+/// The queue's new order is the one shuffle-off restores, all of it after the current entry.
+private func reordered(_ playOrder: [String], _ queue: [QueueEntry]) -> [String] {
+  let queued = Set(queue.map(\.id))
+  return playOrder.filter { !queued.contains($0) } + queue.map(\.id)
 }
 
 private func moveEntry(_ entries: [QueueEntry], _ id: String, _ toIndex: Int) -> [QueueEntry] {

@@ -49,6 +49,12 @@ export const JamSnapshot = z.object({
   /** Timing of the current entry only. The host's full signal path remains private. */
   timing: PlaybackTiming.optional(),
   volume: z.number().min(0).max(1),
+  /**
+   * This participant's latest command that the snapshot already includes, by the id they sent.
+   * A snapshot can arrive before the reply to its command, so a client that shows an edit at
+   * once needs this to not apply it a second time.
+   */
+  appliedCommandId: z.string().nullable(),
   state: SessionState.pick({
     current: true, playing: true, positionMs: true, anchorAt: true, rate: true, stalled: true,
     shuffle: true, repeat: true, autoplay: true, context: true, fromManual: true, sleepTimer: true,

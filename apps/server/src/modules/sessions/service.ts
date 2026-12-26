@@ -1326,7 +1326,10 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
     const requested: SessionCommand = command.type === 'setVolume'
       ? { ...command, deviceId: output! }
       : command.type === 'undo' ? { ...command, commandId: scoped(command.commandId) } : command
-    return applyCommand(record, undefined, false, commandId, requested, id)
+    return applyCommand(record, undefined, false, commandId, requested, id, reply => {
+      // Runs before a waiting poll resumes, so the snapshot with this edit always names it.
+      if (reply.ok) guest.applied = request.commandId
+    })
   })
 }
 

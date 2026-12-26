@@ -233,16 +233,18 @@ struct JamArtworkTransform: Equatable {
   }
 }
 
-/// The session sends the context in play order, including shuffle. Previous
-/// songs and the order of a new repeat-all cycle are private to the host.
+/// The session sends the context in play order, including shuffle. The order of a new
+/// repeat-all cycle and songs from before the session are private to the host.
 struct JamSkipEntries {
   struct Target: Equatable {
     let current: String?
+    var previous: String?
     let next: String?
     let canAdvance: Bool
   }
 
   let target: Target
+  let previous: QueueEntry?
   let next: QueueEntry?
   let ahead: QueueEntry?
 
@@ -261,7 +263,8 @@ struct JamSkipEntries {
     }
     next = preview.first
     ahead = preview.dropFirst().first
-    target = Target(current: current, next: next?.id, canAdvance: current != nil && (next != nil || repeatAll))
+    previous = current == nil ? nil : live.queue?.playedInCycle.last(where: \.isPlayable)
+    target = Target(current: current, previous: previous?.id, next: next?.id, canAdvance: current != nil && (next != nil || repeatAll))
   }
 }
 
