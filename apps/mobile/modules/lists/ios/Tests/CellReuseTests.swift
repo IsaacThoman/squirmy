@@ -173,19 +173,23 @@ final class CellReuseTests: XCTestCase {
   }
 
   func testNowPlayingCellLaysItsLinesAndButtonsOutAsTheCompactHeader() throws {
-    guard #available(iOS 17, *) else { throw XCTSkip("Display scale overrides need iOS 17") }
     let item = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject: [
       "kind": "nowPlaying", "title": "Track", "detail": "Artist", "label": "Track, Artist", "menu": true, "menuLabel": "Song options",
       "heart": ["icon": "heart", "label": "Like", "selected": false],
     ]))
-    let height = ListMetrics.nowHeight(item, category: .large, scale: 3)
+    // Detached views can ignore a scale override. Use the window's actual
+    // pixel grid for the cell and both symbols on iPad and iPhone.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 100))
+    let scale = window.traitCollection.displayScale
+    XCTAssertGreaterThan(scale, 0)
+    let height = ListMetrics.nowHeight(item, category: .large, scale: scale)
     let cell = NowPlayingCell(frame: CGRect(x: 0, y: 0, width: 390, height: height))
-    cell.traitOverrides.displayScale = 3
+    window.addSubview(cell)
     cell.configure(id: "now", content: item, colors: colors, category: .large)
     cell.layoutIfNeeded()
     let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
     XCTAssertEqual(labels.map(\.text), ["Track", "Artist"])
-    let expected = ListMetrics.nowText(category: .large, status: false, scale: 3)
+    let expected = ListMetrics.nowText(category: .large, status: false, scale: scale)
     XCTAssertEqual(labels[0].frame.minY, expected.titleY, accuracy: 0.0001)
     XCTAssertEqual(labels[1].frame.minY, expected.detailY, accuracy: 0.0001)
     XCTAssertEqual(labels[1].frame.minY - labels[0].frame.maxY, 1, accuracy: 0.0001)
@@ -196,12 +200,11 @@ final class CellReuseTests: XCTestCase {
     XCTAssertEqual(buttons.map(\.frame), [CGRect(x: 273, y: 12, width: 44, height: 44), CGRect(x: 322, y: 12, width: 44, height: 44)])
     // Each symbol centred on whole pixels with halves rounded right and down, as SwiftUI's 44 pt frame centres the compact header's.
     for button in buttons {
-      button.traitOverrides.displayScale = 3
       button.layoutIfNeeded()
       let image = try XCTUnwrap(button.imageView)
       let size = try XCTUnwrap(image.image?.size)
-      XCTAssertEqual(image.frame.minX, ((44 - size.width) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
-      XCTAssertEqual(image.frame.minY, ((44 - size.height) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.minX, ((44 - size.width) / 2 * scale).rounded(.toNearestOrAwayFromZero) / scale, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.minY, ((44 - size.height) / 2 * scale).rounded(.toNearestOrAwayFromZero) / scale, accuracy: 0.0001)
       XCTAssertEqual(image.frame.size, size)
     }
   }
