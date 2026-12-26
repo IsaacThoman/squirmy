@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Now Playing info and remote commands for Squirmy'
   s.description    = 'Publishes Now Playing metadata and forwards lock screen and Control Center commands to JavaScript.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0', :tvos => '16.4' }

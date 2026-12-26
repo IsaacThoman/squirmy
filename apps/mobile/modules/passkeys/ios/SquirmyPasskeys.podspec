@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version         = '1.0.0'
   s.summary         = 'Native passkeys for Squirmy'
   s.description     = 'Bridges AuthenticationServices passkeys to the Squirmy iOS app.'
-  s.license         = 'GPL-3.0-or-later'
+  s.license         = 'MIT'
   s.author          = 'Squirmy'
   s.homepage        = 'https://github.com/IsaacThoman/squirmy'
   s.platforms       = { :ios => '26.0', :tvos => '17.0' }
