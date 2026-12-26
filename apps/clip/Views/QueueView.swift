@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// The current song scrolls with the queue. The host's listening history
-/// is private, so this list starts at the same home position without history.
+/// The current song scrolls with the queue, below the songs played since Listen Together started.
+/// What the host played before that is private.
 struct JamQueue: View {
   let live: JamSnapshot
   let paneWidth: CGFloat
+  let motion: JamPlayerMotion
+  let selected: Bool
   let browse: (JamPage?) -> Void
   let session: () -> Void
   let showArtwork: () -> Void
@@ -12,7 +14,27 @@ struct JamQueue: View {
   @EnvironmentObject private var trackStore: JamTrackStore
   private var source = JamListSource()
 
-  private var now: String { "now:\(live.state.current?.id ?? "")" }
+  @State private var homeRequest = 0
+
+  private let now = "now"
+
+  /// What lies above the current song. Its rows never move, and one song can be in both a list
+  /// here and one that plays next, so their ids have a prefix.
+  private enum Behind: String, CaseIterable {
+    case history, previous
+    var prefix: String { self == .history ? "h:" : "p:" }
+
+    func entries(in live: JamSnapshot) -> [QueueEntry] {
+      self == .history ? live.behind.history : live.behind.previous
+    }
+
+    static func entry(_ item: String, in live: JamSnapshot?) -> (list: Behind, entry: QueueEntry)? {
+      guard let live, let list = allCases.first(where: { item.hasPrefix($0.prefix) }),
+            let entry = list.entries(in: live).first(where: { $0.id == item.dropFirst(2) }) else { return nil }
+      return (list, entry)
+    }
+  }
+
   private var player: JamPlayerMenu {
     JamPlayerMenu(source: source, live: live, browse: browse, session: session)
   }
@@ -23,7 +45,11 @@ struct JamQueue: View {
         Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
       })
     ], pinned: true, textStep: paneWidth == 0 ? 0 : paneWidth >= 400 ? 2 : 1,
-       headerMode: "soft", onMove: move, onRange: hydrate)
+       headerMode: "soft", homeRequest: homeRequest, nowPlayingRowShown: paneWidth > 0 || motion.onQueue,
+       onShift: paneWidth > 0 ? nil : { motion.readShift = $0 }, onMove: move, onRange: hydrate,
+       onRest: { if paneWidth == 0 { motion.rested(at: $0) } })
+      // Opened again, the list is back on the current song.
+      .onChange(of: selected) { if selected { homeRequest += 1 } }
       .mask {
         VStack(spacing: 0) {
           Color.white
@@ -37,6 +63,16 @@ struct JamQueue: View {
     let state = live.state
     content.home = paneWidth > 0 ? "toggles" : now
     content.bottomPadding = 8
+    for list in Behind.allCases {
+      let entries = list.entries(in: live)
+      guard !entries.isEmpty else { continue }
+      let header = "heading:\(list.rawValue)"
+      let title = list == .history ? "History" : live.state.context?.title.map { "Previous from: \($0)" } ?? "Previous"
+      content.items[header] = ItemContent(kind: "heading", title: title)
+      content.addSection(list.rawValue, items: entries.map { list.prefix + $0.id }, header: header, kind: "queue",
+                         headerKind: "heading", inset: 24, clip: true, pin: PinSpec(below: nil, limit: "section", fades: nil))
+      content.snapsToHome = true
+    }
     if paneWidth == 0 {
       content.items[now] = nowPlaying
       content.addSection("now", items: [now], kind: "nowPlaying", inset: 0)
@@ -110,6 +146,10 @@ struct JamQueue: View {
   /// Only fetch summaries around the viewport. A drag or a library change
   /// may invalidate visible rows even when their indices stay the same.
   private func hydrate(_ ranges: [String: [Int]]) {
+    for list in Behind.allCases {
+      let items = list.entries(in: live)
+      for index in behind(ranges[list.rawValue], items.count) { client.request(items[index]) }
+    }
     for list in live.visibleLists {
       guard let range = ranges[list.rawValue], let first = range.first, let last = range.last else { continue }
       let items = entries(list)
@@ -118,40 +158,62 @@ struct JamQueue: View {
     }
   }
 
+  /// The list opens at the end of these rows, before it has reported a range.
+  private func behind(_ range: [Int]?, _ count: Int) -> Range<Int> {
+    JamBrowseLayout.window(range ?? [max(0, count - 24), max(0, count - 1)], count: count)
+  }
+
   private func rows(_ ranges: [String: [Int]]) -> [String: ItemContent] {
     var result = [String: ItemContent]()
+    for list in Behind.allCases {
+      let items = list.entries(in: live)
+      for index in behind(ranges[list.rawValue], items.count) {
+        result[list.prefix + items[index].id] = row(items[index], leading: { $0 ? ["last"] : [] }, trailing: [], actions: [])
+      }
+    }
     let members = Dictionary(live.members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
     let lists = live.visibleLists.filter { !entries($0).isEmpty }
     for list in lists {
       let items = entries(list)
       for index in JamBrowseLayout.window(ranges[list.rawValue], count: items.count) {
         let entry = items[index]
-        let song = trackStore.summary(entry)
-        let canPlay = entry.isPlayable && song?.playableInJam != false
-        let title = song?.title ?? "Loading…"
-        let credit = !entry.isPlayable || song?.playableInJam == false ? "Unavailable"
-          : entry.state == .preparing ? "Preparing song…" : song?.artistCredit
         let added = list == .manual ? entry.addedBy.flatMap { members[$0] }.map { "Added by \($0)" } : nil
-        let detail = [credit, added].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        let leading = list == .manual ? (index + 1 < items.count ? ["end"] : []) : (canPlay ? ["last"] : [])
-        let failed = song != nil && !canPlay
         var actions: [AccessibilityActionSpec] = []
         if index > 0 || list != lists.first { actions.append(.init(id: "up", title: "Move Up")) }
         if index < items.count - 1 || list != lists.last { actions.append(.init(id: "down", title: "Move Down")) }
-        result[entry.id] = ItemContent(
-          kind: "queue", title: title, detail: detail, titleTone: song == nil ? "pending" : failed ? "faded" : nil,
-          detailTone: failed ? "faded" : nil, faded: failed,
-          cover: client.artworkAPI.cover(song?.album?.artwork, size: JamBrowseLayout.artworkSize(48, scale: source.displayScale)),
-          label: [title, detail].filter { !$0.isEmpty }.joined(separator: ", "),
-          menu: true, menuLabel: "More options for \(title)", actions: actions,
-          leading: leading, trailing: ["remove"], heart: song.flatMap { source.heart(.track($0), title: title) })
+        result[entry.id] = row(entry, added: added, leading: { canPlay in
+          list == .manual ? (index + 1 < items.count ? ["end"] : []) : (canPlay ? ["last"] : [])
+        }, trailing: ["remove"], actions: actions)
       }
     }
     return result
   }
 
+  private func row(_ entry: QueueEntry, added: String? = nil, leading: (_ canPlay: Bool) -> [String], trailing: [String],
+                   actions: [AccessibilityActionSpec]) -> ItemContent {
+    let song = trackStore.summary(entry)
+    let canPlay = entry.isPlayable && song?.playableInJam != false
+    let title = song?.title ?? "Loading…"
+    let credit = !entry.isPlayable || song?.playableInJam == false ? "Unavailable"
+      : entry.state == .preparing ? "Preparing song…" : song?.artistCredit
+    let detail = [credit, added].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    let failed = song != nil && !canPlay
+    return ItemContent(
+      kind: "queue", title: title, detail: detail, titleTone: song == nil ? "pending" : failed ? "faded" : nil,
+      detailTone: failed ? "faded" : nil, faded: failed,
+      cover: client.artworkAPI.cover(song?.album?.artwork, size: JamBrowseLayout.artworkSize(48, scale: source.displayScale)),
+      label: [title, detail].filter { !$0.isEmpty }.joined(separator: ", "),
+      menu: true, menuLabel: "More options for \(title)", actions: actions,
+      leading: leading(canPlay), trailing: trailing, heart: song.flatMap { source.heart(.track($0), title: title) })
+  }
+
   private func menu(_ item: String, _ name: String) -> [MenuEntry] {
     if item == now { return name == "links" ? player.links : player.options }
+    if let row = Behind.entry(item, in: live) {
+      let song = trackStore.summary(row.entry)
+      let play: [MenuEntry] = song?.playableInJam == true && row.entry.isPlayable ? [.next, .last] : []
+      return MenuEntry.sections(play: play, library: player.library(song), links: player.links(song), edit: [])
+    }
     guard let row = live.upcoming(item) else { return [] }
     let list = row.list
     let song = trackStore.summary(row.entry)
@@ -191,6 +253,7 @@ struct JamQueue: View {
       return
     }
     if type == "header", item == "heading:manual", id == "clear" { client.send(.clearQueue); return }
+    if let row = Behind.entry(item, in: client.live) { performBehind(action, row.list, row.entry); return }
     guard let row = client.live?.upcoming(item) else { return }
     let entry = row.entry, list = row.list
     let song = trackStore.summary(entry)
@@ -210,6 +273,22 @@ struct JamQueue: View {
       }
     default:
       if let song { player.songAction(action, song) }
+    }
+  }
+
+  private func performBehind(_ action: String, _ list: Behind, _ entry: QueueEntry) {
+    guard let song = trackStore.summary(entry) else { return }
+    guard ["play", "next", "last"].contains(action) else { player.songAction(action, song); return }
+    guard entry.isPlayable, song.playableInJam else { return }
+    switch action {
+    case "play" where list == .previous: client.send(.playQueueEntry(entryId: entry.id))
+    case "play":
+      // As the phone's playNow: to the front of the queue, then on to it.
+      client.send(.enqueue(tracks: [.init(track: song)], placement: .next), songs: [song])
+      client.send(.next)
+    default:
+      let placement: EnqueuePlacement = action == "next" ? .next : .last
+      client.send(.enqueue(tracks: [.init(track: song)], placement: placement), songs: [song])
     }
   }
 

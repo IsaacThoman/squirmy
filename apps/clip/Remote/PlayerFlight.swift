@@ -80,6 +80,7 @@ struct JamMotionValue {
 
   static let easeOutQuad: @Sendable (Double) -> Double = { 1 - (1 - $0) * (1 - $0) }
   static let easeOutCubic: @Sendable (Double) -> Double = { 1 - pow(1 - $0, 3) }
+  static let easeInOutQuad: @Sendable (Double) -> Double = { $0 < 0.5 ? 2 * $0 * $0 : 1 - pow(2 - 2 * $0, 2) / 2 }
   static let easeInOutCubic: @Sendable (Double) -> Double = { $0 < 0.5 ? 4 * pow($0, 3) : 1 - pow(2 - 2 * $0, 3) / 2 }
 }
 
@@ -207,6 +208,8 @@ struct JamPlayerPose: Equatable {
     follow = min(1, max(0, (rawFollow - Self.followRest) / (1 - Self.followRest)))
   }
 
+  /// With nothing to grow from, the player fades in place.
+  var panelShown: CGFloat { bubble == nil ? lead : 1 }
   /// The mini-player's title fades out as the player's fades in, overlapping a little.
   var bubbleShown: CGFloat { bubble == nil ? 0 : 1 - jamRamp(lead, 0.08, 0.26) }
   var playerShown: CGFloat { bubble == nil ? 1 : jamRamp(lead, 0.2, 0.48) }

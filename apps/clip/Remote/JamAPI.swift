@@ -178,6 +178,15 @@ struct JamSnapshot: Decodable, Sendable {
     return entry
   }
 
+  /// The songs before this one, as `queueBehind` in client-core splits them: what the context has
+  /// played, and the rest above it. The session shares only songs played since it started.
+  var behind: (history: [QueueEntry], previous: [QueueEntry]) {
+    guard let queue else { return ([], []) }
+    let previous = Array(queue.playedInCycle.suffix(30))
+    let shown = Set(previous.map(\.id))
+    return (queue.history.filter { !shown.contains($0.id) }, previous)
+  }
+
   /// A repeated recording can have a different position in each section.
   /// Resolve the entry again when a menu action fires after a host update.
   func upcoming(_ id: String) -> JamUpcomingEntry? {

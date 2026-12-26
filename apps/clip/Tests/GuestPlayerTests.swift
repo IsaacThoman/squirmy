@@ -6,39 +6,37 @@ import Testing
 
 @Suite("Guest player controls")
 struct GuestPlayerTests {
-  @Test("a tap and a vertical dismissal send no seek, and the first horizontal move picks up the live position")
-  func activation() throws {
-    var drag = JamSliderDrag(at: CGPoint(x: 34, y: 100))
-    #expect(drag.move(to: CGPoint(x: 42, y: 105), fraction: 0.1, width: 100, rtl: false) == true)
-    #expect(drag.point == nil)
-    #expect(drag.move(to: CGPoint(x: 60, y: 113), fraction: 0.1, width: 100, rtl: false) == false)
-    #expect(drag.point == nil)
-    drag = JamSliderDrag(at: CGPoint(x: 0, y: 0))
-    #expect(drag.move(to: CGPoint(x: 9, y: 0), fraction: 0.25, maximum: 60_000, width: 36, rtl: false) == true)
-    #expect(drag.point?.fraction == 0.5)
+  @Test("a slider waits for a sideways drag, and leaves a downward one to the player")
+  func activation() {
+    #expect(JamPanLimits.slider.takes(CGSize(width: 8, height: 5)) == nil)
+    #expect(JamPanLimits.slider.takes(CGSize(width: 9, height: 5)) == true)
+    #expect(JamPanLimits.slider.takes(CGSize(width: -9, height: 5)) == true)
+    #expect(JamPanLimits.slider.takes(CGSize(width: 26, height: 13)) == false)
+    #expect(JamPanLimits.dismiss.takes(CGSize(width: 9, height: 5)) == nil)
+  }
+
+  @Test("a slider starts from the live position and taps its end once")
+  func sliding() {
+    var drag = JamSliderDrag(fraction: 0.25, maximum: 60_000, width: 36, rtl: false)
+    #expect(drag.value == 15_000)
+    drag.move(9)
+    #expect(drag.point.fraction == 0.5)
     #expect(drag.value == 30_000)
     #expect(!drag.reachedEnd)
-    // A server echo or resize must not change the drag that the finger is holding.
-    #expect(drag.move(to: CGPoint(x: 18, y: 42), fraction: 0.9, maximum: 70_000, width: 200, rtl: false) == true)
-    #expect(drag.point?.fraction == 0.75)
-    #expect(drag.value == 45_000)
-    #expect(drag.move(to: CGPoint(x: 27, y: 42), fraction: 0.9, width: 200, rtl: false) == true)
-    #expect(drag.point?.fraction == 1 && drag.reachedEnd)
-    #expect(drag.move(to: CGPoint(x: 37, y: 42), fraction: 0.9, width: 200, rtl: false) == true)
+    drag.move(27)
+    #expect(drag.point.fraction == 1 && drag.reachedEnd)
+    drag.move(37)
     #expect(!drag.reachedEnd)
-    let overshoot = try #require(drag.point).stretch
-    #expect(overshoot > 0 && overshoot < 14)
+    #expect(drag.point.stretch > 0 && drag.point.stretch < 14)
   }
 
   @Test("a right-to-left slider stretches in screen coordinates and taps each edge once")
-  func rtl() throws {
-    var drag = JamSliderDrag(at: CGPoint(x: 0, y: 0))
-    #expect(drag.move(to: CGPoint(x: 80, y: 1), fraction: 0.5, width: 100, rtl: true) == true)
-    let atStart = try #require(drag.point)
-    #expect(drag.reachedEnd && atStart.fraction == 0 && atStart.stretch > 0)
-    #expect(drag.move(to: CGPoint(x: -90, y: 2), fraction: 0, width: 100, rtl: true) == true)
-    let atEnd = try #require(drag.point)
-    #expect(drag.reachedEnd && atEnd.fraction == 1 && atEnd.stretch < 0)
+  func rtl() {
+    var drag = JamSliderDrag(fraction: 0.5, width: 100, rtl: true)
+    drag.move(80)
+    #expect(drag.reachedEnd && drag.point.fraction == 0 && drag.point.stretch > 0)
+    drag.move(-90)
+    #expect(drag.reachedEnd && drag.point.fraction == 1 && drag.point.stretch < 0)
   }
 
   @Test("translation and romanization are independent and appear in the phone's order")

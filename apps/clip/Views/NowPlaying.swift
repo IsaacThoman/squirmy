@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// One player above the browser. On the phone Queue and Lyrics replace the
-/// cover, leaving the transport in place. On iPad they dock beside the cover.
+/// One player over the browser, laid out once at its full size and moved by `motion`. On the phone
+/// Queue and Lyrics replace the cover, leaving the transport in place. On iPad they dock beside it.
 struct JamNowPlaying: View {
   let live: JamSnapshot
+  let window: CGSize
   let insets: EdgeInsets
+  let motion: JamPlayerMotion
   @Binding var page: JamPlayerPage
-  let collapse: () -> Void
   let browse: (JamPage?) -> Void
   let session: () -> Void
 
@@ -16,12 +17,13 @@ struct JamNowPlaying: View {
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.dynamicTypeSize) private var textSize
   private var fontScale: CGFloat { LyricBreaks.fontScale(for: UIContentSizeCategory(textSize)) }
-  @Namespace private var artwork
-  @GestureState private var travel: CGFloat = 0
+  @State private var strip = JamStrip()
+  @State private var stillStrip = JamStrip()
+  @State private var seen = Set<JamPlayerPage>()
   @State private var hidingControls = false
+  @State private var lyricReach: CGFloat = 0
   @State private var interaction = 0
   @State private var lyricOptions = JamLyricOptions()
-  @GestureState private var paneTravel: CGFloat = 0
 
   private var player: JamPlayerMenu {
     JamPlayerMenu(source: source, live: live, browse: browse, session: session)
@@ -30,83 +32,160 @@ struct JamNowPlaying: View {
   private var track: TrackSummary? { client.currentSummary }
   private var playing: Bool { live.state.playing && !live.state.stalled }
 
+  /// The player's fixed measurements in this window.
+  private struct Frame {
+    let layout: JamPlayerLayout
+    let stage: JamPlayerStage
+    let bottom: CGFloat
+    let transport: CGFloat
+    var docked: Bool { stage.docked }
+    var imageSize: Int { stage.artwork > 440 ? 1200 : 600 }
+  }
+
+  private var frame: Frame {
+    let width = max(0, window.width - insets.leading - insets.trailing)
+    let bottom = max(0, insets.bottom - 14)
+    let pad = UIDevice.current.userInterfaceIdiom == .pad
+    let sizing = JamPlayerLayout(width: width, height: window.height, tablet: pad, fontScale: fontScale)
+    let transport = JamTransport.height(sizing)
+    let deck = max(0, window.height - insets.top - bottom - JamPlayerStage.header - transport)
+    let layout = JamPlayerLayout(width: width, height: window.height, tablet: pad, fontScale: fontScale, deckHeight: deck)
+    let stage = JamPlayerStage(window: window, top: insets.top, leading: insets.leading, width: width, deck: deck,
+                               layout: layout, corner: !pad && insets.bottom > 0 ? 40 : 0)
+    return Frame(layout: layout, stage: stage, bottom: bottom, transport: transport)
+  }
+
   var body: some View {
-    GeometryReader { screen in
-      let height = screen.size.height
-      let width = screen.size.width - insets.leading - insets.trailing
-      let panelHeight = max(0, height - insets.top - max(0, insets.bottom - 14))
-      let pad = UIDevice.current.userInterfaceIdiom == .pad
-      let sizing = JamPlayerLayout(width: width, height: height, tablet: pad, fontScale: fontScale)
-      let deck = max(0, panelHeight - 32 - JamTransport.height(sizing))
-      let layout = JamPlayerLayout(width: width, height: height, tablet: pad, fontScale: fontScale, deckHeight: deck)
-      let docked = layout.paneWidth > 0
-      let sidebar = docked && page != .cover
-      let hidden = !docked && page == .lyrics && hidingControls && !voiceOver
-      let pane = sidebar ? max(0, layout.paneWidth - paneTravel) : 0
-      let side = layout.artworkSize(in: CGSize(width: width - pane, height: deck))
-      let lift = layout.tablet ? max(0, deck - side - layout.artworkGap - layout.metadata) / 2 : 0
-      VStack(spacing: 0) {
-        grabber
-          .simultaneousGesture(dismissGesture)
-        HStack(spacing: 0) {
-          VStack(spacing: 0) {
-            ZStack {
-              if page == .cover || docked {
-                coverPage(layout)
-                  .transition(.opacity)
-                  .simultaneousGesture(dismissGesture)
-              } else {
-                details(pane: 0)
-                  .transition(.opacity)
-              }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if !hidden {
-              JamTransport(live: live, layout: layout, page: page, show: toggle, session: session,
-                           tabletWidth: layout.tablet && width >= 540 ? max(348, side + 48) : nil,
-                           onTouch: touched)
-                .offset(y: page == .cover || docked ? -lift : 0)
-                .transition(.opacity)
-                .simultaneousGesture(dismissGesture)
-            }
-          }
-          .frame(maxWidth: .infinity)
-          if sidebar {
-            details(pane: layout.paneWidth, coverMiddle: lift + side / 2)
-              .frame(width: layout.paneWidth - 12)
-              .padding([.trailing, .bottom], 12)
-              .frame(width: pane, alignment: .leading)
-              .simultaneousGesture(dismissPane(width: layout.paneWidth))
-              .transition(.move(edge: .trailing).combined(with: .opacity))
-          }
-        }
+    let frame = frame
+    let stage = frame.stage
+    ZStack(alignment: .topLeading) {
+      // Nothing under the player may take a touch meant for it.
+      Color.clear.contentShape(Rectangle()).onTapGesture {}
+      Rectangle().fill(.thinMaterial).posed(motion) { $0.opacity($1.glass) }
+      ZStack(alignment: .topLeading) {
+        JamBackdrop(artwork: track?.album?.artwork).posed(motion) { $0.opacity($1.backdrop) }
+        content(frame).posed(motion) { $0.opacity($1.playerShown) }
       }
-      .frame(width: max(0, width), height: panelHeight)
-      .padding(.leading, insets.leading)
-      .padding(.trailing, insets.trailing)
-      .padding(.top, insets.top)
-      .padding(.bottom, max(0, insets.bottom - 14))
-      .background { JamBackdrop(artwork: track?.album?.artwork) }
-      .clipShape(RoundedRectangle(cornerRadius: min(38, travel * 0.38), style: .continuous))
-      .scaleEffect(reduceMotion ? 1 : 1 - min(0.065, travel / max(height, 1) * 0.25), anchor: .top)
-      .offset(y: reduceMotion ? 0 : travel)
-      .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9), value: travel == 0)
-      .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: hidden)
+      .frame(width: window.width, height: window.height)
+      .foregroundStyle(.white)
+      .tint(.white)
+      .environment(\.colorScheme, .dark)
+      .posed(motion) { $0.offset(y: $1.page(stage)) }
+      still(stage)
+      covers(frame)
     }
-    .foregroundStyle(.white)
-    .tint(.white)
-    .environment(\.colorScheme, .dark)
-    .accessibilityAction(.escape, collapse)
+    .frame(width: window.width, height: window.height, alignment: .topLeading)
+    .posed(motion) { content, pose in
+      let panel = pose.panel(stage)
+      content.clipShape(JamPanelShape(rect: panel.frame, radius: panel.radius)).opacity(pose.panelShown)
+    }
+    .opacity(motion.visible ? 1 : 0)
+    .allowsHitTesting(motion.touchable)
+    .accessibilityHidden(!motion.expanded)
+    .accessibilityElement(children: .contain)
+    .accessibilityAddTraits(.isModal)
+    .accessibilityAction(.escape, motion.close)
     .jamPrepareLyrics(entry: live.state.current, selected: page == .lyrics)
+    .modifier(JamSkipWarmth(live: live, imageSize: frame.imageSize))
+    .onChange(of: reduceMotion, initial: true) {
+      motion.reduceMotion = reduceMotion
+      strip.reduceMotion = reduceMotion
+    }
+    .onChange(of: window.width, initial: true) { strip.width = window.width }
+    .onChange(of: page, initial: true) { before, now in
+      seen.insert(now)
+      motion.show(now, docked: frame.docked, animated: before != now)
+    }
+    .onChange(of: frame.docked) { motion.show(page, docked: frame.docked, animated: false) }
+    .onChange(of: playing, initial: true) { before, now in motion.play(now, animated: before != now) }
+    .onChange(of: motion.settled, initial: true) {
+      // Behind the cover from now on, so that they show at once and already in place.
+      if motion.settled { seen.insert(.lyrics) }
+    }
     .onChange(of: live.state.current?.id) {
+      strip.songChanged()
       touched()
       lyricOptions.available = []
     }
   }
 
+  /// The mini-player's own content rides the panel's top edge until the player has taken shape.
+  private func still(_ stage: JamPlayerStage) -> some View {
+    JamStillMini(live: live, motion: motion, strip: stillStrip, stage: stage)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+  }
+
+  /// One cover flies between the mini-player, the artwork page and the compact header. It is laid
+  /// out once at full size, so nothing is decoded or measured again on the way.
+  private func covers(_ frame: Frame) -> some View {
+    let stage = frame.stage
+    let entries = JamSkipEntries(live)
+    return ZStack(alignment: .topLeading) {
+      ForEach(entries.pages(live.state.current)) { page in
+        JamFlyingCover(entry: page.entry, imageSize: frame.imageSize, side: stage.artwork)
+          .posed(motion) { cover, pose in
+            let place = pose.cover(stage)
+            let scale = place.size / stage.artwork
+            cover.clipShape(RoundedRectangle(cornerRadius: place.radius / scale, style: .continuous))
+              .scaleEffect(scale, anchor: .topLeading)
+              .offset(x: place.x, y: place.y)
+              .opacity(pose.onQueue ? 0 : pose.handoff(stage).opacity)
+          }
+          .modifier(JamStripPage(strip: strip, slot: page.slot, width: window.width))
+      }
+    }
+    .frame(width: window.width, height: window.height, alignment: .topLeading)
+    .posed(motion) { covers, pose in
+      // A neighbouring cover must never slide over the pane beside the artwork.
+      let pane = frame.docked ? (stage.pane + insets.trailing) * pose.pane * (pose.bubble == nil ? 1 : pose.follow) : 0
+      covers.clipShape(JamPanelShape(rect: CGRect(x: 0, y: 0, width: window.width - pane, height: window.height), radius: 0))
+    }
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+
+  private func content(_ frame: Frame) -> some View {
+    let stage = frame.stage
+    let docked = frame.docked
+    let hidden = !docked && page == .lyrics && hidingControls && !voiceOver
+    return VStack(spacing: 0) {
+      grabber.gesture(JamPan.dismiss(motion)).posed(motion) { $0.opacity($1.grabberShown) }
+      ZStack(alignment: .topLeading) {
+        VStack(spacing: 0) {
+          deck(frame).frame(maxWidth: .infinity).frame(height: stage.deck).zIndex(hidden ? 1 : 0)
+          JamTransport(live: live, layout: frame.layout, page: page, show: toggle, session: session,
+                       tabletWidth: frame.layout.tablet && stage.width >= 540 ? max(348, shownArtwork(frame) + 48) : nil,
+                       ticking: motion.active, onTouch: touched)
+            .gesture(JamPan.dismiss(motion))
+            .opacity(hidden ? 0 : 1)
+            .animation(reduceMotion ? nil : .timingCurve(0.45, 0, 0.55, 1, duration: 0.25), value: hidden)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .posed(motion) { $0.offset(y: -stage.lift(pane: $1.pane) * (1 - $1.detail)) }
+        }
+        .posed(motion) { $0.frame(width: stage.width - stage.pane * $1.pane) }
+        if docked { sidePane(frame) }
+      }
+      .frame(width: stage.width, alignment: .topLeading)
+    }
+    .padding(.leading, insets.leading)
+    .padding(.top, insets.top)
+    .frame(width: window.width, height: window.height, alignment: .topLeading)
+    .onChange(of: hidden) {
+      let reach = hidden ? frame.transport + frame.bottom : 0
+      // Coming back, the controls need their place at once. Going, the lines wait until they have left.
+      withAnimation(hidden && !reduceMotion ? .timingCurve(0.215, 0.61, 0.355, 1, duration: 0.26).delay(0.25) : nil) { lyricReach = reach }
+    }
+  }
+
+  private func shownArtwork(_ frame: Frame) -> CGFloat {
+    frame.docked && page != .cover ? frame.stage.besidePane : frame.stage.artwork
+  }
+
   private var grabber: some View {
     ZStack {
-      Button(action: collapse) {
+      Button(action: motion.close) {
         Capsule().fill(.white.opacity(0.4)).frame(width: 32, height: 4)
           .frame(width: 105, height: 32).contentShape(Rectangle())
       }
@@ -125,63 +204,110 @@ struct JamNowPlaying: View {
     .contentShape(Rectangle())
   }
 
-  private func coverPage(_ layout: JamPlayerLayout) -> some View {
-    GeometryReader { deck in
-      let side = layout.artworkSize(in: deck.size)
-      let spare = max(0, deck.size.height - side - layout.artworkGap - layout.metadata)
-      let imageSize = side > 440 ? 1200 : 600
-      JamSkipSurface(live: live, imageSize: imageSize) { pages in
-        VStack(spacing: 0) {
-          if live.state.current != nil {
-            let scale = playing ? 1 : JamPlayerLayout.pausedScale
-            let current = albumArt(side, compact: false)
-              .scaleEffect(scale)
-              .frame(width: deck.size.width, height: side)
-            pages.sliding(current) {
-              JamCover(artwork: pages.next?.album?.artwork, size: imageSize, radius: 12)
-                .frame(width: side, height: side)
-                .scaleEffect(scale)
-                .frame(maxWidth: .infinity)
+  @ViewBuilder private func deck(_ frame: Frame) -> some View {
+    let onCover = frame.docked || page == .cover
+    ZStack(alignment: .top) {
+      coverPage(frame)
+        .allowsHitTesting(onCover)
+        .accessibilityHidden(!onCover)
+      if !frame.docked {
+        ZStack(alignment: .top) {
+          VStack(spacing: 0) {
+            compactHeader.posed(motion) {
+              let handoff = $1.handoff(frame.stage)
+              $0.offset(y: handoff.shift).opacity($1.onQueue ? 0 : handoff.opacity)
             }
-            .animation(reduceMotion ? nil : .interpolatingSpring(stiffness: 170, damping: 16), value: playing)
-            .padding(.top, layout.tablet ? spare / 2 : 0)
-            metadata(compact: false, layout: layout)
-              .frame(height: layout.metadata)
-              .frame(maxWidth: layout.tablet ? max(300, side) : 440)
-              .padding(.horizontal, layout.tablet ? 24 : 32)
-              .padding(.top, layout.artworkGap + (layout.tablet ? 0 : spare / 2))
-          } else {
-            RemoteEmpty(title: "Not Playing", symbol: "music.note",
-                        message: "Choose a song to play on \(live.deviceName ?? "the host’s device").") {
-              Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
-            }
-            .frame(maxHeight: .infinity)
+            panel(.lyrics) { lyrics(frame) }.padding(.bottom, -lyricReach)
           }
+          panel(.queue) { queue(frame) }
         }
-        .frame(width: deck.size.width, height: deck.size.height, alignment: .top)
+        .posed(motion) { $0.opacity($1.compactDetails) }
+        .allowsHitTesting(!onCover)
+        .accessibilityHidden(onCover)
       }
     }
   }
 
-  @ViewBuilder private func details(pane: CGFloat, coverMiddle: CGFloat? = nil) -> some View {
-    let docked = pane > 0
-    if page == .queue {
-      JamQueue(live: live, paneWidth: pane, browse: browse, session: session, showArtwork: { toggle(.queue) })
-    } else if page == .lyrics, let entry = live.state.current {
-      VStack(spacing: 0) {
-        if !docked { compactHeader }
-        JamLyrics(entry: entry, running: playing, docked: docked,
-                  options: $lyricOptions, interaction: interaction, hidingControls: $hidingControls,
-                  coverMiddle: coverMiddle)
-          .id(entry.id)
+  private func sidePane(_ frame: Frame) -> some View {
+    let stage = frame.stage
+    let open = page != .cover
+    return ZStack {
+      panel(.lyrics) { lyrics(frame) }
+      panel(.queue) { queue(frame) }
+    }
+    .frame(width: max(0, stage.pane - 12))
+    .padding(.bottom, 12)
+    .contentShape(Rectangle())
+    .gesture(JamPan(limits: .closePane, enabled: open) {
+      motion.grabPane()
+    } moved: {
+      motion.dragPane($0.x, width: stage.pane)
+    } ended: { _, velocity, cancelled in
+      if motion.releasePane(velocity: velocity.x, cancelled: cancelled) { toggle(page) }
+    })
+    .posed(motion) { $0.offset(x: stage.width - stage.pane * $1.pane) }
+    .allowsHitTesting(open)
+    .accessibilityHidden(!open)
+  }
+
+  /// Lyrics and the queue keep their place while another page shows.
+  @ViewBuilder private func panel(_ target: JamPlayerPage, @ViewBuilder _ content: () -> some View) -> some View {
+    let shown = page == target
+    ZStack { if shown || seen.contains(target) { content() } }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .opacity(shown ? 1 : 0)
+      .animation(reduceMotion ? nil : .timingCurve(0.45, 0, 0.55, 1, duration: 0.21), value: shown)
+      .allowsHitTesting(shown)
+      .accessibilityHidden(!shown)
+  }
+
+  private func queue(_ frame: Frame) -> some View {
+    JamQueue(live: live, paneWidth: frame.stage.pane, motion: motion, selected: page == .queue,
+             browse: browse, session: session, showArtwork: { toggle(.queue) })
+  }
+
+  @ViewBuilder private func lyrics(_ frame: Frame) -> some View {
+    if let entry = live.state.current {
+      let stage = frame.stage
+      JamLyrics(entry: entry, running: playing, shown: page == .lyrics && motion.active, docked: frame.docked,
+                options: $lyricOptions, interaction: interaction, hidingControls: $hidingControls,
+                coverMiddle: frame.docked ? stage.lift(pane: 1) + stage.besidePane / 2 : nil)
+        .id(entry.id)
+    }
+  }
+
+  private func coverPage(_ frame: Frame) -> some View {
+    let stage = frame.stage, layout = frame.layout
+    return VStack(spacing: 0) {
+      if live.state.current != nil {
+        // The cover itself is drawn over the page (`covers`).
+        Color.clear.posed(motion) { $0.frame(height: stage.lift(pane: $1.pane) + stage.size(pane: $1.pane)) }
+        metadata(compact: false, layout: layout)
+          .frame(height: layout.metadata)
+          .frame(maxWidth: layout.tablet ? max(300, shownArtwork(frame)) : 440)
+          .padding(.horizontal, layout.tablet ? 24 : 32)
+          .padding(.top, layout.artworkGap + (layout.tablet ? 0 : max(0, stage.deck - stage.artwork - stage.room) / 2))
+          .posed(motion) { $0.opacity($1.artworkDetails) }
+        Spacer(minLength: 0)
+      } else {
+        RemoteEmpty(title: "Not Playing", symbol: "music.note",
+                    message: "Choose a song to play on \(live.deviceName ?? "the host’s device").") {
+          Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
+        }
+        .frame(maxHeight: .infinity)
       }
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .contentShape(Rectangle())
+    .gesture(JamPan.skip(.skipCover, strip, client, enabled: live.state.current != nil))
+    .gesture(JamPan.dismiss(motion))
   }
 
   @ViewBuilder private var compactHeader: some View {
     if live.state.current != nil {
       HStack(spacing: 12) {
-        Button { toggle(page) } label: { albumArt(54, compact: true) }
+        // The cover itself is drawn over the page (`covers`).
+        Button { toggle(page) } label: { Color.clear.frame(width: 54, height: 54).contentShape(Rectangle()) }
           .buttonStyle(.plain)
           .accessibilityLabel("Show artwork")
         metadata(compact: true, layout: nil)
@@ -190,12 +316,6 @@ struct JamNowPlaying: View {
       .padding(.horizontal, 24)
       .padding(.top, 7).padding(.bottom, 9)
     }
-  }
-
-  private func albumArt(_ side: CGFloat, compact: Bool) -> some View {
-    JamCover(artwork: track?.album?.artwork, size: side > 440 ? 1200 : 600, radius: compact ? 9 : 12)
-      .frame(width: side, height: side)
-      .matchedGeometryEffect(id: "cover", in: artwork, properties: reduceMotion ? [] : .frame)
   }
 
   private func metadata(compact: Bool, layout: JamPlayerLayout?) -> some View {
@@ -252,41 +372,72 @@ struct JamNowPlaying: View {
   private func toggle(_ next: JamPlayerPage) {
     UISelectionFeedbackGenerator().selectionChanged()
     touched()
-    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .easeInOut(duration: 0.36)) {
-      page = page == next ? .cover : next
+    page = page == next ? .cover : next
+  }
+}
+
+/// The part of the window the growing player covers.
+private struct JamPanelShape: Shape {
+  let rect: CGRect
+  let radius: CGFloat
+
+  func path(in _: CGRect) -> Path {
+    Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+  }
+}
+
+private struct JamFlyingCover: View {
+  let entry: QueueEntry
+  let imageSize: Int
+  let side: CGFloat
+  @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var tracks: JamTrackStore
+
+  var body: some View {
+    let artwork = tracks.summary(entry)?.album?.artwork
+    // The mini-player's smaller picture stands in until the large one has loaded.
+    let small = artwork.flatMap {
+      JamArtworkLoader.shared.memoryImage(for: JamArtworkLoader.key(origin: client.artworkAPI.invitation.origin, artworkId: $0.id, size: 160))
     }
+    JamCover(artwork: artwork, size: imageSize, radius: 0, preview: small).frame(width: side, height: side)
   }
+}
 
-  private var dismissGesture: some Gesture {
-    DragGesture(minimumDistance: 9, coordinateSpace: .global)
-      .updating($travel) { drag, value, _ in
-        let shift = drag.translation
-        if shift.height > abs(shift.width) { value = shift.height }
-      }
-      .onEnded { drag in
-        let y = drag.translation.height
-        guard y > 8, y > abs(drag.translation.width) else { return }
-        let velocity: CGFloat
-        if #available(iOS 17, *) { velocity = drag.velocity.height }
-        else { velocity = (drag.predictedEndTranslation.height - y) * 2 }
-        if JamPlayerLayout.dismisses(distance: y, velocity: velocity) { collapse() }
+private struct JamStillMini: View {
+  let live: JamSnapshot
+  let motion: JamPlayerMotion
+  let strip: JamStrip
+  let stage: JamPlayerStage
+
+  var body: some View {
+    MiniContent(live: live, compact: motion.compact, strip: strip, motion: motion, stage: stage, session: {})
+      .posed(motion) { mini, pose in
+        let place = pose.bubble?.frame ?? .zero
+        mini.frame(width: place.width, height: place.height)
+          .opacity(pose.bubbleShown)
+          .offset(x: place.minX, y: pose.top)
       }
   }
+}
 
-  private func dismissPane(width: CGFloat) -> some Gesture {
-    DragGesture(minimumDistance: 14, coordinateSpace: .global)
-      .updating($paneTravel) { drag, value, _ in
-        if !reduceMotion, drag.translation.width > abs(drag.translation.height) {
-          value = min(width, max(0, drag.translation.width - 14))
-        }
+/// Load what a swipe would bring in, and the cover after it for successive swipes.
+private struct JamSkipWarmth: ViewModifier {
+  let live: JamSnapshot
+  let imageSize: Int
+  @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var tracks: JamTrackStore
+
+  func body(content: Content) -> some View {
+    let entries = JamSkipEntries(live)
+    let requests = client.connected ? [entries.previous, entries.next, entries.ahead].compactMap { $0 } : []
+    let ahead = tracks.summary(entries.ahead)?.album?.artwork
+    content
+      .task(id: requests.map { client.summaryRequest($0) }) {
+        for entry in requests { client.request(entry) }
       }
-      .onEnded { drag in
-        let x = drag.translation.width
-        guard x > 14, x > abs(drag.translation.height) else { return }
-        let velocity: CGFloat
-        if #available(iOS 17, *) { velocity = drag.velocity.width }
-        else { velocity = (drag.predictedEndTranslation.width - x) * 2 }
-        if x - 14 > width * 0.34 || velocity > 650 { toggle(page) }
+      .task(id: ahead?.id) {
+        guard let ahead else { return }
+        _ = await JamArtworkLoader.shared.image(artworkId: ahead.id, size: imageSize, api: client.artworkAPI)
       }
   }
 }

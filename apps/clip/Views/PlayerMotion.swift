@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// A resting title never runs an animation. When it overflows, the second
@@ -56,7 +57,8 @@ struct JamMarquee: View {
             while !Task.isCancelled {
               do {
                 try await Task.sleep(for: .milliseconds(2_200))
-                withAnimation(.easeInOut(duration: distance / 34)) { offset = -distance }
+                // Easing.inOut(sin), as MarqueeTitle.ios.tsx.
+                withAnimation(.timingCurve(0.37, 0, 0.63, 1, duration: distance / 34)) { offset = -distance }
                 try await Task.sleep(for: .seconds(distance / 34))
                 offset = 0
               } catch { return }
@@ -69,158 +71,510 @@ struct JamMarquee: View {
   }
 }
 
-/// Only the cover in Now Playing and the changing lines in the mini-player
-/// travel. Measure each page inside the clip so that resizing the tab accessory
-/// never exposes a neighbouring title, even before the gesture's width updates.
-struct JamSkipPages {
-  let hasNext: Bool
-  let next: TrackSummary?
-  let offset: CGFloat
-  let opacity: Double
+/// Calls `frame` before every frame the display draws until it returns false. SwiftUI's own
+/// animations can't be read or taken over partway, which a finger catching the player has to do.
+@MainActor class JamFrames {
+  private var link: CADisplayLink?
 
-  func sliding<Current: View, Neighbor: View>(_ current: Current, @ViewBuilder neighbor: () -> Neighbor) -> some View {
-    let page = neighbor()
-    return current
-      .overlay {
-        if hasNext {
-          GeometryReader { area in
-            page.frame(width: area.size.width, height: area.size.height, alignment: .leading)
-              .offset(x: area.size.width)
-              .allowsHitTesting(false)
-              .accessibilityHidden(true)
-          }
-        }
-      }
-      .offset(x: offset)
-      .opacity(opacity)
-      .clipped()
+  func frame(_ now: Double) -> Bool { false }
+
+  final func run() {
+    guard link == nil else { return }
+    let link = CADisplayLink(target: Target(self), selector: #selector(Target.tick))
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+    link.add(to: .main, forMode: .common)
+    self.link = link
+  }
+
+  private func tick(_ link: CADisplayLink) {
+    if !frame(link.targetTimestamp) {
+      link.invalidate()
+      self.link = nil
+    }
+  }
+
+  // The display link keeps its target, which must not keep a closed session's player.
+  @MainActor private final class Target: NSObject {
+    weak var owner: JamFrames?
+    init(_ owner: JamFrames) { self.owner = owner }
+    @objc func tick(_ link: CADisplayLink) {
+      if let owner { owner.tick(link) } else { link.invalidate() }
+    }
   }
 }
 
-/// A release slides to the real queue entry, then asks the host to play it.
-/// If another participant beats us to it, discard the gesture before dispatch.
-struct JamSkipSurface<Content: View>: View {
-  let live: JamSnapshot
-  var visible = true
-  var leading: CGFloat = 0
-  var imageSize = 160
-  var open: (() -> Void)?
-  @ViewBuilder let content: (JamSkipPages) -> Content
+/// Now Playing growing out of the mini-player and back, as transition.tsx: on springs a finger can
+/// take over at any point. Only the small modifiers below read `pose`, which changes on every
+/// frame; the views they move are never built again while it does.
+@MainActor @Observable final class JamPlayerMotion: JamFrames {
+  private(set) var pose = JamPlayerPose()
+  /// On screen, even if only on its way there or back.
+  private(set) var active: Bool
+  /// Open, or on its way to be.
+  private(set) var expanded: Bool
+  /// All of the screen is the player's.
+  private(set) var covers: Bool
+  /// At rest, open: the time for work that would hold up a frame.
+  private(set) var settled: Bool
+  /// Takes touches: the mini-player and tabs get them back once it is most of the way closed.
+  private(set) var touchable: Bool
+  /// Outlasts `active` by a few frames, so that the mini-player is never empty as its own comes back.
+  private(set) var visible: Bool
+  /// The queue's own row shows the current song.
+  private(set) var onQueue = false
+  /// The shape of the mini-player that the player grows from.
+  private(set) var compact = false
 
-  @EnvironmentObject private var client: JamClient
-  @EnvironmentObject private var tracks: JamTrackStore
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @GestureState private var touching = false
-  @State private var drag: JamSkipDrag?
-  @State private var pending: Slide?
-  @State private var width: CGFloat = 0
-  @State private var offset: CGFloat = 0
-  @State private var fade = 1.0
+  // Publishing each measurement of the accessory makes iOS 26 lay it out again without end.
+  @ObservationIgnored var accessory: JamBubble?
+  @ObservationIgnored var reduceMotion = false
+  /// Reads how far the queue has scrolled its current song, even while it coasts.
+  @ObservationIgnored var readShift: () -> CGFloat? = { nil }
+  @ObservationIgnored private var bubble: JamBubble?
+  @ObservationIgnored private var lead: JamMotionValue
+  @ObservationIgnored private var follow: JamMotionValue
+  @ObservationIgnored private var detail = JamMotionValue(0)
+  @ObservationIgnored private var queue = JamMotionValue(0)
+  @ObservationIgnored private var pane = JamMotionValue(0)
+  @ObservationIgnored private var pause = JamMotionValue(1)
+  @ObservationIgnored private var shift: CGFloat = 0
+  @ObservationIgnored private(set) var dragging = false
+  @ObservationIgnored private var start = (lead: 0.0, follow: 0.0)
+  @ObservationIgnored private var paneStart = 1.0
 
-  private struct Slide: Equatable {
-    let target: JamSkipEntries.Target
-    let duration: TimeInterval
-    let crossFade: Bool
+  private static let mode = JamMotionValue.Curve.timing(duration: 0.36, ease: JamMotionValue.easeInOutCubic)
+  private static let fade = JamMotionValue.Curve.timing(duration: 0.22, ease: JamMotionValue.easeOutQuad)
+
+  init(open: Bool) {
+    active = open
+    expanded = open
+    covers = open
+    settled = open
+    touchable = open
+    visible = open
+    lead = JamMotionValue(open ? 1 : 0)
+    follow = JamMotionValue(open ? 1 : 0)
+    super.init()
+    publish()
   }
 
-  var body: some View {
-    let entries = JamSkipEntries(live)
-    let target = entries.target
-    let active = visible && client.connected
-    let requests = active ? [entries.next, open == nil ? entries.ahead : nil].compactMap { $0 } : []
-    let warm = active ? tracks.summary(open == nil ? entries.ahead : entries.next)?.album?.artwork : nil
-    let valid = (drag?.target ?? pending?.target ?? target) == target
-    let pages = JamSkipPages(hasNext: visible && entries.next != nil, next: tracks.summary(entries.next),
-                             offset: valid ? offset : 0, opacity: valid ? fade : 1)
-    let surface = content(pages).contentShape(Rectangle())
-    let pan = gesture(target)
-    Group {
-      if let open {
-        surface
-          .gesture(pan.exclusively(before: TapGesture().onEnded { open() }))
-          .accessibilityElement(children: .ignore)
-          .accessibilityAddTraits(.isButton)
-          .accessibilityAction(.default, open)
-          .accessibilityActions {
-            if active && target.current != nil {
-              if target.canAdvance { Button("Next track") { client.skip(target) } }
-              Button("Previous track") { client.skip(target, previous: true) }
-            }
-          }
-      } else {
-        surface.simultaneousGesture(pan)
+  func open() {
+    if !active { present() }
+    settle(open: true)
+  }
+
+  func close() {
+    guard active else { return }
+    leave()
+    settle(open: false)
+  }
+
+  /// A finger takes the player off its springs. False when there is nothing it could carry.
+  func grab() -> Bool {
+    if active { leave() } else { present() }
+    guard bubble != nil else {
+      if !expanded && lead.value == 0 { active = false; publish() }
+      return false
+    }
+    lead.set(lead.value)
+    follow.set(follow.value)
+    start = (lead.value, follow.value)
+    dragging = true
+    publish()
+    return true
+  }
+
+  func drag(up distance: CGFloat) {
+    guard dragging, let bubble else { return }
+    let moved = Double(distance / bubble.travel)
+    lead.set(min(1, max(0, start.lead + moved)))
+    follow.set(min(1, max(0, start.follow + moved)))
+    publish()
+  }
+
+  /// `velocity` in points a second, down the screen.
+  func release(open: Bool, velocity: CGFloat) {
+    guard dragging else { return }
+    settle(open: open, velocity: bubble.map { -velocity / $0.travel } ?? 0)
+  }
+
+  func show(_ page: JamPlayerPage, docked: Bool, animated: Bool = true) {
+    let detail = docked || page == .cover ? 0.0 : 1
+    let queue = !docked && page == .queue ? 1.0 : 0
+    // The queue opens on the current song. Left, the cover starts from where the list has it.
+    if self.queue.target != queue { shift = queue == 1 ? 0 : readShift() ?? shift }
+    let glides = animated && active && !reduceMotion
+    move(&self.detail, to: detail, glides)
+    move(&self.queue, to: queue, glides)
+    move(&pane, to: docked && page != .cover ? 1 : 0, glides && docked)
+    publish()
+    run()
+  }
+
+  func play(_ playing: Bool, animated: Bool = true) {
+    let size = playing ? 1 : Double(JamPlayerLayout.pausedScale)
+    if animated && active && !reduceMotion {
+      pause.animate(to: size, .spring(stiffness: 170, damping: 16, clamped: false))
+    } else {
+      pause.set(size)
+    }
+    publish()
+    run()
+  }
+
+  func rested(at shift: CGFloat) {
+    guard onQueue else { return }
+    self.shift = shift
+    publish()
+  }
+
+  func grabPane() {
+    paneStart = pane.value
+    pane.set(pane.value)
+  }
+
+  func dragPane(_ distance: CGFloat, width: CGFloat) {
+    guard width > 0 else { return }
+    pane.set(min(1, max(0, paneStart - Double(distance / width))))
+    publish()
+  }
+
+  /// True when the pane should close. Otherwise it goes back.
+  func releasePane(velocity: CGFloat, cancelled: Bool) -> Bool {
+    if !cancelled && (pane.value < 0.66 || velocity > 650) { return true }
+    move(&pane, to: 1, !reduceMotion)
+    publish()
+    run()
+    return false
+  }
+
+  override func frame(_ now: Double) -> Bool {
+    lead.step(to: now)
+    follow.step(to: now)
+    detail.step(to: now)
+    queue.step(to: now)
+    pane.step(to: now)
+    pause.step(to: now)
+    if active && !expanded && !dragging
+      && lead.value <= Double(JamPlayerPose.leadRest) && follow.value <= Double(JamPlayerPose.followRest) {
+      lead.set(0)
+      follow.set(0)
+      active = false
+    }
+    publish()
+    return [lead, follow, detail, queue, pane, pause].contains(where: \.moving)
+  }
+
+  private func present() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    bubble = reduceMotion ? nil : accessory
+    lead.set(0)
+    follow.set(0)
+    active = true
+  }
+
+  /// The mini-player may have changed shape under the open player, and the queue may still coast.
+  private func leave() {
+    if lead.value >= 1 { bubble = reduceMotion ? nil : accessory }
+    if onQueue, let now = readShift() { shift = now }
+  }
+
+  private func settle(open: Bool, velocity: CGFloat = 0) {
+    dragging = false
+    expanded = open
+    let target = open ? 1.0 : 0
+    if bubble == nil {
+      lead.animate(to: target, Self.fade)
+      follow.animate(to: target, Self.fade)
+    } else {
+      lead.animate(to: target, .critical(open ? 330 : 340), velocity: Double(velocity))
+      follow.animate(to: target, .critical(open ? 290 : 240), velocity: Double(velocity))
+    }
+    publish()
+    run()
+  }
+
+  private func move(_ value: inout JamMotionValue, to target: Double, _ glides: Bool) {
+    if !glides { value.set(target) } else if value.target != target || !value.moving { value.animate(to: target, Self.mode) }
+  }
+
+  private func publish() {
+    var next = JamPlayerPose()
+    next.bubble = bubble
+    next.open(lead: CGFloat(lead.value), follow: CGFloat(follow.value))
+    next.detail = CGFloat(detail.value)
+    next.queue = CGFloat(queue.value)
+    next.pane = CGFloat(pane.value)
+    next.pause = CGFloat(pause.value)
+    next.shift = shift
+    if pose != next { pose = next }
+    // Views that build the player read only these, which change a few times as it opens or closes.
+    update(\.onQueue, next.onQueue)
+    if let bubble { update(\.compact, bubble.compact) }
+    update(\.covers, expanded && !dragging && lead.value > 0.985)
+    update(\.settled, expanded && !dragging && lead.value >= 1 && follow.value >= 1)
+    update(\.touchable, active && (expanded || lead.value > 0.25))
+    if active {
+      update(\.visible, true)
+    } else if visible {
+      Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(50))
+        if let self, !self.active { self.update(\.visible, false) }
       }
-    }
-    .onGeometryChange(for: CGFloat.self) { max(0, $0.size.width - leading) } action: { width = $0 }
-    .task(id: requests.map { client.summaryRequest($0) }) {
-      for entry in requests { client.request(entry) }
-    }
-    .task(id: warm.map { JamArtworkLoader.key(origin: client.artworkAPI.invitation.origin, artworkId: $0.id, size: imageSize) }) {
-      guard let warm else { return }
-      _ = await JamArtworkLoader.shared.image(artworkId: warm.id, size: imageSize, api: client.artworkAPI)
-    }
-    .onChange(of: touching) { if !touching && drag != nil { restore() } }
-    .onChange(of: active) { if !active { restore(animated: false) } }
-    .onChange(of: target) { if pending != nil { restore(animated: false) } }
-    .task(id: pending) {
-      guard let pending else { return }
-      do {
-        try await Task.sleep(for: .seconds(pending.duration))
-        guard client.connected, let latest = client.live, JamSkipEntries(latest).target == pending.target else {
-          restore(animated: false)
-          return
-        }
-        client.skip(pending.target)
-        if pending.crossFade {
-          offset = -width
-          withAnimation(.easeOut(duration: 0.16)) { fade = 1 }
-        }
-        // Rejected or unconfirmed commands must never strand us on a preview.
-        try await Task.sleep(for: .milliseconds(600))
-        restore()
-      } catch { /* Session changed or the player closed. */ }
     }
   }
 
-  private func gesture(_ target: JamSkipEntries.Target) -> some Gesture {
-    DragGesture(minimumDistance: 8, coordinateSpace: .global)
-      .updating($touching) { _, active, _ in active = true }
-      .onChanged { move in
-        guard visible, pending == nil else { return }
-        var gesture = drag ?? JamSkipDrag(target: target, mini: open != nil)
-        gesture.move(move.translation)
-        drag = gesture
-        if !reduceMotion && client.connected { offset = gesture.offset(move.translation.width, width: width) }
-      }
-      .onEnded { move in
-        guard let gesture = drag else { return }
-        drag = nil
-        guard let action = gesture.release(move.translation, velocity: move.velocity) else { return restore() }
-        if action == .open { open?(); return }
-        guard client.connected, gesture.target == target, let latest = client.live,
-              JamSkipEntries(latest).target == target else { return restore(animated: false) }
-        UISelectionFeedbackGenerator().selectionChanged()
-        guard action == .next, target.next != nil else {
-          // No prior history or next-cycle order is exposed to guests.
-          client.skip(target, previous: action == .previous)
-          return restore()
-        }
-        let duration = reduceMotion ? 0.09 : JamSkipDrag.duration(remaining: width + offset, velocity: move.velocity.width)
-        pending = Slide(target: target, duration: duration, crossFade: reduceMotion)
-        if reduceMotion {
-          withAnimation(.easeOut(duration: duration)) { fade = 0 }
-        } else {
-          withAnimation(.timingCurve(0.215, 0.61, 0.355, 1, duration: duration)) { offset = -width }
-        }
-      }
+  private func update(_ flag: ReferenceWritableKeyPath<JamPlayerMotion, Bool>, _ value: Bool) {
+    if self[keyPath: flag] != value { self[keyPath: flag] = value }
+  }
+}
+
+/// The songs either side of the current one as pages that a finger slides, as SwipeStrip.tsx. The
+/// covers and the mini-player's titles each have their own.
+@MainActor @Observable final class JamStrip: JamFrames {
+  private(set) var offset: CGFloat = 0
+  private(set) var fade = 1.0
+  @ObservationIgnored var width: CGFloat = 0
+  @ObservationIgnored var reduceMotion = false
+  @ObservationIgnored private var position = JamMotionValue(0)
+  @ObservationIgnored private var opacity = JamMotionValue(1)
+  @ObservationIgnored private var start: CGFloat?
+  @ObservationIgnored private var landing: (() -> Void)?
+  /// Where the strip has gone ahead of the session, until the song there plays.
+  @ObservationIgnored private var ahead: CGFloat = 0
+  @ObservationIgnored private var confirmation: Task<Void, Never>?
+
+  /// A strip still sliding plays its song now, and the new swipe carries on from where it is.
+  func grab() {
+    guard width > 0 else { return }
+    let land = landing
+    landing = nil
+    land?()
+    position.set(position.value)
+    start = CGFloat(position.value)
   }
 
-  private func restore(animated: Bool = true) {
-    drag = nil
-    pending = nil
-    withAnimation(animated && !reduceMotion ? .interpolatingSpring(stiffness: 320, damping: 30) : nil) {
-      offset = 0
-      fade = 1
+  func drag(_ travel: CGFloat, _ target: JamSkipEntries.Target) {
+    guard let start, !reduceMotion else { return }
+    position.set(Double(JamSkipDrag(target: target, start: start).offset(travel, width: width)))
+    publish()
+  }
+
+  /// `skip` gives the song to the session, and says whether it plays here already: nil if it can't.
+  func release(_ travel: CGFloat, velocity: CGFloat, cancelled: Bool, _ target: JamSkipEntries.Target,
+               skip: @escaping (_ previous: Bool) -> Bool?) {
+    guard start != nil else { return }
+    start = nil
+    guard !cancelled, let action = JamSkipDrag(target: target).release(travel, velocity: velocity) else { return back() }
+    UISelectionFeedbackGenerator().selectionChanged()
+    guard action == .previous || target.next != nil else {
+      // The songs of a new repeat-all cycle aren't known here, so none slides in.
+      _ = skip(false)
+      return back()
+    }
+    let page = action == .previous ? width : -width
+    landing = { [weak self] in self?.land(on: page, skip(action == .previous)) }
+    if reduceMotion {
+      opacity.animate(to: 0, .timing(duration: 0.09, ease: JamMotionValue.easeInOutQuad))
+    } else {
+      let duration = JamSkipDrag.duration(remaining: page - CGFloat(position.value), velocity: velocity)
+      position.animate(to: Double(page), .timing(duration: duration, ease: JamMotionValue.easeOutCubic))
+    }
+    run()
+  }
+
+  /// The session plays another song. If it is the one the strip went to, that page is now the middle one.
+  func songChanged() {
+    guard ahead != 0 else { return }
+    confirmation?.cancel()
+    position.set(position.value - Double(ahead))
+    ahead = 0
+    publish()
+  }
+
+  override func frame(_ now: Double) -> Bool {
+    position.step(to: now)
+    opacity.step(to: now)
+    if let landing, !position.moving, !opacity.moving {
+      self.landing = nil
+      landing()
+    }
+    publish()
+    return position.moving || opacity.moving
+  }
+
+  private func land(on page: CGFloat, _ playing: Bool?) {
+    if reduceMotion {
+      position.set(Double(page))
+      opacity.animate(to: 1, .timing(duration: 0.16, ease: JamMotionValue.easeInOutQuad))
+      run()
+    }
+    guard let playing else { return back() }
+    if playing {
+      position.set(position.value - Double(page))
+    } else {
+      // Never stay on a song that a refused or lost command didn't play.
+      ahead = page
+      confirmation = Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !Task.isCancelled, let self else { return }
+        self.ahead = 0
+        if self.start == nil { self.back() }
+      }
+    }
+    publish()
+  }
+
+  private func back() {
+    if reduceMotion { position.set(0) } else { position.animate(to: 0, .spring(stiffness: 320, damping: 30, clamped: false), velocity: 0) }
+    publish()
+    run()
+  }
+
+  private func publish() {
+    if offset != CGFloat(position.value) { offset = CGFloat(position.value) }
+    if fade != opacity.value { fade = opacity.value }
+  }
+}
+
+/// A pan that begins only along its own direction, as the phone's gesture handlers. One that has
+/// begun takes the touch from every other pan and from the buttons under it.
+struct JamPan: UIGestureRecognizerRepresentable {
+  let limits: JamPanLimits
+  var enabled = true
+  let began: () -> Void
+  let moved: (CGPoint) -> Void
+  let ended: (_ travel: CGPoint, _ velocity: CGPoint, _ cancelled: Bool) -> Void
+
+  func makeUIGestureRecognizer(context: Context) -> Recognizer { Recognizer() }
+
+  func updateUIGestureRecognizer(_ pan: Recognizer, context: Context) {
+    pan.limits = limits
+    pan.isEnabled = enabled
+  }
+
+  func handleUIGestureRecognizerAction(_ pan: Recognizer, context: Context) {
+    // The views under the finger move with it, so measure in the window.
+    let window = pan.view?.window
+    switch pan.state {
+    case .began: began()
+    case .changed: moved(pan.translation(in: window))
+    case .ended: ended(pan.translation(in: window), pan.velocity(in: window), false)
+    case .cancelled: ended(pan.translation(in: window), pan.velocity(in: window), true)
+    default: break
+    }
+  }
+
+  final class Recognizer: UIPanGestureRecognizer {
+    var limits = JamPanLimits()
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+      // Never let UIKit's own threshold begin it.
+      if state == .possible { minimumNumberOfTouches = 20 }
+      super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+      super.touchesMoved(touches, with: event)
+      guard state == .possible else { return }
+      let travel = translation(in: view?.window)
+      switch limits.takes(CGSize(width: travel.x, height: travel.y)) {
+      case true?:
+        minimumNumberOfTouches = 1
+        state = .began
+        setTranslation(.zero, in: view?.window)
+      case false?: state = .failed
+      case nil: break
+      }
+    }
+  }
+}
+
+extension JamPan {
+  /// Pulls the open player down.
+  static func dismiss(_ motion: JamPlayerMotion) -> JamPan {
+    JamPan(limits: .dismiss) {
+      _ = motion.grab()
+    } moved: {
+      motion.drag(up: -$0.y)
+    } ended: { travel, velocity, cancelled in
+      let closes = !cancelled && JamPlayerLayout.dismisses(distance: travel.y, velocity: velocity.y)
+      if motion.dragging { motion.release(open: !closes, velocity: velocity.y) }
+      else if closes { motion.close() }
+    }
+  }
+
+  /// Pulls the mini-player up into the player.
+  static func pullUp(_ motion: JamPlayerMotion) -> JamPan {
+    JamPan(limits: .pullUp) {
+      if !motion.expanded && !motion.reduceMotion { _ = motion.grab() }
+    } moved: {
+      motion.drag(up: -$0.y)
+    } ended: { travel, velocity, cancelled in
+      let opens = !cancelled && JamPlayerLayout.opens(distance: max(0, -travel.y), velocity: velocity.y)
+      if motion.dragging { motion.release(open: opens, velocity: velocity.y) }
+      else if opens { motion.open() }
+    }
+  }
+
+  static func skip(_ limits: JamPanLimits, _ strip: JamStrip, _ client: JamClient, enabled: Bool) -> JamPan {
+    // The song may change under the finger, so read the ones around it each time.
+    func target() -> JamSkipEntries.Target? { client.live.map { JamSkipEntries($0).target } }
+    return JamPan(limits: limits, enabled: enabled) {
+      strip.grab()
+    } moved: { travel in
+      if let target = target() { strip.drag(travel.x, target) }
+    } ended: { travel, velocity, cancelled in
+      guard let release = target() else { return }
+      strip.release(travel.x, velocity: velocity.x, cancelled: cancelled, release) { previous in
+        // Another listener may skip while the page still slides. Never skip twice.
+        guard let live = client.live, JamSkipEntries(live).target.current == release.current else { return nil }
+        return client.skip(JamSkipEntries(live).target, previous: previous)
+      }
+    }
+  }
+}
+
+/// Moves a view with `pose` on each frame, without building the view again.
+private struct JamPosed<Base: View, Moved: View>: View {
+  let base: Base
+  let motion: JamPlayerMotion
+  @ViewBuilder let move: (Base, JamPlayerPose) -> Moved
+
+  var body: some View { move(base, motion.pose) }
+}
+
+extension View {
+  func posed(_ motion: JamPlayerMotion, @ViewBuilder _ move: @escaping (Self, JamPlayerPose) -> some View) -> some View {
+    JamPosed(base: self, motion: motion, move: move)
+  }
+}
+
+/// One page of a strip. It draws only while some of it is in view: the accessory changes width as
+/// the tab bar minimizes, before the strip hears of it, which would uncover the next song's title.
+struct JamStripPage: ViewModifier {
+  let strip: JamStrip
+  let slot: Int
+  let width: CGFloat
+
+  func body(content: Content) -> some View {
+    let x = strip.offset + CGFloat(slot) * width
+    content.offset(x: x).opacity(slot == 0 || abs(x) < width - 0.5 ? strip.fade : 0)
+  }
+}
+
+struct JamSkipPage: Identifiable {
+  let id: String
+  let slot: Int
+  let entry: QueueEntry
+}
+
+extension JamSkipEntries {
+  /// Keyed by entry, so a page keeps its picture as it becomes the current one.
+  func pages(_ current: QueueEntry?) -> [JamSkipPage] {
+    guard let current else { return [] }
+    return [(previous, -1), (current, 0), (next, 1)].compactMap { entry, slot in
+      entry.map { JamSkipPage(id: $0.id, slot: slot, entry: $0) }
     }
   }
 }

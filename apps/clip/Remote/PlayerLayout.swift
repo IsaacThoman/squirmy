@@ -289,6 +289,7 @@ struct JamPanLimits: Equatable {
   static let pullUp = JamPanLimits(up: 8, failX: 16, failDown: 10)
   static let skipCover = JamPanLimits(left: 14, right: 14, failUp: 12, failDown: 12)
   static let skipTitle = JamPanLimits(left: 12, right: 12, failUp: 10, failDown: 10)
+  static let slider = JamPanLimits(left: 8, right: 8, failUp: 12, failDown: 12)
   static let closePane = JamPanLimits(right: 14, failUp: 12, failDown: 12, failLeft: 14)
 
   /// True to take the touch, false to leave it alone, nil to keep watching.
