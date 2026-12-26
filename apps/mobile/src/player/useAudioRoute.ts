@@ -53,7 +53,7 @@ function applyOutputs(outputs: AudioOutput[] | undefined): RouteChange {
   const output = outputs?.find(o => o.type !== 'Speaker' && o.type !== 'Receiver') ?? outputs?.[0];
   const uid = !Platform.isTV && output?.uid;
   const nextPort: OutputPort | null = uid
-    ? { uid, icon: nextRaw?.icon ?? (deviceNoun() === 'iPad' ? 'ipad' : 'iphone'), name: nextRaw?.name ?? `${deviceNoun()} Speaker` }
+    ? { uid, icon: nextRaw?.icon ?? (['iPad', 'tablet'].includes(deviceNoun()) ? 'ipad' : 'iphone'), name: nextRaw?.name ?? `${deviceNoun()} Speaker` }
     : null;
   read = true;
   if (nextRaw?.icon !== rawRoute?.icon || nextRaw?.name !== rawRoute?.name) rawRoute = nextRaw;

@@ -35,6 +35,7 @@ vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('expo-router', () => ({ usePathname: () => '/', useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('react-native', () => ({
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
+  PixelRatio: { get: () => 1 },
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
   useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
   View: mocks.passthrough,

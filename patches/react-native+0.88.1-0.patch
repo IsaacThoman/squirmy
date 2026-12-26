@@ -1,0 +1,13 @@
+diff --git a/node_modules/react-native/Libraries/Text/TextNativeComponent.js b/node_modules/react-native/Libraries/Text/TextNativeComponent.js
+index 11c8691..94c7cb4 100644
+--- a/node_modules/react-native/Libraries/Text/TextNativeComponent.js
++++ b/node_modules/react-native/Libraries/Text/TextNativeComponent.js
+@@ -43,6 +43,8 @@ const textViewConfig = {
+     selectionColor: true,
+     adjustsFontSizeToFit: true,
+     minimumFontScale: true,
++    // Android's text reads its floor from `minimumFontSize` (in pixels) and ignores `minimumFontScale`.
++    minimumFontSize: true,
+     textBreakStrategy: true,
+     onTextLayout: true,
+     dataDetectorType: true,

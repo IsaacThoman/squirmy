@@ -1,7 +1,7 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  moveQueueRow, queueDragParts, queueDropSlot, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSlotTop, queueSwipeOutcome,
+  moveQueueRow, queueDragParts, queueDropSlot, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSlotTop, queueSwipeOutcome, toggleLabelScale,
   type QueueDragPart, type QueuePageInput,
 } from './queueLayout';
 
@@ -70,6 +70,15 @@ describe('queuePageItems', () => {
     });
     expect(items.find(item => item.key === 'heading:history')).toHaveProperty('action', 'clearHistory');
     expect(items.find(item => item.key === 'heading:manual')).toHaveProperty('action', 'clearQueue');
+  });
+});
+
+describe('toggleLabelScale', () => {
+  it('lets the labels grow until the longest fills its button, and never shrinks them', () => {
+    // "Autoplay" (60 dp) with its icon and room at the ends, in a third of the row.
+    for (const width of [360, 411, 480]) expect(60 * toggleLabelScale(width) + 36).toBeCloseTo((width - 36) / 3);
+    expect(toggleLabelScale(411)).toBeGreaterThan(1.4);
+    expect(toggleLabelScale(280)).toBe(1);
   });
 });
 
