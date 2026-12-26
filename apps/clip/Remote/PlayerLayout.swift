@@ -56,6 +56,11 @@ struct JamPlayerLayout {
     velocity > -300 && (distance > 88 || velocity > 760)
   }
 
+  /// Pulling the mini-player up, by the distance up and the velocity down.
+  static func opens(distance: CGFloat, velocity: CGFloat) -> Bool {
+    velocity < 300 && (distance >= 60 || velocity <= -500)
+  }
+
   /// Match the thresholds in skipSwipe.ts, including a cancelled flick.
   static func skips(distance: CGFloat, velocity: CGFloat) -> Bool {
     let along = distance < 0 ? -velocity : velocity
@@ -268,45 +273,61 @@ struct JamSkipEntries {
   }
 }
 
-/// Axis ownership, rubber band and release timing follow SwipeStrip and
-/// skipSwipe.ts. An opaque destination still accepts the skip command.
+/// When a pan takes the touch, as the phone's gesture handlers decide it: past any `active` edge,
+/// unless it first left one of the `fail` edges.
+struct JamPanLimits: Equatable {
+  var left: CGFloat?
+  var right: CGFloat?
+  var up: CGFloat?
+  var down: CGFloat?
+  var failX: CGFloat?
+  var failUp: CGFloat?
+  var failDown: CGFloat?
+  var failLeft: CGFloat?
+
+  static let dismiss = JamPanLimits(down: 8, failX: 14, failUp: 10)
+  static let pullUp = JamPanLimits(up: 8, failX: 16, failDown: 10)
+  static let skipCover = JamPanLimits(left: 14, right: 14, failUp: 12, failDown: 12)
+  static let skipTitle = JamPanLimits(left: 12, right: 12, failUp: 10, failDown: 10)
+  static let closePane = JamPanLimits(right: 14, failUp: 12, failDown: 12, failLeft: 14)
+
+  /// True to take the touch, false to leave it alone, nil to keep watching.
+  func takes(_ travel: CGSize) -> Bool? {
+    func past(_ distance: CGFloat, _ edge: CGFloat?) -> Bool { edge.map { distance > $0 } ?? false }
+    if past(abs(travel.width), failX) || past(-travel.width, failLeft)
+      || past(-travel.height, failUp) || past(travel.height, failDown) { return false }
+    return past(-travel.width, left) || past(travel.width, right) || past(-travel.height, up) || past(travel.height, down) ? true : nil
+  }
+}
+
+/// How the strip follows a finger and what letting go does. See skipSwipe.ts.
 struct JamSkipDrag {
-  enum Axis { case pending, horizontal, opening, rejected }
-  enum Action { case next, previous, open }
+  enum Action { case next, previous }
 
   let target: JamSkipEntries.Target
-  let mini: Bool
-  private(set) var axis = Axis.pending
+  /// Where a strip that was still moving was caught.
+  var start: CGFloat = 0
 
-  mutating func move(_ travel: CGSize) {
-    guard axis == .pending else { return }
-    let x = abs(travel.width)
-    if mini && travel.height < -8 && x <= 16 {
-      axis = .opening
-    } else if abs(travel.height) > (mini ? 10 : 12) {
-      axis = .rejected
-    } else if x > (mini ? 12 : 14) {
-      axis = .horizontal
-    }
-  }
-
-  func release(_ travel: CGSize, velocity: CGSize) -> Action? {
-    if axis == .opening {
-      return velocity.height < 300 && (-travel.height >= 60 || velocity.height <= -500) ? .open : nil
-    }
-    // The full player simultaneously recognises downward dismissals. A drag
-    // that turns into one must never send a skip on its way out.
-    guard axis == .horizontal, target.current != nil, mini || travel.height <= abs(travel.width),
-          JamPlayerLayout.skips(distance: travel.width, velocity: velocity.width) else { return nil }
-    if travel.width > 0 { return .previous }
+  func release(_ travel: CGFloat, velocity: CGFloat) -> Action? {
+    guard target.current != nil, JamPlayerLayout.skips(distance: travel, velocity: velocity) else { return nil }
+    if travel > 0 { return target.previous == nil ? nil : .previous }
+    // A new repeat-all cycle has no cover to show, but Next still plays it.
     return target.canAdvance ? .next : nil
   }
 
-  func offset(_ distance: CGFloat, width: CGFloat) -> CGFloat {
-    guard axis == .horizontal, target.current != nil, width > 0 else { return 0 }
-    if distance < 0, target.next != nil { return max(-width, distance) }
-    let amount = 36 * (1 - 1 / (abs(distance) * 0.55 / 36 + 1))
-    return distance < 0 ? -amount : amount
+  func offset(_ travel: CGFloat, width: CGFloat) -> CGFloat {
+    guard target.current != nil, width > 0 else { return 0 }
+    let offset = start + travel
+    if offset < 0 ? target.next != nil : target.previous != nil { return max(-width, min(width, offset)) }
+    // Resist only a further pull past where it was caught, and let it go freely back to the centre.
+    let edge = offset < 0 ? min(0, start) : max(0, start)
+    if abs(offset) <= abs(edge) { return offset }
+    return edge + Self.rubberBand(offset - edge, limit: 36 - abs(edge))
+  }
+
+  private static func rubberBand(_ offset: CGFloat, limit: CGFloat) -> CGFloat {
+    guard limit > 0 else { return 0 }
+    return (1 - 1 / (abs(offset) * 0.55 / limit + 1)) * limit * (offset < 0 ? -1 : 1)
   }
 
   static func duration(remaining: CGFloat, velocity: CGFloat) -> TimeInterval {

@@ -238,11 +238,9 @@ struct GuestSkipTests {
     let rollover = preview(queue, repeat: .all)
     #expect(rollover.next == nil && rollover.ahead == nil)
     #expect(rollover.target.canAdvance)
-    var drag = JamSkipDrag(target: rollover.target, mini: false)
-    let move = CGSize(width: -200, height: 0)
-    drag.move(move)
-    #expect(drag.offset(move.width, width: 440) > -36)
-    #expect(drag.release(move, velocity: .zero) == .next)
+    let drag = JamSkipDrag(target: rollover.target)
+    #expect(drag.offset(-200, width: 440) > -36)
+    #expect(drag.release(-200, velocity: 0) == .next)
   }
 
   @Test("another guest changing either endpoint invalidates a slide even for duplicate tracks")
@@ -254,42 +252,55 @@ struct GuestSkipTests {
     #expect(preview(SessionQueue(queue: [song("next")])).target == initial)
   }
 
-  @Test("a swipe follows the finger within one page, resisting unavailable neighbours")
+  @Test("a swipe follows the finger within one page, resisting where there is no song")
   func travel() {
-    var drag = JamSkipDrag(target: preview(SessionQueue(queue: [song("next")])).target, mini: false)
-    drag.move(CGSize(width: -14, height: 0))
-    #expect(drag.axis == .pending)
-    drag.move(CGSize(width: -15, height: 0))
+    let drag = JamSkipDrag(target: preview(SessionQueue(queue: [song("next")])).target)
     #expect(drag.offset(-120, width: 400) == -120)
     #expect(drag.offset(-600, width: 400) == -400)
     #expect(drag.offset(125, width: 400) > 0 && drag.offset(125, width: 400) < 36)
-    #expect(drag.release(CGSize(width: 125, height: 0), velocity: .zero) == .previous)
-    #expect(drag.release(CGSize(width: -80, height: 0), velocity: CGSize(width: 350, height: 0)) == nil)
-    #expect(drag.release(CGSize(width: -21, height: 0), velocity: CGSize(width: -721, height: 0)) == .next)
+    #expect(drag.release(125, velocity: 0) == nil)
+    #expect(drag.release(-80, velocity: 350) == nil)
+    #expect(drag.release(-21, velocity: -721) == .next)
     #expect(JamSkipDrag.duration(remaining: 300, velocity: 0) == 0.26)
     #expect(JamSkipDrag.duration(remaining: 120, velocity: -900) == 0.2)
     #expect(JamSkipDrag.duration(remaining: 45, velocity: -1900) == 0.14)
   }
 
-  @Test("a vertical pull dismisses a cover or opens a mini-player without skipping")
+  @Test("the song before is the last playable one the session shared")
+  func back() {
+    let entries = preview(SessionQueue(playedInCycle: [song("first"), song("second"), song("gone", .failed)]))
+    #expect(entries.previous?.id == "second" && entries.target.previous == "second")
+    #expect(preview(SessionQueue(playedInCycle: [song("first")]), current: nil).previous == nil)
+    let drag = JamSkipDrag(target: entries.target)
+    #expect(drag.offset(125, width: 400) == 125 && drag.release(125, velocity: 0) == .previous)
+    #expect(drag.release(125, velocity: -400) == nil)
+  }
+
+  @Test("a strip caught while it moves carries on from where it is")
+  func caught() {
+    let both = preview(SessionQueue(queue: [song("next")], playedInCycle: [song("before")])).target
+    #expect(JamSkipDrag(target: both, start: 250).offset(-30, width: 400) == 220)
+    #expect(JamSkipDrag(target: both, start: 250).offset(300, width: 400) == 400)
+    let alone = preview(SessionQueue()).target
+    let drag = JamSkipDrag(target: alone, start: 20)
+    #expect(drag.offset(-12, width: 400) == 8 && drag.offset(0, width: 400) == 20)
+    #expect(drag.offset(400, width: 400) < 36)
+  }
+
+  @Test("each pan takes only its own direction")
   func axes() {
-    let target = preview(SessionQueue()).target
-    var cover = JamSkipDrag(target: target, mini: false)
-    cover.move(CGSize(width: 10, height: 14))
-    cover.move(CGSize(width: 90, height: 14))
-    #expect(cover.axis == .rejected)
-    #expect(cover.release(CGSize(width: 90, height: 14), velocity: .zero) == nil)
-    var turning = JamSkipDrag(target: target, mini: false)
-    turning.move(CGSize(width: 24, height: 5))
-    #expect(turning.release(CGSize(width: 80, height: 125), velocity: .zero) == nil)
-    var mini = JamSkipDrag(target: target, mini: true)
-    mini.move(CGSize(width: 3, height: -12))
-    #expect(mini.release(CGSize(width: 30, height: -65), velocity: .zero) == .open)
-    #expect(mini.release(CGSize(width: 2, height: -20), velocity: CGSize(width: 0, height: -510)) == .open)
-    #expect(mini.release(CGSize(width: 2, height: -20), velocity: .zero) == nil)
-    var swipe = JamSkipDrag(target: target, mini: true)
-    swipe.move(CGSize(width: -13, height: 0))
-    #expect(swipe.axis == .horizontal)
-    #expect(swipe.release(CGSize(width: -70, height: -70), velocity: .zero) == nil)
+    #expect(JamPanLimits.skipCover.takes(CGSize(width: -14, height: 0)) == nil)
+    #expect(JamPanLimits.skipCover.takes(CGSize(width: -15, height: 0)) == true)
+    #expect(JamPanLimits.skipCover.takes(CGSize(width: 30, height: 14)) == false)
+    #expect(JamPanLimits.dismiss.takes(CGSize(width: 3, height: 9)) == true)
+    #expect(JamPanLimits.dismiss.takes(CGSize(width: 15, height: 9)) == false)
+    #expect(JamPanLimits.dismiss.takes(CGSize(width: 0, height: -11)) == false)
+    #expect(JamPanLimits.pullUp.takes(CGSize(width: 3, height: -9)) == true)
+    #expect(JamPanLimits.pullUp.takes(CGSize(width: 3, height: 11)) == false)
+    #expect(JamPanLimits.skipTitle.takes(CGSize(width: -13, height: 2)) == true)
+    #expect(JamPanLimits.closePane.takes(CGSize(width: -15, height: 0)) == false)
+    #expect(JamPanLimits.closePane.takes(CGSize(width: 15, height: 0)) == true)
+    #expect(JamPlayerLayout.opens(distance: 65, velocity: 0) && JamPlayerLayout.opens(distance: 20, velocity: -510))
+    #expect(!JamPlayerLayout.opens(distance: 20, velocity: 0) && !JamPlayerLayout.opens(distance: 200, velocity: 400))
   }
 }
