@@ -107,7 +107,7 @@ function Verify-CodeSign {
   if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_EXPECTED_SUBJECT)) {
     $subject = $signature.SignerCertificate.Subject
     if ($subject -notlike "*$($env:WINDOWS_SIGN_EXPECTED_SUBJECT)*") {
-      throw "Unexpected signer certificate subject for $FilePath: '$subject' (expected '*$($env:WINDOWS_SIGN_EXPECTED_SUBJECT)*')."
+      throw "Unexpected signer certificate subject for ${FilePath}: '$subject' (expected '*$($env:WINDOWS_SIGN_EXPECTED_SUBJECT)*')."
     }
   }
   & $SignTool verify /pa /all /v $FilePath
