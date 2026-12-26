@@ -3,8 +3,8 @@ import XCTest
 /**
  * Now Playing's layout on this watch and text size: the cover's share of the screen, the text
  * and toasts kept clear of it, the title and artist on two lines, a lost device's line under the
- * title, another device named in text, resting and waking, the seek control, and the "…" menu's
- * one-line items. Needs a test server with the demo library, like `SmokeUITests`;
+ * title, another device named in text and its volume by the crown, resting and waking, the seek
+ * control, and the "…" menu's one-line items. Needs a test server with the demo library, like `SmokeUITests`;
  * `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text size.
  */
 final class NowPlayingLayoutUITests: XCTestCase {
@@ -128,6 +128,24 @@ final class NowPlayingLayoutUITests: XCTestCase {
       pause(0.8)
       shot("remote-woken")
     }
+  }
+
+  /// With another device playing, the crown's volume indicator is clear of the pager's dots
+  /// (which take the 8 points by the crown), the cover, the title and the "…" button.
+  @MainActor func testRemoteVolumeStaysClear() throws {
+    guard environment["SQUIRMY_DEVICE"] != nil else { throw XCTSkip("Set TEST_RUNNER_SQUIRMY_DEVICE to the device playing.") }
+    let app = launch(route: "now-playing", extra: ["SQUIRMY_SHOW_VOLUME": "1"])
+    let volume = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Volume'")).firstMatch
+    let title = app.staticTexts["nowPlayingTitle"]
+    let seek = app.descendants(matching: .any)["nowPlayingSeek"].firstMatch
+    XCTAssertTrue(waitUntil(30) { volume.exists && title.exists && title.label != "Loading…" && seek.exists }, "no volume indicator")
+    pause(1)
+    shot("remote-volume")
+    XCTAssertGreaterThan(volume.frame.height, 30, "the indicator is \(volume.frame.height) tall")
+    XCTAssertLessThanOrEqual(volume.frame.maxX, app.frame.maxX - 8, "the indicator runs into the page dots")
+    XCTAssertLessThanOrEqual(volume.frame.maxY, title.frame.minY + 1, "the indicator runs into the title")
+    XCTAssertFalse(volume.frame.intersects(seek.frame), "the indicator covers the cover")
+    XCTAssertFalse(volume.frame.intersects(app.buttons["nowPlayingMore"].firstMatch.frame), "the indicator covers the button")
   }
 
   /// The menu's titles keep to one line at the default text size (a subtitle adds a second).

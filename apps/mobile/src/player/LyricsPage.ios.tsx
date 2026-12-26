@@ -303,7 +303,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             onPress: () => setShownAlternates(current => ({ ...current, [field]: !current[field] })),
           })) }]} />
       </View>}
-      <MaskedView style={styles.page} maskElement={<LyricsMask expansion={expansion} docked={keepControls} />}>
+      <MaskedView style={styles.page} maskElement={<LyricsMask expansion={expansion} />}>
       <Animated.ScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="never"
@@ -451,14 +451,14 @@ const styles = StyleSheet.create({
   content: { paddingLeft: leading, paddingRight: trailing },
 });
 
-/** Match Queue's 28 pt fade above the transport. In a side pane the controls are beside the lines. */
-const LyricsMask = memo(function LyricsMask({ expansion, docked }: { expansion?: DerivedValue<number>; docked?: boolean }) {
+/** Match Queue's 28 pt fade above the transport, and at the end of a side pane, whose lines may reach it in a short window. */
+const LyricsMask = memo(function LyricsMask({ expansion }: { expansion?: DerivedValue<number> }) {
   const bottomFade = useAnimatedStyle(() => ({ height: 28 * (1 - (expansion?.value ?? 0)) }));
   return <View style={styles.page}>
     <LinearGradient colors={['#00000000', '#000000']} style={styles.topFade} />
     <View style={styles.solid} />
-    {!docked && <Animated.View style={bottomFade}>
+    <Animated.View style={bottomFade}>
       <LinearGradient colors={['#000000', '#00000000']} style={styles.page} />
-    </Animated.View>}
+    </Animated.View>
   </View>;
 });

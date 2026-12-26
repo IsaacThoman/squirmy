@@ -364,12 +364,23 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     // Up next and the suggestions show the system's reorder handle, as Apple Music's queue does,
     // where SwiftUI's List put it: 16 pt further in than a UIKit list cell does, 8 of them the
     // room the layout leaves after the row (`PinnedListLayout.handleMargin`), 8 a margin here.
-    if accessories.isEmpty == reorders {
-      accessories = reorders ? [.reorder(displayed: .always)] : []
+    // Where the text wraps, the handle's column is the one the row's height was worked out with.
+    let handle = reorders ? wraps ? Handle.fixed : .system : .none
+    if handle != self.handle {
+      self.handle = handle
+      switch handle {
+      case .none: accessories = []
+      case .system: accessories = [.reorder(displayed: .always)]
+      case .fixed: accessories = [.reorder(displayed: .always, options: .init(reservedLayoutWidth: .custom(ListMetrics.rowHandleWidth)))]
+      }
       directionalLayoutMargins.trailing = reorders ? PinnedListLayout.handleMargin : 0
     }
     setNeedsLayout()
   }
+
+  /** The reorder handle's column: none, as wide as the system makes it, or `ListMetrics.rowHandleWidth`. */
+  private enum Handle { case none, system, fixed }
+  private var handle = Handle.none
 
   /** What the heart shows: a cell laid out again as the list scrolls past it draws no new one. */
   private var drawnHeart: (icon: String, color: UIColor, scale: CGFloat)?
@@ -413,8 +424,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     row.frame = bounds
     row.transform = transform
     let heart = ListMetrics.rowHeartWidth
-    // Leave breathing room before UIKit's reorder handle so the 44 pt heart never crowds or overlaps it.
-    let heartTrail: CGFloat = accessories.isEmpty ? 0 : 10
+    let heartTrail = accessories.isEmpty ? 0 : ListMetrics.rowHeartTrail
     heartButton.frame = CGRect(x: bounds.width - heart - heartTrail, y: ((bounds.height - 44) / 2).rounded(), width: heart, height: 44)
     drawHeart()
     let songWidth = bounds.width - (heartButton.isHidden ? 0 : heart + heartTrail)
@@ -422,12 +432,11 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     let size = ListMetrics.rowCover
     cover.frame = CGRect(x: 0, y: ((bounds.height - size) / 2).rounded(), width: size, height: size)
     let textX = ListMetrics.rowTextLead
-    let textWidth = max(0, songWidth - textX - ListMetrics.rowTextTrail)
-    // One line each, but at accessibility sizes, where they wrap and are measured.
-    let wraps = titleLabel.numberOfLines == 0
-    let fits = CGSize(width: textWidth, height: .greatestFiniteMagnitude)
-    let titleHeight = wraps ? ceil(titleLabel.sizeThatFits(fits).height) : ListMetrics.lineHeight(titleLabel.font)
-    let detailHeight = detailLabel.isHidden ? 0 : wraps ? ceil(detailLabel.sizeThatFits(fits).height) : ListMetrics.lineHeight(detailLabel.font)
+    // As the layout measured them for the row's height (`ListMetrics.rowHeight`).
+    let textWidth = ListMetrics.rowTextWidth(bounds.width, heart: !heartButton.isHidden, reorders: !accessories.isEmpty)
+    let height = { ListMetrics.rowTextHeight($0, font: $1, width: textWidth, category: self.category) }
+    let titleHeight = height(content?.title ?? "", titleLabel.font)
+    let detailHeight = detailLabel.isHidden ? 0 : height(content?.detail ?? "", detailLabel.font)
     let total = titleHeight + (detailLabel.isHidden ? 0 : 2 + detailHeight)
     var y = ((bounds.height - total) / 2).rounded()
     titleLabel.frame = CGRect(x: textX, y: y, width: textWidth, height: titleHeight)

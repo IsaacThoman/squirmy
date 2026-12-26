@@ -19,7 +19,7 @@ import { announce } from '../inlineFeedback';
 import { Cover, Icon } from '../ui';
 import {
   movableParts, moveQueueRow, queueDragParts, queueDropSlot, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSlotTop,
-  queueSwipeOutcome, queueSwipeThreshold, type QueueDragPart, type QueuePageItem,
+  queueSwipeOutcome, queueSwipeThreshold, toggleLabelScale, type QueueDragPart, type QueuePageItem,
 } from './queueLayout';
 import {
   autoplayHint, isUpcoming, queueAcross, queueHistoryPrompt, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
@@ -29,10 +29,12 @@ import { pendingQueueRow, queueRow, type QueueList } from './session';
 import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
 export type QueueProps = {
+  /** The id of the iOS page's native list, whose place outlives the page being made again elsewhere on the player. */
+  listId?: string;
   onTrackMenu: (trackId: string, albumId: string | null) => void;
   /** Whether the page is the one shown; opened again, the iOS page goes back to the song playing. */
   selected?: boolean;
-  /** The page shows the song playing in its own scrolling (`queueShowsNowPlaying`); not in the iPad's pane. */
+  /** The page shows the song playing in its own scrolling (`queueShowsNowPlaying`); not in the side pane. */
   nowPlaying?: boolean;
   /**
    * Set by such a page to how far the song playing is from where it rests: as it comes to rest,
@@ -526,6 +528,9 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
   const colors = useM3Colors();
   const { shuffle, repeat, autoplay } = usePlaybackModes();
   const actions = usePlaybackActions();
+  // The row's own width, once laid out: the queue need not be as wide as the window.
+  const { width: windowWidth } = useWindowDimensions();
+  const [width, setWidth] = useState(windowWidth);
   const value = useMemo(() => [shuffle && 'shuffle', repeat !== 'off' && 'repeat', autoplay && 'autoplay'].filter(Boolean) as Mode[], [autoplay, repeat, shuffle]);
   const options = useMemo(() => [
     { key: 'shuffle', icon: 'shuffle', label: 'Shuffle' },
@@ -540,8 +545,9 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
     else if (toggled === 'repeat') actions.cycleRepeat();
     else if (toggled === 'autoplay') actions.toggleAutoplay();
   };
-  return <View style={[styles.toggles, { height }]}>
-    <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off} style={styles.toggleGroup} />
+  return <View style={[styles.toggles, { height }]} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+    <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off}
+      labelScale={toggleLabelScale(width)} style={styles.toggleGroup} />
   </View>;
 });
 

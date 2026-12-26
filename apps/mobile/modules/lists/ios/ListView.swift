@@ -340,8 +340,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     // the page came back to the front without its rows for a few frames while they were made again
     // (an album's songs, on a tab's return). The list keeps its last real size until it has one again.
     if collectionView.frame != bounds && !bounds.isEmpty {
-      collectionView.frame = bounds
-      overlay.frame = bounds
+      keepingPlace {
+        collectionView.frame = bounds
+        overlay.frame = bounds
+      }
       placeIfNeeded()
     }
     for container in overlaySlots {
@@ -372,14 +374,16 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private func applyCategory() {
     let next = steppedCategory
     guard next != category else { return }
-    category = next
-    heights.removeAll()
-    reconfigureVisible()
-    if isListMode {
-      // Every row is measured again at the new text size; under a carried row, once it is down.
-      if isMoving { remeasureWhenDropped = true } else { remeasureRows() }
-    } else {
-      layout.invalidateLayout()
+    keepingPlace {
+      category = next
+      heights.removeAll()
+      reconfigureVisible()
+      if isListMode {
+        // Every row is measured again at the new text size; under a carried row, once it is down.
+        if isMoving { remeasureWhenDropped = true } else { remeasureRows() }
+      } else {
+        layout.invalidateLayout()
+      }
     }
   }
 
@@ -606,15 +610,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   /**
    * The topmost row wholly in view, below any pinned heading, that `items` keeps, and how far
-   * below the view's top it is.
+   * below the view's top it is. `partly`: a row whose top is above the view will do.
    */
-  private func anchorInView(staying items: [String: String]) -> (id: String, top: CGFloat)? {
+  private func anchorInView(staying items: [String: String], partly: Bool = false) -> (id: String, top: CGFloat)? {
     let top = collectionView.contentOffset.y
     var best: (id: String, top: CGFloat)?
     for path in collectionView.indexPathsForVisibleItems {
       guard let id = dataSource.itemIdentifier(for: path), items[id] != nil,
             let attributes = layout.layoutAttributesForItem(at: path) as? ListLayoutAttributes,
-            !attributes.isHidden, attributes.clipTop == 0, attributes.frame.minY >= top,
+            !attributes.isHidden, attributes.clipTop == 0, partly || attributes.frame.minY >= top,
             best.map({ attributes.frame.minY - top < $0.top }) ?? true else { continue }
       best = (id, attributes.frame.minY - top)
     }
@@ -835,7 +839,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     } else if kind == "song" {
       height = SongRowLayout(content?.song, width: width, category: category, scale: window?.screen.scale ?? UIScreen.main.scale).height
     } else {
-      height = ListMetrics.rowHeight(content ?? ItemContent(kind: "queue"), width: width - reorderWidth(id), category: category)
+      let reorders = sectionOfItem[id].flatMap { specs[$0]?.reorder } == true
+      height = ListMetrics.rowHeight(content ?? ItemContent(kind: "queue"), width: width, reorders: reorders, category: category)
     }
     heights[id] = (width, height)
     return height
@@ -846,12 +851,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let height = ListMetrics.headingHeight(store?.items[id] ?? ItemContent(kind: "heading"), width: width, category: category)
     heights[id] = (width, height)
     return height
-  }
-
-  /** The room the reorder handle takes at the end of a row that has one. */
-  private func reorderWidth(_ id: String) -> CGFloat {
-    guard let section = sectionOfItem[id], specs[section]?.reorder == true else { return 0 }
-    return 44
   }
 
   func slotHeight(_ name: String) -> CGFloat {
@@ -884,7 +883,57 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       return
     }
     placed = true
-    setOffset(home)
+    if let place = store?.place {
+      store?.place = nil
+      restore(place)
+    } else {
+      setOffset(home)
+    }
+  }
+
+  /** Where the list is, by what it shows: resting on `home`, or with a row this far below the view's top. */
+  enum Place {
+    case home
+    case row(id: String, top: CGFloat)
+  }
+
+  private var place: Place? {
+    guard !isListMode, placed, !isMoving, let home = layout.homeY else { return nil }
+    if abs(collectionView.contentOffset.y - home) < 1 { return .home }
+    // Text can be so large that no row fits the view whole.
+    let anchor = anchorInView(staying: sectionOfItem) ?? anchorInView(staying: sectionOfItem, partly: true)
+    return anchor.map { .row(id: $0.id, top: $0.top) }
+  }
+
+  private func restore(_ place: Place) {
+    if case let .row(id, top) = place, let frame = layout.frame(of: id) {
+      setOffset(frame.minY - top)
+    } else {
+      goHome()
+    }
+  }
+
+  /**
+   * Lays the list out at another size (its window's, or its text's) where it was: the rows above
+   * `home` change height, and the collection view keeps an offset that then shows something else.
+   */
+  private func keepingPlace(_ change: () -> Void) {
+    let place = self.place
+    change()
+    guard let place else { return }
+    collectionView.layoutIfNeeded()
+    restore(place)
+    updateOverlay()
+    reportVisibleRange(force: false)
+  }
+
+  /**
+   * A view made again under the same id (the queue moves between Now Playing's side pane and its
+   * page as an unfolded iPhone closes or an iPad's window narrows) takes up where this one was.
+   */
+  override func willMove(toWindow window: UIWindow?) {
+    super.willMove(toWindow: window)
+    if window == nil { store?.place = place }
   }
 
   private func goHome() {

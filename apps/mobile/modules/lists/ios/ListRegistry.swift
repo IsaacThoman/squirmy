@@ -19,6 +19,8 @@ final class ListRegistry {
      */
     var retired = Set<String>()
     weak var view: ListView?
+    /** Where the last view left the list, for the next view made of it to take up. */
+    var place: ListView.Place?
 
     /** Forgets the dropped rows that the snapshot just applied no longer has. */
     func purgeRetired(keeping ids: Set<String>) {

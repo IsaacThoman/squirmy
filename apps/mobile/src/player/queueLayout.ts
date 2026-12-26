@@ -1,5 +1,6 @@
 import { MANUAL_QUEUE_TITLE, nextFromTitle, plural, previousFromTitle, queueBehind } from '@squirmy/client-core';
 import type { PlaybackContext, QueueEntry } from '@squirmy/contracts';
+import { gutter } from '../material/tokens';
 import type { QueuePart } from './queueList';
 
 /**
@@ -119,6 +120,18 @@ export function queueItemHeights(fontScale: number): QueueItemHeights {
 /** A toggle button's height: 32 dp (extra small), or its label's line and 6 dp either side at large text. */
 export function toggleHeight(fontScale: number): number {
   return Math.max(32, Math.ceil(20 * fontScale) + 12);
+}
+
+/** "Autoplay", the longest of the toggles' labels, in dp in labelLarge at the default text size. */
+const longestToggle = 60;
+
+/**
+ * How far the toggles' labels grow with the text size in a queue this wide: until the longest
+ * fills its button (a third of the row, less its icon, the gap and 6 dp at either end), so none is cut.
+ */
+export function toggleLabelScale(width: number): number {
+  const button = (width - gutter * 2 - 4) / 3;
+  return Math.max(1, (button - 20 - 4 - 12) / longestToggle);
 }
 
 export function queueItemHeight(item: QueuePageItem, heights: QueueItemHeights): number {

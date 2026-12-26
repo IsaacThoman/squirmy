@@ -69,7 +69,11 @@ export function rhythm(screenHeight: number): Rhythm {
   return { artworkGap: step(8, 16), buttonsTop: step(8, 22), buttonsBottom: step(8, 32), footerTop: step(4, 12) };
 }
 
-/** The pane needs room for lyrics and queue actions alongside the playback controls. */
+/**
+ * How wide the pane beside the player is, or 0 where the window has no room for both. It goes by
+ * the room inside the safe area alone, so an unfolded iPhone gets the iPad's two columns. The pane
+ * needs room for lyrics and queue actions alongside the playback controls.
+ */
 export function tabletPaneWidth(width: number, height: number, fontScale: number): number {
   const playerMinimum = 400;
   const paneMinimum = Math.round(320 + 70 * Math.min(1, Math.max(0, fontScale - 1)));
@@ -97,4 +101,21 @@ export const tabletArtworkMax = 900;
 /** The iPad's artwork: as wide as its column allows, and short enough to leave the title room under it. */
 export function tabletArtworkSize(width: number, deckHeight: number, metadata: number): number {
   return Math.max(1, Math.min(tabletArtworkMax, width - 48, deckHeight - metadata));
+}
+
+/**
+ * Whether Android's Now Playing keeps the cover, the title and the controls together as one
+ * centred group, the cover as large as the window allows, rather than a phone's page with the
+ * controls at its foot: from Material's medium width on, unless the window is a phone's on its side.
+ */
+export function groupsPlayer(width: number, height: number): boolean {
+  return width >= 600 && height >= 480;
+}
+
+/**
+ * How wide the title and the controls are in that group, in a column this wide: as wide as the
+ * cover over them, but no narrower than a small phone's when a short window makes the cover small.
+ */
+export function groupedControlsWidth(artwork: number, column: number): number {
+  return Math.min(Math.max(artwork, 312), column - 48);
 }

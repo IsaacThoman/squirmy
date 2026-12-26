@@ -132,8 +132,9 @@ simulator's watch size: no device chip while the watch plays, a cover at least 4
 the title and a toast clear of it, the title and artist on two lines, a lost device's line under the title and whole,
 the seek control's value, a tap on the clock's band waking the resting player, and the "…" menu's labels on one line.
 With `TEST_RUNNER_SQUIRMY_DEVICE` naming a device that already plays (start the stack's TV first), it checks that
-Now Playing names it in text: on the chip, or in the artist's place as it opens and wakes where the chip has no room. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text
-size.
+Now Playing names it in text: on the chip, or in the artist's place as it opens and wakes where the chip has no room,
+and that the crown's volume indicator is clear of the page dots, the cover, the title and the "…" button.
+`TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text size.
 
 `UITests/BrowsePagesUITests.swift` (the same three variables) covers the finer points of browsing: Search opening on
 recents or suggestions and listing three results on the first screen of the larger watches, what Search remembers
@@ -563,7 +564,9 @@ Now Playing does both (`Features/NowPlaying`):
 - While the watch plays (`app.playsHere`), the crown is the system volume through WatchKit's
   `WKInterfaceVolumeControl` (SwiftUI has none on watchOS), shown by the crown as the level changes.
 - While another device plays, the crown is bound to `app.volume(of: id)` / `app.setVolume(value, of: id)` (0–1)
-  with `.digitalCrownRotation`, and a speaker and bar show by the crown.
+  with `.digitalCrownRotation`, and a speaker and bar show beside the page dots, whose place watchOS gives to its
+  own crown bar while the crown turns. The volume's bar ends above the title (`PlayerLayout.volumeBar`), so it is
+  shorter where the title sits higher.
 
 ### Queue (Playing Next)
 

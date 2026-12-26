@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artistLines, metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
+import { artistLines, groupedControlsWidth, groupsPlayer, metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
 
 describe('metadataHeight', () => {
   it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
@@ -79,6 +79,17 @@ describe('tablet Now Playing', () => {
     expect(tabletPaneWidth(834, 1194, 2)).toBeGreaterThanOrEqual(390);
   });
 
+  it('gives an unfolded iPhone both columns, and folded and ordinary iPhones one', () => {
+    // An iPhone Duo's inner window, less the clock's column in its trailing corner.
+    const pane = tabletPaneWidth(951 - 84, 669, 1);
+    expect(pane).toBeGreaterThanOrEqual(320);
+    expect(867 - pane).toBeGreaterThanOrEqual(400);
+    expect(tabletPaneWidth(867, 669, 3.571)).toBeGreaterThanOrEqual(390);
+    for (const [width, height] of [[466, 678], [402, 874], [440, 956], [375, 667]] as const) {
+      expect(tabletPaneWidth(width, height, 1)).toBe(0);
+    }
+  });
+
   it('leaves room for metadata and fits the artwork to its column, as large as the height allows', () => {
     expect(tabletArtworkSize(1024, 530, 60)).toBe(470);
     expect(tabletArtworkSize(410, 530, 60)).toBe(362);
@@ -97,5 +108,20 @@ describe('tabletPaneTextStep', () => {
     expect(tabletPaneTextStep(tabletPaneWidth(1032, 1376, 1))).toBe(2);
     expect(tabletPaneTextStep(tabletPaneWidth(1133, 744, 1))).toBe(2);
     expect(tabletPaneTextStep(tabletPaneWidth(1376, 1032, 1))).toBe(2);
+  });
+});
+
+describe("Android's grouped player", () => {
+  it('starts at a tablet or an unfolded foldable, never a phone held either way', () => {
+    expect(groupsPlayer(411, 914)).toBe(false);
+    expect(groupsPlayer(914, 411)).toBe(false);
+    expect(groupsPlayer(673, 841)).toBe(true);
+    expect(groupsPlayer(1280, 800)).toBe(true);
+  });
+
+  it('sets the controls as wide as the cover, but no narrower than a small phone’s, within the column', () => {
+    expect(groupedControlsWidth(752, 800)).toBe(752);
+    expect(groupedControlsWidth(200, 1280)).toBe(312);
+    expect(groupedControlsWidth(352, 400)).toBe(352);
   });
 });
