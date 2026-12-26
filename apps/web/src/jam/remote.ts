@@ -382,15 +382,23 @@ export class JamRemote {
     setRate: (rate: number) => this.send({ type: 'setRate', rate }),
     setAutoplay: (value: boolean) => this.send({ type: 'setAutoplay', value }),
     setSleepTimer: (timer: SleepTimerRequest | null) => this.send({ type: 'setSleepTimer', timer }),
-    playEntry: (entryId: string) => this.send({ type: 'playQueueEntry', entryId }),
+    playEntry: (entryId: string) => {
+      const { history, playedInCycle } = this.view.session
+      const past = playedInCycle.some(entry => entry.id === entryId) ? undefined : history.find(entry => entry.id === entryId)
+      if (!past) return this.send({ type: 'playQueueEntry', entryId })
+      // A song of the history has left the queue: it goes in again and plays at once.
+      const { trackId, albumId, durationMs } = past
+      this.send({ type: 'enqueue', tracks: [{ trackId, albumId, durationMs }], placement: 'next' })
+      this.send({ type: 'next' })
+    },
     removeEntry: (entryId: string) => this.send({ type: 'removeFromQueue', entryId }, 'Removed from queue'),
     removeEntries: (entryIds: string[]) => entryIds.forEach(entryId => this.controls.removeEntry(entryId)),
     moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) =>
       this.send({ type: 'moveInQueue', entryId, toIndex, toList }, 'Moved in queue'),
     clearQueue: () => this.send({ type: 'clearQueue' }, 'Cleared queue'),
     retryQueueSummaries: () => {
-      const { current, manual, queue, autoplayQueue } = this.view.session
-      for (const item of [current, ...manual, ...queue, ...autoplayQueue]) if (item) this.tracks.get(item.trackId, item.albumId)
+      const { current, manual, queue, autoplayQueue, history, playedInCycle } = this.view.session
+      for (const item of [current, ...manual, ...queue, ...autoplayQueue, ...history, ...playedInCycle]) if (item) this.tracks.get(item.trackId, item.albumId)
     },
     play: (list: TrackSummary[], context: GuestContext, song?: TrackSummary, shuffle?: boolean) => {
       const playable = list.filter(track => isPlayable(track, guestViewer))

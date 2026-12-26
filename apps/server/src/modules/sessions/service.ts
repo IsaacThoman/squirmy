@@ -1311,8 +1311,8 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
     const commandId = scoped(request.commandId)
     if (record.commandIds.has(commandId)) return { ok: true, version: record.version }
     const { command } = request
-    const { activeDeviceId, manual, queue, autoplayQueue } = record.session
-    if ('entryId' in command && ![manual, queue, autoplayQueue].some(list => list.some(entry => entry.id === command.entryId))) {
+    const { activeDeviceId } = record.session
+    if ('entryId' in command && !remotes.sees(guest, command.entryId, command.type === 'playQueueEntry')) {
       return { ok: false, error: 'entry_unavailable' }
     }
     const output = activeDeviceId && connectedDevice(record.userId, activeDeviceId)?.canPlay ? activeDeviceId : null

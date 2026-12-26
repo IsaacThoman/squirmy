@@ -426,8 +426,7 @@ describe('listen together', () => {
     await send(a, { type: 'clearQueue' })
     const final = await read(b)
     expect(final.queue!.manual).toHaveLength(0)
-    expect(final.queue).not.toHaveProperty('history')
-    expect(final.queue).not.toHaveProperty('playedInCycle')
+    expect(final.queue!.history.map(entry => entry.trackId)).toEqual([album.tracks[0]!.recordingId])
     expect(JSON.stringify(final)).not.toContain(host.userId)
     expect(final.state).not.toHaveProperty('activeDeviceId')
   })
@@ -674,10 +673,50 @@ describe('listen together', () => {
     expect(errorCode(await get(key, '/library/items'), 403)).toBe('jam_removed')
   })
 
+  it('shares the songs played since the session started and nothing heard before it', async () => {
+    const speaker = await device(host, 'living-room')
+    const song = (index: number) => ({ ...playAlbum().tracks[index]! })
+    const ids = album.tracks.map(track => track.recordingId)
+    await rawCommand(speaker, playAlbum())
+    await rawCommand(speaker, { type: 'next' })
+    await speaker.client.jam({ action: 'start' })
+    const { guestToken, snapshot } = body(await join(await invite()), JamJoined)
+    const heard = async () => {
+      const { queue } = await read(guestToken)
+      return { history: queue!.history.map(entry => entry.trackId), previous: queue!.playedInCycle.map(entry => entry.trackId) }
+    }
+    expect(snapshot.state.current?.trackId).toBe(ids[1])
+    expect(await heard()).toEqual({ history: [], previous: [] })
+    await send(guestToken, { type: 'next' })
+    expect(await heard()).toEqual({ history: [ids[1]], previous: [ids[1]] })
+
+    // A song from earlier in the session plays again, one from before it stays out of reach.
+    const { queue: before } = await getSnapshot(host.userId)
+    expect(errorCode(await post(guestToken, '/command', {
+      commandId: newId(), command: { type: 'playQueueEntry', entryId: before.playedInCycle[0]!.id },
+    }), 409)).toBe('entry_unavailable')
+    await send(guestToken, { type: 'playQueueEntry', entryId: before.playedInCycle[1]!.id })
+    expect((await read(guestToken)).state.current?.trackId).toBe(ids[1])
+    expect(await heard()).toEqual({ history: [], previous: [] })
+
+    // Recently Played, started partway through, puts older listening behind the song picked from it.
+    await rawCommand(speaker, { ...playAlbum(2), context: { type: 'history', id: null, title: 'Recently Played' } })
+    expect(await heard()).toEqual({ history: [ids[1]], previous: [] })
+    // A guest already knows the list they started themselves.
+    await send(guestToken, { type: 'playTracks', tracks: [song(0), song(1), song(2)], startIndex: 2, seed: 1 })
+    expect(await heard()).toEqual({ history: [ids[1], ids[2]], previous: [ids[0], ids[1]] })
+    // Leaving one entry out must not make an older one look like the song Previous goes back to.
+    await rawCommand(speaker, { ...playAlbum(1) })
+    await send(guestToken, { type: 'next' })
+    expect((await heard()).previous).toEqual([ids[1]])
+  })
+
   it('does not issue account sessions, expose private history, or allow playback credentials or device commands', async () => {
-    const { speaker, token } = await start()
+    const speaker = await device(host, 'living-room')
     await rawCommand(speaker, { ...playAlbum(), context: { type: 'playlist', id: newId(), title: 'My private title' } })
     await rawCommand(speaker, { type: 'next' })
+    await speaker.client.jam({ action: 'start' })
+    const token = await invite()
     const joined = await join(token)
     expect(joined.headers['set-cookie']).toBeUndefined()
     const { guestToken, snapshot } = body(joined, JamJoined)
