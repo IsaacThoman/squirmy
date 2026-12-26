@@ -1,11 +1,9 @@
 import { jamDescription, jamLibraryLabel, jamLibraryNote } from '@squirmy/client-core'
-import { queryKeys } from '@squirmy/contracts/runtime'
 import type { JamInfo, JamMember, JamRequest } from '@squirmy/contracts'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { Crown, RefreshCw, Share, UserMinus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { ActionError, errorMessage } from '@/api/errors'
-import { useApi } from '@/api/services'
 import { Button } from '@/components/ui/button'
 import { CopyField } from '@/components/ui/copy-field'
 import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
@@ -16,7 +14,7 @@ import { Row } from '@/components/ui/section'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { usePlayer, type Player } from '@/player/player-context'
-import { JamDialogContext, jamError, useOpenJam } from './listen-together'
+import { JamDialogContext, jamError, useJamLink, useOpenJam } from './listen-together'
 
 /** Both the device picker and the player bar open the same host controls. */
 export function ListenTogetherProvider({ children }: { children: ReactNode }) {
@@ -131,10 +129,9 @@ function RunningJam({ player, jam, onDone }: { player: Player; jam: JamInfo; onD
   )
 }
 
-/** Fetch the secret only while the dialog is visible. A new link gets a new query and resets copy feedback. */
+/** Fetch the secret only while the dialog is visible. A new link resets copy feedback. */
 function JamLink({ id, onRotate }: { id: string; onRotate: () => void }) {
-  const api = useApi()
-  const link = useQuery({ queryKey: queryKeys.jamLink(id), queryFn: () => api.sessions.jamLink(), retry: false, gcTime: 0 })
+  const link = useJamLink(id)
   const [codeFailed, setCodeFailed] = useState(false)
   const [shareFailed, setShareFailed] = useState(false)
   const share = async (url: string) => {

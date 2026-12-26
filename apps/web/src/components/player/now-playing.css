@@ -483,4 +483,80 @@
     font-size: clamp(1.875rem, 3.6vh, 4rem);
     max-width: 100%;
   }
+
+  /* The guests' code stays in its corner as the controls come and go. The controls, queue and
+     lyrics make room for it, so nothing covers it and nothing moves when they fade. */
+  [data-lean-back][data-guest-code] {
+    --code-size: clamp(8rem, min(21vh, 16vw), 30rem);
+    --code-label: calc(var(--code-size) * 0.17);
+    --code-edge: 5vh;
+    --code-width: calc(var(--code-size) + var(--code-edge) + 2.5vw);
+    --code-height: calc(var(--code-size) + var(--code-label) + var(--code-edge));
+    /* How far it stands above the end of the stage, over the seek bar and transport. */
+    --code-rise: calc(var(--code-height) - 9rem * var(--tv-zoom) - 1rem);
+  }
+
+  .now-playing-code {
+    position: absolute;
+    right: var(--code-edge);
+    bottom: var(--code-edge);
+    width: var(--code-size);
+    min-height: calc(var(--code-size) + var(--code-label));
+    justify-content: center;
+    overflow: clip;
+    border-radius: calc(var(--code-size) * 0.07);
+    box-shadow: 0 16px 48px -16px rgb(0 0 0 / 0.5);
+  }
+
+  .now-playing-code figcaption {
+    height: var(--code-label);
+    padding-inline: 4%;
+    font-size: calc(var(--code-size) * 0.095);
+    line-height: 1;
+  }
+
+  [data-lean-back][data-guest-code] .now-playing-controls {
+    max-width: min(86vw, 70rem, calc((100vw - 2 * var(--code-width)) / var(--tv-zoom)));
+  }
+
+  [data-lean-back][data-guest-code][data-compact-cover] .now-playing-controls {
+    width: auto;
+    max-width: none;
+    margin-inline: calc(5vw / var(--tv-zoom)) calc(var(--code-width) / var(--tv-zoom));
+  }
+
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'][data-pane='queue'] .now-playing-details {
+    margin-bottom: calc(var(--code-rise) + 1.5rem);
+  }
+
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='false'] .now-playing-details {
+    max-width: min(82vh, calc(100vw - 2 * var(--code-width)));
+  }
+
+  /* Only the mask ends sooner for synced lyrics: a shorter pane would move the sung line off the cover's center. */
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'] .now-playing-lyrics {
+    --code-overlap: max(0px, var(--code-rise) - var(--caption-height));
+  }
+
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'] .now-playing-lyrics:not(:has(.lyrics-follow)) {
+    bottom: var(--code-overlap);
+  }
+
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'][data-pane='lyrics'] .lyrics-follow {
+    mask-size: 100% calc(100% - 80vh - var(--code-overlap));
+  }
+
+  [data-lean-back][data-guest-code][data-idle] .now-playing-stage[data-centered='true'][data-pane='lyrics'] .lyrics-follow {
+    mask-size: 100% calc(100vh - var(--code-height));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .now-playing-code {
+      animation: now-playing-code 350ms ease;
+    }
+  }
+}
+
+@keyframes now-playing-code {
+  from { opacity: 0; }
 }
