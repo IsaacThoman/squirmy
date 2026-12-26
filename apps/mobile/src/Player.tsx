@@ -52,6 +52,7 @@ import { clockPosition, stoppedClock } from './player/clock';
 import { useSkipSwipe } from './player/SwipeStrip';
 import { artworkTextLayout, miniTextLayout, titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
+import { groupedControlsWidth, groupsPlayer, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth } from './player/layout';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, shape, typeStyle,
   useArtworkScheme, useChromeColors, useM3Colors, useM3Scheme, useShowPlayerScheme, useVolumeSliderColors, withAlpha,
@@ -132,6 +133,8 @@ const scrimOpacity = 0.32;
 const transportMinScale = 0.62;
 /** Between the flying title's lines (and the heart and ⋮) and the transport while the card grows. */
 const transportGap = 12;
+/** In a wide window the controls follow the title this closely, all one group with the cover. */
+const groupGap = 12;
 
 type DetailPage = Exclude<PlayerPage, 'player'>;
 type Sheet = 'sleep' | 'speed' | null;
@@ -228,12 +231,28 @@ function NowPlaying() {
   const dragStart = useSharedValue(0);
   const startLead = useSharedValue(1);
   const startFollow = useSharedValue(1);
-  const smallScreen = height < 760;
+  // A tablet's or an unfolded foldable's window keeps the cover, the title and the controls together
+  // as one centred group, and with the room for it opens the lyrics and the queue in a pane beside
+  // them (`docked`). The window's size decides, never the device: a phone's is laid out as ever.
+  const wide = groupsPlayer(contentWidth, height);
+  const paneWidth = tabletPaneWidth(contentWidth, height, fontScale);
+  const docked = paneWidth > 0;
+  const paneOpen = docked && page !== 'player';
+  const paneProgress = useSharedValue(0);
+  // Bumped once the pane has come to rest, for the title's place to be measured again.
+  const [paneRests, setPaneRests] = useState(0);
+  const smallScreen = height < (wide ? 900 : 760);
   const artworkGap = smallScreen ? 16 : 24;
   const deckHeight = availableHeight || height - 380;
   const { height: metadataHeight, lines: artworkLines } = artworkTextLayout(fontScale, deckHeight - artworkGap, smallScreen);
-  const artSize = Math.max(1, Math.min(contentWidth - edgeInset * 2, 440, Math.max(96, deckHeight - metadataHeight - artworkGap)));
-  const artworkPage = page === 'player';
+  const groupRoom = metadataHeight + artworkGap + groupGap;
+  const groupedArtSize = (column: number) => Math.max(96, tabletArtworkSize(column, deckHeight, groupRoom));
+  const artSize = wide ? groupedArtSize(contentWidth)
+    : Math.max(1, Math.min(contentWidth - edgeInset * 2, 440, Math.max(96, deckHeight - metadataHeight - artworkGap)));
+  const artSizeBesidePane = docked ? groupedArtSize(contentWidth - paneWidth) : artSize;
+  // The cover's middle down the pane's height, which the sung line keeps level with.
+  const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - groupRoom) / 2) + artSizeBesidePane / 2 : undefined;
+  const artworkPage = docked || page === 'player';
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
   const subtitle = slowLoading ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
   // The song whose title does not fit its line at the smallest size (`useFitTitle`), until it has the room again.
@@ -244,6 +263,10 @@ function NowPlaying() {
   useEffect(() => {
     detail.set(withTiming(artworkPage ? 0 : 1, modeMotion));
   }, [artworkPage, detail]);
+  useEffect(() => {
+    const rested = () => setPaneRests(count => count + 1);
+    paneProgress.set(docked ? withTiming(paneOpen ? 1 : 0, modeMotion, done => { if (done) scheduleOnRN(rested); }) : 0);
+  }, [docked, paneOpen, paneProgress]);
   // The queue is mounted, hidden, once the player has settled open, so its first showing fades
   // in at once rather than after a frame of building it.
   const settled = usePlayerSettled();
@@ -287,13 +310,37 @@ function NowPlaying() {
   const swipe = useSkipSwipe(motion, { kind: 'artwork', currentId, feedback: haptics.gestureEnd });
   const artworkGesture = useCompetingGestures(artworkDismiss, swipe.gesture);
 
-  const placedArtwork = (d: number): ArtworkFrame => {
+  // The playing column narrows as the pane opens, and the cover, the title and the controls with it.
+  // Every style that uses these reads `paneProgress` itself and passes it in, so it runs again as that changes.
+  const columnStyle = useAnimatedStyle(() => ({ width: contentWidth - paneWidth * paneProgress.value }));
+  const paneStyle = useAnimatedStyle(() => ({ transform: [{ translateX: (paneWidth + insets.right) * (1 - paneProgress.value) }] }));
+  const artworkSlotStyle = useAnimatedStyle(() => ({ height: artSize + (artSizeBesidePane - artSize) * paneProgress.value }));
+  const controlsWidth = groupedControlsWidth(artSize, contentWidth);
+  const controlsWidthBesidePane = groupedControlsWidth(artSizeBesidePane, contentWidth - paneWidth);
+  const metadataWidthStyle = useAnimatedStyle(() => wide
+    ? { width: controlsWidth + (controlsWidthBesidePane - controlsWidth) * paneProgress.value }
+    : { width: Math.min(440, contentWidth - edgeInset * 2) });
+  // Over full-width lyrics or queue (a window too narrow for the pane) the controls take a phone's width again.
+  const transportWidth = Math.min(520, contentWidth);
+  const transportWidthStyle = useAnimatedStyle(() => {
+    if (!wide) return { width: transportWidth };
+    const grouped = controlsWidth + (controlsWidthBesidePane - controlsWidth) * paneProgress.value + edgeInset * 2;
+    return { width: grouped + (Math.max(transportWidth, grouped) - grouped) * detail.value };
+  });
+  /** How far the group sits from the deck's top (and the controls from its foot), centred in the room the cover leaves. */
+  const groupInset = (pane: number) => {
     'worklet';
-    const artX = (contentWidth - artSize) / 2;
+    return wide ? Math.max(0, deckHeight - groupRoom - artSize - (artSizeBesidePane - artSize) * pane) / 2 : 0;
+  };
+  const placedArtwork = (d: number, pane: number): ArtworkFrame => {
+    'worklet';
+    const size = artSize + (artSizeBesidePane - artSize) * pane;
+    const artX = (contentWidth - paneWidth * pane - size) / 2;
+    const artY = groupInset(pane);
     return {
       x: insets.left + artX + (edgeInset - artX) * d,
-      y: top + topBarHeight + (compactArtworkTop) * d,
-      size: artSize + (compactArtworkSize - artSize) * d,
+      y: top + topBarHeight + artY + (compactArtworkTop - artY) * d,
+      size: size + (compactArtworkSize - size) * d,
       radius: artworkRadius + (compactArtworkRadius - artworkRadius) * d,
     };
   };
@@ -306,7 +353,7 @@ function NowPlaying() {
   // the title and artist under it) needs.
   const panelHeight = (bubble: Bubble, lead: number, follow: number) => {
     'worklet';
-    const placed = placedArtwork(detail.value);
+    const placed = placedArtwork(detail.value, paneProgress.value);
     const art = artworkInFlight(bubble, follow, placed);
     const edge = bubble.y * (1 - lead);
     const floor = bubble.y + bubble.height + (height - bubble.y - bubble.height) * follow;
@@ -360,9 +407,9 @@ function NowPlaying() {
 
   // Laid out once at its size in the player and moved there by transforms, so the cover is
   // decoded once, at full size, and nothing is laid out while it flies.
-  const artworkFrame = (bubble: Bubble | null, follow: number, d: number): ArtworkFrame => {
+  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, pane: number): ArtworkFrame => {
     'worklet';
-    const placed = placedArtwork(d);
+    const placed = placedArtwork(d, pane);
     if (!bubble) return placed;
     const art = artworkInFlight(bubble, follow, placed);
     return { ...art, x: art.x - sideInsets(bubble, follow, width).left };
@@ -374,7 +421,7 @@ function NowPlaying() {
     const bubble = motion.bubble.value;
     if (!bubble) return null;
     const follow = progress(motion).follow;
-    const placed = placedArtwork(detail.value);
+    const placed = placedArtwork(detail.value, paneProgress.value);
     const art = artworkInFlight(bubble, follow, placed);
     const left = sideInsets(bubble, follow, width).left;
     return {
@@ -402,9 +449,13 @@ function NowPlaying() {
   };
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
-    const frame = artworkFrame(bubble, progress(motion).follow, detail.value);
+    const frame = artworkFrame(bubble, progress(motion).follow, detail.value, paneProgress.value);
     return artworkTransform(frame, artSize);
   });
+  // A neighbouring cover never slides over the pane.
+  const artworkClipStyle = useAnimatedStyle(() => ({
+    right: (paneWidth + insets.right) * paneProgress.value * (motion.bubble.value ? progress(motion).follow : 1),
+  }));
   const artworkDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
   }));
@@ -412,7 +463,7 @@ function NowPlaying() {
     opacity: interpolate(detail.value, [0.38, 0.92], [0, 1], clamp) *
       (motion.bubble.value ? interpolate(progress(motion).lead, topBarFade, [0, 1], clamp) : 1),
   }));
-  const controlsHidden = page === 'lyrics' && lyricsHideControls;
+  const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
   // The lyrics and the queue swap with the artwork by Material's fade through: the page going
   // fades out quickly, then the one coming fades in as it grows from 92 %.
   const lyricsStyle = useAnimatedStyle(() => fadeThrough(page === 'lyrics'));
@@ -426,16 +477,19 @@ function NowPlaying() {
     // higher than just under the flying title and artist: where the card is still too short for
     // both, it shrinks further (`transportMinScale`), then rides on under the card's foot.
     let pinned = 0, scale = 1, collapse = 1;
+    // In a wide window the controls rise to the title they are grouped with.
+    let lift = groupInset(paneProgress.value) * (1 - detail.value);
     if (bubble) {
       const { lead, follow } = progress(motion);
       const panel = panelHeight(bubble, lead, follow);
-      const foot = panel - bottom;
+      lift *= follow;
+      const foot = panel - bottom - lift;
       scale = interpolate(follow, [0.4, 1], [0.72, 1], clamp);
       collapse = interpolate(Math.min(lead, follow), controlsFade, [0, 1], clamp);
       const lines = titlePath.pose();
       let push = 0;
       if (lines && transportHeight > 0) {
-        const below = lines.bottom + transportGap;
+        const below = lines.bottom + (wide ? groupGap / 2 : transportGap);
         scale = Math.min(scale, Math.max(transportMinScale, (foot - below) / transportHeight));
         push = Math.max(0, below - (foot - transportHeight * scale));
       }
@@ -443,7 +497,7 @@ function NowPlaying() {
     }
     return {
       opacity: transportShown.value * collapse,
-      transform: [{ translateY: (1 - transportShown.value) * 24 - pinned }, { scale }],
+      transform: [{ translateY: (1 - transportShown.value) * 24 - pinned - lift }, { scale }],
       pointerEvents: !controlsHidden && transportShown.value > 0.95 && collapse > 0.99 ? 'auto' : 'none',
     };
   });
@@ -459,6 +513,10 @@ function NowPlaying() {
     backdropColorAt(backdrop, washTop + washFade / height),
     backdropColorAt(backdrop, 1),
   ] as const;
+
+  // Where the title rests changes with these, without its own layout changing.
+  const linesKey = `${contentWidth} ${artSize} ${paneRests}`;
+  const imageSize = wide ? tabletArtworkLimit : undefined;
 
   const togglePage = (next: DetailPage) => {
     haptics.segmentTick();
@@ -476,19 +534,22 @@ function NowPlaying() {
     style={[StyleSheet.absoluteFill, queueStyle]}>
     <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} />
   </Animated.View>;
+  // In the pane they have a column to themselves, with neither the song's row nor the transport over
+  // them, so those stay up, and the sung line keeps level with the cover beside it.
   const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     {...layerAccess(page === 'lyrics')}
-    style={[StyleSheet.absoluteFill, { top: compactArtworkTop, bottom: -(transportHeight + bottom) }, lyricsStyle]}>
-    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls}
-      topChrome={songRowHeight} bottomChrome={transportHeight + bottom} screenTop={top + topBarHeight + compactArtworkTop} />
-    <Animated.View pointerEvents="none" style={[styles.wash, { height: washHeight }, washStyle]}>
+    style={[StyleSheet.absoluteFill, docked ? { bottom: -bottom } : { top: compactArtworkTop, bottom: -(transportHeight + bottom) }, lyricsStyle]}>
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls} keepControls={docked} coverMiddle={coverMiddle}
+      topChrome={docked ? 0 : songRowHeight} bottomChrome={docked ? bottom : transportHeight + bottom}
+      screenTop={top + topBarHeight + (docked ? 0 : compactArtworkTop)} />
+    {!docked && <Animated.View pointerEvents="none" style={[styles.wash, { height: washHeight }, washStyle]}>
       <LinearGradient style={StyleSheet.absoluteFill} colors={wash} locations={[0, washFade / washHeight, 1]} />
-    </Animated.View>
+    </Animated.View>}
   </Animated.View>;
 
   return (
     <Overlay onPageBack={page === 'player' ? null : () => setPage('player')}>
-      <PrefetchAhead size={artSize} />
+      <PrefetchAhead size={artSize} imageSize={imageSize} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
           {/* Everything on the page takes the cover's scheme; the mini-player it grows out of keeps the app's. */}
@@ -504,43 +565,52 @@ function NowPlaying() {
                 </Animated.View>
               </GestureDetector>
               <View style={styles.stage}>
-                <View style={styles.deck} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
-                  <GestureDetector gesture={artworkGesture} touchAction="none">
-                    <View collapsable={false} style={[styles.nowPlaying, { gap: artworkGap }]}
-                      pointerEvents={artworkPage ? 'auto' : 'none'} {...layerAccess(artworkPage)}>
-                      {/* The artwork's room: the artwork itself flies above everything, outside the page. */}
-                      <View style={{ height: artSize }} />
-                      <Animated.View style={[styles.metadataSlot, { height: metadataHeight }, artworkDetailsStyle]}>
-                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} maxLines={artworkLines} onTrackMenu={trackMenu}
-                          cut={cutTitle === title} onCut={cut => setCutTitle(cut ? title : null)}
-                          page={pageRef} layoutKey={artSize} onLinesFrame={frame => fullLines.set(frame)} actionsPose={titleActionsPose} />
+                <Animated.View style={[styles.column, columnStyle]}>
+                  <View style={styles.deck} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
+                    <GestureDetector gesture={artworkGesture} touchAction="none">
+                      <View collapsable={false} style={[styles.nowPlaying, { gap: artworkGap }, wide && styles.grouped]}
+                        pointerEvents={artworkPage ? 'auto' : 'none'} {...layerAccess(artworkPage)}>
+                        {/* The artwork's room: the artwork itself flies above everything, outside the page. */}
+                        <Animated.View style={artworkSlotStyle} />
+                        <Animated.View style={[styles.metadataSlot, { height: metadataHeight }, metadataWidthStyle, artworkDetailsStyle]}>
+                          <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} maxLines={artworkLines} onTrackMenu={trackMenu}
+                            cut={cutTitle === title} onCut={cut => setCutTitle(cut ? title : null)}
+                            page={pageRef} layoutKey={linesKey} onLinesFrame={frame => fullLines.set(frame)} actionsPose={titleActionsPose} />
+                        </Animated.View>
+                      </View>
+                    </GestureDetector>
+                    {!docked && <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
+                      {...layerAccess(!artworkPage)}>
+                      {/* The lyrics take the whole block, running up under the song's row (see `LyricsPage`). */}
+                      {lyricsPanel}
+                      {/* The song's row (and its small cover) stays when the transport fades away, as on iOS: what plays is always on screen. */}
+                      <View style={styles.compactMetadata}
+                        onLayout={(event) => setSongRowHeight(Math.round(event.nativeEvent.layout.height) + compactMetadataGap)}>
+                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact onTrackMenu={trackMenu}
+                          page={pageRef} layoutKey={linesKey} onLinesFrame={frame => compactLines.set(frame)} />
+                      </View>
+                      <View style={styles.detailPanel} pointerEvents="box-none">
+                        {queuePanel}
+                      </View>
+                    </Animated.View>}
+                  </View>
+                  <GestureDetector gesture={transportDismiss}>
+                    <Animated.View style={[styles.transportBox, transportStyle]}
+                      {...layerAccess(!controlsHidden)}
+                      onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
+                      onTouchStart={() => lyricsPage.current?.touchControls()}>
+                      <Animated.View style={[styles.transportWidth, transportWidthStyle]}>
+                        <Transport entryId={currentId} compact={smallScreen} narrow={(wide ? controlsWidthBesidePane + edgeInset * 2 : contentWidth) < 380} page={page} docked={docked} onToggle={togglePage} onVisualizer={() => setVisualizer(true)}
+                          onDevices={() => pushSheet(router, '/devices')} />
                       </Animated.View>
-                    </View>
+                    </Animated.View>
                   </GestureDetector>
-                  <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
-                    {...layerAccess(!artworkPage)}>
-                    {/* The lyrics take the whole block, running up under the song's row (see `LyricsPage`). */}
-                    {lyricsPanel}
-                    {/* The song's row (and its small cover) stays when the transport fades away, as on iOS: what plays is always on screen. */}
-                    <View style={styles.compactMetadata}
-                      onLayout={(event) => setSongRowHeight(Math.round(event.nativeEvent.layout.height) + compactMetadataGap)}>
-                      <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact onTrackMenu={trackMenu}
-                        page={pageRef} layoutKey={artSize} onLinesFrame={frame => compactLines.set(frame)} />
-                    </View>
-                    <View style={styles.detailPanel} pointerEvents="box-none">
-                      {queuePanel}
-                    </View>
-                  </Animated.View>
-                </View>
-                <GestureDetector gesture={transportDismiss}>
-                  <Animated.View style={[styles.transportBox, transportStyle]}
-                    {...layerAccess(!controlsHidden)}
-                    onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
-                    onTouchStart={() => lyricsPage.current?.touchControls()}>
-                    <Transport entryId={currentId} compact={smallScreen} narrow={contentWidth < 380} page={page} onToggle={togglePage} onVisualizer={() => setVisualizer(true)}
-                      onDevices={() => pushSheet(router, '/devices')} />
-                  </Animated.View>
-                </GestureDetector>
+                </Animated.View>
+                {docked && <Animated.View style={[styles.pane, { width: paneWidth }, paneStyle]} pointerEvents={paneOpen ? 'box-none' : 'none'}
+                  {...layerAccess(paneOpen)}>
+                  {lyricsPanel}
+                  {queuePanel}
+                </Animated.View>}
               </View>
             </Animated.View>
             {sheet === 'sleep' && <SleepTimerSheet onClose={() => setSheet(null)} />}
@@ -552,9 +622,9 @@ function NowPlaying() {
         {/* The lines turn from the mini-player's colours to the page's as they fly. */}
         <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={chromeColors}
           path={titlePath} full={fullLines} width={width} maxLines={playerLines} cut={cutTitle === title} />
-        <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize}
-          width={width} coverStyle={[styles.artwork, { backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}
-          fallback={<NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} color={pageColors.onSurfaceVariant} />} />
+        <SwipeArtwork swipe={swipe} currentId={currentId} artwork={artwork} size={artSize} imageSize={imageSize}
+          width={width} clipStyle={artworkClipStyle} coverStyle={[styles.artwork, { backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}
+          fallback={<NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} pane={paneProgress} color={pageColors.onSurfaceVariant} />} />
       </Animated.View>
     </Overlay>
   );
@@ -670,8 +740,8 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, ma
   onTrackMenu?: () => void;
   /** The page the lines are measured in, and where they are reported (`TitleFlight`). */
   page: RefObject<ComponentRef<typeof View> | null>;
-  /** Changes when the page moves the lines without their own layout changing (the artwork's size). */
-  layoutKey: number;
+  /** Changes when the page moves the lines without their own layout changing (the artwork's size, the pane's coming to rest). */
+  layoutKey: string;
   onLinesFrame: (frame: LinesFrame) => void;
   /** Where the heart and ⋮ ride while the title and artist fly (`useTitlePath`), from where they rest. */
   actionsPose?: () => { y: number; scale: number } | null;
@@ -772,15 +842,16 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
 }
 
 /** The note shown without artwork, kept at its size as the frame around it grows. */
-function NoArtwork({ base, frame, motion, detail, color }: {
+function NoArtwork({ base, frame, motion, detail, pane, color }: {
   base: number;
-  frame: (bubble: Bubble | null, follow: number, d: number) => ArtworkFrame;
+  frame: (bubble: Bubble | null, follow: number, d: number, pane: number) => ArtworkFrame;
   motion: Motion;
   detail: SharedValue<number>;
+  pane: SharedValue<number>;
   color: string;
 }) {
   const style = useAnimatedStyle(() => ({
-    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value).size }],
+    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, pane.value).size }],
   }));
   return <View style={styles.noArtwork}>
     <Animated.View style={style}><Icon name="music.note" size={56} color={color} /></Animated.View>
@@ -1153,12 +1224,14 @@ const StreamFormat = memo(function StreamFormat() {
   return <FormatPill format={format} onPress={() => pushSheet(router, '/track-info')} />;
 });
 
-function Transport({ entryId, compact, narrow, page, onToggle, onDevices, onVisualizer }: {
+function Transport({ entryId, compact, narrow, page, docked, onToggle, onDevices, onVisualizer }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
   compact: boolean;
   narrow: boolean;
   page: PlayerPage;
+  /** The lyrics and the queue open in a pane beside the controls, which keep everything they have. */
+  docked: boolean;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
   onVisualizer: () => void;
@@ -1176,9 +1249,9 @@ function Transport({ entryId, compact, narrow, page, onToggle, onDevices, onVisu
   const deviceName = detached ? DETACHED_LABEL : output.name;
   const highlighted = remote || detached;
   // The queue and the lyrics want the room: the volume shows with the artwork only.
-  const detailed = page !== 'player';
+  const detailed = !docked && page !== 'player';
   // The queue wants more of it: the transport folds into one row (`compactTransport`).
-  const folded = page === 'queue';
+  const folded = !docked && page === 'queue';
   const skipSize: SkipSize = !showModes ? 'full' : narrow ? 'narrow' : 'modes';
   const lyricsButton = <IconButton icon="quote.bubble" accessibilityLabel={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} width="wide"
     color={page === 'lyrics' ? undefined : colors.onSurface}
@@ -1337,20 +1410,24 @@ const styles = StyleSheet.create({
   context: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 48, justifyContent: 'flex-end' },
   stage: { flex: 1 },
+  column: { flex: 1 },
   deck: { flex: 1 },
-  nowPlaying: { flex: 1, alignItems: 'center', paddingHorizontal: edgeInset },
+  pane: { position: 'absolute', top: 0, bottom: 0, right: 0 },
+  nowPlaying: { flex: 1, alignItems: 'center' },
+  grouped: { justifyContent: 'center', paddingBottom: groupGap },
   artwork: { position: 'absolute', top: 0, left: 0, overflow: 'hidden' },
   noArtwork: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   details: { ...StyleSheet.absoluteFill, paddingTop: compactArtworkTop },
   detailPanel: { flex: 1 },
   compactMetadata: { minHeight: compactArtworkSize, marginLeft: edgeInset + compactArtworkSize + 16, marginRight: 8, marginBottom: compactMetadataGap, justifyContent: 'center' },
-  metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },
+  metadataSlot: { justifyContent: 'center' },
   metadata: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   trackCopy: { flex: 1, minWidth: 0 },
   titleActions: { flexDirection: 'row', alignItems: 'center', gap: 4, transformOrigin: 'right center' },
   trackCopyInner: { paddingVertical: 2, paddingHorizontal: 2 },
   transportBox: { transformOrigin: 'center bottom' },
-  transport: { width: '100%', maxWidth: 520, alignSelf: 'center', paddingHorizontal: edgeInset, paddingTop: 4, paddingBottom: 8, gap: 4 },
+  transportWidth: { alignSelf: 'center' },
+  transport: { paddingHorizontal: edgeInset, paddingTop: 4, paddingBottom: 8, gap: 4 },
   transportCompact: { paddingBottom: 4, gap: 0 },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 28 },
   time: { fontVariant: ['tabular-nums'] },

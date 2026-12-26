@@ -102,3 +102,20 @@ export const tabletArtworkMax = 900;
 export function tabletArtworkSize(width: number, deckHeight: number, metadata: number): number {
   return Math.max(1, Math.min(tabletArtworkMax, width - 48, deckHeight - metadata));
 }
+
+/**
+ * Whether Android's Now Playing keeps the cover, the title and the controls together as one
+ * centred group, the cover as large as the window allows, rather than a phone's page with the
+ * controls at its foot: from Material's medium width on, unless the window is a phone's on its side.
+ */
+export function groupsPlayer(width: number, height: number): boolean {
+  return width >= 600 && height >= 480;
+}
+
+/**
+ * How wide the title and the controls are in that group, in a column this wide: as wide as the
+ * cover over them, but no narrower than a small phone's when a short window makes the cover small.
+ */
+export function groupedControlsWidth(artwork: number, column: number): number {
+  return Math.min(Math.max(artwork, 312), column - 48);
+}
