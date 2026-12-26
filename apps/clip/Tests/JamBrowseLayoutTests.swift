@@ -5,6 +5,24 @@ import Testing
 
 @Suite("Guest and installed browse pages")
 struct JamBrowseLayoutTests {
+  @Test("reordering previews the first four album covers and preserves a custom cover")
+  func playlistMosaic() throws {
+    let rows = try ["a", "b", "b", "c", "d", "e"].enumerated().map { index, album in
+      let data = #"{"itemId":"\#(index)","track":{"id":"song","title":"Song","artists":[],"album":{"id":"\#(album)","title":"Album","artwork":{"id":"\#(album)"}}}}"#
+      return try JSONDecoder().decode(PlaylistItem.self, from: Data(data.utf8))
+    }
+    let covers = ["a", "b", "c", "d"].map { Artwork(id: $0) }
+    let playlist = PlaylistSummary(id: "p", name: "Mix", artworks: covers)
+    var draft = JamPlaylistDraft(rows)
+    draft.move("0", after: "5")
+    #expect(draft.preview(playlist).artworks.map(\.id) == ["b", "c", "d", "e"])
+    #expect(playlist.artworks == covers)
+    let custom = PlaylistSummary(id: "p", name: "Mix", artworks: [Artwork(id: "custom")])
+    #expect(draft.preview(custom) == custom)
+    draft.move("0", after: nil)
+    #expect(draft.preview(playlist) == playlist)
+  }
+
   @Test("A large iPad title clears the central tabs even on iPad mini")
   func titleRow() throws {
     func row(_ width: CGFloat, pageTop: CGFloat = 96, regular: Bool = true, accessibility: Bool = false) -> JamTabRow? {

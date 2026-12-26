@@ -212,17 +212,19 @@ private struct JamPlaylistRows: View {
 
   var body: some View {
     let original = playlist.items ?? []
-    let rows = editing ? (draft?.rows ?? original) : original
-    let selection = JamSelection(tracks: rows.map(\.track), context: .playlist(playlist.summary))
+    let activeDraft = editable ? draft : nil
+    let rows = activeDraft?.rows ?? original
+    let summary = activeDraft?.preview(playlist.summary) ?? playlist.summary
+    let selection = JamSelection(tracks: rows.map(\.track), context: .playlist(summary))
     JamNativeList(content: songs(rows, selection: selection), slots: [
-      "header": AnyView(JamListHeader(item: .playlist(playlist.summary, playedAt: nil, pinned: false), width: width)),
+      "header": AnyView(JamListHeader(item: .playlist(summary, playedAt: nil, pinned: false), width: width)),
       "footer": AnyView(JamListFooter(count: rows.count, durationMs: playlist.durationMs,
                                      message: editable ? "Choose Add to Playlist from a song’s menu to put it here." : ""))
     ], editing: editing, onMove: { move in
       guard editing, !writing, move.section == "songs" else { return }
       draft?.move(move.item, after: move.after)
     })
-    .background { JamBackdrop(artwork: playlist.artworks.first ?? .jamEmptyBackdrop) }
+    .background { JamBackdrop(artwork: summary.artworks.first ?? .jamEmptyBackdrop) }
     .navigationBarBackButtonHidden(editing)
     .toolbar(editing ? .hidden : .automatic, for: .tabBar)
     .preference(key: JamHideAccessory.self, value: editing)

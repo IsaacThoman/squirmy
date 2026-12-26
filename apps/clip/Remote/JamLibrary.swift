@@ -84,6 +84,23 @@ struct JamPlaylistDraft {
     rows = items
   }
 
+  /// Preview the host's mosaic without saving a move. The server takes the
+  /// first four distinct albums with artwork. A single cover may be custom.
+  func preview(_ playlist: PlaylistSummary) -> PlaylistSummary {
+    guard !moves.isEmpty, playlist.artworks.count > 1 else { return playlist }
+    var albums = Set<String>()
+    var covers = [Artwork]()
+    for row in rows {
+      guard let album = row.track.album, let art = album.artwork, albums.insert(album.id).inserted else { continue }
+      covers.append(art)
+      if covers.count == 4 { break }
+    }
+    guard covers.count == playlist.artworks.count else { return playlist }
+    var preview = playlist
+    preview.artworks = covers
+    return preview
+  }
+
   mutating func move(_ item: String, after: String?) {
     guard let from = rows.firstIndex(where: { $0.itemId == item }), after != item else { return }
     var to = 0
