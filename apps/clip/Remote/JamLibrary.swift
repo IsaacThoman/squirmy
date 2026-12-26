@@ -58,6 +58,7 @@ struct JamPlaylistTrack: Encodable, Sendable {
 struct JamPlaylistPicker: Identifiable {
   let id = UUID()
   let tracks: [TrackSummary]
+  var newName: String?
 }
 
 struct JamPlaylistMove: Encodable, Sendable {
@@ -69,17 +70,50 @@ struct JamPlaylistMove: Encodable, Sendable {
   let itemId: String
   let toIndex: Int
   let anchor: Anchor
+}
 
-  /// A SwiftUI List drops at an insertion point in the original order. The
-  /// server wants the index in the final order and the exact playlist item.
-  static func drop(_ items: [PlaylistItem], from: IndexSet, to: Int) -> Self? {
-    guard from.count == 1, let old = from.first, items.indices.contains(old),
-          (0...items.count).contains(to) else { return nil }
-    let index = to > old ? to - 1 : to
-    guard old != index else { return nil }
-    // Another guest may insert or remove songs before this edit arrives.
-    let anchor = Anchor(itemId: items[index].itemId, side: old < index ? "after" : "before")
-    return Self(itemId: items[old].itemId, toIndex: index, anchor: anchor)
+/// A playlist may contain two copies of the same song. Stage edits by playlist
+/// item ID, so Cancel never writes to the host and a stale drop is harmless.
+struct JamPlaylistDraft {
+  private let original: [String]
+  private(set) var rows: [PlaylistItem]
+  private(set) var moves = [JamPlaylistMove]()
+
+  init(_ items: [PlaylistItem]) {
+    original = items.map(\.itemId)
+    rows = items
+  }
+
+  /// Preview the host's mosaic without saving a move. The server takes the
+  /// first four distinct albums with artwork. A single cover may be custom.
+  func preview(_ playlist: PlaylistSummary) -> PlaylistSummary {
+    guard !moves.isEmpty, playlist.artworks.count > 1 else { return playlist }
+    var albums = Set<String>()
+    var covers = [Artwork]()
+    for row in rows {
+      guard let album = row.track.album, let art = album.artwork, albums.insert(album.id).inserted else { continue }
+      covers.append(art)
+      if covers.count == 4 { break }
+    }
+    guard covers.count == playlist.artworks.count else { return playlist }
+    var preview = playlist
+    preview.artworks = covers
+    return preview
+  }
+
+  mutating func move(_ item: String, after: String?) {
+    guard let from = rows.firstIndex(where: { $0.itemId == item }), after != item else { return }
+    var to = 0
+    if let after {
+      guard let neighbor = rows.firstIndex(where: { $0.itemId == after }) else { return }
+      to = neighbor < from ? neighbor + 1 : neighbor
+    }
+    guard from != to else { return }
+    let moved = rows.remove(at: from)
+    rows.insert(moved, at: to)
+    let anchor = JamPlaylistMove.Anchor(itemId: after ?? rows[1].itemId, side: after == nil ? "before" : "after")
+    moves.append(.init(itemId: item, toIndex: to, anchor: anchor))
+    if rows.map(\.itemId) == original { moves.removeAll() }
   }
 }
 

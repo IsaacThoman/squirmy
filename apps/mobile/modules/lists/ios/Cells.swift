@@ -355,8 +355,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     song.accessibilityCustomActions = own + swipes
     if let heart = content?.heart {
       heartButton.isHidden = false
-      heartButton.accessibilityLabel = heart.label
-      heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
+      heart.apply(to: heartButton)
     } else {
       heartButton.isHidden = true
     }
@@ -718,6 +717,9 @@ final class NowPlayingCell: UICollectionViewCell {
   weak var delegate: ListCellDelegate?
   private(set) var itemId = ""
   private let artwork = ArtworkView(radius: 9, iconPoints: 22)
+  #if SQUIRMY_GUEST_UI
+  private let artworkButton = UIButton(type: .custom)
+  #endif
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
   /** The title and artist open a menu of where they lead (the album, each artist). */
@@ -744,6 +746,15 @@ final class NowPlayingCell: UICollectionViewCell {
   override init(frame: CGRect) {
     super.init(frame: frame)
     contentView.addSubview(artwork)
+    #if SQUIRMY_GUEST_UI
+    // The guest's compact header returns to the artwork page when the cover is tapped.
+    artworkButton.accessibilityLabel = "Show artwork"
+    artworkButton.addAction(UIAction { [weak self] _ in
+      guard let self, self.handedOver, self.content != nil else { return }
+      self.delegate?.cellDidPlay(self.itemId)
+    }, for: .primaryActionTriggered)
+    contentView.addSubview(artworkButton)
+    #endif
     contentView.addSubview(titleLabel)
     contentView.addSubview(detailLabel)
     contentView.addSubview(linksButton)
@@ -775,6 +786,9 @@ final class NowPlayingCell: UICollectionViewCell {
     self.category = category
     artwork.apply(colors: colors)
     artwork.setCover(content?.cover)
+    #if SQUIRMY_GUEST_UI
+    artworkButton.isHidden = content == nil
+    #endif
     titleLabel.font = ListMetrics.nowTitleFont(category)
     titleLabel.textColor = colors.text
     titleLabel.text = content?.title ?? ""
@@ -814,8 +828,7 @@ final class NowPlayingCell: UICollectionViewCell {
     if let heart = content?.heart {
       heartButton.isHidden = false
       heartButton.set(symbol: heart.icon, color: colors.heart(heart.tone, off: colors.text))
-      heartButton.accessibilityLabel = heart.label
-      heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
+      heart.apply(to: heartButton)
     } else {
       heartButton.isHidden = true
     }
@@ -844,6 +857,9 @@ final class NowPlayingCell: UICollectionViewCell {
     let top = ListMetrics.nowTop
     let rowHeight = bounds.height - top - ListMetrics.nowBottom
     artwork.frame = CGRect(x: inset, y: top, width: size, height: size)
+    #if SQUIRMY_GUEST_UI
+    artworkButton.frame = artwork.frame
+    #endif
     // Trailing buttons, 5 pt apart, each 44 pt square, centred on the lines on whole pixels, as Yoga centres them.
     let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
     var trailing = bounds.width - inset
@@ -875,7 +891,12 @@ final class NowPlayingCell: UICollectionViewCell {
   override var accessibilityElements: [Any]? {
     get {
       guard handedOver else { return [] }
-      return [linksButton.isHidden ? titleLabel : linksButton, statusButton, heartButton, menuButton].filter { !$0.isHidden }
+      let elements: [UIView] = [linksButton.isHidden ? titleLabel : linksButton, statusButton, heartButton, menuButton]
+      #if SQUIRMY_GUEST_UI
+      return ([artworkButton] + elements).filter { !$0.isHidden }
+      #else
+      return elements.filter { !$0.isHidden }
+      #endif
     }
     set {}
   }

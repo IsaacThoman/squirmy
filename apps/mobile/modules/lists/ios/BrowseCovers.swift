@@ -1,5 +1,4 @@
 #if os(iOS)
-import SDWebImage
 import UIKit
 
 /**
@@ -33,7 +32,7 @@ final class CoverImageView: UIView {
   private let imageView = UIImageView()
   private let iconView = UIImageView()
   private var cover: CoverSpec?
-  private var operation: SDWebImageCombinedOperation?
+  private var operation: ListArtworkOperation?
   private var loadToken: UInt64 = 0
   private var icon: (name: String, size: CGFloat, color: UIColor)?
 
@@ -98,20 +97,20 @@ final class CoverImageView: UIView {
       return
     }
     iconView.isHidden = true
-    if let image = Artwork.memoryImage(next) {
+    if let image = ListArtwork.memoryImage(next) {
       imageView.image = image
       return
     }
     let token = loadToken
-    let cached = next.thumbhash.flatMap(Artwork.cachedPlaceholder)
+    let cached = next.thumbhash.flatMap(ListArtwork.cachedPlaceholder)
     imageView.image = cached
     if cached == nil, let hash = next.thumbhash {
-      Artwork.decodePlaceholder(hash) { [weak self] image in
+      ListArtwork.decodePlaceholder(hash) { [weak self] image in
         guard let self, self.loadToken == token, let image else { return }
         self.imageView.image = image
       }
     }
-    operation = Artwork.load(next) { [weak self] image, fromMemory in
+    operation = ListArtwork.load(next) { [weak self] image, fromMemory in
       guard let self, self.loadToken == token else { return }
       self.loadToken &+= 1
       self.operation = nil

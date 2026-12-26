@@ -1,0 +1,295 @@
+import CoreGraphics
+import Foundation
+import SquirmyKit
+import Testing
+@testable import SquirmyRemote
+
+@Suite("Guest player controls")
+struct GuestPlayerTests {
+  @Test("a tap and a vertical dismissal send no seek, and the first horizontal move picks up the live position")
+  func activation() throws {
+    var drag = JamSliderDrag(at: CGPoint(x: 34, y: 100))
+    #expect(drag.move(to: CGPoint(x: 42, y: 105), fraction: 0.1, width: 100, rtl: false) == true)
+    #expect(drag.point == nil)
+    #expect(drag.move(to: CGPoint(x: 60, y: 113), fraction: 0.1, width: 100, rtl: false) == false)
+    #expect(drag.point == nil)
+    drag = JamSliderDrag(at: CGPoint(x: 0, y: 0))
+    #expect(drag.move(to: CGPoint(x: 9, y: 0), fraction: 0.25, maximum: 60_000, width: 36, rtl: false) == true)
+    #expect(drag.point?.fraction == 0.5)
+    #expect(drag.value == 30_000)
+    #expect(!drag.reachedEnd)
+    // A server echo or resize must not change the drag that the finger is holding.
+    #expect(drag.move(to: CGPoint(x: 18, y: 42), fraction: 0.9, maximum: 70_000, width: 200, rtl: false) == true)
+    #expect(drag.point?.fraction == 0.75)
+    #expect(drag.value == 45_000)
+    #expect(drag.move(to: CGPoint(x: 27, y: 42), fraction: 0.9, width: 200, rtl: false) == true)
+    #expect(drag.point?.fraction == 1 && drag.reachedEnd)
+    #expect(drag.move(to: CGPoint(x: 37, y: 42), fraction: 0.9, width: 200, rtl: false) == true)
+    #expect(!drag.reachedEnd)
+    let overshoot = try #require(drag.point).stretch
+    #expect(overshoot > 0 && overshoot < 14)
+  }
+
+  @Test("a right-to-left slider stretches in screen coordinates and taps each edge once")
+  func rtl() throws {
+    var drag = JamSliderDrag(at: CGPoint(x: 0, y: 0))
+    #expect(drag.move(to: CGPoint(x: 80, y: 1), fraction: 0.5, width: 100, rtl: true) == true)
+    let atStart = try #require(drag.point)
+    #expect(drag.reachedEnd && atStart.fraction == 0 && atStart.stretch > 0)
+    #expect(drag.move(to: CGPoint(x: -90, y: 2), fraction: 0, width: 100, rtl: true) == true)
+    let atEnd = try #require(drag.point)
+    #expect(drag.reachedEnd && atEnd.fraction == 1 && atEnd.stretch < 0)
+  }
+
+  @Test("translation and romanization are independent and appear in the phone's order")
+  func alternates() throws {
+    let payload = #"""
+    {"trackId":"v","lines":[
+      {"text":"ABC","startMs":0,"translation":"Letters","romanized":"A B C"},
+      {"text":"XYZ","startMs":20,"translation":"","romanized":"X Y Z"}
+    ]}
+    """#
+    let lyrics = try JSONDecoder().decode(Lyrics.self, from: Data(payload.utf8))
+    #expect(lyrics.jamTimed)
+    var options = JamLyricOptions()
+    options.available = JamLyricOptions.available(in: lyrics.lines)
+    #expect(options.available == [.translation, .romanized])
+    #expect(options.subtitle(for: lyrics.lines[0]) == "Letters")
+    #expect(options.subtitle(for: lyrics.lines[1]).isEmpty)
+    options.shown.insert(.romanized)
+    #expect(options.subtitle(for: lyrics.lines[0]) == "Letters\nA B C")
+    #expect(options.subtitle(for: lyrics.lines[1]) == "X Y Z")
+    options.shown.remove(.translation)
+    #expect(options.subtitle(for: lyrics.lines[0]) == "A B C")
+  }
+
+  @Test("balanced timed lines keep all UTF-16 characters and word timings across breaks and adjacent spaces")
+  func balanced() throws {
+    let parts = ["🌐AB", " ", "", " CD", "EF"]
+    let words = try timedWords(parts)
+    let original = parts.joined()
+    let line = JamLyricText(original, words: words, breakAt: 5)
+    #expect(line.text == "🌐AB\nCDEF")
+    #expect(line.words?.map(\.text).joined() == line.text)
+    #expect(line.words?.map(\.startMs) == words.map(\.startMs))
+    #expect(line.words?.map(\.endMs) == words.map(\.endMs))
+    let inside = JamLyricText(original, words: words, breakAt: 3)
+    #expect(inside.words?.first?.text == "🌐A\nB")
+    #expect(inside.words?.map(\.text).joined() == inside.text)
+    for invalid in [-1, 0, 1, original.utf16.count] {
+      #expect(JamLyricText(original, words: words, breakAt: invalid).text == original)
+    }
+    let mismatch = JamLyricText("Other", words: words, breakAt: 2)
+    #expect(mismatch.text == "Other" && mismatch.words == words)
+  }
+
+  @Test("plain lyrics discard blank rows, a gap is a note and the author tag wins over the lyricist")
+  func plain() throws {
+    let payload = #"""
+    {"trackId":"v","synced":"[lr:alt]\n[AU: Author ]","plain":" A \r\n\n B ","lines":[{"text":"","startMs":0}]}
+    """#
+    let lyrics = try JSONDecoder().decode(Lyrics.self, from: Data(payload.utf8))
+    #expect(!lyrics.jamTimed)
+    #expect(lyrics.jamPlainLines == ["A", "B"])
+    #expect(lyrics.jamCredits == "Author")
+    #expect(JamLyricText("").text == "♪")
+  }
+
+  private func timedWords(_ parts: [String]) throws -> [LyricWord] {
+    let items: [[String: Any]] = parts.enumerated().map { ["text": $1, "startMs": $0, "endMs": $0 + 1] }
+    return try JSONDecoder().decode([LyricWord].self, from: JSONSerialization.data(withJSONObject: items))
+  }
+}
+
+@Suite("Guest artwork viewer")
+struct GuestArtworkTests {
+  let frame = CGRect(x: 50, y: 200, width: 300, height: 300)
+
+  @Test("the collection page's insets center the cover and caption, with room for close on short screens")
+  func layout() {
+    let phone = JamArtworkLayout(size: CGSize(width: 402, height: 874), top: 62, bottom: 139)
+    #expect(phone.frame == CGRect(x: 20, y: 185.5, width: 362, height: 362))
+    let tablet = JamArtworkLayout(size: CGSize(width: 1366, height: 1024), top: 24, bottom: 20)
+    #expect(tablet.frame == CGRect(x: 303, y: 102, width: 760, height: 760))
+    let landscape = JamArtworkLayout(size: CGSize(width: 852, height: 393), top: 0, bottom: 21)
+    #expect(landscape.frame.width == 180)
+    #expect(landscape.frame.minY == 64)
+  }
+
+  @Test("a mosaic needs four distinct pictures, with the first picture filling a smaller set")
+  func mosaic() {
+    let a = Artwork(id: "A"), b = Artwork(id: "B"), c = Artwork(id: "C"), d = Artwork(id: "D")
+    #expect(JamArtworkLayout.covers(nil, alternatives: []).isEmpty)
+    #expect(JamArtworkLayout.covers(a, alternatives: []) == [a])
+    #expect(JamArtworkLayout.covers(d, alternatives: [a, b, a, c]) == [a])
+    #expect(JamArtworkLayout.covers(nil, alternatives: [b, b, a, c, d, Artwork(id: "E")]) == [b, a, c, d])
+  }
+
+  @Test("double tap holds the tapped detail in place and a second returns to fit")
+  func doubleTap() {
+    let location = CGPoint(x: 120, y: 420)
+    let zoom = JamArtworkTransform.fit.doubleTap(at: location, in: frame)
+    #expect(zoom == JamArtworkTransform(scale: 2.5, x: 120, y: -105))
+    #expect(zoom.doubleTap(at: .zero, in: frame) == .fit)
+  }
+
+  @Test("moving midpoint preserves the detail underneath and one remaining finger can pan it")
+  func handoff() throws {
+    let start = JamArtworkTransform(scale: 3, x: 30, y: 60)
+    let pinch = try pair(260, 440, 120)
+    let wider = try pair(275, 430, 160)
+    let zoom = start.moving(from: pinch, to: wider, in: frame)
+    #expect(zoom.scale == 4)
+    #expect(frame.midX + zoom.x + 10 * zoom.scale == 275)
+    #expect(frame.midY + zoom.y + 10 * zoom.scale == 430)
+    for x: CGFloat in [195, 355] {
+      let panned = try zoom.moving(from: finger(x, 430), to: finger(x - 8, 435), in: frame)
+      #expect(panned == JamArtworkTransform(scale: 4, x: zoom.x - 8, y: zoom.y + 5))
+      #expect(panned.moving(from: wider, to: wider, in: frame) == panned)
+    }
+    #expect(JamArtworkContact([]) == nil)
+    #expect(JamArtworkContact([.zero, .zero, .zero]) == nil)
+    #expect(JamArtworkContact([.zero, .zero])?.span == 16)
+  }
+
+  @Test("a pinch reverses immediately at maximum zoom and returns to center only on release at 1x")
+  func limits() throws {
+    let from = try pair(200, 350, 40)
+    let wide = try pair(200, 350, 240)
+    let close = try pair(200, 350, 216)
+    let zoom = JamArtworkTransform.fit.moving(from: from, to: wide, in: frame)
+    #expect(zoom.scale == 5)
+    #expect(zoom.moving(from: wide, to: close, in: frame).scale == 4.5)
+    let offset = JamArtworkTransform(scale: 2, x: 160, y: -100)
+    let last = try offset.moving(from: pair(160, 450, 160), to: pair(160, 450, 80), in: frame)
+    #expect(last == JamArtworkTransform(scale: 1, x: 60, y: 0))
+    #expect(last.resting(in: frame) == .fit)
+  }
+
+  @Test("a zoomed corner moves freely but cannot be pushed away from outside")
+  func boundaries() throws {
+    let start = JamArtworkTransform(scale: 2.5, x: -180, y: 40)
+    let dragged = try start.moving(from: finger(360, 350), to: finger(30, 350), in: frame)
+    #expect(dragged.x == -510)
+    #expect(dragged.resting(in: frame) == JamArtworkTransform(scale: 2.5, x: -375, y: 40))
+    let corner = JamArtworkTransform(scale: 2, x: -300, y: 300)
+    let outside = try finger(360, 100)
+    let farther = try finger(20, 700)
+    let nearer = try finger(382, 80)
+    #expect(corner.moving(from: outside, to: farther, in: frame) == corner)
+    #expect(corner.moving(from: outside, to: nearer, in: frame) == JamArtworkTransform(scale: 2, x: -278, y: 280))
+  }
+
+  @Test("only a fresh downward drag at fit dismisses with an 88pt pull or a quick flick of at least 28pt")
+  func dismissal() throws {
+    let start = try finger(120, 240), down = try finger(122, 251), side = try finger(160, 251)
+    let pinch = try pair(120, 240, 70)
+    #expect(JamArtworkTransform.fit.startsDismissal(from: start, to: down))
+    #expect(!JamArtworkTransform.fit.startsDismissal(from: down, to: start))
+    #expect(!JamArtworkTransform.fit.startsDismissal(from: start, to: side))
+    #expect(!JamArtworkTransform.fit.startsDismissal(from: pinch, to: down))
+    #expect(!JamArtworkTransform(scale: 2).startsDismissal(from: start, to: down))
+    #expect(JamArtworkTransform.dismisses(distance: 88, elapsed: 0.6))
+    #expect(JamArtworkTransform.dismisses(distance: 50, elapsed: 0.055))
+    #expect(!JamArtworkTransform.dismisses(distance: 50, elapsed: 0.2))
+    #expect(!JamArtworkTransform.dismisses(distance: 27, elapsed: 0.005))
+  }
+
+  private func pair(_ x: CGFloat, _ y: CGFloat, _ span: CGFloat) throws -> JamArtworkContact {
+    try #require(JamArtworkContact([CGPoint(x: x - span / 2, y: y), CGPoint(x: x + span / 2, y: y)]))
+  }
+
+  private func finger(_ x: CGFloat, _ y: CGFloat) throws -> JamArtworkContact {
+    try #require(JamArtworkContact([CGPoint(x: x, y: y)]))
+  }
+}
+
+@Suite("Guest skip gestures")
+struct GuestSkipTests {
+  private func song(_ id: String, _ state: QueueEntryState = .ready, blocked: Bool = false) -> QueueEntry {
+    QueueEntry(id: id, trackId: "same-song", durationMs: 30_000, state: state, blocked: blocked)
+  }
+
+  private func preview(_ queue: SessionQueue, current: String? = "now",
+                       repeat mode: RepeatMode = .off, autoplay: Bool = true) -> JamSkipEntries {
+    let state = SessionState(current: current.map { song($0) }, shuffle: true, repeat: mode, autoplay: autoplay)
+    return JamSkipEntries(JamSnapshot(version: 1, queueVersion: 1, serverTime: 0, hostName: "Host", members: [],
+                                      deviceName: "Room", volume: 1, state: state, queue: queue))
+  }
+
+  @Test("a manual addition precedes shuffled context, skipping failed and blocked entries")
+  func upcoming() {
+    let queue = SessionQueue(manual: [song("unavailable", .failed), song("request", .preparing)],
+                             queue: [song("restricted", blocked: true), song("second"), song("third")],
+                             autoplayQueue: [song("suggestion")])
+    let entries = preview(queue, repeat: .one)
+    #expect(entries.next?.id == "request")
+    #expect(entries.ahead?.id == "second")
+    #expect(entries.target.canAdvance)
+    #expect(preview(queue, current: nil).next == nil)
+    #expect(!preview(queue, current: nil).target.canAdvance)
+  }
+
+  @Test("the host's private repeat cycle takes precedence over suggestions")
+  func repeatCycle() {
+    let queue = SessionQueue(autoplayQueue: [song("suggestion")])
+    #expect(preview(queue).next?.id == "suggestion")
+    #expect(!preview(queue, autoplay: false).target.canAdvance)
+    let rollover = preview(queue, repeat: .all)
+    #expect(rollover.next == nil && rollover.ahead == nil)
+    #expect(rollover.target.canAdvance)
+    var drag = JamSkipDrag(target: rollover.target, mini: false)
+    let move = CGSize(width: -200, height: 0)
+    drag.move(move)
+    #expect(drag.offset(move.width, width: 440) > -36)
+    #expect(drag.release(move, velocity: .zero) == .next)
+  }
+
+  @Test("another guest changing either endpoint invalidates a slide even for duplicate tracks")
+  func stale() {
+    let queue = SessionQueue(queue: [song("next"), song("after")])
+    let initial = preview(queue).target
+    #expect(preview(queue, current: "new").target != initial)
+    #expect(preview(SessionQueue(queue: queue.queue.reversed())).target != initial)
+    #expect(preview(SessionQueue(queue: [song("next")])).target == initial)
+  }
+
+  @Test("a swipe follows the finger within one page, resisting unavailable neighbours")
+  func travel() {
+    var drag = JamSkipDrag(target: preview(SessionQueue(queue: [song("next")])).target, mini: false)
+    drag.move(CGSize(width: -14, height: 0))
+    #expect(drag.axis == .pending)
+    drag.move(CGSize(width: -15, height: 0))
+    #expect(drag.offset(-120, width: 400) == -120)
+    #expect(drag.offset(-600, width: 400) == -400)
+    #expect(drag.offset(125, width: 400) > 0 && drag.offset(125, width: 400) < 36)
+    #expect(drag.release(CGSize(width: 125, height: 0), velocity: .zero) == .previous)
+    #expect(drag.release(CGSize(width: -80, height: 0), velocity: CGSize(width: 350, height: 0)) == nil)
+    #expect(drag.release(CGSize(width: -21, height: 0), velocity: CGSize(width: -721, height: 0)) == .next)
+    #expect(JamSkipDrag.duration(remaining: 300, velocity: 0) == 0.26)
+    #expect(JamSkipDrag.duration(remaining: 120, velocity: -900) == 0.2)
+    #expect(JamSkipDrag.duration(remaining: 45, velocity: -1900) == 0.14)
+  }
+
+  @Test("a vertical pull dismisses a cover or opens a mini-player without skipping")
+  func axes() {
+    let target = preview(SessionQueue()).target
+    var cover = JamSkipDrag(target: target, mini: false)
+    cover.move(CGSize(width: 10, height: 14))
+    cover.move(CGSize(width: 90, height: 14))
+    #expect(cover.axis == .rejected)
+    #expect(cover.release(CGSize(width: 90, height: 14), velocity: .zero) == nil)
+    var turning = JamSkipDrag(target: target, mini: false)
+    turning.move(CGSize(width: 24, height: 5))
+    #expect(turning.release(CGSize(width: 80, height: 125), velocity: .zero) == nil)
+    var mini = JamSkipDrag(target: target, mini: true)
+    mini.move(CGSize(width: 3, height: -12))
+    #expect(mini.release(CGSize(width: 30, height: -65), velocity: .zero) == .open)
+    #expect(mini.release(CGSize(width: 2, height: -20), velocity: CGSize(width: 0, height: -510)) == .open)
+    #expect(mini.release(CGSize(width: 2, height: -20), velocity: .zero) == nil)
+    var swipe = JamSkipDrag(target: target, mini: true)
+    swipe.move(CGSize(width: -13, height: 0))
+    #expect(swipe.axis == .horizontal)
+    #expect(swipe.release(CGSize(width: -70, height: -70), velocity: .zero) == nil)
+  }
+}

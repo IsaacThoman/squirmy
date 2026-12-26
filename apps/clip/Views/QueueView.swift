@@ -1,193 +1,223 @@
 import SwiftUI
 
-/// The currently playing song scrolls with the queue. Only the upcoming
-/// lists are shared with guests, never the host's listening history.
-struct JamQueue<Header: View>: View {
+/// The current song scrolls with the queue. The host's listening history
+/// is private, so this list starts at the same home position without history.
+struct JamQueue: View {
   let live: JamSnapshot
+  let paneWidth: CGFloat
   let browse: (JamPage?) -> Void
-  @ViewBuilder var header: () -> Header
-  @EnvironmentObject private var client: JamClient
-
-  var body: some View {
-    JamQueueList(live: live, browse: browse) {
-      VStack(spacing: 0) {
-        header()
-        toggles.padding(.horizontal, 24).padding(.top, 1).padding(.bottom, 7)
-        if live.visibleCount == 0 {
-          RemoteEmpty(title: "Nothing in Queue", symbol: "music.note.list", message: "") {
-            Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
-          }
-        }
-      }
-    } heading: { list, count in
-      heading(list, count).padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 8)
-    }
-    .mask {
-      LinearGradient(stops: [
-        .init(color: .white, location: 0.96), .init(color: .clear, location: 1)
-      ], startPoint: .top, endPoint: .bottom)
-    }
-    .buttonStyle(.plain)
-    .tint(.white)
-  }
-
-  private var toggles: some View {
-    let state = live.state
-    return HStack(spacing: 10) {
-      toggle("Shuffle", icon: "shuffle", on: state.shuffle) {
-        client.send(.setShuffle(!state.shuffle, seed: randomSeed()))
-      }
-      toggle("Repeat", icon: state.repeat == .one ? "repeat.1" : "repeat", on: state.repeat != .off) {
-        client.send(.setRepeat(state.repeat == .off ? .all : state.repeat == .all ? .one : .off))
-      }
-      .accessibilityValue(state.repeat.rawValue)
-      toggle("Autoplay", icon: "infinity", on: state.autoplay) {
-        client.send(.setAutoplay(!state.autoplay))
-      }
-    }
-    .disabled(!client.connected)
-  }
-
-  private func toggle(_ name: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
-    Button {
-      UISelectionFeedbackGenerator().selectionChanged()
-      action()
-    } label: {
-      Image(systemName: icon).font(.system(size: 16, weight: .semibold))
-        .foregroundStyle(on ? .black.opacity(0.88) : Color.white)
-        .frame(maxWidth: .infinity).frame(height: 36)
-        .background(.white.opacity(on ? 1 : 0.16), in: Capsule())
-        .frame(height: 44).contentShape(Rectangle())
-    }
-    .accessibilityLabel(name)
-    .accessibilityAddTraits(on ? .isSelected : [])
-  }
-
-  private func heading(_ list: UpcomingList, _ count: Int) -> some View {
-    let suggestions = list == .autoplayQueue
-    return HStack {
-      VStack(alignment: .leading, spacing: 1) {
-        HStack(spacing: 5) {
-          if suggestions { Image(systemName: "infinity") }
-          Text(title(list)).lineLimit(1)
-        }
-        .font(.headline)
-        Text(suggestions ? "Similar music will keep playing" : plural(count, "song"))
-          .font(.footnote).foregroundStyle(.white.opacity(0.75))
-      }
-      Spacer(minLength: 4)
-      if list == .manual {
-        Button("Clear") { client.send(.clearQueue) }
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.white.opacity(0.75))
-          .frame(minWidth: 44, minHeight: 44)
-          .accessibilityLabel("Clear queue")
-      }
-    }
-    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-    .foregroundStyle(.white)
-    .frame(minHeight: 44)
-  }
-
-  private func title(_ list: UpcomingList) -> String {
-    switch list {
-    case .manual: "Next in queue"
-    case .queue: live.state.context?.title.map { "Next from: \($0)" } ?? "Next up"
-    case .autoplayQueue: "Autoplay"
-    }
-  }
-}
-
-struct JamQueueRow: View {
-  let live: JamSnapshot
-  let entry: QueueEntry
-  let list: UpcomingList
-  let browse: (JamPage?) -> Void
+  let session: () -> Void
+  let showArtwork: () -> Void
   @EnvironmentObject private var client: JamClient
   @EnvironmentObject private var trackStore: JamTrackStore
-  @Environment(\.dynamicTypeSize) private var typeSize
+  private var source = JamListSource()
+
+  private var now: String { "now:\(live.state.current?.id ?? "")" }
+  private var player: JamPlayerMenu {
+    JamPlayerMenu(source: source, live: live, browse: browse, session: session)
+  }
 
   var body: some View {
-    let track = trackStore.summary(entry)
-    let available = entry.isPlayable && track?.playableInJam != false
-    let added = list == .manual ? live.members.first { $0.userId == entry.addedBy }?.name : nil
-    let subtitle = !available ? "Unavailable" : entry.state == .preparing ? "Preparing song…" : track?.artistCredit
-    HStack(spacing: 0) {
-      Button { client.send(.playQueueEntry(entryId: entry.id)) } label: {
-        HStack(spacing: 12) {
-          JamCover(artwork: track?.album?.artwork).frame(width: 48, height: 48)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(track?.title ?? "Loading…").font(.body)
-              .minimumScaleFactor(0.94)
-              .foregroundStyle(.white.opacity(available ? 1 : 0.6))
-            if let subtitle {
-              Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(available ? 0.75 : 0.56))
-            }
-            if let added { Text("Added by \(added)").font(.caption).foregroundStyle(.white.opacity(0.65)) }
-          }
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-          .multilineTextAlignment(.leading)
-          Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-      }
-      .disabled(!available)
-      .contextMenu { options(track: track, available: available) }
-      .accessibilityAction(named: "Remove") { remove() }
-      if let track { JamHeart(item: .track(track)).foregroundStyle(.white.opacity(0.75)) }
-    }
-    .padding(.vertical, 4)
-    .task(id: client.summaryRequest(entry)) { client.request(entry) }
-    .accessibilityAction(named: "Move Up") { step(down: false) }
-    .accessibilityAction(named: "Move Down") { step(down: true) }
-  }
-
-  @ViewBuilder private func options(track: TrackSummary?, available: Bool) -> some View {
-    if available {
-      Button { client.send(.playQueueEntry(entryId: entry.id)) } label: { Label("Play", systemImage: "play.fill") }
-      if live.queue?.manual.first?.id != entry.id {
-        Button { client.queue(entry, in: list, placement: .next) } label: {
-          Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+    JamNativeList(content: content, slots: [
+      "empty": AnyView(RemoteEmpty(title: "Nothing in Queue", symbol: "music.note.list", message: "") {
+        Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
+      })
+    ], pinned: true, textStep: paneWidth == 0 ? 0 : paneWidth >= 400 ? 2 : 1,
+       headerMode: "soft", onMove: move, onRange: hydrate)
+      .mask {
+        VStack(spacing: 0) {
+          Color.white
+          LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28)
         }
       }
-      if live.queue?.manual.last?.id != entry.id {
-        Button { client.queue(entry, in: list, placement: .last) } label: { Label("Add to Queue", systemImage: "text.append") }
-      }
+  }
+
+  private var content: JamListContent {
+    var content = JamListContent()
+    let state = live.state
+    content.home = paneWidth > 0 ? "toggles" : now
+    content.bottomPadding = 8
+    if paneWidth == 0 {
+      content.items[now] = nowPlaying
+      content.addSection("now", items: [now], kind: "nowPlaying", inset: 0)
     }
-    Section {
-      if destination(down: false) != nil {
-        Button { step(down: false) } label: { Label("Move Up", systemImage: "arrow.up") }
-      }
-      if destination(down: true) != nil {
-        Button { step(down: true) } label: { Label("Move Down", systemImage: "arrow.down") }
-      }
-      if list != .manual {
-        Button { client.move(entry, to: .manual, index: 0) } label: { Label("Move to Next", systemImage: "text.insert") }
-      } else if live.queue?.queue.isEmpty == false {
-        Button { client.move(entry, to: .queue, index: 0) } label: { Label("Move to Up Next", systemImage: "text.insert") }
-      }
-      removeButton
+    content.items["toggles"] = ItemContent(kind: "toggles", toggles: [
+      ToggleSpec(id: "shuffle", symbol: "shuffle", label: "Shuffle", active: state.shuffle),
+      ToggleSpec(id: "repeat", symbol: state.repeat == .one ? "repeat.1" : "repeat",
+                 label: "Repeat \(state.repeat.rawValue)", active: state.repeat != .off),
+      ToggleSpec(id: "autoplay", symbol: "infinity", label: "Autoplay", active: state.autoplay)
+    ])
+    content.addSection("controls", header: "toggles", kind: "queue", headerKind: "toggles",
+                       inset: 24, pin: PinSpec(below: nil, limit: "none", fades: nil))
+    let reorder = client.connected && live.visibleCount > 1
+    for list in UpcomingList.allCases {
+      let entries = entries(list)
+      let suggestions = list == .autoplayQueue
+      guard suggestions || !entries.isEmpty else { continue }
+      let header = "heading:\(list.rawValue)"
+      content.items[header] = heading(list, count: entries.count)
+      let pin = PinSpec(below: "toggles", limit: suggestions ? "none" : "section", fades: !suggestions)
+      content.addSection(list.rawValue, items: entries.map(\.id), header: header, kind: "queue", headerKind: "heading",
+                         inset: 24, reorder: reorder && !entries.isEmpty, moveGroup: "upcoming", clip: true, pin: pin)
     }
-    if let track { Section { JamSaveActions(item: .track(track), tracks: [track]) } }
-    if let album = track?.album {
-      Button { browse(.album(album.id)) } label: { Label("Go to Album", systemImage: "square.stack") }
+    if live.visibleCount == 0 { content.addSection("empty", slot: "empty") }
+    for id in ["last", "end"] {
+      content.swipes[id] = SwipeSpec(id: id, title: id == "last" ? "Add to queue" : "Move to end",
+                                     icon: "text.line.last.and.arrowtriangle.forward", tint: "#3D826D", destructive: nil)
     }
-    if let artist = track?.primaryArtist {
-      Button { browse(.artist(artist.id)) } label: { Label("Go to Artist", systemImage: "music.mic") }
+    content.swipes["remove"] = SwipeSpec(id: "remove", title: "Remove from queue", icon: "trash", tint: nil, destructive: true)
+    content.fullSwipe = ["leading", "trailing"]
+    content.windowedItems = rows
+    content.menu = menu
+    content.action = perform
+    return content
+  }
+
+  private var nowPlaying: ItemContent {
+    let song = client.currentSummary
+    let title = song?.title ?? (live.state.current == nil ? "Not Playing" : "")
+    let status = client.confirmation ?? live.playbackStatus
+    let detail = song?.artistCredit ?? ""
+    let undo = client.confirmation != nil && client.undoID != nil
+    return ItemContent(kind: "nowPlaying", title: title, detail: detail,
+                       cover: client.artworkAPI.cover(song?.album?.artwork, size: 600),
+                       label: [title, status ?? detail].filter { !$0.isEmpty }.joined(separator: ", "),
+                       menu: true, menuLabel: "Song options", status: status, statusAction: undo ? "Undo" : nil,
+                       heart: song.flatMap { source.heart(.track($0)) }, links: !player.links.isEmpty,
+                       linksHint: "Shows the album and artist")
+  }
+
+  private func heading(_ list: UpcomingList, count: Int) -> ItemContent {
+    switch list {
+    case .manual:
+      ItemContent(kind: "heading", title: "Next in queue", detail: plural(count, "song"),
+                  action: HeaderActionSpec(id: "clear", label: "Clear", spoken: "Clear queue"))
+    case .queue:
+      ItemContent(kind: "heading", title: live.state.context?.title.map { "Next from: \($0)" } ?? "Next up",
+                  detail: plural(count, "song"))
+    case .autoplayQueue:
+      ItemContent(kind: "heading", title: "Autoplay",
+                  detail: live.state.autoplay ? "Similar music will keep playing" : "Turn on Autoplay to keep listening",
+                  symbol: "infinity", symbolTone: live.state.autoplay ? nil : "quiet")
     }
   }
 
-  private var removeButton: some View {
-    Button(role: .destructive, action: remove) { Label("Remove", systemImage: "trash") }
+  private func entries(_ list: UpcomingList) -> [QueueEntry] {
+    guard let queue = live.queue, live.visibleLists.contains(list) else { return [] }
+    return list.entries(in: queue)
   }
 
-  private func remove() { client.send(.removeFromQueue(entryId: entry.id)) }
-
-  private func destination(down: Bool) -> JamQueueDestination? {
-    JamQueueDestination.step(entryID: entry.id, from: list, down: down, in: live)
+  /// Only fetch summaries around the viewport. A drag or a library change
+  /// may invalidate visible rows even when their indices stay the same.
+  private func hydrate(_ ranges: [String: [Int]]) {
+    for list in live.visibleLists {
+      guard let range = ranges[list.rawValue], let first = range.first, let last = range.last else { continue }
+      let items = entries(list)
+      let start = min(items.count, max(0, first - 12))
+      for index in start..<max(start, min(items.count, last + 13)) { client.request(items[index]) }
+    }
   }
 
-  private func step(down: Bool) {
-    if let target = destination(down: down) { client.move(entry, to: target.list, index: target.index) }
+  private func rows(_ ranges: [String: [Int]]) -> [String: ItemContent] {
+    var result = [String: ItemContent]()
+    let members = Dictionary(live.members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+    let lists = live.visibleLists.filter { !entries($0).isEmpty }
+    for list in lists {
+      let items = entries(list)
+      for index in JamBrowseLayout.window(ranges[list.rawValue], count: items.count) {
+        let entry = items[index]
+        let song = trackStore.summary(entry)
+        let canPlay = entry.isPlayable && song?.playableInJam != false
+        let title = song?.title ?? "Loading…"
+        let credit = !entry.isPlayable || song?.playableInJam == false ? "Unavailable"
+          : entry.state == .preparing ? "Preparing song…" : song?.artistCredit
+        let added = list == .manual ? entry.addedBy.flatMap { members[$0] }.map { "Added by \($0)" } : nil
+        let detail = [credit, added].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let leading = list == .manual ? (index + 1 < items.count ? ["end"] : []) : (canPlay ? ["last"] : [])
+        let failed = song != nil && !canPlay
+        var actions: [AccessibilityActionSpec] = []
+        if index > 0 || list != lists.first { actions.append(.init(id: "up", title: "Move Up")) }
+        if index < items.count - 1 || list != lists.last { actions.append(.init(id: "down", title: "Move Down")) }
+        result[entry.id] = ItemContent(
+          kind: "queue", title: title, detail: detail, titleTone: song == nil ? "pending" : failed ? "faded" : nil,
+          detailTone: failed ? "faded" : nil, faded: failed,
+          cover: client.artworkAPI.cover(song?.album?.artwork, size: JamBrowseLayout.artworkSize(48, scale: source.displayScale)),
+          label: [title, detail].filter { !$0.isEmpty }.joined(separator: ", "),
+          menu: true, menuLabel: "More options for \(title)", actions: actions,
+          leading: leading, trailing: ["remove"], heart: song.flatMap { source.heart(.track($0), title: title) })
+      }
+    }
+    return result
+  }
+
+  private func menu(_ item: String, _ name: String) -> [MenuEntry] {
+    if item == now { return name == "links" ? player.links : player.options }
+    guard let row = live.upcoming(item) else { return [] }
+    let list = row.list
+    let song = trackStore.summary(row.entry)
+    let play = row.canPlay(song) ? MenuEntry.queued(row) : []
+    var edit = [MenuEntry]()
+    if JamQueueDestination.step(entryID: item, from: list, down: false, in: live) != nil {
+      edit.append(.action("up", "Move Up", "arrow.up"))
+    }
+    if JamQueueDestination.step(entryID: item, from: list, down: true, in: live) != nil {
+      edit.append(.action("down", "Move Down", "arrow.down"))
+    }
+    if list != .manual && play.isEmpty {
+      edit.append(.action("manual", "Move to Next", "text.insert"))
+    } else if list == .manual && live.queue?.queue.isEmpty == false {
+      edit.append(.action("queue", "Move to Up Next", "text.insert"))
+    }
+    edit.append(.action("remove", "Remove from Queue", "trash", destructive: true))
+    return MenuEntry.sections(play: play, library: player.library(song), links: player.links(song), edit: edit)
+  }
+
+  private func perform(_ type: String, _ item: String, _ id: String?) {
+    let action = id ?? type
+    if item == now {
+      if type == "play" { showArtwork() }
+      else { player.perform(action) }
+      return
+    }
+    if type == "toggle" {
+      UISelectionFeedbackGenerator().selectionChanged()
+      let state = live.state
+      switch id {
+      case "shuffle": client.send(.setShuffle(!state.shuffle, seed: randomSeed()))
+      case "repeat": client.send(.setRepeat(state.repeat == .off ? .all : state.repeat == .all ? .one : .off))
+      case "autoplay": client.send(.setAutoplay(!state.autoplay))
+      default: break
+      }
+      return
+    }
+    if type == "header", item == "heading:manual", id == "clear" { client.send(.clearQueue); return }
+    guard let row = client.live?.upcoming(item) else { return }
+    let entry = row.entry, list = row.list
+    let song = trackStore.summary(entry)
+    switch action {
+    case "play": client.playQueued(entry.id)
+    case "remove": client.send(.removeFromQueue(entryId: entry.id))
+    case "end" where list == .manual && row.canAppend:
+      // The swipe reorders even an unavailable entry without playing it.
+      client.move(entry, to: .manual, index: row.count - 1)
+    case "last", "next":
+      client.queue(entry.id, placement: action == "next" ? .next : .last)
+    case "manual": client.move(entry, to: .manual, index: 0)
+    case "queue": client.move(entry, to: .queue, index: 0)
+    case "up", "down":
+      if let target = JamQueueDestination.step(entryID: item, from: list, down: action == "down", in: live) {
+        client.move(entry, to: target.list, index: target.index)
+      }
+    default:
+      if let song { player.songAction(action, song) }
+    }
+  }
+
+  private func move(_ move: JamListMove) {
+    guard let current = client.live, let from = UpcomingList(rawValue: move.fromSection),
+          let list = UpcomingList(rawValue: move.section), let queue = current.queue,
+          let entry = from.entries(in: queue).first(where: { $0.id == move.item }),
+          let target = JamQueueDestination.place(entryID: entry.id, into: list, after: move.after, in: current) else { return }
+    client.move(entry, to: target.list, index: target.index)
   }
 }

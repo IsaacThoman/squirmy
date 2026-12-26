@@ -38,7 +38,7 @@ Playing separately survives reloads and automatically rejoins after a week away.
 
 1. Open the device picker on web, iOS, or Android and start **Listen together** (rejoin your other devices first if playing separately).
 2. Share the QR code or link. Guests can enter a display name or keep the assigned one.
-3. Everyone can play, pause, skip, seek, adjust volume and speed, queue songs, and reorder or remove upcoming tracks. The queue shows who added each song.
+3. Everyone can play, pause, skip, seek, adjust volume and speed, set a sleep timer, change shuffle, repeat or autoplay, and reorder or remove upcoming tracks. The queue shows who added each song. See [Joining Listen Together on iPhone and iPad](../use/ios.md#joining-listen-together).
 4. Open the session controls anytime to issue a **New link** (retires the old link while keeping current guests), remove a guest (also replaces the link), or **End session** (closes remotes and keeps playback running).
 
 **Privacy and permissions:** Only share the link with people you trust—guests can browse your Library (including Liked Songs, saved mixes, and private playlists) and search the server catalog. Your listening history, ratings, other devices, and account settings stay private. **Allow guests to edit library** is on by default for each session and can be switched off at any time for view-only access. The host's playback rules (explicit content, blocked music, editions, and [music providers](./acquisition.md)) apply, and only the host records listening history and scrobbles.

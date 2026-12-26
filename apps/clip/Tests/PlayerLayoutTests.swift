@@ -39,6 +39,40 @@ struct PlayerLayoutTests {
     #expect(pane(1600, 960) == 680)
   }
 
+  @Test("a wide window can dock only when both columns and the transport fit")
+  func wideWindow() {
+    func layout(_ width: CGFloat, _ height: CGFloat, scale: CGFloat = 1) -> JamPlayerLayout {
+      JamPlayerLayout(width: width, height: height, tablet: false, fontScale: scale)
+    }
+    #expect(layout(720, 480).paneWidth == 320)
+    #expect(layout(720, 480).tablet)
+    #expect(!layout(720, 480).large)
+    #expect(!layout(719, 480).tablet)
+    #expect(!layout(720, 479).tablet)
+    #expect(layout(789, 480, scale: 2).paneWidth == 0)
+    #expect(layout(790, 480, scale: 2).paneWidth == 390)
+  }
+
+  @Test("an extra credit line at accessibility sizes leaves room for the artwork")
+  func largeCredits() {
+    func layout(_ deck: CGFloat) -> JamPlayerLayout {
+      JamPlayerLayout(width: 390, height: 844, tablet: false, fontScale: 2.6, deckHeight: deck)
+    }
+    #expect(layout(460).creditLines == 2)
+    #expect(layout(461).creditLines == 3)
+    #expect(layout(461).metadata == 301)
+    #expect(JamPlayerLayout(width: 820, height: 1180, tablet: true, fontScale: 2.6, deckHeight: 800).creditLines == 2)
+  }
+
+  @Test("dismissing by drag or flick respects the phone's cancellation thresholds")
+  func dismiss() {
+    #expect(!JamPlayerLayout.dismisses(distance: 88, velocity: 760))
+    #expect(JamPlayerLayout.dismisses(distance: 89, velocity: 0))
+    #expect(JamPlayerLayout.dismisses(distance: 20, velocity: 761))
+    #expect(!JamPlayerLayout.dismisses(distance: 140, velocity: -300))
+    #expect(JamPlayerLayout.dismisses(distance: 140, velocity: -299))
+  }
+
   @Test("scrubbing tracks relative travel, reverses in right-to-left layouts and resists overshoot")
   func scrub() {
     let forward = JamScrub(start: 0.5, translation: 25, width: 100, rtl: false)

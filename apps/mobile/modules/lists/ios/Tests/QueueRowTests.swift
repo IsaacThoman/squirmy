@@ -98,6 +98,89 @@ final class QueueRowTests: XCTestCase {
     return try XCTUnwrap(layout.frame(of: id)).minY - collection.contentOffset.y
   }
 
+  func testListSlotTracksTheHeaderAndLeavesNoViewBehind() throws {
+    let snapshot = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[{"id":"tracks","slot":"intro","items":["track"],"kind":"song"}]}
+      """.utf8))
+    let window = window(.large)
+    defer { window.isHidden = true }
+    for mode in ["list", "pinned"] {
+      let id = UUID().uuidString
+      let (list, collection) = list(id, in: window, size: CGSize(width: 390, height: 700))
+      defer { list.removeFromSuperview(); ListRegistry.shared.release(id) }
+      list.layoutMode = mode
+      let header = ListSlotView(appContext: nil)
+      header.name = "intro"
+      header.frame = CGRect(x: 0, y: 0, width: 390, height: 60)
+      list.mountChildComponentView(header, index: 0)
+      ListRegistry.shared.setSnapshot(id, snapshot)
+      for height: CGFloat in [60, 128, 44] {
+        header.frame.size.height = height
+        header.setNeedsLayout()
+        header.layoutIfNeeded()
+        list.layoutIfNeeded()
+        collection.layoutIfNeeded()
+        let row = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+        XCTAssertEqual(row.frame.minY, height, accuracy: 0.5, mode)
+        XCTAssertEqual(header.superview?.frame.height, height)
+        XCTAssertTrue(header.isDescendant(of: collection))
+      }
+      list.unmountChildComponentView(header, index: 0)
+      XCTAssertNil(header.owner)
+      XCTAssertNil(header.superview)
+      XCTAssertEqual(list.slotHeight("intro"), 0)
+      XCTAssertTrue(collection.descendants(of: ListSlotContainer.self).isEmpty)
+    }
+  }
+
+  func testUnavailableSongsCanOmitTheMenuAndRegainItOnUpdate() throws {
+    let id = UUID().uuidString
+    let window = window(.large)
+    defer { window.isHidden = true; ListRegistry.shared.release(id) }
+    let snapshot = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[{"id":"album","items":["track"],"kind":"song"}]}
+      """.utf8))
+    let (list, collection) = list(id, in: window, size: CGSize(width: 390, height: 700))
+    list.layoutMode = "list"
+    ListRegistry.shared.setSnapshot(id, snapshot)
+    let path = IndexPath(item: 0, section: 0)
+    let song = try JSONDecoder().decode(SongContent.self, from: Data("""
+      {"title":"Song","number":"1","unavailable":true,"label":"Unavailable","menuLabel":"Options"}
+      """.utf8))
+    for menu in [false, nil, false, true] as [Bool?] {
+      let track = ItemContent(kind: "song", menu: menu, song: song)
+      ListRegistry.shared.update(id, ItemsUpdate(items: ["track": track], removed: nil))
+      list.layoutIfNeeded()
+      collection.layoutIfNeeded()
+      let cell = try XCTUnwrap(collection.cellForItem(at: path) as? SongRowCell)
+      let button = try XCTUnwrap(cell.descendants(of: IconControl.self).first { $0.accessibilityLabel == "Options" })
+      XCTAssertEqual(button.isHidden, menu == false)
+      let point = CGPoint(x: cell.frame.midX, y: cell.frame.midY)
+      let context = list.collectionView(collection, contextMenuConfigurationForItemsAt: [path], point: point)
+      XCTAssertEqual(context == nil, menu == false)
+    }
+  }
+
+  func testTheRegisteredListStillOwnsItsExpoEvents() throws {
+    let list = ListView()
+    // Expo's installEventDispatcher inspects the registered view's immediate children.
+    let properties = Set(Mirror(reflecting: list).children.compactMap(\.label))
+    for event in ["onAction", "onMove", "onMenuRequest", "onVisibleRange", "onRest"] {
+      XCTAssertTrue(properties.contains(event), event)
+    }
+    var events: [[String: Any]] = []
+    list.onAction.onEventSent = { events.append($0) }
+    list.onMenuRequest.onEventSent = { events.append($0) }
+    list.cellDidPlay("track")
+    list.cell("track", requestMenu: "row", number: 17)
+    list.cell("track", didSelect: "save")
+    list.cell("track", didSwipe: "last")
+    XCTAssertEqual(events.compactMap { $0["item"] as? String }, Array(repeating: "track", count: 4))
+    XCTAssertEqual(events.compactMap { $0["type"] as? String }, ["play", "select", "swipe"])
+    XCTAssertEqual(events.compactMap { $0["id"] as? String }, ["save", "last"])
+    XCTAssertEqual(events.compactMap { $0["request"] as? Int }, [17])
+  }
+
   func testAResizedListStaysOnHome() throws {
     for category in [UIContentSizeCategory.large, .accessibilityLarge] {
       let window = window(category)

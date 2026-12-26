@@ -1,5 +1,7 @@
 #if os(iOS)
+#if !SQUIRMY_GUEST_UI
 import SquirmyAudioEngine
+#endif
 import UIKit
 
 /**
@@ -366,7 +368,7 @@ final class IconControl: UIControl {
     layer.contentsScale = image?.scale ?? scale
   }
 
-  @objc private func tapped() { onTap?() }
+  @objc private func tapped() { if isEnabled { onTap?() } }
 
   override var isHighlighted: Bool {
     didSet { if isHighlighted != oldValue { layer.opacity = isHighlighted ? 0.55 : 1 } }
@@ -378,7 +380,7 @@ final class IconControl: UIControl {
   }
 
   override func accessibilityActivate() -> Bool {
-    guard menu == nil else { return false }
+    guard isEnabled, menu == nil else { return false }
     onTap?()
     return true
   }
@@ -614,12 +616,11 @@ final class SongRowCell: UICollectionViewListCell {
       let tone = colors.heart(heart.tone, off: colors.muted)
       heartButton.set(symbol: heart.icon, points: 18, color: unavailable ? tone.withAlphaComponent(colors.fadedOpacity) : tone,
                       scale: scale, size: CGSize(width: SongRowLayout.heartWidth, height: SongRowLayout.buttonHeight))
-      heartButton.accessibilityLabel = heart.label
-      heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
+      heart.apply(to: heartButton)
     } else {
       heartButton.isHidden = true
     }
-    menuButton.isHidden = song == nil
+    menuButton.isHidden = song == nil || content?.menu == false
     menuButton.set(symbol: "ellipsis", points: 19, color: unavailable ? colors.fadedCredit : colors.text, scale: scale, size: CGSize(width: SongRowLayout.menuWidth, height: SongRowLayout.buttonHeight))
     menuButton.accessibilityLabel = song?.menuLabel
     separator.backgroundColor = colors.stroke

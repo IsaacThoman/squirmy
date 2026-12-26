@@ -27,28 +27,6 @@ struct BrowseMenuSection: Record {
   @Field var options: [BrowseMenuOption] = []
 }
 
-/** A symbol beside a label (`Symbol` in `src/native/Controls.tsx`): Expo UI's `Image`, hidden from VoiceOver. */
-private struct BrowseSymbol: View {
-  let name: String
-  let size: CGFloat
-  let color: Color
-
-  var body: some View {
-    Image(systemName: name)
-      .accessibilityHidden(true)
-      .font(.system(size: size, weight: .regular, design: .default))
-      .foregroundStyle(color)
-  }
-}
-
-private extension View {
-  /** `hitShape`: all of the frame takes the touch. */
-  func hitShape() -> some View { contentShape(Rectangle()) }
-}
-
-/** `labelFont`: the subheadline, semibold. */
-private let labelFont = Font.system(.subheadline, design: .default).weight(.semibold)
-
 /**
  * A menu's choices as the system draws a choice among several: an inline picker, the chosen one
  * checked, each with its symbol when it has one.
@@ -92,42 +70,15 @@ struct TitleMenuView: ExpoSwiftUI.View {
   }
 
   var body: some View {
-    let size = CGFloat(props.size)
-    HStack(spacing: 0) {
-      Menu {
-        ForEach(Array(props.sections.enumerated()), id: \.offset) { _, section in
-          if let title = section.title {
-            Section(title) { menuChoices(section.options, value: props.value, select: select) }
-          } else {
-            Section { menuChoices(section.options, value: props.value, select: select) }
-          }
+    BrowseTitleMenu(title: props.title, hint: props.hint, size: CGFloat(props.size), singleLine: props.singleLine,
+                    textColor: props.textColor, chevronColor: props.chevronColor) {
+      ForEach(Array(props.sections.enumerated()), id: \.offset) { _, section in
+        if let title = section.title {
+          Section(title) { menuChoices(section.options, value: props.value, select: select) }
+        } else {
+          Section { menuChoices(section.options, value: props.value, select: select) }
         }
-      } label: {
-        HStack(spacing: 7) {
-          // The system's large title: bold, with its own tracking.
-          Text(props.title)
-            .font(.system(size: size, weight: .bold, design: .default))
-            .foregroundStyle(props.textColor)
-            // A single word has nowhere to wrap: where the row is too narrow for it, it shrinks
-            // rather than break apart. A longer name, such as a folder's, takes a second line, except
-            // in the tab bar's row, which has room for one.
-            .lineLimit(props.title.contains(" ") && !props.singleLine ? 2 : 1)
-            .minimumScaleFactor(0.65)
-          Image(systemName: "chevron.down")
-            .accessibilityHidden(true)
-            .font(.system(size: (size * 0.5).rounded(), weight: .semibold, design: .default))
-            .imageScale(.small)
-            .foregroundStyle(props.chevronColor)
-        }
-        .frame(minHeight: 48)
-        .hitShape()
       }
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .accessibilityLabel(props.title)
-      .accessibilityHint(props.hint)
-      .accessibilityAddTraits(.isHeader)
-      Spacer(minLength: 0)
     }
   }
 
@@ -160,37 +111,8 @@ struct BrowseButtonView: ExpoSwiftUI.View {
   }
 
   var body: some View {
-    let button = SwiftUI.Button(action: { props.onButtonPress() }) {
-      content
-    }
-    Group {
-      if props.glass, #available(iOS 26.0, *) {
-        button.buttonStyle(.glass).buttonBorderShape(.circle)
-      } else {
-        button.buttonStyle(.plain)
-      }
-    }
-    .accessibilityLabel(props.label)
-  }
-
-  private var content: some View {
-    let title = props.title
-    // A chevron that leads somewhere ("See all ›") follows its title, as the system's disclosure does.
-    let trailing = title != nil && props.icon == "chevron.right"
-    let side: CGFloat = props.glass ? 30 : 44
-    return HStack(spacing: 6) {
-      if let icon = props.icon, !trailing {
-        BrowseSymbol(name: icon, size: title != nil ? 14 : 19, color: title != nil ? props.accentColor : props.textColor)
-      }
-      if let title {
-        Text(title).font(labelFont).foregroundStyle(props.accentColor)
-      }
-      if let icon = props.icon, trailing {
-        BrowseSymbol(name: icon, size: 14, color: props.accentColor)
-      }
-    }
-    .frame(minWidth: side, minHeight: side)
-    .hitShape()
+    BrowseButton(label: props.label, icon: props.icon, title: props.title, glass: props.glass,
+                 textColor: props.textColor, accentColor: props.accentColor) { props.onButtonPress() }
   }
 }
 
@@ -219,10 +141,10 @@ struct SortMenuView: ExpoSwiftUI.View {
       HStack(spacing: 6) {
         BrowseSymbol(name: "arrow.up.arrow.down", size: 14, color: props.mutedColor)
         // Stops growing before it would push the grid/list switch beside it off the screen.
-        Text(label).font(labelFont).foregroundStyle(props.mutedColor).lineLimit(1)
+        Text(label).font(browseLabelFont).foregroundStyle(props.mutedColor).lineLimit(1)
       }
       .frame(minHeight: 44)
-      .hitShape()
+      .contentShape(Rectangle())
       .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
     .buttonStyle(.plain)
@@ -273,10 +195,7 @@ final class SearchFieldProps: ExpoSwiftUI.ViewProps {
  */
 struct SearchFieldView: ExpoSwiftUI.View {
   @ObservedObject var props: SearchFieldProps
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var text: String?
-  @FocusState private var focused: Bool
-  @State private var showsCancel = false
 
   init(props: SearchFieldProps) {
     self.props = props
@@ -293,94 +212,15 @@ struct SearchFieldView: ExpoSwiftUI.View {
     )
   }
 
-  private var field: some View {
-    HStack(spacing: 9) {
-      BrowseSymbol(name: "magnifyingglass", size: 17, color: props.mutedColor)
-      TextField(props.placeholder, text: binding, prompt: nil, axis: .horizontal)
-        .focused($focused)
-        .accessibilityLabel(props.placeholder)
-        .autocorrectionDisabled()
-        .textInputAutocapitalization(.never)
-        .submitLabel(.search)
-        .font(.system(.body, design: .default))
-        .frame(maxWidth: .infinity)
-      if !binding.wrappedValue.isEmpty {
-        // `IconButton`: the symbol in a 44 point square.
-        SwiftUI.Button(action: { binding.wrappedValue = "" }) {
-          Image(systemName: "xmark.circle.fill")
-            .frame(width: 44, height: 44)
-            .hitShape()
-            .font(.system(size: 17, weight: .regular, design: .default))
-            .foregroundStyle(props.mutedColor)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Clear search")
-      }
-    }
-    .padding(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: binding.wrappedValue.isEmpty ? 14 : 2))
-    .frame(height: 46)
-    // A tap anywhere on the field, not only on its text, gives it the keyboard.
-    .contentShape(Capsule())
-    .onTapGesture { focused = true }
-  }
-
-  /** Empties the field and puts the keyboard away. */
-  private func cancel() {
-    binding.wrappedValue = ""
-    focused = false
-  }
-
   var body: some View {
-    Group {
-      if #available(iOS 26.0, *) {
-        // A shared glass container fuses the departing button to the expanding field.
-        HStack(spacing: 8) {
-          field.glassEffect(.regular, in: .capsule)
-          if showsCancel {
-            SwiftUI.Button(action: cancel) {
-              Image(systemName: "xmark")
-                .font(.system(size: 17, weight: .medium, design: .default))
-                .foregroundStyle(props.textColor)
-                .frame(width: 32, height: 32)
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("Cancel")
-            .transition(.scale(scale: 0, anchor: .trailing).combined(with: .opacity))
-          }
-        }
-      } else {
-        HStack(spacing: 12) {
-          field
-            .background(props.surfaceColor)
-            .clipShape(RoundedRectangle(cornerRadius: CGFloat(props.radius)))
-          if showsCancel {
-            SwiftUI.Button("Cancel", action: cancel)
-              .buttonStyle(.plain)
-              .foregroundStyle(props.textColor)
-              .transition(.move(edge: .trailing).combined(with: .opacity))
-          }
-        }
+    BrowseSearchField(placeholder: props.placeholder, text: binding, autoFocus: props.autoFocus,
+                      focusRequest: props.focusRequest, blurRequest: props.blurRequest, cancels: props.cancels,
+                      surfaceColor: props.surfaceColor, textColor: props.textColor, mutedColor: props.mutedColor,
+                      radius: props.radius, onFocusChange: { props.onFocusChange(["focused": $0]) })
+      .onChange(of: props.textRequest) { _, request in
+        guard let request else { return }
+        text = request.text
       }
-    }
-    // Focus changes can suppress implicit animations. Animate just the button and the space it takes.
-    .onChange(of: props.cancels && focused) { visible in
-      withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-        showsCancel = visible
-      }
-    }
-    .onAppear {
-      if props.autoFocus { focused = true }
-    }
-    .onChange(of: focused) { focused in
-      props.onFocusChange(["focused": focused])
-    }
-    .onChange(of: props.textRequest) { request in
-      guard let request else { return }
-      text = request.text
-    }
-    .onChange(of: props.focusRequest) { _ in focused = true }
-    .onChange(of: props.blurRequest) { _ in focused = false }
   }
 }
 
@@ -422,63 +262,13 @@ struct GenreGridView: ExpoSwiftUI.View {
   }
 
   var body: some View {
-    let columns = max(1, props.columns)
-    let rows = stride(from: 0, to: props.items.count, by: columns).map { Array(props.items[$0..<min($0 + columns, props.items.count)]) }
-    Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 12) {
-      ForEach(rows, id: \.first?.id) { row in
-        GridRow {
-          ForEach(row) { card($0) }
-        }
-      }
+    let cards = props.items.map { item in
+      BrowseCard(id: item.id, title: item.title, width: item.width, color: item.color,
+                 cover: item.cover.map { CoverSpec(uri: $0.uri, key: $0.key, thumbhash: $0.thumbhash) }, dim: item.dim)
     }
-  }
-
-  private func card(_ item: GenreCardRecord) -> some View {
-    let width = CGFloat(item.width)
-    let radius = CGFloat(props.radius)
-    // The art on top and, under it, a band of the art's own colour (`artTone`) reserved for the
-    // name, in bold white: the name never sits on the picture, so it reads on any cover, pale
-    // or busy, and nothing of the picture's own lettering runs into it. A large text size
-    // wraps the name and the band grows; the art keeps its height.
-    return SwiftUI.Button(action: { props.onItemPress(["id": item.id]) }) {
-      VStack(spacing: 0) {
-        GenreCover(cover: item.cover, radius: 0, surface: UIColor(item.color), quiet: UIColor(props.quietColor))
-          .frame(width: width, height: (width * 0.42).rounded())
-          .clipped()
-        Text(item.title)
-          .font(.system(.headline, design: .default).weight(.bold))
-          .foregroundStyle(.white)
-          .multilineTextAlignment(.leading)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 10, leading: 12, bottom: 11, trailing: 12))
-          .frame(width: width, alignment: .leading)
-      }
-      .background(item.color)
-      .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-      .opacity(item.dim ? 0.5 : 1)
-      .hitShape()
+    BrowseCardGrid(items: cards, columns: props.columns, quietColor: props.quietColor, radius: props.radius) { id in
+      props.onItemPress(["id": id])
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Browse \(item.title)")
-  }
-}
-
-/** A genre's cover as `Cover` draws it, the same UIKit view the browse lists draw covers with. */
-private struct GenreCover: UIViewRepresentable {
-  let cover: GenreCoverRecord?
-  let radius: CGFloat
-  let surface: UIColor
-  let quiet: UIColor
-
-  func makeUIView(context: Context) -> CoverImageView {
-    CoverImageView()
-  }
-
-  func updateUIView(_ view: CoverImageView, context: Context) {
-    view.radius = radius
-    // With no cover, the card is its colour with a music note on it.
-    view.setIcon("music.note", size: 34, color: quiet, surface: surface)
-    view.setCover(cover.map { CoverSpec(uri: $0.uri, key: $0.key, thumbhash: $0.thumbhash) })
   }
 }
 #endif
