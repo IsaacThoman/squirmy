@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'A WebSocket for Squirmy off the main thread'
   s.description    = 'WebSockets on URLSessionWebSocketTask whose messages reach JavaScript without waiting for the main thread.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0', :tvos => '16.4' }

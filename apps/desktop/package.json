@@ -4,7 +4,7 @@
   "productName": "Squirmy",
   "description": "Squirmy Desktop Client",
   "author": "Isaac Thoman",
-  "license": "GPL-3.0-or-later",
+  "license": "MIT",
   "private": true,
   "main": ".vite/build/main.cjs",
   "scripts": {

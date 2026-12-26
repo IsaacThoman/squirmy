@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Native UIKit lists for Squirmy'
   s.description    = 'A UICollectionView list whose sections, rows, pinned headers and menus are given as data from JavaScript.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0', :tvos => '16.4' }

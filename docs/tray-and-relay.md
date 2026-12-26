@@ -212,7 +212,7 @@ Each connected tunnel owns a dedicated `httputil.ReverseProxy` whose `http.Trans
   postgres/          bin/ (plus app-local MSVC runtime DLLs on Windows), lib/ (with pg_trgm & plpgsql), share/
   app/               compiled server, Drizzle migrations, web dist, pruned node_modules
     adapters/        one folder per managed adapter, plus the packages in adapters/ they import
-  LICENSES/          SQUIRMY-GPL-3.0.txt, THIRD-PARTY-NOTICES.txt
+  LICENSES/          SQUIRMY-MIT.txt, THIRD-PARTY-NOTICES.txt
   runtime-meta.json  version, target, nodeVersion, pgVersion, createdAt
 ```
 

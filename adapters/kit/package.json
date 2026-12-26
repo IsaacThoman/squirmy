@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "license": "GPL-3.0-or-later",
+  "license": "MIT",
   "description": "Building blocks for an acquisition provider: the HTTP side of docs/provider-protocol.md.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

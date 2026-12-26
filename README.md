@@ -136,4 +136,4 @@ Contributors: read [AGENTS.md](AGENTS.md) for the rules (Conventional Commits, b
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

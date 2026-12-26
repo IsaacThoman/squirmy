@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Artwork that takes the system focus effect on Apple TV'
   s.description    = 'An image view that lifts, tilts and catches the light with the tvOS focus engine when its focusable parent is focused.'
-  s.license        = 'GPL-3.0-or-later'
+  s.license        = 'MIT'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :tvos => '17.0' }

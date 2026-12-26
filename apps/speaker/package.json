@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "license": "GPL-3.0-or-later",
+  "license": "MIT",
   "description": "A headless Squirmy Connect speaker: plays the session on a Linux box's sound card.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
