@@ -77,6 +77,7 @@ export const userSettings: UserSettings = {
   showRatings: false,
   allowExplicit: true,
   mostPlayedWindow: '90d',
+  likedMilkdropPresets: [],
 }
 
 export const serverSettings: ServerSettings = {

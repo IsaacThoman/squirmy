@@ -1,6 +1,11 @@
-import { nextMilkdropPreset, randomMilkdropPreset, type VisualizerModeId } from '@squirmy/client-core';
-import { useEffect, useState } from 'react';
+import {
+  cycleMilkdropPreset, likedMilkdropPresets, milkdropCycleSource, milkdropPresetPool,
+  nextMilkdropPreset, randomMilkdropPreset, toggleLikedMilkdropPreset,
+  type MilkdropCycleSource, type VisualizerModeId,
+} from '@squirmy/client-core';
+import { useEffect, useMemo, useState } from 'react';
 import { accountItem } from '../../data/accountStorage';
+import { useUpdateSettings, useUserSettings } from '../../data/queries';
 import { setVisualizerSettings, useVisualizerSettings } from '../../player/visualizerSettings';
 import type { PlayerView } from './model';
 
@@ -22,7 +27,14 @@ export function readView(value: unknown): PlayerView {
 export function useNowPlayingView() {
   const [initial] = useState(() => viewItem.read());
   const [view, update] = useState(() => readView(initial));
-  const { backdrop, mode, presetId, autoCycle, cycleSeconds } = useVisualizerSettings();
+  const { backdrop, mode, presetId, autoCycle, cycleSeconds, cycleSource, randomize } = useVisualizerSettings();
+  const userSettings = useUserSettings();
+  const updateSettings = useUpdateSettings();
+  const rawLikedIds = userSettings.data?.likedMilkdropPresets;
+  const likedPresets = useMemo(() => likedMilkdropPresets(rawLikedIds), [rawLikedIds]);
+  const likedPresetIds = useMemo(() => likedPresets.map(preset => preset.id), [likedPresets]);
+  const likedSet = useMemo(() => new Set(likedPresetIds), [likedPresetIds]);
+  const pool = milkdropPresetPool(cycleSource, likedPresetIds);
   const selectPreset = (id: string) => setVisualizerSettings({ presetId: id });
   useEffect(() => {
     if (initial === 'visualizer' || initial === 'visualizerLyrics') {
@@ -31,16 +43,32 @@ export function useNowPlayingView() {
     }
   }, [initial]);
   return {
-    view, backdrop, mode, presetId, autoCycle, cycleSeconds,
+    view, backdrop, mode, presetId, autoCycle, cycleSeconds, cycleSource, randomize,
+    likedPresets,
+    isLiked: (id: string) => likedSet.has(id),
+    toggleLiked: (id: string) => updateSettings.mutate({
+      likedMilkdropPresets: toggleLikedMilkdropPreset(rawLikedIds, id),
+    }),
     setView(next: PlayerView) {
       update(next);
       viewItem.write(next);
     },
     setMode: (mode: VisualizerModeId) => setVisualizerSettings({ mode, backdrop: true }),
+    setCycleSource(source: MilkdropCycleSource) {
+      const next = milkdropCycleSource(source);
+      if (next === 'liked' && likedPresets.length > 0 && !likedSet.has(presetId)) {
+        const chosen = randomize ? randomMilkdropPreset(undefined, Math.random, likedPresets) : likedPresets[0]!;
+        setVisualizerSettings({ cycleSource: next, presetId: chosen.id });
+        return;
+      }
+      setVisualizerSettings({ cycleSource: next });
+    },
+    toggleRandomize: () => setVisualizerSettings({ randomize: !randomize }),
     selectPreset,
-    nextPreset: () => selectPreset(nextMilkdropPreset(presetId).id),
-    prevPreset: () => selectPreset(nextMilkdropPreset(presetId, -1).id),
-    randomPreset: () => selectPreset(randomMilkdropPreset(presetId).id),
+    nextPreset: () => selectPreset(nextMilkdropPreset(presetId, 1, pool).id),
+    prevPreset: () => selectPreset(nextMilkdropPreset(presetId, -1, pool).id),
+    randomPreset: () => selectPreset(randomMilkdropPreset(presetId, Math.random, pool).id),
+    cycleNextPreset: () => selectPreset(cycleMilkdropPreset(presetId, { source: cycleSource, likedIds: likedPresetIds, randomize }).id),
     toggleAutoCycle: () => setVisualizerSettings({ autoCycle: !autoCycle }),
     toggleLiquid: () => setVisualizerSettings({ backdrop: !backdrop }),
   };

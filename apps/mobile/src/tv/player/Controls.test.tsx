@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { milkdropPreset } from '@squirmy/client-core';
+import { MILKDROP_PRESETS, milkdropPreset } from '@squirmy/client-core';
 import { cleanup, render } from '@testing-library/react';
 import { createElement, type ComponentProps } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -30,16 +30,29 @@ vi.mock('../menus', () => ({
   useTrackMenu: () => ({ actions: [{ id: 'info' }, { id: 'playlist' }], onAction: mocks.menu }),
 }));
 
-function mount(awake = true, mode = 'liquid') {
+function mount(
+  awake = true,
+  mode = 'liquid',
+  overrides: { likedPresets?: typeof MILKDROP_PRESETS; cycleSource?: 'all' | 'liked'; randomize?: boolean } = {},
+) {
   const actions = { previous: vi.fn(), next: vi.fn(), toggleShuffle: vi.fn(), cycleRepeat: vi.fn(), toggleAutoplay: vi.fn() };
+  const likedPresets = overrides.likedPresets ?? [];
+  const likedIds = new Set(likedPresets.map(item => item.id));
   const props = {
     track: { title: 'Test' }, shuffle: false, repeat: 'one', autoplay: true, heart: { label: 'Save', icon: 'heart' },
     actions, awake: () => awake, artwork: 'compact', lyrics: false, queue: true,
     onArtwork: vi.fn(), onPanel: vi.fn(),
     visualizer: {
       backdrop: mode !== 'off', mode, presetId: milkdropPreset(0).id, autoCycle: true,
+      cycleSource: overrides.cycleSource ?? 'all',
+      randomize: overrides.randomize ?? false,
+      likedPresets,
+      isLiked: (id: string) => likedIds.has(id),
+      toggleLiked: vi.fn(),
+      setCycleSource: vi.fn(),
+      toggleRandomize: vi.fn(),
       toggleLiquid: vi.fn(), setMode: vi.fn(), selectPreset: vi.fn(), nextPreset: vi.fn(),
-      prevPreset: vi.fn(), randomPreset: vi.fn(), toggleAutoCycle: vi.fn(),
+      prevPreset: vi.fn(), randomPreset: vi.fn(), cycleNextPreset: vi.fn(), toggleAutoCycle: vi.fn(),
     },
   };
   render(createElement(Controls, props as unknown as ComponentProps<typeof Controls>));
@@ -93,19 +106,53 @@ it('offers the visualizer modes while off and leaves Off idempotent', () => {
   expect(visualizer.setMode).toHaveBeenCalledWith('milkdrop');
 });
 
-it('routes native preset menu actions independently of playback and marks the current preset', () => {
-  const { visualizer, actions } = mount(false, 'milkdrop');
+it('routes MilkDrop like, preset lists, cycle source and randomize menu actions', () => {
+  const liked = [milkdropPreset(0), milkdropPreset(4)];
+  const { visualizer, actions } = mount(false, 'milkdrop', { likedPresets: liked, cycleSource: 'liked', randomize: true });
   const button = mocks.items.find(item => item.id === 'liquid')!;
   expect(button.label).toContain(milkdropPreset(0).name);
-  const presets = button.actions!.find(item => item.id === 'presets')!.children!;
-  expect(presets).toHaveLength(24);
-  expect(presets.filter(item => item.checked).map(item => item.id)).toEqual([visualizer.presetId]);
-  expect(button.actions!.flatMap(item => item.children ?? []).find(item => item.id === 'auto')?.checked).toBe(true);
-  mocks.send('liquid', presets[2]!.id);
-  expect(visualizer.selectPreset).toHaveBeenCalledWith(presets[2]!.id);
+
+  const likeAction = button.actions!.find(item => item.id === 'like')!;
+  expect(likeAction.title).toBe('Unlike preset');
+  mocks.send('liquid', 'like');
+  expect(visualizer.toggleLiked).toHaveBeenCalledWith(visualizer.presetId);
+
+  const likedMenu = button.actions!.find(item => item.id === 'liked-presets')!.children!;
+  expect(likedMenu).toHaveLength(2);
+  expect(likedMenu.filter(item => item.checked).map(item => item.id)).toEqual([`preset:${visualizer.presetId}`]);
+
+  const allMenu = button.actions!.find(item => item.id === 'all-presets')!.children!;
+  expect(allMenu).toHaveLength(100);
+  mocks.send('liquid', allMenu[2]!.id);
+  expect(visualizer.selectPreset).toHaveBeenCalledWith(milkdropPreset(2).id);
+
+  const cycleActions = button.actions!.find(item => item.id === 'cycle')!.children!;
+  expect(cycleActions.find(item => item.id === 'auto')?.checked).toBe(true);
+  expect(cycleActions.find(item => item.id === 'randomize')?.checked).toBe(true);
+  const sourceMenu = cycleActions.find(item => item.id === 'cycle-source')!;
+  expect(sourceMenu.subtitle).toBe('Liked');
+  expect(sourceMenu.children?.find(item => item.id === 'source:liked')?.checked).toBe(true);
+
+  mocks.send('liquid', 'source:all');
+  expect(visualizer.setCycleSource).toHaveBeenCalledWith('all');
+  mocks.send('liquid', 'source:liked');
+  expect(visualizer.setCycleSource).toHaveBeenCalledWith('liked');
+  mocks.send('liquid', 'randomize');
+  expect(visualizer.toggleRandomize).toHaveBeenCalledOnce();
+
   for (const action of ['next', 'previous', 'random', 'auto', 'off']) mocks.send('liquid', action);
   for (const run of [visualizer.nextPreset, visualizer.prevPreset, visualizer.randomPreset, visualizer.toggleAutoCycle, visualizer.toggleLiquid]) {
     expect(run).toHaveBeenCalledOnce();
   }
   expect(actions.next).not.toHaveBeenCalled();
+});
+
+it('hides the liked submenu and disables liked cycling until a preset is liked', () => {
+  mount(true, 'milkdrop');
+  const button = mocks.items.find(item => item.id === 'liquid')!;
+  expect(button.actions!.find(item => item.id === 'like')?.title).toBe('Like preset');
+  expect(button.actions!.find(item => item.id === 'liked-presets')).toBeUndefined();
+  const cycleActions = button.actions!.find(item => item.id === 'cycle')!.children!;
+  const likedOption = cycleActions.find(item => item.id === 'cycle-source')!.children!.find(item => item.id === 'source:liked')!;
+  expect(likedOption.disabled).toBe(true);
 });
