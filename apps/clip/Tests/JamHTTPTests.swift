@@ -359,7 +359,8 @@ struct JamHTTPTests {
       RoomProtocol.reply.withLock { $0.version = 99 }
       let first = try change(13, "a", "b")
       client.send(.pause)
-      client.skip(first)
+      // Shown at once, so the swipe lands on the song that plays.
+      #expect(client.skip(first))
       let reordered = try change(14, "a", "c")
       // Yield with the original song still current. Only the destination changed.
       client.send(.pause)
@@ -370,8 +371,8 @@ struct JamHTTPTests {
       client.skip(replacement)
       let ahead = try #require(client.live.map { JamSkipEntries($0) })
       #expect(ahead.target == .init(current: "c", previous: "b", next: nil, canAdvance: false))
-      client.skip(ahead.target)
-      client.skip(ahead.target, previous: true)
+      #expect(!client.skip(ahead.target))
+      #expect(client.skip(ahead.target, previous: true))
       #expect(client.live?.state.current?.id == "b")
       client.send(.pause)
       try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 5 } }

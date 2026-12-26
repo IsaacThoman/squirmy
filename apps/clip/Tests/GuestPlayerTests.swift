@@ -39,6 +39,19 @@ struct GuestPlayerTests {
     #expect(drag.reachedEnd && drag.point.fraction == 1 && drag.point.stretch < 0)
   }
 
+  @Test("songs behind the current one show once, the latest 30 of this list apart from older history")
+  func behind() {
+    func entries(_ range: ClosedRange<Int>) -> [QueueEntry] {
+      range.map { QueueEntry(id: "\($0)", trackId: "song-\($0)", durationMs: 1000) }
+    }
+    let live = JamSnapshot(version: 1, queueVersion: 1, libraryVersion: 1, serverTime: 0, hostName: "Host", members: [],
+                           deviceName: "Room", volume: 1, state: SessionState(),
+                           queue: SessionQueue(history: entries(1...40), playedInCycle: entries(5...40)))
+    #expect(live.behind.previous.map(\.id) == (11...40).map(String.init))
+    #expect(live.behind.history.map(\.id) == (1...10).map(String.init))
+    #expect(live.queue?.queue.isEmpty == true)
+  }
+
   @Test("translation and romanization are independent and appear in the phone's order")
   func alternates() throws {
     let payload = #"""
