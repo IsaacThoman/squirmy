@@ -282,10 +282,7 @@ struct JamQueue: View {
     guard entry.isPlayable, song.playableInJam else { return }
     switch action {
     case "play" where list == .previous: client.send(.playQueueEntry(entryId: entry.id))
-    case "play":
-      // As the phone's playNow: to the front of the queue, then on to it.
-      client.send(.enqueue(tracks: [.init(track: song)], placement: .next), songs: [song])
-      client.send(.next)
+    case "play": client.replay(song)
     default:
       let placement: EnqueuePlacement = action == "next" ? .next : .last
       client.send(.enqueue(tracks: [.init(track: song)], placement: placement), songs: [song])

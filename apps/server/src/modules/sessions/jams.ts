@@ -370,5 +370,10 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     return lists.some(list => list.some(entry => entry.id === entryId))
   }
 
-  return { manage, changed, sees, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
+  /** Whether Previous has a song that guests may hear again. */
+  function stepsBack({ room }: Guest): boolean {
+    return behind(room).playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
+  }
+
+  return { manage, changed, sees, stepsBack, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
 }

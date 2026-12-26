@@ -7,6 +7,7 @@ struct JamMarquee: View {
   let text: String
   let font: Font
   var mini = false
+  var shown = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scene
   @State private var length: CGFloat = 0
@@ -26,7 +27,7 @@ struct JamMarquee: View {
       .overlay {
         GeometryReader { geometry in
           let width = geometry.size.width
-          let scrolls = length > width && !reduceMotion && scene == .active
+          let scrolls = length > width && shown && !reduceMotion && scene == .active
           let fade = min(width * 0.4, mini ? 7 : 16)
           HStack(spacing: 32) {
             line.fixedSize()
@@ -241,6 +242,8 @@ struct JamMarquee: View {
 
   /// True when the pane should close. Otherwise it goes back.
   func releasePane(velocity: CGFloat, cancelled: Bool) -> Bool {
+    // It already closes for another reason, such as a tap on its button.
+    if pane.moving && pane.target == 0 { return false }
     if !cancelled && (pane.value < 0.66 || velocity > 650) { return true }
     move(&pane, to: 1, !reduceMotion)
     publish()
@@ -388,8 +391,12 @@ struct JamMarquee: View {
     guard ahead != 0 else { return }
     confirmation?.cancel()
     position.set(position.value - Double(ahead))
+    // A finger may have caught it since, or let it go again. A swipe aimed at the song before is void.
+    landing = nil
+    let caught = start
+    start = caught.map { $0 - ahead }
     ahead = 0
-    publish()
+    if caught == nil { back() } else { publish() }
   }
 
   override func frame(_ now: Double) -> Bool {
@@ -419,7 +426,7 @@ struct JamMarquee: View {
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled, let self else { return }
         self.ahead = 0
-        if self.start == nil { self.back() }
+        if self.start == nil && self.landing == nil { self.back() }
       }
     }
     publish()

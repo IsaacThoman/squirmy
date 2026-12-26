@@ -241,7 +241,10 @@ final class JamClient: ObservableObject {
         }
         disconnected = true
         // Never replay a tap into someone else's music when the connection returns.
+        let dropped = Set(edits.map(\.id))
         edits.removeAll()
+        if let undoID, dropped.contains(undoID) { self.undoID = nil }
+        if let confirmationID, dropped.contains(confirmationID) { confirm(nil) }
         publish()
         wait = false
         try? await Task.sleep(for: .seconds(retry))
@@ -448,6 +451,14 @@ final class JamClient: ObservableObject {
     send(.playQueueEntry(entryId: id))
   }
 
+  /// Plays a song that has left the queue: to the front of it, then on to it, as the phone's playNow.
+  func replay(_ song: TrackSummary) {
+    guard connected else { return }
+    trackStore.introduce([song])
+    let added = submit(.session(.enqueue(tracks: [.init(track: song)], placement: .next)), resetsUndo: true)
+    submit(.session(.next), needs: added)
+  }
+
   /// Both requests must still target the tapped song, even if another
   /// participant changes the queue between the seek and the resume.
   func playCurrent(_ entry: QueueEntry, restart: Bool) {
@@ -482,20 +493,22 @@ final class JamClient: ObservableObject {
 
   /// Show the edit now and send it after the ones before it: HTTP requests may otherwise overtake
   /// one another (two skips, a move and its undo). A refused edit comes back off the screen.
+  @discardableResult
   private func submit(_ edit: JamEdit, undoable: Bool = false, resetsUndo: Bool = false,
                       feedback: String? = nil, ifOutputId: String? = nil, ifEntryId: String? = nil,
-                      preview: JamSkipEntries.Target? = nil) {
-    guard connected else { return }
+                      preview: JamSkipEntries.Target? = nil, needs: String? = nil) -> String? {
+    guard connected else { return nil }
     // A slider moves faster than the network. Send its latest value instead of a backlog.
     if let last = edits.indices.last, !edits[last].sent, edit.replaces(edits[last].command.command),
        edits[last].command.ifEntryId == ifEntryId, edits[last].command.ifOutputId == ifOutputId {
       edits[last].command.command = edit
       edits[last].now = serverNow
-      return publish()
+      publish()
+      return edits[last].id
     }
     let command = JamCommand(commandId: UUID().uuidString, command: edit, ifOutputId: ifOutputId, ifEntryId: ifEntryId)
     let id = command.commandId
-    edits.append(JamPending(command: command, now: serverNow))
+    edits.append(JamPending(command: command, now: serverNow, needs: needs))
     publish()
     // Only the server can put an edit back, so say it is undone once it is.
     if let feedback, !resetsUndo { confirm(feedback, for: id) }
@@ -521,10 +534,12 @@ final class JamClient: ObservableObject {
       } catch {
         if self.undoID == id { self.undoID = nil }
         if self.confirmationID == id { self.confirm(nil) }
+        self.edits.removeAll { $0.needs == id }
         self.settle(id)
         self.report(error)
       }
     }
+    return id
   }
 
   /// The server answered. Its snapshot may still be on the way, or may have come first.

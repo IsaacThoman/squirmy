@@ -715,6 +715,11 @@ describe('listen together', () => {
     }
     expect(snapshot.state.current?.trackId).toBe(ids[1])
     expect(await heard()).toEqual({ history: [], previous: [] })
+    // Previous can't reach it either, however soon it is pressed.
+    await send(guestToken, { type: 'seek', positionMs: 2000 })
+    await send(guestToken, { type: 'previous' })
+    expect((await read(guestToken)).state).toMatchObject({ current: { trackId: ids[1] }, positionMs: 0 })
+    expect(errorCode(await post(guestToken, '/command', { commandId: newId(), command: { type: 'previous', restart: false } }), 409)).toBe('entry_unavailable')
     await send(guestToken, { type: 'next' })
     expect(await heard()).toEqual({ history: [ids[1]], previous: [ids[1]] })
 

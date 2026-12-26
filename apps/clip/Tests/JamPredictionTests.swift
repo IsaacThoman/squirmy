@@ -48,12 +48,10 @@ struct JamPredictionTests {
 
   @Test("what depends on songs from before the session waits for the server instead of guessing")
   func withheld() {
-    // Previous may go to a song the guest is not told about, or restart this one.
+    // With nothing heard together before this song, Previous restarts it for a guest.
     let previous = predict(room(), [.previous(), .next])
-    #expect(!previous.certain && previous.live.state.current?.id == "now")
-    // Three seconds in, it restarts whatever came before.
+    #expect(previous.certain && previous.live.state.current?.id == "b")
     #expect(predict(room(), [.previous()], at: 9000).live.state.positionMs == 0)
-    #expect(predict(room(), [.previous()], at: 9000).certain)
     // The next cycle may start with an earlier song.
     let around = predict(room({ $0.repeat = .all }, queue: SessionQueue(autoplayQueue: [entry("s")])), [.next])
     #expect(!around.certain && around.live.state.current?.id == "now")
@@ -63,7 +61,7 @@ struct JamPredictionTests {
     #expect(shuffled.live.state.current?.id == "now")
     #expect(predict(room(), [.setShuffle(false, seed: 1), .next]).live.state.current?.id == "b")
     // Starting something else makes everything known again.
-    let fresh = predict(room(), [.previous(), .playTracks(tracks: ["x", "y"].map { .init(trackId: $0, durationMs: 9) }, seed: 1), .next])
+    let fresh = predict(room(), [.undo(commandId: "z"), .playTracks(tracks: ["x", "y"].map { .init(trackId: $0, durationMs: 9) }, seed: 1), .next])
     #expect(fresh.certain && fresh.live.state.current?.trackId == "y")
     #expect(!predict(room(), [.undo(commandId: "z")]).certain)
   }

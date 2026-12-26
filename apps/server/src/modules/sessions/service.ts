@@ -1315,6 +1315,9 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
     if ('entryId' in command && !remotes.sees(guest, command.entryId, command.type === 'playQueueEntry')) {
       return { ok: false, error: 'entry_unavailable' }
     }
+    // For guests nothing lies before the session, so there Previous restarts the song.
+    const restarts = command.type === 'previous' && !remotes.stepsBack(guest)
+    if (restarts && command.restart === false) return { ok: false, error: 'entry_unavailable' }
     const output = activeDeviceId && connectedDevice(record.userId, activeDeviceId)?.canPlay ? activeDeviceId : null
     if ((request.ifEntryId !== undefined && request.ifEntryId !== record.session.current?.id)
       || (request.ifOutputId !== undefined && (!output || request.ifOutputId !== guestOutputId(guest.room, output)))) {
@@ -1325,7 +1328,8 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
     }
     const requested: SessionCommand = command.type === 'setVolume'
       ? { ...command, deviceId: output! }
-      : command.type === 'undo' ? { ...command, commandId: scoped(command.commandId) } : command
+      : command.type === 'undo' ? { ...command, commandId: scoped(command.commandId) }
+        : restarts ? { type: 'seek', positionMs: 0 } : command
     return applyCommand(record, undefined, false, commandId, requested, id, reply => {
       // Runs before a waiting poll resumes, so the snapshot with this edit always names it.
       if (reply.ok) guest.applied = request.commandId

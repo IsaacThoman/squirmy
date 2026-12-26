@@ -330,7 +330,7 @@ struct JamNowPlaying: View {
     return HStack(spacing: 5) {
       VStack(alignment: .leading, spacing: 1) {
         if !compact && lines == 1 {
-          JamMarquee(text: copy.title, font: titleFont)
+          JamMarquee(text: copy.title, font: titleFont, shown: motion.active)
         } else {
           Text(copy.title).font(titleFont).lineLimit(lines)
         }

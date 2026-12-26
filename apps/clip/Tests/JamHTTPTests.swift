@@ -464,6 +464,27 @@ struct JamHTTPTests {
     }
   }
 
+  @Test("a song from the history offers no Undo, and refused, leaves the current one playing")
+  func replay() async throws {
+    let song = TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
+    try await withGuest { client in
+      client.replay(song)
+      #expect(client.live?.state.current?.trackId == RoomProtocol.songID)
+      #expect(client.undoID == nil && client.confirmation == nil)
+      try await eventually { commands().count == 2 }
+      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["enqueue", "next"])
+    }
+    try await withGuest { client in
+      RoomProtocol.reply.withLock { $0.refusal = "queue_full" }
+      let before = commands().count
+      client.replay(song)
+      try await eventually { client.notice != nil }
+      #expect(client.live?.state.current?.id == "playing")
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(commands().count == before + 1)
+    }
+  }
+
   @Test("a slider waiting its turn sends only its latest value")
   func coalesced() async throws {
     try await withGuest { client in

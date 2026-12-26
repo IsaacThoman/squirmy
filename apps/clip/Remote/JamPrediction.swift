@@ -9,6 +9,8 @@ struct JamPending: Sendable {
   var command: JamCommand
   /// Server time of the tap. Replaying the command later must not restart its clock.
   var now: Double
+  /// The edit this one only makes sense after. Refused, it takes this one with it.
+  var needs: String?
   /// It is on its way, so a later slider value can no longer replace this one.
   var sent = false
   /// The first version to include it, once the server has answered.
@@ -94,14 +96,8 @@ struct JamPrediction {
         return nil
       }
       return command
-    case .previous(let restart):
-      guard certain else { return nil }
-      let restarts = restart != false && positionAt(live.state, now) >= previousRestartMs
-      if !restarts && !queue.playedInCycle.contains(where: \.isPlayable) {
-        certain = false
-        return nil
-      }
-      return command
+    case .previous:
+      return certain ? command : nil
     case .playTracks(let tracks, let startIndex, let shuffle, let seed, let context, let startedFrom, let playHere):
       certain = true
       return .playTracks(tracks: attributed(tracks), startIndex: startIndex, shuffle: shuffle, seed: seed,

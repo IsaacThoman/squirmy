@@ -510,6 +510,19 @@ describe('a guest link', () => {
     expect(guest.commands).toHaveLength(2)
   })
 
+  it('leaves the current song alone when the one picked from the history can’t be queued', async () => {
+    const snapshot = session()
+    snapshot.queue!.history = [entry('after-the-rain')]
+    const guest = invite(snapshot)
+    guest.reply.mockResolvedValueOnce(Response.json({ error: { code: 'queue_full', message: 'The queue is full' } }, { status: 409 }))
+    await open()
+    await click('Queue')
+    await click(`Play ${track('after-the-rain').title}`)
+    expect(await screen.findByText('The queue is full')).toBeVisible()
+    await click('Play')
+    await waitFor(() => expect(guest.commands.map(edit => edit.command.type)).toEqual(['enqueue', 'play']))
+  })
+
   it('replaces a held read on wake, ignores its stale answer, and stops on host removal', async () => {
     const guest = invite()
     await open()
