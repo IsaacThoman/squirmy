@@ -1,6 +1,20 @@
 #if os(iOS)
-import ExpoModulesCore
 import UIKit
+
+#if SQUIRMY_GUEST_UI
+/// Same controls as the Expo views in ScrubberTimesModule, hosted directly in UIKit.
+class PlaybackControlView: UIView {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    installControl()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func installControl() {}
+}
+#endif
 
 /**
  * The playback clock the scrubber keeps time with, as `Clock` in src/player/clock.ts: the
@@ -8,15 +22,11 @@ import UIKit
  * `rate` milliseconds per millisecond since (0 while paused, stalled, or held by a finger), never
  * past `durationMs` when that is known. JavaScript sends a new one only when the clock moves.
  */
-struct PlaybackClock: Record, Equatable {
-  @Field var positionMs: Double = 0
-  @Field var at: Double = 0
-  @Field var rate: Double = 0
-  @Field var durationMs: Double = 0
-
-  static func == (lhs: PlaybackClock, rhs: PlaybackClock) -> Bool {
-    lhs.positionMs == rhs.positionMs && lhs.at == rhs.at && lhs.rate == rhs.rate && lhs.durationMs == rhs.durationMs
-  }
+struct PlaybackClock: Equatable {
+  let positionMs: Double
+  let at: Double
+  let rate: Double
+  let durationMs: Double
 
   static var now: Double {
     Date().timeIntervalSince1970 * 1000
@@ -147,7 +157,7 @@ final class ClockTicker {
  * Apple Music's (with Reduce Motion, only the colour changes). Each is redrawn only as its own
  * second turns.
  */
-final class ScrubberTimesView: ExpoView {
+final class ScrubberTimesView: PlaybackControlView {
   private let elapsed = TimeText()
   private let remaining = TimeText()
   private lazy var ticker = ClockTicker(view: self, tolerance: 0.005) { [weak self] in
@@ -202,8 +212,7 @@ final class ScrubberTimesView: ExpoView {
     }
   }
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  override func installControl() {
     isUserInteractionEnabled = false
     let font = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
     for label in [elapsed, remaining] {

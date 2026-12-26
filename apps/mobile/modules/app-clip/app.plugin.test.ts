@@ -1,12 +1,15 @@
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { clipDomains, clipEntitlements, appDomains, compilationConditions } = require('./app.plugin.js') as {
+const { clipDomains, clipEntitlements, appDomains, compilationConditions, guestSources } = require('./app.plugin.js') as {
   clipDomains: (value?: string) => string[];
   clipEntitlements: (bundle: string, domains: string[]) => Record<string, unknown>;
   appDomains: (existing: string[], domains: string[]) => string[];
   compilationConditions: (existing?: string | string[]) => string;
+  guestSources: (root: string) => string[];
 };
 
 describe('Listen Together App Clip provisioning', () => {
@@ -27,9 +30,22 @@ describe('Listen Together App Clip provisioning', () => {
   });
 
   it('preserves quoted Xcode flags, including arrays of inherited conditions', () => {
-    expect(compilationConditions()).toBe('"$(inherited) SQUIRMY_APP_CLIP"');
-    expect(compilationConditions('"$(inherited) DEBUG"')).toBe('"$(inherited) DEBUG SQUIRMY_APP_CLIP"');
-    expect(compilationConditions(['"$(inherited)"', 'DEBUG', 'SQUIRMY_APP_CLIP'])).toBe('"$(inherited) DEBUG SQUIRMY_APP_CLIP"');
+    expect(compilationConditions()).toBe('"$(inherited) SQUIRMY_APP_CLIP SQUIRMY_GUEST_UI"');
+    expect(compilationConditions('"$(inherited) DEBUG"')).toBe('"$(inherited) DEBUG SQUIRMY_APP_CLIP SQUIRMY_GUEST_UI"');
+    expect(compilationConditions(['"$(inherited)"', 'DEBUG', 'SQUIRMY_APP_CLIP'])).toBe('"$(inherited) DEBUG SQUIRMY_APP_CLIP SQUIRMY_GUEST_UI"');
+  });
+
+  it('compiles shared native views exactly once without linking the phone runtime into the Clip', () => {
+    const root = path.resolve(import.meta.dirname, '../..');
+    const sources = guestSources(root);
+    const names = sources.map(source => path.basename(source));
+    expect(sources.filter(source => !existsSync(path.resolve(root, source)))).toEqual([]);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toEqual(expect.arrayContaining([
+      'ListView.swift', 'SongRow.swift', 'BrowseCells.swift', 'PlayingBarsLayerView.swift',
+      'PlaybackClock.swift', 'SliderBarView.swift', 'LyricBreaks.swift',
+    ]));
+    expect(names.filter(name => /Module\.swift$|^Expo|^BrowseZoom/.test(name))).toEqual([]);
   });
 
   it('ties the guest-only Clip to the correct phone variant and its exact domains', () => {

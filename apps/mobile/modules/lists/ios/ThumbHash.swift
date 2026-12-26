@@ -20,9 +20,6 @@
 // SOFTWARE.
 
 import Foundation
-#if canImport(UIKit)
-import UIKit
-#endif
 
 enum ThumbHash {
   private typealias Frequency = (x: Int, y: Int)
@@ -132,30 +129,3 @@ enum ThumbHash {
     UInt8(max(0, 255 * min(1, value)))
   }
 }
-
-#if canImport(UIKit)
-extension ThumbHash {
-  static func image(fromBase64 hash: String) -> UIImage? {
-    guard let decoded = rgba(fromBase64: hash),
-          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-    var pixels = decoded.rgba
-    for i in stride(from: 0, to: pixels.count, by: 4) {
-      let alpha = Int(pixels[i + 3])
-      if alpha == 255 { continue }
-      for channel in i..<(i + 3) {
-        pixels[channel] = UInt8((Int(pixels[channel]) * alpha + 127) / 255)
-      }
-    }
-    let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-      .union(.byteOrder32Big)
-    guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-          let image = CGImage(
-            width: decoded.width, height: decoded.height,
-            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: decoded.width * 4,
-            space: colorSpace, bitmapInfo: bitmapInfo, provider: provider,
-            decode: nil, shouldInterpolate: true, intent: .defaultIntent
-          ) else { return nil }
-    return UIImage(cgImage: image, scale: 1, orientation: .up)
-  }
-}
-#endif

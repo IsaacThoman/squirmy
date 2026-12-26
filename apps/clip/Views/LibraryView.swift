@@ -78,6 +78,7 @@ struct JamPageFooter: View {
   let more: Bool
   let action: () -> Void
   var complete: Bool { !loading && !failed && !more }
+  var loadMore: (() -> Void)? { !loading && !failed && more ? action : nil }
 
   var body: some View {
     if !complete {
@@ -95,229 +96,223 @@ struct JamPageFooter: View {
   }
 }
 
+private extension JamLibraryView {
+  var title: String {
+    switch self {
+    case .large: "Large Grid"
+    case .medium: "Grid"
+    case .small: "Small Grid"
+    case .list: "List"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .large: "square.grid.2x2"
+    case .medium: "square.grid.3x3"
+    case .small: "square.grid.4x3.fill"
+    case .list: "list.bullet"
+    }
+  }
+}
+
 struct JamLibrary: View {
+  let retap: Int
   @EnvironmentObject private var client: JamClient
   @Environment(\.openJamPage) private var open
+  @Environment(\.dynamicTypeSize) private var type
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
   @State private var category = JamLibraryCategory.items
   @State private var order = JamLibrarySort.played
-  @State private var grid = true
+  @State private var songOrder = JamLibrarySort.recent
+  @State private var view = JamLibraryView.medium
   @State private var searching = false
   @State private var input = ""
-  @FocusState private var focused: Bool
+  @State private var homeRequest = 0
+  private var source = JamListSource()
 
   private var query: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var sort: JamLibrarySort { category.sorts.contains(order) ? order : .recent }
+  private var sort: JamLibrarySort {
+    if category == .tracks { return songOrder }
+    return category.sorts.contains(order) ? order : .recent
+  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 4) {
-        Menu {
-          Picker("Library", selection: $category) {
+    JamTabPage { width, titleWidth in
+      titleRow(width: width, option: view.effective(width: width, accessibility: false), titleWidth: titleWidth)
+    } content: { width, row in
+      let option = view.effective(width: width, accessibility: type.isAccessibilitySize)
+      Group {
+        if client.live?.allowLibraryEdits == nil {
+          VStack(alignment: .leading, spacing: 0) {
+            header(width: width, option: option, row: row)
+            RemoteEmpty(title: "Library Unavailable", symbol: "music.note.list",
+                        message: "This server doesn’t support a shared Library yet.")
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        } else if category == .tracks {
+          JamPaged(load: { try await $0.songs(liked: false, sort: sort, cursor: $1) }) { songs, footer in
+            let matches = songs.filter { query.isEmpty || $0.title.localizedStandardContains(query) || $0.artistCredit.localizedStandardContains(query) }
+            content(width: width, option: option, row: row, footer: footer, empty: matches.isEmpty) { list in
+              let selection = JamSelection(tracks: matches, context: .init(type: .other, title: "Songs"))
+              list.addSongs(selection, source: source, insetTrailing: 22)
+            }
+          }
+        } else {
+          JamPaged(load: { try await $0.library(category, sort: sort, cursor: $1) }) { items, footer in
+            let matches = items.filter { query.isEmpty || $0.jamTitle.localizedStandardContains(query) || $0.jamByline.localizedStandardContains(query) }
+            content(width: width, option: option, row: row, footer: footer, empty: matches.isEmpty) { list in
+              let grid = JamBrowseLayout.grid(width: width, view: option, wrap: type >= .xxxLarge)
+              list.addCollections(matches, source: source, section: "library",
+                                  layout: option == .list ? .rows(50) : .grid(grid), canPin: category == .items)
+            }
+          }
+        }
+      }
+      .id([category.rawValue, sort.rawValue])
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(Color.jamText)
+  }
+
+  private func content(width: CGFloat, option: JamLibraryView, row: JamTabRow?, footer: JamPageFooter, empty: Bool,
+                       build: (inout JamListContent) -> Void) -> some View {
+    var list = JamListContent()
+    list.addSection("header", slot: "header")
+    build(&list)
+    var slots = ["header": AnyView(header(width: width, option: option, row: row))]
+    if empty && footer.complete {
+      slots["footer"] = AnyView(RemoteEmpty(title: query.isEmpty ? "No \(category.title) Yet" : "No Results",
+                                            symbol: query.isEmpty ? category.symbol : "magnifyingglass",
+                                            message: query.isEmpty ? "" : "Check the spelling or try a new search."))
+    } else if !footer.complete {
+      slots["footer"] = AnyView(footer)
+    }
+    if slots["footer"] != nil { list.addSection("footer", slot: "footer") }
+    // A filter with no matches on this page has no last visible row to
+    // trigger pagination. Keep walking the server cursor until one appears.
+    let findMore = empty && footer.loadMore != nil
+    return JamNativeList(content: list, slots: slots, tabRow: row, homeRequest: homeRequest + retap, onEnd: footer.loadMore)
+      .task(id: findMore) {
+        if findMore {
+          do { try await Task.sleep(for: .milliseconds(190)) } catch { return }
+          footer.loadMore?()
+        }
+      }
+  }
+
+  private func titleRow(width: CGFloat, option: JamLibraryView, titleWidth: CGFloat?) -> some View {
+    HStack(spacing: 12) {
+      BrowseTitleMenu(title: category.title, hint: "Chooses what the Library shows",
+                      size: titleWidth == nil ? 34 * min(scale, 1.3) : 34, singleLine: titleWidth != nil,
+                      textColor: .jamText, chevronColor: .jamMuted) {
+        Section {
+          Picker(selection: $category, label: EmptyView()) {
             ForEach(JamLibraryCategory.allCases, id: \.self) { group in
               Label(group.title, systemImage: group.symbol).tag(group)
             }
-          }
-          if client.live?.allowLibraryEdits != nil {
+          }.pickerStyle(.inline)
+        }
+        if client.live?.allowLibraryEdits != nil {
+          Section {
             Button { open(.liked) } label: { Label("Liked Songs", systemImage: "heart") }
           }
-        } label: {
-          HStack(spacing: 7) {
-            Text(category.title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.62)
-            Image(systemName: "chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(Color.jamMuted)
-          }
         }
-        .menuIndicator(.hidden)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityHint("Chooses what the Library shows")
-        Spacer(minLength: 0)
-        if client.live?.allowLibraryEdits != nil { controls }
       }
-      .frame(minHeight: 44)
-      .padding(.top, 14).padding(.horizontal, 22)
+      .menuOrder(.fixed)
+      .frame(width: titleWidth, alignment: .leading)
+      if titleWidth != nil { Spacer(minLength: 0) }
+      if client.live?.allowLibraryEdits != nil { controls(width: width, option: option, inline: titleWidth != nil) }
+    }
+  }
+
+  private func header(width: CGFloat, option: JamLibraryView, row: JamTabRow?) -> some View {
+    let grid = !searching && category != .tracks && option != .list
+    let caption: CGFloat = grid ? 23 : 16
+    // Keep the guest's permission caption in the gap above the tiles. On
+    // iPad the first cover starts four points under the other tabs' content.
+    let top = row.map { max($0.top + 44, $0.contentTop + (grid ? 4 : 0) - caption - (searching ? 6 : 0)) }
+    return VStack(alignment: .leading, spacing: 0) {
+      if row == nil { titleRow(width: width, option: option, titleWidth: nil).frame(minHeight: 48) }
       if let editing = client.live?.allowLibraryEdits {
         HStack(spacing: 5) {
           Text(client.hostLibrary).lineLimit(1)
           Text("·")
           Text(editing ? "Can Edit" : "View Only").layoutPriority(1)
         }
-        .font(.footnote).foregroundStyle(Color.jamMuted)
-        .padding(.horizontal, 22).padding(.bottom, 8)
+        .font(.caption)
+        .foregroundStyle(Color.jamMuted)
+        .frame(minHeight: caption, alignment: .topLeading)
         .accessibilityElement(children: .combine)
-        if searching { field }
-        Group {
-          if category == .tracks {
-            JamLibrarySongs(liked: false, sort: sort, query: query)
-          } else {
-            JamLibraryCollections(category: category, sort: sort, grid: grid, query: query)
-          }
-        }
-        .id([category.rawValue, sort.rawValue])
-        .scrollDismissesKeyboard(.immediately)
-      } else {
-        RemoteEmpty(title: "Library Unavailable", symbol: "music.note.list",
-                    message: "This server doesn’t support a shared Library yet.")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      if searching {
+        BrowseSearchField(placeholder: "Find in the library", text: $input, autoFocus: true,
+                          textColor: .jamText, mutedColor: .jamMuted)
+          .padding(.top, 6)
       }
     }
-    .buttonStyle(.plain)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 22).padding(.top, top ?? 12)
+    .padding(.bottom, searching ? 16 : 0)
     .foregroundStyle(Color.jamText)
   }
 
-  private var controls: some View {
-    HStack(spacing: 0) {
+  private func controls(width: CGFloat, option: JamLibraryView, inline: Bool) -> some View {
+    let showViews = category != .tracks && !type.isAccessibilitySize
+    let showSort = !category.sorts.isEmpty
+    return HStack(spacing: 0) {
       if client.canEditLibrary {
-        Button { client.playlistPicker = JamPlaylistPicker(tracks: []) } label: {
-          Image(systemName: "plus").frame(width: 44, height: 44)
+        BrowseButton(label: "New Playlist", icon: "plus", textColor: .jamText, accentColor: .jamAccent) {
+          guard client.canEditLibrary else { return }
+          UISelectionFeedbackGenerator().selectionChanged()
+          client.playlistPicker = JamPlaylistPicker(tracks: [])
         }
-        .accessibilityLabel("New Playlist")
       }
-      Button {
+      BrowseButton(label: searching ? "Close Library Search" : "Search Library", icon: searching ? "xmark" : "magnifyingglass",
+                   textColor: .jamText, accentColor: .jamAccent) {
+        UISelectionFeedbackGenerator().selectionChanged()
         searching.toggle()
+        if inline && searching { homeRequest += 1 }
         if !searching { input = "" }
-      } label: {
-        Image(systemName: searching ? "xmark" : "magnifyingglass").frame(width: 44, height: 44)
       }
-      .accessibilityLabel(searching ? "Close Search" : "Search Library")
-      Menu {
-        if !category.sorts.isEmpty {
-          Picker("Sort By", selection: Binding(get: { sort }, set: { order = $0 })) {
-            ForEach(category.sorts, id: \.self) { sort in Text(sort.label).tag(sort) }
-          }
-          .pickerStyle(.inline)
-        }
-        if category != .tracks {
-          Picker("View As", selection: $grid) {
-            Label("Grid", systemImage: "square.grid.2x2").tag(true)
-            Label("List", systemImage: "list.bullet").tag(false)
-          }
-          .pickerStyle(.inline)
-        }
-      } label: {
-        Image(systemName: "ellipsis").frame(width: 44, height: 44)
-      }
-      .accessibilityLabel("Library Options")
-    }
-    .padding(.horizontal, 6).jamGlass()
-  }
-
-  private var field: some View {
-    HStack(spacing: 10) {
-      Image(systemName: "magnifyingglass").foregroundStyle(Color.jamMuted)
-      TextField("Filter \(category.title)", text: $input)
-        .focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never)
-        .onAppear { focused = true }
-      if !input.isEmpty {
-        Button { input = "" } label: {
-          Image(systemName: "xmark.circle.fill").foregroundStyle(Color.jamMuted).frame(width: 44, height: 44)
-        }
-        .accessibilityLabel("Clear Search")
-      }
-    }
-    .padding(.leading, 16).padding(.trailing, input.isEmpty ? 16 : 2)
-    .frame(minHeight: 46)
-    .jamGlass()
-    .padding(.horizontal, 22).padding(.bottom, 10)
-  }
-}
-
-private struct JamLibraryCollections: View {
-  let category: JamLibraryCategory
-  let sort: JamLibrarySort
-  let grid: Bool
-  let query: String
-  @Environment(\.dynamicTypeSize) private var type
-  @Environment(\.openJamPage) private var open
-  @EnvironmentObject private var client: JamClient
-
-  var body: some View {
-    JamPaged(load: { try await $0.library(category, sort: sort, cursor: $1) }) { items, footer in
-      let filtered = items.filter { query.isEmpty || $0.jamTitle.localizedStandardContains(query) || $0.jamByline.localizedStandardContains(query) }
-      GeometryReader { area in
-        let count = grid ? jamColumns(area.size.width, type) : 1
-        let side = max(1, floor((area.size.width - 44 - 12 * CGFloat(count - 1)) / CGFloat(count)))
-        ScrollView {
-          LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .topLeading), count: count),
-                    alignment: .leading, spacing: grid ? 18 : 0) {
-            ForEach(filtered) { item in
-              Button { open(item.jamPage) } label: {
-                row(item, side: side)
-              }
-              .contextMenu { options(item) }
-              .menuOrder(.fixed)
+      if showViews || showSort {
+        Menu {
+          if showSort {
+            Section("Sort By") {
+              Picker(selection: Binding(get: { sort }, set: { value in
+                if category == .tracks { songOrder = value } else { order = value }
+              }), label: EmptyView()) {
+                ForEach(category.sorts, id: \.self) { sort in Text(sort.label).tag(sort) }
+              }.pickerStyle(.inline)
             }
           }
-          .padding(.horizontal, 22)
-          if filtered.isEmpty && footer.complete {
-            RemoteEmpty(title: query.isEmpty ? "No \(category.title) Yet" : "No Results",
-                        symbol: category.symbol, message: query.isEmpty ? "" : "Try a different search.")
+          if showViews {
+            Section("View As") {
+              Picker(selection: Binding(get: { option }, set: { value in
+                view = value
+                homeRequest += 1
+              }), label: EmptyView()) {
+                ForEach(JamLibraryView.choices(width: width), id: \.self) { view in
+                  Label(view.title, systemImage: view.symbol).tag(view)
+                }
+              }.pickerStyle(.inline)
+            }
           }
-          footer
+        } label: {
+          BrowseSymbol(name: "ellipsis", size: 19, color: .jamText)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(.plain)
+        .menuOrder(.fixed)
+        .accessibilityLabel(showSort && showViews ? "Sort and View" : showSort ? "Sort" : "View")
       }
     }
-  }
-
-  private func row(_ item: LibraryItem, side: CGFloat) -> some View {
-    let layout = grid ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
-    return layout {
-      JamLibraryArt(item: item, size: grid ? side : 48)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(item.jamTitle).font(.subheadline.weight(.semibold))
-        if item.pinned || !item.jamByline.isEmpty {
-          HStack(spacing: 4) {
-            if item.pinned { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
-            if !item.jamByline.isEmpty { Text(item.jamByline) }
-          }
-          .font(.footnote).foregroundStyle(Color.jamMuted)
-        }
-      }
-      .lineLimit(type >= .xxxLarge ? 2 : 1)
-      if !grid { Spacer(minLength: 0) }
-    }
-    .padding(.vertical, grid ? 0 : 6)
-    .frame(width: side, alignment: .leading).contentShape(Rectangle())
-  }
-
-  @ViewBuilder private func options(_ item: LibraryItem) -> some View {
-    switch item {
-    case .album(let album, _, _): CollectionActions(collection: .album(album))
-    case .artist(let artist, _, _): CollectionActions(collection: .artist(artist))
-    case .playlist(let playlist, _, _):
-      JamPlayActions(resolve: { api in
-        let detail = try await api.playlist(playlist.id)
-        return JamSelection(tracks: detail.items?.map(\.track) ?? [], context: .playlist(playlist))
-      })
-    case .mix(let mix, _, _):
-      JamPlayActions(resolve: { api in
-        let detail = try await api.mix(mix.id)
-        return JamSelection(tracks: detail.tracks, context: .mix(mix))
-      })
-      if !mix.custom { JamSaveActions(item: .mix(mix)) }
-    case .liked:
-      JamPlayActions(resolve: { try await $0.likedSelection() })
-    }
-    if client.canEditLibrary && category == .items {
-      Button {
-        Task { _ = await client.editLibrary { try await $0.pin(item, pinned: !item.pinned) } }
-      } label: {
-        Label(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin")
-      }
-    }
+    .fixedSize()
+    .jamGlass()
   }
 }
 
 extension LibraryItem {
-  var jamPage: JamPage {
-    switch self {
-    case .album(let album, _, _): .album(album.id)
-    case .artist(let artist, _, _): .artist(artist.id)
-    case .playlist(let list, _, _): .playlist(list.id)
-    case .mix(let mix, _, _): .mix(mix.id)
-    case .liked: .liked
-    }
-  }
-
   var jamTitle: String {
     switch self {
     case .album(let album, _, _): album.title
@@ -331,7 +326,7 @@ extension LibraryItem {
   var jamByline: String {
     switch self {
     case .album(let album, _, _): album.artistCredit
-    case .artist: ""
+    case .artist: pinned ? "Artist" : ""
     case .playlist, .liked: "Playlist"
     case .mix: "Mix"
     }
@@ -341,62 +336,29 @@ extension LibraryItem {
 struct JamLibraryArt: View {
   let item: LibraryItem
   let size: CGFloat
+  @EnvironmentObject private var client: JamClient
+  @Environment(\.jamArtworkPage) private var artwork
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.displayScale) private var scale
 
   var body: some View {
-    Group {
-      switch item {
-      case .album(let album, _, _):
-        JamCover(artwork: album.artwork, size: size > 150 ? 600 : 300, radius: 9)
-          .opacity(album.availability == .none ? 0.5 : 1)
-      case .artist(let artist, _, _):
-        JamCover(artwork: artist.image, size: size > 150 ? 600 : 300, artist: true)
-      case .liked:
-        Color(CollectionCovers.likedTone)
-          .overlay { Image(systemName: "heart.fill").font(.system(size: size * 0.24)).foregroundStyle(.white) }
-      case .playlist(let list, _, _):
-        if list.artworks.count >= 4 {
-          VStack(spacing: 0) {
-            ForEach(0..<2) { row in
-              HStack(spacing: 0) {
-                ForEach(0..<2) { column in
-                  JamCover(artwork: list.artworks[row * 2 + column], radius: 0)
-                    .frame(width: size / 2, height: size / 2)
-                }
-              }
-            }
-          }
-        } else if let first = list.artworks.first {
-          JamCover(artwork: first, size: size > 150 ? 600 : 300, radius: 0)
-        } else { madeCover([]) }
-      case .mix(let mix, _, _):
-        madeCover(mix.artworks)
-      }
-    }
-    .frame(width: size, height: size)
-    .clipShape(RoundedRectangle(cornerRadius: size < 72 ? 6 : 9))
-    .accessibilityHidden(true)
+    Art(art: item.coverArt(api: client.artworkAPI, side: size, scale: scale), size: size, dim: item.jamDim,
+        theme: .jam(dark: scheme == .dark, artwork: artwork, high: contrast == .increased))
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
   }
 
-  private func madeCover(_ covers: [Artwork]) -> some View {
-    let layout = MadeCoverLayout(size: size)
-    let tone = CollectionCovers.artTone(color: covers.first?.color, thumbhash: covers.first?.thumbhash)
-    return Color(tone).overlay {
-      if size >= MadeCoverLayout.nameMinimum {
-        VStack(alignment: .leading, spacing: 0) {
-          Text(item.jamTitle).font(.system(size: layout.font, weight: .bold)).lineLimit(layout.lines)
-            .minimumScaleFactor(0.76).foregroundStyle(.white)
-          Spacer(minLength: 0)
-          HStack(spacing: layout.gap) {
-            ForEach(covers.indices.prefix(CollectionCovers.madeCount), id: \.self) { index in
-              JamCover(artwork: covers[index], radius: layout.tileRadius).frame(width: layout.tile, height: layout.tile)
-            }
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, layout.inset).padding(.top, layout.top).padding(.bottom, layout.inset)
-      } else {
-        Image(systemName: "music.note.list").foregroundStyle(.white)
-      }
+  private struct Art: UIViewRepresentable {
+    let art: CoverArt
+    let size: CGFloat
+    let dim: Bool
+    let theme: ListTheme
+
+    func makeUIView(context: Context) -> CollectionCoverView { CollectionCoverView() }
+    func updateUIView(_ view: CollectionCoverView, context: Context) {
+      view.configure(art, size: size, colors: ListColors(theme), dim: dim)
     }
+    static func dismantleUIView(_ view: CollectionCoverView, coordinator: Void) { view.clear() }
   }
 }

@@ -1,5 +1,4 @@
 #if os(iOS)
-import ExpoModulesCore
 import UIKit
 
 /**
@@ -19,7 +18,7 @@ import UIKit
  * (JavaScript gives it the label, the adjustable role and the actions) and says the time
  * played and remaining as its value, read from the clock when VoiceOver asks.
  */
-class SliderBarView: ExpoView {
+class SliderBarView: PlaybackControlView {
   let slider = BarSlider()
   private lazy var ticker = ClockTicker(view: self, tolerance: 0.1) { [weak self] in
     self?.tick()
@@ -70,8 +69,7 @@ class SliderBarView: ExpoView {
     }
   }
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  override func installControl() {
     isUserInteractionEnabled = false
     slider.isUserInteractionEnabled = false
     slider.isAccessibilityElement = false

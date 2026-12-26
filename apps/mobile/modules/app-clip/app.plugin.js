@@ -38,7 +38,28 @@ function appDomains(existing, domains) {
 function compilationConditions(existing = '$(inherited)') {
   const parts = (Array.isArray(existing) ? existing : [existing])
     .flatMap(value => String(value).replace(/^"|"$/g, '').split(/\s+/)).filter(Boolean);
-  return `"${[...new Set([...parts, 'SQUIRMY_APP_CLIP'])].join(' ')}"`;
+  return `"${[...new Set([...parts, 'SQUIRMY_APP_CLIP', 'SQUIRMY_GUEST_UI'])].join(' ')}"`;
+}
+
+// Compile only the phone's native renderers. Their Expo adapters, account image
+// cache and audio engine belong to the signed-in app's pods, never to a guest.
+function guestSources(projectRoot) {
+  const swiftFiles = source => fs.readdirSync(path.resolve(projectRoot, source))
+    .filter(file => file.endsWith('.swift')).sort().map(file => `${source}/${file}`);
+  const kit = '../watch/SquirmyKit/Sources/SquirmyKit';
+  return [
+    ...swiftFiles('../clip/Remote'), ...swiftFiles('../clip/Views'),
+    ...[
+      'BrowseCells', 'BrowseCovers', 'BrowseFields', 'BrowseMetrics', 'BrowseModels',
+      'Cells', 'ListArtwork', 'ListMetrics', 'ListModels', 'ListMoves', 'ListRegistry',
+      'ListSlots', 'ListView', 'Marks', 'Menus', 'PinnedListLayout', 'SongRow',
+    ].map(file => `modules/lists/ios/${file}.swift`),
+    'modules/audio-engine/core/Sources/SquirmyAudioCore/PlayingBarsMotion.swift',
+    'modules/audio-engine/ios/PlayingBarsLayerView.swift',
+    ...['PlaybackClock', 'SliderBarView', 'LyricBreaks'].map(file => `modules/now-playing/ios/${file}.swift`),
+    ...swiftFiles(`${kit}/Models`), ...swiftFiles(`${kit}/Color`),
+    ...['Session/Reducer', 'Session/Sleep', 'Support/Format'].map(file => `${kit}/${file}.swift`),
+  ];
 }
 
 // The full layered icon is several megabytes. Reuse its single-size rendition
@@ -120,27 +141,16 @@ module.exports = (config, options = {}) => {
         SKIP_INSTALL: 'YES',
         SUPPORTS_MACCATALYST: 'NO',
         SWIFT_VERSION: '5.0',
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: debug ? '$(inherited) DEBUG' : '$(inherited)',
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: debug ? '$(inherited) DEBUG SQUIRMY_GUEST_UI' : '$(inherited) SQUIRMY_GUEST_UI',
         SWIFT_OPTIMIZATION_LEVEL: debug ? '-Onone' : '-Osize',
         SWIFT_COMPILATION_MODE: debug ? 'singlefile' : 'wholemodule',
         ...(parent.DEVELOPMENT_TEAM ? { DEVELOPMENT_TEAM: parent.DEVELOPMENT_TEAM } : {}),
       };
     }
 
-    // Both targets compile the very same SwiftUI and guest-only client. From SquirmyKit
-    // take the shared model, colours and session math, leaving out its player and account.
+    // The installed overlay and the Clip use the same client, host views and native UI.
     const relative = file => path.relative(folder, path.resolve(projectRoot, file));
-    const swiftFiles = source => fs.readdirSync(path.resolve(projectRoot, source))
-      .filter(file => file.endsWith('.swift')).sort().map(file => relative(`${source}/${file}`));
-    const kit = '../watch/SquirmyKit/Sources/SquirmyKit';
-    const shared = [
-      ...swiftFiles('../clip/Remote'), ...swiftFiles('../clip/Views'),
-      // The phone's move rules and bar motion are independent of Expo and audio playback.
-      relative('modules/lists/ios/ListMoves.swift'),
-      relative('modules/audio-engine/core/Sources/SquirmyAudioCore/PlayingBarsMotion.swift'),
-      ...swiftFiles(`${kit}/Models`), ...swiftFiles(`${kit}/Color`),
-      ...['Session/Reducer', 'Session/Sleep', 'Support/Format'].map(file => relative(`${kit}/${file}.swift`)),
-    ];
+    const shared = guestSources(projectRoot).map(relative);
     const clip = [...shared, relative('../clip/ClipApp.swift'), relative('../clip/PrivacyInfo.xcprivacy'), 'Clip.xcassets'];
     const installed = [...shared, relative('modules/app-clip/InstalledRemote.swift')];
     const files = addGroup(project, name, [...clip, ...installed, 'Info.plist', 'Clip.entitlements']);
@@ -160,3 +170,4 @@ module.exports.clipDomains = clipDomains;
 module.exports.clipEntitlements = clipEntitlements;
 module.exports.appDomains = appDomains;
 module.exports.compilationConditions = compilationConditions;
+module.exports.guestSources = guestSources;

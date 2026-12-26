@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum JamPlayerPage { case cover, lyrics, queue }
 
@@ -8,26 +9,39 @@ struct JamTransport: View {
   let page: JamPlayerPage
   let show: (JamPlayerPage) -> Void
   let session: () -> Void
+  var tabletWidth: CGFloat? = nil
+  var onTouch: () -> Void = {}
   @EnvironmentObject private var client: JamClient
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  private static func playSize(_ layout: JamPlayerLayout) -> CGFloat {
+    layout.large ? 80 : layout.compact ? 56 : 66
+  }
+
+  // Keep the same time row even though the guest receives no private stream format.
+  // In the player its 44 pt button ends 14 pt below the format badge.
+  private static let timeRow: CGFloat = 8 + 44
+  static func height(_ layout: JamPlayerLayout) -> CGFloat {
+    let buttons = max(0, layout.buttonsTop - 14) + playSize(layout) + layout.buttonsBottom
+    return 28 + timeRow + buttons + 28 + layout.footerTop + 56 + (layout.compact ? 4 : 14)
+  }
 
   var body: some View {
     let entry = live.state.current
-    let running = live.state.playing && !live.state.stalled
-    let primary: CGFloat = layout.large ? 80 : layout.compact ? 56 : 66
+    let now = Date()
+    let clock = PlaybackClock(positionMs: client.position(at: now), at: now.timeIntervalSince1970 * 1000,
+                              rate: live.state.playing && !live.state.stalled ? live.state.rate : 0,
+                              durationMs: Double(entry?.durationMs ?? 0))
+    let primary = Self.playSize(layout)
     let skip: CGFloat = layout.large ? 34 : 27
     VStack(spacing: 0) {
-      JamProgressSlider(
-        version: live.version,
-        running: running,
-        rate: live.state.rate,
-        maximum: Double(entry?.durationMs ?? 0),
-        large: layout.large,
-        position: { client.position(at: $0) }
-      ) { time in
+      JamSlider(clock: clock, large: layout.large, label: "Playback position", onTouch: onTouch) { time in
         if let entry { client.seek(time, ifEntryId: entry.id) }
       }
       .id(entry?.id)
-      .disabled(!client.connected || entry == nil)
+      .frame(height: 36 + Self.timeRow)
+      .padding(.top, -8)
+      .disabled(!client.connected || clock.durationMs <= 0)
       HStack(spacing: 0) {
         Spacer(minLength: 0)
         skipButton("Previous track", "backward.fill", size: skip, action: .previous())
@@ -37,43 +51,54 @@ struct JamTransport: View {
         skipButton("Next track", "forward.fill", size: skip, action: .next)
         Spacer(minLength: 0)
       }
-      .padding(.top, layout.buttonsTop)
+      .padding(.top, max(0, layout.buttonsTop - 14))
       .padding(.bottom, layout.buttonsBottom)
       .disabled(!client.connected || (entry == nil && !live.canPlayQueue))
       HStack(spacing: 0) {
-        Image(systemName: "speaker.fill").font(.system(size: layout.large ? 16 : 13))
+        Image(systemName: "speaker.fill").accessibilityHidden(true).font(.system(size: layout.large ? 16 : 13))
           .frame(width: layout.large ? 16 : 13).padding(.leading, -2).padding(.trailing, 10)
           .accessibilityHidden(true)
-        JamSlider(value: live.volume, maximum: 1, label: "Volume, \(live.deviceName ?? "No playback device")") {
+        JamSlider(volume: live.volume, label: "Volume, \(live.deviceName ?? "No playback device")", onTouch: onTouch) {
           client.volume($0, ifOutputId: live.outputId)
         }
-        .id(live.outputId)
+        .id(live.outputId ?? live.deviceName)
+        .frame(height: 44)
+        .padding(.vertical, -8)
         .disabled(live.deviceName == nil || !client.connected)
-        Image(systemName: "speaker.wave.3.fill").font(.system(size: layout.large ? 16 : 12))
+        Image(systemName: "speaker.wave.3.fill").font(.system(size: layout.large ? 12 : 9))
           .frame(width: layout.large ? 19 : 15).padding(.leading, 11).padding(.trailing, -1)
           .accessibilityHidden(true)
       }
-      .foregroundStyle(.white.opacity(0.75))
+      .foregroundStyle(muted)
       GeometryReader { footerSize in
-        let side = footerSize.size.width / 3.4
+        // Centre the two page switches on Previous and Next, including on iPad.
+        let side = max(44, (footerSize.size.width - primary - 88) / 4 + 44)
         HStack(alignment: .top, spacing: 0) {
           footer(.lyrics, symbol: "quote.bubble", name: "lyrics")
             .disabled(entry == nil)
-            .frame(width: side)
-          Button(action: session) {
-            VStack(spacing: 4) {
-              Image(systemName: live.outputSymbol).font(.system(size: 21))
-              Text(live.deviceName ?? "No playback device")
-                .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
+            .frame(width: side, alignment: .trailing)
+          VStack(spacing: 5) {
+            Image(systemName: live.outputSymbol).font(.system(size: layout.large ? 25 : 21))
+            Text(live.deviceName ?? "No playback device")
+              .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
           }
-          .frame(height: 44)
+          .frame(maxWidth: .infinity, minHeight: 44)
+          .contentShape(Rectangle())
+          .onTapGesture {
+            UISelectionFeedbackGenerator().selectionChanged()
+            session()
+          }
+          .onLongPressGesture(minimumDuration: 0.4) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            session()
+          }
+          .accessibilityElement(children: .ignore)
+          .accessibilityAddTraits(.isButton)
           .accessibilityLabel("Playback device: \(live.deviceName ?? "None")")
           .accessibilityHint("Listening with \(live.hostName). Shows people and session options.")
+          .accessibilityAction { session() }
           footer(.queue, symbol: "list.bullet", name: "queue")
-            .frame(width: side)
+            .frame(width: side, alignment: .leading)
         }
       }
       .frame(height: 56)
@@ -82,11 +107,13 @@ struct JamTransport: View {
     }
     .buttonStyle(.plain)
     .foregroundStyle(.white)
-    .padding(.horizontal, layout.tablet ? 24 : 32)
+    .padding(.horizontal, tabletWidth == nil ? 32 : 24)
     .padding(.top, layout.compact ? 2 : 8)
     .padding(.bottom, layout.compact ? 2 : 6)
-    .frame(maxWidth: layout.tablet ? .infinity : 500)
+    .frame(maxWidth: tabletWidth ?? 500)
   }
+
+  private var muted: Color { .white.opacity(contrast == .increased ? 0.88 : 0.75) }
 
   private func skipButton(_ name: String, _ icon: String, size: CGFloat, action: SessionCommand) -> some View {
     Button {
@@ -103,15 +130,14 @@ struct JamTransport: View {
     let active = page == target
     return Button { show(target) } label: {
       Image(systemName: symbol)
-        .font(.system(size: layout.large ? 26 : 22))
-        .foregroundStyle(active ? Color.black : .white.opacity(0.75))
+        .font(.system(size: (layout.large ? 26 : 22) * (active ? 0.82 : 1)))
+        .foregroundStyle(active ? Color.black : muted)
         .frame(width: 36, height: 36)
-        .background(active ? Color.white.opacity(0.75) : .clear, in: Circle())
+        .background(active ? muted : .clear, in: Circle())
         .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .accessibilityLabel(active ? "Hide \(name)" : "Show \(name)")
     .accessibilityAddTraits(active ? .isSelected : [])
-    .frame(maxWidth: .infinity)
   }
 }
 
@@ -120,17 +146,20 @@ struct JamPlayButton: View {
   let size: CGFloat
   let width: CGFloat
   @EnvironmentObject private var client: JamClient
+  @State private var loading: String?
 
   var body: some View {
     let playing = live.state.playing
-    let busy = live.state.stalled || live.state.current?.state == .preparing
+    let waiting = playing && (live.state.stalled || live.state.current?.state == .preparing)
+      ? live.state.current?.id : nil
+    let busy = waiting != nil && loading == waiting
     Button {
       UISelectionFeedbackGenerator().selectionChanged()
       client.send(playing ? .pause : .play())
     } label: {
       ZStack {
         if busy {
-          ProgressView().controlSize(size > 30 ? .large : .regular)
+          ProgressView().controlSize(size >= 32 ? .large : .regular)
         } else {
           Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: size))
         }
@@ -138,250 +167,237 @@ struct JamPlayButton: View {
       .frame(width: width, height: width)
       .contentShape(Rectangle())
     }
-    .accessibilityLabel(playing ? "Pause" : "Play")
-    .accessibilityValue(busy ? "Loading" : "")
+    .accessibilityLabel(busy ? "Loading. Pause" : playing ? "Pause" : "Play")
     .disabled(!client.connected)
-  }
-}
-
-/// Isolates the 8 Hz progress fill from the 1 Hz time labels so elapsed/remaining
-/// text does not format and re-layout at the bar's animation cadence.
-private struct JamProgressSlider: View {
-  let version: Int
-  let running: Bool
-  let rate: Double
-  let maximum: Double
-  let large: Bool
-  let position: (Date) -> Double
-  let commit: (Double) -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-  @Environment(\.layoutDirection) private var direction
-  @GestureState private var active = false
-  @State private var start: Double?
-  @State private var point: JamScrub?
-  @State private var landing: Double?
-
-  private var overrideMs: Double? {
-    point.map { $0.fraction * maximum } ?? landing
-  }
-
-  private func clamped(_ ms: Double) -> Double {
-    min(max(0, ms), max(0, maximum))
-  }
-
-  private func liveFraction(at date: Date) -> Double {
-    guard maximum > 0 else { return 0 }
-    return clamped(overrideMs ?? position(date)) / maximum
-  }
-
-  var body: some View {
-    let rtl = direction == .rightToLeft
-    let stretch = (point?.stretch ?? 0) * (rtl ? -1 : 1)
-    let tickRunning = running && overrideMs == nil
-    let labelInterval = 1.0 / max(0.5, rate)
-    VStack(spacing: -1) {
-      GeometryReader { geometry in
-        let width = geometry.size.width
-        let length = width + abs(stretch)
-        Group {
-          if tickRunning {
-            TimelineView(.animation(minimumInterval: 1 / 8)) { tick in
-              track(length: length, fraction: liveFraction(at: tick.date))
-            }
-          } else {
-            track(length: length, fraction: liveFraction(at: Date()))
-          }
-        }
-        .frame(width: length, height: active ? 10 : 6)
-        .offset(x: rtl ? max(0, -stretch) : min(0, stretch))
-        .frame(width: width, height: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-          .updating($active) { _, state, _ in state = true }
-          .onChanged { gesture in
-            guard maximum > 0 else { return }
-            let current = liveFraction(at: Date())
-            let origin = start ?? current
-            start = origin
-            let next = JamScrub(start: origin, translation: gesture.translation.width, width: width, rtl: rtl)
-            if (next.fraction == 0 && current > 0) || (next.fraction == 1 && current < 1) {
-              UISelectionFeedbackGenerator().selectionChanged()
-            }
-            point = next
-          }
-          .onEnded { _ in
-            if let point { submit(point.fraction * maximum) }
-            release()
-          })
-      }
-      .frame(height: 44)
-      .padding(.vertical, -8)
-      Group {
-        if tickRunning {
-          TimelineView(.periodic(from: .now, by: labelInterval)) { tick in
-            timeLabels(shown: clamped(position(tick.date)))
-          }
-        } else {
-          timeLabels(shown: clamped(overrideMs ?? position(Date())))
-        }
-      }
-      .font((large ? Font.subheadline : .caption).monospacedDigit().weight(.semibold))
-      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-      .lineLimit(1)
-      .foregroundStyle(.white.opacity(active ? 1 : 0.58))
-      .padding(.horizontal, 1)
-      .allowsHitTesting(false)
-    }
-    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
-    .onChange(of: active) { dragging in if !dragging { release() } }
-    .onChange(of: version) { _ in
-      if let landing, abs(position(Date()) - landing) < 1_500 { self.landing = nil }
-    }
-    .task(id: landing) {
-      guard landing != nil else { return }
-      try? await Task.sleep(for: .milliseconds(2500))
-      if !Task.isCancelled { landing = nil }
-    }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel("Playback Position")
-    .modifier(JamAccessibilityTime(active: voiceOver && tickRunning, interval: labelInterval) { date in
-      formatDuration(clamped(overrideMs ?? position(date)))
-    })
-    .accessibilityAdjustableAction { adjustment in
-      let current = clamped(overrideMs ?? position(Date()))
-      submit(min(max(0, current + (adjustment == .increment ? 10_000 : -10_000)), maximum))
-    }
-    .disabled(maximum <= 0)
-  }
-
-  private func track(length: CGFloat, fraction: Double) -> some View {
-    Capsule()
-      .fill(Color.white.opacity(0.36))
-      .overlay(alignment: .leading) {
-        Rectangle().fill(Color.white).frame(width: length * fraction)
-      }
-      .clipShape(Capsule())
-  }
-
-  private func timeLabels(shown: Double) -> some View {
-    HStack {
-      Text(formatDuration(shown))
-        .scaleEffect(active && !reduceMotion ? 1.12 : 1, anchor: .topLeading)
-      Spacer()
-      if maximum > 0 {
-        Text(formatRemaining(positionMs: shown, durationMs: maximum))
-          .scaleEffect(active && !reduceMotion ? 1.12 : 1, anchor: .topTrailing)
-      }
-    }
-  }
-
-  private func submit(_ next: Double) {
-    landing = next
-    commit(next)
-  }
-
-  private func release() {
-    start = nil
-    point = nil
-  }
-}
-
-private struct JamAccessibilityTime: ViewModifier {
-  let active: Bool
-  let interval: Double
-  let text: (Date) -> String
-
-  func body(content: Content) -> some View {
-    if active {
-      TimelineView(.periodic(from: .now, by: interval)) { tick in
-        content.accessibilityValue(text(tick.date))
-      }
-    } else {
-      content.accessibilityValue(text(Date()))
+    .task(id: waiting) {
+      // Avoid flashing a spinner during a normal start or brief stall (loading.ts).
+      loading = nil
+      guard let waiting else { return }
+      try? await Task.sleep(for: .seconds(6))
+      if !Task.isCancelled { loading = waiting }
     }
   }
 }
 
-/// The 44pt interaction target takes 28pt in the layout, like TransportSlider.
-/// A drag sends one command on release, with a short optimistic hold until
-/// the host acknowledges the new volume.
-private struct JamSlider: View {
-  let value: Double
-  let maximum: Double
+private struct JamSlider: UIViewRepresentable {
+  var clock: PlaybackClock?
+  var large = false
+  var volume: Double?
   let label: String
+  let onTouch: () -> Void
   let commit: (Double) -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.layoutDirection) private var direction
-  @GestureState private var active = false
-  @State private var start: Double?
-  @State private var point: JamScrub?
-  @State private var landing: Double?
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.dynamicTypeSize) private var type
 
-  var body: some View {
-    let held = point.map { $0.fraction * maximum } ?? landing ?? value
-    let shown = min(max(0, held), max(0, maximum))
-    let fraction = maximum > 0 ? shown / maximum : 0
-    let rtl = direction == .rightToLeft
-    let stretch = (point?.stretch ?? 0) * (rtl ? -1 : 1)
-    GeometryReader { geometry in
-      let width = geometry.size.width
-      let length = width + abs(stretch)
-      Capsule()
-        .fill(Color.white.opacity(0.36))
-        .overlay(alignment: .leading) {
-          Rectangle().fill(Color.white).frame(width: length * fraction)
-        }
-        .clipShape(Capsule())
-        .frame(width: length, height: active ? 10 : 6)
-        .offset(x: rtl ? max(0, -stretch) : min(0, stretch))
-        .frame(width: width, height: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-          .updating($active) { _, state, _ in state = true }
-          .onChanged { gesture in
-            guard maximum > 0 else { return }
-            let origin = start ?? fraction
-            start = origin
-            let next = JamScrub(start: origin, translation: gesture.translation.width, width: width, rtl: rtl)
-            if (next.fraction == 0 && fraction > 0) || (next.fraction == 1 && fraction < 1) {
-              UISelectionFeedbackGenerator().selectionChanged()
-            }
-            point = next
-          }
-          .onEnded { _ in
-            if let point { submit(point.fraction * maximum) }
-            release()
-          })
+  func makeUIView(context: Context) -> JamSliderControl {
+    JamSliderControl(scrubber: clock != nil)
+  }
+
+  func updateUIView(_ view: JamSliderControl, context: Context) {
+    let high = contrast == .increased
+    let scale = LyricBreaks.fontScale(for: UIContentSizeCategory(type))
+    view.isEnabled = enabled
+    view.accessibilityLabel = label
+    view.commit = commit
+    view.onTouch = onTouch
+    view.update(clock: clock, volume: volume, highContrast: high, fontSize: (large ? 15 : 12) * min(1.6, scale))
+  }
+}
+
+/// One 44 pt touch surface for either slider. UIKit keeps gestures and the
+/// ticking clock off the SwiftUI render path. Only volume streams during a
+/// drag. A seek is committed exactly once, on release.
+private final class JamSliderControl: UIControl, UIGestureRecognizerDelegate {
+  private let bar = SliderBarView()
+  private let times: ScrubberTimesView?
+  private var clock: PlaybackClock?
+  private var volume = 0.0
+  private var touchOrigin: CGPoint = .zero
+  private var drag: JamSliderDrag?
+  private var landing: Double?
+  private var timeout: Task<Void, Never>?
+  private var volumeWindow: Task<Void, Never>?
+  private var lastVolume: Double?
+  var commit: (Double) -> Void = { _ in }
+  var onTouch: () -> Void = {}
+
+  init(scrubber: Bool) {
+    times = scrubber ? ScrubberTimesView() : nil
+    super.init(frame: .zero)
+    isAccessibilityElement = true
+    accessibilityTraits = .adjustable
+    // SwiftUI's simultaneous sheet drag cancels raw UIControl tracking as
+    // soon as it recognises a pan. Participate as a recognizer too, so the
+    // slider keeps the entire horizontal gesture, including its release.
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+    pan.maximumNumberOfTouches = 1
+    pan.delegate = self
+    addGestureRecognizer(pan)
+    bar.tint = .white
+    addSubview(bar)
+    if let times {
+      times.activeColor = .white
+      addSubview(times)
     }
-    .frame(height: 44)
-    .padding(.vertical, -8)
-    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
-    .onChange(of: active) { dragging in if !dragging { release() } }
-    .onChange(of: value) { next in
-      if let landing, abs(next - landing) < 0.01 { self.landing = nil }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    bar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 44)
+    times?.frame = CGRect(x: 1, y: 36, width: max(0, bounds.width - 2), height: 52)
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    bar.frame.contains(point)
+  }
+
+  func update(clock: PlaybackClock?, volume: Double?, highContrast: Bool, fontSize: CGFloat) {
+    // Match clock.ts. Heart, queue and presence updates must not restart two
+    // timers when they report the same clock with a little network jitter.
+    if let clock, self.clock?.rate != clock.rate || self.clock?.durationMs != clock.durationMs
+      || abs((self.clock?.position(at: clock.at) ?? 0) - clock.positionMs) > 100 {
+      self.clock = clock
     }
-    .task(id: landing) {
-      guard landing != nil else { return }
+    self.volume = volume ?? 0
+    bar.trackTint = UIColor.white.withAlphaComponent(highContrast ? 0.50 : 0.36)
+    times?.fontSize = fontSize
+    times?.color = UIColor.white.withAlphaComponent(highContrast ? 0.76 : 0.58)
+    if !isEnabled {
+      drag = nil
+      volumeWindow?.cancel()
+      volumeWindow = nil
+    }
+    if let landing, landed(landing) || !isEnabled {
+      timeout?.cancel()
+      self.landing = nil
+    }
+    display()
+  }
+
+  private var current: Double { clock?.position() ?? volume }
+  private var maximum: Double { clock?.durationMs ?? 1 }
+  private var shown: Double { drag?.value ?? landing ?? current }
+
+  private func landed(_ value: Double) -> Bool {
+    abs(current - value) <= (clock == nil ? 0.01 : 1500)
+  }
+
+  private func display() {
+    let point = drag?.point
+    let active = point != nil
+    bar.active = active
+    times?.active = active
+    bar.stretch = point?.stretch ?? 0
+    if let clock {
+      // The bar follows every movement. The two labels only need a new
+      // clock when the elapsed or remaining second changes (scrubStep).
+      bar.held = drag?.value.map { Float(min(1, $0 / maximum)) }
+      if active, let previous = times?.clock, !previous.moving, previous.durationMs == maximum,
+         floor(previous.positionMs / 1000) == floor(shown / 1000),
+         ceil((maximum - previous.positionMs) / 1000) == ceil((maximum - shown) / 1000) { return }
+      let frozen = active || landing != nil
+      let displayed = frozen ? PlaybackClock(positionMs: shown, at: 0, rate: 0, durationMs: maximum) : clock
+      bar.clock = displayed
+      times?.clock = displayed
+    } else {
+      bar.value = Float(shown)
+    }
+  }
+
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard isEnabled, maximum > 0 else { return false }
+    touchOrigin = touch.location(in: nil)
+    return true
+  }
+
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                         shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+  @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    switch pan.state {
+    case .began:
+      drag = JamSliderDrag(at: touchOrigin)
+      lastVolume = nil
+      fallthrough
+    case .changed, .ended:
+      guard var drag, isEnabled, maximum > 0 else { return }
+      let starting = drag.point == nil
+      guard drag.move(to: pan.location(in: nil), fraction: shown / maximum, maximum: maximum, width: bounds.width,
+                      rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft) else {
+        finish(cancelled: true)
+        return
+      }
+      self.drag = drag
+      if drag.point != nil {
+        if starting { onTouch() }
+        if drag.reachedEnd { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        display()
+        if clock == nil, pan.state != .ended { previewVolume() }
+      }
+      if pan.state == .ended { finish(cancelled: false) }
+    case .cancelled, .failed: finish(cancelled: true)
+    default: break
+    }
+  }
+
+  // Include the last movement when the finger stops moving but stays down.
+  private func previewVolume() {
+    guard volumeWindow == nil, let value = drag?.value, lastVolume != value else { return }
+    lastVolume = value
+    commit(value)
+    volumeWindow = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(150))
+      guard let self, !Task.isCancelled else { return }
+      self.volumeWindow = nil
+      self.previewVolume()
+    }
+  }
+
+  private func finish(cancelled: Bool) {
+    let value = cancelled ? nil : drag?.value
+    drag = nil
+    volumeWindow?.cancel()
+    volumeWindow = nil
+    if let value, isEnabled {
+      submit(value, sent: lastVolume == value)
+    } else {
+      display()
+    }
+  }
+
+  private func submit(_ value: Double, sent: Bool = false) {
+    guard isEnabled, maximum > 0 else { return }
+    timeout?.cancel()
+    if !sent { commit(value) }
+    // Keep both labels and bar still until the host echoes the command. A
+    // refused command always gives the controls back to the live session.
+    landing = landed(value) ? nil : value
+    display()
+    guard landing != nil else { return }
+    timeout = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(2500))
-      if !Task.isCancelled { landing = nil }
+      guard let self, !Task.isCancelled else { return }
+      self.landing = nil
+      self.display()
     }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(label)
-    .accessibilityValue(shown.formatted(.percent.precision(.fractionLength(0))))
-    .accessibilityAdjustableAction { adjustment in
-      submit(min(max(0, shown + (adjustment == .increment ? 0.1 : -0.1)), maximum))
-    }
-    .disabled(maximum <= 0)
   }
 
-  private func submit(_ next: Double) {
-    landing = next
-    commit(next)
+  override var accessibilityValue: String? {
+    get { clock != nil ? bar.accessibilityValue : shown.formatted(.percent.precision(.fractionLength(0))) }
+    set { super.accessibilityValue = newValue }
   }
 
-  private func release() {
-    start = nil
-    point = nil
+  override func accessibilityIncrement() {
+    onTouch()
+    submit(min(maximum, shown + (clock == nil ? 0.1 : 10_000)))
+  }
+
+  override func accessibilityDecrement() {
+    onTouch()
+    submit(max(0, shown - (clock == nil ? 0.1 : 10_000)))
   }
 }

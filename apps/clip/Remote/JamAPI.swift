@@ -170,6 +170,39 @@ struct JamSnapshot: Decodable, Sendable {
     guard let queue else { return false }
     return visibleLists.contains { $0.entries(in: queue).contains(where: \.isPlayable) }
   }
+
+  func currentEntry(for trackID: String) -> QueueEntry? {
+    guard let entry = state.current, entry.isPlayable, entry.trackId == trackID else { return nil }
+    return entry
+  }
+
+  /// A repeated recording can have a different position in each section.
+  /// Resolve the entry again when a menu action fires after a host update.
+  func upcoming(_ id: String) -> JamUpcomingEntry? {
+    guard let queue else { return nil }
+    for list in visibleLists {
+      let entries = list.entries(in: queue)
+      if let index = entries.firstIndex(where: { $0.id == id }) {
+        return JamUpcomingEntry(entry: entries[index], list: list, index: index, count: entries.count)
+      }
+    }
+    return nil
+  }
+}
+
+struct JamUpcomingEntry {
+  let entry: QueueEntry
+  let list: UpcomingList
+  let index: Int
+  let count: Int
+
+  var canPromote: Bool { list != .manual || index > 0 }
+  var canAppend: Bool { list != .manual || index + 1 < count }
+
+  // Entry IDs are playable before the title, album and artwork load.
+  func canPlay(_ summary: TrackSummary?) -> Bool {
+    entry.isPlayable && summary?.playableInJam != false
+  }
 }
 
 struct JamJoined: Decodable, Sendable {

@@ -220,7 +220,40 @@ final class CellReuseTests: XCTestCase {
       let song = try XCTUnwrap(cell.contentView.descendants(of: PressArea.self).first)
       XCTAssertEqual(button.frame.size, CGSize(width: 44, height: 44))
       XCTAssertEqual(button.frame.minX, song.frame.maxX)
-      XCTAssertEqual(button.frame.maxX, cell.contentView.bounds.width)
+      // Leave the phone's 10 pt gap beside a reorder handle, and no gap in history.
+      XCTAssertEqual(cell.contentView.bounds.width - button.frame.maxX, reorders ? 10 : 0)
+    }
+  }
+
+  func testAReadOnlyHeartStillShowsItsStateAndCanBeReusedForAnEditableLibrary() throws {
+    let queue = QueueRowCell(frame: frame)
+    let playing = NowPlayingCell(frame: frame)
+    let song = SongRowCell(frame: frame)
+    for disabled in [true, false] {
+      // Older phone snapshots omit the optional flag, including after a view-only row was shown.
+      var spec: [String: Any] = ["icon": "heart.fill", "label": "Saved", "selected": true]
+      if disabled { spec["disabled"] = true }
+      let data = try JSONSerialization.data(withJSONObject: ["title": "Song", "label": "Play", "heart": spec])
+      let track = try JSONDecoder().decode(SongContent.self, from: data)
+      let heart = try XCTUnwrap(track.heart)
+      queue.configure(id: "a", content: ItemContent(kind: "queue", heart: heart), colors: colors, reorders: true, category: .large)
+      playing.configure(id: "b", content: ItemContent(kind: "nowPlaying", heart: heart), colors: colors, category: .large)
+      song.configure(id: "c", content: ItemContent(kind: "song", song: track), colors: colors, reorders: false,
+                     category: .large, covered: false, separatorTrailing: 0, swipes: [])
+      for cell in [queue, playing, song] as [UICollectionViewCell] {
+        cell.layoutIfNeeded()
+        let control = try XCTUnwrap(cell.contentView.descendants(of: UIControl.self).first { $0.accessibilityLabel == "Saved" })
+        XCTAssertFalse(control.isHidden)
+        XCTAssertTrue(control.accessibilityTraits.contains(.selected))
+        XCTAssertEqual(control.accessibilityTraits.contains(.notEnabled), disabled)
+        XCTAssertEqual(control.isEnabled, !disabled)
+        if let icon = control as? IconControl {
+          var taps = 0
+          icon.onTap = { taps += 1 }
+          XCTAssertEqual(icon.accessibilityActivate(), !disabled)
+          XCTAssertEqual(taps, disabled ? 0 : 1)
+        }
+      }
     }
   }
 
@@ -258,7 +291,7 @@ final class CellReuseTests: XCTestCase {
       XCTAssertEqual(action.bounds.height, 44)
       XCTAssertTrue(cell.contentView.bounds.contains(action.frame))
       let title = try XCTUnwrap(cell.contentView.subviews.first { $0.accessibilityTraits.contains(.header) })
-      XCTAssertEqual(title.frame.minY, 26)
+      XCTAssertEqual(title.frame.minY, 26, accuracy: 0.001)
       XCTAssertFalse(title.frame.intersects(action.frame))
     }
   }

@@ -377,6 +377,7 @@ public struct LyricLine: Codable, Sendable, Hashable {
   public var text: String
   public var words: [LyricWord]?
   public var translation: String?
+  public var romanized: String?
 }
 
 public struct Lyrics: Codable, Sendable, Hashable {

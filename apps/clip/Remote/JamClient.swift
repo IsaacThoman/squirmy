@@ -392,15 +392,35 @@ final class JamClient: ObservableObject {
     if live?.state.current?.id == ifEntryId { send(.seek(positionMs: value)) }
   }
 
+  /// Both requests must still target the tapped song, even if another
+  /// participant changes the queue between the seek and the resume.
+  func playCurrent(_ entry: QueueEntry, restart: Bool) {
+    guard let state = live?.state, state.current?.id == entry.id, state.current?.isPlayable == true else { return }
+    if restart { seek(0, ifEntryId: entry.id) }
+    if !state.playing { submit(SessionCommand.play(), ifEntryId: entry.id) }
+  }
+
   func move(_ entry: QueueEntry, to list: UpcomingList, index: Int) {
     submit(QueueMove(entryId: entry.id, toIndex: max(0, index), toList: list), undoable: true, feedback: "Moved in Queue")
   }
 
-  func queue(_ entry: QueueEntry, in list: UpcomingList, placement: EnqueuePlacement) {
-    if list == .manual {
-      move(entry, to: .manual, index: placement == .next ? 0 : max(0, (live?.queue?.manual.count ?? 1) - 1))
-    } else if let track = summary(entry), track.playableInJam {
-      send(.enqueue(tracks: [.init(track: track)], placement: placement))
+  /// Home and Queue use the same semantics as runQueuedEntry in the phone.
+  /// Play Next moves the entry. Only Add to Queue from a different list
+  /// leaves a copy at its original position.
+  func queue(_ id: String, placement: EnqueuePlacement) {
+    guard let row = live?.upcoming(id), row.canPlay(summary(row.entry)) else { return }
+    switch placement {
+    case .next:
+      if row.canPromote { move(row.entry, to: .manual, index: 0) }
+    case .last:
+      guard row.canAppend else { return }
+      if row.list == .manual {
+        move(row.entry, to: .manual, index: row.count - 1)
+      } else {
+        let entry = row.entry
+        let seed = QueueSeed(trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs, state: entry.state)
+        send(.enqueue(tracks: [seed], placement: .last))
+      }
     }
   }
 

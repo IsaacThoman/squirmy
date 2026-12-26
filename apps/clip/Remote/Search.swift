@@ -22,13 +22,26 @@ enum JamResult: Identifiable, Sendable, Hashable {
   case track(TrackSummary, String? = nil)
   case album(AlbumSummary)
   case artist(ArtistSummary)
+  /// Playlists and saved mixes come from the shared Library, not the catalog.
+  case collection(LibraryItem)
 
   var id: String {
     switch self {
     case .track(let song, _): "track:\(song.id)"
     case .album(let album): "album:\(album.id)"
     case .artist(let artist): "artist:\(artist.id)"
+    case .collection(let item): item.id
     }
+  }
+
+  var isCollection: Bool {
+    if case .collection = self { return true }
+    return false
+  }
+
+  var needsSummary: Bool {
+    if case .collection(.liked) = self { return false }
+    return isCollection
   }
 
   /// Match the playable-result weighting in client-core's mergeSearch.
@@ -36,8 +49,45 @@ enum JamResult: Identifiable, Sendable, Hashable {
     switch self {
     case .track(let song, _): song.playableInJam ? 1 : 0.7
     case .album(let album): album.availability == .none ? 0.7 : 1
-    case .artist: 1
+    case .artist, .collection: 1
     }
+  }
+}
+
+/// Search and Recently Viewed share one read of the host's collections.
+/// A previous revision is never a source of live actions, even on failure.
+enum JamSearchIndex {
+  case pending
+  case ready(JamSearchLibrary)
+  case failed(revision: Int)
+
+  func current(at revision: Int) -> JamSearchLibrary? {
+    guard case .ready(let index) = self, index.revision == revision else { return nil }
+    return index
+  }
+
+  func canRetry(at revision: Int) -> Bool {
+    guard case .failed(let failed) = self else { return false }
+    return failed == revision
+  }
+
+  /// Only use this after a successful, complete read. When a playlist or
+  /// mix is missing it was deleted or is no longer shared with this guest.
+  static func refreshed(_ recent: [JamResult], from index: JamSearchLibrary) -> [JamResult] {
+    let ids = Set(recent.filter(\.needsSummary).map(\.id))
+    guard !ids.isEmpty else { return recent }
+    let summaries = Dictionary(index.items.lazy.filter { ids.contains($0.id) }.map { ($0.id, $0) },
+                               uniquingKeysWith: { first, _ in first })
+    return recent.compactMap { item in
+      item.needsSummary ? summaries[item.id].map(JamResult.collection) : item
+    }
+  }
+
+  func visible(_ recent: [JamResult], at revision: Int, shared: Bool) -> [JamResult] {
+    if !shared { return recent.filter { !$0.isCollection } }
+    if current(at: revision) != nil { return recent }
+    // Liked Songs has no mutable collection summary.
+    return recent.filter { !$0.needsSummary }
   }
 }
 
@@ -54,6 +104,7 @@ struct JamSearchLikes: Codable, Sendable {
       case .track(let track, _): tracks.insert(track.id)
       case .album(let album): albums.insert(album.id)
       case .artist(let artist): artists.insert(artist.id)
+      case .collection: break
       }
     }
   }
@@ -69,7 +120,17 @@ struct JamSearchLikes: Codable, Sendable {
     case .artist(var artist):
       artist.liked = artists.contains(artist.id)
       return .artist(artist)
+    case .collection: return item
     }
+  }
+
+  /// The Library index may finish while the separate likes request is in
+  /// flight. Merge into the latest rows so a late reply cannot undo a
+  /// collection rename, restore deleted rows or revive an empty playlist.
+  static func merging(_ response: [JamResult], into items: [JamResult]) -> [JamResult] {
+    let catalog = Dictionary(response.lazy.filter { !$0.isCollection }.map { ($0.id, $0) },
+                             uniquingKeysWith: { first, _ in first })
+    return items.map { catalog[$0.id] ?? $0 }
   }
 }
 
@@ -156,6 +217,25 @@ struct JamQuery: Hashable, Sendable {
 struct JamSelection {
   let tracks: [TrackSummary]
   let context: PlaybackContext
+
+  /// Library Songs and Search do not represent a collection. A tap on
+  /// the current recording there restarts it in its existing queue.
+  func isOtherList(than current: PlaybackContext?) -> Bool {
+    switch context.type {
+    case .search, .other: false
+    default: PlaybackContext.isOther(context, than: current)
+    }
+  }
+
+  /// Search rows can be adjacent for layout, but the server should receive
+  /// only the chosen recording. All other lists keep their full selection.
+  func playRow(_ index: Int, continuing: Bool = false) -> SessionCommand? {
+    guard tracks.indices.contains(index) else { return nil }
+    if context.type == .search {
+      return JamSelection(tracks: [tracks[index]], context: context).play(0)
+    }
+    return play(index, continuing: continuing)
+  }
 
   var seeds: [QueueSeed] {
     tracks.lazy.filter(\.playableInJam).prefix(commandTrackLimit).map(QueueSeed.init(track:))

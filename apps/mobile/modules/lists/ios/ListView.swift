@@ -1,7 +1,11 @@
 #if os(iOS)
-import ExpoModulesCore
-import SDWebImage
 import UIKit
+#if SQUIRMY_GUEST_UI
+typealias ListHostView = UIView
+#else
+import ExpoModulesCore
+typealias ListHostView = ExpoView
+#endif
 
 /**
  * Holds the soft edge's pinned headings over the list. Only their buttons take touches; a drag
@@ -53,9 +57,20 @@ final class ListCollectionView: UICollectionView {
   /** The carried row is about to go back where it was. */
   var onMovingCanceled: (() -> Void)?
   var onMovingEnded: (() -> Void)?
+  #if SQUIRMY_GUEST_UI
+  var onLayout: (() -> Void)?
+  #endif
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    #if SQUIRMY_GUEST_UI
+    // The Clip doesn't install the phone's global scroll-edge hook.
+    if #available(iOS 26, *), window != nil {
+      for effect in [bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] where !effect.isHidden {
+        effect.isHidden = true
+      }
+    }
+    #endif
     updateEdgeEffect()
   }
 
@@ -63,6 +78,9 @@ final class ListCollectionView: UICollectionView {
     super.layoutSubviews()
     // The scroll-view hook can hide the system effects again on the first layout in a window.
     if softEdge { updateEdgeEffect() }
+    #if SQUIRMY_GUEST_UI
+    onLayout?()
+    #endif
   }
 
   private func updateEdgeEffect() {
@@ -110,24 +128,33 @@ final class ListCollectionView: UICollectionView {
 }
 
 /**
- * A native list (iOS): a `UICollectionView` whose sections, rows and headings JavaScript gives as
- * data (`ListsModule.setSnapshot`, `updateItems`), with headings that pin (`PinnedListLayout`),
+ * A native list (iOS): a `UICollectionView` whose sections, rows and headings come from
+ * `ListRegistry`, with headings that pin (`PinnedListLayout`),
  * rows that can be reordered within their section (or between the sections of a `moveGroup`),
- * menus built only when they open, and covers
- * from expo-image's cache. Nothing in it is a React view, so scrolling it involves neither
- * JavaScript nor React Native: rows are UIKit cells, recycled as they scroll.
+ * menus built only when they open, and covers from the host's cache. Rows are UIKit cells,
+ * recycled as they scroll.
  *
  * What it sends back are actions (`onAction`, `onMove`, `onMenuRequest`), which rows are near
  * the view (`onVisibleRange`, so JavaScript loads only what is about to be seen), and where it
  * came to rest (`onRest`).
  */
-final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, PinnedListLayoutSource,
+final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, PinnedListLayoutSource,
   ListCellDelegate, ListHeaderDelegate, ListSlotOwner {
+  #if SQUIRMY_GUEST_UI
+  var nativeScrollView: UIScrollView { collectionView }
+  var onAction: ([String: Any]) -> Void = { _ in }
+  var onMove: ([String: Any]) -> Void = { _ in }
+  var onMenuRequest: ([String: Any]) -> Void = { _ in }
+  var onVisibleRange: ([String: Any]) -> Void = { _ in }
+  var onRest: ([String: Any]) -> Void = { _ in }
+  #else
+  // Expo looks for these properties on the registered view itself, via Mirror.
   let onAction = EventDispatcher()
   let onMove = EventDispatcher()
   let onMenuRequest = EventDispatcher()
   let onVisibleRange = EventDispatcher()
   let onRest = EventDispatcher()
+  #endif
 
   private let layout = PinnedListLayout()
   /** The layout in list mode (`layoutMode`), made when it is first chosen. */
@@ -152,7 +179,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** Where the list was when the rows near the view were last looked up (list mode). */
   private var rangesOffset: CGFloat = -.greatestFiniteMagnitude
   /** Covers loading ahead of the scroll, by row id. */
-  private var prefetches: [String: SDWebImageCombinedOperation] = [:]
+  private var prefetches: [String: ListArtworkOperation] = [:]
   /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by header id. */
   private let overlay = EdgeOverlayView()
   private var overlayHeaders: [String: UICollectionReusableView] = [:]
@@ -279,7 +306,11 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     height = ceil(height * scale) / scale
     guard abs(height - fittedHeight) > 0.1 else { return }
     fittedHeight = height
+    #if SQUIRMY_GUEST_UI
+    invalidateIntrinsicContentSize()
+    #else
     setShadowNodeSize(-1, height: Float(height))
+    #endif
   }
 
   /**
@@ -293,15 +324,47 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
   }
 
+  #if SQUIRMY_GUEST_UI
+  override var intrinsicContentSize: CGSize {
+    CGSize(width: UIView.noIntrinsicMetric, height: fitsContent ? fittedHeight : UIView.noIntrinsicMetric)
+  }
+
+  override init(frame: CGRect) {
+    collectionView = ListCollectionView(frame: .zero, collectionViewLayout: layout)
+    super.init(frame: frame)
+    setUpList()
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+  #else
   required init(appContext: AppContext? = nil) {
     collectionView = ListCollectionView(frame: .zero, collectionViewLayout: layout)
     super.init(appContext: appContext)
+    setUpList()
+  }
+  #endif
+
+  private func setUpList() {
     layout.source = self
     collectionView.backgroundColor = .clear
     collectionView.contentInsetAdjustmentBehavior = .never
     collectionView.showsVerticalScrollIndicator = false
     collectionView.alwaysBounceVertical = true
     collectionView.delegate = self
+    #if SQUIRMY_GUEST_UI
+    // SwiftUI can send the snapshot before the first layout. A resized pane or
+    // header can also reveal more rows without changing the scroll offset.
+    var lastSize: (CGSize, CGSize) = (.zero, .zero)
+    collectionView.onLayout = { [weak self] in
+      guard let self else { return }
+      let size = (self.collectionView.bounds.size, self.collectionView.contentSize)
+      if size != lastSize {
+        lastSize = size
+        self.rangesOffset = -.greatestFiniteMagnitude
+      }
+      self.reportVisibleRange(force: false)
+    }
+    #endif
     collectionView.prefetchDataSource = self
     collectionView.allowsSelection = false
     // A drag puts the keyboard away, as the browse screens' lists did (Find in your library, Search).
@@ -952,7 +1015,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     if !isListMode { recordShift() }
+    #if SQUIRMY_GUEST_UI
+    // In list mode didScroll can still see the old cells after a large jump.
+    if !isListMode { reportVisibleRange(force: false) }
+    #else
     reportVisibleRange(force: false)
+    #endif
     if collectionView.softEdge { updateOverlay() }
     revealOverlays()
   }
@@ -1162,11 +1230,25 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   // MARK: Slots
 
+  #if !SQUIRMY_GUEST_UI
   override func mountChildComponentView(_ childComponentView: UIView, index: Int) {
     guard let slot = childComponentView as? ListSlotView else {
       super.mountChildComponentView(childComponentView, index: index)
       return
     }
+    mount(slot: slot)
+  }
+
+  override func unmountChildComponentView(_ childComponentView: UIView, index: Int) {
+    guard let slot = childComponentView as? ListSlotView else {
+      super.unmountChildComponentView(childComponentView, index: index)
+      return
+    }
+    unmount(slot: slot)
+  }
+  #endif
+
+  func mount(slot: ListSlotView) {
     slot.owner = self
     if slot.overlay {
       let container = ListSlotContainer(slot: slot)
@@ -1182,11 +1264,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     slotDidResize(slot)
   }
 
-  override func unmountChildComponentView(_ childComponentView: UIView, index: Int) {
-    guard let slot = childComponentView as? ListSlotView else {
-      super.unmountChildComponentView(childComponentView, index: index)
-      return
-    }
+  func unmount(slot: ListSlotView) {
     slot.owner = nil
     if let index = overlaySlots.firstIndex(where: { $0.slot === slot }) {
       overlaySlots.remove(at: index).removeFromSuperview()
@@ -1340,7 +1418,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       guard content.menu == true, row.songContains(row.convert(point, from: collectionView)) else { return nil }
       QueueRowCell.closeOpen()
     } else {
-      guard content.song != nil, let row = cell as? SongRowCell, row.songContains(row.convert(point, from: collectionView)) else { return nil }
+      guard content.menu != false, content.song != nil, let row = cell as? SongRowCell,
+            row.songContains(row.convert(point, from: collectionView)) else { return nil }
     }
     return ListMenus.fixed(UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { id, number in
@@ -1420,8 +1499,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         wanted.insert(id)
         if let content = store?.items[id], content.browse != nil { wanted.formUnion(prefetchBrowseCovers(content)); continue }
         guard prefetches[id] == nil, let cover = store?.items[id]?.song?.cover ?? store?.items[id]?.cover,
-              Artwork.memoryImage(cover) == nil else { continue }
-        prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
+              ListArtwork.memoryImage(cover) == nil else { continue }
+        prefetches[id] = ListArtwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
       }
     }
     // Loads for rows the view has left behind stop.
@@ -1436,8 +1515,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       guard let id = dataSource.itemIdentifier(for: indexPath), prefetches[id] == nil, let content = store?.items[id] else { continue }
       // A row of tiles loads its first cover here and the rest with it (`prefetchBrowseCovers`).
       prefetchBrowseCovers(content)
-      guard let cover = content.cover, Artwork.memoryImage(cover) == nil else { continue }
-      prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
+      guard let cover = content.cover, ListArtwork.memoryImage(cover) == nil else { continue }
+      prefetches[id] = ListArtwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
     }
   }
 
@@ -1646,10 +1725,10 @@ extension ListView: BrowseCellDelegate {
     let covers = (browse.tiles ?? []).prefix(8).flatMap { $0.cover.covers ?? [] } + (browse.row?.cover.covers ?? [])
     var keys = Set<String>()
     for cover in covers {
-      let key = "cover:" + Artwork.key(cover)
+      let key = "cover:" + ListArtwork.key(cover)
       keys.insert(key)
-      guard prefetches[key] == nil, Artwork.memoryImage(cover) == nil else { continue }
-      prefetches[key] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
+      guard prefetches[key] == nil, ListArtwork.memoryImage(cover) == nil else { continue }
+      prefetches[key] = ListArtwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
     }
     return keys
   }
