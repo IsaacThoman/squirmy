@@ -17,7 +17,8 @@ import { exitReason, guestApi, type Exit, type LibraryEditor } from './api'
 export const guestViewer = { role: 'member', canAcquire: true } as const
 export type GuestContext = NonNullable<Extract<JamCommand, { type: 'playTracks' }>['context']>
 type Snapshot = JamSnapshot & { queue: NonNullable<JamSnapshot['queue']> }
-type Pending = JamCommandRequest & { now: number; version?: number }
+/** `needs` names the edit this one only makes sense after: refused, it takes this one with it. */
+type Pending = JamCommandRequest & { now: number; version?: number; needs?: string }
 
 function checkpoint(next: JamSnapshot, last?: Snapshot): Snapshot {
   const queue = next.queue ?? (last?.queueVersion === next.queueVersion ? last.queue : undefined)
@@ -321,7 +322,11 @@ export class JamRemote {
     }
   }
 
-  private send(command: JamCommand, undoMessage?: string) {
+  private send(command: JamCommand, undoMessage?: string): void {
+    this.submit(command, { undoMessage })
+  }
+
+  private submit(command: JamCommand, { undoMessage, needs }: { undoMessage?: string; needs?: string } = {}): string | undefined {
     const { signal } = this.outgoing
     if (signal.aborted) {
       this.status.show({ tone: 'error', message: 'Reconnecting. Try again in a moment.', key: 'connection' }, STATUS_ERROR_MS)
@@ -338,7 +343,7 @@ export class JamRemote {
       if (!this.last.outputId) return
       request.ifOutputId = this.last.outputId
     }
-    const edit: Pending = { ...request, now: this.serverNow() }
+    const edit: Pending = { ...request, now: this.serverNow(), needs }
     this.pending.push(edit)
     this.publish()
     this.tail = this.tail.then(async () => {
@@ -360,12 +365,13 @@ export class JamRemote {
         if (signal.aborted) return
         const reason = exitReason(error)
         if (reason) return this.onExit(reason)
-        this.pending = this.pending.filter(item => item !== edit)
+        this.pending = this.pending.filter(item => item !== edit && item.needs !== commandId)
         this.status.show({ key: 'command', message: errorMessage(error), tone: 'error' }, STATUS_ERROR_MS)
         if (error instanceof ApiError && error.status === 0) return this.offline()
       }
       this.publish()
     })
+    return commandId
   }
 
   readonly controls = {
@@ -382,15 +388,23 @@ export class JamRemote {
     setRate: (rate: number) => this.send({ type: 'setRate', rate }),
     setAutoplay: (value: boolean) => this.send({ type: 'setAutoplay', value }),
     setSleepTimer: (timer: SleepTimerRequest | null) => this.send({ type: 'setSleepTimer', timer }),
-    playEntry: (entryId: string) => this.send({ type: 'playQueueEntry', entryId }),
+    playEntry: (entryId: string) => {
+      const { history, playedInCycle } = this.view.session
+      const past = playedInCycle.some(entry => entry.id === entryId) ? undefined : history.find(entry => entry.id === entryId)
+      if (!past) return this.send({ type: 'playQueueEntry', entryId })
+      // A song of the history has left the queue: it goes in again and plays at once.
+      const { trackId, albumId, durationMs } = past
+      const added = this.submit({ type: 'enqueue', tracks: [{ trackId, albumId, durationMs }], placement: 'next' })
+      this.submit({ type: 'next' }, { needs: added })
+    },
     removeEntry: (entryId: string) => this.send({ type: 'removeFromQueue', entryId }, 'Removed from queue'),
     removeEntries: (entryIds: string[]) => entryIds.forEach(entryId => this.controls.removeEntry(entryId)),
     moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) =>
       this.send({ type: 'moveInQueue', entryId, toIndex, toList }, 'Moved in queue'),
     clearQueue: () => this.send({ type: 'clearQueue' }, 'Cleared queue'),
     retryQueueSummaries: () => {
-      const { current, manual, queue, autoplayQueue } = this.view.session
-      for (const item of [current, ...manual, ...queue, ...autoplayQueue]) if (item) this.tracks.get(item.trackId, item.albumId)
+      const { current, manual, queue, autoplayQueue, history, playedInCycle } = this.view.session
+      for (const item of [current, ...manual, ...queue, ...autoplayQueue, ...history, ...playedInCycle]) if (item) this.tracks.get(item.trackId, item.albumId)
     },
     play: (list: TrackSummary[], context: GuestContext, song?: TrackSummary, shuffle?: boolean) => {
       const playable = list.filter(track => isPlayable(track, guestViewer))

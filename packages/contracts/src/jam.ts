@@ -49,11 +49,23 @@ export const JamSnapshot = z.object({
   /** Timing of the current entry only. The host's full signal path remains private. */
   timing: PlaybackTiming.optional(),
   volume: z.number().min(0).max(1),
+  /**
+   * This participant's latest command that the snapshot already includes, by the id they sent.
+   * A snapshot can arrive before the reply to its command, so a client that shows an edit at
+   * once needs this to not apply it a second time.
+   */
+  appliedCommandId: z.string().nullable(),
   state: SessionState.pick({
     current: true, playing: true, positionMs: true, anchorAt: true, rate: true, stalled: true,
     shuffle: true, repeat: true, autoplay: true, context: true, fromManual: true, sleepTimer: true,
   }),
-  queue: SessionQueue.pick({ manual: true, queue: true, autoplayQueue: true }).optional(),
+  /**
+   * `history` and `playedInCycle` hold only what guests were already shown as current or coming
+   * up in this listening session, and what guests queued. Nothing the host played before it
+   * started. `playedInCycle` stops at the first entry that is not shared, so its last entry is
+   * always the one `previous` goes back to.
+   */
+  queue: SessionQueue.pick({ manual: true, queue: true, autoplayQueue: true, history: true, playedInCycle: true }).optional(),
 })
 export type JamSnapshot = z.infer<typeof JamSnapshot>
 

@@ -74,6 +74,10 @@ struct JamNativeList: View {
   var headerMode = "clip"
   var editing = false
   var homeRequest = 0
+  /// Off while the player's own cover is still on its way to the current song's row.
+  var nowPlayingRowShown = true
+  /// Takes a way to read how far the list has scrolled from its home, even while it coasts.
+  var onShift: ((@escaping () -> CGFloat?) -> Void)?
   var onMove: ((JamListMove) -> Void)?
   var onRange: (([String: [Int]]) -> Void)?
   var onRest: ((Double) -> Void)?
@@ -207,6 +211,8 @@ struct JamNativeList: View {
       list.theme = palette
       list.textStep = next.textStep
       list.covered = next.covered
+      list.nowPlayingRowShown = next.nowPlayingRowShown
+      if previous == nil { next.onShift?({ [id] in ListRegistry.shared.shift(id).map { CGFloat($0) } }) }
       list.editing = next.editing
       updateSlots(next, environment: environment)
       let snapshot = next.content.snapshot

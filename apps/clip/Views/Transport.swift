@@ -10,6 +10,8 @@ struct JamTransport: View {
   let show: (JamPlayerPage) -> Void
   let session: () -> Void
   var tabletWidth: CGFloat? = nil
+  /// The player keeps its place while collapsed, where the clock has no one to show.
+  var ticking = true
   var onTouch: () -> Void = {}
   @EnvironmentObject private var client: JamClient
   @Environment(\.colorSchemeContrast) private var contrast
@@ -30,7 +32,7 @@ struct JamTransport: View {
     let entry = live.state.current
     let now = Date()
     let clock = PlaybackClock(positionMs: client.position(at: now), at: now.timeIntervalSince1970 * 1000,
-                              rate: live.state.playing && !live.state.stalled ? live.state.rate : 0,
+                              rate: ticking && live.state.playing && !live.state.stalled ? live.state.rate : 0,
                               durationMs: Double(entry?.durationMs ?? 0))
     let primary = Self.playSize(layout)
     let skip: CGFloat = layout.large ? 34 : 27
@@ -135,6 +137,8 @@ struct JamTransport: View {
         .frame(width: 36, height: 36)
         .background(active ? muted : .clear, in: Circle())
         .frame(width: 44, height: 44).contentShape(Rectangle())
+        // The button's own release would fade the change of state.
+        .animation(nil, value: active)
     }
     .accessibilityLabel(active ? "Hide \(name)" : "Show \(name)")
     .accessibilityAddTraits(active ? .isSelected : [])
@@ -166,6 +170,7 @@ struct JamPlayButton: View {
       }
       .frame(width: width, height: width)
       .contentShape(Rectangle())
+      .animation(nil, value: playing)
     }
     .accessibilityLabel(busy ? "Loading. Pause" : playing ? "Pause" : "Play")
     .disabled(!client.connected)
@@ -208,12 +213,11 @@ private struct JamSlider: UIViewRepresentable {
 /// One 44 pt touch surface for either slider. UIKit keeps gestures and the
 /// ticking clock off the SwiftUI render path. Only volume streams during a
 /// drag. A seek is committed exactly once, on release.
-private final class JamSliderControl: UIControl, UIGestureRecognizerDelegate {
+private final class JamSliderControl: UIControl {
   private let bar = SliderBarView()
   private let times: ScrubberTimesView?
   private var clock: PlaybackClock?
   private var volume = 0.0
-  private var touchOrigin: CGPoint = .zero
   private var drag: JamSliderDrag?
   private var landing: Double?
   private var timeout: Task<Void, Never>?
@@ -227,12 +231,10 @@ private final class JamSliderControl: UIControl, UIGestureRecognizerDelegate {
     super.init(frame: .zero)
     isAccessibilityElement = true
     accessibilityTraits = .adjustable
-    // SwiftUI's simultaneous sheet drag cancels raw UIControl tracking as
-    // soon as it recognises a pan. Participate as a recognizer too, so the
-    // slider keeps the entire horizontal gesture, including its release.
-    let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+    // A sideways drag is the slider's alone, and a downward one the player's.
+    let pan = JamPan.Recognizer(target: self, action: #selector(panned(_:)))
+    pan.limits = .slider
     pan.maximumNumberOfTouches = 1
-    pan.delegate = self
     addGestureRecognizer(pan)
     bar.tint = .white
     addSubview(bar)
@@ -295,7 +297,7 @@ private final class JamSliderControl: UIControl, UIGestureRecognizerDelegate {
     if let clock {
       // The bar follows every movement. The two labels only need a new
       // clock when the elapsed or remaining second changes (scrubStep).
-      bar.held = drag?.value.map { Float(min(1, $0 / maximum)) }
+      bar.held = drag.map { Float(min(1, $0.value / maximum)) }
       if active, let previous = times?.clock, !previous.moving, previous.durationMs == maximum,
          floor(previous.positionMs / 1000) == floor(shown / 1000),
          ceil((maximum - previous.positionMs) / 1000) == ceil((maximum - shown) / 1000) { return }
@@ -308,37 +310,21 @@ private final class JamSliderControl: UIControl, UIGestureRecognizerDelegate {
     }
   }
 
-  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    guard isEnabled, maximum > 0 else { return false }
-    touchOrigin = touch.location(in: nil)
-    return true
-  }
-
-  func gestureRecognizer(_ recognizer: UIGestureRecognizer,
-                         shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-
   @objc private func panned(_ pan: UIPanGestureRecognizer) {
     switch pan.state {
     case .began:
-      drag = JamSliderDrag(at: touchOrigin)
+      guard isEnabled, maximum > 0, bounds.width > 0 else { return }
+      drag = JamSliderDrag(fraction: shown / maximum, maximum: maximum, width: bounds.width,
+                           rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft)
       lastVolume = nil
-      fallthrough
+      onTouch()
+      display()
     case .changed, .ended:
-      guard var drag, isEnabled, maximum > 0 else { return }
-      let starting = drag.point == nil
-      guard drag.move(to: pan.location(in: nil), fraction: shown / maximum, maximum: maximum, width: bounds.width,
-                      rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft) else {
-        finish(cancelled: true)
-        return
-      }
-      self.drag = drag
-      if drag.point != nil {
-        if starting { onTouch() }
-        if drag.reachedEnd { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-        display()
-        if clock == nil, pan.state != .ended { previewVolume() }
-      }
-      if pan.state == .ended { finish(cancelled: false) }
+      guard drag != nil else { return }
+      drag?.move(pan.translation(in: window).x)
+      if drag?.reachedEnd == true { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+      display()
+      if pan.state == .ended { finish(cancelled: false) } else if clock == nil { previewVolume() }
     case .cancelled, .failed: finish(cancelled: true)
     default: break
     }

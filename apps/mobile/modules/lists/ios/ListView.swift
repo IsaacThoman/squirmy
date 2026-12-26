@@ -86,8 +86,14 @@ final class ListCollectionView: UICollectionView {
   private func updateEdgeEffect() {
     guard #available(iOS 26.0, *), window != nil else { return }
     let effect = topEdgeEffect
+    #if SQUIRMY_GUEST_UI
+    // The phone app's effect draws nothing here (`updateSoftMask`), but under SwiftUI it blurs
+    // the rows, and stays on the song playing after the list snaps back to it.
+    if !effect.isHidden { effect.isHidden = true }
+    #else
     if softEdge, effect.style != .soft { effect.style = .soft }
     if effect.isHidden == softEdge { effect.isHidden = !softEdge }
+    #endif
   }
 
   /**
