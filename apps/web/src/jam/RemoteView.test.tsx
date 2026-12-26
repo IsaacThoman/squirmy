@@ -37,10 +37,10 @@ function entry(slug: string): QueueEntry {
 function session(): JamSnapshot {
   const now = Date.now()
   return {
-    version: 7, queueVersion: 3, hostName: 'Kai', deviceName: 'Kitchen', outputId: 'speaker-1', volume: 0.5, serverTime: now,
+    version: 7, queueVersion: 3, hostName: 'Kai', deviceName: 'Kitchen', outputId: 'speaker-1', volume: 0.5, appliedCommandId: null, serverTime: now,
     members: [{ userId: host, name: 'Kai', joinedAt: now }, { userId: participantId, name: 'Guest 1', joinedAt: now }],
     state: { ...createInitialSession(), current: entry('night-swimming'), playing: false, anchorAt: now, positionMs: 10_000 },
-    queue: { manual: [entry('soft-signal'), entry('blue-in-the-dark')], queue: [entry('underwater-light')], autoplayQueue: [] },
+    queue: { manual: [entry('soft-signal'), entry('blue-in-the-dark')], queue: [entry('underwater-light')], autoplayQueue: [], history: [], playedInCycle: [] },
   }
 }
 
@@ -239,7 +239,7 @@ describe('a guest link', () => {
     const snapshot = session()
     snapshot.state.current = null
     snapshot.state.autoplay = false
-    snapshot.queue = { manual: [{ ...entry('soft-signal'), state: 'failed' }], queue: [], autoplayQueue: [entry('blue-in-the-dark')] }
+    snapshot.queue = { manual: [{ ...entry('soft-signal'), state: 'failed' }], queue: [], autoplayQueue: [entry('blue-in-the-dark')], history: [], playedInCycle: [] }
     const guest = invite(snapshot)
     await open('Nothing playing')
     expect(screen.queryByRole('button', { name: 'Play queue' })).toBeNull()
@@ -265,6 +265,24 @@ describe('a guest link', () => {
     await waitFor(() => expect(guest.commands[3]?.command).toEqual({ type: 'undo', commandId: guest.commands[2]!.commandId }))
     await click('Autoplay')
     await waitFor(() => expect(guest.commands[4]?.command.type).toBe('setAutoplay'))
+  })
+
+  it('shows the songs already heard together, plays them again, and leaves clearing the history to the host', async () => {
+    const snapshot = session()
+    snapshot.queue!.playedInCycle = [entry('stay-until-morning')]
+    snapshot.queue!.history = [entry('after-the-rain'), entry('stay-until-morning')]
+    const guest = invite(snapshot)
+    await open()
+    await click('Queue')
+    expect(screen.getByRole('heading', { name: 'History' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Previous' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear queue history' })).toBeNull()
+    await click('Play Stay Until Morning')
+    await waitFor(() => expect(guest.commands[0]?.command).toEqual({ type: 'playQueueEntry', entryId: 'stay-until-morning' }))
+    await click(`Play ${track('after-the-rain').title}`)
+    await waitFor(() => expect(guest.commands.slice(1).map(edit => edit.command)).toMatchObject([
+      { type: 'enqueue', tracks: [{ trackId: track('after-the-rain').id }], placement: 'next' }, { type: 'next' },
+    ]))
   })
 
   it.each(['touch', 'mouse'])('moves a suggestion to the start of the queue with a %s drag', async pointerType => {
@@ -490,6 +508,19 @@ describe('a guest link', () => {
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: ' ' })
     await click('Show Now Playing')
     expect(guest.commands).toHaveLength(2)
+  })
+
+  it('leaves the current song alone when the one picked from the history can’t be queued', async () => {
+    const snapshot = session()
+    snapshot.queue!.history = [entry('after-the-rain')]
+    const guest = invite(snapshot)
+    guest.reply.mockResolvedValueOnce(Response.json({ error: { code: 'queue_full', message: 'The queue is full' } }, { status: 409 }))
+    await open()
+    await click('Queue')
+    await click(`Play ${track('after-the-rain').title}`)
+    expect(await screen.findByText('The queue is full')).toBeVisible()
+    await click('Play')
+    await waitFor(() => expect(guest.commands.map(edit => edit.command.type)).toEqual(['enqueue', 'play']))
   })
 
   it('replaces a held read on wake, ignores its stale answer, and stops on host removal', async () => {

@@ -42,6 +42,8 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
   static let requests = Mutex<[Request]>([])
   static let removed = Mutex(false)
   static let readOnly = Mutex(false)
+  /// The version a command's reply names, and the reason to refuse it.
+  static let reply = Mutex<(version: Int, refusal: String?)>((13, nil))
   static let playlistID = "00000000-0000-4000-a000-000000000001"
   static let songID = "00000000-0000-4000-a000-000000000002"
   static let itemID = "00000000-0000-4000-a000-000000000003"
@@ -54,7 +56,7 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
     {
       "version":12, "queueVersion":4, "libraryVersion":8, "allowLibraryEdits":true, "serverTime":500,
       "hostName":"Host", "members":[{"userId":"person","name":"Guest 1"}], "volume":0.5,
-      "outputId":"room-output",
+      "deviceName":"Room", "outputId":"room-output",
       "state":{"playing":false,"current":{"id":"playing","trackId":"song","durationMs":9000,"state":"ready"}},
       "queue":{"manual":[],"queue":[],"autoplayQueue":[]}
     }
@@ -64,6 +66,7 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
     requests.withLock { $0.removeAll() }
     removed.withLock { $0 = remove }
     readOnly.withLock { $0 = false }
+    reply.withLock { $0 = (13, nil) }
     let configuration = JamAPI.configuration()
     configuration.protocolClasses = [RoomProtocol.self]
     return URLSession(configuration: configuration)
@@ -117,7 +120,9 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
       let code = sent.query.isEmpty ? "lyrics_not_found" : "track_not_found"
       json = #"{"error":{"code":"\#(code)","message":"Not found"}}"#
     default:
-      json = #"{"ok":true,"version":13}"#
+      let reply = Self.reply.withLock { $0 }
+      if reply.refusal != nil { status = 409 }
+      json = reply.refusal.map { #"{"error":{"code":"\#($0)","message":"Refused"}}"# } ?? #"{"ok":true,"version":\#(reply.version)}"#
     }
     let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -193,7 +198,8 @@ struct JamHTTPTests {
     try await eventually { client.undoID != nil }
     let undo = try #require(client.undoID)
     client.send(.undo(commandId: undo))
-    try await eventually { client.undoID == nil }
+    #expect(client.undoID == nil)
+    try await eventually { client.confirmation == "Undone" }
     // The host switches output and track before our scheduled edits can run.
     client.volume(0.1)
     client.send(.seek(positionMs: 5500))
@@ -272,7 +278,7 @@ struct JamHTTPTests {
       let live = JamSnapshot(version: 13, queueVersion: 5, libraryVersion: 8, serverTime: 0, hostName: "Host",
                              members: [], deviceName: "Room", volume: 1, state: SessionState(autoplay: true),
                              queue: SessionQueue(manual: [entry("first"), entry("second")],
-                                                 queue: [entry("album"), entry("failed", state: .failed)],
+                                                 queue: [entry("album"), entry("failed", state: .failed), entry("later")],
                                                  autoplayQueue: [entry("suggestion")]))
       try client.accept(live, received: Date())
       #expect(live.upcoming("second")?.canPlay(nil) == true)
@@ -284,17 +290,21 @@ struct JamHTTPTests {
       client.queue("failed", placement: .next)
       client.queue("removed", placement: .last)
       client.queue("second", placement: .next)
-      client.queue("first", placement: .last)
+      client.queue("second", placement: .last)
       client.queue("album", placement: .next)
       client.queue("suggestion", placement: .next)
-      client.queue("album", placement: .last)
+      client.queue("later", placement: .last)
+      let shown = try #require(client.live?.queue)
+      #expect(shown.manual.prefix(4).map(\.id) == ["suggestion", "album", "first", "second"])
+      #expect(shown.manual.count == 5 && shown.manual.last?.addedBy == "person")
+      #expect(shown.queue.map(\.id) == ["failed", "later"] && shown.autoplayQueue.isEmpty)
       // A trailing command marks the end of the serialized requests.
       client.send(.pause)
       try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 6 } }
       let commands = RoomProtocol.requests.withLock { $0 }.compactMap { $0.json["command"] as? [String: Any] }
       #expect(commands.compactMap { $0["type"] as? String } ==
               ["moveInQueue", "moveInQueue", "moveInQueue", "moveInQueue", "enqueue", "pause"])
-      #expect(commands.compactMap { $0["entryId"] as? String } == ["second", "first", "album", "suggestion"])
+      #expect(commands.compactMap { $0["entryId"] as? String } == ["second", "second", "album", "suggestion"])
       #expect(commands.compactMap { $0["toList"] as? String } == Array(repeating: "manual", count: 4))
       #expect(commands.compactMap { $0["toIndex"] as? Int } == [0, 1, 0, 0])
       let append = try #require(commands.first { $0["type"] as? String == "enqueue" })
@@ -346,9 +356,11 @@ struct JamHTTPTests {
         try client.accept(snapshot, received: Date())
         return JamSkipEntries(snapshot).target
       }
+      RoomProtocol.reply.withLock { $0.version = 99 }
       let first = try change(13, "a", "b")
       client.send(.pause)
-      client.skip(first)
+      // Shown at once, so the swipe lands on the song that plays.
+      #expect(client.skip(first))
       let reordered = try change(14, "a", "c")
       // Yield with the original song still current. Only the destination changed.
       client.send(.pause)
@@ -357,13 +369,17 @@ struct JamHTTPTests {
       client.skip(reordered, previous: true)
       let replacement = try change(15, "b", "c")
       client.skip(replacement)
-      client.skip(replacement, previous: true)
+      let ahead = try #require(client.live.map { JamSkipEntries($0) })
+      #expect(ahead.target == .init(current: "c", previous: "b", next: nil, canAdvance: false))
+      #expect(!client.skip(ahead.target))
+      #expect(client.skip(ahead.target, previous: true))
+      #expect(client.live?.state.current?.id == "b")
       client.send(.pause)
       try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 5 } }
       let requests = RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") } }
       let commands = requests.compactMap { $0.json["command"] as? [String: Any] }
       #expect(commands.compactMap { $0["type"] as? String } == ["pause", "pause", "next", "previous", "pause"])
-      #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == ["b", "b"])
+      #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == ["b", "c"])
     }
   }
 
@@ -373,7 +389,8 @@ struct JamHTTPTests {
       let current = try #require(client.live?.currentEntry(for: "song"))
       client.playCurrent(current, restart: true)
       client.playCurrent(current, restart: false)
-      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 3 } }
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 2 } }
+      #expect(client.live?.state.playing == true)
       // Another listener changes the entry before the queued requests run.
       client.playCurrent(current, restart: true)
       let failed = QueueEntry(id: "failed", trackId: "song", durationMs: 9_000, state: .failed)
@@ -384,10 +401,103 @@ struct JamHTTPTests {
       #expect(changed.currentEntry(for: "song") == nil)
       client.playCurrent(failed, restart: true)
       client.send(.pause)
-      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 4 } }
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 3 } }
       let requests = RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") } }
-      #expect(requests.compactMap { ($0.json["command"] as? [String: Any])?["type"] as? String } == ["seek", "play", "play", "pause"])
-      #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == Array(repeating: current.id, count: 3))
+      #expect(requests.compactMap { ($0.json["command"] as? [String: Any])?["type"] as? String } == ["seek", "play", "pause"])
+      #expect(requests.compactMap { $0.json["ifEntryId"] as? String } == Array(repeating: current.id, count: 2))
+    }
+  }
+
+  private func commands() -> [[String: Any]] {
+    RoomProtocol.requests.withLock { $0 }.filter { $0.path.hasSuffix("/command") }.map(\.json)
+  }
+
+  @Test("taps show at once, stay while the host’s answer is on the way, and are not applied twice")
+  func instant() async throws {
+    try await withGuest { client in
+      RoomProtocol.reply.withLock { $0.version = 15 }
+      func entry(_ id: String) -> QueueEntry { QueueEntry(id: id, trackId: id, durationMs: 60_000) }
+      func room(_ version: Int, applied: String? = nil, current: String, queue: [String], behind: [String] = [], playing: Bool) -> JamSnapshot {
+        JamSnapshot(version: version, queueVersion: version, libraryVersion: 8, serverTime: Date().timeIntervalSince1970 * 1000,
+                    hostName: "Host", members: [], deviceName: "Room", outputId: "room-output", volume: 1, appliedCommandId: applied,
+                    state: SessionState(current: entry(current), playing: playing),
+                    queue: SessionQueue(queue: queue.map(entry), playedInCycle: behind.map(entry)))
+      }
+      try client.accept(room(13, current: "a", queue: ["b", "c", "d"], playing: false), received: Date())
+      client.send(.play())
+      #expect(client.live?.state.playing == true)
+      client.send(.pause)
+      client.send(.setRepeat(.all))
+      client.send(.next)
+      client.send(.next)
+      #expect(client.live?.state.current?.id == "c" && client.live?.state.playing == true && client.live?.state.repeat == .all)
+      #expect(client.live?.queue?.playedInCycle.map(\.id) == ["a", "b"])
+      // An unrelated change arrives before any of them reached the host.
+      try client.accept(room(14, current: "a", queue: ["b", "c", "e"], playing: false), received: Date())
+      #expect(client.live?.state.current?.id == "c" && client.live?.queue?.queue.map(\.id) == ["e"])
+      try await eventually { commands().count == 5 }
+      let ids = commands().compactMap { $0["commandId"] as? String }
+      // The snapshot with the first skip beats its reply to the phone.
+      try client.accept(room(14, applied: ids[3], current: "b", queue: ["c", "e"], behind: ["a"], playing: true), received: Date())
+      #expect(client.live?.state.current?.id == "c")
+      try client.accept(room(15, applied: ids[4], current: "c", queue: ["e"], behind: ["a", "b"], playing: true), received: Date())
+      #expect(client.live?.state.current?.id == "c" && client.live?.queue?.queue.map(\.id) == ["e"])
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(client.live?.state.current?.id == "c")
+    }
+  }
+
+  @Test("a refused edit comes off the screen with its Undo, and says why")
+  func refused() async throws {
+    try await withGuest { client in
+      RoomProtocol.reply.withLock { $0.refusal = "queue_full" }
+      let song = TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
+      client.send(.enqueue(tracks: [.init(track: song)], placement: .next), songs: [song])
+      let added = try #require(client.live?.queue?.manual.first)
+      #expect(client.summary(added)?.title == "Sunrise")
+      #expect(client.confirmation == "Playing Next" && client.undoID != nil)
+      try await eventually { client.notice != nil }
+      #expect(client.live?.queue?.manual.isEmpty == true)
+      #expect(client.confirmation == nil && client.undoID == nil)
+      #expect(client.notice == "The queue is full. Remove a song first.")
+      #expect(client.live?.state.current?.id == "playing")
+    }
+  }
+
+  @Test("a song from the history offers no Undo, and refused, leaves the current one playing")
+  func replay() async throws {
+    let song = TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
+    try await withGuest { client in
+      client.replay(song)
+      #expect(client.live?.state.current?.trackId == RoomProtocol.songID)
+      #expect(client.undoID == nil && client.confirmation == nil)
+      try await eventually { commands().count == 2 }
+      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["enqueue", "next"])
+    }
+    try await withGuest { client in
+      RoomProtocol.reply.withLock { $0.refusal = "queue_full" }
+      let before = commands().count
+      client.replay(song)
+      try await eventually { client.notice != nil }
+      #expect(client.live?.state.current?.id == "playing")
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(commands().count == before + 1)
+    }
+  }
+
+  @Test("a slider waiting its turn sends only its latest value")
+  func coalesced() async throws {
+    try await withGuest { client in
+      client.send(.play())
+      for step in 1...20 { client.volume(Double(step) / 20 * 0.8) }
+      #expect(client.live?.volume == 0.8)
+      client.seek(1000, ifEntryId: "playing")
+      client.seek(4000, ifEntryId: "playing")
+      client.send(.pause)
+      try await eventually { commands().count == 4 }
+      let sent = commands().compactMap { $0["command"] as? [String: Any] }
+      #expect(sent.compactMap { $0["type"] as? String } == ["play", "setVolume", "seek", "pause"])
+      #expect(sent[1]["value"] as? Double == 0.8 && sent[2]["positionMs"] as? Double == 4000)
     }
   }
 

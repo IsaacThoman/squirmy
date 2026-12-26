@@ -110,6 +110,8 @@ module.exports = (config, options = {}) => {
       CFBundlePackageType: '$(PRODUCT_BUNDLE_PACKAGE_TYPE)',
       CFBundleShortVersionString: '$(MARKETING_VERSION)',
       CFBundleVersion: '$(CURRENT_PROJECT_VERSION)',
+      // As in the app: without it an iPhone caps every animation here at 60 fps.
+      CADisableMinimumFrameDurationOnPhone: true,
       ITSAppUsesNonExemptEncryption: false,
       UILaunchScreen: {},
       UISupportedInterfaceOrientations: ['UIInterfaceOrientationPortrait'],
