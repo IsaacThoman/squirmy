@@ -60,6 +60,8 @@ Press **F** for a larger version of the same layout. On wide screens, the title 
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. Choosing the other pane replaces the first. Select the active pane again to close it.
 
+To let people in the room add songs, click the QR code button at the top of full screen. It starts [Listen together](../server/playback.md#listening-together) if it isn't already running, and keeps the guests' code in the bottom-right corner while the controls fade. Click it again to hide the code; guests stay connected. This browser remembers your choice for the next session. The button needs a landscape window of at least 1024 × 640.
+
 Visualizers use WebGL 2 and hold still (with auto-cycle paused) when reduced motion is enabled. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote — MilkDrop synthesizes a phase-coherent stereo waveform from the synced spectrum envelope — and use **Sync offset** in the artwork menu if a Bluetooth speaker or receiver adds extra audio delay.
 
 ## Playlists and custom mixes

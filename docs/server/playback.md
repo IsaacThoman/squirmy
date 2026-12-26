@@ -37,7 +37,7 @@ Playing separately survives reloads and automatically rejoins after a week away.
 **Listen together** lets friends use their phones as remotes for one shared queue (up to **256** guests). Music plays only on the host's selected device; guests join from a QR code or link with no account, password, or app required.
 
 1. Open the device picker on web, iOS, or Android and start **Listen together** (rejoin your other devices first if playing separately).
-2. Share the QR code or link. Guests can enter a display name or keep the assigned one.
+2. Share the QR code or link. On a TV or computer, you can [keep the code on screen in full screen](../use/web.md#visualizers). Guests can enter a display name or keep the assigned one.
 3. Everyone can play, pause, skip, seek, adjust volume and speed, set a sleep timer, change shuffle, repeat or autoplay, and reorder or remove upcoming tracks. The queue shows who added each song. See [Joining Listen Together on iPhone and iPad](../use/ios.md#joining-listen-together).
 4. Open the session controls anytime to issue a **New link** (retires the old link while keeping current guests), remove a guest (also replaces the link), or **End session** (closes remotes and keeps playback running).
 
