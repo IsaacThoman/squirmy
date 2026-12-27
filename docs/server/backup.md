@@ -126,4 +126,19 @@ Then run **Scan now** on that folder in **Admin → Library**.
 Database migrations run automatically on startup and only move forward. To roll back to an older version, restore your pre-upgrade dump into an empty database and run the older image.
 :::
 
-**Upgrading PostgreSQL major versions:** `compose.yaml` pins PostgreSQL 17. To move to a newer major PostgreSQL version, dump the database, change the `postgres` image tag, remove the `squirmy_db` volume, and restore the dump following the steps above.
+### Upgrading from smart playlists
+
+If your database still has smart playlists when migration 0062 runs, Squirmy keeps their IDs, names, collaborators and any saved items as ordinary playlists. The old app calculated the matching songs on demand. A playlist can therefore appear empty after the upgrade.
+
+Before deleting a converted playlist, save its original rules. Deleting the playlist also deletes its archived rules. On databases that had smart playlists during this upgrade, run this query in PostgreSQL to see the definitions and use them to rebuild your mixes.
+
+```sql
+SELECT p.id, p.owner_id, p.name, r.rules
+FROM legacy_smart_playlist_rules r JOIN playlists p ON p.id = r.playlist_id;
+```
+
+If an earlier release already removed the playlists, this upgrade cannot recreate them. Restore a pre-upgrade dump into a separate database and read the original definitions with `SELECT id, owner_id, name, rules FROM playlists WHERE rules IS NOT NULL` before starting Squirmy against it.
+
+### Upgrading PostgreSQL major versions
+
+`compose.yaml` pins PostgreSQL 17. To move to a newer major PostgreSQL version, dump the database, change the `postgres` image tag, remove the `squirmy_db` volume, and restore the dump following the steps above.
