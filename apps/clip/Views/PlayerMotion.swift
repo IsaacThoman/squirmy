@@ -132,6 +132,7 @@ struct JamMarquee: View {
   /// The queue's own row shows the current song.
   private(set) var onQueue = false
   private(set) var queueVisible = false
+  private(set) var lyricsVisible = false
   private(set) var transportVisible = true
   private(set) var showArtworkDetails = true
   private(set) var showCompactDetails = false
@@ -353,6 +354,7 @@ struct JamMarquee: View {
     // Views that build the player read only these, which change a few times as it opens or closes.
     update(\.onQueue, next.onQueue)
     update(\.queueVisible, next.queueOpacity > 0)
+    update(\.lyricsVisible, next.lyricsOpacity > 0)
     update(\.transportVisible, next.transportOpacity > 0)
     update(\.showArtworkDetails, next.artworkDetails > 0)
     update(\.showCompactDetails, next.compactDetails > 0 && !next.onQueue)

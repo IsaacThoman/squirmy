@@ -43,8 +43,9 @@ private struct JamPageChrome<Actions: View>: ViewModifier {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.glass).buttonBorderShape(.circle)
-            .frame(width: 44, height: 44)
+            .frame(width: JamPageLayout.buttonSide, height: JamPageLayout.buttonSide)
             .accessibilityLabel(cancel == nil ? backLabel : "Cancel reordering")
+            .accessibilityElement(children: .contain)
             .disabled(disabled)
             .overlay { if reduce || contrast == .increased { Circle().strokeBorder(.secondary, lineWidth: 1) } }
             Spacer(minLength: 0)
@@ -59,7 +60,7 @@ private struct JamPageChrome<Actions: View>: ViewModifier {
           }
           .dynamicTypeSize(...DynamicTypeSize.large)
           .foregroundStyle(.primary)
-          .padding(.horizontal, 22).padding(.top, layout.buttons)
+          .padding(.horizontal, JamPageLayout.buttonInset).padding(.top, layout.buttons)
           .accessibilitySortPriority(1)
         }
         .ignoresSafeArea(.container, edges: .top)
