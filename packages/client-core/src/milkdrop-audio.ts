@@ -16,6 +16,22 @@ const INITIAL_PHASES = Float64Array.from(
   (_, index) => (index * 2.399963229728653) % TWO_PI,
 )
 
+// Unit phasor increments per sample avoid calling Math.sin() in the 32 x 1024 inner loop.
+const STEP_COS = Float64Array.from(
+  { length: BAND_COUNT },
+  (_, index) => Math.cos((TWO_PI * BAND_FREQUENCIES[index]!) / SAMPLE_RATE),
+)
+const STEP_SIN = Float64Array.from(
+  { length: BAND_COUNT },
+  (_, index) => Math.sin((TWO_PI * BAND_FREQUENCIES[index]!) / SAMPLE_RATE),
+)
+const STEREO_FACTOR = Float64Array.from(
+  { length: BAND_COUNT },
+  (_, index) => (0.15 + 1.15 * (index / (BAND_COUNT - 1))) * Math.PI * 0.5,
+)
+const ONSET_STEP_COS = Math.cos(0.37)
+const ONSET_STEP_SIN = Math.sin(0.37)
+
 export type MilkdropAudioLevels = {
   readonly timeByteArray: Uint8Array
   readonly timeByteArrayL: Uint8Array
@@ -51,6 +67,8 @@ export class MilkdropWaveformSynth {
   readonly timeByteArrayR = new Uint8Array(MILKDROP_FFT_SIZE)
   private readonly phases = new Float64Array(INITIAL_PHASES)
   private readonly amplitudes = new Float64Array(BAND_COUNT)
+  private readonly accL = new Float64Array(MILKDROP_FFT_SIZE)
+  private readonly accR = new Float64Array(MILKDROP_FFT_SIZE)
   private readonly levels: MilkdropAudioLevels
 
   constructor() {
@@ -111,41 +129,65 @@ export class MilkdropWaveformSynth {
     // Normalize sum so typical music peaks around +/-0.85 without constant hard clipping.
     const norm = 0.85 / Math.max(1.8, Math.sqrt(energySum * 2.2))
 
-    // Advance oscillator phases smoothly by dt so consecutive frames are phase-coherent.
+    const accL = this.accL
+    const accR = this.accR
+    accL.fill(0)
+    accR.fill(0)
+
+    // Advance oscillator phases smoothly by dt and accumulate each active band via unit-phasor recurrence.
     for (let k = 0; k < BAND_COUNT; k++) {
-      this.phases[k] = (this.phases[k]! + TWO_PI * BAND_FREQUENCIES[k]! * dt) % TWO_PI
+      const phase = (this.phases[k]! + TWO_PI * BAND_FREQUENCIES[k]! * dt) % TWO_PI
+      this.phases[k] = phase
+      const amp = this.amplitudes[k]!
+      if (amp < 1e-4) continue
+      // Stereo decorrelation grows smoothly with frequency and stereo width:
+      // sin(phi - s) = cos(s)*sin(phi) - sin(s)*cos(phi), sin(phi + s) = cos(s)*sin(phi) + sin(s)*cos(phi).
+      const stereoShift = width * STEREO_FACTOR[k]!
+      const aCos = amp * Math.cos(stereoShift)
+      const aSin = amp * Math.sin(stereoShift)
+      let c = Math.cos(phase)
+      let s = Math.sin(phase)
+      const dc = STEP_COS[k]!
+      const ds = STEP_SIN[k]!
+      for (let n = 0; n < MILKDROP_FFT_SIZE; n++) {
+        const mid = aCos * s
+        const side = aSin * c
+        accL[n] = accL[n]! + (mid - side)
+        accR[n] = accR[n]! + (mid + side)
+        const nextC = c * dc - s * ds
+        s = s * dc + c * ds
+        c = nextC
+      }
     }
 
     // Use a gentle onset transient envelope across the first quarter of the window.
     const onsetGain = onset * 0.28
+    if (onsetGain > 1e-4) {
+      let tc = Math.cos(this.phases[18]!)
+      let ts = Math.sin(this.phases[18]!)
+      const rScale = 1 - width * 0.35
+      for (let n = 0; n < 256; n++) {
+        const transient = ts * (1 - n / 256) * onsetGain
+        accL[n] = accL[n]! + transient
+        accR[n] = accR[n]! + transient * rScale
+        const nextC = tc * ONSET_STEP_COS - ts * ONSET_STEP_SIN
+        ts = ts * ONSET_STEP_COS + tc * ONSET_STEP_SIN
+        tc = nextC
+      }
+    }
 
+    const scaleL = norm * leftBalance
+    const scaleR = norm * rightBalance
+    const outM = this.timeByteArray
+    const outL = this.timeByteArrayL
+    const outR = this.timeByteArrayR
     for (let n = 0; n < MILKDROP_FFT_SIZE; n++) {
-      const t = n / SAMPLE_RATE
-      let sampleL = 0
-      let sampleR = 0
-      for (let k = 0; k < BAND_COUNT; k++) {
-        const amp = this.amplitudes[k]!
-        if (amp < 1e-4) continue
-        const basePhase = this.phases[k]! + TWO_PI * BAND_FREQUENCIES[k]! * t
-        // Stereo decorrelation grows smoothly with frequency and stereo width.
-        const stereoShift = width * (0.15 + 1.15 * (k / (BAND_COUNT - 1))) * Math.PI * 0.5
-        sampleL += amp * Math.sin(basePhase - stereoShift)
-        sampleR += amp * Math.sin(basePhase + stereoShift)
-      }
-
-      if (onsetGain > 1e-4 && n < 256) {
-        const env = (1 - n / 256) * onsetGain
-        const transient = Math.sin(n * 0.37 + this.phases[18]!) * env
-        sampleL += transient
-        sampleR += transient * (1 - width * 0.35)
-      }
-
-      const l = Math.tanh(sampleL * norm * leftBalance)
-      const r = Math.tanh(sampleR * norm * rightBalance)
+      const l = Math.tanh(accL[n]! * scaleL)
+      const r = Math.tanh(accR[n]! * scaleR)
       const m = 0.5 * (l + r)
-      this.timeByteArray[n] = clampByte(m)
-      this.timeByteArrayL[n] = clampByte(l)
-      this.timeByteArrayR[n] = clampByte(r)
+      outM[n] = clampByte(m)
+      outL[n] = clampByte(l)
+      outR[n] = clampByte(r)
     }
 
     return this.levels

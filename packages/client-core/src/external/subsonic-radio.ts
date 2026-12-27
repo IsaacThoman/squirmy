@@ -4,11 +4,11 @@ import { z } from 'zod'
 import { ApiError } from '../api/unvalidated.js'
 import { collectionArt } from './helpers.js'
 import { optional, read, type SubsonicApi } from './subsonic-api.js'
-import { albumSchema, artistSchema, genres, list, songSchema, type Metadata, type Song } from './subsonic-metadata.js'
+import { albumDetailParser, artistDetailParser, genres, songListParser, sonicMatchParser, type Metadata, type Song } from './subsonic-metadata.js'
 import type { ExternalBackend, ExternalOptions } from './types.js'
 
-const songs = z.object({ song: list(songSchema) })
-const matches = list(z.object({ entry: songSchema }))
+const songs = songListParser
+const matches = sonicMatchParser
 const sequence = z.object({ seed: MixSeed, name: z.string(), ids: z.array(z.uuid()) })
 
 export function subsonicRadio(
@@ -22,10 +22,10 @@ export function subsonicRadio(
       return { opener, title: opener.title }
     }
     if (seed.type === 'album') {
-      const album = read(albumSchema.extend(songs.shape), (await call('getAlbum', { id: key })).album)
+      const album = read(albumDetailParser, (await call('getAlbum', { id: key })).album)
       return { opener: album.song[0], title: album.name }
     }
-    const artist = read(artistSchema.extend({ album: list(albumSchema) }), (await call('getArtist', { id: key, ...folder })).artist)
+    const artist = read(artistDetailParser, (await call('getArtist', { id: key, ...folder })).artist)
     const [opener] = await meta.artistSongs(artist, 1)
     return { opener, title: artist.name }
   }
@@ -33,12 +33,12 @@ export function subsonicRadio(
   async function related(opener: Song, seed: MixSeed): Promise<Song[]> {
     if (supports('sonicSimilarity')) {
       const result = await call('getSonicSimilarTracks', { id: opener.id, count: 40 }).catch(optional)
-      const entries = matches.safeParse(result?.sonicMatch).data
-      if (entries?.length) return entries.map(match => match.entry)
+      const parsed = matches.safeParse(result?.sonicMatch)
+      if (parsed.success && parsed.data.length) return parsed.data.map(match => match.entry)
     }
     const similar = await call('getSimilarSongs2', { id: remote(seed.id), count: 40, ...folder }).catch(optional)
-    const found = songs.safeParse(similar?.similarSongs2).data?.song
-    if (found?.length) return found
+    const foundResult = songs.safeParse(similar?.similarSongs2)
+    if (foundResult.success && foundResult.data.song.length) return foundResult.data.song
     // Several servers rely on optional metadata lookups for song radio. Use the
     // server's own library in the seed genre when none of those lookups hit.
     const genre = genres(opener)[0]

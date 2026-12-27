@@ -36,22 +36,45 @@ export function queueLengths(queue: SessionQueue): QueueLengths {
 class Entries {
   private readonly inlined = new Map<string, QueueEntry>()
   private base: Map<string, QueueEntry> | null = null
+  private lookups = 0
 
   constructor(private readonly queue: SessionQueue) {}
 
   get(id: string): QueueEntry | undefined {
-    return this.inlined.get(id) ?? this.baseEntries().get(id)
+    const inlined = this.inlined.get(id)
+    if (inlined !== undefined) return inlined
+    if (this.base) return this.base.get(id)
+    // Most single-item edits (`next`, `trackEnded`, `moveInQueue`) perform 1–2 lookups;
+    // a linear scan avoids allocating and hashing a full map of a 10,000-track queue.
+    if (this.lookups < 3) {
+      this.lookups += 1
+      for (let l = 0; l < ENTRY_LISTS.length; l += 1) {
+        const items = this.queue[ENTRY_LISTS[l]!]
+        for (let i = 0; i < items.length; i += 1) {
+          const entry = items[i]!
+          if (entry.id === id) return entry
+        }
+      }
+      return undefined
+    }
+    return this.baseEntries().get(id)
   }
 
   inline(entry: QueueEntry): void {
     this.inlined.set(entry.id, entry)
   }
 
-  /** Built on the first ref only: most changes need none. */
+  /** Built only after several lookups, so small edits stay allocation-free. */
   private baseEntries(): Map<string, QueueEntry> {
     if (this.base) return this.base
     const base = new Map<string, QueueEntry>()
-    for (const list of ENTRY_LISTS) for (const entry of this.queue[list]) if (!base.has(entry.id)) base.set(entry.id, entry)
+    for (let l = 0; l < ENTRY_LISTS.length; l += 1) {
+      const items = this.queue[ENTRY_LISTS[l]!]
+      for (let i = 0; i < items.length; i += 1) {
+        const entry = items[i]!
+        if (!base.has(entry.id)) base.set(entry.id, entry)
+      }
+    }
     return this.base = base
   }
 }
@@ -80,14 +103,20 @@ function applyOp(op: QueueOp, base: readonly Item[], entries: Entries, copy?: It
   const items = copy ?? base
   switch (op.op) {
     case 'splice': {
-      if (op.at + op.remove > items.length) return null
-      const inserted: Item[] = []
-      for (const item of op.insert) {
-        const resolved = resolve(op.list, item, entries)
+      const { at, remove, insert } = op
+      const len = items.length
+      if (at + remove > len) return null
+      const insertLen = insert.length
+      const result = new Array<Item>(len - remove + insertLen)
+      for (let i = 0; i < at; i += 1) result[i] = items[i]!
+      for (let i = 0; i < insertLen; i += 1) {
+        const resolved = resolve(op.list, insert[i]!, entries)
         if (resolved === undefined) return null
-        inserted.push(resolved)
+        result[at + i] = resolved
       }
-      return [...items.slice(0, op.at), ...inserted, ...items.slice(op.at + op.remove)]
+      const shift = insertLen - remove
+      for (let i = at + remove; i < len; i += 1) result[i + shift] = items[i]!
+      return result
     }
     case 'removeIds': {
       const ids = new Set(op.ids)
@@ -97,11 +126,12 @@ function applyOp(op: QueueOp, base: readonly Item[], entries: Entries, copy?: It
       const { at, from } = op
       if (at + from.length > items.length) return null
       const seen = new Uint8Array(from.length)
-      for (const index of from) {
+      for (let i = 0; i < from.length; i += 1) {
+        const index = from[i]!
         if (index >= from.length || seen[index]) return null
         seen[index] = 1
       }
-      const result = [...items]
+      const result = items.slice()
       for (let i = 0; i < from.length; i += 1) result[at + i] = items[at + from[i]!]!
       return result
     }
@@ -110,7 +140,7 @@ function applyOp(op: QueueOp, base: readonly Item[], entries: Entries, copy?: It
       if (op.list === 'playOrder' || current === undefined) return null
       const entry = resolve(op.list, op.entry, entries)
       if (entry === undefined || keyOf(entry) !== keyOf(current)) return null
-      const result = copy ?? [...base]
+      const result = copy ?? base.slice()
       result[op.at] = entry
       return result
     }
@@ -123,6 +153,12 @@ function resolve(list: QueueListName, item: QueueOpItem, entries: Entries): Item
   if ('ref' in item) return entries.get(item.ref)
   entries.inline(item)
   return item
+}
+
+type Budget = {
+  inlined: number
+  minBytes: number
+  readonly limits: QueueOpsLimits
 }
 
 /**
@@ -138,44 +174,64 @@ function resolve(list: QueueListName, item: QueueOpItem, entries: Entries): Item
 export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: QueueOpsLimits = QUEUE_OPS_LIMITS): QueueOp[] | null {
   const entries = new Entries(previous)
   const ops: QueueOp[] = []
-  let inlined = 0
-  let minBytes = 2
+  const budget: Budget = { inlined: 0, minBytes: 2, limits }
+
   const accountOp = (op: QueueOp): boolean => {
     if (op.op === 'permute') {
       if (op.from.length > limits.permute) return false
-      minBytes += op.from.length * 2
+      budget.minBytes += op.from.length * 2
     } else if (op.op === 'splice') {
       for (let i = 0; i < op.insert.length; i += 1) {
         const item = op.insert[i]!
         if (typeof item === 'string') {
-          minBytes += item.length + 2
+          budget.minBytes += item.length + 2
         } else if ('ref' in item) {
-          minBytes += item.ref.length + 9
+          budget.minBytes += item.ref.length + 9
         } else {
-          inlined += 1
-          minBytes += item.id.length + item.trackId.length + 20
+          budget.inlined += 1
+          budget.minBytes += item.id.length + item.trackId.length + 20
         }
-        if (inlined > limits.inline || minBytes > limits.bytes) return false
+        if (budget.inlined > limits.inline || budget.minBytes > limits.bytes) return false
       }
     } else if (op.op === 'removeIds') {
       for (let i = 0; i < op.ids.length; i += 1) {
-        minBytes += op.ids[i]!.length + 2
-        if (minBytes > limits.bytes) return false
+        budget.minBytes += op.ids[i]!.length + 2
+        if (budget.minBytes > limits.bytes) return false
       }
     } else if (op.op === 'patch') {
       if ('ref' in op.entry) {
-        minBytes += op.entry.ref.length + 9
+        budget.minBytes += op.entry.ref.length + 9
       } else {
-        inlined += 1
-        minBytes += op.entry.id.length + op.entry.trackId.length + 20
+        budget.inlined += 1
+        budget.minBytes += op.entry.id.length + op.entry.trackId.length + 20
       }
     }
-    return inlined <= limits.inline && minBytes <= limits.bytes
+    return budget.inlined <= limits.inline && budget.minBytes <= limits.bytes
   }
+
   for (const list of LISTS) {
     const before: readonly Item[] = previous[list]
     const after: readonly Item[] = next[list]
     if (before === after) continue
+    const shaped = reshape(list, before, after, entries, budget)
+    if (!shaped) return null
+    if (shaped.exact) {
+      // Every untouched item shares object identity with `before` and every inserted item
+      // matches `after` without modifying earlier refs, so we can skip copying `before`
+      // and scanning `after` for patches while still registering any inlined entries.
+      for (let i = 0; i < shaped.ops.length; i += 1) {
+        const op = shaped.ops[i]!
+        if (!accountOp(op)) return null
+        if (op.op === 'splice' && list !== 'playOrder') {
+          for (let j = 0; j < op.insert.length; j += 1) {
+            const item = op.insert[j]!
+            if (typeof item === 'object' && !('ref' in item)) entries.inline(item)
+          }
+        }
+        ops.push(op)
+      }
+      continue
+    }
     // Applied as they are made, with the same resolver the client uses, so what a ref
     // names and what still needs a patch are what the client will see.
     let copy: Item[] | undefined
@@ -185,13 +241,14 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
       ops.push(op)
       return true
     }
-    for (const op of reshape(list, before, after, entries)) {
-      if (!push(op)) return null
+    for (let i = 0; i < shaped.ops.length; i += 1) {
+      if (!push(shaped.ops[i]!)) return null
     }
     if (list !== 'playOrder') {
+      const current = copy ?? before
       for (let at = 0; at < after.length; at += 1) {
         const want = after[at] as QueueEntry
-        const have = (copy ?? before)[at] as QueueEntry
+        const have = current[at] as QueueEntry
         if (have !== want && !sameEntry(have, want)) {
           if (!push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | { ref: string } })) return null
         }
@@ -201,62 +258,224 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
   return JSON.stringify(ops).length > limits.bytes ? null : ops
 }
 
-/** Operations that give `before` the ids of `after`, in order. Entries are written as refs where the client holds an equal one. */
-function reshape(list: QueueListName, before: readonly Item[], after: readonly Item[], entries: Entries): QueueOp[] {
-  const items = (from: readonly Item[]) => from.map(item => itemOf(item, entries))
-  const splice = (at: number, remove: number, insert: readonly Item[] = []): QueueOp => ({ op: 'splice', list, at, remove, insert: items(insert) })
-  let start = 0
-  while (start < before.length && start < after.length && keyOf(before[start]!) === keyOf(after[start]!)) start += 1
-  let end = 0
-  while (end < before.length - start && end < after.length - start
-    && keyOf(before[before.length - 1 - end]!) === keyOf(after[after.length - 1 - end]!)) end += 1
-  const a = before.slice(start, before.length - end)
-  const b = after.slice(start, after.length - end)
-  if (!a.length && !b.length) return []
-  if (!a.length) return [splice(start, 0, b)]
-  if (!b.length) return [splice(start, a.length)]
+type ReshapeResult = {
+  ops: QueueOp[]
+  /** True when the ops already match every item of `after` with no patches needed. */
+  exact: boolean
+}
 
-  const same = (x: readonly Item[], xFrom: number, y: readonly Item[], yFrom: number, count: number) => {
-    for (let i = 0; i < count; i += 1) if (keyOf(x[xFrom + i]!) !== keyOf(y[yFrom + i]!)) return false
-    return true
+/** Operations that give `before` the ids of `after`, in order. Entries are written as refs where the client holds an equal one. */
+function reshape(
+  list: QueueListName,
+  before: readonly Item[],
+  after: readonly Item[],
+  entries: Entries,
+  budget: Budget,
+): ReshapeResult | null {
+  const { limits } = budget
+  let start = 0
+  let allSameRef = true
+  const minLen = Math.min(before.length, after.length)
+  while (start < minLen) {
+    const bItem = before[start]!
+    const aItem = after[start]!
+    if (bItem === aItem) {
+      start += 1
+      continue
+    }
+    if (keyOf(bItem) !== keyOf(aItem)) break
+    allSameRef = false
+    start += 1
   }
-  const last = a.length - 1
-  if (a.length === b.length && a.length > 1) {
+  let end = 0
+  const maxEnd = minLen - start
+  while (end < maxEnd) {
+    const bItem = before[before.length - 1 - end]!
+    const aItem = after[after.length - 1 - end]!
+    if (bItem === aItem) {
+      end += 1
+      continue
+    }
+    if (keyOf(bItem) !== keyOf(aItem)) break
+    allSameRef = false
+    end += 1
+  }
+
+  const aLen = before.length - start - end
+  const bLen = after.length - start - end
+  if (aLen === 0 && bLen === 0) return { ops: [], exact: allSameRef || list === 'playOrder' }
+
+  const encodeSlice = (from: number, count: number): { items: QueueOpItem[]; exact: boolean } | null => {
+    if (count === 0) return { items: [], exact: true }
+    const minPerItem = list === 'playOrder' ? 2 : 9
+    if (budget.minBytes + count * minPerItem > limits.bytes) return null
+    if (list === 'playOrder') {
+      const out = new Array<string>(count)
+      let bytes = budget.minBytes
+      for (let i = 0; i < count; i += 1) {
+        const s = after[from + i] as string
+        bytes += s.length + 2
+        if (bytes > limits.bytes) return null
+        out[i] = s
+      }
+      return { items: out, exact: true }
+    }
+    // Check lower-bound byte cost before triggering `entries.baseEntries()` map construction.
+    let minEst = budget.minBytes
+    for (let i = 0; i < count; i += 1) {
+      minEst += (after[from + i] as QueueEntry).id.length + 9
+      if (minEst > limits.bytes) return null
+    }
+    const out = new Array<QueueOpItem>(count)
+    let inlined = budget.inlined
+    let bytes = budget.minBytes
+    let sawInline = false
+    let sawRefAfterInline = false
+    for (let i = 0; i < count; i += 1) {
+      const encoded = itemOf(after[from + i]!, entries)
+      if (typeof encoded === 'string') {
+        bytes += encoded.length + 2
+      } else if ('ref' in encoded) {
+        if (sawInline) sawRefAfterInline = true
+        bytes += encoded.ref.length + 9
+      } else {
+        sawInline = true
+        inlined += 1
+        bytes += encoded.id.length + encoded.trackId.length + 20
+      }
+      if (inlined > limits.inline || bytes > limits.bytes) return null
+      out[i] = encoded
+    }
+    return { items: out, exact: !sawRefAfterInline }
+  }
+
+  if (aLen === 0) {
+    const encoded = encodeSlice(start, bLen)
+    if (!encoded) return null
+    return { ops: [{ op: 'splice', list, at: start, remove: 0, insert: encoded.items }], exact: allSameRef && encoded.exact }
+  }
+  if (bLen === 0) {
+    return { ops: [{ op: 'splice', list, at: start, remove: aLen, insert: [] }], exact: allSameRef || list === 'playOrder' }
+  }
+
+  const sameRange = (xFrom: number, yFrom: number, count: number): { match: boolean; sameRef: boolean } => {
+    let sameRef = true
+    for (let i = 0; i < count; i += 1) {
+      const x = before[xFrom + i]!
+      const y = after[yFrom + i]!
+      if (x === y) continue
+      if (keyOf(x) !== keyOf(y)) return { match: false, sameRef: false }
+      sameRef = false
+    }
+    return { match: true, sameRef }
+  }
+
+  const last = aLen - 1
+  if (aLen === bLen && aLen > 1) {
     // One item moved: what was trimmed leaves it at one end of the rest.
-    if (keyOf(a[0]!) === keyOf(b[last]!) && same(a, 1, b, 0, last)) return [splice(start, 1), splice(start + last, 0, [b[last]!])]
-    if (keyOf(a[last]!) === keyOf(b[0]!) && same(a, 0, b, 1, last)) return [splice(start + last, 1), splice(start, 0, [b[0]!])]
+    if (keyOf(before[start]!) === keyOf(after[start + last]!)) {
+      const check = sameRange(start + 1, start, last)
+      if (check.match) {
+        const moved = encodeSlice(start + last, 1)
+        if (!moved) return null
+        return {
+          ops: [
+            { op: 'splice', list, at: start, remove: 1, insert: [] },
+            { op: 'splice', list, at: start + last, remove: 0, insert: moved.items },
+          ],
+          exact: allSameRef && check.sameRef && moved.exact,
+        }
+      }
+    }
+    if (keyOf(before[start + last]!) === keyOf(after[start]!)) {
+      const check = sameRange(start, start + 1, last)
+      if (check.match) {
+        const moved = encodeSlice(start, 1)
+        if (!moved) return null
+        return {
+          ops: [
+            { op: 'splice', list, at: start + last, remove: 1, insert: [] },
+            { op: 'splice', list, at: start, remove: 0, insert: moved.items },
+          ],
+          exact: allSameRef && check.sameRef && moved.exact,
+        }
+      }
+    }
   }
+
   // Some dropped from the front and others appended: a list at its cap.
-  const shift = a.findIndex(item => keyOf(item) === keyOf(b[0]!))
-  if (shift > 0 && a.length - shift <= b.length && same(a, shift, b, 0, a.length - shift)) {
-    const kept = a.length - shift
-    return [splice(start, shift), ...(kept < b.length ? [splice(start + kept, 0, b.slice(kept))] : [])]
+  const isOrder = list === 'playOrder'
+  const b0Key = isOrder ? (after[start] as string) : (after[start] as QueueEntry).id
+  let shift = -1
+  if (isOrder) {
+    for (let i = 1; i < aLen; i += 1) {
+      if (before[start + i] === b0Key) {
+        shift = i
+        break
+      }
+    }
+  } else {
+    for (let i = 1; i < aLen; i += 1) {
+      if ((before[start + i] as QueueEntry).id === b0Key) {
+        shift = i
+        break
+      }
+    }
   }
-  if (a.length === b.length) {
-    const from = permutation(a, b)
-    if (from) return [{ op: 'permute', list, at: start, from }]
+  if (shift > 0 && aLen - shift <= bLen) {
+    const kept = aLen - shift
+    const check = sameRange(start + shift, start, kept)
+    if (check.match) {
+      if (kept === bLen) {
+        return {
+          ops: [{ op: 'splice', list, at: start, remove: shift, insert: [] }],
+          exact: allSameRef && check.sameRef,
+        }
+      }
+      const tail = encodeSlice(start + kept, bLen - kept)
+      if (!tail) return null
+      return {
+        ops: [
+          { op: 'splice', list, at: start, remove: shift, insert: [] },
+          { op: 'splice', list, at: start + kept, remove: 0, insert: tail.items },
+        ],
+        exact: allSameRef && check.sameRef && tail.exact,
+      }
+    }
   }
-  if (b.length < a.length) {
-    const removed = removedIds(before, start, end, a, b)
-    if (removed) return [{ op: 'removeIds', list, ids: removed }]
+
+  if (aLen === bLen) {
+    // Check permute limit before building the permutation map; equal-length rewrites
+    // past the permute cap also exceed the diff budget, so send the queue whole.
+    if (aLen > limits.permute || budget.minBytes + aLen * 2 > limits.bytes) return null
+    const from = permutation(before, after, start, aLen)
+    if (from) return { ops: [{ op: 'permute', list, at: start, from }], exact: false }
   }
-  return [splice(start, a.length, b)]
+
+  if (bLen < aLen) {
+    const removed = removedIds(before, start, end, aLen, after, bLen)
+    if (removed) return { ops: [{ op: 'removeIds', list, ids: removed }], exact: false }
+  }
+
+  const encoded = encodeSlice(start, bLen)
+  if (!encoded) return null
+  return { ops: [{ op: 'splice', list, at: start, remove: aLen, insert: encoded.items }], exact: allSameRef && encoded.exact }
 }
 
 /** Where each item of `b` is in `a`, when `b` reorders `a`; null otherwise. */
-function permutation(a: readonly Item[], b: readonly Item[]): number[] | null {
+function permutation(before: readonly Item[], after: readonly Item[], start: number, len: number): number[] | null {
   const at = new Map<string, number[]>()
-  for (let i = a.length - 1; i >= 0; i -= 1) {
-    const key = keyOf(a[i]!)
+  for (let i = len - 1; i >= 0; i -= 1) {
+    const key = keyOf(before[start + i]!)
     const list = at.get(key)
     if (list) list.push(i)
     else at.set(key, [i])
   }
-  const from: number[] = []
-  for (const item of b) {
-    const index = at.get(keyOf(item))?.pop()
+  const from = new Array<number>(len)
+  for (let i = 0; i < len; i += 1) {
+    const index = at.get(keyOf(after[start + i]!))?.pop()
     if (index === undefined) return null
-    from.push(index)
+    from[i] = index
   }
   return from
 }
@@ -265,17 +484,25 @@ function permutation(a: readonly Item[], b: readonly Item[]): number[] | null {
  * The ids `removeIds` drops to turn the middle `a` into `b`, when `b` is `a` with items
  * left out and none of those ids is anywhere else in the list (it removes every match).
  */
-function removedIds(before: readonly Item[], start: number, end: number, a: readonly Item[], b: readonly Item[]): string[] | null {
+function removedIds(
+  before: readonly Item[],
+  start: number,
+  end: number,
+  aLen: number,
+  after: readonly Item[],
+  bLen: number,
+): string[] | null {
   const removed: string[] = []
   let j = 0
-  for (const item of a) {
-    if (j < b.length && keyOf(item) === keyOf(b[j]!)) j += 1
-    else removed.push(keyOf(item))
+  for (let i = 0; i < aLen; i += 1) {
+    const aKey = keyOf(before[start + i]!)
+    if (j < bLen && aKey === keyOf(after[start + j]!)) j += 1
+    else removed.push(aKey)
   }
-  if (j < b.length) return null
+  if (j < bLen) return null
   const ids = new Set(removed)
   if (ids.size !== removed.length) return null
-  for (const item of b) if (ids.has(keyOf(item))) return null
+  for (let i = 0; i < bLen; i += 1) if (ids.has(keyOf(after[start + i]!))) return null
   for (let i = 0; i < start; i += 1) if (ids.has(keyOf(before[i]!))) return null
   for (let i = before.length - end; i < before.length; i += 1) if (ids.has(keyOf(before[i]!))) return null
   return removed
