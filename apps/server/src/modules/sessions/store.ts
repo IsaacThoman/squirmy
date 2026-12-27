@@ -1,5 +1,5 @@
 import { createInitialSession, joinSession, type Session, splitSession } from '@squirmy/client-core'
-import { type AudioTier, SessionQueue, type SessionSnapshot, SessionState, type SignalPath } from '@squirmy/contracts'
+import { type AudioTier, type QueueEntry, SessionQueue, type SessionSnapshot, SessionState, type SignalPath } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
@@ -41,6 +41,14 @@ export type SessionRecord = {
   session: Session
   version: number
   queueVersion: number
+  /** Queue version last persisted to the dedicated `queue` column; null before first split write. */
+  persistedQueueVersion: number | null
+  /** Count of entries per recording id across all session lists, for O(1) lookup. */
+  trackCounts: Map<string, number>
+  /** Count of unblocked `preparing` entries across all session lists, for O(1) lookup. */
+  preparingCount: number
+  /** The `Session` object `trackCounts` and `preparingCount` were built from. */
+  indexedSession: Session
   /** Recently applied command ids, oldest first. */
   commandIds: Set<string>
   /** The play being listened to, written to `plays` when it ends. */
@@ -186,11 +194,110 @@ function restored(stored: StoredSession): Pick<SessionRecord, 'session' | 'play'
   return { session, play, commandIds: new Set(stored.commandIds ?? []) }
 }
 
+function addEntryToIndex(counts: Map<string, number>, entry: QueueEntry): number {
+  counts.set(entry.trackId, (counts.get(entry.trackId) ?? 0) + 1)
+  return entry.state === 'preparing' && !entry.blocked ? 1 : 0
+}
+
+function removeEntryFromIndex(counts: Map<string, number>, entry: QueueEntry): number {
+  const next = (counts.get(entry.trackId) ?? 0) - 1
+  if (next <= 0) counts.delete(entry.trackId)
+  else counts.set(entry.trackId, next)
+  return entry.state === 'preparing' && !entry.blocked ? -1 : 0
+}
+
+/** Rebuilds `trackCounts` and `preparingCount` from `record.session`. */
+export function rebuildSessionIndex(record: SessionRecord): void {
+  const counts = new Map<string, number>()
+  let preparing = 0
+  const { current, manual, queue, autoplayQueue, history, playedInCycle } = record.session
+  if (current) preparing += addEntryToIndex(counts, current)
+  for (const entry of manual) preparing += addEntryToIndex(counts, entry)
+  for (const entry of queue) preparing += addEntryToIndex(counts, entry)
+  for (const entry of autoplayQueue) preparing += addEntryToIndex(counts, entry)
+  for (const entry of history) preparing += addEntryToIndex(counts, entry)
+  for (const entry of playedInCycle) preparing += addEntryToIndex(counts, entry)
+  record.trackCounts = counts
+  record.preparingCount = preparing
+  record.indexedSession = record.session
+}
+
+/** Keeps `trackCounts` and `preparingCount` in sync when `record.session` transitions from `previous` to `next`. */
+export function updateSessionIndex(record: SessionRecord, previous: Session, next: Session): void {
+  if (record.indexedSession !== previous) {
+    rebuildSessionIndex(record)
+    return
+  }
+  if (
+    previous.current === next.current
+    && previous.manual === next.manual
+    && previous.queue === next.queue
+    && previous.autoplayQueue === next.autoplayQueue
+    && previous.history === next.history
+    && previous.playedInCycle === next.playedInCycle
+  ) {
+    record.indexedSession = next
+    return
+  }
+  const changedLists: [readonly QueueEntry[], readonly QueueEntry[]][] = []
+  let deltaWork = 0
+  if (previous.manual !== next.manual) {
+    changedLists.push([previous.manual, next.manual])
+    deltaWork += previous.manual.length + next.manual.length
+  }
+  if (previous.queue !== next.queue) {
+    changedLists.push([previous.queue, next.queue])
+    deltaWork += previous.queue.length + next.queue.length
+  }
+  if (previous.autoplayQueue !== next.autoplayQueue) {
+    changedLists.push([previous.autoplayQueue, next.autoplayQueue])
+    deltaWork += previous.autoplayQueue.length + next.autoplayQueue.length
+  }
+  if (previous.history !== next.history) {
+    changedLists.push([previous.history, next.history])
+    deltaWork += previous.history.length + next.history.length
+  }
+  if (previous.playedInCycle !== next.playedInCycle) {
+    changedLists.push([previous.playedInCycle, next.playedInCycle])
+    deltaWork += previous.playedInCycle.length + next.playedInCycle.length
+  }
+  const totalNext = (next.current ? 1 : 0) + next.manual.length + next.queue.length
+    + next.autoplayQueue.length + next.history.length + next.playedInCycle.length
+  if (deltaWork > totalNext) {
+    rebuildSessionIndex(record)
+    return
+  }
+  const counts = record.trackCounts
+  let preparing = record.preparingCount
+  if (previous.current !== next.current) {
+    if (previous.current) preparing += removeEntryFromIndex(counts, previous.current)
+    if (next.current) preparing += addEntryToIndex(counts, next.current)
+  }
+  for (const [oldList, newList] of changedLists) {
+    for (const entry of oldList) preparing += removeEntryFromIndex(counts, entry)
+    for (const entry of newList) preparing += addEntryToIndex(counts, entry)
+  }
+  record.preparingCount = preparing
+  record.indexedSession = next
+}
+
+/** Parses a row in either the split (`queue` column) or legacy single-column (`state.queue`) format. */
+function parseStoredRow(row: { state: unknown; queue: unknown }) {
+  if (!row.state || typeof row.state !== 'object' || Array.isArray(row.state)) return null
+  const raw = row.state as Record<string, unknown>
+  const combined = row.queue !== null && row.queue !== undefined ? { ...raw, queue: row.queue } : raw
+  return StoredSession.safeParse(combined)
+}
+
 function newRecord(userId: string, deviceId: string | null, fields: Pick<SessionRecord, 'session' | 'version' | 'queueVersion'> & Partial<SessionRecord>): SessionRecord {
-  return {
+  const record: SessionRecord = {
     key: sessionKey(userId, deviceId),
     userId,
     deviceId,
+    persistedQueueVersion: null,
+    trackCounts: new Map(),
+    preparingCount: 0,
+    indexedSession: fields.session,
     commandIds: new Set(),
     play: null,
     requested: new Map(),
@@ -213,6 +320,8 @@ function newRecord(userId: string, deviceId: string | null, fields: Pick<Session
     discarded: false,
     ...fields,
   }
+  rebuildSessionIndex(record)
+  return record
 }
 
 /**
@@ -224,11 +333,12 @@ export async function loadRecord(userId: string, onLoad: (record: SessionRecord)
   const loaded = records.get(sessionKey(userId))
   if (loaded) return loaded
   const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, userId))
-  const stored = row ? StoredSession.safeParse(row.state) : null
+  const stored = row ? parseStoredRow(row) : null
   const record = newRecord(userId, null, {
     ...(stored?.success ? restored(stored.data) : { session: createInitialSession() }),
     version: row?.version ?? 0,
     queueVersion: row?.queueVersion ?? 0,
+    persistedQueueVersion: stored?.success && row?.queue !== null && row?.queue !== undefined ? row.queueVersion : null,
   })
   records.set(record.key, record)
   if (stored?.success) await onLoad(record)
@@ -244,8 +354,8 @@ export async function readOwn(userId: string, deviceId: string): Promise<Session
   const where = and(eq(detachedSessions.userId, userId), eq(detachedSessions.deviceId, deviceId))
   const [row] = await db.select().from(detachedSessions).where(where)
   if (!row) return undefined
-  const stored = StoredSession.safeParse(row.state)
-  if (!stored.success) {
+  const stored = parseStoredRow(row)
+  if (!stored?.success) {
     await db.delete(detachedSessions).where(where)
     return undefined
   }
@@ -253,6 +363,7 @@ export async function readOwn(userId: string, deviceId: string): Promise<Session
     ...restored(stored.data),
     version: row.version,
     queueVersion: row.queueVersion,
+    persistedQueueVersion: row.queue !== null && row.queue !== undefined ? row.queueVersion : null,
     lastSeenAt: row.lastSeenAt.getTime(),
   })
   records.set(record.key, record)
@@ -334,17 +445,37 @@ export function persist(record: SessionRecord): Promise<void> {
   if (record.discarded) return record.writing
   const { state: { jam: _jam, ...state }, queue } = splitSession(record.session)
   const commandIds = [...record.commandIds].slice(-STORED_COMMANDS)
-  const values = { state: { state, queue, play: record.play, commandIds }, version: record.version, queueVersion: record.queueVersion, updatedAt: new Date() }
-  const { userId, deviceId } = record
+  const stateValue = { state, play: record.play, commandIds }
+  const { userId, deviceId, version, queueVersion } = record
+  const updatedAt = new Date()
   const lastSeenAt = new Date(record.lastSeenAt)
   record.writing = record.writing.catch(() => undefined).then(async () => {
     if (record.discarded) return
+    const stateOnly = record.persistedQueueVersion === queueVersion
     if (deviceId === null) {
-      await db.insert(playbackSessions).values({ userId, ...values })
-        .onConflictDoUpdate({ target: playbackSessions.userId, set: values })
+      if (stateOnly) {
+        const updated = await db.update(playbackSessions)
+          .set({ state: stateValue, version, updatedAt })
+          .where(eq(playbackSessions.userId, userId))
+          .returning({ userId: playbackSessions.userId })
+        if (updated.length > 0) return
+      }
+      const full = { state: stateValue, queue, version, queueVersion, updatedAt }
+      await db.insert(playbackSessions).values({ userId, ...full })
+        .onConflictDoUpdate({ target: playbackSessions.userId, set: full })
+      record.persistedQueueVersion = queueVersion
     } else {
-      await db.insert(detachedSessions).values({ userId, deviceId, ...values, lastSeenAt })
-        .onConflictDoUpdate({ target: [detachedSessions.userId, detachedSessions.deviceId], set: { ...values, lastSeenAt } })
+      if (stateOnly) {
+        const updated = await db.update(detachedSessions)
+          .set({ state: stateValue, version, lastSeenAt, updatedAt })
+          .where(and(eq(detachedSessions.userId, userId), eq(detachedSessions.deviceId, deviceId)))
+          .returning({ deviceId: detachedSessions.deviceId })
+        if (updated.length > 0) return
+      }
+      const full = { state: stateValue, queue, version, queueVersion, lastSeenAt, updatedAt }
+      await db.insert(detachedSessions).values({ userId, deviceId, ...full })
+        .onConflictDoUpdate({ target: [detachedSessions.userId, detachedSessions.deviceId], set: full })
+      record.persistedQueueVersion = queueVersion
     }
   })
   return record.writing

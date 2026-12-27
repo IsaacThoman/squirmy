@@ -122,7 +122,18 @@ export async function jamRoutes(app: FastifyInstance) {
       const close = () => controller.abort()
       reply.raw.once('close', close)
       try {
-        return await remotes.poll(guest, query, controller.signal)
+        const snap = await remotes.poll(guest, query, controller.signal)
+        if (request.headers['x-no-compression'] === undefined) {
+          const encoded = await remotes.encodeSnapshot(guest, snap, request.headers['accept-encoding'])
+          if (encoded) {
+            reply.type('application/json; charset=utf-8')
+            if (encoded.encoding) {
+              reply.header('content-encoding', encoded.encoding).header('vary', 'accept-encoding')
+            }
+            return reply.send(encoded.body)
+          }
+        }
+        return snap
       } finally {
         reply.raw.off('close', close)
       }
