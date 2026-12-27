@@ -68,49 +68,116 @@ type Seed = { id: string; weight: number }
  * heaviest first. A play counts when its album or its artist carries the genre.
  */
 export const genreSeedsQuery = (userId: string, genre: string) => sql`
+  with recent_plays as materialized (
+    select p.recording_id, p.album_id, count(*)::float8 as weight
+    from plays p
+    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
+    group by p.recording_id, p.album_id
+  )
   select s.id, sum(s.weight)::float8 as weight from (
-    select ${playArtist('r')} as id, count(*)::float8 as weight
-    from plays p join recordings r on r.id = p.recording_id
+    select ${playArtist('r')} as id, sum(p.weight)::float8 as weight
+    from recent_plays p join recordings r on r.id = p.recording_id
     left join albums pal on pal.id = p.album_id
     left join artists par on par.id = ${playArtist('r')}
-    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
-      and (${hasGenre('pal', genre)} or ${hasGenre('par', genre)})
+    where (${hasGenre('pal', genre)} or ${hasGenre('par', genre)})
     group by 1
     union all
     select lal.primary_artist_id, ${LIBRARY_ALBUM_PLAYS}::float8
     from albums lal
-    where lal.id in (${libraryAlbumIds(userId)}) and lal.merged_into_id is null and ${hasGenre('lal', genre)}
+    where ${hasGenre('lal', genre)} and lal.merged_into_id is null and ${albumIsMember('lal.id', userId)}
   ) s
   join artists a on a.id = s.id
   where a.merged_into_id is null and not ${placeholderArtist('a')}
     and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
   group by s.id order by sum(s.weight) desc, s.id limit ${SEEDS}`
 
+/** Below this many genre-matching albums, probing candidate keys and artists beats scanning the user's whole history. */
+const SELECTIVE_GENRE_ALBUMS = 500
+
+/** Whether `genre` matches few enough albums to probe `known` and `heard` per candidate rather than hash-joining full history. */
+export async function genreIsSelective(genre: string): Promise<boolean> {
+  const [row] = await db.execute<{ count: number }>(sql`
+    select count(*)::int as count from (
+      select 1 from albums a where ${hasGenre('a', genre)} limit ${SELECTIVE_GENRE_ALBUMS}
+    ) matched`)
+  return row!.count < SELECTIVE_GENRE_ALBUMS
+}
+
 /**
  * Candidate albums of the genre for the user, best first, with the lead artist of each.
  * `seeds` and `similar` carry weights from 0 to 1. Exported for EXPLAIN in tests.
  */
-export function genreCandidatesQuery(userId: string, genre: string, seeds: readonly Seed[], similar: readonly Seed[], day: string) {
+export function genreCandidatesQuery(userId: string, genre: string, seeds: readonly Seed[], similar: readonly Seed[], day: string, selective = false) {
   const ids = (list: readonly Seed[]) => uuidArray(list.map((one) => one.id))
   const weights = (list: readonly Seed[]) => sql`${`{${list.map((one) => one.weight).join(',')}}`}::float8[]`
-  return sql`
-    with seeds as (select * from unnest(${ids(seeds)}, ${weights(seeds)}) as s(id, weight)),
-    alike as (select * from unnest(${ids(similar)}, ${weights(similar)}) as s(id, weight)),
-    -- Albums the user knows, by artist and title so another copy of one is known too: their
-    -- library's, and those they played a song of through.
-    known as (
+  const knownBody = selective
+    ? sql`
+      select distinct k.match_key
+      from (select distinct match_key from candidate_albums) ck
+      join albums k on k.match_key = ck.match_key
+      where ${albumIsMember('k.id', userId)}
+        or exists (
+          select 1 from plays mine
+          where mine.user_id = ${userId} and ${tastePlay('mine')} and mine.album_id = k.id
+        )`
+    : sql`
       select k.match_key from albums k where k.id in (${libraryAlbumIds(userId)})
       union
-      select k.match_key from plays mine join albums k on k.id = mine.album_id
-      where mine.user_id = ${userId} and ${tastePlay('mine')}
+      select k.match_key from (
+        select distinct mine.album_id from plays mine
+        where mine.user_id = ${userId} and ${tastePlay('mine')} and mine.album_id is not null
+      ) played join albums k on k.id = played.album_id`
+  const heardBody = selective
+    ? sql`
+      select ca.id from (
+        select distinct primary_artist_id as id from candidate_albums where primary_artist_id is not null
+      ) ca
+      where exists (
+        select 1 from recordings r
+        where r.primary_artist_id = ca.id
+          and exists (select 1 from plays mine where mine.user_id = ${userId} and mine.recording_id = r.id and ${tastePlay('mine')})
+      ) or exists (
+        select 1 from recording_artists ra join recordings r on r.id = ra.recording_id
+        where ra.artist_id = ca.id and r.primary_artist_id is null and ${playArtist('r')} = ca.id
+          and exists (select 1 from plays mine where mine.user_id = ${userId} and mine.recording_id = r.id and ${tastePlay('mine')})
+      )`
+    : sql`
+      select distinct ${playArtist('r')} as id
+      from (
+        select distinct mine.recording_id from plays mine
+        where mine.user_id = ${userId} and ${tastePlay('mine')}
+      ) played
+      join recordings r on r.id = played.recording_id`
+  return sql`
+    with seeds as materialized (select * from unnest(${ids(seeds)}, ${weights(seeds)}) as s(id, weight)),
+    alike as materialized (select * from unnest(${ids(similar)}, ${weights(similar)}) as s(id, weight)),
+    -- Drive from GIN genre indexes and seed/similar artists instead of scanning every album.
+    candidate_albums as materialized (
+      select al.id, al.match_key, al.primary_artist_id from albums al
+      where ${hasGenre('al', genre)}
+        and al.merged_into_id is null and al.edition_of_id is null and al.type in ('album', 'ep')
+        and al.artwork_asset_id is not null
+      union
+      select al.id, al.match_key, al.primary_artist_id from albums al
+      where al.primary_artist_id in (select id from seeds union select id from alike)
+        and cardinality(al.genres) = 0
+        and al.merged_into_id is null and al.edition_of_id is null and al.type in ('album', 'ep')
+        and al.artwork_asset_id is not null
+      union
+      select al.id, al.match_key, al.primary_artist_id from artists pa
+      join albums al on al.primary_artist_id = pa.id
+      where ${hasGenre('pa', genre)} and pa.merged_into_id is null
+        and cardinality(al.genres) = 0
+        and al.merged_into_id is null and al.edition_of_id is null and al.type in ('album', 'ep')
+        and al.artwork_asset_id is not null
     ),
-    heard as (
-      select distinct ${playArtist('r')} as id from plays mine join recordings r on r.id = mine.recording_id
-      where mine.user_id = ${userId} and ${tastePlay('mine')}
-    ),
+    -- Albums the user knows, by artist and title so another copy of a library or played album is excluded.
+    known as (${knownBody}),
+    heard as (${heardBody}),
     others as (
       select p.album_id, count(*)::float8 as plays from plays p
-      where p.user_id <> ${userId} and ${tastePlay('p')} and p.album_id is not null
+      where p.album_id in (select id from candidate_albums)
+        and p.user_id <> ${userId} and ${tastePlay('p')}
         and p.started_at > now() - make_interval(days => ${PLAYED_DAYS})
       group by p.album_id
     ),
@@ -126,23 +193,14 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
           -- Stores type remix packages and live sets as albums; their titles say what they are.
           - case when al.title ~* ${versionTitle} then 0.4 when al.title ~* ${reissueTitle} then 0.15 else 0 end
           + (('x' || substr(md5(${`${userId}:${day}:`} || al.id::text), 1, 6))::bit(24)::int / 16777215.0) * 0.2 as score
-      from albums al
+      from candidate_albums ca
+      join albums al on al.id = ca.id
       join artists pa on pa.id = al.primary_artist_id
       left join seeds sd on sd.id = pa.id
       left join alike sm on sm.id = pa.id
       left join others o on o.album_id = al.id
-      where al.merged_into_id is null and al.edition_of_id is null and al.type in ('album', 'ep')
-        and al.artwork_asset_id is not null
-        and pa.merged_into_id is null and not ${placeholderArtist('pa')}
-        -- Artists' tags are finer than a genre tile ("french house" under Electronic), so a
-        -- seed's or similar artist's untagged album counts whatever its artist is tagged.
-        and case
-          when cardinality(al.genres) > 0 then ${hasGenre('al', genre)}
-          when sd.id is not null or sm.id is not null then true
-          else ${hasGenre('pa', genre)}
-        end
-        and not ${albumIsMember('al.id', userId)}
-        and al.match_key not in (select k.match_key from known k where k.match_key is not null)
+      where pa.merged_into_id is null and not ${placeholderArtist('pa')}
+        and not exists (select 1 from known k where k.match_key = al.match_key)
         and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
       -- One row of copies of an album: the one with a file here, else the most complete.
       order by al.match_key,
@@ -188,14 +246,15 @@ async function similarToSeeds(seeds: readonly Seed[]): Promise<Seed[]> {
 
 /** The genre's recommended albums for the user; see the file comment. */
 export async function genreRecommendations(userId: string, genre: string): Promise<GenreRecommendations> {
-  const [rows, requester] = await Promise.all([
+  const [rows, requester, selective] = await Promise.all([
     db.execute<{ id: string; weight: number }>(genreSeedsQuery(userId, genre)),
     isRequester(userId),
+    genreIsSelective(genre),
   ])
   const heaviest = rows[0]?.weight ?? 1
   const seeds = rows.map((row) => ({ id: row.id, weight: row.weight / heaviest }))
   const similar = await similarToSeeds(seeds)
-  const candidates = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(userId, genre, seeds, similar, today()))
+  const candidates = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(userId, genre, seeds, similar, today(), selective))
   const summaries = new Map((await albumSummaries(candidates.map((one) => one.id))).map((album) => [album.id, album]))
   const plays = (album: AlbumSummary | undefined): album is AlbumSummary =>
     album !== undefined && (album.availability === 'full' || album.availability === 'partial' || (album.availability === 'on_demand' && requester))
