@@ -11,7 +11,7 @@ import { io as connect, type Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, collectionPlays, devices, mediaFiles, playbackSessions, plays, recordings, users } from '../../database/schema.js'
+import { albums, collectionPlays, detachedSessions, devices, mediaFiles, playbackSessions, plays, recordings, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
 import { startRealtime } from '../../realtime/index.js'
@@ -2249,5 +2249,83 @@ describe('sessions', () => {
     await a.state(6)
     expect((await getSnapshot(user.id)).queue).toEqual(initial.queue)
     expect(a.queues().at(-1)?.queue).toEqual(initial.queue)
+  })
+
+  it('splits the queue into its own column, updates only state on pause/play, and upgrades legacy single-column rows seamlessly', async () => {
+    const a = await device('device-a-split')
+    await a.send(playAlbum(0), 'split-play')
+    await sessionsModule.stop!()
+
+    const [splitRow] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    expect(splitRow?.queue).toBeTruthy()
+    expect((splitRow!.state as Record<string, unknown>).queue).toBeUndefined()
+    const savedQueue = splitRow!.queue
+
+    // Reload, pause (queueVersion unchanged), and persist: state updates while queue column stays intact.
+    const a2 = await device('device-a-split')
+    expect(await a2.send({ type: 'pause' }, 'split-pause')).toEqual({ ok: true, version: 2 })
+    await sessionsModule.stop!()
+
+    const [afterPause] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    expect(afterPause).toMatchObject({ version: 2, queueVersion: 1, queue: savedQueue })
+    expect((afterPause!.state as { state: { playing: boolean } }).state.playing).toBe(false)
+    expect((afterPause!.state as Record<string, unknown>).queue).toBeUndefined()
+    const reloaded = await getSnapshot(user.id)
+    expect(reloaded.state.playing).toBe(false)
+    expect(reloaded.queue.queue.map((entry) => entry.id)).toEqual(['split-play.1', 'split-play.2'])
+
+    // Legacy single-column playback_sessions row (queue column null, queue inside state JSON).
+    await sessionsModule.stop!()
+    const legacyPayload = { ...(afterPause!.state as Record<string, unknown>), queue: savedQueue }
+    await db.update(playbackSessions).set({ state: legacyPayload, queue: null }).where(eq(playbackSessions.userId, user.id))
+    const fromLegacy = await getSnapshot(user.id)
+    expect(fromLegacy.queue.queue.map((entry) => entry.id)).toEqual(['split-play.1', 'split-play.2'])
+
+    // First state-only write after loading a legacy row populates the queue column instead of dropping it.
+    const a3 = await device('device-a-split')
+    expect(await a3.send({ type: 'play' }, 'legacy-resume')).toEqual({ ok: true, version: 3 })
+    await sessionsModule.stop!()
+    const [migrated] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    expect(migrated?.queue).toEqual(savedQueue)
+    expect((migrated!.state as Record<string, unknown>).queue).toBeUndefined()
+
+    // Legacy single-column detached_sessions row restores cleanly too.
+    const legacyDeviceId = 'device-legacy-detached'
+    await db.insert(devices).values({ userId: user.id, id: legacyDeviceId, name: 'Legacy', kind: 'web' })
+    await db.insert(detachedSessions).values({
+      userId: user.id,
+      deviceId: legacyDeviceId,
+      state: legacyPayload,
+      queue: null,
+      version: 2,
+      queueVersion: 1,
+      lastSeenAt: new Date(),
+    })
+    const detachedPeer = await open(legacyDeviceId)
+    const detachedReply: SessionHelloAck = await detachedPeer.socket.emitWithAck('session:hello', {
+      device: { id: legacyDeviceId, name: 'Legacy', kind: 'web' },
+      canPlay: true,
+      detached: true,
+    })
+    expect(detachedReply.snapshot.scope).toEqual({ type: 'device', deviceId: legacyDeviceId })
+    expect(detachedReply.snapshot.queue.queue.map((entry) => entry.id)).toEqual(['split-play.1', 'split-play.2'])
+  })
+
+  it('coalesces device-list broadcasts during a simultaneous multi-device reconnect burst', async () => {
+    const peers = await Promise.all(Array.from({ length: 10 }, (_, i) => open(`burst-dev-${i}`)))
+    await Promise.all(peers.map((peer) => peer.hello()))
+    await eventually(
+      () => peers.every((peer) => peer.lastDevices()?.length === 10 || peer === peers.at(-1)),
+      () => {
+        for (const peer of peers) {
+          // Every peer has seen all 10 devices either via hello ack or a coalesced devices event.
+          const latest = peer.lastDevices()
+          if (latest) expect(latest).toHaveLength(10)
+        }
+      },
+    )
+    const totalDeviceEvents = peers.reduce((sum, peer) => sum + peer.events('devices').length, 0)
+    // Uncoalesced 10-socket burst emits ~45 events; coalesced emits at most ~10-20.
+    expect(totalDeviceEvents).toBeLessThan(25)
   })
 })

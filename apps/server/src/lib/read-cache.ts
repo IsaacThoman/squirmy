@@ -17,9 +17,11 @@
  * pages carry the user's likes. A read that overlaps an invalidation is not stored, so a
  * result computed from data older than the invalidation is never kept.
  */
+import { promisify } from 'node:util'
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from 'node:zlib'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { getConfig } from '../config.js'
-import { weakEtag } from './conditional.js'
+import { etagMatches, revalidate, weakEtag } from './conditional.js'
 
 /** The first element of a `queryKeys` key: what changed. */
 export type CacheTag =
@@ -34,7 +36,17 @@ const ttlMs = 5 * 60_000
 const rewarmWithinMs = 15 * 60_000
 /** Invalidations arrive in bursts (a scan sends them every half second); rewarm after the burst. */
 const rewarmDelayMs = 2_000
+const rewarmJitterMs = 250
+/** Caps background rewarms so an 'all' drop cannot saturate the DB pool. */
+const rewarmConcurrency = 2
 
+const compressThreshold = 1024
+const syncCompressThreshold = 32_768
+const brotliOptions = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }
+const compressBrotliAsync = promisify(brotliCompress)
+const compressGzipAsync = promisify(gzip)
+
+type CompressedEncoding = 'br' | 'gzip'
 type Compute = () => Promise<unknown>
 
 type Entry = {
@@ -45,23 +57,46 @@ type Entry = {
   /** The ids the body names, so a catalog change is checked without scanning every body. */
   ids: ReadonlySet<string>
   body: string
+  /** Uncompressed UTF-8 byte length of `body`. */
+  rawBytes: number
+  /** Total memory accounted against the cache cap (`rawBytes` + any cached compressed buffers). */
   bytes: number
   etag: string
   expiresAt: number
   readAt: number
   rewarm?: Compute
+  br?: Buffer
+  gzip?: Buffer
+  brPending?: Promise<Buffer>
+  gzipPending?: Promise<Buffer>
+}
+
+type RewarmTask = {
+  key: string
+  userId: string
+  tags: readonly CacheTag[]
+  compute: Compute
+  readAt: number
 }
 
 /** Insertion order is recency order: a hit is moved to the end, eviction takes the front. */
 const entries = new Map<string, Entry>()
+/** Inverted indexes kept in sync with `entries` for O(matches) invalidations. */
+const byId = new Map<string, Set<string>>()
+const byOwner = new Map<string, Set<string>>()
+const byUser = new Map<string, Set<string>>()
+const byTag = new Map<CacheTag, Set<string>>()
 let storedBytes = 0
 /** Bumped by every drop, so a read that overlapped one knows not to store its result. */
 let globalGeneration = 0
 const userGenerations = new Map<string, number>()
 export type CatalogStubChanges = { entities: Set<string>; discographies: Set<string> }
-type Flight = { pending: Promise<{ body: string; etag: string }>; catalogChanges: CatalogStubChanges }
+type LoadedRead = { body: string; rawBytes: number; etag: string }
+type Flight = { pending: Promise<LoadedRead>; catalogChanges: CatalogStubChanges }
 const inFlight = new Map<string, Flight>()
 const rewarmTimers = new Map<string, NodeJS.Timeout>()
+const rewarmQueue = new Map<string, RewarmTask>()
+let activeRewarms = 0
 
 function maxBytes() {
   const config = getConfig()
@@ -84,11 +119,49 @@ function idsIn(body: string): ReadonlySet<string> {
   return ids
 }
 
+function addToIndex<K>(index: Map<K, Set<string>>, indexKey: K, cacheKey: string) {
+  let set = index.get(indexKey)
+  if (!set) {
+    set = new Set()
+    index.set(indexKey, set)
+  }
+  set.add(cacheKey)
+}
+
+function removeFromIndex<K>(index: Map<K, Set<string>>, indexKey: K, cacheKey: string) {
+  const set = index.get(indexKey)
+  if (!set) return
+  set.delete(cacheKey)
+  if (set.size === 0) index.delete(indexKey)
+}
+
+function indexEntry(key: string, entry: Entry) {
+  addToIndex(byUser, entry.userId, key)
+  if (entry.owner) addToIndex(byOwner, entry.owner, key)
+  for (const tag of entry.tags) addToIndex(byTag, tag, key)
+  for (const id of entry.ids) addToIndex(byId, id, key)
+}
+
+function unindexEntry(key: string, entry: Entry) {
+  removeFromIndex(byUser, entry.userId, key)
+  if (entry.owner) removeFromIndex(byOwner, entry.owner, key)
+  for (const tag of entry.tags) removeFromIndex(byTag, tag, key)
+  for (const id of entry.ids) removeFromIndex(byId, id, key)
+}
+
 function remove(key: string) {
   const entry = entries.get(key)
   if (!entry) return
   entries.delete(key)
   storedBytes -= entry.bytes
+  unindexEntry(key, entry)
+}
+
+function evictToLimit(limit: number) {
+  for (const [oldest] of entries) {
+    if (storedBytes <= limit) break
+    remove(oldest)
+  }
 }
 
 function store(key: string, entry: Entry) {
@@ -97,10 +170,85 @@ function store(key: string, entry: Entry) {
   if (entry.bytes > limit / 8) return
   entries.set(key, entry)
   storedBytes += entry.bytes
-  for (const [oldest] of entries) {
-    if (storedBytes <= limit) break
-    remove(oldest)
+  indexEntry(key, entry)
+  evictToLimit(limit)
+}
+
+function cancelRewarm(key: string) {
+  const timer = rewarmTimers.get(key)
+  if (timer) {
+    clearTimeout(timer)
+    rewarmTimers.delete(key)
   }
+  rewarmQueue.delete(key)
+}
+
+/** Picks 'br' or 'gzip' from Accept-Encoding using RFC 9110 q-values, preferring br on ties. */
+function preferredEncoding(header: string | string[] | undefined): CompressedEncoding | null {
+  if (!header) return null
+  const raw = Array.isArray(header) ? header.join(',') : header
+  let brQ = -1
+  let gzipQ = -1
+  let starQ = -1
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().toLowerCase()
+    if (!trimmed) continue
+    const semi = trimmed.indexOf(';')
+    const coding = (semi === -1 ? trimmed : trimmed.slice(0, semi)).trim()
+    let q = 1
+    if (semi !== -1) {
+      const match = /(?:^|;)\s*q\s*=\s*([0-9]+(?:\.[0-9]+)?)/.exec(trimmed.slice(semi + 1))
+      if (match) {
+        q = Number(match[1])
+        if (!Number.isFinite(q) || q < 0 || q > 1) continue
+      }
+    }
+    if (coding === 'br') brQ = Math.max(brQ, q)
+    else if (coding === 'gzip' || coding === 'x-gzip') gzipQ = Math.max(gzipQ, q)
+    else if (coding === '*') starQ = Math.max(starQ, q)
+  }
+  const effBr = brQ >= 0 ? brQ : 0
+  const effGzip = gzipQ >= 0 ? gzipQ : (starQ > 0 ? starQ : 0)
+  if (effBr <= 0 && effGzip <= 0) return null
+  return effBr >= effGzip ? 'br' : 'gzip'
+}
+
+function appendVaryAcceptEncoding(reply: FastifyReply) {
+  const existing = reply.getHeader('vary')
+  if (!existing) {
+    reply.header('vary', 'accept-encoding')
+    return
+  }
+  const value = Array.isArray(existing) ? existing.join(', ') : String(existing)
+  if (value.split(',').some((part) => part.trim().toLowerCase() === 'accept-encoding')) return
+  reply.header('vary', `${value}, accept-encoding`)
+}
+
+function attachCompressed(key: string, entry: Entry, encoding: CompressedEncoding, buf: Buffer) {
+  if (entries.get(key) !== entry || entry[encoding]) return
+  entry[encoding] = buf
+  entry.bytes += buf.length
+  storedBytes += buf.length
+  evictToLimit(maxBytes())
+}
+
+async function compressedBody(key: string, entry: Entry, encoding: CompressedEncoding): Promise<Buffer> {
+  const existing = encoding === 'br' ? entry.br : entry.gzip
+  if (existing) return existing
+  const pendingKey = encoding === 'br' ? 'brPending' : 'gzipPending'
+  const inflight = entry[pendingKey]
+  if (inflight) return inflight
+  const run = (async () => {
+    const buf = entry.rawBytes < syncCompressThreshold
+      ? (encoding === 'br' ? brotliCompressSync(entry.body, brotliOptions) : gzipSync(entry.body))
+      : (encoding === 'br' ? await compressBrotliAsync(entry.body, brotliOptions) : await compressGzipAsync(entry.body))
+    attachCompressed(key, entry, encoding, buf)
+    return buf
+  })().finally(() => {
+    delete entry[pendingKey]
+  })
+  entry[pendingKey] = run
+  return run
 }
 
 async function load(key: string, userId: string, tags: readonly CacheTag[], compute: Compute, rewarm: boolean, keep?: (result: unknown) => boolean) {
@@ -112,7 +260,7 @@ async function load(key: string, userId: string, tags: readonly CacheTag[], comp
   const pending = (async () => {
     const result = await compute()
     const body = JSON.stringify(result)
-    const bytes = Buffer.byteLength(body)
+    const rawBytes = Buffer.byteLength(body)
     const etag = weakEtag(body)
     const page = pageRead.exec(key)
     // A detail page supplies the resolved id when the URL named a redirect.
@@ -120,9 +268,9 @@ async function load(key: string, userId: string, tags: readonly CacheTag[], comp
     const ids = idsIn(body)
     if (generationOf(userId) === generation && !showsCatalogChanges(ids, owner, catalogChanges) && (keep?.(result) ?? true)) {
       const now = Date.now()
-      store(key, { userId, tags, owner, ids, body, bytes, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
+      store(key, { userId, tags, owner, ids, body, rawBytes, bytes: rawBytes, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
     }
-    return { body, etag }
+    return { body, rawBytes, etag }
   })().finally(() => inFlight.delete(flightKey))
   inFlight.set(flightKey, { pending, catalogChanges })
   return pending
@@ -149,32 +297,72 @@ export type CachedRead = {
 export async function cachedRead(request: FastifyRequest, reply: FastifyReply, read: CachedRead, compute: Compute) {
   if (maxBytes() === 0) return compute()
   const key = `${read.userId}|${read.url ?? request.url}`
+  cancelRewarm(key)
   const now = Date.now()
   const hit = entries.get(key)
-  let answer: { body: string; etag: string }
+  let answer: LoadedRead
+  let entry: Entry | undefined
   if (hit && hit.expiresAt > now) {
     entries.delete(key)
     entries.set(key, hit)
     hit.readAt = now
     answer = hit
+    entry = hit
   } else {
     answer = await load(key, read.userId, read.tags, compute, read.rewarm ?? false, read.keep)
+    const stored = entries.get(key)
+    if (stored && stored.etag === answer.etag) entry = stored
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && !reply.hasHeader('cache-control') && etagMatches(request.headers['if-none-match'], answer.etag)) {
+    reply.header('etag', answer.etag).header('cache-control', revalidate)
+    if (answer.rawBytes >= compressThreshold) appendVaryAcceptEncoding(reply)
+    return reply.code(304).send()
+  }
+  if (entry && entry.rawBytes >= compressThreshold && request.method !== 'HEAD' && request.headers['x-no-compression'] === undefined) {
+    const encoding = preferredEncoding(request.headers['accept-encoding'])
+    if (encoding) {
+      const compressed = await compressedBody(key, entry, encoding)
+      appendVaryAcceptEncoding(reply)
+      return reply
+        .header('etag', answer.etag)
+        .header('content-encoding', encoding)
+        .type('application/json; charset=utf-8')
+        .send(compressed)
+    }
   }
   return reply.header('etag', answer.etag).type('application/json; charset=utf-8').send(answer.body)
 }
 
 type Target = { user: string } | 'admins' | 'all'
 
+function drainRewarms() {
+  while (activeRewarms < rewarmConcurrency && rewarmQueue.size > 0) {
+    const next = rewarmQueue.entries().next().value
+    if (!next) break
+    const [key, task] = next
+    rewarmQueue.delete(key)
+    if (entries.has(key) || maxBytes() === 0) continue
+    activeRewarms++
+    void load(key, task.userId, task.tags, task.compute, true)
+      .then(() => { const stored = entries.get(key); if (stored) stored.readAt = task.readAt })
+      .catch(() => {})
+      .finally(() => {
+        activeRewarms--
+        drainRewarms()
+      })
+  }
+}
+
 function scheduleRewarm(key: string, entry: Entry) {
   if (!entry.rewarm || Date.now() - entry.readAt > rewarmWithinMs) return
-  clearTimeout(rewarmTimers.get(key))
+  cancelRewarm(key)
+  const delay = rewarmDelayMs + Math.floor(Math.random() * rewarmJitterMs)
   rewarmTimers.set(key, setTimeout(() => {
     rewarmTimers.delete(key)
     if (entries.has(key) || maxBytes() === 0) return
-    void load(key, entry.userId, entry.tags, entry.rewarm!, true)
-      .then(() => { const stored = entries.get(key); if (stored) stored.readAt = entry.readAt })
-      .catch(() => {})
-  }, rewarmDelayMs).unref())
+    rewarmQueue.set(key, { key, userId: entry.userId, tags: entry.tags, compute: entry.rewarm!, readAt: entry.readAt })
+    drainRewarms()
+  }, delay).unref())
 }
 
 function showsCatalogChanges(ids: ReadonlySet<string>, owner: string | undefined, { entities, discographies }: CatalogStubChanges) {
@@ -182,6 +370,13 @@ function showsCatalogChanges(ids: ReadonlySet<string>, owner: string | undefined
   const [fewer, more] = entities.size <= ids.size ? [entities, ids] : [ids, entities]
   for (const id of fewer) if (more.has(id)) return true
   return false
+}
+
+function dropKey(key: string) {
+  const entry = entries.get(key)
+  if (!entry) return
+  remove(key)
+  scheduleRewarm(key, entry)
 }
 
 /** Drops reads that show an edited entity or list new/changed releases for a credited artist. */
@@ -192,10 +387,14 @@ export function dropCatalogStubReads(changes: CatalogStubChanges) {
     for (const id of entities) catalogChanges.entities.add(id)
     for (const id of discographies) catalogChanges.discographies.add(id)
   }
-  for (const [key, entry] of entries) {
-    if (!showsCatalogChanges(entry.ids, entry.owner, changes)) continue
-    remove(key)
-    scheduleRewarm(key, entry)
+  if (entries.size === 0) return
+  for (const id of discographies) {
+    const set = byOwner.get(id)
+    if (set) for (const key of set) dropKey(key)
+  }
+  for (const id of entities) {
+    const set = byId.get(id)
+    if (set) for (const key of set) dropKey(key)
   }
 }
 
@@ -215,54 +414,124 @@ export function dropCatalogStubReads(changes: CatalogStubChanges) {
 export function dropCachedReads(target: Target | readonly Target[], keys: readonly (readonly unknown[])[], related: readonly string[] = []) {
   const roots = new Set<string>()
   const shown = new Set<string>()
-  const pages = new Set<string>(related)
   for (const key of keys) {
     const root = String(key[0])
     if (unrelated.has(root)) continue
     const id = key[1]
     if (entityRoots.has(root) && typeof id === 'string' && uuid.test(id)) {
       shown.add(id)
-      pages.add(id)
     } else roots.add(root)
   }
-  if (roots.size === 0 && shown.size === 0 && pages.size === 0) return
-  const everything = [...roots].some((root) => !known.has(root))
+  if (roots.size === 0 && shown.size === 0 && related.length === 0) return
+  let everything = false
+  if (roots.size > 0) {
+    for (const root of roots) {
+      if (!known.has(root)) {
+        everything = true
+        break
+      }
+    }
+  }
   const targets: readonly Target[] = Array.isArray(target) ? target : [target as Target]
   const global = targets.some((one) => one === 'all' || one === 'admins')
-  const users = new Set(targets.flatMap((one) => typeof one === 'object' ? [one.user] : []))
+  const users = global ? null : new Set(targets.flatMap((one) => typeof one === 'object' ? [one.user] : []))
   if (roots.size > 0) {
     if (global) globalGeneration++
-    for (const user of users) userGenerations.set(user, (userGenerations.get(user) ?? 0) + 1)
+    if (users) for (const user of users) userGenerations.set(user, (userGenerations.get(user) ?? 0) + 1)
   }
   // A read computing meanwhile is not stored when it shows one of them (any user's: an
   // entity change is everyone's).
-  if (shown.size + pages.size > 0) {
+  if (inFlight.size > 0 && (shown.size > 0 || related.length > 0)) {
     for (const { catalogChanges } of inFlight.values()) {
-      for (const id of shown) catalogChanges.entities.add(id)
-      for (const id of pages) catalogChanges.discographies.add(id)
+      for (const id of shown) {
+        catalogChanges.entities.add(id)
+        catalogChanges.discographies.add(id)
+      }
+      for (const id of related) catalogChanges.discographies.add(id)
     }
   }
-  for (const [key, entry] of entries) {
-    if (!global && !users.has(entry.userId)) continue
-    const byRoot = everything || entry.tags.some((tag) => roots.has(tag))
-    if (!byRoot && !(entry.owner && pages.has(entry.owner)) && !showsAny(entry.ids, shown)) continue
-    remove(key)
-    scheduleRewarm(key, entry)
+  if (entries.size === 0) return
+  if (users) {
+    let userTotal = 0
+    for (const user of users) userTotal += byUser.get(user)?.size ?? 0
+    if (userTotal === 0) return
+    if (everything) {
+      for (const user of users) {
+        const set = byUser.get(user)
+        if (set) for (const key of set) dropKey(key)
+      }
+      return
+    }
+    const dropForUser = (key: string) => {
+      const entry = entries.get(key)
+      if (!entry || !users.has(entry.userId)) return
+      remove(key)
+      scheduleRewarm(key, entry)
+    }
+    if (roots.size > 0) {
+      let tagTotal = 0
+      for (const root of roots) tagTotal += byTag.get(root as CacheTag)?.size ?? 0
+      if (userTotal <= tagTotal) {
+        for (const user of users) {
+          const set = byUser.get(user)
+          if (!set) continue
+          for (const key of set) {
+            const entry = entries.get(key)
+            if (entry && entry.tags.some((tag) => roots.has(tag))) dropKey(key)
+          }
+        }
+      } else {
+        for (const root of roots) {
+          const set = byTag.get(root as CacheTag)
+          if (set) for (const key of set) dropForUser(key)
+        }
+      }
+    }
+    for (const id of related) {
+      const set = byOwner.get(id)
+      if (set) for (const key of set) dropForUser(key)
+    }
+    for (const id of shown) {
+      const owned = byOwner.get(id)
+      if (owned) for (const key of owned) dropForUser(key)
+      const shownIn = byId.get(id)
+      if (shownIn) for (const key of shownIn) dropForUser(key)
+    }
+    return
   }
-}
 
-function showsAny(ids: ReadonlySet<string>, shown: ReadonlySet<string>) {
-  for (const id of shown) if (ids.has(id)) return true
-  return false
+  if (everything) {
+    for (const key of entries.keys()) dropKey(key)
+    return
+  }
+  for (const root of roots) {
+    const set = byTag.get(root as CacheTag)
+    if (set) for (const key of set) dropKey(key)
+  }
+  for (const id of related) {
+    const set = byOwner.get(id)
+    if (set) for (const key of set) dropKey(key)
+  }
+  for (const id of shown) {
+    const owned = byOwner.get(id)
+    if (owned) for (const key of owned) dropKey(key)
+    const shownIn = byId.get(id)
+    if (shownIn) for (const key of shownIn) dropKey(key)
+  }
 }
 
 /** Forgets everything. Tests use it between cases. */
 export function clearReadCache() {
   entries.clear()
+  byId.clear()
+  byOwner.clear()
+  byUser.clear()
+  byTag.clear()
   storedBytes = 0
   globalGeneration++
   for (const timer of rewarmTimers.values()) clearTimeout(timer)
   rewarmTimers.clear()
+  rewarmQueue.clear()
 }
 
 /** Entry count and size, for tests and diagnostics. */

@@ -1,10 +1,10 @@
 import {
   type AnySessionCommand, bringSession, diffQueue, forkSession, leftBehind,
-  withoutJam, positionAt, queueChanged, queuedCount, queueLengths, reduceSession, type Session, splitSession, upcomingEntries,
+  withoutJam, positionAt, queueChanged, queuedCount, queueLengths, reduceParsedSession, type Session, splitSession, upcomingEntries,
 } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, QUEUE_LIMIT, SessionAttach, SessionDetach, SessionHandoff, SessionHandoffCancel, SignalReport,
-  type AudioTier, type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, type JamCommandRequest, type QueueEntry,
+  type AudioTier, type ClientDevice, type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, type JamCommandRequest, type QueueEntry,
   type QueueSeed, type SessionCommand, type SessionHello, type SessionHelloAck, type SessionMoveAck, type SessionQueue, type SessionSnapshot,
   type SessionSyncAck, type SignalPath,
 } from '@squirmy/contracts'
@@ -31,8 +31,8 @@ import { guestOutputId, jams, type Guest } from './jams.js'
 import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
 import {
-  createOwn, deleteStoredOwn, discardOwn, type FormatHint, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, recordOf, rememberCommand,
-  schedulePersist, serial, type SessionRecord, sessionKey, snapshotOf, storedOwn, unloadAll,
+  createOwn, deleteStoredOwn, discardOwn, type FormatHint, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, rebuildSessionIndex,
+  recordOf, rememberCommand, schedulePersist, serial, type SessionRecord, sessionKey, snapshotOf, storedOwn, unloadAll, updateSessionIndex,
 } from './store.js'
 
 /** A reported position this far from the computed one re-anchors the session. */
@@ -63,6 +63,15 @@ const DETACHED_KEEP_MS = 7 * 24 * 60 * 60_000
 /** Longest a sleep timer's wait is scheduled in one go; a longer one is scheduled again when this runs out. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 const HANDOFF_TIMEOUT_MS = 12_000
+/** Coalesces `devices` broadcasts during multi-socket reconnect/disconnect bursts. */
+const DEVICES_COALESCE_MS = 50
+/** Skips redundant synchronous `devices` DB upserts in `greet` when unchanged within 5 minutes. */
+const DEVICE_PERSIST_TTL_MS = 5 * 60_000
+const DEVICE_PERSIST_LIMIT = 4_096
+
+type RememberedDevice = { name: string; kind: ClientDevice['kind']; writtenAt: number }
+const rememberedDevices = new Map<string, RememberedDevice>()
+const pendingDevices = new Map<string, { timer: ReturnType<typeof setTimeout>; exceptSocketId: string | undefined }>()
 
 /** Schedules and cancels the grace, sleep and handoff timers. */
 export type SessionTimers = { set: (callback: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
@@ -107,7 +116,7 @@ export const remotes = jams({
     // starter, paused at the old position. Never take over a live output.
     const active = record.session.activeDeviceId
     const held = output && active && !connectedDevice(record.userId, active)?.canPlay
-      ? reduceSession(record.session, { command: { type: 'deviceLost', deviceId: active }, now: settings.now(), commandId: newId() })
+      ? reduceParsedSession(record.session, { command: { type: 'deviceLost', deviceId: active }, now: settings.now(), commandId: newId() })
       : record.session
     const session = jam ? { ...held, jam, activeDeviceId: held.activeDeviceId ?? output ?? null } : withoutJam(held)
     const change = commit(record, session)
@@ -214,11 +223,15 @@ function deviceList(userId: string, currentDeviceId: string | null): DeviceInfo[
 }
 
 /**
- * Sends the device list to the user's sockets, but `exceptSocketId`. Each socket gets it
- * as its own device sees it (`isCurrent`), so the list goes out per socket; a socket that
- * has not said hello yet gets it with no current device.
+ * Sends the device list immediately to the user's sockets (other than `exceptSocketId`),
+ * cancelling any pending coalesced broadcast for this user.
  */
-export function emitDevices(userId: string, exceptSocketId?: string): void {
+function emitDevicesNow(userId: string, exceptSocketId?: string): void {
+  const pending = pendingDevices.get(userId)
+  if (pending) {
+    clearTimeout(pending.timer)
+    pendingDevices.delete(userId)
+  }
   const sockets = io?.of('/').adapter.rooms.get(userRoom(userId))
   if (!io || !sockets) return
   const devices = socketDevices(userId)
@@ -230,6 +243,29 @@ export function emitDevices(userId: string, exceptSocketId?: string): void {
     if (!list) lists.set(deviceId, list = deviceList(userId, deviceId))
     io.to(socketId).emit('devices', list)
   }
+}
+
+/**
+ * Schedules a coalesced device-list broadcast to the user's sockets, skipping `exceptSocketId`
+ * when no further presence changes arrive during the coalesce window.
+ */
+export function emitDevices(userId: string, exceptSocketId?: string): void {
+  const sockets = io?.of('/').adapter.rooms.get(userRoom(userId))
+  if (!io || !sockets) return
+  if (sockets.size === 0 || (exceptSocketId !== undefined && sockets.size === 1 && sockets.has(exceptSocketId))) return
+  const existing = pendingDevices.get(userId)
+  if (existing) {
+    existing.exceptSocketId = exceptSocketId
+    return
+  }
+  const entry = {
+    exceptSocketId,
+    timer: setTimeout(() => {
+      pendingDevices.delete(userId)
+      emitDevicesNow(userId, entry.exceptSocketId)
+    }, DEVICES_COALESCE_MS).unref(),
+  }
+  pendingDevices.set(userId, entry)
 }
 
 /**
@@ -318,6 +354,7 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   record.version += 1
   if (queue) record.queueVersion += 1
   record.session = next
+  updateSessionIndex(record, previous, next)
   if (previous.activeDeviceId && previous.activeDeviceId !== next.activeDeviceId) {
     const key = `${record.key}#${previous.activeDeviceId}`
     if (graceTimers.has(key)) settings.timers.clear(graceTimers.get(key))
@@ -475,12 +512,12 @@ function broadcastState(record: SessionRecord, change: Change): void {
     }
   }
   io.to(room).emit('session:state', { version: record.version, state })
-  if (change.devices) emitDevices(record.userId)
+  if (change.devices) emitDevicesNow(record.userId)
 }
 
 /** Applies a server-issued command under a fresh command id and broadcasts the result. */
 function applyServer(record: SessionRecord, command: AnySessionCommand, now = settings.now()): void {
-  const change = commit(record, reduceSession(record.session, { command, now, commandId: newId() }), now)
+  const change = commit(record, reduceParsedSession(record.session, { command, now, commandId: newId() }), now)
   if (!change) return
   broadcast(record, change)
   afterChange(record)
@@ -494,13 +531,13 @@ function applyServer(record: SessionRecord, command: AnySessionCommand, now = se
 function markReady(record: SessionRecord, trackId: string, now = settings.now()): void {
   record.attemptedTiers.delete(trackId)
   const previous = record.session
-  let next = reduceSession(previous, { command: { type: 'setEntryState', trackId, state: 'ready' }, now, commandId: newId() })
+  let next = reduceParsedSession(previous, { command: { type: 'setEntryState', trackId, state: 'ready' }, now, commandId: newId() })
   const becameReady = next.current !== null && previous.current?.id === next.current.id
     && previous.current.state === 'preparing' && next.current.state === 'ready'
   const active = next.activeDeviceId
   const freeze = becameReady && next.playing && active !== null && !connectedDevice(record.userId, active)
   if (freeze) {
-    next = reduceSession(next, { command: { type: 'syncPosition', entryId: next.current!.id, positionMs: 0, stalled: true }, now, commandId: newId() })
+    next = reduceParsedSession(next, { command: { type: 'syncPosition', entryId: next.current!.id, positionMs: 0, stalled: true }, now, commandId: newId() })
   }
   const change = commit(record, next, now)
   if (!change) return
@@ -720,12 +757,12 @@ export type FetchFailure = { failure: EntryFailure; reason?: string }
  */
 function applyFailure(record: SessionRecord, trackId: string, { failure, reason }: FetchFailure): void {
   const { session } = record
-  if (!entriesOf(session).some(entry => entry.trackId === trackId && entry.state !== 'failed')) return
+  if (!holds(record, trackId) || !entriesOf(session).some(entry => entry.trackId === trackId && entry.state !== 'failed')) return
   const room = io?.to(sessionRoom(record))
   room?.emit('event', { type: 'playback.failed', trackId, failure })
   const { current } = session
   const now = settings.now()
-  const fail = (from: Session) => reduceSession(from, { command: { type: 'setEntryState', trackId, state: 'failed' }, now, commandId: newId() })
+  const fail = (from: Session) => reduceParsedSession(from, { command: { type: 'setEntryState', trackId, state: 'failed' }, now, commandId: newId() })
   if (!current || current.trackId !== trackId || current.state !== 'preparing') {
     if (failure === 'outage') {
       // The provider failed, not the track: an entry further down stays preparing, and is
@@ -794,12 +831,12 @@ function heldOn(record: SessionRecord, current: QueueEntry, now: number): Sessio
   record.failedInARow = 0
   record.skippedTracks.clear()
   record.picked = null
-  const paused = reduceSession(record.session, { command: { type: 'pause' }, now, commandId: newId() })
+  const paused = reduceParsedSession(record.session, { command: { type: 'pause' }, now, commandId: newId() })
   // The reducer moves past a current entry that fails. Marked here first, the entry stays
   // current, and `setEntryState` only marks its other entries.
   const held: Session = { ...paused, current: { ...current, state: 'failed' }, positionMs: 0, anchorAt: now, stalled: false }
   const command = { type: 'setEntryState' as const, trackId: current.trackId, state: 'failed' as const }
-  return reduceSession(held, { command, now, commandId: newId() })
+  return reduceParsedSession(held, { command, now, commandId: newId() })
 }
 
 /** Commits a server-made change and broadcasts it. */
@@ -1015,7 +1052,18 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
   joinDevice(userId, socketId, device, canPlay, settings.now(), hello.prepareHandoff, hello.atmosCapable)
   cancelGrace(userId, device.id)
   return serial(userId, async () => {
-    await rememberDevice(db, userId, device)
+    const deviceKey = `${userId}\0${device.id}`
+    const cachedDevice = rememberedDevices.get(deviceKey)
+    const wallNow = Date.now()
+    if (!cachedDevice || cachedDevice.name !== device.name || cachedDevice.kind !== device.kind || wallNow - cachedDevice.writtenAt >= DEVICE_PERSIST_TTL_MS) {
+      await rememberDevice(db, userId, device)
+      rememberedDevices.delete(deviceKey)
+      rememberedDevices.set(deviceKey, { name: device.name, kind: device.kind, writtenAt: wallNow })
+      if (rememberedDevices.size > DEVICE_PERSIST_LIMIT) {
+        const oldest = rememberedDevices.keys().next().value
+        if (oldest !== undefined) rememberedDevices.delete(oldest)
+      }
+    }
     const shared = await load(userId)
     // The socket may have closed while this waited; then it joins nothing.
     if (!connectedDevice(userId, device.id)) return
@@ -1063,9 +1111,13 @@ export function leave(userId: string, socketId: string, deviceId: string): void 
         else if (pending.requesterSocket === socketId) failHandoff(record, pending, 'cancelled')
       }
     }
-    // Controllers can name the unavailable output before its clock is held for grace.
-    emitDevices(userId)
-    if (!connectedDevice(userId, deviceId)) {
+    // Controllers can name an unavailable active output immediately before its clock is held for grace;
+    // passive device disconnects coalesce so multi-tab disconnect storms do not fan out O(N^2).
+    const disconnected = !connectedDevice(userId, deviceId)
+    const activeDropped = disconnected && loadedRecord(userId)?.session.activeDeviceId === deviceId
+    if (activeDropped) emitDevicesNow(userId)
+    else emitDevices(userId)
+    if (disconnected) {
       for (const record of [loadedRecord(userId), own]) {
         if (record?.session.activeDeviceId !== deviceId) continue
         startGrace(record, deviceId)
@@ -1134,7 +1186,7 @@ export function detach(userId: string, deviceId: string | null, socketId: string
     moveDevice(own, device.id, socketId)
     ack({ ok: true, ...helloAck(own, device.id) })
     if (change) broadcast(shared, { ...change, devices: false })
-    emitDevices(userId)
+    emitDevicesNow(userId)
     afterChange(own)
   }).catch(error => {
     report(error)
@@ -1227,7 +1279,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
     moveDevice(shared, device.id, socketId)
     ack({ ok: true, ...helloAck(shared, device.id) })
     if (change) broadcast(shared, { ...change, devices: false })
-    emitDevices(userId)
+    emitDevicesNow(userId)
     if (change) afterChange(shared)
   }).catch(error => {
     report(error)
@@ -1355,7 +1407,7 @@ async function applyCommand(
   const activeDeviceAway = active !== null && active !== deviceId && !connectedDevice(userId, active)
   const next = command.type === 'undo'
     ? undo(record, command.commandId, now, commandId)
-    : reduceSession(record.session, { command, now, commandId, deviceId: canPlay ? deviceId : undefined, activeDeviceAway })
+    : reduceParsedSession(record.session, { command, now, commandId, deviceId: canPlay ? deviceId : undefined, activeDeviceAway })
   if (typeof next === 'string') return ack({ ok: false, error: next })
   rememberCommand(record, commandId)
   // A car's unsolicited Play must leave a remote device and its pending work alone.
@@ -1719,7 +1771,7 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
       ? [
           { type: 'playTracks', tracks: seeds, startIndex: start, shuffle: false, seed: 0 },
           { type: 'pause' },
-          { type: 'seek', positionMs: request.positionMs ?? 0 },
+          { type: 'seek', positionMs: Math.max(0, Math.round(request.positionMs ?? 0)) },
         ]
       : []
     const now = settings.now()
@@ -1728,7 +1780,7 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
     // becomes the context: nothing stays queued by hand besides it.
     const { session } = record
     const cleared = queuedCount(session) || session.playOrder.length ? { ...session, manual: [], queue: [], playOrder: [] } : session
-    const next = commands.reduce((reduced, command) => reduceSession(reduced, { command, now, commandId }), cleared)
+    const next = commands.reduce((reduced, command) => reduceParsedSession(reduced, { command, now, commandId }), cleared)
     record.failedInARow = 0
     record.skippedTracks.clear()
     record.undo = []
@@ -2052,16 +2104,20 @@ export async function syncAudioFormats(userId: string): Promise<void> {
 }
 
 function holds(record: SessionRecord, recordingId: string): boolean {
-  return entriesOf(record.session).some(entry => entry.trackId === recordingId)
+  if (record.indexedSession !== record.session) rebuildSessionIndex(record)
+  return (record.trackCounts.get(recordingId) ?? 0) > 0
 }
 
 function hasPreparing(record: SessionRecord): boolean {
-  return entriesOf(record.session).some(entry => entry.state === 'preparing' && !entry.blocked)
+  if (record.indexedSession !== record.session) rebuildSessionIndex(record)
+  return record.preparingCount > 0
 }
 
 /** The session waits on the answer for another recording, which may be the one answered under a merged id. */
 function awaitsOther(record: SessionRecord, recordingId: string): boolean {
-  return [...record.requested.keys()].some(id => id !== recordingId && holds(record, id))
+  if (record.requested.size === 0) return false
+  for (const id of record.requested.keys()) if (id !== recordingId && holds(record, id)) return true
+  return false
 }
 
 /**
@@ -2088,6 +2144,9 @@ async function finishSessions(): Promise<void> {
   for (const { handle } of sleepTimers.values()) settings.timers.clear(handle)
   sleepTimers.clear()
   awayClocks.clear()
+  for (const pending of pendingDevices.values()) clearTimeout(pending.timer)
+  pendingDevices.clear()
+  rememberedDevices.clear()
   remotes.stop()
   refreshedFor.clear()
   for (const record of loadedRecords()) {

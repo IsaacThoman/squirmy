@@ -1,5 +1,7 @@
+import { promisify } from 'node:util'
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from 'node:zlib'
 import { PREVIOUS_DISPLAY_LIMIT, streamFormat } from '@squirmy/client-core'
-import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, QueueEntry } from '@squirmy/contracts'
+import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, QueueEntry, SignalPath } from '@squirmy/contracts'
 import { JamListContext, JamRequest } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import { db } from '../../database/client.js'
@@ -16,6 +18,62 @@ import { forgetUser, loadedOwn, loadedRecord, serial, type SessionRecord } from 
 const IDLE_MS = 12 * 60 * 60_000
 const POLL_MS = 15_000
 const SIGNING_PURPOSE = 'jam-guest'
+const COMPRESS_THRESHOLD = 1024
+const SYNC_COMPRESS_THRESHOLD = 32_768
+const BROTLI_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }
+const compressBrotliAsync = promisify(brotliCompress)
+const compressGzipAsync = promisify(gzip)
+
+type CompressedEncoding = 'br' | 'gzip'
+
+function preferredEncoding(header: string | string[] | undefined): CompressedEncoding | null {
+  if (!header) return null
+  const raw = Array.isArray(header) ? header.join(',') : header
+  let brQ = -1
+  let gzipQ = -1
+  let starQ = -1
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().toLowerCase()
+    if (!trimmed) continue
+    const semi = trimmed.indexOf(';')
+    const coding = (semi === -1 ? trimmed : trimmed.slice(0, semi)).trim()
+    let q = 1
+    if (semi !== -1) {
+      const match = /(?:^|;)\s*q\s*=\s*([0-9]+(?:\.[0-9]+)?)/.exec(trimmed.slice(semi + 1))
+      if (match) {
+        q = Number(match[1])
+        if (!Number.isFinite(q) || q < 0 || q > 1) continue
+      }
+    }
+    if (coding === 'br') brQ = Math.max(brQ, q)
+    else if (coding === 'gzip' || coding === 'x-gzip') gzipQ = Math.max(gzipQ, q)
+    else if (coding === '*') starQ = Math.max(starQ, q)
+  }
+  const effBr = brQ >= 0 ? brQ : 0
+  const effGzip = gzipQ >= 0 ? gzipQ : (starQ > 0 ? starQ : 0)
+  if (effBr <= 0 && effGzip <= 0) return null
+  return effBr >= effGzip ? 'br' : 'gzip'
+}
+
+type BroadcastCache = {
+  version: number
+  queueVersion: number
+  libraryVersion: number | undefined
+  membersVersion: number
+  serverTime: number
+  allowLibraryEdits: boolean | undefined
+  deviceName: string | null
+  deviceKind: JamSnapshot['deviceKind']
+  outputId: string | null
+  volume: number
+  signal: SignalPath | null
+  json: string
+  rawBytes: number
+  br?: Buffer
+  gzip?: Buffer
+  brPending?: Promise<Buffer>
+  gzipPending?: Promise<Buffer>
+}
 
 const ended = () => new AppError(410, 'jam_ended', 'This listening session has ended.')
 const removed = () => forbidden('You’re no longer in this listening session.', 'jam_removed')
@@ -38,9 +96,15 @@ type Room = {
   guests: Map<string, Guest>
   nextNumber: number
   libraryVersion: number
+  membersVersion: number
   /** Ids of the entries guests may see behind the current one. See `share`. */
   shared: Set<string>
-  waiters: Set<() => void>
+  sharedQueueVersion: number
+  sharedCurrentId: string | null
+  cachedMembers?: { version: number; value: JamMember[] }
+  cachedQueue?: { queueVersion: number; currentId: string | null; membersVersion: number; value: NonNullable<JamSnapshot['queue']> }
+  cachedBroadcast?: BroadcastCache
+  waiters: Set<(at?: number) => void>
   expiresAt: number
   timer: unknown
 }
@@ -73,15 +137,30 @@ export function guestOutputId(room: Room, deviceId: string): string {
  */
 function share(room: Room) {
   const { current, manual, queue, autoplayQueue, history, playedInCycle } = room.record.session
-  const shared = new Set([...current ? [current] : [], ...manual, ...queue, ...autoplayQueue].map(entry => entry.id))
-  for (const list of [history, playedInCycle]) {
-    for (const { id, addedBy } of list) if (room.shared.has(id) || (addedBy && room.guests.has(addedBy))) shared.add(id)
-  }
+  const shared = new Set<string>()
+  if (current) shared.add(current.id)
+  for (const entry of manual) shared.add(entry.id)
+  for (const entry of queue) shared.add(entry.id)
+  for (const entry of autoplayQueue) shared.add(entry.id)
+  for (const { id, addedBy } of history) if (room.shared.has(id) || (addedBy && room.guests.has(addedBy))) shared.add(id)
+  for (const { id, addedBy } of playedInCycle) if (room.shared.has(id) || (addedBy && room.guests.has(addedBy))) shared.add(id)
   room.shared = shared
 }
 
+/** Updates `room.shared` only when the queue or current entry actually changed. */
+function ensureShared(room: Room) {
+  const { queueVersion, session } = room.record
+  const currentId = session.current?.id ?? null
+  if (room.sharedQueueVersion === queueVersion && room.sharedCurrentId === currentId) return
+  share(room)
+  room.sharedQueueVersion = queueVersion
+  room.sharedCurrentId = currentId
+}
+
 /** What guests see behind the current song. `previous` steps back through `playedInCycle` from its end. */
-function behind({ shared, record: { session: { history, playedInCycle } } }: Room) {
+function behind(room: Room) {
+  ensureShared(room)
+  const { shared, record: { session: { history, playedInCycle } } } = room
   const first = playedInCycle.findLastIndex(entry => !shared.has(entry.id)) + 1
   return {
     history: history.filter(entry => shared.has(entry.id)),
@@ -89,23 +168,53 @@ function behind({ shared, record: { session: { history, playedInCycle } } }: Roo
   }
 }
 
+function sanitizeEntry(room: Room, one: QueueEntry): QueueEntry {
+  if (one.blocked === undefined && (!one.addedBy || room.guests.has(one.addedBy))) return one
+  const { addedBy, blocked, ...rest } = one
+  // Match the catalog's generic unavailable state without disclosing personal blocks.
+  if (blocked) rest.state = 'failed'
+  if (addedBy === room.record.userId) return { ...rest, addedBy: room.publicHostId }
+  return addedBy && room.guests.has(addedBy) ? { ...rest, addedBy } : rest
+}
+
+function sanitizedMembers(room: Room): JamMember[] {
+  const cached = room.cachedMembers
+  if (cached && cached.version === room.membersVersion) return cached.value
+  const { userId, session } = room.record
+  const value = session.jam!.members.map(member => member.userId === userId ? { ...member, userId: room.publicHostId } : member)
+  room.cachedMembers = { version: room.membersVersion, value }
+  return value
+}
+
+function sanitizedQueue(room: Room): NonNullable<JamSnapshot['queue']> {
+  ensureShared(room)
+  const { session, queueVersion } = room.record
+  const currentId = session.current?.id ?? null
+  const cached = room.cachedQueue
+  if (cached && cached.queueVersion === queueVersion && cached.currentId === currentId && cached.membersVersion === room.membersVersion) {
+    return cached.value
+  }
+  const entry = (one: QueueEntry) => sanitizeEntry(room, one)
+  const { history, playedInCycle } = behind(room)
+  const value: NonNullable<JamSnapshot['queue']> = {
+    manual: session.manual.map(entry),
+    queue: session.queue.map(entry),
+    autoplayQueue: session.autoplayQueue.map(entry),
+    history: history.map(entry),
+    playedInCycle: playedInCycle.map(entry),
+  }
+  room.cachedQueue = { queueVersion, currentId, membersVersion: room.membersVersion, value }
+  return value
+}
+
 /** Return only what a remote can display. In particular nothing played before the session,
  * personal context, other devices, link token, or host account id, including in queue attribution. */
 function snapshot({ room, applied }: Guest, serverTime: number, heldQueue?: number): JamSnapshot {
   const { session, version, queueVersion, userId, signal } = room.record
   const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId, context } = session
-  const members = session.jam!.members.map(member => member.userId === userId ? { ...member, userId: room.publicHostId } : member)
-  const entry = (one: QueueEntry): QueueEntry => {
-    if (one.blocked === undefined && (!one.addedBy || room.guests.has(one.addedBy))) return one
-    const { addedBy, blocked, ...rest } = one
-    // Match the catalog's generic unavailable state without disclosing personal blocks.
-    if (blocked) rest.state = 'failed'
-    if (addedBy === userId) return { ...rest, addedBy: room.publicHostId }
-    return addedBy && room.guests.has(addedBy) ? { ...rest, addedBy } : rest
-  }
+  const members = sanitizedMembers(room)
   const device = activeDeviceId ? connectedDevice(userId, activeDeviceId) : null
   const report = signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal : null
-  const { history, playedInCycle } = behind(room)
   return {
     version, queueVersion, serverTime, members, hostName: members[0]!.name,
     allowLibraryEdits: session.jam!.allowLibraryEdits === true, libraryVersion: room.libraryVersion,
@@ -118,16 +227,85 @@ function snapshot({ room, applied }: Guest, serverTime: number, heldQueue?: numb
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
     appliedCommandId: applied,
     state: {
-      current: current && entry(current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
+      current: current && sanitizeEntry(room, current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
       // Never forward arbitrary list names or playlist, search and saved mix IDs.
       context: context?.type === 'album' || context?.type === 'artist' ? context
         : context?.type === 'other' ? JamListContext.safeParse(context).data ?? null : null,
     },
-    ...(heldQueue === queueVersion ? {} : { queue: {
-      manual: session.manual.map(entry), queue: session.queue.map(entry), autoplayQueue: session.autoplayQueue.map(entry),
-      history: history.map(entry), playedInCycle: playedInCycle.map(entry),
-    } }),
+    ...(heldQueue === queueVersion ? {} : { queue: sanitizedQueue(room) }),
   }
+}
+
+async function compressBroadcast(cache: BroadcastCache, encoding: CompressedEncoding): Promise<Buffer> {
+  const existing = encoding === 'br' ? cache.br : cache.gzip
+  if (existing) return existing
+  const pendingKey = encoding === 'br' ? 'brPending' : 'gzipPending'
+  const inflight = cache[pendingKey]
+  if (inflight) return inflight
+  const run = (async () => {
+    const buf = cache.rawBytes < SYNC_COMPRESS_THRESHOLD
+      ? (encoding === 'br' ? brotliCompressSync(cache.json, BROTLI_OPTIONS) : gzipSync(cache.json))
+      : (encoding === 'br' ? await compressBrotliAsync(cache.json, BROTLI_OPTIONS) : await compressGzipAsync(cache.json))
+    cache[encoding] = buf
+    return buf
+  })().finally(() => {
+    delete cache[pendingKey]
+  })
+  cache[pendingKey] = run
+  return run
+}
+
+/** Shares one JSON serialization and compression pass across woken guests carrying a full queue. */
+async function encodeSnapshot(
+  { room }: Guest,
+  snap: JamSnapshot,
+  acceptEncoding: string | string[] | undefined,
+): Promise<{ encoding: CompressedEncoding | null; body: string | Buffer } | null> {
+  if (!snap.queue || snap.appliedCommandId !== null) return null
+  const signal = room.record.signal
+  const existing = room.cachedBroadcast
+  let cache: BroadcastCache
+  if (
+    existing
+    && existing.version === snap.version
+    && existing.queueVersion === snap.queueVersion
+    && existing.libraryVersion === snap.libraryVersion
+    && existing.membersVersion === room.membersVersion
+    && existing.serverTime === snap.serverTime
+    && existing.allowLibraryEdits === snap.allowLibraryEdits
+    && existing.deviceName === snap.deviceName
+    && existing.deviceKind === snap.deviceKind
+    && existing.outputId === snap.outputId
+    && existing.volume === snap.volume
+    && existing.signal === signal
+  ) {
+    cache = existing
+  } else {
+    const json = JSON.stringify(snap)
+    cache = {
+      version: snap.version,
+      queueVersion: snap.queueVersion,
+      libraryVersion: snap.libraryVersion,
+      membersVersion: room.membersVersion,
+      serverTime: snap.serverTime,
+      allowLibraryEdits: snap.allowLibraryEdits,
+      deviceName: snap.deviceName,
+      deviceKind: snap.deviceKind,
+      outputId: snap.outputId,
+      volume: snap.volume,
+      signal,
+      json,
+      rawBytes: Buffer.byteLength(json),
+    }
+    room.cachedBroadcast = cache
+  }
+  if (cache.rawBytes >= COMPRESS_THRESHOLD) {
+    const encoding = preferredEncoding(acceptEncoding)
+    if (encoding) {
+      return { encoding, body: await compressBroadcast(cache, encoding) }
+    }
+  }
+  return { encoding: null, body: cache.json }
 }
 
 /** The public credential is useless on the account API, and can be revoked individually.
@@ -137,8 +315,8 @@ function credential(room: Room, id: string): string {
   return `${payload}.${sign(SIGNING_PURPOSE, payload)}`
 }
 
-function wake(room: Room) {
-  for (const resume of room.waiters) resume()
+function wake(room: Room, at?: number) {
+  for (const resume of room.waiters) resume(at)
 }
 
 export function jams({ clock, update }: { clock: Clock; update: Update }) {
@@ -151,6 +329,9 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     byHost.delete(room.record.userId)
     byKey.delete(room.key)
     byLink.delete(hashToken(room.link))
+    room.cachedMembers = undefined
+    room.cachedQueue = undefined
+    room.cachedBroadcast = undefined
     clock.timers.clear(room.timer)
     wake(room)
   }
@@ -174,16 +355,18 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const room = byHost.get(record.userId)
     if (room?.record !== record) return
     if (record.session.activeDeviceId) room.lastOutput = record.session.activeDeviceId
-    share(room)
-    room.expiresAt = clock.now() + IDLE_MS
-    wake(room)
+    ensureShared(room)
+    const now = clock.now()
+    room.expiresAt = now + IDLE_MS
+    wake(room, now)
   }
 
   /** Library changes can arrive from any device, even with playback paused. */
   function libraryChanged(userId?: string) {
+    const now = clock.now()
     const refresh = (room: Room) => {
       room.libraryVersion++
-      wake(room)
+      wake(room, now)
     }
     if (userId === undefined) byHost.forEach(refresh)
     else {
@@ -197,7 +380,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const room = byHost.get(record.userId)
     if (!room || room.record !== record) return
     const { activeDeviceId, jam } = record.session
-    if (activeDeviceId === deviceId) wake(room)
+    if (activeDeviceId === deviceId) wake(room, clock.now())
     else if (jam && !activeDeviceId && room.lastOutput === deviceId && connectedDevice(record.userId, deviceId)?.canPlay) {
       update(record, jam, deviceId)
     }
@@ -215,6 +398,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     if (!guest) return
     for (const revoke of guest.visualizers) revoke()
     room.guests.delete(id)
+    room.membersVersion++
     const info = room.record.session.jam!
     const members = info.members.filter(member => member.userId !== id)
     // An anonymous guest could otherwise simply reopen the same link in another tab.
@@ -239,7 +423,9 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
           const now = clock.now()
           const created: Room = {
             record, key: randomToken(18), publicHostId: newId(), link: randomToken(24), lastOutput: null,
-            guests: new Map(), nextNumber: 1, libraryVersion: 0, shared: new Set(), waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
+            guests: new Map(), nextNumber: 1, libraryVersion: 0, membersVersion: 0,
+            shared: new Set(), sharedQueueVersion: -1, sharedCurrentId: null,
+            waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
           }
           byHost.set(userId, created)
           byKey.set(created.key, created)
@@ -304,6 +490,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
         polls: tokenBucket({ capacity: 60, perSecond: 30 }),
       }
       room.guests.set(id, guest)
+      room.membersVersion++
       const info = record.session.jam!
       const member = { userId: id, name: request.name || defaultName, joinedAt: clock.now() }
       update(record, { ...info, members: [...info.members, member] })
@@ -314,6 +501,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
   function rename(guest: Guest, name: string) {
     return serial(guest.record.userId, () => {
       guest.check()
+      guest.room.membersVersion++
       const info = guest.record.session.jam!
       const members = info.members.map(member => member.userId === guest.id ? { ...member, name: name || guest.defaultName } : member)
       update(guest.record, { ...info, members })
@@ -333,25 +521,27 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const { room, record } = guest
     guest.check()
     const libraryCurrent = query.libraryVersion === undefined || query.libraryVersion === room.libraryVersion
+    let wokeAt: number | undefined
     if (query.version === record.version && libraryCurrent && !signal.aborted) {
       // Allow the same guest in a few tabs and an overlapping reconnect.
       if (guest.waiting >= 4) throw limited()
-      await new Promise<void>(resolve => {
-        const resume = () => {
+      wokeAt = await new Promise<number | undefined>(resolve => {
+        const resume = (at?: number) => {
           if (!room.waiters.delete(resume)) return
           guest.waiting--
           clearTimeout(timer)
-          signal.removeEventListener('abort', resume)
-          resolve()
+          signal.removeEventListener('abort', onAbort)
+          resolve(at)
         }
-        const timer = setTimeout(resume, POLL_MS)
+        const onAbort = () => resume()
+        const timer = setTimeout(() => resume(), POLL_MS)
         guest.waiting++
         room.waiters.add(resume)
-        signal.addEventListener('abort', resume, { once: true })
+        signal.addEventListener('abort', onAbort, { once: true })
       })
     }
     guest.check()
-    return snapshot(guest, clock.now(), query.queueVersion)
+    return snapshot(guest, wokeAt ?? clock.now(), query.queueVersion)
   }
 
   function endForUser(userId: string, deleted = false) {
@@ -380,5 +570,5 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     return behind(room).playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
   }
 
-  return { manage, changed, sees, stepsBack, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
+  return { manage, changed, sees, stepsBack, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, encodeSnapshot, leave, rename, endForUser }
 }

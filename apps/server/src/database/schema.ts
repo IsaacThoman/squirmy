@@ -972,8 +972,10 @@ export const imports = pgTable('imports', {
 
 export const playbackSessions = pgTable('playback_sessions', {
   userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
-  /** The reducer's whole state: SessionState, SessionQueue and its serial counter. */
+  /** State half, open play and recent command ids. Legacy rows may also carry `queue` here. */
   state: jsonb('state').$type<unknown>().notNull(),
+  /** Queue half, stored separately so pause/play/seek writes leave the queue TOAST untouched. */
+  queue: jsonb('queue').$type<unknown>(),
   version: bigint('version', { mode: 'number' }).notNull().default(0),
   queueVersion: bigint('queue_version', { mode: 'number' }).notNull().default(0),
   updatedAt: updatedAt(),
@@ -988,6 +990,7 @@ export const detachedSessions = pgTable('detached_sessions', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   deviceId: text('device_id').notNull(),
   state: jsonb('state').$type<unknown>().notNull(),
+  queue: jsonb('queue').$type<unknown>(),
   version: bigint('version', { mode: 'number' }).notNull().default(0),
   queueVersion: bigint('queue_version', { mode: 'number' }).notNull().default(0),
   /** When the device was last connected; the session is discarded seven days after. */

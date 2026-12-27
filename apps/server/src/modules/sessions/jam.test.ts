@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { brotliDecompressSync } from 'node:zlib'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
@@ -1196,5 +1197,45 @@ describe('listen together', () => {
     expect(errorCode(await get(guestToken), 410)).toBe('jam_ended')
     expect(errorCode(await join(token), 404)).toBe('jam_not_found')
     expect((await getSnapshot(host.userId)).state.jam).toBeUndefined()
+  })
+
+  it('shares memoized queue and compressed poll responses across woken guests and updates on rename/remove', async () => {
+    const { token, speaker } = await start()
+    const g1 = body(await join(token, { name: 'Alex' }), JamJoined)
+    const g2 = body(await join(token, { name: 'Sam' }), JamJoined)
+    // Build a queue larger than the 1 KiB compression threshold.
+    const bigSeeds = Array.from({ length: 12 }, (_, i) => ({
+      trackId: album.tracks[i % album.tracks.length]!.recordingId,
+      albumId: album.albumId,
+      durationMs: 1,
+    }))
+    await rawCommand(speaker, { type: 'playTracks', tracks: bigSeeds, seed: 1 })
+    const initial = await read(g1.guestToken)
+
+    // Both guests long-poll with Accept-Encoding: br and wake on one host skip.
+    const poll1 = app.inject({
+      url: `/api/v1/jam/session?version=${initial.version}&queueVersion=${initial.queueVersion}`,
+      headers: { 'x-jam-token': g1.guestToken, 'accept-encoding': 'br' },
+    })
+    const poll2 = app.inject({
+      url: `/api/v1/jam/session?version=${initial.version}&queueVersion=${initial.queueVersion}`,
+      headers: { 'x-jam-token': g2.guestToken, 'accept-encoding': 'br' },
+    })
+    await rawCommand(speaker, { type: 'next' })
+    const [res1, res2] = await Promise.all([poll1, poll2])
+    expect(res1.statusCode).toBe(200)
+    expect(res2.statusCode).toBe(200)
+    expect(res1.headers['content-encoding']).toBe('br')
+    expect(res2.headers['content-encoding']).toBe('br')
+    const snap1 = JamSnapshot.parse(JSON.parse(brotliDecompressSync(res1.rawPayload).toString()))
+    const snap2 = JamSnapshot.parse(JSON.parse(brotliDecompressSync(res2.rawPayload).toString()))
+    expect(snap1.version).toBe(initial.version + 1)
+    expect(snap1.queue?.queue).toHaveLength(10)
+    expect(snap2.queue).toEqual(snap1.queue)
+
+    // Renaming a guest refreshes the memoized members list immediately.
+    expect((await post(g1.guestToken, '/name', { name: 'Avery' })).statusCode).toBe(200)
+    const afterRename = await read(g2.guestToken)
+    expect(afterRename.members.map(m => m.name)).toContain('Avery')
   })
 })

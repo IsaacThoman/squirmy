@@ -1,3 +1,4 @@
+import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { AlbumDetail, AlbumPage, ArtistDetail, GenreRecommendations, PlaylistDetail, PlaylistPage, queryKeys } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import Fastify, { type FastifyInstance } from 'fastify'
@@ -16,7 +17,7 @@ import { createAsset } from '../test/catalog.js'
 import { useTestDatabase } from '../test/database.js'
 import { createAlbum, createArtist, createLibraryRoot } from '../test/factories.js'
 import { listenRealtime } from '../test/realtime.js'
-import { cachedRead, clearReadCache, dropCachedReads, readCacheStats } from './read-cache.js'
+import { cachedRead, clearReadCache, dropCachedReads, dropCatalogStubReads, readCacheStats } from './read-cache.js'
 
 describe('read cache', () => {
   useTestDatabase()
@@ -258,6 +259,116 @@ describe('read cache', () => {
       await waitForKey([...queryKeys.customMixes()])
     } finally {
       await events.stop()
+    }
+  })
+
+  it('serves lazily pre-compressed br/gzip hits, checks If-None-Match before sending bytes, and accounts compressed bytes', async () => {
+    const small = Fastify()
+    const payload = { id: 'a0000000-0000-4000-8000-000000000001', items: Array.from({ length: 40 }, (_, i) => ({ idx: i, title: `Song ${i} ${'x'.repeat(40)}` })) }
+    const expectedJson = JSON.stringify(payload)
+    let calls = 0
+    small.get('/api/v1/big', (request, reply) => cachedRead(request, reply, { userId: 'u-comp', tags: ['library'] }, async () => {
+      calls++
+      return payload
+    }))
+    try {
+      const plain = await small.inject({ url: '/api/v1/big' })
+      expect(plain.statusCode).toBe(200)
+      expect(plain.headers['content-encoding']).toBeUndefined()
+      expect(plain.body).toBe(expectedJson)
+      const baseBytes = readCacheStats().bytes
+      expect(baseBytes).toBe(Buffer.byteLength(expectedJson))
+
+      const br = await small.inject({ url: '/api/v1/big', headers: { 'accept-encoding': 'gzip, br' } })
+      expect(br.statusCode).toBe(200)
+      expect(br.headers['content-encoding']).toBe('br')
+      expect(String(br.headers.vary).toLowerCase()).toContain('accept-encoding')
+      expect(brotliDecompressSync(br.rawPayload).toString()).toBe(expectedJson)
+      const afterBrBytes = readCacheStats().bytes
+      expect(afterBrBytes).toBe(baseBytes + br.rawPayload.length)
+
+      const gz = await small.inject({ url: '/api/v1/big', headers: { 'accept-encoding': 'gzip;q=1, br;q=0.5' } })
+      expect(gz.statusCode).toBe(200)
+      expect(gz.headers['content-encoding']).toBe('gzip')
+      expect(gunzipSync(gz.rawPayload).toString()).toBe(expectedJson)
+      expect(readCacheStats().bytes).toBe(afterBrBytes + gz.rawPayload.length)
+
+      // 304 must short-circuit before sending compressed bytes or Content-Encoding.
+      const notModified = await small.inject({ url: '/api/v1/big', headers: { 'accept-encoding': 'br', 'if-none-match': String(br.headers.etag) } })
+      expect(notModified.statusCode).toBe(304)
+      expect(notModified.headers['content-encoding']).toBeUndefined()
+      expect(notModified.body).toBe('')
+
+      // HEAD responses are never pre-compressed.
+      const head = await small.inject({ method: 'HEAD', url: '/api/v1/big', headers: { 'accept-encoding': 'br' } })
+      expect(head.statusCode).toBe(200)
+      expect(head.headers['content-encoding']).toBeUndefined()
+
+      expect(calls).toBe(1)
+      dropCachedReads({ user: 'u-comp' }, [['library']])
+      expect(readCacheStats()).toEqual({ entries: 0, bytes: 0 })
+    } finally {
+      await small.close()
+    }
+  })
+
+  it('bounds concurrent background rewarms when many entries are invalidated at once', async () => {
+    const small = Fastify()
+    let active = 0
+    let peak = 0
+    let rewarmed = 0
+    small.get('/api/v1/rewarm/:id', (request, reply) => {
+      const id = (request.params as { id: string }).id
+      return cachedRead(request, reply, { userId: id, tags: ['home'], rewarm: true }, async () => {
+        active++
+        if (active > peak) peak = active
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        active--
+        rewarmed++
+        return { id }
+      })
+    })
+    try {
+      for (let i = 0; i < 6; i++) {
+        expect((await small.inject({ url: `/api/v1/rewarm/u-${i}` })).statusCode).toBe(200)
+      }
+      peak = 0
+      rewarmed = 0
+      dropCachedReads('all', [['home']])
+      await expect.poll(() => rewarmed, { timeout: 6000, interval: 25 }).toBe(6)
+      expect(peak).toBeLessThanOrEqual(2)
+      expect(readCacheStats().entries).toBe(6)
+    } finally {
+      await small.close()
+    }
+  })
+
+  it('drops matching entries via inverted indexes on dropCatalogStubReads without disturbing unrelated reads', async () => {
+    const small = Fastify()
+    const targetEntity = '11111111-1111-4111-8111-111111111111'
+    const targetArtist = '22222222-2222-4222-8222-222222222222'
+    const otherAlbum = '33333333-3333-4333-8333-333333333333'
+    small.get('/api/v1/albums/:id', (request, reply) => {
+      const id = (request.params as { id: string }).id
+      return cachedRead(request, reply, { userId: 'u1', tags: ['album'] }, async () => ({
+        id,
+        ref: id === otherAlbum ? otherAlbum : targetEntity,
+      }))
+    })
+    small.get('/api/v1/artists/:id/releases', (request, reply) => {
+      const id = (request.params as { id: string }).id
+      return cachedRead(request, reply, { userId: 'u1', tags: ['artist'] }, async () => ({ items: [], artist: id }))
+    })
+    try {
+      await small.inject({ url: `/api/v1/albums/${targetEntity}` })
+      await small.inject({ url: `/api/v1/albums/${otherAlbum}` })
+      await small.inject({ url: `/api/v1/artists/${targetArtist}/releases` })
+      expect(readCacheStats().entries).toBe(3)
+
+      dropCatalogStubReads({ entities: new Set([targetEntity]), discographies: new Set([targetArtist]) })
+      expect(readCacheStats().entries).toBe(1)
+    } finally {
+      await small.close()
     }
   })
 })
