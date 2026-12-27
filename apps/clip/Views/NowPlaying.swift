@@ -296,16 +296,22 @@ struct JamNowPlaying: View {
   }
 
   @ViewBuilder private func lyrics(_ frame: Frame) -> some View {
+    let selected = page == .lyrics && motion.active
+    let visible = selected || (motion.active && motion.lyricsVisible)
     if let entry = live.state.current {
       let stage = frame.stage
-      JamLyrics(entry: entry, running: playing, shown: page == .lyrics && motion.active, docked: frame.docked,
+      JamLyrics(entry: entry, running: playing, shown: selected, visible: visible, docked: frame.docked,
                 options: $lyricOptions, interaction: interaction, hidingControls: $hidingControls, expanded: !frame.docked && lyricsExpanded,
                 coverMiddle: frame.docked ? stage.lift(pane: 1) + stage.besidePane / 2 : nil,
                 windowHeight: stage.window.height)
         .id(entry.id)
-    } else {
+    } else if visible {
       RemoteEmpty(title: "Not Playing", symbol: "quote.bubble", message: "Choose a song to see its lyrics.") {
-        Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
+        Button("Search Music") {
+          UISelectionFeedbackGenerator().selectionChanged()
+          browse(nil)
+        }
+        .buttonStyle(.glass).controlSize(.large)
       }
       .frame(maxHeight: .infinity)
     }
@@ -359,38 +365,54 @@ struct JamNowPlaying: View {
     let status = client.confirmation ?? motion.status(live)
     let spoken = client.spokenConfirmation ?? status ?? copy.credit
     return HStack(spacing: 5) {
-      VStack(alignment: .leading, spacing: 1 + leading) {
-        if !compact && lines == 1 {
-          JamMarquee(text: copy.title, font: titleFont,
-                      shown: motion.active && (page == .cover || (layout?.paneWidth ?? 0) > 0))
-        } else {
-          Text(copy.title).font(titleFont).lineLimit(lines)
-        }
-        Group {
-          if !compact, let status, let detail = client.confirmationDetail {
-            Text("\(status)\n\(Text(detail).fontWeight(.medium).foregroundStyle(.white.opacity(0.75)))")
-          } else {
-            Text(status ?? copy.credit)
-          }
-        }
-          .accessibilityLabel(spoken)
-          .font(status == nil ? subtitleFont : subtitleFont.weight(.semibold))
-          .foregroundStyle(.white.opacity(status == nil ? 0.75 : 1))
-          .lineLimit(compact ? 1 : status == nil ? (layout?.creditLines ?? 1) : 2)
-      }
-      .lineSpacing(leading)
-      .padding(.vertical, leading)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .frame(minHeight: 44)
-      .accessibilityHidden(live.state.current == nil || track?.album != nil || track?.artists.isEmpty == false)
-      .overlay {
-        if let track, track.album != nil || !track.artists.isEmpty {
-          JamMenuButton(icon: nil, label: "\(copy.title), \(spoken)",
-                        entries: { player.links }, select: player.perform)
-            .accessibilityHint("Shows the album and artist")
-        } else if live.state.current == nil {
-          Button { browse(nil) } label: { Color.clear.contentShape(Rectangle()) }
+      if live.state.current == nil && status == nil {
+        // Without a heart or menu the title is the deck's only control.
+        // Keep VoiceOver's frame on the title as it is for loaded songs.
+        Color.clear.frame(height: 44)
+          .overlay(alignment: .leading) {
+            Button {
+              UISelectionFeedbackGenerator().selectionChanged()
+              browse(nil)
+            } label: {
+              Text(copy.title)
+                .font(titleFont).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
             .accessibilityLabel("Not Playing, Search Music")
+            .accessibilityElement(children: .contain)
+          }
+      } else {
+        VStack(alignment: .leading, spacing: 1 + leading) {
+          if !compact && lines == 1 {
+            JamMarquee(text: copy.title, font: titleFont,
+                        shown: motion.active && (page == .cover || (layout?.paneWidth ?? 0) > 0))
+          } else {
+            Text(copy.title).font(titleFont).lineLimit(lines)
+          }
+          Group {
+            if !compact, let status, let detail = client.confirmationDetail {
+              Text("\(status)\n\(Text(detail).fontWeight(.medium).foregroundStyle(.white.opacity(0.75)))")
+            } else {
+              Text(status ?? copy.credit)
+            }
+          }
+            .accessibilityLabel(spoken)
+            .font(status == nil ? subtitleFont : subtitleFont.weight(.semibold))
+            .foregroundStyle(.white.opacity(status == nil ? 0.75 : 1))
+            .lineLimit(compact ? 1 : status == nil ? (layout?.creditLines ?? 1) : 2)
+        }
+        .lineSpacing(leading)
+        .padding(.vertical, leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 44)
+        .accessibilityHidden(track?.album != nil || track?.artists.isEmpty == false)
+        .overlay {
+          if let track, track.album != nil || !track.artists.isEmpty {
+            JamMenuButton(icon: nil, label: "\(copy.title), \(spoken)",
+                          entries: { player.links }, select: player.perform)
+              .accessibilityHint("Shows the album and artist")
+          }
         }
       }
       if let action = client.confirmationAction {

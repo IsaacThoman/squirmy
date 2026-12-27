@@ -10,9 +10,59 @@ enum JamPage: Hashable, Sendable {
   case similar(JamSimilarSeed)
   case album(String)
   case artist(String)
+  case artistSongs(JamArtistSongList)
   case releases(String, ArtistSectionKey, String, artist: String, total: Int)
   case genre(String, total: Int)
   case collectionAlbums
+
+  /// Mirror useBrowseBackLabel. Two copies of an album can have different
+  /// origins, even within the same tab.
+  var backTitle: String {
+    switch self {
+    case .album: "Album"
+    case .artist: "Artist"
+    case .liked, .playlist: "Playlist"
+    case .mix, .similar, .artistSongs: "Songs"
+    case .genre: "Genre"
+    case .releases: "Releases"
+    case .collectionAlbums: "On this server"
+    }
+  }
+}
+
+enum ArtistSongKind: String, CaseIterable, Sendable {
+  case top = "Top Songs"
+  case played = "Most Listened"
+  case liked = "Liked Songs"
+
+  var emptyMessage: String {
+    switch self {
+    case .top: "No top songs for this artist yet."
+    case .played: "No songs by this artist have played in this session yet."
+    case .liked: "No songs by this artist have been liked yet."
+    }
+  }
+}
+
+/// See All is a real step in the tab's path. Keep the ordering the visitor
+/// opened and reuse the first page of likes only while it is still current.
+struct JamArtistSongList: Hashable, Sendable {
+  let artist: ArtistSummary
+  let kind: ArtistSongKind
+  let tracks: [TrackSummary]
+  let nextCursor: String?
+  let revision: Int?
+
+  func initialLikes(at current: Int) -> Page<TrackSummary>? {
+    guard kind == .liked, revision == current else { return nil }
+    return Page(items: tracks, nextCursor: nextCursor)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    // NavigationStack hashes the whole path on a push. Avoid walking every song.
+    hasher.combine(artist.id)
+    hasher.combine(kind)
+  }
 }
 
 extension Artwork {
@@ -366,6 +416,9 @@ struct JamCollectionLayout {
 /// The list still starts at the window edge, with its first item below the
 /// buttons. The same measurements lay out the instant preview and live page.
 struct JamPageLayout: Equatable {
+  static let buttonSide: CGFloat = 44
+  static let buttonInset: CGFloat = 22
+  private let width: CGFloat
   let top: CGFloat
   let buttons: CGFloat
   let header: CGFloat
@@ -373,6 +426,7 @@ struct JamPageLayout: Equatable {
 
   init(width: CGFloat, pageTop: CGFloat, windowTop: CGFloat, tablet: Bool,
        bannerHeight: CGFloat? = nil, grid: Bool = false) {
+    self.width = width
     top = pageTop
     let besideTabs = tablet && pageTop - windowTop >= 44 && (width - 300) / 2 >= 22 + 88
     buttons = besideTabs ? windowTop : pageTop + 8
@@ -380,6 +434,12 @@ struct JamPageLayout: Equatable {
     header = bannerHeight == nil ? pageTop + gap : 0
     let from = bannerHeight.map { max(0, $0 - pageTop - 44) } ?? gap
     reveal = [Double(from), Double(from) + (grid ? 12 : 20)]
+  }
+
+  /// In the page's coordinates, independent of the list's current offset.
+  func backButtonFrame(rightToLeft: Bool) -> CGRect {
+    let leading = rightToLeft ? width - Self.buttonInset - Self.buttonSide : Self.buttonInset
+    return CGRect(x: leading, y: buttons, width: Self.buttonSide, height: Self.buttonSide)
   }
 
   static func banner(width: CGFloat, height: CGFloat) -> CGFloat {
