@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '../../test/render';
 import { announce } from '../inlineFeedback';
+import { PlaylistReorder } from '../library/reorder';
 import { LibraryIndex } from '../library-store/model';
 import { attachLibraryStore } from '../library-store/registry';
 import { artist, track } from '../library-store/testRows';
@@ -629,6 +630,32 @@ describe('usePlaylistActions move serialization', () => {
     const cachedOrder = () => client.getQueryData<PlaylistDetail>(queryKeys.playlist(playlistId))?.items.map(i => i.itemId);
     return { playlistId, client, moveCalls, actions: () => actions, cachedOrder, close: () => act(() => root.unmount()) };
   }
+
+  it('guards the source of an undo and refreshes after a conflict without replaying later moves', async () => {
+    const current = [...'fbcdea'];
+    const ctx = await setupPlaylist(current);
+    const draft = new PlaylistReorder([...'abcdef']);
+    draft.drop([...'abcdef'], [...'fabcde']);
+    draft.drop([...'fabcde'], current);
+    try {
+      let undo!: Promise<void>;
+      await act(async () => { undo = ctx.actions().restoreOrder(ctx.playlistId, draft); });
+      expect(ctx.moveCalls).toHaveLength(1);
+      expect(ctx.moveCalls[0]!.body).toEqual({
+        itemId: 'a', toIndex: 1, anchor: { itemId: 'b', side: 'before' }, expectedSource: { previousId: 'e' },
+      });
+      await act(async () => {
+        ctx.moveCalls[0]!.deferred.reject(new ApiError(409, 'playlist_changed', 'Playlist changed'));
+        await undo;
+      });
+      expect(ctx.moveCalls).toHaveLength(1);
+      expect(ctx.cachedOrder()).toEqual(current);
+      expect(ctx.client.getQueryState(queryKeys.playlist(ctx.playlistId))?.isInvalidated).toBe(true);
+      expect(announce).toHaveBeenCalledWith('The playlist changed before the move could be undone.');
+    } finally {
+      ctx.close();
+    }
+  });
 
   it('serializes rapid consecutive moves for the same playlist and skips stale responses while a newer move is pending', async () => {
     const ctx = await setupPlaylist(['a', 'b', 'c', 'd']);

@@ -14,10 +14,11 @@ export function wantFailureLabel(refused: boolean): string {
 }
 
 /** The line a playlist's page shows when the server refused an edit made to it; the edit was put back. */
-export function playlistEditFailure(edit: 'remove' | 'move' | 'delete'): string {
+export function playlistEditFailure(edit: 'remove' | 'move' | 'delete' | 'staleUndo'): string {
   switch (edit) {
     case 'remove': return 'Couldn’t remove the song. Try again.';
     case 'move': return 'Couldn’t move the song. Try again.';
+    case 'staleUndo': return 'The playlist changed before the move could be undone.';
     case 'delete': return 'Couldn’t delete the playlist. Try again.';
   }
 }

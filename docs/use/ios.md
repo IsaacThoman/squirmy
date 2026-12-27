@@ -50,7 +50,7 @@ Scan the host’s QR code with Camera or open their invitation link. If the serv
 - On an album, playlist or artist page, tap the artwork to enlarge it. Pinch or double-tap to zoom, then drag to pan. At the original size, swipe down to close the artwork.
 - Check the name under **Library** before making changes. With **Can Edit**, hearts, pins and playlist changes affect the host’s library. **Save as Playlist** copies the mix to the host’s playlists right away. **View Only** still lets you control playback and the queue.
 - Choose **Add to Playlist** from an album or song menu, select one or more playlists and tap the checkmark. If another listener has already added a song, **Add Anyway** adds a second copy. **Don’t Add** leaves that playlist alone and continues to the next one you selected.
-- On an editable playlist, choose **⋯ → Reorder Songs**. Other listeners see each move as you make it. Tap **Done** to keep the order or **✕** to undo your moves. If another listener moves the same song during undo, the Clip reloads the playlist and leaves their change in place.
+- On an editable playlist, choose **⋯ → Reorder Songs**. Other listeners see each move as you make it. Tap **Done** to keep the order or **✕** to undo your moves. If the server detects another edit to the same song during undo, both the app and the Clip stop undoing and reload the playlist.
 - Tap the playback device to see who’s listening, edit your display name or **Leave Session**. Leaving keeps the host’s music playing.
 
 ## Downloading for offline listening
