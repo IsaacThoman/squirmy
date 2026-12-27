@@ -376,12 +376,13 @@ export function toConfig(draft: MixDraft): CustomMixConfig {
   };
 }
 
-export function toRequest(draft: MixDraft): CreateCustomMixRequest & UpdateCustomMixRequest {
+export function toRequest(draft: MixDraft, seed?: string): CreateCustomMixRequest & UpdateCustomMixRequest {
   return {
     name: draft.name.trim(),
     description: draft.description.trim() || null,
     config: toConfig(draft),
     schedule: draft.schedule,
+    ...seed ? { seed } : {},
   };
 }
 

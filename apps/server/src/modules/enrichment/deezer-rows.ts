@@ -475,11 +475,22 @@ export async function deezerTopTrackRow(artistId: string, deezerArtistId: string
  * whichever page or radio wrote it first.
  */
 export async function deezerRadioTrackRow(track: DeezerTrack): Promise<string> {
-  const artistId = await db.transaction(async (tx) => {
+  const cover = track.album?.coverUrl ? await remoteImage(track.album.coverUrl, { kind: 'cover' }) : null
+  const deezerArtistId = String(track.artist.id)
+  return db.transaction(async (tx) => {
     await lockUpserts(tx)
-    return deezerArtistRow(tx, track.artist)
+    const artistId = await deezerArtistRow(tx, track.artist)
+    const artistRow = async (artist: DeezerArtistRef) => (String(artist.id) === deezerArtistId ? artistId : deezerArtistRow(tx, artist))
+    const recordingId = await topTrackRecording(tx, artistId, track, artistRow)
+    const albumId = await deezerTrackAlbumRow(tx, artistId, track.artist.name, track, cover?.id ?? null)
+    if (albumId) {
+      await tx.execute(sql`
+        update recordings r set album_hint_id = ${albumId}
+        where r.id = ${recordingId} and r.album_hint_id is null
+          and not exists (select 1 from release_tracks rt where rt.recording_id = r.id)`)
+    }
+    return recordingId
   })
-  return deezerTopTrackRow(artistId, String(track.artist.id), track)
 }
 
 /**

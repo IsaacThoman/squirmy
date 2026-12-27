@@ -1,7 +1,7 @@
 import { Link, type Href } from 'expo-router';
 import { cloneElement, createContext, use, useCallback, useId, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { handOff, type PagePreview } from '../data/handoff';
+import { handOff, previewTargetId, type PagePreview } from '../data/handoff';
 import { prefetchPage } from '../data/queries';
 import { prepareContentScheme } from '../material';
 import { mosaicCovers } from './mosaic';
@@ -22,7 +22,7 @@ const LinkContext = createContext<{ key: string } | null>(null);
  */
 export function ZoomLink({ href, preview, children }: { href: Href; preview?: PagePreview; children: ReactElement }) {
   const kind = preview?.kind;
-  const id = preview?.summary.id;
+  const id = preview ? previewTargetId(preview) : null;
   // The route as well as the instance: a recycled tile showing another collection is another source.
   const key = `${useId()}${hrefKey(href)}`;
   // The latest preview, read when a finger lands: a tile's preview is a new object on every render.
@@ -68,5 +68,6 @@ function previewBackdrop(preview: PagePreview) {
     case 'album': return preview.summary.artwork;
     case 'artist': return preview.summary.image;
     case 'playlist': return mosaicCovers(preview.summary.artworks)[0];
+    case 'mix': return mosaicCovers(preview.summary.artworks)[0];
   }
 }

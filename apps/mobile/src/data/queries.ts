@@ -1,7 +1,6 @@
 import { ApiError, LYRICS_FOLLOW_MS, SEARCH_WAIT_MS, searchPageItems, searchPendingRetryMs, type ArtistSongKind, type CallOptions, type Viewer } from '@squirmy/client-core';
 import type {
-  AlbumDetail, AlbumSummary, DetailQuery, ArtistSectionKey, ArtistSummary, LibraryItemsSort, LibrarySort, Lyrics, Page, SearchResultKind, SearchResponse, SearchResults, TrackSummary, UpdateUserSettings,
-  MixSeed, UserSettings,
+  AlbumDetail, AlbumSummary, DetailQuery, ArtistSectionKey, ArtistSummary, LibraryItemsSort, LibrarySort, Lyrics, MixDetail, MixDiscoverResponse, MixSeed, MixSummary, Page, SearchResultKind, SearchResponse, SearchResults, TrackSummary, UpdateUserSettings, UserSettings,
 } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
@@ -126,12 +125,39 @@ export function useHome(enabled = true, { subscribed = enabled }: { subscribed?:
     home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled, subscribed });
 }
 
+function mixPlaceholder(summary: MixSummary): MixDetail {
+  return { ...summary, tracks: [] };
+}
+
+function patchDiscoverMix(queryClient: QueryClient, mix: MixDetail): void {
+  const { tracks: _tracks, config: _config, ...summary } = mix;
+  queryClient.setQueryData<MixDiscoverResponse>(queryKeys.mixDiscover(), current => {
+    if (!current) return current;
+    let changed = false;
+    const sections = current.sections.map(section => {
+      const items = section.items.map(item => {
+        if (item.id !== mix.id && (!mix.presetSlug || item.presetSlug !== mix.presetSlug)) return item;
+        changed = true;
+        return { ...item, ...summary };
+      });
+      return { ...section, items };
+    });
+    return changed ? { ...current, sections } : current;
+  });
+}
+
 /** A mix by its id, from Home's Made for you, Jump back in, or the Library. Saved mixes open from the library store. */
 export function useMix(id: string, enabled = true) {
   const prime = usePrime();
   const api = useSignedInApi();
+  const queryClient = useQueryClient();
   const store = useLibraryStore();
   const stored = useStoredMix(id);
+  const [placeholder] = useState(() => {
+    if (stored || queryClient.getQueryData(queryKeys.mix(id)) !== undefined) return undefined;
+    const summary = handedOff('mix', id);
+    return summary && mixPlaceholder(summary);
+  });
   const active = Boolean(api) && enabled;
   useScreenQueries(...active ? [queryKeys.mix(id)] : []);
   const query = useQuery({
@@ -139,9 +165,11 @@ export function useMix(id: string, enabled = true) {
     queryFn: async () => {
       const mix = await api!.radio.mix(id);
       store?.absorbMix(mix);
+      if (mix.presetSlug) patchDiscoverMix(queryClient, mix);
       return prime(mix, value => value.tracks);
     },
     enabled: active,
+    placeholderData: placeholder,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
     refetchOnMount: query => (query.state.data?.artistSongs || query.state.data?.mostPlayedWindow) ? 'always' : true,
@@ -188,6 +216,11 @@ export function usePresetMix(slug: string, enabled = true) {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
+  const [placeholder] = useState(() => {
+    if (!slug || queryClient.getQueryData(queryKeys.presetMix(slug)) !== undefined) return undefined;
+    const summary = handedOff('mix', `preset:${slug}`);
+    return summary && mixPlaceholder(summary);
+  });
   const active = enabled && Boolean(api) && slug.length > 0;
   useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
   return useQuery({
@@ -195,9 +228,11 @@ export function usePresetMix(slug: string, enabled = true) {
     queryFn: async () => {
       const mix = await api!.radio.presetMix(slug);
       queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+      patchDiscoverMix(queryClient, mix);
       return prime(mix, value => value.tracks);
     },
     enabled: active,
+    placeholderData: placeholder,
   });
 }
 
@@ -496,7 +531,7 @@ export function usePlaylist(id: string, enabled = true) {
   return query;
 }
 
-export type PageKind = 'album' | 'artist' | 'playlist';
+export type PageKind = 'album' | 'artist' | 'playlist' | 'mix';
 
 /**
  * Starts loading a page before it is opened, so it is there when it draws: the page a tile is
@@ -516,6 +551,38 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
   const store = useLibraryStore();
   return useCallback((kind: PageKind, id: string, { later: background = false }: { later?: boolean } = {}) => {
     if (!api || !id) return;
+    if (kind === 'mix') {
+      if (id.startsWith('preset:')) {
+        const slug = id.slice('preset:'.length);
+        if (!slug) return;
+        const queryKey = queryKeys.presetMix(slug);
+        if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
+        void queryClient.prefetchQuery({
+          queryKey,
+          queryFn: async () => {
+            const mix = await api.radio.presetMix(slug);
+            queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+            patchDiscoverMix(queryClient, mix);
+            return prime(mix, value => value.tracks);
+          },
+        });
+        return;
+      }
+      const storedMix = store?.index.mix(id);
+      if (storedMix) return;
+      const queryKey = queryKeys.mix(id);
+      if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
+      void queryClient.prefetchQuery({
+        queryKey,
+        queryFn: async () => {
+          const mix = await api.radio.mix(id);
+          store?.absorbMix(mix);
+          if (mix.presetSlug) patchDiscoverMix(queryClient, mix);
+          return prime(mix, value => value.tracks);
+        },
+      });
+      return;
+    }
     // A playlist the library store keeps opens from it with nothing to ask. A library album
     // is asked for its other versions and More by, with the stored page in the query meanwhile,
     // so the page never waits on the request for what the store already has.

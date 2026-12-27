@@ -4,16 +4,22 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, likes, presetMixes, similarMixes } from '../../database/schema.js'
+import { albums, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
+import { newId } from '../../lib/ids.js'
+import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
 import { CURATED_PRESETS, deduplicateMixSources, presetMixId } from './preset-catalog.js'
-import { clearPresetSignalsCache, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
+import { buildMadeForYou, clearPresetSignalsCache, madeForYouMixes, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
+import { clearSonicQuantilesCache } from './sonic.js'
+
+const covered = vi.hoisted(() => new Set<string>())
 
 vi.mock('../acquisition/coverage.js', () => ({
-  onDemandRecordings: vi.fn(async () => new Set<string>()),
+  onDemandRecordings: vi.fn(async (ids: readonly string[]) => new Set(ids.filter((id) => covered.has(id)))),
   requestRecording: vi.fn(async () => {}),
 }))
 
@@ -55,6 +61,7 @@ describe('lazy preset mixes, discovery, and mix search', () => {
   let app: FastifyInstance
 
   beforeAll(async () => {
+    await updateServerSettings({ deezerEnabled: false })
     app = await buildApp()
   })
 
@@ -282,5 +289,185 @@ describe('lazy preset mixes, discovery, and mix search', () => {
       setPresetSignalsCacheTtlMs(null)
       clearPresetSignalsCache()
     }
+  })
+
+  it('fills Mellow Mix with soft-sonic calibrated tracks + on-demand discovery while excluding interludes and isolated vocals', async () => {
+    const requester = await signIn({ username: 'mellow-requester', role: 'admin', canAcquire: true })
+    clearSonicQuantilesCache()
+    covered.clear()
+    try {
+      // Seed 24 analyzed tracks with modern-loudness energy (0.50-0.84) so raw energy <= 0.45
+      // would previously leave almost nothing, plus two quiet non-songs (45s interlude & isolated vocals).
+      const mellowGenres = ['folk', 'soul', 'jazz', 'acoustic']
+      for (let i = 0; i < 4; i++) {
+        const artist = await createArtist({ name: `Mellow Local ${i}` })
+        const alb = await createAlbum({
+          artist,
+          title: `Mellow LP ${i}`,
+          owned: true,
+          tracks: Array.from({ length: 4 }, (_, t) => ({ title: `Gentle Song ${i}-${t}`, durationMs: 210_000 })),
+        })
+        await db.update(albums).set({ genres: [mellowGenres[i]!] }).where(eq(albums.id, alb.albumId))
+        for (const [t, track] of alb.tracks.entries()) {
+          await db.insert(sonicAnalyses).values({
+            fileId: track.fileId!,
+            version: 1,
+            bpm: 88 + t * 4,
+            bpmConfidence: 0.9,
+            key: 0,
+            mode: 'major',
+            keyStrength: 0.8,
+            energy: 0.5 + t * 0.02,
+            danceability: 0.45,
+            vector: Array.from({ length: VECTOR_LENGTH }, () => 0.2),
+          })
+        }
+      }
+
+      // High-energy metal tracks that should stay out of Mellow Mix.
+      const metalArtist = await createArtist({ name: 'Loud Metal Act' })
+      const metalAlb = await createAlbum({
+        artist: metalArtist,
+        title: 'Full Volume',
+        owned: true,
+        tracks: Array.from({ length: 8 }, (_, t) => ({ title: `Shred ${t}`, durationMs: 220_000 })),
+      })
+      await db.update(albums).set({ genres: ['metal'] }).where(eq(albums.id, metalAlb.albumId))
+      for (const track of metalAlb.tracks) {
+        await db.insert(sonicAnalyses).values({
+          fileId: track.fileId!,
+          version: 1,
+          bpm: 165,
+          bpmConfidence: 0.9,
+          key: 2,
+          mode: 'minor',
+          keyStrength: 0.8,
+          energy: 0.86,
+          danceability: 0.35,
+          vector: Array.from({ length: VECTOR_LENGTH }, () => 0.9),
+        })
+      }
+
+      // Quiet pop interlude (< 60s) and isolated vocal stem with ultra-low energy.
+      const popArtist = await createArtist({ name: 'Pop Interlude Act' })
+      const popAlb = await createAlbum({
+        artist: popArtist,
+        title: 'Pop LP',
+        owned: true,
+        tracks: [
+          { title: '305tilidie', durationMs: 45_000 },
+          { title: 'CHIHIRO (ISOLATED VOCALS)', durationMs: 210_000 },
+        ],
+      })
+      await db.update(albums).set({ genres: ['pop'] }).where(eq(albums.id, popAlb.albumId))
+      for (const track of popAlb.tracks) {
+        await db.insert(sonicAnalyses).values({
+          fileId: track.fileId!,
+          version: 1,
+          bpm: 75,
+          bpmConfidence: 0.6,
+          key: 0,
+          mode: 'minor',
+          keyStrength: 0.6,
+          energy: 0.28,
+          danceability: 0.2,
+          vector: Array.from({ length: VECTOR_LENGTH }, () => 0.1),
+        })
+      }
+
+      // Unowned on-demand folk/soul/jazz tracks (no sonic_analyses rows!).
+      const onDemandIds: string[] = []
+      for (let i = 0; i < 3; i++) {
+        const artist = await createArtist({ name: `Mellow OnDemand ${i}` })
+        const alb = await createAlbum({
+          artist,
+          title: `Remote Mellow ${i}`,
+          owned: false,
+          tracks: Array.from({ length: 4 }, (_, t) => ({ title: `Remote Groove ${i}-${t}`, durationMs: 205_000 })),
+        })
+        await db.update(albums).set({ genres: [mellowGenres[i]!] }).where(eq(albums.id, alb.albumId))
+        for (const track of alb.tracks) {
+          covered.add(track.recordingId)
+          onDemandIds.push(track.recordingId)
+        }
+      }
+
+      const mellow = body(
+        await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/mood%3Amellow', headers: requester.headers }),
+        MixDetail,
+      )
+      expect(mellow.tracks.length).toBeGreaterThanOrEqual(20)
+      expect(mellow.tracks.some((t) => t.availability === 'on_demand' && onDemandIds.includes(t.id))).toBe(true)
+      expect(mellow.tracks.map((t) => t.title)).not.toContain('305tilidie')
+      expect(mellow.tracks.map((t) => t.title)).not.toContain('CHIHIRO (ISOLATED VOCALS)')
+      expect(mellow.tracks.some((t) => metalAlb.tracks.some((m) => m.recordingId === t.id))).toBe(false)
+    } finally {
+      covered.clear()
+      clearSonicQuantilesCache()
+    }
+  })
+
+  it('builds stable daily Made for you presets whose hearted identity never drifts across days', async () => {
+    const user = await signIn({ username: 'stable-made-for-you', role: 'member' })
+    const popArt = await createArtist({ name: 'Stable Pop Star' })
+    const technoArt = await createArtist({ name: 'Stable Techno Producer' })
+    const popAlb = await createAlbum({
+      artist: popArt,
+      title: 'Pop Hits',
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Pop Track ${i + 1}`, durationMs: 200_000 })),
+    })
+    const technoAlb = await createAlbum({
+      artist: technoArt,
+      title: 'Warehouse Cuts',
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Techno Track ${i + 1}`, durationMs: 240_000 })),
+    })
+    await db.update(albums).set({ genres: ['pop'] }).where(eq(albums.id, popAlb.albumId))
+    await db.update(albums).set({ genres: ['techno'] }).where(eq(albums.id, technoAlb.albumId))
+
+    // Seed an unsaved legacy slot mix and a saved legacy slot mix to verify cleanup spares saves.
+    const unsavedLegacyId = newId()
+    const savedLegacyId = newId()
+    await db.insert(mixes).values([
+      { id: unsavedLegacyId, userId: user.id, position: 1, label: 'Old Slot', artistIds: [popArt.id], tracks: [{ id: popAlb.tracks[0]!.recordingId, albumId: popAlb.albumId, durationMs: 200_000 }] },
+      { id: savedLegacyId, userId: user.id, position: 2, label: 'Saved Old Slot', artistIds: [popArt.id], tracks: [{ id: popAlb.tracks[0]!.recordingId, albumId: popAlb.albumId, durationMs: 200_000 }] },
+    ])
+    await db.insert(likes).values({ userId: user.id, entityType: 'mix', entityId: savedLegacyId })
+
+    // Day 1: heavily listening to Pop.
+    for (let i = 0; i < 6; i++) {
+      await createPlay({ userId: user.id, recordingId: popAlb.tracks[i]!.recordingId, albumId: popAlb.albumId, minutesAgo: 30 + i * 10 })
+    }
+    const day1 = await buildMadeForYou(user.id, '2026-12-26')
+    expect(day1.slugs).toContain('genre:pop')
+    const listed1 = await madeForYouMixes(user.id, day1.slugs)
+    const popMix = listed1.find((entry) => entry.mix.presetSlug === 'genre:pop')
+    expect(popMix).toBeDefined()
+    expect(popMix!.mix.name).toBe('Pop Mix')
+    expect(popMix!.mix.id).toBe(presetMixId(user.id, 'genre:pop'))
+
+    // Unsaved legacy slot was removed; saved legacy slot was kept.
+    const remainingLegacy = await db.select().from(mixes).where(eq(mixes.userId, user.id))
+    expect(remainingLegacy.map((row) => row.id)).toEqual([savedLegacyId])
+
+    // Heart Pop Mix, age its generatedAt to yesterday, then shift listening heavily to Techno on Day 2.
+    await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${popMix!.mix.id}`, headers: user.headers })
+    await db.update(presetMixes).set({ generatedAt: new Date('2026-12-26T05:00:00Z') }).where(eq(presetMixes.id, popMix!.mix.id))
+    for (let i = 0; i < 12; i++) {
+      await createPlay({ userId: user.id, recordingId: technoAlb.tracks[i % 6]!.recordingId, albumId: technoAlb.albumId, minutesAgo: 5 + i })
+    }
+
+    const day2 = await buildMadeForYou(user.id, '2026-12-27')
+    expect(day2.slugs[0]).toBe('genre:techno')
+    expect(day2.savedUpdatedIds).toContain(popMix!.mix.id)
+
+    // Pop Mix keeps its exact id and stays Pop Mix in the library (never mutated into Techno).
+    const popDetail = body(await app.inject({ method: 'GET', url: `/api/v1/mixes/${popMix!.mix.id}`, headers: user.headers }), MixDetail)
+    expect(popDetail.name).toBe('Pop Mix')
+    expect(popDetail.presetSlug).toBe('genre:pop')
+    expect(popDetail.liked).toBe(true)
+    expect(popDetail.tracks.some((t) => popAlb.tracks.some((p) => p.recordingId === t.id))).toBe(true)
+    expect(popDetail.tracks.some((t) => technoAlb.tracks.some((p) => p.recordingId === t.id))).toBe(false)
   })
 })

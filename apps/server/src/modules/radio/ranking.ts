@@ -55,7 +55,7 @@ import { albumForTrackNoContext } from '../catalog/summaries.js'
 import { artistRadioTracks, artistTopTracks } from '../enrichment/detail.js'
 import { sonicPoints, type SonicPoint } from '../sonic/index.js'
 import { seedSound, similarity, transitionCost, type SeedSound } from './sonic.js'
-import { similarArtists } from './similar.js'
+import { similarArtists, type SimilarArtist } from './similar.js'
 
 export type SuggestRequest = {
   /** Null ranks the shared catalog alone, without a listener's taste, external lookups or acquisition. */
@@ -90,6 +90,9 @@ export type SuggestOptions = {
   /** Pre-resolved user flags so multi-cluster callers (`makeMixes`) avoid repeated lookups. */
   requester?: boolean
   allowsExplicit?: boolean
+  /** Optional per-request memoized external lookups shared across sources in a mix build. */
+  similarLookup?: (artistId: string) => Promise<SimilarArtist[]>
+  radioLookup?: (artistId: string, waitMs: number) => Promise<string[]>
 }
 
 /**
@@ -299,17 +302,26 @@ function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
 const recentArtists = (seeds: Seed[], count: number) =>
   [...new Set(seeds.toReversed().flatMap((seed) => (seed.primaryArtistId ? [seed.primaryArtistId] : [])))].slice(0, count)
 
-async function similarTo(seeds: Seed[], timeoutMs: number): Promise<Map<string, number>> {
-  const lists = await within(Promise.all(recentArtists(seeds, SIMILAR_LOOKUPS).map((id) => similarArtists(id))), timeoutMs, [])
+async function similarTo(
+  seeds: Seed[],
+  timeoutMs: number,
+  lookup: (artistId: string) => Promise<SimilarArtist[]> = (id) => similarArtists(id),
+): Promise<Map<string, number>> {
+  if (timeoutMs <= 0) return new Map()
+  const lists = await within(Promise.all(recentArtists(seeds, SIMILAR_LOOKUPS).map((id) => lookup(id))), timeoutMs, [])
   const similar = new Map<string, number>()
   for (const list of lists) for (const one of list) similar.set(one.artistId, Math.max(similar.get(one.artistId) ?? 0, one.score))
   return similar
 }
 
 /** Deezer's radio of the most recent seed artists: recording → place (1 first, 0.5 last). */
-async function radioOf(seeds: Seed[], timeoutMs: number): Promise<Map<string, number>> {
+async function radioOf(
+  seeds: Seed[],
+  timeoutMs: number,
+  lookup: (artistId: string, waitMs: number) => Promise<string[]> = (id, waitMs) => artistRadioTracks(id, { waitMs }),
+): Promise<Map<string, number>> {
   // The seam answers within the wait with what it has; `within` only guards against a hang.
-  const lists = await within(Promise.all(recentArtists(seeds, RADIO_LOOKUPS).map((id) => artistRadioTracks(id, { waitMs: timeoutMs }))), timeoutMs + 250, [])
+  const lists = await within(Promise.all(recentArtists(seeds, RADIO_LOOKUPS).map((id) => lookup(id, Math.max(0, timeoutMs)))), Math.max(0, timeoutMs) + 250, [])
   const radio = new Map<string, number>()
   for (const list of lists) {
     list.forEach((id, index) => radio.set(id, Math.max(radio.get(id) ?? 0, 1 - (0.5 * index) / list.length)))
@@ -708,19 +720,36 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   ])
   const timeoutMs = options.similarTimeoutMs ?? SIMILAR_TIMEOUT_MS
   const started = Date.now()
-  // Deezer's radio first: it writes rows for the artists it names, so the similar artists
-  // looked up next map to them instead of being left out for not being in the catalog.
   const enrich = request.userId !== null && seeds.length > 0
-  const radio = enrich ? await radioOf(seeds, timeoutMs) : new Map<string, number>()
-  const similar = enrich ? await similarTo(seeds, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started))) : new Map<string, number>()
+  let radio: Map<string, number>
+  let similar: Map<string, number>
+  if (!enrich) {
+    radio = new Map()
+    similar = new Map()
+  } else if (timeoutMs <= 1200) {
+    // Tight interactive budget: run Deezer radio and similar-artist lookups in parallel rather than serially.
+    ;[radio, similar] = await Promise.all([
+      radioOf(seeds, timeoutMs, options.radioLookup),
+      similarTo(seeds, timeoutMs, options.similarLookup),
+    ])
+  } else {
+    // Generous budget: Deezer's radio runs first (capped to half the budget) so artists it writes map cleanly.
+    radio = await radioOf(seeds, Math.min(timeoutMs, 1200), options.radioLookup)
+    similar = await similarTo(seeds, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started)), options.similarLookup)
+  }
   const banned = new Set([...request.seeds, ...request.exclude])
   const sonicMode = request.mode === 'sonic'
   const discover = request.discover === true
+  const remainingForSparse = Math.max(0, timeoutMs - (Date.now() - started))
   const [radioArtists, sound] = await Promise.all([
     artistsOf([...radio.keys()]),
     options.sound ? Promise.resolve(options.sound) : seedSound(seeds.map((seed) => seed.id), banned, sonicMode),
     ...(discover && requester && similar.size > 0
-      ? [populateSparseSimilar(similar, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started)))]
+      ? [
+          remainingForSparse >= 250
+            ? populateSparseSimilar(similar, remainingForSparse)
+            : (void populateSparseSimilar(similar, 2000).catch(() => {}), Promise.resolve()),
+        ]
       : []),
   ])
   const sonicWeight = sonicMode ? (discover ? SONIC_DISCOVERY_WEIGHT : SONIC_RADIO_WEIGHT) : weights.sonic

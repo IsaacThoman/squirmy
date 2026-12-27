@@ -17,7 +17,7 @@ import { db } from '../../database/client.js'
 import { homePicks } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
-import { becauseYouListened, homeMixId, makeMixes, saveMixes } from '../radio/index.js'
+import { becauseYouListened, buildMadeForYou, homeMixId } from '../radio/index.js'
 import { recordingNotBlocked } from './blocked.js'
 import { placeholderArtist, playArtist, tastePlay } from './sql.js'
 
@@ -114,17 +114,16 @@ export async function hourlyListening(userId: string): Promise<Record<string, nu
   return Object.fromEntries([...byArtist].sort((a, b) => total(b[1]) - total(a[1])).slice(0, HOURLY_ARTISTS))
 }
 
-/** Makes and stores the user's picks and mixes for today, then tells their apps Home changed. */
+/** Makes and stores the user's picks and pre-materialized Made for you presets for today, then tells their apps Home changed. */
 export async function makeHomePicks(userId: string) {
   const day = today()
   const [made, because, top, rediscover, hourly] = await Promise.all([
-    makeMixes(userId, day),
+    buildMadeForYou(userId, day),
     becauseYouListened(userId, day),
     db.execute<{ id: string }>(topArtistsQuery(userId)),
     rediscoverTracks(userId),
     hourlyListening(userId),
   ])
-  const { savedUpdatedIds, savedDeletedIds } = await saveMixes(userId, made)
   const values = {
     generatedAt: new Date(),
     becauseArtistId: because?.artistId ?? null,
@@ -132,18 +131,18 @@ export async function makeHomePicks(userId: string) {
     topArtistIds: top.map((row) => row.id),
     rediscover,
     hourly,
+    madeForYouSlugs: made.slugs,
   }
   await db.insert(homePicks).values({ userId, ...values }).onConflictDoUpdate({ target: homePicks.userId, set: values })
   const rediscoverId = homeMixId(userId, 'rediscover')
   const [savedRediscover] = await db.execute<{ found: boolean }>(sql`
     select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${rediscoverId}) as found`)
-  const updatedIds = savedRediscover?.found ? [...savedUpdatedIds, rediscoverId] : savedUpdatedIds
-  const mixChanges: EntityChange[] = [
-    ...(updatedIds.length > 0 ? [{ kind: 'updated' as const, entity: 'mix' as const, ids: updatedIds }] : []),
-    ...(savedDeletedIds.length > 0 ? [{ kind: 'deleted' as const, entity: 'mix' as const, ids: savedDeletedIds }] : []),
-  ]
+  const updatedIds = savedRediscover?.found ? [...made.savedUpdatedIds, rediscoverId] : made.savedUpdatedIds
+  const mixChanges: EntityChange[] = updatedIds.length > 0
+    ? [{ kind: 'updated' as const, entity: 'mix' as const, ids: updatedIds }]
+    : []
   if (mixChanges.length > 0) await publishChanges({ user: userId }, mixChanges)
-  await invalidate({ user: userId }, mixChanges.length > 0 ? [queryKeys.home(), queryKeys.libraryItems()] : [queryKeys.home()])
+  await invalidate({ user: userId }, mixChanges.length > 0 ? [queryKeys.home(), queryKeys.mixDiscover(), queryKeys.libraryItems()] : [queryKeys.home(), queryKeys.mixDiscover()])
 }
 
 /**
