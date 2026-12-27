@@ -483,4 +483,86 @@
     font-size: clamp(1.875rem, 3.6vh, 4rem);
     max-width: 100%;
   }
+
+  /* The guests' code stands in the bottom-left corner. As the controls appear it moves up out of
+     their way, to the line of the cover, and nothing else gives way for it but a cover beside a pane. */
+  [data-lean-back][data-guest-code] {
+    --code-size: clamp(8rem, min(22vh, 16vw), 30rem);
+    --code-caption: calc(var(--code-size) * 0.29);
+    --code-left: 5vh;
+    --code-bottom: 5vh;
+    --code-gap: 2.5vw;
+    /* The stage between the toolbar and the seek bar, and the cover that fills it. */
+    --code-controls: calc(9rem * var(--tv-zoom));
+    --code-stage: calc(100vh - 3.5rem * var(--tv-zoom) - var(--code-controls));
+    --code-label: clamp(5rem, 11vh, 14rem);
+    --code-cover: min(60vh, var(--code-stage) - var(--code-label));
+    --code-lift: calc(var(--code-controls) + (var(--code-stage) - var(--code-cover) + var(--code-label)) / 2 - var(--code-caption) - var(--code-bottom));
+  }
+
+  [data-lean-back][data-guest-code][data-idle] {
+    --code-lift: 0px;
+  }
+
+  [data-lean-back][data-guest-code][data-no-cover]:not([data-idle]) {
+    --code-lift: calc(14rem * var(--tv-zoom) - var(--code-bottom));
+  }
+
+  [data-lean-back][data-guest-code][data-compact-cover] {
+    --code-left: 5vw;
+    --code-lift: calc(14rem * var(--tv-zoom) - var(--code-bottom));
+  }
+
+  [data-lean-back][data-guest-code][data-compact-cover][data-idle] {
+    --code-lift: calc((var(--compact-height) + 1.5rem) * var(--tv-zoom));
+  }
+
+  .now-playing-code {
+    position: absolute;
+    left: var(--code-left);
+    bottom: var(--code-bottom);
+    width: var(--code-size);
+    translate: 0 calc(-1 * var(--code-lift));
+  }
+
+  .now-playing-code svg {
+    width: 100%;
+    height: var(--code-size);
+    box-shadow: 0 18px 50px -14px rgb(0 0 0 / 0.55);
+    transition: background-color 600ms ease, fill 600ms ease;
+  }
+
+  /* The code outranks its words: the title under the big cover stays the largest thing to read. */
+  .now-playing-code figcaption {
+    height: var(--code-caption);
+    padding-top: calc(var(--code-size) * 0.05);
+    font-size: calc(var(--code-size) * 0.078);
+    line-height: 1.35;
+  }
+
+  .now-playing-code figcaption p:first-child {
+    font-size: calc(var(--code-size) * 0.108);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+
+  /* With a pane open the cover stands on the code's side: fit it between the two. */
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true']:not([data-pane='art']) .now-playing-art {
+    padding-inline-start: calc(var(--code-left) + var(--code-size) + var(--code-gap) - 5vw);
+  }
+
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='false'] .now-playing-details {
+    max-width: min(82vh, calc(100vw - 2 * (var(--code-left) + var(--code-size) + var(--code-gap))));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .now-playing-code {
+      animation: now-playing-code 350ms ease;
+      transition: translate 350ms ease;
+    }
+  }
+}
+
+@keyframes now-playing-code {
+  from { opacity: 0; }
 }

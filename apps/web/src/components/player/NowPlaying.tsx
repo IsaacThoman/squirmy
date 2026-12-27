@@ -23,6 +23,7 @@ import { letterIsTaken } from '@/player/shortcuts'
 import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
 import { AmbientArtwork } from './AmbientArtwork'
 import { NowPlayingDevices } from './Devices'
+import { GuestCode } from './GuestCode'
 import { closeTooltips } from '@/components/ui/tooltip-signal'
 import { LEAN_BACK_IDLE_MS, useIdle } from './use-idle'
 import { NowPlayingStage } from './NowPlayingStage'
@@ -34,6 +35,7 @@ import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
 import { useDisplayMenuEntries } from './use-display-menu'
+import { useGuestCode } from './use-guest-code'
 import { useLeanBack } from './use-lean-back'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
 import { ArtworkMenu, PaneButtons, PresetCaption, VisualizerMenu, VisualizerSettingsPopover } from './VisualizerControls'
@@ -166,6 +168,10 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const visual = display.enabled
   const centered = display.artwork === 'center'
   const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, desktopPane, onPaneChange)
+  const [showCode] = useGuestCode(state.jam)
+  // A portrait screen has no room beside the cover.
+  const landscape = useMediaQuery('(orientation: landscape)')
+  const codeId = showCode && tv && landscape && state.canJam && !state.detached ? state.jam?.id : undefined
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey || letterIsTaken(event.nativeEvent)) return
     const key = event.key.toLowerCase()
@@ -230,6 +236,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       data-lean-back={leanBack ? '' : undefined} data-idle={idle || undefined}
       data-no-cover={display.artwork === 'hidden' || undefined}
       data-compact-cover={display.artwork === 'corner' || undefined}
+      data-guest-code={codeId ? '' : undefined}
       className="now-playing-surface flex min-h-0 flex-1 flex-col text-foreground outline-none" style={onArtwork}
       onKeyDown={leanBack ? onKeyDown : undefined}
       onKeyDownCapture={leanBack ? onKeyDownCapture : undefined}
@@ -308,6 +315,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} centered={centered} player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
 
       </div>
+      {codeId && <GuestCode key={codeId} id={codeId} artwork={artwork} />}
       <TrackInfoDialog player={player} open={info} onOpenChange={setInfo} />
     </div>
   )

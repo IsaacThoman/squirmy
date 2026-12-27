@@ -1,5 +1,8 @@
 import type { JamResult } from '@squirmy/client-core'
+import { queryKeys } from '@squirmy/contracts/runtime'
+import { useQuery } from '@tanstack/react-query'
 import { createContext, useContext } from 'react'
+import { useApi } from '@/api/services'
 import { isDesktopRuntime } from '@/lib/desktop'
 
 /** Opens the Listen together dialog from anywhere under `ListenTogetherProvider`. */
@@ -8,6 +11,12 @@ export const JamDialogContext = createContext<(() => void) | null>(null)
 /** Null outside the provider (a fixture rendering the player alone), where nothing offers it. */
 export function useOpenJam(): (() => void) | null {
   return useContext(JamDialogContext)
+}
+
+/** The host's secret link, kept only while something shows it. A new link comes with a new session id, and so a new query. */
+export function useJamLink(id: string) {
+  const api = useApi()
+  return useQuery({ queryKey: queryKeys.jamLink(id), queryFn: () => api.sessions.jamLink(), retry: false, gcTime: 0 })
 }
 
 /** What a refused jam request says. */

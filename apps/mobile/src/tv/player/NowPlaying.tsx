@@ -20,6 +20,7 @@ import { Menu } from '../Menu';
 import { useTrackMenu } from '../menus';
 import { Ambience } from './Ambience';
 import { QueuePane } from './QueuePane';
+import { GuestCode, guestCodeHeight, guestCodeSize } from './GuestCode';
 import { ink } from './ink';
 import { Controls } from './Controls';
 import { Lyrics } from './Lyrics';
@@ -27,6 +28,7 @@ import { canIdle, containerTitle, displayView, statusLine, togglePanel } from '.
 import { Scrubber, type ScrubberRef } from './Scrubber';
 import { QualityBadge } from './TrackInfo';
 import { useChrome } from './useChrome';
+import { useGuestCode } from './useGuestCode';
 import { useMenuKey } from './useMenuKey';
 import { useNowPlayingView } from './viewSetting';
 
@@ -47,12 +49,15 @@ const columnCenter = tv.gutter + paneWidth / 2;
 
 function Playing() {
   const focused = useIsFocused();
-  const { session, track, actions, output, remote, detached, signal } = usePlaybackState();
+  const { session, track, actions, output, remote, detached, signal, jam, canJam } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
   const display = useNowPlayingView();
   const { view, setView, backdrop, mode, presetId, autoCycle, cycleSeconds } = display;
   const visual = backdrop && !!nativeVisualizer();
   const { panel, artwork, lyrics, queue } = displayView(view, visual);
+  const canHost = canJam && !detached;
+  const [showCode] = useGuestCode(jam);
+  const codeId = showCode && canHost ? jam?.id : undefined;
   const centered = artwork === 'center';
   const compact = artwork === 'compact';
   const sidebar = useSidebarChrome();
@@ -97,10 +102,15 @@ function Playing() {
   const split = centered && panel !== 'none';
   const showCaption = compact || (!centered && panel === 'none');
   const lyricTop = idle ? 0 : 104;
-  const albumLeft = (split ? columnCenter : 960) - coverSize / 2;
+  // Beside a panel the cover stands on the code's side, so it makes room there.
+  const albumLeft = split && codeId ? tv.gutter + guestCodeSize + 60 : (split ? columnCenter : 960) - coverSize / 2;
   const albumOffset = useArtworkOffset(albumLeft, centered && !shift.reduceMotion);
   const captionTop = compact && idle ? compactIdleTop : compactTop;
   const captionOffset = useArtworkOffset(captionTop, compact && !shift.reduceMotion);
+  // The code sits in the corner. The controls send it up beside the cover, or above the small caption.
+  const captionShown = showCaption && (compact || !visual || !idle);
+  const codeTop = captionShown ? captionTop - 32 - guestCodeHeight : idle ? 1080 - 60 - guestCodeHeight : coverTop + coverSize - guestCodeSize;
+  const codeOffset = useArtworkOffset(codeTop, codeId !== undefined && !shift.reduceMotion);
   const lyricBottom = compact ? captionTop - 12 : idle ? 1080 : 782;
   const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
   return <View style={styles.screen}>
@@ -136,6 +146,7 @@ function Playing() {
           <QueuePane awake={awake} idle={chrome !== 'shown'} live={visible} />
         </View>}
       </View>
+      {codeId && <GuestCode key={codeId} id={codeId} artwork={track?.album?.artwork} top={codeTop} offset={codeOffset} />}
     </Animated.View>
     {milkdrop && <PresetCaption key={presetId} id={presetId} reduceMotion={shift.reduceMotion} />}
     <SidebarPill fixed hidden={chrome !== 'shown'} />
@@ -143,7 +154,7 @@ function Playing() {
       <Animated.View style={[styles.buttons, { opacity: controls }]}>
         <Controls track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
-          artwork={artwork} visualizer={display} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
+          artwork={artwork} visualizer={display} hosting={canHost ? Boolean(jam) : undefined} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
           onPanel={pressed => setView(togglePanel(view, pressed))}
           onArtwork={art => setView({ ...view, artwork: art })} />
       </Animated.View>

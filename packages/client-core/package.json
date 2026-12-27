@@ -28,6 +28,11 @@
       "import": "./dist/fft.js",
       "default": "./dist/fft.js"
     },
+    "./guest-code": {
+      "types": "./dist/guest-code.d.ts",
+      "import": "./dist/guest-code.js",
+      "default": "./dist/guest-code.js"
+    },
     "./socket": {
       "types": "./dist/socket.d.ts",
       "import": "./dist/socket.js",
@@ -50,6 +55,7 @@
     "@noble/hashes": "^2.5.0",
     "@squirmy/contracts": "0.0.0",
     "thumbhash": "^0.1.1",
+    "uqr": "^0.1.3",
     "zod": "^4.0.5"
   },
   "peerDependencies": {
