@@ -28,11 +28,14 @@ function unreferenced(type: 'recording' | 'album' | 'artist', table: string, ali
   if (type === 'artist') return sql`${userData} and not exists (select 1 from blocked_artists where artist_id = ${id})`
   const column = sql.raw(`${type}_id`)
   // A job still running would lose its target and could not check its delivery.
-  const fetching = type === 'recording'
-    ? sql`(j.recording_id = ${id} or ${id} = any(j.recording_ids))`
-    : sql`j.album_id = ${id}`
+  // Separate equality anti-joins let Postgres hash-anti-join both instead of looping over
+  // active jobs for every candidate recording.
+  const notFetching = type === 'recording'
+    ? sql`not exists (select 1 from acquisition_jobs j where j.recording_id = ${id} and j.status not in ('completed', 'failed', 'rejected'))
+      and not exists (select 1 from acquisition_jobs j cross join unnest(j.recording_ids) as rid(id) where rid.id = ${id} and j.status not in ('completed', 'failed', 'rejected'))`
+    : sql`not exists (select 1 from acquisition_jobs j where j.album_id = ${id} and j.status not in ('completed', 'failed', 'rejected'))`
   return sql`${userData}
-    and not exists (select 1 from acquisition_jobs j where ${fetching} and j.status not in ('completed', 'failed', 'rejected'))
+    and ${notFetching}
     and not exists (select 1 from wants where entity_type = ${type} and entity_id = ${id})
     and not exists (select 1 from playlist_items where ${column} = ${id})
     and not exists (select 1 from plays where ${column} = ${id})
@@ -72,7 +75,8 @@ export async function cleanupStubs(now = new Date()) {
       delete from albums a
       where a.created_at < ${cutoff} and a.detail_level = 0 and a.merged_into_id is null
         and not exists (select 1 from releases rl where rl.album_id = a.id and rl.mbid is not null)
-        and not exists (select 1 from media_files f where f.album_id = a.id or f.release_id in (select id from releases where album_id = a.id))
+        and not exists (select 1 from media_files f where f.album_id = a.id)
+        and not exists (select 1 from releases rl join media_files f on f.release_id = rl.id where rl.album_id = a.id)
         and not exists (select 1 from recordings hinted where hinted.album_hint_id = a.id)
         and ${unreferenced('album', 'albums', 'a')}
       returning a.id`)

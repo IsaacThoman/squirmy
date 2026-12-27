@@ -582,6 +582,94 @@ describe('GET /search catalog results', () => {
     expect(await externalIdOf('album', result.albums[0]!)).toEqual([{ provider: 'deezer', externalId: '991002' }])
   })
 
+  it('batches artist image, album cover/type, and track album-hint backfills while respecting guards', async () => {
+    const variousArtistsMbid = '89ad4ac3-39f7-470e-963a-56509c546377'
+    await db.insert(artists).values({
+      id: newId(), mbid: variousArtistsMbid, name: 'Various Artists', sortName: 'Various Artists', nameKey: matchKey('Various Artists'), detailLevel: 1,
+    }).onConflictDoNothing()
+    const [va] = await db.select().from(artists).where(eq(artists.mbid, variousArtistsMbid))
+    await db.update(artists).set({ imageAssetId: null }).where(eq(artists.id, va!.id))
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'artist', externalId: 'batch-va', entityId: va!.id }).onConflictDoNothing()
+
+    // Create initial stubs missing images, covers, types, and track album hints.
+    const initial = await materialize('deezer', {
+      artists: [
+        { id: 'batch-a1', mbid: null, name: 'Batch Artist One', imageUrl: null },
+        { id: 'batch-a2', mbid: null, name: 'Batch Artist Two', imageUrl: null },
+      ],
+      albums: [
+        album('batch-al1', 'Batch Album One', { id: 'batch-a1', name: 'Batch Artist One' }, { type: null, year: null, releaseDate: null, artworkUrl: null }),
+        album('batch-al2', 'Batch Album Two', { id: 'batch-a2', name: 'Batch Artist Two' }, { type: null, year: 2001, releaseDate: null, artworkUrl: 'https://images.example.test/existing-cover.jpg' }),
+      ],
+      tracks: [
+        {
+          id: 'batch-t1', mbid: null, title: 'Batch Track One', artistCredit: 'Batch Artist One',
+          artists: [{ id: 'batch-a1', mbid: null, name: 'Batch Artist One', joinPhrase: '' }],
+          durationMs: 180_000, explicit: false, popularity: null, isrcs: [], album: null,
+        },
+        {
+          id: 'batch-t2', mbid: null, title: 'Batch Track Two', artistCredit: 'Batch Artist Two',
+          artists: [{ id: 'batch-a2', mbid: null, name: 'Batch Artist Two', joinPhrase: '' }],
+          durationMs: 190_000, explicit: false, popularity: null, isrcs: [], album: null,
+        },
+      ],
+    })
+    // Give batch-al2 an MBID so its guessed type must NOT be overwritten, and link batch-t2 to a release_track so its album_hint_id must stay null.
+    await db.update(albums).set({ mbid: newId() }).where(eq(albums.id, initial.albums[1]!))
+    const relId = newId()
+    await db.insert(releases).values({ id: relId, albumId: initial.albums[1]!, title: 'Batch Album Two' })
+    await db.execute(sql`insert into release_tracks (id, release_id, disc, position, recording_id, title) values (${newId()}, ${relId}, 1, 1, ${initial.tracks[1]!}, 'Batch Track Two')`)
+
+    const updated = await materialize('deezer', {
+      artists: [
+        { id: 'batch-va', mbid: variousArtistsMbid, name: 'Various Artists', imageUrl: 'https://images.example.test/va.jpg' },
+        { id: 'batch-a1', mbid: null, name: 'Batch Artist One', imageUrl: 'https://images.example.test/a1.jpg' },
+        { id: 'batch-a2', mbid: null, name: 'Batch Artist Two', imageUrl: 'https://images.example.test/a2.jpg' },
+      ],
+      albums: [
+        album('batch-al1', 'Batch Album One', { id: 'batch-a1', name: 'Batch Artist One' }, { type: 'ep', year: 2022, releaseDate: '2022-03-04', artworkUrl: 'https://images.example.test/al1.jpg' }),
+        album('batch-al2', 'Batch Album Two', { id: 'batch-a2', name: 'Batch Artist Two' }, { type: 'single', year: 2025, releaseDate: '2025-01-01', artworkUrl: 'https://images.example.test/al2-new.jpg' }),
+      ],
+      tracks: [
+        {
+          id: 'batch-t1', mbid: null, title: 'Batch Track One', artistCredit: 'Batch Artist One',
+          artists: [{ id: 'batch-a1', mbid: null, name: 'Batch Artist One', joinPhrase: '' }],
+          durationMs: 180_000, explicit: false, popularity: null, isrcs: [],
+          album: album('batch-al1', 'Batch Album One', { id: 'batch-a1', name: 'Batch Artist One' }),
+        },
+        {
+          id: 'batch-t2', mbid: null, title: 'Batch Track Two', artistCredit: 'Batch Artist Two',
+          artists: [{ id: 'batch-a2', mbid: null, name: 'Batch Artist Two', joinPhrase: '' }],
+          durationMs: 190_000, explicit: false, popularity: null, isrcs: [],
+          album: album('batch-al2', 'Batch Album Two', { id: 'batch-a2', name: 'Batch Artist Two' }),
+        },
+      ],
+    })
+    expect(updated.albums).toEqual(initial.albums)
+    expect(updated.tracks).toEqual(initial.tracks)
+
+    const [vaRow] = await db.select({ imageAssetId: artists.imageAssetId }).from(artists).where(eq(artists.id, va!.id))
+    const [a1Row] = await db.select({ imageAssetId: artists.imageAssetId }).from(artists).where(eq(artists.id, initial.artists[0]!))
+    const [a2Row] = await db.select({ imageAssetId: artists.imageAssetId }).from(artists).where(eq(artists.id, initial.artists[1]!))
+    expect(vaRow!.imageAssetId).toBeNull()
+    expect(a1Row!.imageAssetId).not.toBeNull()
+    expect(a2Row!.imageAssetId).not.toBeNull()
+
+    const [al1Row] = await db.select().from(albums).where(eq(albums.id, initial.albums[0]!))
+    const [al2Row] = await db.select().from(albums).where(eq(albums.id, initial.albums[1]!))
+    expect(al1Row).toMatchObject({ type: 'ep', typeGuessed: false, year: 2022, releaseDate: '2022-03-04' })
+    expect(al1Row!.artworkAssetId).not.toBeNull()
+    // MBID album kept its guessed type and existing cover.
+    expect(al2Row).toMatchObject({ type: 'album', typeGuessed: true, year: 2001, releaseDate: null })
+    const [al2Cover] = await db.select({ remoteUrl: assets.remoteUrl }).from(assets).where(eq(assets.id, al2Row!.artworkAssetId!))
+    expect(al2Cover!.remoteUrl).toBe('https://images.example.test/existing-cover.jpg')
+
+    const [t1Row] = await db.select({ albumHintId: recordings.albumHintId }).from(recordings).where(eq(recordings.id, initial.tracks[0]!))
+    const [t2Row] = await db.select({ albumHintId: recordings.albumHintId }).from(recordings).where(eq(recordings.id, initial.tracks[1]!))
+    expect(t1Row!.albumHintId).toBe(initial.albums[0])
+    expect(t2Row!.albumHintId).toBeNull()
+  })
+
   it('needs a session', async () => {
     expect(errorCode(await app.inject({ url: '/api/v1/search?q=radiohead' }), 401)).toBe('unauthorized')
   })

@@ -92,6 +92,9 @@ function albumRef(album: ProviderAlbum): string {
 
 const unique = (ids: (string | null | undefined)[]) => [...new Set(ids.filter((id): id is string => Boolean(id)))]
 const compatible = (existing: string | null, wanted: string | null) => !existing || !wanted || existing === wanted
+const byId = <T>([a]: [string, T], [b]: [string, T]) => (a < b ? -1 : a > b ? 1 : 0)
+const intArray = (values: readonly (number | null)[]): SQL =>
+  sql`${`{${values.map((value) => (value === null ? 'NULL' : String(value))).join(',')}}`}::int[]`
 
 const entityTable: Record<CatalogEntityType, 'artists' | 'albums' | 'releases' | 'recordings'> = {
   artist: 'artists',
@@ -294,21 +297,33 @@ async function resolveArtists(tx: Transaction, source: IdSource, inputs: ArtistI
     }
   }
   for (const stub of stubs) stub.imageAssetId = assets.get(planned.get(stub.id)!.imageUrl ?? '') ?? null
-  for (const [planId, id] of await insertStubs(tx, artists, stubs)) {
+  const insertedArtists = await insertStubs(tx, artists, stubs)
+  const insertedWithImage = new Set<string>()
+  for (const stub of stubs) {
+    if (stub.imageAssetId && insertedArtists.get(stub.id) === stub.id) insertedWithImage.add(stub.id)
+  }
+  for (const [planId, id] of insertedArtists) {
     const ref = planned.get(planId)!
     resolved.set(artistRef(ref), id)
     if (named.some((row) => row.nameKey === matchKey(ref.name))) stubbedNamesakes.add(id)
   }
 
   await addExternalIds(tx, source, 'artist', [...refs].map(([key, ref]) => [ref.id, resolved.get(key)!]))
+  const imageUpdates = new Map<string, string>()
   for (const [key, ref] of refs) {
     const assetId = assets.get(ref.imageUrl ?? '')
+    const id = resolved.get(key)!
+    if (assetId && !insertedWithImage.has(id) && !imageUpdates.has(id)) imageUpdates.set(id, assetId)
+  }
+  if (imageUpdates.size > 0) {
+    const entries = [...imageUpdates].sort(byId)
     // Not on a placeholder (Various Artists): the stores' picture of it is a stock photo.
-    if (assetId) {
-      const [updated] = await tx.execute<{ id: string }>(sql`update artists a set image_asset_id = ${assetId}
-        where a.id = ${resolved.get(key)!} and a.image_asset_id is null and not ${placeholderArtist('a')} returning a.id`)
-      if (updated) changed.add(updated.id)
-    }
+    const updated = await tx.execute<{ id: string }>(sql`
+      update artists a set image_asset_id = v.asset_id
+      from unnest(${uuidArray(entries.map(([id]) => id))}, ${uuidArray(entries.map(([, assetId]) => assetId))}) as v(id, asset_id)
+      where a.id = v.id and a.image_asset_id is null and not ${placeholderArtist('a')}
+      returning a.id`)
+    for (const row of updated) changed.add(row.id)
   }
   return resolved
 }
@@ -437,33 +452,60 @@ async function resolveAlbums(tx: Transaction, source: IdSource, inputs: Provider
     credits.push(...creditRows(ref.artists, artistIds).map((credit) => ({ ...credit, albumId: id })))
   }
   const inserted = await insertStubs(tx, albums, stubs)
+  const insertedWithCover = new Set<string>()
+  const insertedTyped = new Set<string>()
+  for (const stub of stubs) {
+    if (inserted.get(stub.id) !== stub.id) continue
+    if (stub.primaryArtistId) stubbedArtists.add(stub.primaryArtistId)
+    if (stub.artworkAssetId) insertedWithCover.add(stub.id)
+    if (!stub.typeGuessed) insertedTyped.add(stub.id)
+  }
   const kept = credits.filter((credit) => inserted.get(credit.albumId) === credit.albumId)
   if (kept.length > 0) await tx.insert(albumArtists).values(kept)
   for (const credit of kept) changed.discographies.add(credit.artistId)
-  for (const stub of stubs) if (stub.primaryArtistId && inserted.get(stub.id) === stub.id) stubbedArtists.add(stub.primaryArtistId)
   for (const group of groups.values()) for (const key of group.refs) resolved.set(key, inserted.get(group.id)!)
 
   await moveExternalIds(tx, source, 'album', moves, changed)
   await addExternalIds(tx, source, 'album', [...refs].flatMap(([key, ref]) => (resolved.has(key) ? [[ref.id, resolved.get(key)!]] : [])))
-  const changedAlbums = new Set<string>()
+  const coverUpdates = new Map<string, string>()
+  const typeUpdates = new Map<string, { type: string; year: number | null; releaseDate: string | null }>()
   for (const [key, ref] of refs) {
     const id = resolved.get(key)
     if (!id) continue
     const assetId = covers.get(ref.artworkUrl ?? '')
-    if (assetId) {
-      const [updated] = await tx.execute<{ id: string }>(sql`update albums set artwork_asset_id = ${assetId}
-        where id = ${id} and artwork_asset_id is null returning id`)
-      if (updated) changedAlbums.add(updated.id)
+    if (assetId && !insertedWithCover.has(id) && !coverUpdates.has(id)) coverUpdates.set(id, assetId)
+    if (ref.type !== null && !insertedTyped.has(id) && !typeUpdates.has(id)) {
+      typeUpdates.set(id, { type: ref.type, year: ref.year, releaseDate: ref.releaseDate })
     }
+  }
+  const changedAlbums = new Set<string>()
+  if (coverUpdates.size > 0) {
+    const entries = [...coverUpdates].sort(byId)
+    const updated = await tx.execute<{ id: string }>(sql`
+      update albums a set artwork_asset_id = v.asset_id
+      from unnest(${uuidArray(entries.map(([id]) => id))}, ${uuidArray(entries.map(([, assetId]) => assetId))}) as v(id, asset_id)
+      where a.id = v.id and a.artwork_asset_id is null
+      returning a.id`)
+    for (const row of updated) changedAlbums.add(row.id)
+  }
+  if (typeUpdates.size > 0) {
+    const entries = [...typeUpdates].sort(byId)
     // A stub made from a track's album reference learns its type (and date) once the
     // provider lists the album itself.
-    if (ref.type !== null) {
-      const [updated] = await tx.execute<{ id: string }>(sql`
-        update albums set type = ${ref.type}, type_guessed = false, year = coalesce(year, ${ref.year}::int),
-          release_date = coalesce(release_date, ${ref.releaseDate}::text), updated_at = now()
-        where id = ${id} and type_guessed and mbid is null returning id`)
-      if (updated) changedAlbums.add(updated.id)
-    }
+    const updated = await tx.execute<{ id: string }>(sql`
+      update albums a set type = v.type, type_guessed = false,
+        year = coalesce(a.year, v.year),
+        release_date = coalesce(a.release_date, v.release_date),
+        updated_at = now()
+      from unnest(
+        ${uuidArray(entries.map(([id]) => id))},
+        ${textArray(entries.map(([, u]) => u.type))},
+        ${intArray(entries.map(([, u]) => u.year))},
+        ${textArray(entries.map(([, u]) => u.releaseDate))}
+      ) as v(id, type, year, release_date)
+      where a.id = v.id and a.type_guessed and a.mbid is null
+      returning a.id`)
+    for (const row of updated) changedAlbums.add(row.id)
   }
   for (const id of changedAlbums) changed.entities.add(id)
   if (changedAlbums.size > 0) await changedCredits(tx, 'album', [...changedAlbums], changed.discographies)
@@ -543,6 +585,10 @@ async function resolveTracks(tx: Transaction, source: IdSource, tracks: Provider
     credits.push(...creditRows(ref.artists, artistIds).map((credit) => ({ ...credit, recordingId: id })))
   }
   const inserted = await insertStubs(tx, recordings, stubs)
+  const insertedWithHint = new Set<string>()
+  for (const stub of stubs) {
+    if (stub.albumHintId && inserted.get(stub.id) === stub.id) insertedWithHint.add(stub.id)
+  }
   const kept = credits.filter((credit) => inserted.get(credit.recordingId) === credit.recordingId)
   if (kept.length > 0) await tx.insert(recordingArtists).values(kept)
   for (const credit of kept) changed.discographies.add(credit.artistId)
@@ -551,16 +597,21 @@ async function resolveTracks(tx: Transaction, source: IdSource, tracks: Provider
   await moveExternalIds(tx, source, 'recording', moves, changed)
   await addExternalIds(tx, source, 'recording', [...refs].map(([key]) => [key, resolved.get(key)!]))
   // A stub found again may not have had an album yet.
+  const hintUpdates = new Map<string, string>()
   for (const [key, ref] of refs) {
     const hint = ref.album ? albumIds.get(albumRef(ref.album)) : undefined
-    if (hint) {
-      const [updated] = await tx.execute<{ id: string }>(sql`
-        update recordings r set album_hint_id = ${hint}
-        where r.id = ${resolved.get(key)!} and r.album_hint_id is null
-          and not exists (select 1 from release_tracks rt where rt.recording_id = r.id)
-        returning r.id`)
-      if (updated) changed.entities.add(updated.id)
-    }
+    const id = resolved.get(key)!
+    if (hint && !insertedWithHint.has(id) && !hintUpdates.has(id)) hintUpdates.set(id, hint)
+  }
+  if (hintUpdates.size > 0) {
+    const entries = [...hintUpdates].sort(byId)
+    const updated = await tx.execute<{ id: string }>(sql`
+      update recordings r set album_hint_id = v.hint_id
+      from unnest(${uuidArray(entries.map(([id]) => id))}, ${uuidArray(entries.map(([, hintId]) => hintId))}) as v(id, hint_id)
+      where r.id = v.id and r.album_hint_id is null
+        and not exists (select 1 from release_tracks rt where rt.recording_id = r.id)
+      returning r.id`)
+    for (const row of updated) changed.entities.add(row.id)
   }
   return tracks.map((track) => resolved.get(track.id)!)
 }
