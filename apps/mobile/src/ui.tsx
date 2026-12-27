@@ -62,7 +62,7 @@ const material: Record<string, AndroidSymbol> = {
   'play.circle': 'play_circle', 'play.circle.fill': 'play_circle',
   'plus.square.on.square': 'add_to_photos', 'slider.horizontal.3': 'tune', 'slider.vertical.3': 'equalizer',
   'sparkles': 'auto_awesome', 'speaker.minus.fill': 'volume_down', 'speaker.plus.fill': 'volume_up',
-  'square.stack.fill': 'album', 'stop.circle': 'stop_circle', 'wand.and.stars': 'auto_awesome',
+  'qrcode': 'qr_code', 'square.stack.fill': 'album', 'stop.circle': 'stop_circle', 'wand.and.stars': 'auto_awesome',
   'waveform.path': 'graphic_eq',
 };
 
