@@ -170,7 +170,7 @@ struct JamQueue: View {
       label: [title, detail].filter { !$0.isEmpty }.joined(separator: ", "),
       menu: hasActions, menuLabel: "More options for \(song?.title ?? "this song")", actions: actions,
       leading: leading.map { [$0] } ?? [], trailing: upcoming == nil ? [] : ["remove"],
-      heart: song.flatMap { source.heart(.track($0), title: title) })
+      heart: song.flatMap { source.heart(.track($0)) })
   }
 
   private func menu(_ item: String, _ name: String) -> [MenuEntry] {

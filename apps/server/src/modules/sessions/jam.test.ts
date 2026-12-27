@@ -541,7 +541,9 @@ describe('listen together', () => {
     expect(info.audioSections?.[0]?.rows.map(row => row.label)).toEqual(['Format', 'Sample rate', 'Bit depth', 'Bitrate', 'Channels'])
     expect(info.audioSections?.[0]?.rows[0]?.value).toContain('FLAC')
     const page = await get(key, '/albums/' + album.albumId + '?wait=0')
-    expect(body(page, JamAlbumDetail)).toMatchObject({ formatLabel: 'FLAC', ownedVersions: [], versionId: null })
+    expect(body(page, JamAlbumDetail)).toMatchObject({
+      formatLabel: 'FLAC', formatAccessibilityLabel: 'FLAC, lossless', ownedVersions: [], versionId: null,
+    })
     for (const value of [song.fileId!, speaker.id, host.userId, '/stream/', '01 One.flac', 'audioFormats', 'File size', '"bytes"']) {
       expect(detail.body + page.body).not.toContain(value)
     }

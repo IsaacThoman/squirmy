@@ -99,7 +99,7 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
        "audioSections":[{"title":"File","rows":[{"label":"Format","value":"FLAC"}]}]}
       """#
     case "/api/v1/jam/albums/\(Self.itemID)":
-      json = #"{"id":"\#(Self.itemID)","title":"Day","formatLabel":"FLAC","discs":[]}"#
+      json = #"{"id":"\#(Self.itemID)","title":"Day","formatLabel":"FLAC","formatAccessibilityLabel":"FLAC, lossless","discs":[]}"#
     case "/api/v1/jam/artists/\(Self.otherID)":
       json = #"{"id":"\#(Self.otherID)","name":"June","bioUrl":"https://example.org/artist"}"#
     case "/api/v1/jam/library/home":
@@ -742,6 +742,7 @@ struct JamHTTPTests {
     #expect(song.audioSections?.first?.rows == [JamAudioRow(label: "Format", value: "FLAC")])
     let album = try await api.album(RoomProtocol.itemID, wait: false)
     #expect(album.formatLabel == "FLAC")
+    #expect(album.formatAccessibilityLabel == "FLAC, lossless")
     let artist = try await api.artist(RoomProtocol.otherID, wait: false)
     #expect(artist.bioUrl == "https://example.org/artist")
     #expect(RoomProtocol.requests.withLock { $0.first?.query } == "albumId=" + RoomProtocol.itemID)

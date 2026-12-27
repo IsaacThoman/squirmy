@@ -91,9 +91,10 @@ export async function guestPresentation(hostId: string) {
     const [track, card] = await Promise.all([
       tracks(page.discs.flatMap(disc => disc.tracks)), cards([...page.versions, ...page.moreBy?.albums ?? []]),
     ])
+    const format = albumFormat(page, { audioFormats: parseUserSettings(host.settings).audioFormats })
     return {
       ...album(page), wanted: false, versionId: null, ownedVersions: [],
-      formatLabel: albumFormat(page, { audioFormats: parseUserSettings(host.settings).audioFormats })?.label,
+      formatLabel: format?.label, formatAccessibilityLabel: format?.accessibilityLabel,
       canAcquireFormats: false, dolbyAtmosAvailable: false,
       discs: page.discs.map(disc => ({ ...disc, tracks: disc.tracks.map(track) })),
       versions: page.versions.map(card.album),

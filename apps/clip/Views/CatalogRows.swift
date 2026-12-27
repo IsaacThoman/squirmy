@@ -64,10 +64,10 @@ struct JamHeart: View {
         client.toggle(item)
       } label: { icon }
       .buttonStyle(.plain)
-      .accessibilityLabel(liked ? "Remove from \(client.hostLibrary)" : "Save to \(client.hostLibrary)")
+      .accessibilityLabel(item.heartLabel(liked: liked, editable: true, library: client.hostLibrary))
       .accessibilityAddTraits(liked ? .isSelected : [])
     } else if client.live?.allowLibraryEdits != nil {
-      icon.accessibilityLabel(liked ? "Saved in \(client.hostLibrary)" : "Not saved in \(client.hostLibrary)")
+      icon.accessibilityLabel(item.heartLabel(liked: liked, editable: false, library: client.hostLibrary))
     }
   }
 }

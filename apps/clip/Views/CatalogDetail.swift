@@ -298,9 +298,13 @@ private struct AlbumHeader: View {
   private var side: CGFloat { layout.side }
   private var artistHeight: CGFloat { layout.artistLine * secondaryScale }
   private var explicit: Bool { detail?.tracks.contains { $0.explicit == true } == true }
-  private var facts: String {
-    [album.type == .album ? nil : albumTypeLabel(album.type), detail?.genres.first, album.year.map(String.init), detail?.formatLabel]
+  private var facts: (text: String, spoken: String) {
+    let info = [album.type == .album ? nil : albumTypeLabel(album.type), detail?.genres.first, album.year.map(String.init)]
       .compactMap { $0 }.joined(separator: " · ")
+    let format = detail?.formatLabel ?? ""
+    let spoken = detail?.formatAccessibilityLabel ?? format
+    return ([info, format].filter { !$0.isEmpty }.joined(separator: " · "),
+            [info, spoken].filter { !$0.isEmpty }.joined(separator: ", "))
   }
 
   var body: some View {
@@ -340,8 +344,10 @@ private struct AlbumHeader: View {
         }
         .buttonStyle(ArtistPress())
       }
-      if !facts.isEmpty {
-        layout.facts(facts, scale: secondaryScale).foregroundStyle(ink.muted)
+      let facts = facts
+      if !facts.text.isEmpty {
+        layout.facts(facts.text, scale: secondaryScale).foregroundStyle(ink.muted)
+          .accessibilityLabel(facts.spoken)
       }
     }
     .fixedSize(horizontal: false, vertical: true)

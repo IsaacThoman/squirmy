@@ -8,23 +8,35 @@ import SquirmyKit
 struct JamSave: Sendable, Hashable {
   let type: LikeEntityType
   let id: String
+  let title: String
   let liked: Bool
   var key: String { "\(type.rawValue):\(id)" }
 
+  /// Name both the item and whose library the heart affects. Use the
+  /// optimistic state shown by the icon, even before the next refresh.
+  func heartLabel(liked: Bool, editable: Bool, library: String) -> String {
+    if editable {
+      let object = title.isEmpty ? "" : " \(title)"
+      return liked ? "Remove\(object) from \(library)" : "Save\(object) to \(library)"
+    }
+    let state = liked ? "Saved in \(library)" : "Not saved in \(library)"
+    return title.isEmpty ? state : "\(title), \(state)"
+  }
+
   static func track(_ track: TrackSummary) -> Self {
-    Self(type: .track, id: track.id, liked: track.liked)
+    Self(type: .track, id: track.id, title: track.title, liked: track.liked)
   }
 
   static func album(_ album: AlbumSummary) -> Self {
-    Self(type: .album, id: album.id, liked: album.liked == true)
+    Self(type: .album, id: album.id, title: album.title, liked: album.liked == true)
   }
 
   static func artist(_ artist: ArtistSummary) -> Self {
-    Self(type: .artist, id: artist.id, liked: artist.liked == true)
+    Self(type: .artist, id: artist.id, title: artist.name, liked: artist.liked == true)
   }
 
   static func mix(_ mix: MixSummary) -> Self {
-    Self(type: .mix, id: mix.id, liked: mix.liked)
+    Self(type: .mix, id: mix.id, title: mix.coverName, liked: mix.liked)
   }
 }
 
@@ -353,6 +365,11 @@ extension LibraryItem {
     case .playlist, .liked: "Playlist"
     case .mix(let mix, _, _): mix.description.isEmpty ? "Mix" : mix.description
     }
+  }
+
+  /// Match collectionLabel.ts and the visible pin before the subtitle.
+  func jamLabel(subtitle: String) -> String {
+    [jamTitle, pinned ? "Pinned" : "", subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
   }
 
   func jamSubtitle(sort: JamLibrarySort) -> String {
