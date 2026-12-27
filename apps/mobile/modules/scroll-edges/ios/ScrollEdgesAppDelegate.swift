@@ -5,9 +5,10 @@ import UIKit
 /**
  * Turns off the edge effects iOS 26 draws on scroll views (a dimming blur under the status bar
  * and the bars) by default. The queue's Soft Edge mode manages its own top effect. The app draws
- * its own edges: `ScrollEdge` at the top and `TabBarEdge` under the tab bar. It also lets the tab
- * bar follow each page's scroll view (`TabBarScrollViews.swift`), and puts a tab's navigation stack
- * on the pages' gutter (`PageMargins.swift`).
+ * its own top edge (`ScrollEdge`). It also lets the tab bar follow each page's scroll view
+ * (`TabBarScrollViews.swift`), puts a tab's navigation stack on the pages' gutter
+ * (`PageMargins.swift`), and absorbs stray taps in the gaps around the floating bottom tab bar and
+ * mini-player (`TabBarGapShield.swift`).
  */
 public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
   public func application(
@@ -17,6 +18,9 @@ public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
     UIScrollView.hideSystemEdgeEffects()
     UIScrollView.followPageScrollViews()
     UINavigationController.matchPageGutter()
+    #if os(iOS)
+    UITabBarController.shieldTabBarGaps()
+    #endif
     return true
   }
 }

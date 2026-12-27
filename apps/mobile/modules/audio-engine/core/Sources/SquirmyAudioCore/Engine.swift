@@ -126,8 +126,6 @@ struct EngineConfig {
 
   /// A start that is not gapless (a load, a seek) fades in over this, so it does not click.
   var fadeIn = 0.005
-  /// A transport command fades the outgoing audio over this.
-  var fadeOut = 0.01
   /// Gain changes ramp over this.
   var gainRamp = 0.01
   /// The fade over everything (the sleep timer's) moves over this from one level to the next,
@@ -294,8 +292,6 @@ final class Engine {
   private var renderFormat: RenderFormat?
   /// After a system flush, the next frame of history to hand back to the renderer.
   private var replayFrame: Int64?
-  /// A de-click tail belongs to the output clock, outside the new entry's position.
-  private var outgoing: OutputChunk?
 
   /// The next timeline frame to queue, and what is queued.
   private var timelineStart: Int64 = 0
@@ -544,9 +540,8 @@ final class Engine {
     slot.heardGain = item.gain
     rebuilds = 0
     resetActivationRetry()
-    let outputFailed = output.failure != nil
-    if outputFailed { resetRenderer() }
-    restart(fadingOut: !outputFailed)
+    if output.failure != nil { resetRenderer() }
+    restart()
     if previous !== slot { previous?.pipeline.release() }
     current = slot
     interruptedEntryId = nil
@@ -634,7 +629,6 @@ final class Engine {
     advance()
     guard current != nil else { return }
     resetActivationRetry()
-    cancelOutgoing()
     wantsPlay = false
     interruptedEntryId = nil
     buffering = false
@@ -649,7 +643,7 @@ final class Engine {
     if let length = current.pipeline.lengthFrames.frames { target = min(target, length) }
     if state == .loading {
       // Still loading: start there instead. The status that ends loading reports it.
-      restart(fadingOut: true)
+      restart()
       startAt(target)
       requestDecoding()
       tick()
@@ -664,7 +658,7 @@ final class Engine {
       state = .playing
     }
     buffering = false
-    restart(fadingOut: true)
+    restart()
     startAt(target)
     seeking = true
     requestDecoding()
@@ -673,7 +667,7 @@ final class Engine {
 
   private func doStop() {
     resetActivationRetry()
-    restart(fadingOut: true)
+    restart()
     current?.pipeline.release()
     next?.pipeline.release()
     current = nil
@@ -684,7 +678,7 @@ final class Engine {
     interruptedEntryId = nil
     state = .idle
     emitStatus(finishingReplacement: true)
-    if !holding && outgoing == nil { session?.deactivate() }
+    if !holding { session?.deactivate() }
     tick()
   }
 
@@ -692,7 +686,7 @@ final class Engine {
     guard hold != holding else { return }
     holding = hold
     log(hold ? "holding the audio session" : "audio session released")
-    if current == nil && outgoing == nil {
+    if current == nil {
       restart()
       if !hold { session?.deactivate() }
     }
@@ -704,7 +698,6 @@ final class Engine {
     resetActivationRetry()
     systemInterrupted = true
     log("interrupted")
-    cancelOutgoing()
     guard let current, wantsPlay else { return tick() }
     interruptedEntryId = current.entryId
     systemPause(current)
@@ -724,7 +717,6 @@ final class Engine {
     advance()
     interruptedEntryId = nil
     log("output lost")
-    cancelOutgoing()
     guard let current, wantsPlay else { return }
     systemPause(current)
   }
@@ -755,7 +747,6 @@ final class Engine {
       return rebuildOutput()
     }
     noteLateTick()
-    finishOutgoing()
     advance()
     checkFailures()
     checkUnderrun()
@@ -830,7 +821,6 @@ final class Engine {
     guard let current, state != .error, let error = current.pipeline.error else { return }
     // What was decoded before the failure plays out first.
     let playhead = Int64(output.currentFrame())
-    if let outgoing, playhead < outgoing.end { return }
     guard current.nextFrame >= current.pipeline.decoded.end, state != .playing || playhead >= enqueued else { return }
     fail(current, error)
   }
@@ -849,7 +839,6 @@ final class Engine {
   private func checkUnderrun() {
     guard let current else { return }
     let playhead = Int64(output.currentFrame())
-    if let outgoing, playhead < outgoing.end { return }
     if buffering {
       let feeding: Slot?
       if let fade = crossfade, !fade.isQueued {
@@ -916,14 +905,6 @@ final class Engine {
       output.enqueue(chunk.slice(from: frame, to: chunk.end), at: frame)
       replayFrame = chunk.end < enqueued ? chunk.end : nil
     }
-    if let outgoing, enqueued < outgoing.end {
-      guard output.isReadyForMoreMediaData else { return }
-      let start = max(enqueued, outgoing.start)
-      enqueuePCM(outgoing.slice(from: start, to: outgoing.end), at: start)
-      enqueued = outgoing.end
-    }
-    // A paused replacement must not be queued while the clock is still playing the tail.
-    if outgoing != nil && !wantsPlay && current != nil { return }
     if let current, current.pipeline.decoded.ended, current.nextFrame >= current.pipeline.decoded.end,
        seeking || (state == .loading && current.pipeline.compressedFormat != nil) {
       // Sought to the very end.
@@ -965,8 +946,7 @@ final class Engine {
   /// it is playing silence, or about to, where there should be music.
   private func noteDryOutput() {
     let playhead = Int64(output.currentFrame())
-    guard let current, wantsPlay, state == .playing, !buffering, !seeking, output.rate > 0, replayFrame == nil, editFlush == nil,
-          outgoing.map({ playhead >= $0.end }) ?? true else {
+    guard let current, wantsPlay, state == .playing, !buffering, !seeking, output.rate > 0, replayFrame == nil, editFlush == nil else {
       ranDry = false
       return
     }
@@ -1058,7 +1038,7 @@ final class Engine {
       return false
     case .solo(let slot, let count):
       if let format = slot.pipeline.compressedFormat {
-        guard outgoing == nil, let chunk = slot.pipeline.compressedChunk(at: slot.nextFrame) else { return false }
+        guard let chunk = slot.pipeline.compressedChunk(at: slot.nextFrame) else { return false }
         return enqueueCompressed(chunk, format: format, slot: slot)
       }
       let samples = slot.pipeline.copy(from: slot.nextFrame, count: count)
@@ -1103,14 +1083,12 @@ final class Engine {
   private func enqueue(_ chunk: Chunk) {
     if state == .loading || seeking {
       // The clock may already be playing (or have queued inside this tick) silence to keep the
-      // session active. Drop pure silence queued ahead of the playhead (or past any in-flight
-      // fade-out tail) so the music starts right away instead of waiting behind the loading
-      // silence lead, and on AirPlay pause a running clock so the renderer prerolls real audio
-      // before starting.
+      // session active. Drop pure silence queued ahead of the playhead so the music starts right
+      // away instead of waiting behind the loading silence lead, and on AirPlay pause a running
+      // clock so the renderer prerolls real audio before starting.
       let playhead = Int64(output.currentFrame())
-      let silenceStart = outgoing.map { max(playhead, $0.end) } ?? playhead
       let onlySilenceAhead = !segments.contains(where: { $0.slot != nil && $0.end > playhead })
-      let flushSilence = onlySilenceAhead && enqueued > silenceStart
+      let flushSilence = onlySilenceAhead && enqueued > playhead
       if flushSilence || (airPlay && wantsPlay && output.rate > 0) {
         if output.rate > 0 { output.setRate(0, at: playhead) }
         if flushSilence {
@@ -1120,10 +1098,6 @@ final class Engine {
           segments.removeAll { $0.start >= playhead }
           if let last = segments.last, last.end > playhead { segments[segments.count - 1].end = playhead }
           marks.removeAll { $0.frame > playhead }
-          if let outgoing, playhead < outgoing.end {
-            enqueuePCM(outgoing.slice(from: playhead, to: outgoing.end), at: playhead)
-            enqueued = outgoing.end
-          }
         }
       }
     }
@@ -1321,9 +1295,8 @@ final class Engine {
     let playhead = Int64(output.currentFrame())
     let sounding = current != nil && wantsPlay && !buffering &&
       (state == .playing || state == .buffering || state == .loading)
-    let fading = outgoing.map { playhead < $0.end } ?? false
-    let shouldRun = !systemInterrupted && (sounding || fading || (current == nil && holding))
-    let rate = sounding || fading ? Float(effectiveRate) : 1
+    let shouldRun = !systemInterrupted && (sounding || (current == nil && holding))
+    let rate = sounding ? Float(effectiveRate) : 1
     if shouldRun, output.rate == 0, (replayFrame ?? enqueued) > playhead {
       if let current, sounding, state != .loading, !seeking, starving(current, playhead: playhead) {
         // Started now, it would run dry within the route's latency (AirPlay's renderer gives up
@@ -1421,43 +1394,16 @@ final class Engine {
     }
   }
 
-  private func finishOutgoing() {
-    guard let outgoing, Int64(output.currentFrame()) >= outgoing.end else { return }
-    self.outgoing = nil
-    if !wantsPlay && !(current == nil && holding) {
-      // The feed tick can land past the end of the tail. A paused load starts right there.
-      output.setRate(0, at: outgoing.end)
-    }
-    if current == nil && !holding { session?.deactivate() }
-  }
-
-  /// A pause or loss of the output must take effect even during the short tail.
-  private func cancelOutgoing() {
-    guard let outgoing, Int64(output.currentFrame()) < outgoing.end else { return }
-    restart()
-    startAt(anchor)
-    if current == nil && !holding { session?.deactivate() }
-  }
-
   // MARK: - Rendering again
 
-  /// Flushes the whole lead, even on AirPlay. The only outgoing audio re-queued is the
-  /// de-click tail at the playhead, so a ready replacement can start right after it.
-  private func restart(fadingOut: Bool = false) {
+  /// Flushes the whole lead, even on AirPlay. `AVSampleBufferAudioRenderer` ramps the outgoing
+  /// audio down smoothly when its synchronizer rate drops to zero; re-enqueuing an outgoing tail
+  /// after `flush()` restarts the pipeline from silence into a non-zero step (and replays audio
+  /// already sent ahead on latent routes such as Bluetooth), producing a click.
+  private func restart() {
     let playhead = Int64(output.currentFrame())
-    let wasRunning = output.rate > 0
     // Setting the same stopped rate can still acquire the system audio queue lock.
-    if wasRunning { output.setRate(0, at: playhead) }
-    if fadingOut && wasRunning {
-      // Rapid commands can replace the destination during a fade. Finish that same tail.
-      if outgoing.map({ playhead >= $0.end }) ?? true {
-        let fadeEnd = playhead + frames(seconds: config.fadeOut)
-        let segment = segments.first { $0.slot != nil && $0.start <= playhead && playhead < $0.end }
-        outgoing = segment.flatMap { pcmHistory.fadeOut(from: playhead, to: min(fadeEnd, $0.end)) }
-      }
-    } else {
-      outgoing = nil
-    }
+    if output.rate > 0 { output.setRate(0, at: playhead) }
     flushOutput()
     timelineStart = playhead
     enqueued = playhead
@@ -1715,8 +1661,6 @@ final class Engine {
     segments.removeAll()
     pcmHistory.reset()
     spectrum?.reset()
-    if outgoing != nil && current == nil && !holding { session?.deactivate() }
-    outgoing = nil
     limiter = Limiter(sampleRate: rate)
     let curve = equalizer.target
     equalizer = Equalizer(sampleRate: rate)
@@ -1841,7 +1785,7 @@ final class Engine {
   private func log(_ message: String) { listener?(.log(message)) }
 
   private var shouldTick: Bool {
-    if !wantsPlay && outgoing == nil && !holding && output.rate == 0 && editFlush == nil && replayFrame == nil && !seeking &&
+    if !wantsPlay && !holding && output.rate == 0 && editFlush == nil && replayFrame == nil && !seeking &&
        (state == .idle || state == .paused || state == .ended || state == .error) {
       return false
     }
