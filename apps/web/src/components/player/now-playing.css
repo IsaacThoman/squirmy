@@ -487,11 +487,11 @@
   /* The guests' code stays in its corner as the controls come and go. The controls, queue and
      lyrics make room for it, so nothing covers it and nothing moves when they fade. */
   [data-lean-back][data-guest-code] {
-    --code-size: clamp(8rem, min(21vh, 16vw), 30rem);
-    --code-label: calc(var(--code-size) * 0.17);
+    --code-size: clamp(8rem, min(22vh, 16vw), 30rem);
+    --code-caption: calc(var(--code-size) * 0.29);
     --code-edge: 5vh;
     --code-width: calc(var(--code-size) + var(--code-edge) + 2.5vw);
-    --code-height: calc(var(--code-size) + var(--code-label) + var(--code-edge));
+    --code-height: calc(var(--code-size) + var(--code-caption) + var(--code-edge));
     /* How far it stands above the end of the stage, over the seek bar and transport. */
     --code-rise: calc(var(--code-height) - 9rem * var(--tv-zoom) - 1rem);
   }
@@ -501,18 +501,27 @@
     right: var(--code-edge);
     bottom: var(--code-edge);
     width: var(--code-size);
-    min-height: calc(var(--code-size) + var(--code-label));
-    justify-content: center;
-    overflow: clip;
-    border-radius: calc(var(--code-size) * 0.07);
-    box-shadow: 0 16px 48px -16px rgb(0 0 0 / 0.5);
   }
 
+  .now-playing-code svg {
+    width: 100%;
+    height: var(--code-size);
+    box-shadow: 0 18px 50px -14px rgb(0 0 0 / 0.55);
+    transition: background-color 600ms ease, fill 600ms ease;
+  }
+
+  /* The code outranks its words: the title under the big cover stays the largest thing to read. */
   .now-playing-code figcaption {
-    height: var(--code-label);
-    padding-inline: 4%;
-    font-size: calc(var(--code-size) * 0.095);
-    line-height: 1;
+    height: var(--code-caption);
+    padding-top: calc(var(--code-size) * 0.05);
+    font-size: calc(var(--code-size) * 0.078);
+    line-height: 1.35;
+  }
+
+  .now-playing-code figcaption p:first-child {
+    font-size: calc(var(--code-size) * 0.108);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
   }
 
   [data-lean-back][data-guest-code] .now-playing-controls {
@@ -535,7 +544,7 @@
 
   /* Only the mask ends sooner for synced lyrics: a shorter pane would move the sung line off the cover's center. */
   [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'] .now-playing-lyrics {
-    --code-overlap: max(0px, var(--code-rise) - var(--caption-height));
+    --code-overlap: max(0px, var(--code-rise) + 1.5rem - var(--caption-height));
   }
 
   [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'] .now-playing-lyrics:not(:has(.lyrics-follow)) {

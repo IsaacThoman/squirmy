@@ -313,7 +313,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         <NowPlayingStage tv={tv} caption={caption ? trackInfo : null} centered={centered} player={player} open={open} pane={pane} artwork={artwork} onClose={close} />
 
       </div>
-      {code.jam && <GuestCode key={code.jam.id} id={code.jam.id} />}
+      {code.jam && <GuestCode key={code.jam.id} id={code.jam.id} artwork={artwork} />}
       <TrackInfoDialog player={player} open={info} onOpenChange={setInfo} />
     </div>
   )

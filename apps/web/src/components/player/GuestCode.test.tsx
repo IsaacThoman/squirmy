@@ -1,3 +1,4 @@
+import { guestCodeShape } from '@squirmy/client-core/guest-code'
 import type { JamInfo } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
@@ -41,6 +42,7 @@ function setup({ screen: matches = TV, ...state }: Partial<PlayerState> & { scre
 
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 const code = () => screen.queryByRole('img', { name: 'QR code to join as a guest' })
+const drawn = () => code()?.querySelector('path')?.getAttribute('d')
 const found = () => screen.findByRole('img', { name: 'QR code to join as a guest' })
 
 beforeEach(() => {
@@ -57,7 +59,8 @@ it('starts a session from full screen and keeps its code up until it is hidden o
   press('Full screen')
   press('Listen together')
   expect(await found()).toBeVisible()
-  expect(screen.getByText('Scan to add songs')).toBeVisible()
+  expect(screen.getByText('Scan with your camera')).toBeVisible()
+  expect(drawn()).toBe(guestCodeShape('https://music.example.org/jam/token').path)
   expect(request).toHaveBeenCalledExactlyOnceWith({ action: 'start' })
 
   press('Hide guest QR code')
@@ -95,9 +98,9 @@ it('replaces the code when the link changes', async () => {
   press('Full screen')
   press('Show guest QR code')
   await found()
-  api.sessions.jamLink.mockResolvedValue({ url: 'https://music.example.org/jam/next', qrCodeDataUrl: 'data:image/svg+xml;base64,bmV4dA==' })
+  api.sessions.jamLink.mockResolvedValue({ url: 'https://music.example.org/jam/next', qrCodeDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' })
   setSession({ ...jam, id: '01900000-0000-7000-8000-0000000000a4' })
-  await waitFor(() => expect(code()).toHaveAttribute('src', 'data:image/svg+xml;base64,bmV4dA=='))
+  await waitFor(() => expect(drawn()).toBe(guestCodeShape('https://music.example.org/jam/next').path))
 })
 
 it('says why a session did not start, and leaves the code off', async () => {
