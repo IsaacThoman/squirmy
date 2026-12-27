@@ -3577,4 +3577,35 @@ describe('SessionClient command settlement notifications', () => {
     expect(commandListener).toHaveBeenCalled()
     expect(snapshotListener).not.toHaveBeenCalled()
   })
+
+  it('matches a full rebase identically across a burst of offline commands and device presence updates', async () => {
+    const server = new FakeServer()
+    server.apply({ type: 'playTracks', tracks: seeds(...Array.from({ length: 40 }, (_, i) => i + 1)), seed: 7 }, PHONE)
+    const { client, transport, settle } = setup({ server })
+    await settle()
+    transport.disconnect()
+
+    for (let i = 0; i < 20; i += 1) {
+      const q = client.getSnapshot().queue.queue
+      client.dispatch({ type: 'removeFromQueue', entryId: q[Math.floor(q.length / 2)]!.id })
+    }
+    client.dispatch({ type: 'enqueue', tracks: seeds(101, 102), placement: 'next' })
+    const moved = client.getSnapshot().queue.queue[5]!
+    client.dispatch({ type: 'moveInQueue', entryId: moved.id, toIndex: 0 })
+    client.dispatch({ type: 'setRepeat', value: 'all' })
+    client.dispatch({ type: 'next' })
+
+    // Pause so restore() does not inject an extra restore-pause, then compare incremental local state against a full rebase.
+    client.dispatch({ type: 'pause' })
+    const saved = client.save()
+    const rebuilt = new SessionClient({
+      transport: new FakeTransport(server),
+      device: { id: PHONE, name: 'Phone', kind: 'ios' },
+      restore: saved,
+      now: () => saved.savedAt,
+    })
+    expect(client.getSnapshot().session).toEqual(rebuilt.getSnapshot().session)
+    expect(client.getSnapshot().queue).toEqual(rebuilt.getSnapshot().queue)
+    rebuilt.dispose()
+  })
 })

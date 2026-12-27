@@ -100,6 +100,22 @@ describe('entityIds', () => {
     expect(mentionsAny(answer, [uuid(5), uuid(2)])).toBe(true)
     expect(mentionsAny(answer, [uuid(5)])).toBe(false)
     expect(mentionsAny(undefined, [uuid(1)])).toBe(false)
+    const largeSet = new Set(Array.from({ length: 200 }, (_, i) => uuid(1000 + i)))
+    expect(mentionsAny(answer, largeSet)).toBe(false)
+    largeSet.add(uuid(2))
+    expect(mentionsAny(answer, largeSet)).toBe(true)
+  })
+
+  it('patches 50-item pages through the array index when patches outnumber cached ids', () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: uuid(i + 1), availability: 'on_demand' }))
+    const page = { items, nextCursor: '50' }
+    const patches = new Map(Array.from({ length: 500 }, (_, i) => [uuid(10_000 + i), { availability: 'none' }]))
+    expect(patchEntities(page, patches)).toBe(page)
+    patches.set(uuid(25), { availability: 'server' })
+    const next = patchEntities(page, patches)
+    expect(next.items[24]!.availability).toBe('server')
+    expect(next.items[0]).toBe(page.items[0])
+    expect(next.items[49]).toBe(page.items[49])
   })
 })
 
@@ -136,6 +152,24 @@ describe('coverKeys', () => {
   it('drops repeats and keys a shorter one covers', () => {
     expect(coverKeys([['library', 'albums'], ['home'], ['library'], ['home'], ['album', 'x']]))
       .toEqual([['home'], ['library'], ['album', 'x']])
+  })
+
+  it('handles empty keys, distinct primitive segment types, objects, and deep keys without collisions', () => {
+    expect(coverKeys([])).toEqual([])
+    expect(coverKeys([['only']])).toEqual([['only']])
+    expect(coverKeys([['library', 'albums'], [], ['home']])).toEqual([[]])
+    // Primitive types with identical stringification must stay distinct, while -0 matches 0.
+    expect(coverKeys([
+      ['k', 1], ['k', '1'], ['k', true], ['k', 'true'], ['k', null], ['k', 'null'],
+      ['k', 0], ['k', -0], ['k', { sort: 'recent' }], ['k', { sort: 'recent' }, 'p1'],
+    ])).toEqual([
+      ['k', 1], ['k', '1'], ['k', true], ['k', 'true'], ['k', null], ['k', 'null'],
+      ['k', 0], ['k', { sort: 'recent' }],
+    ])
+    // Keys deeper than 16 segments exercise the general length-sort fallback.
+    const deepPrefix = Array.from({ length: 18 }, (_, i) => `seg-${i}`)
+    const deepChild = [...deepPrefix, 'leaf']
+    expect(coverKeys([deepChild, deepPrefix, deepPrefix])).toEqual([deepPrefix])
   })
 })
 

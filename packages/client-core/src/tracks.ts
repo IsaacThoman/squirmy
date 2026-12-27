@@ -8,6 +8,9 @@ export type FetchTrackSummaries = (request: TrackSummariesRequest) => Promise<Tr
 /** Most tracks per `POST /tracks/summaries`, the contract's limit. */
 const BATCH_LIMIT = 500
 
+/** Default LRU cap on cached summaries; comfortably holds a full 10,000-track queue plus browsing headroom. */
+export const TRACK_STORE_MAX_ENTRIES = 15_000
+
 type Wanted = { id: string; albumId: string | null }
 
 /**
@@ -32,11 +35,20 @@ export class TrackStore {
   private readonly listeners = new Set<() => void>()
   private scheduled = false
 
+  private readonly maxEntries: number
+
   /**
    * @param fetchSummaries performs the request.
    * @param batchDelayMs how long to collect misses before one request goes out.
+   * @param maxEntries LRU capacity for cached summaries and missing-key markers.
    */
-  constructor(private readonly fetchSummaries: FetchTrackSummaries, private readonly batchDelayMs = 10) {}
+  constructor(
+    private readonly fetchSummaries: FetchTrackSummaries,
+    private readonly batchDelayMs = 10,
+    maxEntries = TRACK_STORE_MAX_ENTRIES,
+  ) {
+    this.maxEntries = Math.max(1, maxEntries)
+  }
 
   /**
    * The cached summary, or undefined. A miss schedules a batched fetch (never more than
@@ -47,14 +59,21 @@ export class TrackStore {
   get(trackId: string, albumId: string | null = null): TrackSummary | undefined {
     const key = keyOf(trackId, albumId)
     const summary = this.cache.get(key)
-    if (summary || this.missing.has(key) || this.inFlight.has(key) || this.queued.has(key)) return summary
+    if (summary) {
+      this.touch(key, summary)
+      return summary
+    }
+    if (this.missing.has(key) || this.inFlight.has(key) || this.queued.has(key)) return undefined
     this.queue(key, { id: trackId, albumId })
     return undefined
   }
 
   /** The cached summary, without fetching a missing one. */
   peek(trackId: string, albumId: string | null = null): TrackSummary | undefined {
-    return this.cache.get(keyOf(trackId, albumId))
+    const key = keyOf(trackId, albumId)
+    const summary = this.cache.get(key)
+    if (summary) this.touch(key, summary)
+    return summary
   }
 
   /** A cached copy of this recording under any album, without fetching a missing one. */
@@ -106,12 +125,19 @@ export class TrackStore {
     let changed = false
     for (const track of tracks) {
       const key = keyOf(track.id, track.album?.id ?? null)
+      const existing = this.cache.get(key)
       // Download and streaming indexes may finish loading after a newer queue or server answer.
-      if (options?.onlyMissing ? this.cache.has(key) : this.cache.get(key) === track) continue
-      this.setCached(key, track.id, track)
+      if (options?.onlyMissing ? existing !== undefined : existing === track) {
+        if (existing !== undefined) this.touch(key, existing)
+        continue
+      }
+      this.setCached(key, track.id, track, false)
       changed = true
     }
-    if (changed) this.notify()
+    if (changed) {
+      this.evictCache()
+      this.notify()
+    }
   }
 
   /**
@@ -166,16 +192,48 @@ export class TrackStore {
     if (set.size === 0) map.delete(id)
   }
 
-  private setCached(key: string, requestedTrackId: string, summary: TrackSummary): void {
+  private touch(key: string, summary: TrackSummary): void {
+    this.cache.delete(key)
+    this.cache.set(key, summary)
+  }
+
+  private evictCache(): void {
+    if (this.cache.size <= this.maxEntries) return
+    for (const [key, summary] of this.cache) {
+      if (this.cache.size <= this.maxEntries) break
+      if (this.inFlight.has(key) || this.queued.has(key) || this.again.has(key)) continue
+      this.cache.delete(key)
+      if (!this.missing.has(key)) this.unlink(this.byTrack, trackIdOf(key), key)
+      for (const id of entityIds(summary)) this.unlink(this.byEntity, id, key)
+    }
+  }
+
+  private markMissing(key: string, requestedTrackId: string): void {
+    this.missing.delete(key)
+    this.missing.add(key)
+    this.link(this.byTrack, requestedTrackId, key)
+    if (this.missing.size > this.maxEntries) {
+      for (const oldest of this.missing) {
+        if (this.missing.size <= this.maxEntries) break
+        this.missing.delete(oldest)
+        if (!this.cache.has(oldest)) this.unlink(this.byTrack, trackIdOf(oldest), oldest)
+      }
+    }
+  }
+
+  private setCached(key: string, requestedTrackId: string, summary: TrackSummary, evict = true): void {
     const previous = this.cache.get(key)
+    if (previous !== undefined) this.cache.delete(key)
     this.cache.set(key, summary)
     this.missing.delete(key)
     this.link(this.byTrack, requestedTrackId, key)
     const previousIds = entityIds(previous)
     const ids = entityIds(summary)
-    if (previousIds === ids) return
-    for (const id of previousIds) if (!ids.has(id)) this.unlink(this.byEntity, id, key)
-    for (const id of ids) if (!previousIds.has(id)) this.link(this.byEntity, id, key)
+    if (previousIds !== ids) {
+      for (const id of previousIds) if (!ids.has(id)) this.unlink(this.byEntity, id, key)
+      for (const id of ids) if (!previousIds.has(id)) this.link(this.byEntity, id, key)
+    }
+    if (evict) this.evictCache()
   }
 
   private queue(key: string, wanted: Wanted): void {
@@ -213,12 +271,10 @@ export class TrackStore {
       for (const [key, wanted] of batch) {
         // The server may present a track in a different album than asked; fall back to any.
         const found = byExact.get(key) ?? byId.get(wanted.id)
-        if (found) this.setCached(key, wanted.id, found)
-        else {
-          this.missing.add(key)
-          this.link(this.byTrack, wanted.id, key)
-        }
+        if (found) this.setCached(key, wanted.id, found, false)
+        else this.markMissing(key, wanted.id)
       }
+      this.evictCache()
       this.notify()
     } catch {
       // Left uncached so a later `get` retries.

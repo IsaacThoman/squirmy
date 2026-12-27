@@ -377,6 +377,8 @@ export class SessionClient {
   /** A `session:sync` is waiting for its answer. */
   private syncing = false
   private pending: Pending[] = []
+  /** True when device presence or connection changed while pending commands exist, invalidating incremental replay. */
+  private rebaseNeeded = false
   /**
    * The pause and seek `restore` adds for a session this device was playing, and the
    * version of the saved state they were made against. Dropped at the first hello when the
@@ -566,11 +568,13 @@ export class SessionClient {
       this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedLoadEntryId }, REQUEST_TIMEOUT_MS, () => {})
       return commandId
     }
+    const beforeCount = this.pending.length
     const pending = this.enqueue(parsed, commandId)
+    const appended = this.pending.length === beforeCount + 1 ? pending : undefined
     if ((parsed.type === 'playTracks' || parsed.type === 'continueFrom') && parsed.context) {
       pending.settled = this.onCollectionPlay?.(parsed.context)
     }
-    this.recompute(parsed.type === 'seek')
+    this.recompute(parsed.type === 'seek', appended)
     this.flush()
     return commandId
   }
@@ -1231,8 +1235,18 @@ export class SessionClient {
   private enqueue(command: SessionCommand, commandId: string): Pending {
     if (PLAYBACK_COMMANDS.has(command.type)) {
       // A new playback choice supersedes a position still waiting for its entry.
-      this.pending = this.pending.filter(item => !item.pausedEntry || item.command.type !== 'seek'
-        || (this.connection === 'online' && item.sentEpoch === this.epoch))
+      let remove = false
+      for (let i = 0; i < this.pending.length; i += 1) {
+        const item = this.pending[i]!
+        if (item.pausedEntry && item.command.type === 'seek' && !(this.connection === 'online' && item.sentEpoch === this.epoch)) {
+          remove = true
+          break
+        }
+      }
+      if (remove) {
+        this.pending = this.pending.filter(item => !item.pausedEntry || item.command.type !== 'seek'
+          || (this.connection === 'online' && item.sentEpoch === this.epoch))
+      }
     }
     this.ownTimingAt = this.now()
     const pending = { commandId, command, at: this.serverNow(), ackVersion: null, sentEpoch: null }
@@ -1359,6 +1373,7 @@ export class SessionClient {
   private rebase(): Session {
     let session = this.server?.session ?? createInitialSession()
     for (const pending of this.pending) session = this.replay(session, pending)
+    this.rebaseNeeded = false
     return session
   }
 
@@ -1385,12 +1400,13 @@ export class SessionClient {
     })
   }
 
-  private recompute(seek = false): void {
+  private recompute(seek = false, appended?: Pending): void {
     const previous = this.local
     const first = this.pending[0]
     const held = this.server?.session
     // Only now has the server confirmed every command before this pause or seek.
     if (first?.pausedEntry && held) {
+      appended = undefined
       const { clock } = first.pausedEntry
       if (!this.matchesPausedEntry(held, first) || (first.command.type === 'seek' && held.playing)) {
         this.discardCommands(item => !!item.pausedEntry)
@@ -1399,13 +1415,17 @@ export class SessionClient {
         this.discardCommands(item => !!item.pausedEntry && item.command.type === 'seek')
       }
     }
-    this.local = this.rebase()
+    this.local = appended && !this.rebaseNeeded && !first?.pausedEntry
+      ? this.replay(this.local, appended)
+      : this.rebase()
     // Keep the session clock at the speed an AirPlay or fixed-speed output actually plays.
     const resetRate = this.greeted && this.local.rate !== 1 && this.isActive()
       && (this.airPlay || !this.player?.engine.setRate)
     if (resetRate) {
-      this.enqueue({ type: 'setRate', rate: 1 }, this.newCommandId())
-      this.local = this.rebase()
+      const ratePending = this.enqueue({ type: 'setRate', rate: 1 }, this.newCommandId())
+      this.local = !this.rebaseNeeded && !this.pending[0]?.pausedEntry
+        ? this.replay(this.local, ratePending)
+        : this.rebase()
     }
     const becameReady = this.newlyReadyTrackIds(previous, this.local)
     if (becameReady.length > 0) {
@@ -1531,6 +1551,7 @@ export class SessionClient {
 
   private setDevices(devices: DeviceInfo[]): void {
     this.devices = devices
+    if (this.pending.length > 0) this.rebaseNeeded = true
     for (const device of devices) {
       this.seen.delete(device.id)
       this.seen.set(device.id, device)
@@ -1579,6 +1600,7 @@ export class SessionClient {
   }
 
   private setConnection(connection: ConnectionStatus): void {
+    if (this.connection !== connection && this.pending.length > 0) this.rebaseNeeded = true
     this.connection = connection
     this.publish()
   }

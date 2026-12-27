@@ -1,5 +1,5 @@
 import { ApiError, type CallOptions, type FetchLike } from '../api/unvalidated.js'
-import { PlexContainer } from './plex-metadata.js'
+import { parsePlexContainer, type PlexContainer } from './plex-metadata.js'
 
 type Query = Record<string, string | number | boolean | undefined>
 type Request = CallOptions & { method?: 'GET' | 'PUT' | 'POST' | 'DELETE' }
@@ -53,9 +53,9 @@ export function plexApi({ baseUrl, deviceId, token, fetch, onUnauthorized }: Con
       const body = await plexRequest(fetch, endpoint(path, query), { ...headers, Accept: 'application/json' }, opts, onUnauthorized)
       if (!body.trim() || opts.method && opts.method !== 'GET' && !body.trimStart().startsWith('{')) return {}
       const obj = plexJson(body)
-      const parsed = PlexContainer.safeParse(obj && typeof obj === 'object' && 'MediaContainer' in obj ? obj.MediaContainer : undefined)
-      if (!parsed.success) throw new ApiError(502, 'invalid_response', 'Plex returned invalid library data.')
-      return parsed.data
+      const parsed = parsePlexContainer(obj && typeof obj === 'object' && 'MediaContainer' in obj ? obj.MediaContainer : undefined)
+      if (!parsed) throw new ApiError(502, 'invalid_response', 'Plex returned invalid library data.')
+      return parsed
     },
   }
 }
