@@ -37,20 +37,6 @@ const Env = z.object({
   SQUIRMY_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
   /** Built web app to serve. Empty disables static serving (the Vite dev server proxies instead). */
   SQUIRMY_WEB_DIST: z.string().optional(),
-  /** Exact origins from which the web client may load an external music library. */
-  SQUIRMY_MUSIC_ORIGINS: z.string().default('').transform((value, context) => {
-    const origins = new Set<string>()
-    for (const raw of value.split(',').map(entry => entry.trim()).filter(Boolean)) {
-      const url = URL.parse(raw)
-      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== '/'
-        || url.search || url.hash || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/i.test(url.hostname)) {
-        context.addIssue({ code: 'custom', message: 'Expected comma-separated HTTP or HTTPS origins without paths or wildcards.' })
-        return z.NEVER
-      }
-      origins.add(url.origin)
-    }
-    return [...origins]
-  }),
   /** The signed parent application's full identifier, including its Apple App ID prefix. */
   SQUIRMY_IOS_APP_CLIP_PARENT_ID: z.preprocess(value => value === '' ? undefined : value,
     z.string().max(250).regex(/^[A-Z0-9]{10}\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/).optional()),
