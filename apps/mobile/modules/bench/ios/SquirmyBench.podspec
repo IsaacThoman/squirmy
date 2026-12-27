@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Bench mode instruments for Squirmy'
   s.description    = 'Frame, thread CPU and memory monitors, the launch environment and result files for bench builds.'
-  s.license        = 'MIT'
+  s.license        = 'AGPL-3.0-only'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0', :tvos => '16.4' }
