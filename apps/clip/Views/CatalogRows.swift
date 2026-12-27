@@ -46,13 +46,15 @@ struct JamHeart: View {
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    let liked = heartStore.liked(item)
+    let state = heartStore.button(item, editable: client.canEditLibrary, library: client.hostLibrary)
     let icon = Group {
-      if liked {
-        Image(systemName: "heart.fill")
+      if state.failed {
+        Image(systemName: state.icon).foregroundStyle(Color.jamDanger)
+      } else if state.selected {
+        Image(systemName: state.icon)
           .foregroundStyle(scheme == .dark ? Color(RGB(203, 193, 255)) : Color.jamAccent)
       } else {
-        Image(systemName: "heart")
+        Image(systemName: state.icon)
       }
     }
     .font(.system(size: size))
@@ -64,10 +66,10 @@ struct JamHeart: View {
         client.toggle(item)
       } label: { icon }
       .buttonStyle(.plain)
-      .accessibilityLabel(item.heartLabel(liked: liked, editable: true, library: client.hostLibrary))
-      .accessibilityAddTraits(liked ? .isSelected : [])
+      .accessibilityLabel(state.label)
+      .accessibilityAddTraits(state.selected ? .isSelected : [])
     } else if client.live?.allowLibraryEdits != nil {
-      icon.accessibilityLabel(item.heartLabel(liked: liked, editable: false, library: client.hostLibrary))
+      icon.accessibilityLabel(state.label)
     }
   }
 }

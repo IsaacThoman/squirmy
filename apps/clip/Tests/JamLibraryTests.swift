@@ -20,6 +20,32 @@ struct JamLibraryTests {
     #expect(JamSave.artist(artist).heartLabel(liked: false, editable: false, library: library) == "Maré, Not saved in Riley’s Library")
   }
 
+  @Test("failed removals expire per recording, respect permissions and skip reversed taps")
+  @MainActor
+  func heartFailure() async {
+    let store = JamHeartStore()
+    let song = JamSave.track(track)
+    let otherCopy = JamSave(type: .track, id: song.id, title: song.title, liked: true)
+    let otherType = JamSave(type: .album, id: song.id, title: song.title, liked: false)
+    let library = "Riley’s Library"
+    let button = { store.button(otherCopy, editable: true, library: library) }
+    store.set(song.key, liked: false)
+    let expiry = store.refuse(song, saving: false, library: library, duration: .zero)
+    #expect(button().selected && button().failed)
+    #expect(button().label == "Couldn’t remove “Lighthouse” from Riley’s Library. Try again.")
+    #expect(!store.button(otherType, editable: true, library: library).failed)
+    #expect(!store.button(song, editable: false, library: library).failed)
+    await expiry?.value
+    #expect(!button().failed && button().selected)
+    // The second tap already put the heart back before the removal was refused.
+    store.refuse(song, saving: false, library: library)
+    #expect(!button().failed && button().selected)
+    store.set(song.key, liked: false)
+    store.refuse(song, saving: false, library: library)
+    store.clear()
+    #expect(!button().failed)
+  }
+
   @Test("collection labels put the pin before the subtitle and omit empty parts")
   func collectionLabels() {
     let pinned = LibraryItem.album(album, playedAt: nil, pinned: true)

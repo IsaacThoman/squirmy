@@ -9,6 +9,11 @@ describe('heartButton', () => {
     expect(heartButton(true, 'A')).toEqual({ icon: 'heart.fill', label: 'Remove A from library', selected: true, failed: false });
   });
 
+  it('stops offering a retry once another listener has made the change', () => {
+    expect(heartButton(true, 'Sunrise', true)).toEqual(heartButton(true, 'Sunrise'));
+    expect(heartButton(false, 'Sunrise', false)).toEqual(heartButton(false, 'Sunrise'));
+  });
+
   it('shows a refused change on the heart, worded by what was refused', () => {
     // A refused save was set back, so the heart is off, and a tap saves again.
     expect(heartButton(false, 'Kid A', true)).toEqual({

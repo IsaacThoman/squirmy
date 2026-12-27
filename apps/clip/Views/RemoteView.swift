@@ -66,6 +66,9 @@ struct RemoteView: View {
       }
     }
     .tint(.jamAccent)
+    .onReceive(client.heartStore.announcements) { message in
+      UIAccessibility.post(notification: .announcement, argument: message)
+    }
     // A UIHostingController presented by the installed UIKit app may have no
     // SwiftUI Scene. Observe UIKit here so both launch paths start and resume.
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in

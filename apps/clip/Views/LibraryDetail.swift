@@ -301,7 +301,7 @@ private struct JamPlaylistRows: View {
           Text(failure.message).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .font(.footnote.weight(.semibold))
-        .foregroundStyle(Color(scheme == .dark ? RGB(255, 143, 135) : RGB(196, 43, 43)))
+        .foregroundStyle(Color.jamDanger)
         .padding(.horizontal, 22).padding(.bottom, 15)
       }
     }

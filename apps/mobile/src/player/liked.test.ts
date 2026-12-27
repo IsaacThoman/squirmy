@@ -9,7 +9,10 @@ describe('listHeart', () => {
     expect(off.tone).toBeUndefined();
   });
 
-  it('shows a save that failed in red', () => {
-    expect(listHeart(false, 'Glass Orchard', false)).toMatchObject({ tone: 'danger' });
+  it('shows a failed save or removal in red until the library reflects the requested state', () => {
+    expect(listHeart(false, 'Glass Orchard', true)).toMatchObject({ tone: 'danger', selected: false });
+    expect(listHeart(true, 'Glass Orchard', false)).toMatchObject({ tone: 'danger', selected: true });
+    expect(listHeart(false, 'Glass Orchard', false)).toEqual(listHeart(false, 'Glass Orchard'));
+    expect(listHeart(true, 'Glass Orchard', true)).toEqual(listHeart(true, 'Glass Orchard'));
   });
 });
