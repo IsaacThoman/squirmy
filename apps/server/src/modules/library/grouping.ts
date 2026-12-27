@@ -136,13 +136,20 @@ export type GroupPlan = {
 }
 
 /** The most frequent value; ties go to the one seen first. */
-function mostCommon<T>(values: readonly (T | undefined)[], key: (value: T) => string = String): T | undefined {
+function mostCommon<T>(values: readonly (T | undefined)[], key?: (value: T) => string): T | undefined {
   const counts = new Map<string, { value: T; count: number }>()
+  let prevRaw: T | undefined
+  let prevKey = ''
+  let hasPrev = false
   for (const value of values) {
     if (value === undefined || value === null || value === '') continue
-    const entry = counts.get(key(value)) ?? { value, count: 0 }
-    entry.count += 1
-    counts.set(key(value), entry)
+    const k = hasPrev && value === prevRaw ? prevKey : (key ? key(value) : String(value))
+    prevRaw = value
+    prevKey = k
+    hasPrev = true
+    const entry = counts.get(k)
+    if (entry) entry.count += 1
+    else counts.set(k, { value, count: 1 })
   }
   let best: { value: T; count: number } | undefined
   for (const entry of counts.values()) if (!best || entry.count > best.count) best = entry
@@ -167,8 +174,9 @@ const variousArtists = (): Credit[] => [{ name: VARIOUS_ARTISTS, joinPhrase: '',
 function albumCredits(files: readonly GroupFile[], trackCredits: readonly Credit[][]): Credit[] {
   const tagged = mostCommon(files.map((file) => file.tags.albumArtist), matchKey)
   if (tagged) {
-    if (matchKey(tagged) === matchKey(VARIOUS_ARTISTS)) return variousArtists()
-    const named = trackCredits.find((credits) => credits.length > 1 && matchKey(creditText(credits)) === matchKey(tagged))
+    const taggedKey = matchKey(tagged)
+    if (taggedKey === matchKey(VARIOUS_ARTISTS)) return variousArtists()
+    const named = trackCredits.find((credits) => credits.length > 1 && matchKey(creditText(credits)) === taggedKey)
     if (named) return named
     const mbids = mostCommon(files.map((file) => file.tags.mbAlbumArtistIds), (ids) => ids.join(',')) ?? []
     return parseCredits(tagged, undefined, mbids)
@@ -177,8 +185,10 @@ function albumCredits(files: readonly GroupFile[], trackCredits: readonly Credit
   const credited = trackCredits.filter((credits) => credits.length > 0)
   if (credited.length === 0) return [{ name: UNKNOWN_ARTIST, joinPhrase: '' }]
   const [first] = credited as [Credit[], ...Credit[][]]
-  if (credited.every((credits) => matchKey(creditText(credits)) === matchKey(creditText(first)))) return first
-  if (credited.every((credits) => matchKey(credits[0]!.name) === matchKey(first[0]!.name))) return [{ ...first[0]!, joinPhrase: '' }]
+  const firstFullKey = matchKey(creditText(first))
+  if (credited.every((credits) => matchKey(creditText(credits)) === firstFullKey)) return first
+  const firstMainKey = matchKey(first[0]!.name)
+  if (credited.every((credits) => matchKey(credits[0]!.name) === firstMainKey)) return [{ ...first[0]!, joinPhrase: '' }]
   return variousArtists()
 }
 
@@ -196,10 +206,18 @@ export function planGroup(files: readonly GroupFile[]): GroupPlan {
   const dates = files.map((file) => file.tags.date).filter((date) => date && (!year || date.startsWith(String(year))))
   const date = mostCommon(dates.sort((a, b) => b!.length - a!.length)) ?? (year ? String(year) : undefined)
   const genres = new Map<string, string>()
-  for (const genre of files.flatMap((file) => file.tags.genres ?? [])) if (!genres.has(matchKey(genre))) genres.set(matchKey(genre), genre)
+  for (const file of files) {
+    for (const genre of file.tags.genres ?? []) {
+      const key = matchKey(genre)
+      if (!genres.has(key)) genres.set(key, genre)
+    }
+  }
+
+  const fileIndex = new Map<GroupFile, number>()
+  for (let i = 0; i < files.length; i++) fileIndex.set(files[i]!, i)
 
   const tracks = assignPositions(files).map(({ file, disc, position }) => {
-    const index = files.indexOf(file)
+    const index = fileIndex.get(file)!
     return {
       fileId: file.id,
       disc,
@@ -212,6 +230,13 @@ export function planGroup(files: readonly GroupFile[]): GroupPlan {
       durationMs: file.durationMs,
     }
   })
+
+  let discCount = 1
+  for (const track of tracks) if (track.disc > discCount) discCount = track.disc
+  for (const file of files) {
+    const total = file.tags.discTotal ?? 1
+    if (total > discCount) discCount = total
+  }
 
   return {
     album: {
@@ -231,7 +256,7 @@ export function planGroup(files: readonly GroupFile[]): GroupPlan {
       catalogNumber: mostCommon(files.map((file) => file.tags.catalogNumber)),
       barcode: mostCommon(files.map((file) => file.tags.barcode)),
       mbReleaseId: mostCommon(files.map((file) => file.tags.mbReleaseId)),
-      discCount: Math.max(1, ...tracks.map((track) => track.disc), ...files.map((file) => file.tags.discTotal ?? 1)),
+      discCount,
     },
     tracks,
   }
@@ -243,36 +268,41 @@ export function planGroup(files: readonly GroupFile[]): GroupPlan {
  * to the end of its disc, as do files without a number.
  */
 function assignPositions(files: readonly GroupFile[]) {
-  const discOf = (file: GroupFile) => file.tags.disc ?? albumFolder(file.relPath).disc ?? 1
-  const ordered = [...files].sort((a, b) =>
-    discOf(a) - discOf(b) || (a.tags.track ?? Infinity) - (b.tags.track ?? Infinity) || (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
+  const ordered = files.map((file) => ({
+    file,
+    disc: file.tags.disc ?? albumFolder(file.relPath).disc ?? 1,
+  })).sort((a, b) =>
+    a.disc - b.disc || (a.file.tags.track ?? Infinity) - (b.file.tags.track ?? Infinity) || (a.file.relPath < b.file.relPath ? -1 : a.file.relPath > b.file.relPath ? 1 : 0))
   const taken = new Map<number, Map<number, string>>()
+  const maxPosition = new Map<number, number>()
   const placed: { file: GroupFile; disc: number; position: number }[] = []
-  const deferred: GroupFile[] = []
+  const deferred: { file: GroupFile; disc: number }[] = []
   const titleKey = (file: GroupFile) => matchKey(file.tags.title ?? titleFromPath(file.relPath))
 
-  for (const file of ordered) {
-    const disc = discOf(file)
-    const positions = taken.get(disc) ?? new Map<number, string>()
-    taken.set(disc, positions)
+  for (const entry of ordered) {
+    const { file, disc } = entry
+    let positions = taken.get(disc)
+    if (!positions) {
+      positions = new Map<number, string>()
+      taken.set(disc, positions)
+    }
     const position = file.tags.track
     if (position === undefined || position > 32_000) {
-      deferred.push(file)
+      deferred.push(entry)
       continue
     }
     const holder = positions.get(position)
     if (holder !== undefined && holder !== titleKey(file)) {
-      deferred.push(file)
+      deferred.push(entry)
       continue
     }
     positions.set(position, titleKey(file))
+    if (position > (maxPosition.get(disc) ?? 0)) maxPosition.set(disc, position)
     placed.push({ file, disc, position })
   }
-  for (const file of deferred) {
-    const disc = discOf(file)
-    const positions = taken.get(disc)!
-    const position = Math.max(0, ...positions.keys()) + 1
-    positions.set(position, titleKey(file))
+  for (const { file, disc } of deferred) {
+    const position = (maxPosition.get(disc) ?? 0) + 1
+    maxPosition.set(disc, position)
     placed.push({ file, disc, position })
   }
   return placed.sort((a, b) => a.disc - b.disc || a.position - b.position)

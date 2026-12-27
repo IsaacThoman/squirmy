@@ -14,7 +14,7 @@ import { getServerSettings } from '../../lib/settings.js'
 import { enqueue } from '../../jobs/index.js'
 import { musicbrainz } from '../metadata/index.js'
 import type { MbRelease } from '../metadata/musicbrainz.js'
-import { applyMatch, type ApplyResult } from './apply.js'
+import { applyMatch, enqueueEnrichment, type ApplyResult } from './apply.js'
 import { buildLocalRows, filesOfAlbum } from './local.js'
 import {
   albumCandidates, announce, closeReview, groupEvidence, groupFiles, matchJobKey, type GroupFile,
@@ -89,7 +89,7 @@ async function fetchRelease(mbid: string) {
 /** Applies a release the admin chose to `files` and locks them. */
 async function applyManually(tx: Transaction, files: GroupFile[], release: MbRelease, fallback: { artist?: string; album?: string } = {}) {
   const evaluation = evaluate(groupEvidence(files, fallback), release)
-  const result = await applyMatch(tx, { release, evaluation, source: 'manual', fileIds: files.map((file) => file.id), locked: true, attachExtras: true })
+  const result = await applyMatch(tx, { release, evaluation, source: 'manual', fileIds: files.map((file) => file.id), locked: true, attachExtras: true, deferEnrichment: true })
   return { result, evaluation, release }
 }
 
@@ -165,6 +165,7 @@ export async function matchingRoutes(app: FastifyInstance) {
         await closeReview(tx, review.rootId, review.groupKey, 'resolved', admin.id)
         return applied
       })
+      await enqueueEnrichment([outcome.result])
       await announce(outcome.result.albumIds, outcome.result.artistIds)
       return matched(outcome.result, outcome.release.mbid, outcome.evaluation)
     }
@@ -209,6 +210,7 @@ export async function matchingRoutes(app: FastifyInstance) {
         for (const group of groups) await closeReview(tx, group.rootId, group.groupKey, 'resolved', admin.id)
         return applied
       })
+      await enqueueEnrichment([outcome.result])
       await announce(outcome.result.albumIds, outcome.result.artistIds)
       return matched(outcome.result, outcome.release.mbid, outcome.evaluation)
     }

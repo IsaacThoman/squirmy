@@ -8,12 +8,15 @@ import { parseFile } from 'music-metadata'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, mediaFiles } from '../../database/schema.js'
+import { albums, mediaFiles, recordings } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { audioHash } from '../../lib/ffmpeg.js'
+import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
+import { creditKey, matchKey } from '../../lib/text.js'
 import { makeAlbum, makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
+import { listDuplicates } from './duplicates.js'
 import { libraryModule } from './index.js'
 import { inspectAudio, scrubFiles } from './health.js'
 import { stopProgress } from './progress.js'
@@ -174,5 +177,85 @@ describe('library hygiene', () => {
     expect(files.find(f => f.id === healthy!.id)).toMatchObject({ status: 'healthy', pending: false })
     expect(HealthPage.parse((await call('library/file-health?issues=true')).json()).items.map(f => f.id)).not.toContain(healthy!.id)
     expect(await audioHash(other)).toBe(healthy!.audioHash)
+  })
+
+  it('paginates duplicate recordings seamlessly across audio, recording and tags prefixes and skips non-collection copies', async () => {
+    const folderA = await root()
+    const folderB = await root('read_only')
+    const now = new Date()
+
+    // 10 audio-hash duplicate groups, plus a hash shared only with a cached file (must NOT appear).
+    const cachedOnlyHash = '0000000000000000000000000000000000000000000000000000000000000001'
+    await db.insert(mediaFiles).values([
+      { id: newId(), rootId: folderA.id, relPath: 'cache-skip/a.flac', size: 100, mtime: now, audioHash: cachedOnlyHash, container: 'flac', codec: 'flac', durationMs: 200_000, tags: { title: 'Cached Skip A', artist: 'Skip' }, probeStage: 2 },
+      { id: newId(), rootId: folderA.id, relPath: '_Fetched/cache-skip/b.flac', size: 100, mtime: now, audioHash: cachedOnlyHash, container: 'flac', codec: 'flac', durationMs: 200_000, tags: { title: 'Cached Skip B', artist: 'Skip' }, source: 'provider:test', probeStage: 2 },
+    ])
+    const expectedAudioKeys: string[] = []
+    for (let i = 1; i <= 10; i++) {
+      const hash = `10000000000000000000000000000000000000000000000000000000000000${String(i).padStart(2, '0')}`
+      expectedAudioKeys.push(`audio:${hash}`)
+      await db.insert(mediaFiles).values([
+        { id: newId(), rootId: folderA.id, relPath: `aud/${i}_a.flac`, size: 100, mtime: now, audioHash: hash, container: 'flac', codec: 'flac', durationMs: 200_000, tags: { title: `Aud A ${i}`, artist: `Aud Art A ${i}` }, probeStage: 2 },
+        { id: newId(), rootId: folderB.id, relPath: `aud/${i}_b.flac`, size: 100, mtime: now, audioHash: hash, container: 'flac', codec: 'flac', durationMs: 200_000, tags: { title: `Aud B ${i}`, artist: `Aud Art B ${i}` }, probeStage: 2 },
+      ])
+    }
+
+    // 10 recording MBID duplicate groups (8 from recordings.mbid + 2 from tags.mbRecordingId).
+    const expectedRecordingKeys: string[] = []
+    for (let i = 1; i <= 10; i++) {
+      const recMbid = `20000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`
+      expectedRecordingKeys.push(`recording:${recMbid}`)
+      if (i <= 8) {
+        const recId = newId()
+        await db.insert(recordings).values({
+          id: recId, mbid: recMbid, title: `Rec ${i}`, artistCredit: `Rec Art ${i}`,
+          titleKey: matchKey(`Rec ${i}`), matchKey: creditKey(`Rec Art ${i}`, `Rec ${i}`),
+        })
+        await db.insert(mediaFiles).values([
+          { id: newId(), rootId: folderA.id, relPath: `rec/${i}_a.flac`, size: 100, mtime: now, audioHash: `a${i}1`, container: 'flac', codec: 'flac', durationMs: 200_000, recordingId: recId, tags: { title: `Rec A ${i}`, artist: `Rec Art A ${i}` }, probeStage: 2 },
+          { id: newId(), rootId: folderB.id, relPath: `rec/${i}_b.mp3`, size: 100, mtime: now, audioHash: `a${i}2`, container: 'mp3', codec: 'mp3', durationMs: 200_000, recordingId: recId, tags: { title: `Rec B ${i}`, artist: `Rec Art B ${i}` }, probeStage: 2 },
+        ])
+      } else {
+        await db.insert(mediaFiles).values([
+          { id: newId(), rootId: folderA.id, relPath: `rec/${i}_tag_a.flac`, size: 100, mtime: now, audioHash: `t${i}1`, container: 'flac', codec: 'flac', durationMs: 200_000, tags: { title: `TagRec A ${i}`, artist: `TagRec Art A ${i}`, mbRecordingId: recMbid.toUpperCase() }, probeStage: 2 },
+          { id: newId(), rootId: folderB.id, relPath: `rec/${i}_tag_b.mp3`, size: 100, mtime: now, audioHash: `t${i}2`, container: 'mp3', codec: 'mp3', durationMs: 200_000, tags: { title: `TagRec B ${i}`, artist: `TagRec Art B ${i}`, mbRecordingId: recMbid }, probeStage: 2 },
+        ])
+      }
+    }
+
+    // 10 tag-only duplicate groups (within 2s duration tolerance) so total > 25 spans multiple pages!
+    for (let i = 1; i <= 10; i++) {
+      await db.insert(mediaFiles).values([
+        { id: newId(), rootId: folderA.id, relPath: `tag/${i}_a.flac`, size: 100, mtime: now, audioHash: `g${i}1`, container: 'flac', codec: 'flac', durationMs: 210_000, tags: { title: `Paged Tag Song ${i}`, artist: `Paged Tag Artist ${i}` }, probeStage: 2 },
+        { id: newId(), rootId: folderB.id, relPath: `tag/${i}_b.mp3`, size: 100, mtime: now, audioHash: `g${i}2`, container: 'mp3', codec: 'mp3', durationMs: 211_500, tags: { title: `Paged Tag Song ${i}`, artist: `Paged Tag Artist ${i}` }, probeStage: 2 },
+      ])
+    }
+
+    const collected: string[] = []
+    let cursor: string | null = ''
+    let pages = 0
+    while (cursor !== null) {
+      const page = await listDuplicates('recordings', cursor)
+      pages += 1
+      for (const item of page.items) collected.push(item.id)
+      cursor = page.nextCursor
+      expect(pages).toBeLessThan(10)
+    }
+
+    // Multiple pages walked without duplicates or missing groups.
+    expect(pages).toBeGreaterThanOrEqual(2)
+    expect(new Set(collected).size).toBe(collected.length)
+    expect(collected).not.toContain(`audio:${cachedOnlyHash}`)
+    for (const key of [...expectedAudioKeys, ...expectedRecordingKeys]) {
+      expect(collected).toContain(key)
+    }
+    expect(collected.filter((id) => id.startsWith('tags:')).length).toBeGreaterThanOrEqual(10)
+    // Prefix ordering preserved across pages: audio < recording < tags.
+    const firstRecording = collected.findIndex((id) => id.startsWith('recording:'))
+    const lastAudio = collected.findLastIndex((id) => id.startsWith('audio:'))
+    const firstTags = collected.findIndex((id) => id.startsWith('tags:'))
+    const lastRecording = collected.findLastIndex((id) => id.startsWith('recording:'))
+    expect(lastAudio).toBeLessThan(firstRecording)
+    expect(lastRecording).toBeLessThan(firstTags)
   })
 })

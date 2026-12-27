@@ -71,32 +71,149 @@ const variantFactor = 0.9
 /** Video media are not something a folder of audio files can cover. */
 const videoFormat = /dvd|blu-ray|vhs|laserdisc|hd-dvd/i
 
-function levenshtein(a: string[], b: string[]): number {
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i]
-    for (let j = 1; j <= b.length; j++) {
-      current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
-    }
-    previous = current
+type Variant = { text: string; codes: Uint32Array }
+
+let levBuffer = new Int32Array(256)
+
+function ensureLevBuffer(size: number): Int32Array {
+  if (levBuffer.length < size) {
+    let next = levBuffer.length
+    while (next < size) next *= 2
+    levBuffer = new Int32Array(next)
   }
-  return previous[b.length]!
+  return levBuffer
 }
 
-function ratio(a: string, b: string): number {
-  if (a === b) return 1
-  const left = Array.from(a)
-  const right = Array.from(b)
-  const longest = Math.max(left.length, right.length)
-  return longest === 0 ? 0 : 1 - levenshtein(left, right) / longest
+function toCodePoints(value: string): Uint32Array {
+  const len = value.length
+  let hasSurrogate = false
+  for (let i = 0; i < len; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdfff) {
+      hasSurrogate = true
+      break
+    }
+  }
+  if (!hasSurrogate) {
+    const out = new Uint32Array(len)
+    for (let i = 0; i < len; i++) out[i] = value.charCodeAt(i)
+    return out
+  }
+  const points: number[] = []
+  for (let i = 0; i < len; i++) {
+    const cp = value.codePointAt(i)!
+    points.push(cp)
+    if (cp > 0xffff) i++
+  }
+  return Uint32Array.from(points)
+}
+
+/**
+ * Banded edit distance with a reusable Int32Array row buffer. Returns exact distance when
+ * it is at most `maxDist`, or `maxDist + 1` once every path exceeds `maxDist`.
+ */
+function levenshteinBounded(a: Uint32Array, b: Uint32Array, maxDist: number): number {
+  if (maxDist < 0) return 1
+  let start = 0
+  let aEnd = a.length
+  let bEnd = b.length
+  while (start < aEnd && start < bEnd && a[start] === b[start]) start++
+  while (aEnd > start && bEnd > start && a[aEnd - 1] === b[bEnd - 1]) {
+    aEnd--
+    bEnd--
+  }
+  let n = aEnd - start
+  let m = bEnd - start
+  if (n === 0) return m
+  if (m === 0) return n
+  if (maxDist === 0) return 1
+  let s1 = a
+  let s2 = b
+  if (m > n) {
+    s1 = b
+    s2 = a
+    const tmp = n
+    n = m
+    m = tmp
+  }
+  if (n - m > maxDist) return maxDist + 1
+  const inf = maxDist + 1
+  const buf = ensureLevBuffer(m + 1)
+  const initLimit = m < maxDist ? m : maxDist
+  for (let j = 0; j <= initLimit; j++) buf[j] = j
+  for (let i = 1; i <= n; i++) {
+    const ai = s1[start + i - 1]!
+    const jMin = i - maxDist > 1 ? i - maxDist : 1
+    const jMax = i + maxDist < m ? i + maxDist : m
+    if (jMin > jMax) return inf
+    if (jMax > i - 1 + maxDist) buf[jMax] = inf
+    let prevDiag: number
+    let prevLeft: number
+    if (jMin === 1) {
+      prevDiag = i - 1
+      prevLeft = i
+      buf[0] = i
+    } else {
+      prevDiag = buf[jMin - 1]!
+      prevLeft = inf
+    }
+    let rowMin = inf
+    for (let j = jMin; j <= jMax; j++) {
+      const up = buf[j]!
+      let val = up + 1
+      const left = prevLeft + 1
+      if (left < val) val = left
+      const sub = ai === s2[start + j - 1]! ? prevDiag : prevDiag + 1
+      if (sub < val) val = sub
+      buf[j] = val
+      prevDiag = up
+      prevLeft = val
+      if (val < rowMin) rowMin = val
+    }
+    if (rowMin > maxDist) return inf
+  }
+  return buf[m]!
+}
+
+function ratioBounded(a: Variant, b: Variant, minRatio: number): number {
+  if (a.text === b.text) return 1
+  const longest = a.codes.length >= b.codes.length ? a.codes.length : b.codes.length
+  if (longest === 0 || minRatio >= 1) return 0
+  const maxDist = Math.min(longest - 1, Math.floor(longest * (1 - minRatio) + 1e-9))
+  if (maxDist < 0) return 0
+  const diff = a.codes.length - b.codes.length
+  if (diff > maxDist || -diff > maxDist) return 0
+  const dist = levenshteinBounded(a.codes, b.codes, maxDist)
+  return dist > maxDist ? 0 : 1 - dist / longest
 }
 
 /** The full key plus shortened forms: without bracketed parts, and before a subtitle separator. */
-function variants(value: string): string[] {
+function variants(value: string): Variant[] {
   const text = value.normalize('NFKC')
   const bare = text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
   const head = text.split(/\s[-–—/]\s|:\s|\s(?:feat|ft)\.?\s/i)[0] ?? text
-  return [...new Set([matchKey(text), matchKey(bare), matchKey(head)])].filter(Boolean)
+  const keys = [...new Set([matchKey(text), matchKey(bare), matchKey(head)])].filter(Boolean)
+  return keys.map((key) => ({ text: key, codes: toCodePoints(key) }))
+}
+
+function textSimilarityVariants(left: readonly Variant[], right: readonly Variant[], floor = 0): number {
+  if (left.length === 0 || right.length === 0) return 0
+  let best = ratioBounded(left[0]!, right[0]!, floor)
+  // Shortened forms are scaled by `variantFactor`, so none can beat a primary score >= `variantFactor`.
+  if (best >= variantFactor || floor >= variantFactor) return best
+  for (let i = 0; i < left.length; i++) {
+    const x = left[i]!
+    for (let j = i === 0 ? 1 : 0; j < right.length; j++) {
+      const target = best > floor ? best : floor
+      if (target >= variantFactor) return best
+      const score = ratioBounded(x, right[j]!, target / variantFactor) * variantFactor
+      if (score > best) {
+        best = score
+        if (best >= variantFactor) return best
+      }
+    }
+  }
+  return best
 }
 
 /**
@@ -105,13 +222,7 @@ function variants(value: string): string[] {
  * "Get Lucky (feat. Pharrell Williams)" is close to "Get Lucky".
  */
 export function textSimilarity(a: string, b: string): number {
-  const left = variants(a)
-  const right = variants(b)
-  let best = 0
-  for (const [i, x] of left.entries()) {
-    for (const [j, y] of right.entries()) best = Math.max(best, ratio(x, y) * (i === 0 && j === 0 ? 1 : variantFactor))
-  }
-  return best
+  return textSimilarityVariants(variants(a), variants(b))
 }
 
 /** 1 within three seconds, falling linearly to 0 at fifteen; null when either is unknown. */
@@ -139,9 +250,41 @@ export function pairSimilarity(file: FileEvidence, track: MbTrack): number {
   return title * 0.7 + duration * 0.3
 }
 
+type PreparedFile = {
+  file: FileEvidence
+  titleVariants: Variant[] | null
+  recordingMbids: ReadonlySet<string> | null
+}
+
+type PreparedTrack = {
+  track: FlatTrack
+  durationMs: number | null
+  titleVariants: Variant[]
+  recordingTitleVariants: Variant[] | null
+}
+
+function pairSimilarityPrepared(file: PreparedFile, track: PreparedTrack, minSimilarity = 0): number {
+  const known = file.recordingMbids !== null && file.recordingMbids.has(track.track.recording.mbid)
+  const duration = durationSimilarity(file.file.durationMs, track.durationMs)
+  if (known) return duration === null ? 1 : 0.7 + duration * 0.3
+  if (file.titleVariants === null) return duration === null ? 0 : duration * 0.5
+  const minTitle = minSimilarity <= 0 ? 0 : duration === null ? minSimilarity : (minSimilarity - duration * 0.3) / 0.7
+  if (minTitle > 1 + 1e-9) return 0
+  const floor = minTitle > 1e-9 ? minTitle - 1e-9 : 0
+  let title = textSimilarityVariants(file.titleVariants, track.titleVariants, floor)
+  if (track.recordingTitleVariants !== null && title < 1) {
+    const secondFloor = title > floor ? title : floor
+    const recTitle = textSimilarityVariants(file.titleVariants, track.recordingTitleVariants, secondFloor)
+    if (recTitle > title) title = recTitle
+  }
+  return duration === null ? title : title * 0.7 + duration * 0.3
+}
+
 function artistSimilarity(tagged: string, release: Pick<MbTrack, 'artistCredit' | 'artistName'>): number {
   const first = release.artistCredit[0]?.name
-  return Math.max(textSimilarity(tagged, release.artistName), first ? textSimilarity(tagged, first) * variantFactor : 0)
+  const taggedVariants = variants(tagged)
+  const primary = textSimilarityVariants(taggedVariants, variants(release.artistName))
+  return Math.max(primary, first ? textSimilarityVariants(taggedVariants, variants(first)) * variantFactor : 0)
 }
 
 function flatten(release: MbRelease): FlatTrack[] {
@@ -160,25 +303,100 @@ function positionAgrees(file: FileEvidence, track: FlatTrack): boolean {
 
 /** One-to-one assignment: the best remaining pair first, position agreement breaking ties. */
 function assign(files: FileEvidence[], tracks: FlatTrack[]) {
-  const candidates: { file: FileEvidence; track: FlatTrack; similarity: number; rank: number }[] = []
-  for (const file of files) {
-    for (const track of tracks) {
-      const similarity = pairSimilarity(file, track)
-      const positioned = positionAgrees(file, track)
-      if (similarity < (positioned ? minPositionedSimilarity : minPairSimilarity)) continue
-      candidates.push({ file, track, similarity, rank: similarity + (positioned ? positionBonus : 0) })
+  if (files.length === 0 || tracks.length === 0) return []
+
+  const preparedFiles: PreparedFile[] = files.map((file) => ({
+    file,
+    titleVariants: file.title ? variants(file.title) : null,
+    recordingMbids: file.recordingMbids.length > 0 ? new Set(file.recordingMbids) : null,
+  }))
+  const preparedTracks: PreparedTrack[] = tracks.map((track) => ({
+    track,
+    durationMs: track.durationMs ?? track.recording.durationMs,
+    titleVariants: variants(track.title),
+    recordingTitleVariants: track.recording.title === track.title ? null : variants(track.recording.title),
+  }))
+
+  // Index tracks by disc/position so positioned candidates are found in O(1).
+  const byDiscPos = new Map<string, PreparedTrack[]>()
+  const byDisc1Pos = new Map<number, PreparedTrack[]>()
+  for (const pt of preparedTracks) {
+    const key = `${pt.track.disc}:${pt.track.position}`
+    const bucket = byDiscPos.get(key)
+    if (bucket) bucket.push(pt)
+    else byDiscPos.set(key, [pt])
+    if (pt.track.disc === 1) {
+      const d1 = byDisc1Pos.get(pt.track.position)
+      if (d1) d1.push(pt)
+      else byDisc1Pos.set(pt.track.position, [pt])
     }
   }
-  candidates.sort((a, b) => b.rank - a.rank)
+
+  // Any positioned pair with rank = similarity + positionBonus > 1 strictly outranks every
+  // unpositioned pair (whose rank is at most 1). Resolve those in O(N) first so clean and
+  // mostly-ordered albums avoid the O(N × M) cross-product.
+  const highPositioned: { file: FileEvidence; track: FlatTrack; similarity: number; rank: number }[] = []
+  const lockMinSim = 1 - positionBonus
+  for (const pf of preparedFiles) {
+    const fileTrack = pf.file.track
+    if (fileTrack === null) continue
+    let matches: PreparedTrack[] | undefined
+    if (pf.file.disc !== null) {
+      matches = byDiscPos.get(`${pf.file.disc}:${fileTrack}`)
+    } else {
+      const d1 = byDisc1Pos.get(fileTrack)
+      const byIdx = fileTrack >= 1 && fileTrack <= preparedTracks.length ? preparedTracks[fileTrack - 1] : undefined
+      if (d1 && byIdx) {
+        if (d1.includes(byIdx)) matches = d1
+        else {
+          // Preserve ascending track.index order for exact tie-break parity.
+          matches = [...d1, byIdx].sort((a, b) => a.track.index - b.track.index)
+        }
+      } else {
+        matches = d1 ?? (byIdx ? [byIdx] : undefined)
+      }
+    }
+    if (!matches) continue
+    for (const pt of matches) {
+      const similarity = pairSimilarityPrepared(pf, pt, lockMinSim)
+      const rank = similarity + positionBonus
+      if (rank > 1) highPositioned.push({ file: pf.file, track: pt.track, similarity, rank })
+    }
+  }
+
+  highPositioned.sort((a, b) => b.rank - a.rank)
   const usedFiles = new Set<string>()
   const usedTracks = new Set<number>()
   const pairs: { file: FileEvidence; track: FlatTrack; similarity: number }[] = []
-  for (const candidate of candidates) {
+  for (const candidate of highPositioned) {
     if (usedFiles.has(candidate.file.id) || usedTracks.has(candidate.track.index)) continue
     usedFiles.add(candidate.file.id)
     usedTracks.add(candidate.track.index)
     pairs.push(candidate)
   }
+
+  const remainingFiles = usedFiles.size === 0 ? preparedFiles : preparedFiles.filter((pf) => !usedFiles.has(pf.file.id))
+  const remainingTracks = usedTracks.size === 0 ? preparedTracks : preparedTracks.filter((pt) => !usedTracks.has(pt.track.index))
+  if (remainingFiles.length > 0 && remainingTracks.length > 0) {
+    const candidates: { file: FileEvidence; track: FlatTrack; similarity: number; rank: number }[] = []
+    for (const pf of remainingFiles) {
+      for (const pt of remainingTracks) {
+        const positioned = positionAgrees(pf.file, pt.track)
+        const threshold = positioned ? minPositionedSimilarity : minPairSimilarity
+        const similarity = pairSimilarityPrepared(pf, pt, threshold)
+        if (similarity < threshold) continue
+        candidates.push({ file: pf.file, track: pt.track, similarity, rank: similarity + (positioned ? positionBonus : 0) })
+      }
+    }
+    candidates.sort((a, b) => b.rank - a.rank)
+    for (const candidate of candidates) {
+      if (usedFiles.has(candidate.file.id) || usedTracks.has(candidate.track.index)) continue
+      usedFiles.add(candidate.file.id)
+      usedTracks.add(candidate.track.index)
+      pairs.push(candidate)
+    }
+  }
+
   return pairs.sort((a, b) => a.track.index - b.track.index)
 }
 

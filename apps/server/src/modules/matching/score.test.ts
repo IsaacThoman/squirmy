@@ -204,3 +204,105 @@ describe('rank', () => {
     expect(dateOrder(null)).toBe('9999')
   })
 })
+
+describe('evaluate parity across ordered, shuffled, multi-disc and adversarial sets', () => {
+  /** Simple reference brute-force assignment using the public `pairSimilarity`. */
+  function referencePairs(evidenceFiles: FileEvidence[], rel: MbRelease) {
+    let index = 0
+    const flat = rel.mediums.flatMap((m) => m.tracks.map((t) => ({ ...t, disc: m.position, index: ++index })))
+    const posAgrees = (f: FileEvidence, t: (typeof flat)[number]) => {
+      if (f.track === null) return false
+      if (f.disc !== null) return f.disc === t.disc && f.track === t.position
+      return (t.disc === 1 && f.track === t.position) || f.track === t.index
+    }
+    const candidates: { file: FileEvidence; track: (typeof flat)[number]; similarity: number; rank: number }[] = []
+    for (const file of evidenceFiles) {
+      for (const track of flat) {
+        const similarity = (file.recordingMbids.includes(track.recording.mbid)
+          ? (durationSimilarity(file.durationMs, track.durationMs ?? track.recording.durationMs) === null
+              ? 1
+              : 0.7 + durationSimilarity(file.durationMs, track.durationMs ?? track.recording.durationMs)! * 0.3)
+          : (() => {
+              const title = file.title ? Math.max(textSimilarity(file.title, track.title), textSimilarity(file.title, track.recording.title)) : null
+              const dur = durationSimilarity(file.durationMs, track.durationMs ?? track.recording.durationMs)
+              if (title === null) return dur === null ? 0 : dur * 0.5
+              return dur === null ? title : title * 0.7 + dur * 0.3
+            })())
+        const positioned = posAgrees(file, track)
+        if (similarity < (positioned ? 0.1 : 0.3)) continue
+        candidates.push({ file, track, similarity, rank: similarity + (positioned ? 0.15 : 0) })
+      }
+    }
+    candidates.sort((a, b) => b.rank - a.rank)
+    const usedFiles = new Set<string>()
+    const usedTracks = new Set<number>()
+    const pairs: { fileId: string; disc: number; position: number; similarity: number }[] = []
+    for (const c of candidates) {
+      if (usedFiles.has(c.file.id) || usedTracks.has(c.track.index)) continue
+      usedFiles.add(c.file.id)
+      usedTracks.add(c.track.index)
+      pairs.push({ fileId: c.file.id, disc: c.track.disc, position: c.track.position, similarity: c.similarity })
+    }
+    const indexByPos = new Map(flat.map((t) => [`${t.disc}:${t.position}`, t.index]))
+    return pairs.sort((a, b) => indexByPos.get(`${a.disc}:${a.position}`)! - indexByPos.get(`${b.disc}:${b.position}`)!)
+  }
+
+  it('matches the reference assignment on ordered, shuffled, multi-disc and adversarial inputs', () => {
+    const disc1: DemoTrack[] = Array.from({ length: 20 }, (_, i) => ({
+      title: i === 5 ? '🌟 Starlight (2020 Remaster)' : `Symphony No. ${(i % 5) + 1}: Movement ${i + 1} (Remastered)`,
+      durationMs: 180_000 + i * 7_500,
+    }))
+    const disc2: DemoTrack[] = Array.from({ length: 20 }, (_, i) => ({
+      title: i === 3 ? '幸福論 (悦楽編)' : `Concerto Op. ${20 + i} - Part ${i + 1} [Live]`,
+      durationMs: 195_000 + i * 6_200,
+    }))
+    const box = release('Collector Box', [disc1, disc2])
+    const flat = box.mediums.flatMap((m) => m.tracks.map((t, idx) => ({ ...t, disc: m.position, globalIdx: (m.position - 1) * 20 + idx + 1 })))
+
+    // 1. Ordered with remaster suffix variations and slight duration drift.
+    const ordered = flat.map((t, i) => ({
+      id: `ord-${i}`,
+      title: i % 3 === 0 ? t.title.replace(/\s*\([^)]*\)/g, '') : t.title,
+      artist: 'Radiohead',
+      disc: t.disc,
+      track: t.position,
+      durationMs: t.durationMs! + ((i % 3) - 1) * 1_000,
+      recordingMbids: [],
+    }))
+    expect(evaluate(album(ordered), box).pairs).toEqual(referencePairs(ordered, box))
+
+    // 2. Completely shuffled with untagged disc/track numbers.
+    const shuffled = [...flat].reverse().map((t, i) => ({
+      id: `shuf-${i}`,
+      title: i % 4 === 0 ? `${t.title} - Bonus` : t.title,
+      artist: 'Radiohead',
+      disc: null,
+      track: null,
+      durationMs: t.durationMs! + 2_500,
+      recordingMbids: [],
+    }))
+    expect(evaluate(album(shuffled), box).pairs).toEqual(referencePairs(shuffled, box))
+
+    // 3. Adversarial: duplicate positioned claims on disc 1 track 1, untagged disc numbering across discs,
+    // punctuation-only title, recording MBID without title, and an unrelated extra file.
+    const adversarial: FileEvidence[] = [
+      // Lower-similarity claim on 1:1 listed BEFORE exact match on 1:1 — exact match must still win!
+      { id: 'dup-weak', title: 'Symphony No. 1: Movement 1 (Alt)', artist: 'Radiohead', disc: 1, track: 1, durationMs: 185_000, recordingMbids: [] },
+      { id: 'dup-exact', title: disc1[0]!.title, artist: 'Radiohead', disc: 1, track: 1, durationMs: disc1[0]!.durationMs, recordingMbids: [] },
+      // Surrogate pair / emoji title on disc 1 track 6.
+      { id: 'emoji', title: '🌟 Starlight', artist: 'Radiohead', disc: 1, track: 6, durationMs: disc1[5]!.durationMs, recordingMbids: [] },
+      // Untagged disc referencing disc 2 track 4 via continuous index 24.
+      { id: 'continuous', title: '幸福論', artist: 'Radiohead', disc: null, track: 24, durationMs: disc2[3]!.durationMs, recordingMbids: [] },
+      // Punctuation-only title (normalizes to empty) with exact position and duration.
+      { id: 'punct', title: '???', artist: 'Radiohead', disc: 1, track: 2, durationMs: disc1[1]!.durationMs, recordingMbids: [] },
+      // Known recording MBID with null title and wrong track number.
+      { id: 'known-mbid', title: null, artist: 'Radiohead', disc: 1, track: 99, durationMs: disc2[0]!.durationMs, recordingMbids: [box.mediums[1]!.tracks[0]!.recording.mbid] },
+      // Unrelated extra file.
+      { id: 'extra', title: 'Completely Unrelated Song', artist: 'Radiohead', disc: 1, track: 50, durationMs: 999_000, recordingMbids: [] },
+    ]
+    const advEval = evaluate(album(adversarial), box)
+    expect(advEval.pairs).toEqual(referencePairs(adversarial, box))
+    expect(advEval.pairs.find((p) => p.disc === 1 && p.position === 1)?.fileId).toBe('dup-exact')
+    expect(advEval.extraFileIds).toContain('extra')
+  })
+})
