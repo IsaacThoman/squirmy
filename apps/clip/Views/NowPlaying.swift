@@ -24,6 +24,7 @@ struct JamNowPlaying: View {
   @State private var hidingControls = false
   @State private var interaction = 0
   @State private var lyricOptions = JamLyricOptions()
+  @State private var sleepClock = JamSleepClock()
 
   private var player: JamPlayerMenu {
     JamPlayerMenu(source: source, live: live, browse: browse, session: session)
@@ -214,7 +215,7 @@ struct JamNowPlaying: View {
       }
       .overlay(alignment: .topTrailing) {
         if live.state.sleepTimer != nil && motion.active {
-          JamSleepBadge(player: player)
+          JamSleepBadge(player: player, clock: sleepClock)
             .padding(.trailing, 24)
             .padding(.top, 2)
         }
@@ -410,6 +411,7 @@ struct JamNowPlaying: View {
         .overlay {
           if let track, track.album != nil || !track.artists.isEmpty {
             JamMenuButton(icon: nil, label: "\(copy.title), \(spoken)",
+                          revision: .links(entry: live.state.current?.id, song: track),
                           entries: { player.links }, select: player.perform)
               .accessibilityHint("Shows the album and artist")
           }
@@ -431,7 +433,8 @@ struct JamNowPlaying: View {
         JamHeart(item: .track(track), size: 20)
       }
       if live.state.current != nil {
-        JamMenuButton(icon: "ellipsis", label: "More options", entries: { player.options }, select: player.perform)
+        JamMenuButton(icon: "ellipsis", label: "More options", revision: player.optionsRevision, clock: sleepClock,
+                      entries: { player.options }, select: player.perform)
           .frame(width: 44, height: 44)
       }
     }
@@ -527,9 +530,16 @@ extension JamSnapshot {
   }
 }
 
-/// Keep the one-second clock local to the badge and stop it when the player isn't visible.
+/// The badge already ticks once a second while the player is visible.
+/// Share its ticks with the open menu without invalidating the whole player.
+@MainActor
+private final class JamSleepClock {
+  weak var menu: JamMenuButton.Button?
+}
+
 private struct JamSleepBadge: View {
   let player: JamPlayerMenu
+  let clock: JamSleepClock
   @Environment(\.scenePhase) private var scene
 
   var body: some View {
@@ -546,6 +556,7 @@ private struct JamSleepBadge: View {
         .background(.white.opacity(0.14), in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(time.spoken)
+        .onChange(of: time.label) { clock.menu?.refresh(tick: true) }
       }
     }
   }
@@ -554,37 +565,65 @@ private struct JamSleepBadge: View {
 private struct JamMenuButton: UIViewRepresentable {
   let icon: String?
   let label: String
+  let revision: JamMenuRevision
+  var clock: JamSleepClock?
   let entries: () -> [MenuEntry]
   let select: (String) -> Void
 
-  final class Coordinator {
-    var owner: JamMenuButton
-    init(_ owner: JamMenuButton) { self.owner = owner }
+  final class Button: UIButton {
+    var owner: JamMenuButton?
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+      super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+      owner?.clock?.menu = self
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         willEndFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+      super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+      if owner?.clock?.menu === self { owner?.clock?.menu = nil }
+    }
+
+    func refresh(tick: Bool = false) {
+      guard let owner else { return }
+      // UIKit calls this once per visible level. A timer tick changes the
+      // root's subtitle only. Keep the pressed choices in a submenu intact.
+      lazy var current = owner.entries()
+      contextMenuInteraction?.updateVisibleMenu { menu in
+        if tick && !menu.title.isEmpty { return menu }
+        let rows = menu.title.isEmpty ? current : current.first { $0.title == menu.title }?.children
+        guard let rows else { return menu }
+        return menu.replacingChildren(ListMenus.elements(rows, select: owner.select))
+      }
+    }
   }
 
-  func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-  func makeUIView(context: Context) -> UIButton {
-    let button = UIButton(type: .system)
+  func makeUIView(context: Context) -> Button {
+    let button = Button(type: .system)
     button.tintColor = .white
     if let icon {
       button.setImage(UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: icon == "ellipsis" ? 15 : 19)), for: .normal)
     }
     button.showsMenuAsPrimaryAction = true
     button.preferredMenuElementOrder = .fixed
-    // Replacing UIButton.menu on a long-poll update sends an open speed
-    // or sleep submenu back to its root. Resolve once per opening instead.
-    let actions = UIDeferredMenuElement.uncached { [weak coordinator = context.coordinator] complete in
-      guard let menu = coordinator?.owner else { complete([]); return }
+    // Keep resolution lazy. Replacing UIButton.menu on a long-poll update
+    // sends an open speed or sleep submenu back to its root.
+    let actions = UIDeferredMenuElement.uncached { [weak button] complete in
+      guard let menu = button?.owner else { complete([]); return }
       complete(ListMenus.elements(menu.entries(), select: menu.select))
     }
     button.menu = UIMenu(children: [actions])
     return button
   }
 
-  func updateUIView(_ button: UIButton, context: Context) {
-    context.coordinator.owner = self
+  func updateUIView(_ button: Button, context: Context) {
+    let changed = button.owner?.revision != revision
+    button.owner = self
     button.accessibilityLabel = label
+    if changed { button.refresh() }
   }
 }
 
@@ -609,6 +648,11 @@ struct JamPlayerMenu {
 
   var links: [MenuEntry] { links(client.currentSummary, current: true) }
   var queueLinks: [MenuEntry] { links(client.currentSummary, current: true, queue: true) }
+
+  var optionsRevision: JamMenuRevision {
+    .options(live, song: client.currentSummary, editableLibrary: client.canEditLibrary ? client.hostLibrary : nil,
+             suggestions: client.canSuggest, library: client.libraryRevision, undo: client.undoID)
+  }
 
   func links(_ song: TrackSummary?, current: Bool = false, queue: Bool = false) -> [MenuEntry] {
     guard let song else { return [] }
@@ -679,6 +723,10 @@ struct JamPlayerMenu {
   }
 
   func perform(_ id: String) {
+    perform(id, song: live.state.current?.id == client.live?.state.current?.id ? client.currentSummary : nil)
+  }
+
+  func perform(_ id: String, song: TrackSummary?) {
     switch id {
     case "session": session()
     case "info": client.trackSheet = .info
@@ -696,7 +744,7 @@ struct JamPlayerMenu {
         client.send(.setRate(rate))
       } else if let choice = timerChoices.first(where: { "sleep:\($0.id)" == id }) {
         client.send(.setSleepTimer(choice.request))
-      } else if live.state.current?.id == client.live?.state.current?.id, let song = client.currentSummary {
+      } else if let song {
         songAction(id, song)
       }
     }

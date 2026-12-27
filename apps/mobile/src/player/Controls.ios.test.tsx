@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import type { TrackSummary } from '@squirmy/contracts';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRef } from 'react';
-import { DeviceButton, LyricButton } from './Controls.ios';
+import { DeviceButton, LyricButton, TrackMenuButton } from './Controls.ios';
 
 type Modifier = { $type: string; params?: unknown; handler?: () => void };
 type ViewRecord = Record<string, unknown>;
@@ -74,8 +75,15 @@ vi.mock('../native/Controls', () => ({
   hitShape: { $type: 'hitShape' },
   plainButton: { $type: 'plainButton' },
 }));
-vi.mock('../native/ActionMenu', () => ({ ActionMenu: () => null }));
-vi.mock('./useNowPlayingMenu', () => ({ useNowPlayingMenu: () => ({ entries: [], select: vi.fn() }) }));
+vi.mock('../native/ActionMenu', () => ({
+  ActionMenu: ({ entries, updatesWhileOpen }: { entries: { id: string }[]; updatesWhileOpen?: boolean }) =>
+    <button data-live={updatesWhileOpen}>{entries.map(entry => entry.id).join(' ')}</button>,
+}));
+vi.mock('./useNowPlayingMenu', () => ({
+  useNowPlayingMenu: (track?: TrackSummary) => ({
+    entries: [...track ? [{ id: track.id }] : [], { id: 'speed' }, { id: 'timer' }], select: vi.fn(),
+  }),
+}));
 vi.mock('../theme', () => ({ useColors: () => ({ text: '#FFFFFF', quiet: '#888888', grabber: '#666666', accent: '#8B74F2', muted: '#999999' }) }));
 
 beforeEach(() => {
@@ -86,6 +94,21 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('TrackMenuButton', () => {
+  it('keeps the playback controls on the same live menu while the next song loads', () => {
+    const menu = (id?: string) => <TrackMenuButton track={id ? { id } as TrackSummary : undefined} onPress={vi.fn()} />;
+    const view = render(menu('first'));
+    const button = view.getByRole('button');
+    expect(button.dataset.live).toBe('true');
+    expect(button.textContent).toBe('first speed timer');
+    view.rerender(menu());
+    expect(view.getByRole('button')).toBe(button);
+    expect(button.textContent).toBe('speed timer');
+    view.rerender(menu('second'));
+    expect(button.textContent).toBe('second speed timer');
+  });
+});
 
 describe('LyricButton', () => {
   it('fixes vertical size on both primary and translation/romanization texts so multi-line lyrics never truncate', () => {

@@ -530,7 +530,8 @@ function NowPlaying() {
       {compact && page === 'lyrics' && lyricAlternates.length > 0
         && <LyricsAlternatesButton available={lyricAlternates} shown={shownAlternates} onToggle={toggleAlternate} />}
       {track && <NowPlayingHeart />}
-      {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
+      {/* Keep the menu and any open submenu mounted while the new song's details load. */}
+      {currentId !== null && <TrackMenuButton track={track} onPress={() => { if (track) openTrackMenu(track.id, track.album?.id); }} />}
     </>
   );
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}

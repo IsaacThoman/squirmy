@@ -3,10 +3,11 @@ import type { ComponentType, ReactNode } from 'react';
 import type { ModifierConfig } from '@expo/ui/swift-ui/modifiers';
 
 export type NativeActionMenuProps = {
-  /** `MenuEntry[]` as JSON: one prop, read by the native side only when the menu opens. */
+  /** `MenuEntry[]` as JSON, decoded only while the menu is visible. */
   entries: string;
   trigger: 'tap' | 'longPress';
   tapOnly?: boolean;
+  updatesWhileOpen?: boolean;
   onSelect: (event: { nativeEvent: { id: string } }) => void;
   modifiers?: ModifierConfig[];
   onGlobalEvent?: (event: { nativeEvent: Record<string, Record<string, unknown>> }) => void;

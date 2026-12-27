@@ -6,6 +6,33 @@ import Testing
 
 @Suite("Guest player controls")
 struct GuestPlayerTests {
+  @Test("an open menu follows a new queue entry and its controls without rebuilding on playback ticks")
+  func menuUpdates() {
+    let song = TrackSummary(id: "t", title: "Opening", artistCredit: "Band")
+    let first = QueueEntry(id: "first", trackId: song.id, durationMs: 120_000)
+    var live = JamSnapshot(version: 1, queueVersion: 1, serverTime: 0, hostName: "Host", members: [],
+                           deviceName: "Room", volume: 1, state: SessionState(current: first))
+    func menu(_ track: TrackSummary?, edit: Bool = true, undo: String? = nil) -> JamMenuRevision {
+      .options(live, song: track, editableLibrary: edit ? live.hostName : nil, suggestions: true, library: 1, undo: undo)
+    }
+    let initial = menu(song)
+    live.serverTime += 1_000
+    live.state.positionMs += 1_000
+    live.volume = 0.5
+    #expect(initial == menu(song))
+    #expect(initial != menu(nil))
+    #expect(initial != menu(song, edit: false))
+    #expect(initial != menu(song, undo: "remove"))
+    live.state.current = QueueEntry(id: "again", trackId: song.id, durationMs: 120_000)
+    let replay = menu(song)
+    #expect(initial != replay)
+    live.state.rate = 1.5
+    let faster = menu(song)
+    #expect(replay != faster)
+    live.state.sleepTimer = .track
+    #expect(faster != menu(song))
+  }
+
   @Test("the queue attributes other participants by id, including a guest who shares my name")
   func attribution() {
     let members = [JamGuest(userId: "host", name: "Riley"), JamGuest(userId: "me", name: "Sky"),
