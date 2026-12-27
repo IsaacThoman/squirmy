@@ -28,7 +28,7 @@ When you first open Squirmy, choose how to connect:
 
 Before signing in, check the address below the server name. Choose **Change server** to go back and pick a different one.
 
-To switch servers later, open the **Account** menu → **Switch server…**, open **Settings → Desktop → Switch server…**, or choose **Switch Server…** from the app menu. Your sessions are stored per server in your OS keychain (Keychain on macOS, DPAPI on Windows).
+To switch servers later, open the **Account** menu → **Switch server…**, open **Settings → Desktop → Switch server…**, or choose **Switch Server…** from the app menu (press `Alt` on Windows). Your sessions are stored per server in your OS keychain (Keychain on macOS, DPAPI on Windows).
 
 ## Desktop features
 
@@ -38,7 +38,7 @@ The desktop client includes everything in the [web app](/use/web)—gapless play
 - **Background playback:** keep listening when you close the main window (**Settings → Desktop**). Reopen Squirmy from the Dock on macOS or the system tray on Windows, or choose **Quit** to exit completely.
 - **Native media controls:** hardware media keys work while Squirmy is in the background. On macOS, playback integrates with the menu bar, Dock menu, and Now Playing; on Windows, hover the taskbar icon for Previous / Play-Pause / Next controls or right-click the system tray icon.
 - **Start at login:** launch Squirmy automatically when you sign in to your computer (**Settings → Desktop → Start at login**). Music does not start playing automatically.
-- **Automatic updates:** signed macOS and Windows (`x64`) builds check for updates in the background and download them automatically. Choose **Check for Updates…** from the app menu or **Settings → Desktop → App updates** anytime, and restart when ready (Squirmy asks before interrupting active local playback).
+- **Automatic updates:** signed macOS and Windows (`x64`) builds check for updates in the background and download them automatically. Choose **Check for Updates…** from the app menu (press `Alt` on Windows) or **Settings → Desktop → App updates** anytime, and restart when ready (Squirmy asks before interrupting active local playback).
 
 ## Keyboard shortcuts
 

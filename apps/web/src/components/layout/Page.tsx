@@ -29,6 +29,7 @@ export function PageHeader({ title, nav, navLabel, children, controls = 'end', c
   return (
     <header
       data-page-header={hasControls ? '' : undefined}
+      data-page-title-only={hasControls ? undefined : ''}
       className={hasControls
         ? cn('sticky top-0 z-20 flex h-12 shrink-0 items-center gap-4 border-b bg-background/85 px-(--gutter) backdrop-blur-md max-md:pl-12', className)
         : 'max-md:h-8'}
