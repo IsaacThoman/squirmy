@@ -100,30 +100,28 @@ private struct JamPlaylistPresenter: ViewModifier {
     failed = false
   }
 
+  // The alert owns the retry, including an already-created playlist. Do
+  // not leave a second, generic error over the page behind the alert.
+  private func creationFailed(_: Error) {
+    failed = true
+    saving = false
+  }
+
   private func create(_ picker: JamPlaylistPicker) async {
     // Retrying an unsuccessful add reuses the playlist we already created.
     if created == nil {
-      let playlist = await client.editLibrary { try await $0.createPlaylist(name: name) }
+      let playlist = await client.editLibrary(onFailure: creationFailed) { try await $0.createPlaylist(name: name) }
       guard client.canEditLibrary, !Task.isCancelled else { return }
       created = playlist
     }
-    guard let playlist = created else {
-      failed = true
-      saving = false
-      return
-    }
+    guard let playlist = created else { return }
     if picker.tracks.isEmpty {
       open(playlist)
     } else {
-      let added = await client.editLibrary {
+      let added = await client.editLibrary(onFailure: creationFailed) {
         try await $0.add(picker.tracks, to: playlist.id, skipDuplicates: true)
       }
-      guard client.canEditLibrary, !Task.isCancelled else { return }
-      if added == nil {
-        failed = true
-        saving = false
-        return
-      }
+      guard client.canEditLibrary, !Task.isCancelled, added != nil else { return }
       if picker.snapshot { client.savedPlaylist(playlist) }
     }
     reset()
@@ -306,9 +304,10 @@ private struct JamPlaylistSheet: View {
 
   private func send(_ id: String, anyway: Bool) async {
     let tracks = duplicates.map { anyway ? $0.requested : $0.remaining } ?? picker.tracks
-    let result = await client.editLibrary { try await $0.add(tracks, to: id, skipDuplicates: !anyway) }
-    guard !Task.isCancelled, client.canEditLibrary else { return }
-    guard let result else { return fail() }
+    let result = await client.editLibrary(onFailure: { _ in fail() }) {
+      try await $0.add(tracks, to: id, skipDuplicates: !anyway)
+    }
+    guard !Task.isCancelled, client.canEditLibrary, let result else { return }
     if !anyway, let name = chosen.first?.name, let prompt = JamPlaylistDuplicates(tracks, after: result, name: name) {
       duplicates = prompt
       asking = true
