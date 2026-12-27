@@ -239,4 +239,17 @@ struct JamLibraryTests {
     #expect(all.message == "All 2 songs are already in this playlist. Add them again?")
     #expect(all.remaining.isEmpty)
   }
+
+  @Test("after Skip leaves one song, Add Anyway retries only that song")
+  func lastSongAddedElsewhere() throws {
+    let last = TrackSummary(id: "b", title: "First Light", artistCredit: "Maré")
+    let skipped = JamPlaylistAddResult(ok: true, skipped: true)
+    let retry = try #require(JamPlaylistDuplicates([last], after: skipped, name: "Morning"))
+    #expect(retry.title == "Already in “Morning”")
+    #expect(retry.message == "Add “First Light” again?")
+    #expect(retry.requested == [last] && retry.remaining.isEmpty)
+    #expect(JamPlaylistDuplicates([last, last], after: skipped, name: "Morning") == nil)
+    #expect(JamPlaylistDuplicates([last], after: .init(ok: true, skipped: false), name: "Morning") == nil)
+    #expect(JamPlaylistDuplicates([last], after: .init(ok: true, skipped: nil), name: "Morning") == nil)
+  }
 }
