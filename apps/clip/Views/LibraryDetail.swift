@@ -13,9 +13,9 @@ struct JamLikedSongs: View {
       .background { JamBackdrop(artwork: .jamLikedBackdrop) }
       .environment(\.jamArtworkPage, true)
       .jamPageChrome {
-        if !songs.isEmpty {
-          JamPageMenu(label: "Liked Songs Options") {
-            JamPlayActions(selection: footer.complete ? selection : nil, resolve: { try await $0.likedSelection() })
+        if footer.cursor != nil || songs.contains(where: \.playableInJam) {
+          JamPageMenu(label: "More options for Liked Songs") {
+            JamPlayActions(selection: selection, remaining: footer.cursor.map { JamSongPages(cursor: $0, list: .liked) })
           }
         }
       }
@@ -24,7 +24,8 @@ struct JamLikedSongs: View {
 
   private func songList(_ selection: JamSelection, width: CGFloat, footer: JamPageFooter) -> some View {
     var content = JamListContent()
-    content.addSongs(selection, source: source, slot: "header")
+    content.addSongs(selection, source: source, slot: "header",
+                     remaining: footer.cursor.map { JamSongPages(cursor: $0, list: .liked) })
     content.addSection("footer", slot: "footer")
     let message = client.canEditLibrary ? "Tap a heart to save a song to \(client.hostLibrary)." : ""
     return JamNativeList(content: content, slots: [
@@ -33,7 +34,7 @@ struct JamLikedSongs: View {
         ? AnyView(JamListFooter(count: selection.tracks.count, durationMs: selection.tracks.reduce(0) { $0 + $1.durationMs },
                                 empty: "No Liked Songs Yet", message: message))
         : (selection.tracks.isEmpty && footer.loading ? AnyView(JamSkeletonRows()) : AnyView(footer))
-    ], onEnd: footer.loadMore)
+    ], endRows: 25, onEnd: footer.loadMore)
   }
 }
 
@@ -51,7 +52,7 @@ struct JamListHeader: View {
     let centered = type.isAccessibilitySize
     let layout = JamCollectionLayout(width: width, centered: centered)
     let scale = min(1.3, fontScale)
-    let wide = layout.wide
+    let secondaryScale = min(1.6, fontScale)
     let artists = byline ?? mixArtists
     let art = JamLibraryArt(item: item, size: layout.side)
       .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
@@ -62,18 +63,12 @@ struct JamListHeader: View {
         art.background(JamArtworkSource())
       }
       VStack(alignment: centered ? .center : .leading, spacing: 0) {
-        Text(item.jamTitle)
-          .font(.system(size: (wide ? 34 : (centered ? 28 : 24)) * scale, weight: .bold))
-          .tracking(-0.4).foregroundStyle(ink.text)
-          .accessibilityAddTraits(.isHeader)
+        layout.heading(item.jamTitle, scale: scale).foregroundStyle(ink.text)
         if let artists {
-          Text(artists)
-            .font(.system(size: (wide ? 22 : (centered ? 20 : 18)) * scale))
-            .lineLimit(2).foregroundStyle(ink.text).padding(.top, 3)
+          layout.byline(scale: secondaryScale) { Text(artists) }.foregroundStyle(ink.text)
         }
-        Text(info ?? (mixArtists == nil ? item.jamByline : "Mix"))
-          .font(wide ? .subheadline.weight(.semibold) : .footnote.weight(.semibold))
-          .foregroundStyle(ink.muted).padding(.top, 8)
+        layout.facts(info ?? (mixArtists == nil ? item.jamByline : "Mix"), scale: secondaryScale)
+          .foregroundStyle(ink.muted)
       }
       .fixedSize(horizontal: false, vertical: true)
       .multilineTextAlignment(centered ? .center : .leading)
@@ -110,7 +105,7 @@ struct JamListFooter: View {
 private struct JamLibraryDetail<Value, Content: View>: View {
   let load: (JamAPI) async throws -> Value
   var preview: JamBrowsePreview?
-  @ViewBuilder let content: (Value, CGFloat) -> Content
+  @ViewBuilder let content: (Value, CGFloat, Int) -> Content
   @EnvironmentObject private var client: JamClient
   @Environment(\.dismiss) private var dismiss
   @State private var value: Value?
@@ -120,8 +115,8 @@ private struct JamLibraryDetail<Value, Content: View>: View {
 
   var body: some View {
     Group {
-      if let value {
-        GeometryReader { content(value, $0.size.width) }
+      if let value, let loadedRevision {
+        GeometryReader { content(value, $0.size.width, loadedRevision) }
           .environment(\.jamArtworkPage, true)
           .safeAreaInset(edge: .bottom, spacing: 0) {
             if failed {
@@ -179,7 +174,7 @@ struct JamMixPage: View {
   @EnvironmentObject private var client: JamClient
 
   var body: some View {
-    JamLibraryDetail(load: load, preview: preview) { detail, width in
+    JamLibraryDetail(load: load, preview: preview) { detail, width, _ in
       let mix = detail.summary
       let context: PlaybackContext = switch origin {
       case .saved: .mix(mix)
@@ -194,12 +189,17 @@ struct JamMixPage: View {
       .background { JamBackdrop(artwork: mix.artworks.first ?? .jamEmptyBackdrop) }
       .jamPageChrome {
         if saved && !mix.custom { JamHeart(item: .mix(mix), size: 19) }
-        JamPageMenu(label: "Mix Options") {
-          JamPlayActions(selection: selection)
-          if client.canEditLibrary, (1...1_000).contains(detail.tracks.count) {
-            Button {
-              client.playlistPicker = JamPlaylistPicker(tracks: detail.tracks, newName: mix.name)
-            } label: { Label("Save as Playlist", systemImage: "text.badge.plus") }
+        let canSave = client.canEditLibrary && (1...1_000).contains(detail.tracks.count)
+        if canSave || selection.tracks.contains(where: \.playableInJam) {
+          JamPageMenu(label: "More options for \(mix.name)") {
+            JamPlayActions(selection: selection)
+            if canSave {
+              Section {
+                Button {
+                  client.playlistPicker = JamPlaylistPicker(tracks: detail.tracks, newName: mix.name)
+                } label: { Label("Save as Playlist", systemImage: "text.badge.plus") }
+              }
+            }
           }
         }
       }
@@ -231,8 +231,8 @@ struct JamPlaylistPage: View {
   var preview: JamBrowsePreview?
 
   var body: some View {
-    JamLibraryDetail(load: { try await $0.playlist(id) }, preview: preview) { playlist, width in
-      JamPlaylistRows(playlist: playlist, width: width)
+    JamLibraryDetail(load: { try await $0.playlist(id) }, preview: preview) { playlist, width, revision in
+      JamPlaylistRows(playlist: playlist, width: width, revision: revision)
     }
   }
 }
@@ -240,83 +240,132 @@ struct JamPlaylistPage: View {
 private struct JamPlaylistRows: View {
   let playlist: JamPlaylist
   let width: CGFloat
+  let revision: Int
   @EnvironmentObject private var client: JamClient
+  @Environment(\.colorScheme) private var scheme
   private var source = JamListSource()
-  @State private var draft: JamPlaylistDraft?
-  @State private var writing = false
+  @StateObject private var edits = JamPlaylistEdits()
+  @State private var removal: Removal?
+
+  private struct Removal {
+    let id = UUID()
+    let rows: [PlaylistItem]
+    let summary: PlaylistSummary
+    var savedAt: Int?
+  }
 
   private var editable: Bool { playlist.editable && client.canEditLibrary }
-  private var editing: Bool { editable && draft != nil }
+  private var editing: Bool { editable && edits.editing }
+  private var removing: Bool { removal != nil && removal?.savedAt == nil }
+  private var applied: Removal? {
+    guard editable, let removal, removal.savedAt.map({ revision < $0 }) ?? true else { return nil }
+    return removal
+  }
+
+  private var host: JamPlaylistEdits.Host {
+    let id = playlist.id
+    let client = client
+    return JamPlaylistEdits.Host(allowed: { client.canEditLibrary }, write: { move in
+      let saved: Void? = await client.editLibrary { try await $0.move(move, in: id) }
+      return saved == nil ? nil : client.libraryRevision
+    }, read: {
+      do {
+        let current = try await client.api.playlist(id)
+        guard current.editable, client.canEditLibrary else { return nil }
+        return current.items
+      } catch {
+        if !Task.isCancelled { client.notice = "Couldn’t check the playlist. Your moves may still be saved." }
+        return nil
+      }
+    }, stale: { client.notice = "The playlist changed. Try the move again." })
+  }
 
   var body: some View {
-    let original = playlist.items ?? []
-    let activeDraft = editable ? draft : nil
-    let rows = activeDraft?.rows ?? original
-    let summary = activeDraft?.preview(playlist.summary) ?? playlist.summary
+    let draft = editable ? edits.draft : nil
+    let rows = draft?.rows ?? applied?.rows ?? playlist.items ?? []
+    let base = applied?.summary ?? playlist.summary
+    let summary = draft?.preview(base) ?? base
     let selection = JamSelection(tracks: rows.map(\.track), context: .playlist(summary))
     JamNativeList(content: songs(rows, selection: selection), slots: [
       "header": AnyView(JamListHeader(item: .playlist(summary, playedAt: nil, pinned: false), width: width)),
-      "footer": AnyView(JamListFooter(count: rows.count, durationMs: playlist.durationMs,
+      "footer": AnyView(JamListFooter(count: rows.count, durationMs: summary.durationMs,
                                      message: editable ? "Choose Add to Playlist from a song’s menu to put it here." : ""))
     ], editing: editing, onMove: { move in
-      guard editing, !writing, move.section == "songs" else { return }
-      draft?.move(move.item, after: move.after)
+      guard editing, move.fromSection == "songs", move.section == "songs",
+            (move.to == 0) == (move.after == nil), edits.drop(move.item, after: move.after, host: host) else {
+        host.stale()
+        return
+      }
     })
+    .transformEnvironment(\.jamContentBottom) { if editing { $0 = 0 } }
     .background { JamBackdrop(artwork: summary.artworks.first ?? .jamEmptyBackdrop) }
     .toolbar(editing ? .hidden : .automatic, for: .tabBar)
     .preference(key: JamHideAccessory.self, value: editing)
-    .onChange(of: editable) { if !editable { draft = nil } }
-    .onChange(of: original.map(\.itemId)) {
-      guard editing, !writing else { return }
-      draft = nil
-      client.notice = "The playlist changed. Try reordering it again."
+    .onChange(of: editable) { if !editable { edits.stop(); removal = nil } }
+    .onChange(of: revision) {
+      if !removing && applied == nil { removal = nil }
+      if editable { edits.refresh(playlist.items ?? [], revision: revision) }
     }
-    .jamPageChrome(cancel: editing ? { draft = nil } : nil, disabled: writing) {
+    .jamPageChrome(cancel: editing ? cancel : nil) {
       if editing {
-        Button("Done", systemImage: "checkmark", action: save)
-          .labelStyle(.iconOnly).buttonStyle(.glassProminent).buttonBorderShape(.circle)
-          .controlSize(.large).tint(.jamAccent).disabled(writing)
-      } else {
-        JamPageMenu(label: "Playlist Options") {
+        Button {
+          UISelectionFeedbackGenerator().selectionChanged()
+          edits.done()
+        } label: {
+          Image(systemName: "checkmark").font(.system(size: 18)).foregroundStyle(.white)
+            .frame(width: 30, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.glassProminent).buttonBorderShape(.circle)
+        .frame(width: 44, height: 44)
+        .tint(scheme == .dark ? Color(RGB(106, 80, 196)) : .jamAccent)
+        .accessibilityLabel("Done")
+      } else if rows.contains(where: { $0.track.playableInJam }) || (editable && rows.count > 1) {
+        JamPageMenu(label: "More options for \(summary.name)") {
           JamPlayActions(selection: selection)
           if editable && rows.count > 1 {
-            Button { draft = JamPlaylistDraft(rows) } label: { Label("Reorder Songs", systemImage: "arrow.up.arrow.down") }
+            Section {
+              Button {
+                guard editable, !removing else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                edits.begin(rows, revision: revision)
+              } label: { Label("Reorder Songs", systemImage: "arrow.up.arrow.down") }
+              .disabled(removing)
+            }
           }
         }
-        .disabled(writing)
       }
     }
   }
 
   private func songs(_ rows: [PlaylistItem], selection: JamSelection) -> JamListContent {
     var content = JamListContent()
-    content.addSongs(selection, source: source, slot: "header", ids: rows.map(\.itemId), reorder: editing && !writing,
-                     remove: editable && !editing && !writing ? { index in remove(rows[index]) } : nil)
+    let canRemove = editable && !editing && !removing && edits.worker == nil
+    content.addSongs(selection, source: source, slot: "header", ids: rows.map(\.itemId), reorder: editing,
+                     remove: canRemove ? { index in remove(rows[index]) } : nil)
     content.addSection("footer", slot: "footer")
     return content
   }
 
-  private func save() {
-    guard editable, !writing, let moves = draft?.moves, !moves.isEmpty else { draft = nil; return }
-    writing = true
-    Task {
-      _ = await client.editLibrary { api in
-        for move in moves {
-          guard client.canEditLibrary else { break }
-          try await api.move(move, in: playlist.id)
-        }
-      }
-      draft = nil
-      writing = false
-    }
+  private func cancel() {
+    UISelectionFeedbackGenerator().selectionChanged()
+    edits.cancel(host: host)
   }
 
   private func remove(_ item: PlaylistItem) {
-    guard editable && !editing && !writing else { return }
-    writing = true
+    guard editable && !editing && !removing && edits.worker == nil else { return }
+    var rows = edits.draft?.rows ?? applied?.rows ?? playlist.items ?? []
+    guard let index = rows.firstIndex(where: { $0.itemId == item.itemId }) else { return }
+    var summary = applied?.summary ?? playlist.summary
+    summary.durationMs = max(0, summary.durationMs - rows.remove(at: index).track.durationMs)
+    summary.trackCount = rows.count
+    edits.stop()
+    let edit = Removal(rows: rows, summary: summary)
+    removal = edit
     Task {
-      _ = await client.editLibrary { try await $0.remove(item.itemId, from: playlist.id) }
-      writing = false
+      let saved: Void? = await client.editLibrary { try await $0.remove(item.itemId, from: playlist.id) }
+      guard removal?.id == edit.id else { return }
+      if saved != nil { removal?.savedAt = client.libraryRevision }
+      else { removal = nil }
     }
   }
 }

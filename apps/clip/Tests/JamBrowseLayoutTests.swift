@@ -30,12 +30,15 @@ struct JamBrowseLayoutTests {
     let title = "Similar to Where the Road Bends · 8"
     let artists = "Juno Glass, River Atlas, Mira Vale and more"
     #expect(phone.side == 164 && pad.side == 256)
+    #expect(phone.coverTop == 18 && phone.factsGap == 8 && pad.factsGap == 10)
     #expect(phone.fitsBeside("Similar to Blue Hour", artist: artists, fontScale: 1))
     #expect(!phone.fitsBeside(title, artist: artists, fontScale: 1))
     #expect(!phone.fitsBeside("Similar to Blue Hour", artist: artists, fontScale: 1.3))
     #expect(pad.fitsBeside(title, artist: artists, fontScale: 1))
     let largeType = JamCollectionLayout(width: 1024, centered: true)
     #expect(largeType.side == 238 && !largeType.fitsBeside("Jazz", artist: nil, fontScale: 1.6))
+    #expect(largeType.coverTop == 20 && largeType.factsGap == 6)
+    #expect(largeType.titleLine == 34 && largeType.artistLine == 25)
   }
 
   @Test("the iPad tab row counts once, and compacting the mini-player cannot move the end of a page")

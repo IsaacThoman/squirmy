@@ -11,6 +11,7 @@ struct JamAlbumGrid: View {
   var loadingRecommendations = false
   let load: (JamAPI, String?) async throws -> Page<AlbumSummary>
   @AppStorage("jam.libraryView") private var view = JamLibraryView.medium
+  @AppStorage("jam.libraryGridSize") private var previousGrid = JamLibraryView.medium
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
   private var source = JamListSource()
 
@@ -24,7 +25,7 @@ struct JamAlbumGrid: View {
   }
 
   private func grid(_ albums: [AlbumSummary], width: CGFloat, footer: JamPageFooter) -> some View {
-    let layout = JamBrowseLayout.grid(width: width, view: view, wrap: source.type >= .xxxLarge,
+    let layout = JamBrowseLayout.grid(width: width, view: view.gridSize(previous: previousGrid), wrap: source.type.isAccessibilitySize,
                                       largest: source.type >= .accessibility3)
     let empty = albums.isEmpty && recommended.isEmpty
     var content = JamListContent()
@@ -34,7 +35,7 @@ struct JamAlbumGrid: View {
       content.addTitle("Recommended", section: "recommendedTitle")
       content.addCollections(recommended.map { .album($0, playedAt: nil, pinned: false) },
                              source: source, section: "recommended", layout: .grid(layout))
-      if !albums.isEmpty { content.addTitle("In Your Library", section: "albumsTitle", top: 10) }
+      if !albums.isEmpty { content.addTitle("In your library", section: "albumsTitle", top: 10) }
     }
     content.addCollections(albums.map { .album($0, playedAt: nil, pinned: false) },
                            source: source, section: "albums", layout: .grid(layout),
@@ -51,8 +52,10 @@ struct JamAlbumGrid: View {
     } else if empty && footer.complete {
       slots["footer"] = AnyView(RemoteEmpty(title: "No Albums Yet", symbol: "square.stack",
                                           message: artist == nil ? "Albums tagged \(title) show up here." : ""))
-    } else {
+    } else if footer.failed || footer.loading || (albums.isEmpty && footer.more) {
       slots["footer"] = AnyView(footer)
+    } else {
+      slots["footer"] = AnyView(Color.clear.frame(height: 0))
     }
     return JamNativeList(content: content, slots: slots, onEnd: footer.loadMore)
   }
@@ -66,21 +69,22 @@ struct JamAlbumGrid: View {
       Text(title).font(.system(size: 34 * min(scale, 1.3), weight: .bold))
         .foregroundStyle(Color.jamText)
         .accessibilityAddTraits(.isHeader)
-        .frame(minHeight: 52)
+        .frame(minHeight: 48)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.horizontal, 22).padding(.bottom, 19)
+    .padding(.horizontal, 22).padding(.bottom, 23)
   }
 }
 
 struct JamGenrePage: View {
   let name: String
+  let expected: Int
   @EnvironmentObject private var client: JamClient
   @State private var picks: [AlbumSummary]?
   @State private var loadedRevision: Int?
 
   var body: some View {
-    JamAlbumGrid(title: name, recommended: picks ?? [], loadingRecommendations: picks == nil) {
+    JamAlbumGrid(title: name, expected: expected, recommended: picks ?? [], loadingRecommendations: picks == nil) {
       try await $0.genreAlbums(name, cursor: $1)
     }
     .task(id: client.libraryRevision) {

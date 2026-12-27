@@ -138,7 +138,7 @@ private struct JamPlaylistSheet: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var type
   @State private var query = ""
-  @State private var chosen: [String] = []
+  @State private var chosen: [(id: String, name: String)] = []
   @State private var step: Step?
   @State private var duplicates: JamPlaylistDuplicates?
   @State private var asking = false
@@ -164,7 +164,7 @@ private struct JamPlaylistSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button {
-            guard let id = chosen.first, client.canEditLibrary, step == nil else { return }
+            guard let id = chosen.first?.id, client.canEditLibrary, step == nil else { return }
             UISelectionFeedbackGenerator().selectionChanged()
             addedAny = false
             error = nil
@@ -214,12 +214,14 @@ private struct JamPlaylistSheet: View {
           .accessibilityElement(children: .combine)
         }
       }
-      if let error { Section { Text(error).font(.footnote).foregroundStyle(.red) } }
+      if let error {
+        Section { Text(error).font(.footnote).foregroundStyle(.red).listRowBackground(Color.clear) }
+      }
       if many {
         Section {
           TextField("Find a playlist", text: $query)
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .submitLabel(.search)
+            .accessibilityLabel("Find a playlist")
+            .submitLabel(.done)
         }
       }
       Section {
@@ -253,17 +255,17 @@ private struct JamPlaylistSheet: View {
     .scrollDismissesKeyboard(.interactively)
     .disabled(!client.canEditLibrary)
     .onChange(of: owned.map(\.id)) { _, ids in
-      if footer.complete, step == nil { chosen.removeAll { !ids.contains($0) } }
+      if footer.complete, step == nil { chosen.removeAll { !ids.contains($0.id) } }
     }
   }
 
   private func row(_ playlist: JamPlaylist) -> some View {
-    let selected = chosen.contains(playlist.id)
+    let selected = chosen.contains { $0.id == playlist.id }
     return Button {
       guard step == nil else { return }
       UISelectionFeedbackGenerator().selectionChanged()
-      if selected { chosen.removeAll { $0 == playlist.id } }
-      else { chosen.append(playlist.id) }
+      if selected { chosen.removeAll { $0.id == playlist.id } }
+      else { chosen.append((playlist.id, playlist.name)) }
     } label: {
       HStack(spacing: 12) {
         JamLibraryArt(item: .playlist(playlist.summary, playedAt: nil, pinned: false), size: 40)
@@ -272,7 +274,7 @@ private struct JamPlaylistSheet: View {
           Text(plural(playlist.trackCount, "song")).font(.subheadline).foregroundStyle(Color.jamMuted)
         }
         Spacer(minLength: 8)
-        if step != nil, chosen.first == playlist.id {
+        if step != nil, chosen.first?.id == playlist.id {
           ProgressView()
         } else if selected {
           Image(systemName: "checkmark").font(.system(size: 16)).foregroundStyle(Color.jamAccent)
@@ -282,6 +284,7 @@ private struct JamPlaylistSheet: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityLabel("\(playlist.name), \(plural(playlist.trackCount, "song"))")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
@@ -298,7 +301,7 @@ private struct JamPlaylistSheet: View {
   }
 
   private func append(anyway: Bool) {
-    if let id = chosen.first { step = .append(id, anyway: anyway) }
+    if let id = chosen.first?.id { step = .append(id, anyway: anyway) }
   }
 
   private func send(_ id: String, anyway: Bool) async {
@@ -309,7 +312,7 @@ private struct JamPlaylistSheet: View {
   }
 
   private func fail() {
-    error = "Couldn’t add to the playlist. Try again."
+    error = chosen.first.map { "Couldn’t add to “\($0.name)”. Try again." } ?? "Couldn’t add to the playlist. Try again."
     UIAccessibility.post(notification: .announcement, argument: error)
     step = nil
   }
@@ -318,7 +321,7 @@ private struct JamPlaylistSheet: View {
     addedAny = addedAny || added
     duplicates = nil
     if !chosen.isEmpty { chosen.removeFirst() }
-    step = chosen.first.map(Step.check)
+    step = chosen.first.map { .check($0.id) }
     if step == nil && addedAny { dismiss() }
   }
 }

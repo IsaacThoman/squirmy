@@ -422,6 +422,7 @@ struct JamHTTPTests {
       #expect(client.spokenConfirmation == "Moved to Next in queue")
       client.queue("suggestion", placement: .next)
       client.queue("later", placement: .last)
+      #expect(client.confirmation == nil && client.confirmationAction == nil && client.undoID != nil)
       let shown = try #require(client.live?.queue)
       #expect(shown.manual.prefix(4).map(\.id) == ["suggestion", "album", "first", "second"])
       #expect(shown.manual.count == 5 && shown.manual.last?.addedBy == "person")
@@ -460,6 +461,29 @@ struct JamHTTPTests {
       #expect(client.undoID != nil && client.undoID != removed)
       #expect(client.live?.queue?.manual.map(\.id) == ["c", "b"])
       try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 2 } }
+    }
+  }
+
+  @Test("Inline Undo restores the artist at once and a second tap cannot undo a newer menu-only edit")
+  func inlineUndo() async throws {
+    try await withGuest { client in
+      client.send(.clearQueue)
+      let original = try #require(client.undoID)
+      #expect(client.confirmationAction == "Undo")
+      client.undoConfirmation()
+      #expect(client.undoID == nil && client.confirmation == nil && client.spokenConfirmation == nil)
+      let track = TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
+      client.send(.enqueue(tracks: [.init(track: track)], placement: .last), songs: [track])
+      let newer = try #require(client.undoID)
+      #expect(client.confirmation == "Added to queue" && client.confirmationAction == nil && newer != original)
+      client.undoConfirmation()
+      #expect(client.undoID == newer)
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 4 } }
+      let commands = RoomProtocol.requests.withLock { $0 }.compactMap { $0.json["command"] as? [String: Any] }
+      #expect(commands.compactMap { $0["type"] as? String } == ["clearQueue", "undo", "enqueue", "pause"])
+      #expect(commands[1]["commandId"] as? String == original)
+      #expect(client.confirmation == "Added to queue" && client.undoID == newer)
     }
   }
 
@@ -754,6 +778,26 @@ struct JamHTTPTests {
     #expect(requests.allSatisfy { $0.method == "GET" && $0.guest == "guest" && $0.authorization == nil && !$0.query.contains("q=") })
   }
 
+  @Test("The playlist tab follows edits, reading the pins once and leaving Recently Played in server order")
+  func playlistOrder() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    var api = JamAPI(invite(), token: "guest", session: session)
+    api.supportsLibraryFilters = true
+    let first = try await api.library(.playlists, sort: .recent, cursor: nil)
+    #expect(first.items.map(\.id) == ["liked", "playlist:" + RoomProtocol.playlistID])
+    #expect(first.items.first?.pinned == true)
+    #expect(first.nextCursor == nil)
+    let more = try await api.library(.playlists, sort: .recent, cursor: "later")
+    #expect(more.items.map(\.id) == ["playlist:" + RoomProtocol.playlistID])
+    _ = try await api.library(.playlists, sort: .played, cursor: nil)
+    let requests = RoomProtocol.requests.withLock { $0 }
+    #expect(requests.count == 4)
+    #expect(requests.prefix(2).contains { $0.path.hasSuffix("/library/items") && $0.query.contains("kind=playlist") })
+    #expect(requests.dropFirst(2).first?.query.contains("cursor=later") == true)
+    #expect(requests.last?.path.hasSuffix("/library/items") == true && requests.last?.query.contains("sort=played") == true)
+  }
+
   @Test("Library pages, pins, hearts and playlist edits use only the guest routes and preserve duplicate songs")
   func library() async throws {
     let session = RoomProtocol.session()
@@ -770,21 +814,21 @@ struct JamHTTPTests {
     let playlist = try await api.playlist(RoomProtocol.playlistID)
     let rows = try #require(playlist.items)
     var draft = JamPlaylistDraft(rows)
-    draft.move(RoomProtocol.itemID, after: RoomProtocol.otherID)
-    let move = try #require(draft.moves.first)
+    let dropped = draft.move(RoomProtocol.itemID, after: RoomProtocol.otherID)
+    let move = try #require(dropped)
     #expect(move.itemId == RoomProtocol.itemID && move.toIndex == 1)
     #expect(move.anchor.itemId == RoomProtocol.otherID && move.anchor.side == "after")
     #expect(draft.rows.first?.itemId == RoomProtocol.otherID)
     draft.move(RoomProtocol.itemID, after: nil)
-    #expect(draft.moves.isEmpty)
-    draft.move(RoomProtocol.otherID, after: nil)
-    let back = try #require(draft.moves.first)
+    #expect(draft.restores.isEmpty)
+    let reversed = draft.move(RoomProtocol.otherID, after: nil)
+    let back = try #require(reversed)
     #expect(back.anchor.itemId == RoomProtocol.itemID && back.anchor.side == "before")
     draft.move(RoomProtocol.otherID, after: nil)
     draft.move(RoomProtocol.itemID, after: RoomProtocol.itemID)
     draft.move(RoomProtocol.itemID, after: "gone")
     draft.move("gone", after: RoomProtocol.itemID)
-    #expect(draft.moves.count == 1)
+    #expect(draft.restores.count == 1)
     #expect(rows.first?.itemId == RoomProtocol.itemID)
     let tracks = try await api.songs(liked: true, cursor: nil)
     let song = try #require(tracks.items.first)

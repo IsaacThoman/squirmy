@@ -70,8 +70,7 @@ struct JamSimilarSongs: View {
   private func column(_ selection: JamSelection, indices: [Int], width: CGFloat) -> some View {
     var list = JamListContent()
     list.bottomPadding = 0
-    list.addSongs(selection, source: source, indices: indices, inset: 0, insetTrailing: 0, separatorTrailing: 16,
-                  onSelect: { _ in UISelectionFeedbackGenerator().selectionChanged() })
+    list.addSongs(selection, source: source, indices: indices, inset: 0, insetTrailing: 0, separatorTrailing: 16)
     // A sideways drag always pages the rail. The long-press menu retains
     // Play Next and Add to Queue.
     list.swipes = [:]

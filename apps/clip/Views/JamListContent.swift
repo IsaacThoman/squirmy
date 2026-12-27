@@ -12,22 +12,28 @@ struct JamListContent {
   var bottomPadding = 24.0
   var swipes: [String: SwipeSpec] = [:]
   var fullSwipe: [String] = []
+  /// A slow search fades the old rows but leaves the scroll view available
+  /// for panning and the system's drag-to-dismiss keyboard gesture.
+  var rowsEnabled = true
   var action: (String, String, String?) -> Void = { _, _, _ in }
   var menu: (String, String) -> [MenuEntry] = { _, _ in [] }
   private var songs: [JamSongSection] = []
-  private var tiles: [String: JamTile] = [:]
+  private var collections: [JamTileSection] = []
   private var titles: [String: () -> Void] = [:]
 
   var snapshot: ListSnapshot {
     ListSnapshot(sections: sections, home: home, snapsToHome: snapsToHome, bottomPadding: bottomPadding,
-                 swipes: swipes, fullSwipe: fullSwipe)
+                 swipes: rowsEnabled ? swipes : [:], fullSwipe: rowsEnabled ? fullSwipe : [])
   }
 
-  var hasWindowedRows: Bool { windowedItems != nil || songs.contains { $0.ids.count > 100 } }
+  var hasWindowedRows: Bool {
+    windowedItems != nil || songs.contains { $0.ids.count > 100 } || collections.contains { $0.windowed }
+  }
 
   func visibleItems(_ ranges: [String: [Int]]) -> [String: ItemContent] {
     var result = items
     if let windowedItems { result.merge(windowedItems(ranges)) { _, row in row } }
+    for group in collections { group.draw(ranges[group.id], enabled: rowsEnabled, into: &result) }
     for group in songs {
       let window = group.ids.count <= 100 ? group.ids.indices : JamBrowseLayout.window(ranges[group.section], count: group.ids.count)
       for position in window { result[group.ids[position]] = group.row(position).item }
@@ -42,19 +48,28 @@ struct JamListContent {
     return nil
   }
 
+  private func tile(_ id: String) -> JamTile? {
+    for group in collections {
+      if let tile = group.tile(id) { return tile }
+    }
+    return nil
+  }
+
   func entries(_ item: String, _ name: String) -> [MenuEntry] {
-    tiles[item]?.entries ?? song(item)?.entries ?? menu(item, name)
+    guard rowsEnabled else { return [] }
+    return tile(item)?.entries ?? song(item)?.entries ?? menu(item, name)
   }
 
   func perform(_ type: String, _ item: String, _ id: String?, zoom: JamPageZoom? = nil) {
+    guard rowsEnabled else { return }
     switch type {
-    case "pressIn": if let id { tiles[id]?.perform("pressIn") }
-    case "open": if let id { tiles[id]?.perform("open", zoom: zoom) }
+    case "pressIn": if let id { tile(id)?.perform("pressIn") }
+    case "open": if let id { tile(id)?.perform("open", zoom: zoom) }
     case "action":
       if let title = titles[item] { title() } else { action(type, item, id) }
     default:
       let command = id ?? type
-      if let tile = tiles[item] { tile.perform(command) }
+      if let tile = tile(item) { tile.perform(command) }
       else if let row = song(item) { row.perform(command) }
       else { action(type, item, id) }
     }
@@ -74,12 +89,14 @@ struct JamListContent {
                          inset: Double = 8, insetTrailing: Double = 8, separatorTrailing: Double? = nil,
                          reorder: Bool = false, remove: ((Int) -> Void)? = nil,
                          extraActions: ((Int) -> [MenuEntry])? = nil, onExtraAction: ((Int, String) -> Void)? = nil,
-                         mixed: Bool = false, onSelect: ((Int) -> Void)? = nil, queued: Bool = false) {
+                         mixed: Bool = false, onSelect: ((Int) -> Void)? = nil, queued: Bool = false,
+                         remaining: JamSongPages? = nil) {
     let indices = indices ?? Array(selection.tracks.indices)
     let keys = ids ?? indices.map { "\(section)|\(selection.tracks[$0].id):\($0)" }
     let group = JamSongSection(source: source, selection: selection, section: section, indices: indices, ids: keys,
                                numbers: numbers, albumCredit: albumCredit, mixed: mixed, remove: remove,
-                               extraActions: extraActions, onExtraAction: onExtraAction, onSelect: onSelect, queued: queued)
+                               extraActions: extraActions, onExtraAction: onExtraAction, onSelect: onSelect, queued: queued,
+                               remaining: remaining)
     songs.append(group)
     addSection(section, items: keys, slot: slot, kind: "song", inset: inset, insetTrailing: insetTrailing,
                separatorTrailing: separatorTrailing, reorder: reorder)
@@ -101,12 +118,12 @@ struct JamListContent {
   /// column uses the regular song cells and points into the full selection.
   mutating func addShortSongs(_ selection: JamSelection, source: JamListSource, width: CGFloat,
                               slots: inout [String: AnyView], section: String = "songs", indices: [Int]? = nil,
-                              entryIDs: [String]? = nil, separatorTrailing: Double? = nil) {
+                              entryIDs: [String]? = nil, separatorTrailing: Double? = nil, remaining: JamSongPages? = nil) {
     let indices = indices ?? Array(selection.tracks.indices)
     let ranges = JamBrowseLayout.songColumns(width: width, count: indices.count, accessibility: source.type.isAccessibilitySize)
     guard ranges.count > 1 else {
       addSongs(selection, source: source, section: section, indices: indices, ids: entryIDs,
-               separatorTrailing: separatorTrailing, queued: entryIDs != nil)
+               separatorTrailing: separatorTrailing, queued: entryIDs != nil, remaining: remaining)
       return
     }
     let gap: CGFloat = 24
@@ -119,7 +136,7 @@ struct JamListContent {
       column.bottomPadding = 0
       column.addSongs(selection, source: source, section: section, indices: Array(indices[range]),
                       ids: entryIDs.map { Array($0[range]) }, inset: 0, insetTrailing: 0, separatorTrailing: 16,
-                      queued: entryIDs != nil)
+                      queued: entryIDs != nil, remaining: remaining)
       // Give the outer list an exact height on its first layout, including
       // titles long enough to wrap and the current Dynamic Type setting.
       let height = column.visibleItems([:]).values.reduce(CGFloat.zero) {
@@ -173,16 +190,82 @@ struct JamListContent {
   mutating func addCollections(_ collections: [LibraryItem], source: JamListSource, section: String,
                                slot: String? = nil, layout: JamTileLayout, canPin: Bool = false,
                                excludingArtist: String? = nil, onSelect: ((Int) -> Void)? = nil,
-                               subtitle: (LibraryItem) -> String = { $0.jamByline }) {
+                               subtitle: @escaping (LibraryItem) -> String = { $0.jamByline }) {
+    let group = JamTileSection(id: section, items: collections, layout: layout, source: source, canPin: canPin,
+                               excludingArtist: excludingArtist, onSelect: onSelect, subtitle: subtitle)
+    self.collections.append(group)
+    switch layout {
+    case .rows: addSection(section, items: group.rows, slot: slot, kind: "collection")
+    case .rail: addSection(section, items: group.rows, slot: slot, kind: "rail", inset: 0)
+    case .grid: addSection(section, items: group.rows, slot: slot, kind: "tiles")
+    }
+  }
+}
+
+/// Preserve the complete snapshot and event targets, but prepare the same
+/// window of rows as LibraryList.ios. Scrolling reuses overlapping rows.
+/// A new model (a pin, sort, edit permission or size change) starts fresh.
+@MainActor private final class JamTileSection {
+  let id: String
+  let rows: [String]
+  let windowed: Bool
+  private let order: JamCollectionOrder
+  private let columns: Int
+  private let layout: JamTileLayout
+  private let source: JamListSource
+  private let subtitle: (LibraryItem) -> String
+  private let makeTile: (Int) -> JamTile
+  private var drawn: [Int: ItemContent] = [:]
+
+  init(id: String, items: [LibraryItem], layout: JamTileLayout, source: JamListSource, canPin: Bool,
+       excludingArtist: String?, onSelect: ((Int) -> Void)?, subtitle: @escaping (LibraryItem) -> String) {
+    self.id = id
+    self.layout = layout
+    self.source = source
+    self.subtitle = subtitle
+    makeTile = { index in
+      JamTile(source: source, item: items[index], canPin: canPin, excludingArtist: excludingArtist,
+              onSelect: onSelect.map { select in { select(index) } })
+    }
+    let order = JamCollectionOrder(items, section: id)
+    self.order = order
+    switch layout {
+    case .rows:
+      rows = order.keys
+      columns = 1
+    case .rail:
+      rows = ["rail|\(id)"]
+      columns = max(1, order.keys.count)
+    case .grid(let grid, _):
+      rows = stride(from: 0, to: order.keys.count, by: grid.columns).map { "tiles|\(id)|\($0)" }
+      columns = grid.columns
+    }
+    windowed = rows.count > JamCollectionOrder.window(nil, rows: rows.count, columns: columns).count
+  }
+
+  func tile(_ key: String) -> JamTile? {
+    order.positions[key].map(makeTile)
+  }
+
+  func draw(_ range: [Int]?, enabled: Bool, into items: inout [String: ItemContent]) {
+    let visible = windowed ? JamCollectionOrder.window(range, rows: rows.count, columns: columns) : rows.indices
+    var next = [Int: ItemContent]()
+    next.reserveCapacity(visible.count)
+    for row in visible {
+      var content = drawn[row] ?? drawRow(row)
+      next[row] = content
+      if !enabled { content.browse?.row?.disabled = true }
+      items[rows[row]] = content
+    }
+    drawn = next
+  }
+
+  private func drawRow(_ row: Int) -> ItemContent {
     let side = layout.side
-    var specs: [TileSpec] = []
-    for (index, item) in collections.enumerated() {
-      let id = "\(section)|\(item.id)"
-      // Keep the first target if a result occurs twice in the same section.
-      guard tiles[id] == nil else { continue }
-      let tile = JamTile(source: source, item: item, canPin: canPin, excludingArtist: excludingArtist,
-                         onSelect: onSelect.map { select in { select(index) } })
-      tiles[id] = tile
+    let start = row * columns
+    let specs = order.keys[start...].prefix(columns).compactMap { key -> TileSpec? in
+      guard let tile = tile(key) else { return nil }
+      let item = tile.item
       let detail = subtitle(item)
       var label = [item.jamTitle, detail].filter { !$0.isEmpty }.joined(separator: ", ")
       if item.pinned { label += ", Pinned" }
@@ -190,31 +273,18 @@ struct JamListContent {
       // As in native/browseList.plainTile, a circle already denotes an artist.
       // Keep the kind for pinned items, mixed search rows and VoiceOver.
       let plain = art.round == true && !item.pinned && detail == "Artist" && source.openedFromSearch == nil
-      specs.append(TileSpec(id: id, title: item.jamTitle, subtitle: plain ? "" : detail, cover: art,
-                            dim: item.jamDim, pinned: item.pinned, menu: tile.hasMenu, zoom: true,
-                            label: label, menuLabel: "More options for \(item.jamTitle)"))
+      return TileSpec(id: key, title: item.jamTitle, subtitle: plain ? "" : detail, cover: art,
+                      dim: item.jamDim, pinned: item.pinned, menu: tile.hasMenu, zoom: true,
+                      label: label, menuLabel: "More options for \(item.jamTitle)")
     }
     switch layout {
     case .rows:
-      for spec in specs {
-        items[spec.id] = ItemContent(kind: "collection", browse: BrowseContent(size: side, row: spec))
-      }
-      addSection(section, items: specs.map(\.id), slot: slot, kind: "collection")
+      return ItemContent(kind: "collection", browse: BrowseContent(size: side, row: specs.first))
     case .rail:
-      let id = "rail|\(section)"
-      items[id] = ItemContent(kind: "rail", browse: BrowseContent(tiles: specs, size: side))
-      addSection(section, items: [id], slot: slot, kind: "rail", inset: 0)
+      return ItemContent(kind: "rail", browse: BrowseContent(tiles: specs, size: side))
     case .grid(let grid, let compact):
-      var rows: [String] = []
-      for start in stride(from: 0, to: specs.count, by: grid.columns) {
-        let id = "tiles|\(section)|\(start)"
-        let tiles = Array(specs[start...].prefix(grid.columns))
-        // Unspecified top uses the normal row gap beneath the first shelf.
-        let browse = BrowseContent(tiles: tiles, size: side, top: compact && start == 0 ? 4 : nil, compact: compact, gap: grid.gap)
-        items[id] = ItemContent(kind: "tiles", browse: browse)
-        rows.append(id)
-      }
-      addSection(section, items: rows, slot: slot, kind: "tiles")
+      let browse = BrowseContent(tiles: specs, size: side, top: compact && row == 0 ? 4 : nil, compact: compact, gap: grid.gap)
+      return ItemContent(kind: "tiles", browse: browse)
     }
   }
 }

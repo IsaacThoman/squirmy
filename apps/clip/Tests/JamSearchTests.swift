@@ -15,6 +15,30 @@ struct JamSearchTests {
     return try JSONDecoder().decode(JamResults.self, from: JSONEncoder().encode(response))
   }
 
+  @Test("Backspacing and switching scopes reuse only matching, current Search answers")
+  func recentAnswers() throws {
+    let now = ContinuousClock.now
+    var cache = JamBrowseCache<JamQuery, JamSearchPage>()
+    var songs = page()
+    songs.received(try result(Array(1...30)), at: 0)
+    cache.store(songs, for: songs.query, revision: 3, now: now)
+    let filtered = JamQuery(text: "blue", scope: .track, filter: JamFilter(quality: "lossless"))
+    #expect(cache.value(for: filtered, revision: 3, now: now) == nil)
+    #expect(cache.value(for: page(.album).query, revision: 3, now: now) == nil)
+    #expect(cache.value(for: songs.query, revision: 4, now: now) == nil)
+    #expect(cache.value(for: songs.query, revision: 3, now: now + .seconds(60)) == nil)
+    let first = try #require(cache.value(for: songs.query, revision: 3, now: now + .seconds(59)))
+    #expect(first.items == songs.items && first.next == 30)
+    songs.received(try result([31]), at: 30)
+    cache.store(songs, for: songs.query, revision: 3, now: now)
+    #expect(cache.value(for: songs.query, revision: 3, now: now)?.items.last?.id == "track:31")
+    for count in 1...6 {
+      let query = JamQuery(text: "blue \(count)", scope: .all, filter: JamFilter())
+      cache.store(JamSearchPage(query: query, revision: 3), for: query, revision: 3, now: now)
+    }
+    #expect(cache.value(for: songs.query, revision: 3, now: now) == nil)
+  }
+
   @Test("Browse by Genre shows the six largest genres and resolves ties by name")
   func genreOrder() {
     let library = ["Folk", "Alternative", "Jazz", "Indie", "Pop", "Classical", "Electronic", "Rock"]
@@ -50,19 +74,130 @@ struct JamSearchTests {
   @Test("a fast playlist match stays under the user's finger when the catalog arrives")
   func mixed() throws {
     let song = JamResult.track(.init(id: "song", title: "Evening", artistCredit: "Mira Vale"))
-    let lists = (1...7).map { index in
-      JamResult.collection(.playlist(.init(id: "list-\(index)", name: "Evening \(index)"), playedAt: nil, pinned: false))
-    }
-    let first = JamSearchPreview.mixed([], collections: lists, previous: nil, query: "eve", revision: 1, pending: true)
+    let library = JamSearchLibrary(revision: 1, items: (1...7).map { index in
+      .playlist(.init(id: "list-\(index)", name: "Evening \(index)"), playedAt: nil, pinned: false)
+    })
+    let lists = library.items.map(JamResult.collection)
+    let first = JamSearchPreview.mixed([], scores: [:], library: library, previous: nil, query: "eve", revision: 1, pending: true)
     #expect(first == Array(lists.prefix(5)))
     let previous = JamSearchPreview(text: "eve", scope: .catalog(.all), items: first, revision: 1)
     func mixed(_ query: String, revision: Int = 1, pending: Bool = false) -> [JamResult] {
-      JamSearchPreview.mixed([song], collections: lists, previous: previous, query: query, revision: revision, pending: pending)
+      JamSearchPreview.mixed([song], scores: [song.id: 0.88], library: library, previous: previous,
+                             query: query, revision: revision, pending: pending)
     }
     #expect(mixed("eve", pending: true) == first)
     #expect(mixed("eve") == first + [song] + lists.suffix(2))
     #expect(mixed("evening") == [song] + lists)
-    #expect(mixed("eve", revision: 2) == [song] + lists)
+    #expect(mixed("eve", revision: 2) == [song])
+  }
+
+  @Test("later-word playlists wait for the catalog and share its weighted ranking")
+  func blue() throws {
+    let library = JamSearchLibrary(revision: 3, items: [
+      .playlist(.init(id: "song", name: "Similar to Blue in the Dark · 24"), playedAt: nil, pinned: false),
+      .playlist(.init(id: "album", name: "Similar to Blue Hour"), playedAt: nil, pinned: false),
+      .playlist(.init(id: "unrelated", name: "JetBlue"), playedAt: nil, pinned: false),
+    ])
+    let json = #"""
+      {
+        "library": {
+          "artists": [], "albums": [{"id":"a","title":"Blue Hour","artists":[]}],
+          "tracks": [{"id":"t","title":"Blue in the Dark","artists":[],"availability":"server"},
+                     {"id":"u","title":"Blue Sky","artists":[],"availability":"none"}],
+          "ranked": [{"id":"a","type":"album","score":0.62},{"id":"t","type":"track","score":0.61},
+                     {"id":"u","type":"track","score":0.65}]
+        },
+        "catalogStatus": "ready"
+      }
+      """#
+    var found = page(.all)
+    func rows(_ answer: JamSearchPage, pending: Bool) -> [String] {
+      JamSearchPreview.mixed(answer.items, scores: answer.scores, library: library, previous: nil,
+                             query: "blue", revision: 3, pending: pending).map(\.id)
+    }
+    #expect(rows(found, pending: true).isEmpty)
+    found.received(try JSONDecoder().decode(JamResults.self, from: Data(json.utf8)), at: 0)
+    #expect(rows(found, pending: false) == ["album:a", "track:t", "playlist:song", "playlist:album", "track:u"])
+    #expect(library.matches("blue", scope: .playlists).map(\.id) == ["playlist:song", "playlist:album"])
+  }
+
+  @Test("the same normalized name comparison ranks exact, article, compact, prefix and later words")
+  func collectionScores() {
+    let names = ["Songs by Rock & Roll", "Rock & Rollers", "Rock & Roll Songs", "The Röck & Roll", "Rockandroll", "Rock and Roll"]
+    let library = JamSearchLibrary(revision: 1, items: names.enumerated().map { index, name in
+      .playlist(.init(id: String(index), name: name), playedAt: nil, pinned: false)
+    })
+    let ids = library.matches("ROCK & roll", scope: .playlists).map(\.id)
+    #expect(ids == [5, 3, 4, 2, 1, 0].map { "playlist:\($0)" })
+    let song = JamResult.track(.init(id: "song", title: "Rock and Roll Song", artistCredit: "Mira Vale"))
+    let rows = JamSearchPreview.mixed([song], scores: [song.id: 0.76], library: library, previous: nil,
+                                     query: "rock and roll", revision: 1, pending: true)
+    #expect(rows.map(\.id) == ["playlist:5", "track:song", "playlist:3", "playlist:4", "playlist:2"])
+    #expect(JamSearchKey.normalized("Café’s '80s — R&B") == "cafes 80s r and b")
+  }
+
+  @Test("a single scalar keeps the landing page and symbol-only queries never match every playlist")
+  func shortQueries() {
+    for input in ["", "b", "日", "🎵", "!"] { #expect(!JamSearchKey.active(input)) }
+    for input in ["b!", "!!!", "🎵🎵", "日本", "e\u{301}"] { #expect(JamSearchKey.active(input)) }
+    let index = JamSearchLibrary(revision: 1, items: [
+      .playlist(.init(id: "blue", name: "Blue"), playedAt: nil, pinned: false),
+    ])
+    #expect(index.matches("b", scope: .playlists).isEmpty)
+    #expect(index.matches("b!", scope: .catalog(.all)).isEmpty)
+    #expect(index.matches("b!", scope: .playlists).map(\.id) == ["playlist:blue"])
+    #expect(index.matches("!!!", scope: .catalog(.all)).isEmpty)
+    #expect(index.matches("!!!", scope: .playlists).isEmpty)
+  }
+
+  @Test("Everything limits each kind after ranking and dedicated scopes keep all results")
+  func mixedLimits() {
+    let lists: [LibraryItem] = (0..<25).map {
+      .playlist(.init(id: "list-\($0)", name: "Similar to Blue \($0)"), playedAt: nil, pinned: false)
+    }
+    let exact = LibraryItem.playlist(.init(id: "exact", name: "Blue"), playedAt: nil, pinned: false)
+    let mixes: [LibraryItem] = (0..<12).map {
+      .mix(.init(id: "mix-\($0)", name: "Blue Mix \($0)"), playedAt: nil, pinned: false)
+    }
+    let index = JamSearchLibrary(revision: 1, items: lists + [exact] + mixes)
+    let results = index.matches("blue", scope: .catalog(.all))
+    #expect(results.first == .collection(exact))
+    #expect(results.count == 28)
+    #expect(results.filter { $0.id.hasPrefix("mix:") }.count == 8)
+    #expect(index.matches("blue", scope: .playlists).count == 26)
+    #expect(index.matches("blue", scope: .mixes).count == 12)
+  }
+
+  @Test("a late refresh keeps a visible row in place and replaces its old title and contents")
+  func refreshedOrder() {
+    let old = JamResult.collection(.playlist(.init(id: "list", name: "Blue"), playedAt: nil, pinned: false))
+    let deleted = JamResult.collection(.playlist(.init(id: "old", name: "Blues"), playedAt: nil, pinned: false))
+    let new = LibraryItem.playlist(.init(id: "list", name: "Blue Sky", trackCount: 2), playedAt: nil, pinned: false)
+    let index = JamSearchLibrary(revision: 2, items: [new])
+    let song = JamResult.track(.init(id: "song", title: "Blue", artistCredit: "Mira Vale"))
+    func refreshed(_ previous: JamSearchPreview) -> [JamResult] {
+      JamSearchPreview.mixed([song], scores: [song.id: 0.95], library: index, previous: previous,
+                             query: "blue", revision: 2, pending: false)
+    }
+    let shown = JamSearchPreview(text: "blue", scope: .catalog(.all), items: [deleted, old], revision: 2)
+    #expect(refreshed(shown) == [.collection(new), song])
+    let stale = JamSearchPreview(text: "blue", scope: .catalog(.all), items: [deleted, old], revision: 1)
+    #expect(refreshed(stale) == [song, .collection(new)])
+  }
+
+  @Test("the same release and recording from two providers only appear once")
+  func deduplicate() throws {
+    let album = AlbumSummary(id: "a", title: "La Mer", artistCredit: "Céline", year: 2023)
+    let duplicate = AlbumSummary(id: "b", title: "La Mer!", artistCredit: "Celine", year: 2023)
+    var other = duplicate
+    other.id = "c"
+    other.year = 2024
+    let song = TrackSummary(id: "t", title: "La Mer", artistCredit: "Céline", durationMs: 182_000)
+    let copy = TrackSummary(id: "u", title: "La Mer", artistCredit: "Celine", durationMs: 181_900)
+    let response = SearchResponse(library: SearchResults(albums: [album], tracks: [song]),
+                                  catalog: SearchResults(albums: [duplicate, other], tracks: [copy]))
+    let answer = try JSONDecoder().decode(JamResults.self, from: JSONEncoder().encode(response))
+    #expect(answer.items.map(\.id) == ["track:t", "album:a", "album:c"])
   }
 
   @Test("a failed next page retries the same offset and overlapping pages never repeat a song")
@@ -121,5 +256,10 @@ struct JamSearchTests {
     #expect(mixed.rows(for: "Other", scope: .catalog(.all), revision: 1) == [list, song, mix])
     #expect(mixed.rows(for: "Blue", scope: .catalog(.all), revision: 2) == [song])
     #expect(mixed.rows(for: "Blue", scope: .mixes, revision: 2).isEmpty)
+    #expect(mixed.rows(for: "Blü", scope: .catalog(.track), revision: 1) == [song])
+    #expect(mixed.rows(for: "Blue", scope: .catalog(.all), revision: 1, shared: false) == [song])
+    #expect(mixed.rows(for: "Blue", scope: .catalog(.all), revision: 1, filter: JamFilter(decade: 1990)).isEmpty)
+    #expect(mixed.rows(for: "B", scope: .catalog(.all), revision: 1).isEmpty)
+    #expect(mixed.rows(for: "!!!", scope: .catalog(.track), revision: 1).isEmpty)
   }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 extension EnvironmentValues {
   @Entry var jamPageLayout: JamPageLayout? = nil
+  @Entry var jamBackLabel = "Back"
 }
 
 /// Keep the buttons outside the scrolling list. A hit in the space between
@@ -9,7 +10,7 @@ extension EnvironmentValues {
 private struct JamPageChrome<Actions: View>: ViewModifier {
   var banner: Bool
   var grid: Bool
-  var backLabel: String
+  @Environment(\.jamBackLabel) private var backLabel
   let cancel: (() -> Void)?
   var disabled: Bool
   @ViewBuilder let actions: () -> Actions
@@ -71,9 +72,9 @@ private struct JamPageChrome<Actions: View>: ViewModifier {
 }
 
 extension View {
-  func jamPageChrome<Actions: View>(banner: Bool = false, grid: Bool = false, backLabel: String = "Back", cancel: (() -> Void)? = nil,
+  func jamPageChrome<Actions: View>(banner: Bool = false, grid: Bool = false, cancel: (() -> Void)? = nil,
                                      disabled: Bool = false, @ViewBuilder actions: @escaping () -> Actions) -> some View {
-    modifier(JamPageChrome(banner: banner, grid: grid, backLabel: backLabel, cancel: cancel, disabled: disabled, actions: actions))
+    modifier(JamPageChrome(banner: banner, grid: grid, cancel: cancel, disabled: disabled, actions: actions))
   }
 }
 

@@ -28,6 +28,54 @@ enum JamScope: String, CaseIterable, Identifiable {
   }
 }
 
+/// The phone checks the raw, trimmed input before leaving the landing page.
+/// Its local index then compares normalized names, as in client-core/search.ts.
+struct JamSearchKey {
+  let key: String
+  private let bare: String
+  private let compact: String
+
+  static func active(_ text: String) -> Bool { text.unicodeScalars.count >= 2 }
+
+  static func normalized(_ text: String) -> String {
+    var result = ""
+    for scalar in text.decomposedStringWithCompatibilityMapping.unicodeScalars {
+      if CharacterSet.nonBaseCharacters.contains(scalar) || scalar == "'" || scalar == "’" || scalar == "`" { continue }
+      if CharacterSet.alphanumerics.contains(scalar) {
+        result.unicodeScalars.append(scalar)
+      } else {
+        if !result.isEmpty, result.last != " " { result.append(" ") }
+        if scalar == "&" { result.append("and ") }
+      }
+    }
+    if result.last == " " { result.removeLast() }
+    return result.lowercased()
+  }
+
+  init(_ text: String) {
+    let key = Self.normalized(text)
+    self.key = key
+    let article = ["the ", "an ", "a "].first { key.hasPrefix($0) }
+    bare = article.map { String(key.dropFirst($0.count)) } ?? key
+    compact = key.replacingOccurrences(of: " ", with: "")
+  }
+
+  /// client-core's playlistScore, on the same 0…1 scale as ranked songs.
+  /// The Clip only has collections locally. A later word alone must wait
+  /// for competing songs and albums before it takes a permanent first slot.
+  func score(for query: Self, pending: Bool) -> Double {
+    guard !query.key.isEmpty, !key.isEmpty else { return 0 }
+    let match: Double
+    if key == query.key { match = 1 }
+    else if bare == query.bare || compact == query.compact { match = 0.97 }
+    else if key.hasPrefix(query.key + " ") { match = 0.8 }
+    else if key.hasPrefix(query.key) || bare.hasPrefix(query.bare) { match = 0.7 }
+    else if !pending, key.contains(" " + query.key) { match = 0.6 }
+    else { return 0 }
+    return match * 0.775
+  }
+}
+
 enum JamResult: Identifiable, Sendable, Hashable {
   case track(TrackSummary, String? = nil)
   case album(AlbumSummary)
@@ -68,6 +116,20 @@ enum JamResult: Identifiable, Sendable, Hashable {
     case .track(let song, _): song.playableInJam ? 1 : 0.7
     case .album(let album): album.availability == .none ? 0.7 : 1
     case .artist, .collection: 1
+    }
+  }
+
+  /// The server and provider can return different IDs for one release
+  /// or recording. Keep the library's copy, as mergeSearch.append does.
+  var searchIdentity: String? {
+    let key = JamSearchKey.normalized
+    switch self {
+    case .album(let album):
+      return "album|\(key(album.title))|\(key(album.artistCredit))|\(album.type.rawValue)|\(album.year.map(String.init) ?? "")"
+    case .track(let track, _):
+      let duration = Int((Double(track.durationMs) / 5000).rounded())
+      return "track|\(key(track.title))|\(key(track.artistCredit))|\(key(track.album?.title ?? ""))|\(duration)"
+    case .artist, .collection: return nil
     }
   }
 }
@@ -167,6 +229,7 @@ struct JamResults: Decodable, Sendable {
   private enum Keys: CodingKey { case library, lyrics, credits }
 
   let items: [JamResult]
+  let scores: [String: Double]
   let status: CatalogStatus
   /// Count before deduplication. A whole page can overlap the preceding one.
   let pageCount: Int
@@ -181,6 +244,7 @@ struct JamResults: Decodable, Sendable {
     var order: [String: Int] = [:]
     var results: [JamResult] = []
     var seen: Set<String> = []
+    var identities: Set<String> = []
     var count = 0
     for part in parts {
       for hit in part.ranked {
@@ -189,7 +253,11 @@ struct JamResults: Decodable, Sendable {
         scores[key] = max(scores[key] ?? 0, hit.score)
       }
       let rows = part.tracks.map { JamResult.track($0) } + part.albums.map(JamResult.album) + part.artists.map(JamResult.artist)
-      results += rows.filter { seen.insert($0.id).inserted }
+      for row in rows where !seen.contains(row.id) {
+        if let identity = row.searchIdentity, !identities.insert(identity).inserted { continue }
+        seen.insert(row.id)
+        results.append(row)
+      }
       count = max(count, part.tracks.count, part.albums.count, part.artists.count)
     }
     for key in [Keys.lyrics, .credits] {
@@ -201,9 +269,13 @@ struct JamResults: Decodable, Sendable {
         if seen.insert(item.id).inserted { results.append(item) }
       }
     }
+    for item in results where item.relevanceWeight != 1 {
+      scores[item.id]? *= item.relevanceWeight
+    }
+    self.scores = scores
     items = results.sorted { lhs, rhs in
-      let a = (scores[lhs.id] ?? 0) * lhs.relevanceWeight
-      let b = (scores[rhs.id] ?? 0) * rhs.relevanceWeight
+      let a = scores[lhs.id] ?? 0
+      let b = scores[rhs.id] ?? 0
       return a == b ? (order[lhs.id] ?? Int.max) < (order[rhs.id] ?? Int.max) : a > b
     }
     pageCount = count
@@ -231,7 +303,8 @@ struct JamQuery: Hashable, Sendable {
   let scope: JamScope
   let filter: JamFilter
 
-  var limit: Int { scope == .all ? 20 : 30 }
+  static let mixedLimit = 20
+  var limit: Int { scope == .all ? Self.mixedLimit : 30 }
 }
 
 /// Keep what the guest has already seen under their finger. Use the new
@@ -253,6 +326,7 @@ struct JamSearchPage {
   let query: JamQuery
   let revision: Int
   var items: [JamResult] = []
+  private(set) var scores: [String: Double] = [:]
   var failure: Failure?
   private(set) var offset = 0
   private(set) var next: Int?
@@ -278,6 +352,7 @@ struct JamSearchPage {
 
   mutating func received(_ answer: JamResults, at offset: Int) {
     begin(at: offset)
+    if query.scope == .all { scores = answer.scores }
     let prior = items.prefix(start)
     var seen = Set(prior.map(\.id))
     let page = answer.items.filter { seen.insert($0.id).inserted }
@@ -297,23 +372,34 @@ struct JamSearchPreview: Equatable {
   let scope: JamSearchScope
   let items: [JamResult]
   let revision: Int
+  var filter = JamFilter()
 
   /// Shared playlists and mixes can answer before the catalog. Both use
   /// one fast batch so that neither can displace a result already in view.
-  static func mixed(_ catalog: [JamResult], collections: [JamResult], previous: Self?,
+  static func mixed(_ catalog: [JamResult], scores: [String: Double], library: JamSearchLibrary?, previous: Self?,
                     query: String, revision: Int, pending: Bool) -> [JamResult] {
+    guard let library, library.revision == revision else { return catalog }
+    let collections = library.scored(query, scope: .catalog(.all), pending: pending)
     guard !collections.isEmpty else { return catalog }
     let current = previous?.scope == .catalog(.all) && previous?.text == query && previous?.revision == revision
+      && previous?.filter.collectionOnly == false
     let shown = current ? previous?.items ?? [] : []
-    return progressiveOrder(catalog + collections, after: shown[...], pending: pending)
+    // Older hosts may omit ranking. Keep their catalog order ahead of local
+    // matches. Credit-only results on ranked hosts follow the scored rows.
+    let ranked = catalog.map { (item: $0, score: scores[$0.id] ?? (scores.isEmpty ? 1 : 0)) }
+    let rows = (ranked + collections).sorted { $0.score > $1.score }.map(\.item)
+    return progressiveOrder(rows, after: shown[...], pending: pending)
   }
 
-  func rows(for query: String, scope next: JamSearchScope, revision: Int) -> [JamResult] {
-    let current = revision == self.revision ? items : items.filter { !$0.needsSummary }
+  func rows(for query: String, scope next: JamSearchScope, revision: Int,
+            filter: JamFilter = JamFilter(), shared: Bool = true) -> [JamResult] {
+    guard filter == self.filter, JamSearchKey.active(query) else { return [] }
+    let includeCollections = shared && next.usesLibrary(for: query) && (next != .catalog(.all) || !filter.collectionOnly)
+    let current = items.filter { !$0.isCollection || (includeCollections && (revision == self.revision || !$0.needsSummary)) }
     if scope == next { return current }
     guard scope == .catalog(.all) else { return [] }
-    let left = text.lowercased(), right = query.lowercased()
-    guard left.hasPrefix(right) || right.hasPrefix(left) else { return [] }
+    let left = JamSearchKey.normalized(text), right = JamSearchKey.normalized(query)
+    guard !left.isEmpty, !right.isEmpty, left.hasPrefix(right) || right.hasPrefix(left) else { return [] }
     return current.filter { item in
       switch (item, next) {
       case (.track, .catalog(.track)), (.album, .catalog(.album)), (.artist, .catalog(.artist)),
@@ -371,7 +457,8 @@ struct JamSelection {
   }
 
   var seeds: [QueueSeed] {
-    tracks.lazy.filter(\.playableInJam).prefix(commandTrackLimit).map(QueueSeed.init(track:))
+    // Let the sender reject an oversized queue edit instead of silently truncating it.
+    tracks.lazy.filter(\.playableInJam).prefix(commandTrackLimit + 1).map(QueueSeed.init(track:))
   }
 
   func play(_ index: Int? = nil, shuffle: Bool = false, continuing: Bool = false) -> SessionCommand? {

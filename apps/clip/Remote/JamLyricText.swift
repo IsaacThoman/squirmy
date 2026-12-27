@@ -148,16 +148,20 @@ struct JamLyricScroll {
     return run > 0
   }
 
-  mutating func follow(index: Int, to target: CGFloat, height: CGFloat, shift: CGFloat, animate: Bool) -> Move {
-    let delta = target - offset
+  mutating func follow(index: Int, to target: CGFloat, height: CGFloat, shift: CGFloat, animate: Bool,
+                       visible: Bool = true, at current: CGFloat? = nil) -> Move {
+    // A seek can interrupt UIKit's animated scroll between two geometry reports.
+    let delta = target - (current ?? offset)
     defer {
-      last = index
+      // Position the prepared song while hidden. Its first visible line
+      // may already have moved on and must land without a second wave.
+      last = visible ? index : nil
       readAhead = false
     }
     // A resize for the same line, including showing a translation, should
     // place it directly. A new line may arrive before its predecessor settles.
     guard abs(delta) >= 1 else { return .stay }
-    guard animate, let last, last != index || readAhead else { return .jump }
+    guard visible, animate, let last, last != index || readAhead else { return .jump }
     let reach = height * 0.6
     guard abs(delta) <= reach else { return .scroll }
     return .wave(min(reach, max(-reach, delta + shift)))

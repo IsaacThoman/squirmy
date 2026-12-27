@@ -42,12 +42,13 @@ Scan the host’s QR code with Camera or open their invitation link. If the serv
 
 - Sound stays on the host’s playback device. Tap or pull up the mini-player to open Now Playing. Swipe the cover to skip, drag the time slider to seek or tap a timed lyric to jump to that line. The translate button offers **Translation** and **Romanization** when available. On iPad, lyrics and the queue can sit beside the player.
 - Open the song menu for **Track Info**, **Playback Speed** and **Sleep Timer**. When the host reports the playback format, tap the format badge to see details.
-- Hold a song to play it next or add it to the queue. Drag the handles to reorder songs, including between sections. Use **Undo Queue Edit** in the player menu to reverse the last edit. Scroll up in the queue to replay songs from this session. **Most Listened** on artist pages also uses only this session.
+- Hold a song to play it next or add it to the queue. Drag the handles to reorder songs, including between sections. Tap **Undo** beside a move or removal, or choose **Undo Queue Edit** in the player menu to reverse your last edit. Scroll up in the queue to replay songs from this session. **Most Listened** on artist pages also uses only this session.
 - Browse **Recently Added** on Home, use **Find in the library**, or open **Search** to browse genres and search by song, artist, album, lyrics or credits. Tap **Similar Songs** in a song, artist or album menu to build a temporary mix. On an album, swipe through the suggestions or tap **See All**. **Continue from Here** keeps the current song playing and switches what follows it.
 - Tap an album’s artist credit to open the artist or choose between collaborators. If the biography has a **Read more** link, open it in the app and tap **Done** to return to the artist.
 - On **Home** or in **Library**, tap an album’s cover or title to open it. Tap **Back**, swipe right on the header or pull down at the top to return to your place in the list. Swiping on a song reveals its queue actions.
 - On an album, playlist or artist page, tap the artwork to enlarge it. Pinch or double-tap to zoom, then drag to pan. At the original size, swipe down to close the artwork.
 - Check the name under **Library** before making changes. With **Can Edit**, hearts, pins and playlist changes affect the host’s library. **Save as Playlist** copies the mix to the host’s playlists right away. **View Only** still lets you control playback and the queue.
+- On an editable playlist, choose **⋯ → Reorder Songs**. Other listeners see each move as you make it. Tap **Done** to keep the order or **✕** to undo your moves.
 - Tap the playback device to see who’s listening, edit your display name or **Leave Session**. Leaving keeps the host’s music playing.
 
 ## Downloading for offline listening

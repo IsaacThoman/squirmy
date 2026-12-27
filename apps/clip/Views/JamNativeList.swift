@@ -67,6 +67,7 @@ struct JamNativeList: View {
   var homeRequest = 0
   /// Replacing the current sort or filter starts at once at the first row.
   /// A tap on the selected tab still scrolls there with an animation.
+  /// In a pinned queue this reapplies the order in place after a drop.
   var resetRequest = 0
   /// Off while the player's own cover is still on its way to the current song's row.
   var nowPlayingRowShown = true
@@ -75,6 +76,9 @@ struct JamNativeList: View {
   var onMove: ((JamListMove) -> Void)?
   var onRange: (([String: [Int]]) -> Void)?
   var onRest: ((Double) -> Void)?
+  /// Song pages ask earlier than search results and album grids.
+  /// See endRows in nativeSongRows.tsx.
+  var endRows = 1
   var onEnd: (() -> Void)?
   @EnvironmentObject private var client: JamClient
   @Environment(\.jamPageLayout) private var layout
@@ -226,16 +230,23 @@ struct JamNativeList: View {
       updateSlots(next, environment: environment)
       let snapshot = next.content.snapshot
       let changed = snapshot != previous?.content.snapshot
-      if changed || next.onEnd == nil { requestedPage = false }
+      let reset = previous.map { $0.resetRequest != next.resetRequest } == true
+      if reset && !next.pinned {
+        // Prime the first screen before jumping back to it. The old sort's
+        // last visible rows must not trigger pagination of the new sort.
+        // A new snapshot reports its ranges even when the offset is unchanged.
+        ranges = changed ? [:] : ranges.filter { $0.value.first == 0 }
+      }
+      if changed || reset || next.onEnd == nil { requestedPage = false }
       updateItems(next.content)
-      if changed || (reconcile != nil && next.client.notice != nil) {
+      if changed || (next.pinned && reset) || (reconcile != nil && next.client.notice != nil) {
         reconcile?.cancel()
         reconcile = nil
         ListRegistry.shared.setSnapshot(id, snapshot)
       }
       if next.pinned {
         list.homeRequest = next.homeRequest
-      } else if let previous, previous.resetRequest != next.resetRequest {
+      } else if reset {
         list.scrollToTop(animated: false)
       } else if let previous, previous.homeRequest != next.homeRequest {
         list.scrollToTop(animated: !UIAccessibility.isReduceMotionEnabled)
@@ -276,7 +287,7 @@ struct JamNativeList: View {
         model.onRange?(self.ranges)
         guard !self.requestedPage, let onEnd = model.onEnd,
               let end = model.content.sections.last(where: { !$0.items.isEmpty }),
-              let last = self.ranges[end.id]?.last, last >= end.items.count - 1 else { return }
+              let last = self.ranges[end.id]?.last, last >= end.items.count - model.endRows else { return }
         self.requestedPage = true
         onEnd()
       }

@@ -417,12 +417,12 @@ struct JamAPI: Sendable {
     ])
   }
 
-  func album(_ id: String, wait: Bool) async throws -> AlbumDetail {
-    try await request("/albums/\(identifier(id))", query: ["wait": wait ? "15000" : nil])
+  func album(_ id: String, wait: Bool, maximum: Int = JamDetailWait.maximum) async throws -> AlbumDetail {
+    try await request("/albums/\(identifier(id))", query: ["wait": wait ? String(maximum) : nil])
   }
 
-  func artist(_ id: String, wait: Bool) async throws -> ArtistDetail {
-    try await request("/artists/\(identifier(id))", query: ["wait": wait ? "15000" : nil])
+  func artist(_ id: String, wait: Bool, maximum: Int = JamDetailWait.maximum) async throws -> ArtistDetail {
+    try await request("/artists/\(identifier(id))", query: ["wait": wait ? String(maximum) : nil])
   }
 
   func releases(_ id: String, section: ArtistSectionKey, cursor: String?) async throws -> Page<AlbumSummary> {
@@ -485,7 +485,7 @@ struct JamAPI: Sendable {
   }
 
   func library(_ category: JamLibraryCategory, sort: JamLibrarySort, cursor: String?) async throws -> Page<LibraryItem> {
-    if supportsLibraryFilters, let kind = category.itemKind {
+    if supportsLibraryFilters, let kind = category.itemKind, category != .playlists || sort == .played {
       // Slice the same sorted, pinned list as All before the server cuts its page.
       return try await request("/library/items", query: [
         "limit": "100", "cursor": cursor, "sort": sort.rawValue,
@@ -504,9 +504,19 @@ struct JamAPI: Sendable {
       let page: Page<ArtistSummary> = try await request(path, query: query)
       return Page(items: page.items.map { .artist($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
     case .playlists:
-      let page = try await playlists(cursor: cursor)
-      let liked: [LibraryItem] = cursor == nil ? [.liked(playedAt: nil, pinned: false)] : []
-      return Page(items: liked + page.items.map { .playlist($0.summary, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+      // /items orders playlists by creation. Only the dedicated playlist
+      // endpoint follows edits. Fetch the pins alongside its first page.
+      async let fetched = playlists(cursor: cursor)
+      var pins = [LibraryItem]()
+      if supportsLibraryFilters, cursor == nil {
+        let index: Page<LibraryItem> = try await request("/library/items", query: [
+          "kind": "playlist", "sort": "recent", "limit": "50", // LIBRARY_PIN_LIMIT
+        ])
+        pins = index.items.filter(\.pinned)
+      }
+      let page = try await fetched
+      return Page(items: LibraryItem.playlistRows(page.items.map(\.summary), first: cursor == nil, pins: pins),
+                  nextCursor: page.nextCursor)
     case .mixes:
       let page: Page<MixSummary> = try await request(path, query: query)
       return Page(items: page.items.map { .mix($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
@@ -523,11 +533,8 @@ struct JamAPI: Sendable {
 
   /// The toolbar's Play and Shuffle apply to the list, even if the guest has
   /// only scrolled through its first page.
-  func likedSelection() async throws -> JamSelection {
-    let pages = try await JamLibraryPages<TrackSummary>().loaded(revision: 0, pageCount: (commandTrackLimit + 199) / 200) { cursor in
-      try await self.request("/library/liked", query: ["limit": "200", "cursor": cursor])
-    }
-    return JamSelection(tracks: pages.rows, context: .liked)
+  func likedSelection(enqueue: Bool = false) async throws -> JamSelection {
+    try await JamSongPages(cursor: nil, list: .liked).load(JamSelection(tracks: [], context: .liked), enqueue: enqueue, api: self)
   }
 
   func refreshedLikes(_ items: [JamResult]) async throws -> [JamResult] {

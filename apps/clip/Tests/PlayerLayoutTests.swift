@@ -9,6 +9,7 @@ struct PlayerLayoutTests {
   func phone() {
     let standard = JamPlayerLayout(width: 390, height: 844, tablet: false, fontScale: 1)
     #expect(standard.metadata == 76)
+    #expect(standard.metadataLineHeight == 25)
     #expect(standard.artworkGap == 16)
     #expect(standard.buttonsTop == 21)
     #expect(standard.buttonsBottom == 31)
@@ -23,6 +24,7 @@ struct PlayerLayoutTests {
     #expect(small.artworkSize(in: CGSize(width: 320, height: 350)) == 221)
     let largeText = JamPlayerLayout(width: 390, height: 844, tablet: false, fontScale: 2.6)
     #expect(largeText.titleLines == 3 && largeText.metadata == 251)
+    #expect(largeText.metadataLineHeight == 50)
     #expect(largeText.artworkSize(in: CGSize(width: 390, height: 476)) == 209)
   }
 
