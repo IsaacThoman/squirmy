@@ -27,12 +27,13 @@ const FormatVersion = 1
 
 // Metadata is stored as metadata.json inside each backup archive.
 type Metadata struct {
-	FormatVersion  int       `json:"formatVersion"`
-	AppVersion     string    `json:"appVersion"`
-	CreatedAt      time.Time `json:"createdAt"`
-	IncludesDB     bool      `json:"includesDb"`
-	IncludesSecret bool      `json:"includesSecret"`
-	AssetCount     int       `json:"assetCount"`
+	FormatVersion    int       `json:"formatVersion"`
+	AppVersion       string    `json:"appVersion"`
+	CreatedAt        time.Time `json:"createdAt"`
+	IncludesDB       bool      `json:"includesDb"`
+	IncludesSecret   bool      `json:"includesSecret"`
+	IncludesAdapters bool      `json:"includesAdapters"`
+	AssetCount       int       `json:"assetCount"`
 }
 
 // Entry describes a saved local backup archive on disk.
@@ -154,7 +155,6 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 		if err := opts.DumpDB(ctx, dumpFile); err != nil {
 			return Metadata{}, fmt.Errorf("dump database: %w", err)
 		}
-		meta.IncludesDB = true
 	} else if opts.DatabaseURL != "" {
 		if opts.PGDumpPath == "" {
 			return Metadata{}, errors.New("pg_dump binary not found")
@@ -162,13 +162,20 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 		if err := runPGDump(ctx, opts.PGDumpPath, opts.DatabaseURL, dumpFile); err != nil {
 			return Metadata{}, err
 		}
-		meta.IncludesDB = true
+	} else {
+		return Metadata{}, errors.New("cannot back up until the database is available")
 	}
+	meta.IncludesDB = true
 
 	secretPath := filepath.Join(opts.ServerDataDir, "secret.key")
 	if opts.ServerDataDir != "" {
-		if st, err := os.Stat(secretPath); err == nil && !st.IsDir() {
+		if st, err := os.Stat(secretPath); err == nil {
+			if !st.Mode().IsRegular() || st.Size() == 0 {
+				return Metadata{}, errors.New("invalid secret.key")
+			}
 			meta.IncludesSecret = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Metadata{}, fmt.Errorf("inspect secret.key: %w", err)
 		}
 	}
 
@@ -179,7 +186,10 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 	var assets []assetItem
 	if opts.ServerDataDir != "" {
 		assetsDir := filepath.Join(opts.ServerDataDir, "assets")
-		if st, err := os.Stat(assetsDir); err == nil && st.IsDir() {
+		if st, err := os.Lstat(assetsDir); err == nil {
+			if !st.IsDir() {
+				return Metadata{}, errors.New("assets is not a directory")
+			}
 			err := filepath.Walk(assetsDir, func(path string, info os.FileInfo, walkErr error) error {
 				if walkErr != nil {
 					return walkErr
@@ -200,6 +210,8 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 			if err != nil {
 				return Metadata{}, fmt.Errorf("walk assets: %w", err)
 			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Metadata{}, fmt.Errorf("inspect assets: %w", err)
 		}
 	}
 	meta.AssetCount = len(assets)
@@ -211,6 +223,7 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 			return Metadata{}, fmt.Errorf("read adapter instances: %w", err)
 		}
 		adaptersData = data
+		meta.IncludesAdapters = data != nil
 	}
 
 	gz := gzip.NewWriter(w)
@@ -224,10 +237,8 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 		return Metadata{}, err
 	}
 
-	if meta.IncludesDB {
-		if err := addFileToTar(tw, dumpFile, "db.dump"); err != nil {
-			return Metadata{}, err
-		}
+	if err := addFileToTar(tw, dumpFile, "db.dump"); err != nil {
+		return Metadata{}, err
 	}
 	if meta.IncludesSecret {
 		if err := addFileToTar(tw, secretPath, "secret.key"); err != nil {
@@ -277,7 +288,13 @@ func StageRestore(r io.Reader) (string, Metadata, error) {
 	if err != nil {
 		return "", Metadata{}, errors.New("backup archive missing metadata.json")
 	}
-	var meta Metadata
+	// Docker imports may only specify formatVersion. Infer omitted fields from
+	// the extracted files, but reject any explicit claim that disagrees.
+	actual, err := archiveContents(tmpDir)
+	if err != nil {
+		return "", Metadata{}, fmt.Errorf("invalid backup archive: %w", err)
+	}
+	meta := actual
 	if err := json.Unmarshal(metaBytes, &meta); err != nil {
 		return "", Metadata{}, fmt.Errorf("invalid metadata.json: %w", err)
 	}
@@ -285,8 +302,53 @@ func StageRestore(r io.Reader) (string, Metadata, error) {
 		return "", Metadata{}, fmt.Errorf("unsupported backup format version %d", meta.FormatVersion)
 	}
 
+	if !meta.IncludesDB || !actual.IncludesDB {
+		return "", Metadata{}, errors.New("restore requires a database dump (db.dump)")
+	}
+	if meta.IncludesSecret != actual.IncludesSecret || meta.IncludesAdapters != actual.IncludesAdapters || meta.AssetCount != actual.AssetCount {
+		return "", Metadata{}, errors.New("backup key, adapter instances or asset count do not match metadata.json")
+	}
+
 	cleanup = false
 	return tmpDir, meta, nil
+}
+
+func archiveContents(dir string) (Metadata, error) {
+	var actual Metadata
+	for name, present := range map[string]*bool{
+		"db.dump":           &actual.IncludesDB,
+		"secret.key":        &actual.IncludesSecret,
+		adaptersArchiveName: &actual.IncludesAdapters,
+	} {
+		st, err := os.Stat(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Metadata{}, err
+		}
+		if !st.Mode().IsRegular() || st.Size() == 0 {
+			return Metadata{}, fmt.Errorf("invalid %s", name)
+		}
+		*present = true
+	}
+	assets := filepath.Join(dir, "assets")
+	err := filepath.WalkDir(assets, func(path string, d os.DirEntry, err error) error {
+		if path == assets && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			if path == assets {
+				return errors.New("assets is not a directory")
+			}
+			actual.AssetCount++
+		}
+		return nil
+	})
+	return actual, err
 }
 
 // ErrLeftStopped marks a restore whose database was replaced but whose files could not
@@ -303,6 +365,13 @@ var ErrLeftStopped = errors.New("squirmy was left stopped")
 // again on it.
 func ApplyStagedRestore(ctx context.Context, stageDir string, opts Options) error {
 	defer os.RemoveAll(stageDir)
+
+	if opts.RestoreDB == nil && (opts.DatabaseURL == "" || opts.PGRestorePath == "") {
+		return errors.New("restore requires an available database and pg_restore")
+	}
+	if st, err := os.Stat(filepath.Join(stageDir, "db.dump")); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return errors.New("missing or invalid staged db.dump")
+	}
 
 	if opts.StopServer != nil {
 		if err := opts.StopServer(ctx); err != nil {
@@ -330,6 +399,7 @@ var restoredFiles = []string{"secret.key", "assets"}
 func applyStaged(ctx context.Context, stageDir string, opts Options) error {
 	// Stage the files on the data folder's own filesystem so the switch is a rename.
 	var next, prev string
+	keepFiles := false
 	if opts.ServerDataDir != "" {
 		if err := os.MkdirAll(opts.ServerDataDir, 0o700); err != nil {
 			return err
@@ -338,7 +408,11 @@ func applyStaged(ctx context.Context, stageDir string, opts Options) error {
 		if err != nil {
 			return fmt.Errorf("prepare restored files: %w", err)
 		}
-		defer os.RemoveAll(work)
+		defer func() {
+			if !keepFiles {
+				_ = os.RemoveAll(work)
+			}
+		}()
 		next = filepath.Join(work, "next")
 		prev = filepath.Join(work, "previous")
 		if err := stageFiles(stageDir, next); err != nil {
@@ -347,27 +421,22 @@ func applyStaged(ctx context.Context, stageDir string, opts Options) error {
 	}
 
 	dumpPath := filepath.Join(stageDir, "db.dump")
-	if _, err := os.Stat(dumpPath); err == nil {
-		var dbErr error
-		if opts.RestoreDB != nil {
-			dbErr = opts.RestoreDB(ctx, dumpPath)
-		} else if opts.DatabaseURL != "" {
-			if opts.PGRestorePath == "" {
-				dbErr = errors.New("pg_restore binary not found")
-			} else {
-				dbErr = runPGRestore(ctx, opts.PGRestorePath, opts.DatabaseURL, dumpPath)
-			}
+	if opts.RestoreDB != nil {
+		if err := opts.RestoreDB(ctx, dumpPath); err != nil {
+			return err
 		}
-		if dbErr != nil {
-			return dbErr
-		}
+	} else if err := runPGRestore(ctx, opts.PGRestorePath, opts.DatabaseURL, dumpPath); err != nil {
+		return err
 	}
 
 	if next != "" {
 		if err := switchFiles(opts.ServerDataDir, next, prev); err != nil {
 			// Keep both generations where the owner can find them.
 			kept := filepath.Join(opts.ServerDataDir, fmt.Sprintf("restore-failed-%s", time.Now().UTC().Format("20060102-150405")))
-			_ = os.Rename(filepath.Dir(next), kept)
+			keepFiles = true
+			if renameErr := os.Rename(filepath.Dir(next), kept); renameErr != nil {
+				kept = filepath.Dir(next)
+			}
 			return fmt.Errorf("the database was restored but its key and artwork could not be put in place (%v); %w; the restored and previous files are in %s", err, ErrLeftStopped, kept)
 		}
 	}
@@ -424,10 +493,11 @@ func stageFiles(stageDir, dir string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if st, err := os.Stat(filepath.Join(stageDir, "assets")); err == nil && st.IsDir() {
-		if err := copyDir(filepath.Join(stageDir, "assets"), filepath.Join(dir, "assets")); err != nil {
-			return err
-		}
+	assets := filepath.Join(stageDir, "assets")
+	if _, err := os.Stat(assets); err == nil {
+		return copyDir(assets, filepath.Join(dir, "assets"))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -447,8 +517,11 @@ func switchFiles(dataDir, next, prev string) error {
 	}
 	for _, name := range restoredFiles {
 		staged := filepath.Join(next, name)
-		if _, err := os.Lstat(staged); err != nil {
+		if _, err := os.Lstat(staged); errors.Is(err, os.ErrNotExist) {
 			continue // not in the archive: keep the current one
+		} else if err != nil {
+			undo()
+			return err
 		}
 		live := filepath.Join(dataDir, name)
 		if _, err := os.Lstat(live); err == nil {
@@ -457,6 +530,9 @@ func switchFiles(dataDir, next, prev string) error {
 				return err
 			}
 			done = append(done, move{live, filepath.Join(prev, name)})
+		} else if !errors.Is(err, os.ErrNotExist) {
+			undo()
+			return err
 		}
 		if err := os.Rename(staged, live); err != nil {
 			undo()
@@ -879,7 +955,7 @@ func extractArchiveSafe(r io.Reader, dstDir string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
 		}
@@ -892,7 +968,9 @@ func extractArchiveSafe(r io.Reader, dstDir string) error {
 			return closeErr
 		}
 	}
-	return nil
+	// tar ends before gzip verifies its checksum and uncompressed size.
+	_, err = io.Copy(io.Discard, gz)
+	return err
 }
 
 func copyDir(src, dst string) error {

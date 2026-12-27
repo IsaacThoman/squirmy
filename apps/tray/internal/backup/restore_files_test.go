@@ -204,3 +204,35 @@ func TestSameSecondBackupsGetDistinctNames(t *testing.T) {
 		t.Fatalf("List = %v, %v; want both archives", list, err)
 	}
 }
+
+func TestRestoreKeepsWorkFolderIfRecoveryRenameFails(t *testing.T) {
+	if goruntime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions that apply to the test user")
+	}
+	archive, err := os.Open(archiveOf(t, "new-key", "new.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	data := t.TempDir()
+	seedDataDir(t, data, "old-key", "old.jpg")
+	t.Cleanup(func() { _ = os.Chmod(data, 0o700) })
+	_, err = Restore(context.Background(), archive, Options{
+		ServerDataDir: data,
+		RestoreDB: func(context.Context, string) error {
+			// After staging, block both the live file swap and the recovery rename.
+			return os.Chmod(data, 0o500)
+		},
+	})
+	if !errors.Is(err, ErrLeftStopped) {
+		t.Fatalf("expected failed switch, got %v", err)
+	}
+	if err := os.Chmod(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	work, errGlob := filepath.Glob(filepath.Join(data, ".restore-*"))
+	if errGlob != nil || len(work) != 1 || !strings.Contains(err.Error(), work[0]) {
+		t.Fatalf("restore did not report the retained folder %v: %v", work, err)
+	}
+	assertDataDir(t, filepath.Join(work[0], "next"), "new-key", "new.jpg")
+}
