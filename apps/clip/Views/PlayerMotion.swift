@@ -606,10 +606,16 @@ struct JamStripPage: ViewModifier {
   let strip: JamStrip
   let slot: Int
   let width: CGFloat
+  var title = false
 
   func body(content: Content) -> some View {
     let x = strip.offset + CGFloat(slot) * width
-    content.offset(x: x).opacity(slot == 0 || abs(x) < width - 0.5 ? 1 : 0)
+    let visible = slot == 0 || abs(x) < width - 0.5
+    // A clipped Text at opacity zero can still be read over the adjacent
+    // output and heart buttons. Only artwork needs to stay mounted to load.
+    if visible || !title {
+      content.offset(x: x).opacity(visible ? 1 : 0)
+    }
   }
 }
 

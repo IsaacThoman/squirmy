@@ -3,6 +3,27 @@ import Foundation
 import SquirmyKit
 #endif
 
+/// The phone's detail-wait.ts: a minute to find an album's songs and two
+/// for an artist's discography. Throttle hosts that answer a long poll early.
+struct JamDetailWait {
+  static let maximum = 15_000
+  let deadline: ContinuousClock.Instant
+
+  init(artist: Bool, now: ContinuousClock.Instant = .now) {
+    deadline = now.advanced(by: .seconds(artist ? 120 : 60))
+  }
+
+  func milliseconds(at now: ContinuousClock.Instant = .now) -> Int {
+    guard now < deadline else { return 0 }
+    let remaining = now.duration(to: deadline).components
+    return min(Self.maximum, Int(remaining.seconds * 1_000 + remaining.attoseconds / 1_000_000_000_000_000))
+  }
+
+  func next(after asked: ContinuousClock.Instant, failed: Bool) -> ContinuousClock.Instant {
+    min(deadline, asked.advanced(by: .seconds(failed ? 5 : 1)))
+  }
+}
+
 struct JamHomeShelves: Decodable, Sendable {
   let playlists: [JamPlaylist]
   let mixes: [MixSummary]

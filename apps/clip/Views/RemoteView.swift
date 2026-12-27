@@ -133,7 +133,23 @@ struct RemoteEmpty<Actions: View>: View {
   }
 }
 
-private enum RemoteTab { case home, library, search }
+private enum RemoteTab: String { case home, library, search }
+
+private extension JamPage {
+  /// Mirror useBrowseBackLabel. Two copies of an album can have different
+  /// origins, even within the same tab.
+  var backTitle: String {
+    switch self {
+    case .album: "Album"
+    case .artist: "Artist"
+    case .liked, .playlist: "Playlist"
+    case .mix, .similar: "Songs"
+    case .genre: "Genre"
+    case .releases: "Releases"
+    case .collectionAlbums: "On this server"
+    }
+  }
+}
 
 struct JamHideAccessory: PreferenceKey {
   static let defaultValue = false
@@ -273,6 +289,9 @@ private struct JamShell: View {
       }
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: JamRoute.self) { route in
+        let stack = paths[tab] ?? []
+        let index = stack.lastIndex(of: route) ?? 0
+        let source = index > 0 ? stack[index - 1].page.backTitle : tab.rawValue.capitalized
         route.destination { page in
           switch page {
           case .album(let id): JamAlbum(id: id, preview: route.preview)
@@ -285,10 +304,11 @@ private struct JamShell: View {
             JamAlbumGrid(title: title, artist: artist, excludingArtist: id, expected: total, showArtist: key == .appearsOn) {
               try await $0.releases(id, section: key, cursor: $1)
             }
-          case .genre(let name): JamGenrePage(name: name)
+          case .genre(let name, let total): JamGenrePage(name: name, expected: total)
           case .collectionAlbums: JamLibrary(collection: true)
           }
         }
+        .environment(\.jamBackLabel, "Back to \(source)")
       }
     }
     .environment(\.openJamRoute, { route in paths[tab, default: []].append(route) })

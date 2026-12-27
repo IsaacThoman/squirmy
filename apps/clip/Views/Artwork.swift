@@ -117,7 +117,9 @@ struct JamCover: View {
   var radius: CGFloat = 5
   var artist = false
   var preview: UIImage? = nil
+  var fadeDuration: TimeInterval = 0.12
   @Environment(\.jamArtworkAPI) private var api
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var loaded: (String, UIImage)?
 
   var body: some View {
@@ -154,10 +156,10 @@ struct JamCover: View {
               !Task.isCancelled else { return }
         // Crossfading two renditions of the same picture lets the backing
         // color show through halfway. Swap resolution without dimming the art.
-        if preview != nil {
+        if preview != nil || reduceMotion {
           loaded = (key, decoded)
         } else {
-          withAnimation(.easeInOut(duration: 0.25)) { loaded = (key, decoded) }
+          withAnimation(.easeInOut(duration: fadeDuration)) { loaded = (key, decoded) }
         }
       }
   }
@@ -206,20 +208,46 @@ struct JamBackdrop: View {
     let hash: String?
     let dark: Bool
     let color: String?
+    let showImage: Bool
+  }
+
+  /// Match the image view in ArtworkBackdrop. Cross-dissolve a single image
+  /// so the flat tint underneath never shows between two opaque covers.
+  private struct Surface: UIViewRepresentable {
+    let image: CGImage?
+    let animated: Bool
+
+    func makeUIView(context: Context) -> UIImageView {
+      let view = UIImageView()
+      view.contentMode = .scaleAspectFill
+      view.clipsToBounds = true
+      return view
+    }
+
+    func updateUIView(_ view: UIImageView, context: Context) {
+      guard view.image?.cgImage !== image else { return }
+      let next = image.map { UIImage(cgImage: $0) }
+      if animated, next != nil, view.window != nil {
+        UIView.transition(with: view, duration: 0.6,
+                          options: [.transitionCrossDissolve, .curveEaseInOut, .beginFromCurrentState]) {
+          view.image = next
+        }
+      } else {
+        view.layer.removeAllAnimations()
+        view.image = next
+      }
+    }
   }
 
   var body: some View {
     let appearance: BackdropAppearance = scheme == .dark ? .dark : .light
     let color = artwork?.color.flatMap(RGB.init(hex:)) ?? RGB(0x3f, 0x48, 0x54)
     let flat = Color(backdropPixel(color, appearance, vibrant: false))
-    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark, color: artwork?.color)
+    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark, color: artwork?.color,
+                  showImage: artwork != nil && !reduceTransparency)
     flat
-      .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: color)
       .overlay {
-        if let picture, !reduceTransparency {
-          Image(decorative: picture.image, scale: 1).resizable().interpolation(.high).scaledToFill()
-            .id(ObjectIdentifier(picture)).transition(.opacity)
-        }
+        Surface(image: key.showImage ? picture?.image : nil, animated: !reduceMotion)
       }
       .clipped()
       .overlay {
@@ -232,8 +260,10 @@ struct JamBackdrop: View {
       .accessibilityHidden(true)
       .task(id: key) {
         guard let hash = key.hash else {
-          picture = nil
-          onEdge?(flat)
+          // Some tracks get their preview after their first update.
+          // Hold the last cover until then, unless the backdrop is gone.
+          if !key.showImage { picture = nil }
+          onEdge?(picture.map { Color($0.top) } ?? flat)
           return
         }
         let id = (key.dark ? "d" + hash : "l" + hash) as NSString
@@ -246,7 +276,7 @@ struct JamBackdrop: View {
         if let next { Self.cache.setObject(next, forKey: id) }
         guard !Task.isCancelled else { return }
         onEdge?(next.map { Color($0.top) } ?? flat)
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { picture = next }
+        picture = next
       }
   }
 

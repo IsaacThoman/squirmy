@@ -8,13 +8,6 @@ struct JamTrackSheetView: View {
   @Environment(\.dynamicTypeSize) private var type
   @Environment(\.dismiss) private var dismiss
 
-  // A preparing song can become ready, or move to another speaker, while this sheet is open.
-  private struct AudioSource: Hashable {
-    let entry: QueueEntry?
-    let output: String?
-    let format: String?
-  }
-
   private var title: String {
     switch sheet {
     case .credits: "Credits"
@@ -36,9 +29,7 @@ struct JamTrackSheetView: View {
             if let device = client.live?.deviceName {
               Section("Playing On") { JamFact(label: "Device", value: device) }
             }
-            JamAudioFacts(song: song)
-              .id(AudioSource(entry: client.live?.state.current, output: client.live?.outputId,
-                              format: client.live?.streamFormat?.label))
+            JamAudioFacts(song: song).id(client.live?.state.current?.id)
           } else if client.live?.state.current != nil {
             JamTrackLoading()
           } else {
@@ -112,6 +103,20 @@ private struct JamAudioFacts: View {
   @State private var attempt = 0
   @State private var failed = false
 
+  // Refresh in place when a song becomes ready or moves to another speaker.
+  // Changing the queue entry above resets the sheet's facts immediately.
+  private struct Request: Equatable {
+    let entry: QueueEntry?
+    let output: String?
+    let format: JamStreamFormat?
+    let attempt: Int
+  }
+
+  private var request: Request {
+    Request(entry: client.live?.state.current, output: client.live?.outputId,
+            format: client.live?.streamFormat, attempt: attempt)
+  }
+
   private var note: String? {
     if client.live?.streamFormat != nil { return nil }
     guard let live = client.live, let device = live.deviceName, live.state.playing, live.state.current?.state != .failed else {
@@ -133,7 +138,10 @@ private struct JamAudioFacts: View {
         if let note {
           Text(note).font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
         }
-      } else if failed {
+      } else if !failed {
+        JamTrackLoading()
+      }
+      if failed {
         Section {
           Text("Couldn’t load track info.")
           Button("Try Again") {
@@ -141,12 +149,14 @@ private struct JamAudioFacts: View {
             attempt += 1
           }
         }
-      } else {
-        JamTrackLoading()
       }
     }
-    .task(id: attempt) {
-      guard sections == nil && !failed else { return }
+    .task(id: request) {
+      failed = false
+      guard request.entry?.isPlayable == true, song.playableInJam else {
+        sections = []
+        return
+      }
       do {
         let details = try await client.api.trackDetails(song.id, albumId: song.album?.id)
         guard !Task.isCancelled else { return }

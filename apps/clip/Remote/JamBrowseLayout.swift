@@ -11,7 +11,7 @@ enum JamPage: Hashable, Sendable {
   case album(String)
   case artist(String)
   case releases(String, ArtistSectionKey, String, artist: String, total: Int)
-  case genre(String)
+  case genre(String, total: Int)
   case collectionAlbums
 }
 
@@ -67,6 +67,12 @@ enum JamLibraryView: String, CaseIterable {
   func effective(width: CGFloat, accessibility: Bool) -> Self {
     if accessibility { return .list }
     return self == .small && width < 650 ? .medium : self
+  }
+
+  /// Lists only apply in Library. Genre and release pages keep its last
+  /// grid size, as in the installed app's chooseLibraryView.
+  func gridSize(previous: Self) -> Self {
+    self == .list ? (previous == .list ? .medium : previous) : self
   }
 }
 
@@ -237,10 +243,12 @@ enum JamSearchScope: Hashable {
     }
   }
 
-  var usesLibrary: Bool {
+  func usesLibrary(for text: String) -> Bool {
+    guard JamSearchKey.active(text) else { return false }
     switch self {
-    case .catalog(.all), .playlists, .mixes: true
-    default: false
+    case .catalog(.all): return JamSearchKey.active(JamSearchKey.normalized(text))
+    case .playlists, .mixes: return !JamSearchKey.normalized(text).isEmpty
+    default: return false
     }
   }
 }
@@ -250,6 +258,21 @@ enum JamSearchScope: Hashable {
 struct JamSearchLibrary {
   let revision: Int
   let items: [LibraryItem]
+  private let names: [(index: Int, scope: JamSearchScope, key: JamSearchKey)]
+
+  init(revision: Int, items: [LibraryItem]) {
+    self.revision = revision
+    self.items = items
+    // Fold each title once per revision, outside the typing and scrolling path.
+    names = items.enumerated().compactMap { index, item in
+      switch item {
+      case .playlist(let list, _, _): (index, .playlists, JamSearchKey(list.name))
+      case .liked: (index, .playlists, JamSearchKey("Liked Songs"))
+      case .mix(let mix, _, _): (index, .mixes, JamSearchKey(mix.coverName))
+      default: nil
+      }
+    }
+  }
 
   /// One representative album per artist, in the host's most recent order.
   static func representatives(_ rows: [LibraryItem]) -> [AlbumSummary] {
@@ -264,16 +287,33 @@ struct JamSearchLibrary {
   }
 
   func matches(_ term: String, scope: JamSearchScope) -> [JamResult] {
-    guard scope.usesLibrary, !term.isEmpty else { return [] }
-    return items.compactMap { item in
-      let title: String
-      switch item {
-      case .playlist(let list, _, _) where scope != .mixes: title = list.name
-      case .liked where scope != .mixes: title = "Liked Songs"
-      case .mix(let mix, _, _) where scope != .playlists: title = mix.coverName
-      default: return nil
+    scored(term, scope: scope, pending: false).map(\.item)
+  }
+
+  func scored(_ term: String, scope: JamSearchScope, pending: Bool) -> [(item: JamResult, score: Double)] {
+    guard scope.usesLibrary(for: term) else { return [] }
+    let query = JamSearchKey(term)
+    let hits = names.compactMap { entry -> (index: Int, score: Double)? in
+      guard scope == .catalog(.all) || scope == entry.scope else { return nil }
+      let score = entry.key.score(for: query, pending: pending)
+      return score > 0 ? (entry.index, score) : nil
+    }.sorted { $0.score > $1.score }
+    // Match searchMusic's mixed page. A dedicated scope can show every
+    // shared hit, without loading the entire Library into Everything.
+    var playlists = JamQuery.mixedLimit
+    var mixes = 8
+    return hits.compactMap { hit in
+      let item = items[hit.index]
+      if scope == .catalog(.all) {
+        if case .mix = item {
+          guard mixes > 0 else { return nil }
+          mixes -= 1
+        } else {
+          guard playlists > 0 else { return nil }
+          playlists -= 1
+        }
       }
-      return title.localizedStandardContains(term) ? .collection(item) : nil
+      return (.collection(item), hit.score)
     }
   }
 
@@ -295,6 +335,13 @@ struct JamCollectionLayout {
   let centered: Bool
   var wide: Bool { width >= 700 && !centered }
   var gap: CGFloat { wide ? 28 : 16 }
+  // PageChrome's centered artwork adds its own 8 pt margin to the header.
+  var coverTop: CGFloat { centered ? 12 + 8 : 18 }
+  var titleSize: CGFloat { centered ? 28 : wide ? 34 : 24 }
+  var titleLine: CGFloat { centered ? 34 : wide ? 41 : 29 }
+  var artistSize: CGFloat { centered ? 20 : wide ? 22 : 18 }
+  var artistLine: CGFloat { centered ? 25 : wide ? 28 : 23 }
+  var factsGap: CGFloat { centered ? 6 : wide ? 10 : 8 }
   var side: CGFloat {
     if centered { return min(238, floor(width * 0.60)) }
     if wide { return min(360, max(240, (width * 0.25).rounded())) }
@@ -308,9 +355,9 @@ struct JamCollectionLayout {
     func lines(_ count: Int, _ points: CGFloat, _ weight: CGFloat) -> CGFloat {
       ceil(CGFloat(count) / max(1, floor(column / (points * scale * weight))))
     }
-    let titleLines = lines(title.utf16.count + (explicit ? 3 : 0), wide ? 34 : 24, 0.56)
-    let artistLines = min(2, lines(artist?.utf16.count ?? 0, wide ? 22 : 18, 0.52))
-    let height = titleLines * (wide ? 41 : 29) + artistLines * (wide ? 28 : 23) + (wide ? 44 : 40)
+    let titleLines = lines(title.utf16.count + (explicit ? 3 : 0), titleSize, 0.56)
+    let artistLines = min(2, lines(artist?.utf16.count ?? 0, artistSize, 0.52))
+    let height = titleLines * titleLine + artistLines * artistLine + (wide ? 44 : 40)
     return titleLines <= 4 && height * scale + 8 <= side
   }
 }
