@@ -4,19 +4,21 @@
  * then hydrate a page with a fixed number of queries. Starred songs only need a present
  * file: the user picked them, and they play without waiting.
  */
+import { randomBytes } from 'node:crypto'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
+import { collectionFile } from '../../catalog/availability.js'
 import { recordingNotBlocked } from '../../catalog/blocked.js'
 import { trackExplicit } from '../../catalog/credits.js'
 import { explicitAllowed } from '../../catalog/explicit.js'
-import { completedPlay, listened, sortKeys } from '../../catalog/sql.js'
+import { completedPlay, listened, sortKeys, uuidArray } from '../../catalog/sql.js'
 import { albumAsChild, albums } from '../albums.js'
 import { artistID3, artistRows, indexArtist } from '../artists.js'
 import { rootParam } from '../folders.js'
 import { nowPlaying } from '../now-playing.js'
 import { invalidParameter, missingParameter, type Context, type Handler, type Params, type Payload } from '../protocol.js'
 import { songs } from '../songs.js'
-import { albumHasGenre, hasPresentFile, libraryAlbum, libraryAlbumIds, libraryFile } from '../sql.js'
+import { albumHasGenre, hasPresentFile, libraryAlbum, libraryAlbumIds, libraryFile, presentFiles } from '../sql.js'
 
 const ids = async (query: SQL) => (await db.execute<{ id: string }>(query)).map((row) => row.id)
 
@@ -80,14 +82,116 @@ async function albumListIds(userId: string, params: Params, rootId: string | und
   }
 }
 
+const RANDOM_SLICES = 8
+
+function uuidToBigInt(uuid: string): bigint {
+  return BigInt(`0x${uuid.replaceAll('-', '')}`)
+}
+
+function bigIntToUuid(value: bigint): string {
+  const hex = value.toString(16).padStart(32, '0')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** Uniform random UUID pivots within `[minUuid, maxUuid]` so both UUIDv4 and UUIDv7 ranges distribute evenly. */
+function randomPivots(minUuid: string, maxUuid: string, count: number): string[] {
+  const min = uuidToBigInt(minUuid)
+  const span = uuidToBigInt(maxUuid) - min + 1n
+  const pivots: string[] = []
+  for (let i = 0; i < count; i++) {
+    const raw = BigInt(`0x${randomBytes(16).toString('hex')}`)
+    pivots.push(bigIntToUuid(min + (raw % span)))
+  }
+  return pivots
+}
+
 async function getRandomSongs({ user, params }: Context): Promise<Payload> {
   const size = params.int('size', 10, { min: 0, max: 500 })
+  if (size === 0) return { randomSongs: { song: [] } }
   const genre = params.string('genre')
   const fromYear = params.int('fromYear')
   const toYear = params.int('toYear')
   const rootId = await rootParam(params)
   const filtered = genre !== undefined || fromYear !== undefined || toYear !== undefined
-  const allowed = await explicitAllowed(user.id)
+  const [prefs] = await db.execute<{ includesServer: boolean; allowed: boolean }>(sql`
+    select
+      (settings @> '{"libraryIncludesServerMusic": true}'::jsonb) as "includesServer",
+      (not explicit_restricted and coalesce((settings ->> 'allowExplicit')::boolean, true)) as allowed
+    from users where id = ${user.id}`)
+  const includesServer = prefs?.includesServer ?? false
+  const allowed = prefs?.allowed ?? true
+
+  // Unfiltered collection libraries: sample random index slices from `media_files_collection_recording`
+  // so `DISTINCT ON`, `trackExplicit` and `recordingNotBlocked` run on ~240–1,500 rows instead of the whole library.
+  if (!filtered && includesServer && !rootId) {
+    const [bounds] = await db.execute<{ min: string | null; max: string | null }>(sql`
+      select
+        (select f.recording_id from media_files f where ${collectionFile('f')} and f.recording_id is not null order by f.recording_id asc limit 1) as min,
+        (select f.recording_id from media_files f where ${collectionFile('f')} and f.recording_id is not null order by f.recording_id desc limit 1) as max`)
+    if (bounds?.min && bounds.max) {
+      const pivots = randomPivots(bounds.min, bounds.max, RANDOM_SLICES)
+      const perSlice = Math.ceil(Math.max(size * 3, 240) / RANDOM_SLICES)
+      const sampled = await db.execute<{ id: string; albumId: string | null }>(sql`
+        with pivots(p) as (
+          select unnest(${uuidArray(pivots)})
+        ),
+        sample as (
+          select s.id, s."albumId", s.file_id, s.tags
+          from pivots
+          cross join lateral (
+            select f.recording_id as id, f.album_id as "albumId", f.id as file_id, f.tags
+            from media_files f
+            where ${collectionFile('f')} and f.recording_id >= pivots.p and ${presentFiles('f')}
+            order by f.recording_id
+            limit ${perSlice}
+          ) s
+        ),
+        dedup as (
+          select distinct on (id) id, "albumId", tags
+          from sample
+          order by id, file_id
+        )
+        select d.id, d."albumId"
+        from dedup d
+        join recordings r on r.id = d.id
+        where ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+          ${allowed ? sql`` : sql`and coalesce((d.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`d."albumId"`)}, false) is not true`}
+        order by random()
+        limit ${size}`)
+      if (sampled.length >= size) return { randomSongs: { song: await songs(user.id, sampled) } }
+    }
+  }
+
+  // Personal-only libraries can pull directly from `likes` without scanning all `media_files`.
+  if (!includesServer) {
+    const rows = await db.execute<{ id: string; albumId: string | null }>(sql`
+      with saved_files as (
+        select f.id, f.recording_id, f.album_id, f.tags
+        from likes l
+        join media_files f on f.recording_id = l.entity_id
+        where l.user_id = ${user.id} and l.entity_type = 'recording' and ${presentFiles('f', rootId)}
+        union all
+        select f.id, f.recording_id, f.album_id, f.tags
+        from likes l
+        join media_files f on f.album_id = l.entity_id
+        where l.user_id = ${user.id} and l.entity_type = 'album' and f.recording_id is not null and ${presentFiles('f', rootId)}
+      )
+      select s.id, s."albumId" from (
+        select distinct on (f.recording_id) f.recording_id as id, f.album_id as "albumId"
+        from saved_files f
+        join recordings r on r.id = f.recording_id
+        ${filtered ? sql`join albums a on a.id = f.album_id` : sql``}
+        where ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+          ${allowed ? sql`` : sql`and coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)}, false) is not true`}
+          ${genre ? sql`and ${albumHasGenre('a', genre)}` : sql``}
+          ${fromYear !== undefined ? sql`and a.year >= ${fromYear}` : sql``}
+          ${toYear !== undefined ? sql`and a.year <= ${toYear}` : sql``}
+        order by f.recording_id, f.id
+      ) s
+      order by random() limit ${size}`)
+    return { randomSongs: { song: await songs(user.id, rows) } }
+  }
+
   const rows = await db.execute<{ id: string; albumId: string | null }>(sql`
     select s.id, s."albumId" from (
       select distinct on (f.recording_id) f.recording_id as id, f.album_id as "albumId"

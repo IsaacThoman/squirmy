@@ -988,5 +988,119 @@ describe('subsonic', () => {
     expect(simIds).not.toContain(`tr-${albumA.tracks[0]!.recordingId}`)
     expect(simIds).not.toContain(`tr-${albumA.tracks[1]!.recordingId}`)
     expect(simIds).not.toContain(`tr-${albumB.tracks[0]!.recordingId}`)
+
+    // Unfiltered getRandomSongs fallback when fewer than `size` non-explicit, non-blocked tracks exist.
+    const allRand = (await filterClient.call('getRandomSongs', { size: 500 }, { varies: true })).randomSongs.song
+    const allRandIds = allRand.map((entry: { id: string }) => entry.id)
+    expect(new Set(allRandIds).size).toBe(allRandIds.length)
+    expect(allRandIds).toContain(`tr-${albumA.tracks[2]!.recordingId}`)
+    expect(allRandIds).toContain(`tr-${albumA.tracks[3]!.recordingId}`)
+    expect(allRandIds).not.toContain(`tr-${albumA.tracks[0]!.recordingId}`)
+    expect(allRandIds).not.toContain(`tr-${albumA.tracks[1]!.recordingId}`)
+    expect(allRandIds).not.toContain(`tr-${albumB.tracks[0]!.recordingId}`)
+    expect((await filterClient.call('getRandomSongs', { size: 0 })).randomSongs).toEqual({ song: [] })
+  })
+
+  it('keeps personal-library sonic similarity and paths scoped to liked music while respecting explicit and block filters', async () => {
+    const personal = await createUser({ username: 'sonic-personal', explicitRestricted: true, settings: { libraryIncludesServerMusic: false } })
+    const personalClient = subsonicClient(app, { username: personal.username, secret: (await createAppPassword(personal.id, 'sonic')).secret! })
+    const artist = await createArtist({ name: 'Sonic Personal Band' })
+    const album = await createAlbum({
+      title: 'Personal Vectors', artist, owned: true, rootId,
+      tracks: [
+        { title: 'Seed' },
+        { title: 'Liked Explicit', explicit: true },
+        { title: 'Liked Blocked' },
+        { title: 'Liked Clean Near' },
+        { title: 'Unliked Server Nearest' },
+        { title: 'Liked Clean Far' },
+      ],
+    })
+    const [seed, exp, blk, near, unliked, far] = album.tracks
+    const vecs = [0, 0.2, 0.3, 0.5, 0.1, 2.0]
+    await db.insert(sonicAnalyses).values(album.tracks.map((track, idx) => ({
+      fileId: track.fileId!, version: 1, vector: [vecs[idx]!, ...Array<number>(33).fill(0)],
+    })))
+    await likeEntity(personal.id, 'track', seed!.recordingId)
+    await likeEntity(personal.id, 'track', exp!.recordingId)
+    await likeEntity(personal.id, 'track', blk!.recordingId)
+    await likeEntity(personal.id, 'track', near!.recordingId)
+    await likeEntity(personal.id, 'track', far!.recordingId)
+    await db.insert(blockedTracks).values({ userId: personal.id, recordingId: blk!.recordingId })
+
+    const similar = (await personalClient.call('getSonicSimilarTracks', { id: `tr-${seed!.recordingId}`, count: 5 })).sonicMatch
+    expect(similar.map((item: { entry: { id: string } }) => item.entry.id)).toEqual([
+      `tr-${near!.recordingId}`,
+      `tr-${far!.recordingId}`,
+    ])
+    expect(similar[0].similarity).toBeGreaterThanOrEqual(similar[1].similarity)
+
+    const path = (await personalClient.call('findSonicPath', { startSongId: `tr-${seed!.recordingId}`, endSongId: `tr-${far!.recordingId}`, count: 4 })).sonicMatch
+    expect(path.map((item: { entry: { id: string } }) => item.entry.id)).toEqual([
+      `tr-${seed!.recordingId}`,
+      `tr-${near!.recordingId}`,
+      `tr-${far!.recordingId}`,
+    ])
+    expect(path.map((item: { entry: { id: string } }) => item.entry.id)).not.toContain(`tr-${unliked!.recordingId}`)
+  })
+
+  it('keeps getPlaylists and getPlaylist counts aligned under explicit restrictions and cached-file genre rules', async () => {
+    const restricted = await createUser({ username: 'sub-pl-exp', explicitRestricted: true, settings: { libraryIncludesServerMusic: true } })
+    const restrictedClient = subsonicClient(app, { username: restricted.username, secret: (await createAppPassword(restricted.id, 'pl')).secret! })
+    const expAlbum = await createAlbum({
+      title: 'Explicit Mix', owned: true, rootId,
+      tracks: [
+        { title: 'Clean One', durationMs: 120_000 },
+        { title: 'Tagged Explicit', durationMs: 180_000 },
+        { title: 'Catalog Explicit', durationMs: 150_000, explicit: true },
+      ],
+    })
+    const [tagBefore] = await db.select({ tags: mediaFiles.tags }).from(mediaFiles).where(eq(mediaFiles.id, expAlbum.tracks[1]!.fileId!))
+    await db.update(mediaFiles).set({ tags: { ...tagBefore!.tags!, explicit: true } }).where(eq(mediaFiles.id, expAlbum.tracks[1]!.fileId!))
+
+    const pl = await createPlaylist(restricted.id, { name: 'Explicit Parity' })
+    await addPlaylistItems(restricted.id, pl.id, [
+      { trackId: expAlbum.tracks[0]!.recordingId, albumId: expAlbum.albumId },
+      { trackId: expAlbum.tracks[1]!.recordingId, albumId: expAlbum.albumId },
+      { trackId: expAlbum.tracks[2]!.recordingId, albumId: expAlbum.albumId },
+      { trackId: expAlbum.tracks[0]!.recordingId, albumId: expAlbum.albumId },
+    ])
+    const detail = (await restrictedClient.call('getPlaylist', { id: `pl-${pl.id}` })).playlist
+    expect(detail.songCount).toBe(2)
+    expect(detail.duration).toBe(240)
+    expect(detail.entry.map((entry: { title: string }) => entry.title)).toEqual(['Clean One', 'Clean One'])
+    const listed = (await restrictedClient.call('getPlaylists')).playlists.playlist.find((row: { id: string }) => row.id === `pl-${pl.id}`)
+    expect(listed).toMatchObject({ songCount: 2, duration: 240 })
+
+    // Genres exclude unsaved cached albums/tracks, include saved cached albums, and include saved cached songs only on library albums.
+    const cachedOnly = await createAlbum({ title: 'Cached Genre Album', owned: true, rootId, source: 'provider:mock', tracks: [{ title: 'Cached Track' }] })
+    await db.update(albums).set({ genres: ['UniqueCachedGenre'] }).where(eq(albums.id, cachedOnly.albumId))
+    expect((await restrictedClient.call('getGenres')).genres.genre.find((g: { value: string }) => g.value === 'UniqueCachedGenre')).toBeUndefined()
+    await likeEntity(restricted.id, 'track', cachedOnly.tracks[0]!.recordingId)
+    expect((await restrictedClient.call('getGenres')).genres.genre.find((g: { value: string }) => g.value === 'UniqueCachedGenre')).toBeUndefined()
+    await likeEntity(restricted.id, 'album', cachedOnly.albumId)
+    expect((await restrictedClient.call('getGenres')).genres.genre.find((g: { value: string }) => g.value === 'UniqueCachedGenre')).toEqual({
+      value: 'UniqueCachedGenre', songCount: 1, albumCount: 1,
+    })
+
+    // Bulk (>= 200 distinct recordings) path in songs() and playlistItems() under explicit restriction.
+    const bulkAlbum = await createAlbum({
+      title: 'Bulk 210',
+      owned: true,
+      rootId,
+      tracks: Array.from({ length: 210 }, (_, index) => ({
+        title: `Bulk Track ${index}`,
+        durationMs: 10_000,
+        explicit: index < 10 ? true : undefined,
+      })),
+    })
+    const bulkPl = await createPlaylist(restricted.id, { name: 'Bulk 210 Playlist' })
+    await addPlaylistItems(restricted.id, bulkPl.id, bulkAlbum.tracks.map((track) => ({ trackId: track.recordingId, albumId: bulkAlbum.albumId })))
+    const bulkDetail = (await restrictedClient.call('getPlaylist', { id: `pl-${bulkPl.id}` })).playlist
+    expect(bulkDetail.songCount).toBe(200)
+    expect(bulkDetail.duration).toBe(2_000)
+    expect(bulkDetail.entry).toHaveLength(200)
+    const bulkListed = (await restrictedClient.call('getPlaylists')).playlists.playlist.find((row: { id: string }) => row.id === `pl-${bulkPl.id}`)
+    expect(bulkListed).toMatchObject({ songCount: 200, duration: 2_000 })
   })
 })
