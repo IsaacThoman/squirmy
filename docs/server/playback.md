@@ -49,6 +49,10 @@ Guests can open **Show visualizer** in the browser remote. Guests receive the cu
 
 ### iOS App Clip
 
+The App Clip and the installed iOS guest window use the same controls. Guests can see the playing track’s format when the output reports it. The server keeps file paths, device identifiers and playback credentials private.
+
+Guests can browse genres and generate **Similar Songs** from a song, album or artist. Suggestions use music already available on the server and respect the host’s playback restrictions. Generating a mix leaves the host’s saved mixes and personal recommendations alone. When Library edits are enabled, **Save as Playlist** creates a private playlist in the host’s library.
+
 The browser remote works with zero Apple setup. To open guest links in the native iOS App Clip instead:
 
 - **Shared launch bridge:** Set `PUBLIC_URL` to your HTTPS address and `SQUIRMY_IOS_APP_CLIP_BRIDGE_URL` (for example `https://jam.squirmy.fm`), then restart. Audio and playback commands still talk directly to your server.

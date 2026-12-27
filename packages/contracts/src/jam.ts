@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AlbumSummary, ArtistSummary } from './catalog.js'
+import { AlbumDetail, AlbumSummary, ArtistSummary, LibraryItemsQuery, TrackSummary } from './catalog.js'
 import { Id, page } from './common.js'
 import { SearchQuery } from './search.js'
 import { PlaybackTiming } from './playback.js'
@@ -37,6 +37,10 @@ export const JamSnapshot = z.object({
   hostName: z.string(),
   /** Remotes may browse the host's Library even when editing is off. */
   allowLibraryEdits: z.boolean().optional(),
+  /** Find across the whole shared Library, category filters and genre browsing. */
+  supportsLibraryFilters: z.boolean().optional(),
+  /** Anonymous, unsaved mixes seeded from a shared track, album or artist. */
+  supportsSimilarSongs: z.boolean().optional(),
   /** Changes to the Library do not advance the playback or queue versions. */
   libraryVersion: z.number().int().nonnegative().optional(),
   /** Includes the host under a temporary participant id. */
@@ -48,6 +52,8 @@ export const JamSnapshot = z.object({
   outputId: z.string().nullable(),
   /** Timing of the current entry only. The host's full signal path remains private. */
   timing: PlaybackTiming.optional(),
+  /** What reaches the active speaker, formatted for the Now Playing button. */
+  streamFormat: z.object({ label: z.string(), accessibilityLabel: z.string() }).optional(),
   volume: z.number().min(0).max(1),
   /**
    * This participant's latest command that the snapshot already includes, by the id they sent.
@@ -89,6 +95,27 @@ export const JamSearchQuery = SearchQuery.omit({ scope: true, liked: true }).ext
 })
 export type JamSearchQuery = z.infer<typeof JamSearchQuery>
 
+/** A read-only format label, without owned versions or the host's format preferences. */
+export const JamAlbumDetail = AlbumDetail.extend({ formatLabel: z.string().optional() })
+export type JamAlbumDetail = z.infer<typeof JamAlbumDetail>
+
+/** Display-only rows for the currently playing file. No signal, device or file identifiers. */
+export const JamTrackDetails = TrackSummary.extend({
+  audioSections: z.array(z.object({
+    title: z.string(), rows: z.array(z.object({ label: z.string(), value: z.string() })),
+  })).optional(),
+})
+export type JamTrackDetails = z.infer<typeof JamTrackDetails>
+
+/** Find searches only music in the shared Library, never an external catalog. */
+export const JamLibrarySearchQuery = SearchQuery.pick({ q: true }).strict()
+export type JamLibrarySearchQuery = z.infer<typeof JamLibrarySearchQuery>
+
+export const JamLibraryItemsQuery = LibraryItemsQuery.extend({
+  kind: z.enum(['album', 'artist', 'playlist', 'mix']).optional(),
+}).refine(query => !query.genre || !query.kind || query.kind === 'album')
+export type JamLibraryItemsQuery = z.infer<typeof JamLibraryItemsQuery>
+
 /** A guest sees the music without account ids, collaborators, play times or mix settings. */
 const collection = { id: true, name: true, artworks: true, trackCount: true, durationMs: true } as const
 export const JamPlaylist = PlaylistSummary.pick(collection).extend({ editable: z.boolean() })
@@ -102,12 +129,23 @@ export type JamPlaylistDetail = z.infer<typeof JamPlaylistDetail>
 export const JamCreatePlaylistRequest = CreatePlaylistRequest.pick({ name: true }).strict()
 export type JamCreatePlaylistRequest = z.infer<typeof JamCreatePlaylistRequest>
 
-export const JamMix = MixSummary.pick({ ...collection, custom: true, liked: true })
+// Only generated artist lines are shown. The host's custom mix notes stay private.
+export const JamMix = MixSummary.pick({ ...collection, custom: true, liked: true }).extend({
+  description: MixSummary.shape.description.optional(),
+})
 export type JamMix = z.infer<typeof JamMix>
 export const JamMixPage = page(JamMix)
 export type JamMixPage = z.infer<typeof JamMixPage>
 export const JamMixDetail = JamMix.extend({ tracks: MixDetail.shape.tracks })
 export type JamMixDetail = z.infer<typeof JamMixDetail>
+
+/** Public music shelves only. Jump Back In and the queue come from the room. */
+export const JamHomeShelves = z.object({
+  playlists: z.array(JamPlaylist),
+  mixes: z.array(JamMix),
+  recent: z.array(AlbumSummary),
+})
+export type JamHomeShelves = z.infer<typeof JamHomeShelves>
 
 export const JamLibraryItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('album'), album: AlbumSummary, pinned: z.boolean() }),

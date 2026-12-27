@@ -108,16 +108,29 @@ function inGenre(kind: LibraryKind, alias: string, genre: string | undefined): S
       where grt.recording_id = ${id} and ${albumHasGenre('ga', genre)}))`
 }
 
+type LibrarySearch = {
+  offset?: number
+  types?: readonly LibraryKind[]
+  genre?: string
+  scope?: 'library' | 'server'
+  facets?: SearchFacets
+  includeHistory?: boolean
+}
+
 /**
  * The query for one kind; exported for the performance test's EXPLAIN. With a genre, only
  * candidates of that genre are kept, before the page is cut, so `offset` pages within it
  * (the Library's search inside a genre chip).
  */
-export function libraryQuery(kind: LibraryKind, userId: string, key: string, limit: number, offset = 0, genre?: string, scope: 'library' | 'server' = 'library', facets: SearchFacets = {}, unicodeIndexed = true): SQL {
+export function libraryQuery(kind: LibraryKind, userId: string, key: string, limit: number, page: LibrarySearch = {}, unicodeIndexed = true): SQL {
+  const { offset = 0, genre, scope = 'library', facets = {}, includeHistory = true } = page
   const end = prefixEnd(key)
   // Apply facets inside each bounded lookup so unrelated hits cannot crowd out a page.
   const facet = hasSearchFacets(facets) ? sql`and ${searchFacetConditions(kind, kind === 'artist' ? 'a' : 't', userId, facets)}` : sql``
-  const recent = sql`select recording_id, album_id from plays where user_id = ${userId} and not skipped order by started_at desc limit ${recentPlays}`
+  // Guests can search the host's saved library without using private plays to break ties.
+  const recent = includeHistory
+    ? sql`select recording_id, album_id from plays where user_id = ${userId} and not skipped order by started_at desc limit ${recentPlays}`
+    : sql`select null::uuid as recording_id, null::uuid as album_id where false`
   const fuzzy = (column: SQL) => unicodeIndexed ? fuzzyName(key, column) : sql`false`
 
   // Also walk saves directly so numerous similar catalog rows cannot crowd them out.
@@ -225,9 +238,8 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
  * of each after skipping `offset`; only the `types` asked for (the others are empty), and
  * with a `genre` only what belongs to it (`inGenre`).
  */
-export async function searchLibrary(userId: string, key: string, limit: number, page: { offset?: number; types?: readonly LibraryKind[]; genre?: string; scope?: 'library' | 'server'; facets?: SearchFacets } = {}):
+export async function searchLibrary(userId: string, key: string, limit: number, page: LibrarySearch = {}):
   Promise<{ artists: string[]; albums: string[]; tracks: string[] }> {
-  const offset = page.offset ?? 0
   const unicode = hasUnicode(key)
     ? await searchIndexValidity((page.types ?? (['artist', 'album', 'track'] as const)).map((kind) => unicodeIndexes[kind]))
     : undefined
@@ -236,7 +248,7 @@ export async function searchLibrary(userId: string, key: string, limit: number, 
     return db.transaction(async (tx) => {
       await tx.execute(seqScanOff)
       const unicodeIndexed = !unicode || unicode.get(unicodeIndexes[kind]) === true
-      return (await tx.execute<{ id: string }>(libraryQuery(kind, userId, key, limit, offset, page.genre, page.scope, page.facets, unicodeIndexed))).map((row) => row.id)
+      return (await tx.execute<{ id: string }>(libraryQuery(kind, userId, key, limit, page, unicodeIndexed))).map((row) => row.id)
     })
   }
   const [artists, albums, tracks] = await Promise.all([ids('artist'), ids('album'), ids('track')])
