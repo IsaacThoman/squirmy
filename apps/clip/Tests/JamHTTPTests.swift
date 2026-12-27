@@ -132,6 +132,8 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
       json = sent.method == "GET" ? #"{"items":[{\#(Self.playlist)}],"nextCursor":null}"# : #"{\#(Self.playlist)}"#
     case "/api/v1/jam/library/playlists/\(Self.playlistID)":
       json = #"{\#(Self.playlist),"items":[{"itemId":"\#(Self.itemID)","track":\#(Self.song)},{"itemId":"\#(Self.otherID)","track":\#(Self.song)}]}"#
+    case "/api/v1/jam/library/playlists/\(Self.playlistID)/items":
+      json = sent.json["skipDuplicates"] as? Bool == true ? #"{"ok":true,"skipped":true}"# : #"{"ok":true}"#
     case "/api/v1/jam/library/mixes":
       json = sent.query.contains("cursor=next")
         ? #"{"items":[{\#(Self.mix)},{"id":"later","name":"Evening Mix","artworks":[],"trackCount":2,"durationMs":10000,"custom":true,"liked":true}],"nextCursor":null}"#
@@ -798,6 +800,19 @@ struct JamHTTPTests {
     #expect(requests.last?.path.hasSuffix("/library/items") == true && requests.last?.query.contains("sort=played") == true)
   }
 
+  @Test("a guest sees a duplicate skipped after the playlist was checked")
+  func skippedSong() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let api = JamAPI(invite(), token: "guest", session: session)
+    let song = TrackSummary(id: RoomProtocol.songID, title: "Lighthouse", artistCredit: "June")
+    let result = try await api.add([song], to: RoomProtocol.playlistID, skipDuplicates: true)
+    #expect(result.ok && result.skipped == true)
+    let requests = RoomProtocol.requests.withLock { $0 }
+    #expect(requests.count == 1)
+    #expect(requests.first?.json["skipDuplicates"] as? Bool == true)
+  }
+
   @Test("Library pages, pins, hearts and playlist edits use only the guest routes and preserve duplicate songs")
   func library() async throws {
     let session = RoomProtocol.session()
@@ -837,7 +852,8 @@ struct JamHTTPTests {
     try await api.like(.track(song), liked: true)
     try await api.pin(page.items[0], pinned: false)
     let created = try await api.createPlaylist(name: "  Party ")
-    try await api.add([song], to: created.id)
+    let legacy = try await api.add([song], to: created.id)
+    #expect(legacy.ok && legacy.skipped == nil)
     try await api.move(move, in: created.id)
     try await api.remove(move.itemId, from: created.id)
     let requests = RoomProtocol.requests.withLock { $0 }

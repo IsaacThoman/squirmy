@@ -115,7 +115,7 @@ private struct JamPlaylistPresenter: ViewModifier {
     if picker.tracks.isEmpty {
       open(playlist)
     } else {
-      let added: Void? = await client.editLibrary {
+      let added = await client.editLibrary {
         try await $0.add(picker.tracks, to: playlist.id, skipDuplicates: true)
       }
       guard client.canEditLibrary, !Task.isCancelled else { return }
@@ -305,10 +305,16 @@ private struct JamPlaylistSheet: View {
   }
 
   private func send(_ id: String, anyway: Bool) async {
-    let tracks = anyway ? picker.tracks : duplicates?.remaining ?? picker.tracks
-    let added: Void? = await client.editLibrary { try await $0.add(tracks, to: id, skipDuplicates: !anyway) }
+    let tracks = duplicates.map { anyway ? $0.requested : $0.remaining } ?? picker.tracks
+    let result = await client.editLibrary { try await $0.add(tracks, to: id, skipDuplicates: !anyway) }
     guard !Task.isCancelled, client.canEditLibrary else { return }
-    if added != nil { advance(added: true) } else { fail() }
+    guard let result else { return fail() }
+    if !anyway, let name = chosen.first?.name, let prompt = JamPlaylistDuplicates(tracks, after: result, name: name) {
+      duplicates = prompt
+      asking = true
+      return
+    }
+    advance(added: true)
   }
 
   private func fail() {

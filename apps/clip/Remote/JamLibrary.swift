@@ -54,6 +54,12 @@ struct JamPlaylistTrack: Encodable, Sendable {
   }
 }
 
+struct JamPlaylistAddResult: Decodable, Sendable {
+  let ok: Bool
+  /// Guests on older hosts receive just the acknowledgement.
+  let skipped: Bool?
+}
+
 /// An empty selection opens New Playlist directly from the Library's plus.
 struct JamPlaylistPicker: Identifiable {
   let id = UUID()
@@ -88,14 +94,27 @@ struct JamPlaylistPicker: Identifiable {
 struct JamPlaylistDuplicates {
   let title: String
   let message: String
+  let requested: [TrackSummary]
   let remaining: [TrackSummary]
 
   init?(_ tracks: [TrackSummary], in playlist: JamPlaylist) {
     let present = Set((playlist.items ?? []).map(\.track.id))
-    remaining = tracks.filter { !present.contains($0.id) }
+    self.init(tracks, name: playlist.name, remaining: tracks.filter { !present.contains($0.id) })
+  }
+
+  /// Another listener added the last song while the question was open.
+  /// "Add Anyway" now refers only to that song, even after skipping most of an album.
+  init?(_ tracks: [TrackSummary], after result: JamPlaylistAddResult, name: String) {
+    guard result.skipped == true, tracks.count == 1 else { return nil }
+    self.init(tracks, name: name, remaining: [])
+  }
+
+  private init?(_ tracks: [TrackSummary], name: String, remaining: [TrackSummary]) {
     let count = tracks.count - remaining.count
     guard count > 0 else { return nil }
-    title = "Already in “\(playlist.name)”"
+    requested = tracks
+    self.remaining = remaining
+    title = "Already in “\(name)”"
     if tracks.count == 1 {
       message = "Add “\(tracks[0].title)” again?"
     } else if remaining.isEmpty {

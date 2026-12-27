@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { AlbumDetail, AlbumSummary, ArtistSummary, LibraryItemsQuery, TrackSummary } from './catalog.js'
-import { Id, page } from './common.js'
+import { Id, Ok, page } from './common.js'
 import { SearchQuery } from './search.js'
 import { PlaybackTiming } from './playback.js'
 import { DeviceInfo, JamCommand, JamMember, SessionQueue, SessionState } from './session.js'
@@ -126,6 +126,9 @@ export const JamPlaylistDetail = JamPlaylist.extend({
   items: z.array(PlaylistItem.pick({ itemId: true, track: true })),
 })
 export type JamPlaylistDetail = z.infer<typeof JamPlaylistDetail>
+/** Older hosts report success without saying whether they skipped a duplicate. */
+export const JamPlaylistAddResult = Ok.extend({ skipped: z.boolean().optional() })
+export type JamPlaylistAddResult = z.infer<typeof JamPlaylistAddResult>
 export const JamCreatePlaylistRequest = CreatePlaylistRequest.pick({ name: true }).strict()
 export type JamCreatePlaylistRequest = z.infer<typeof JamCreatePlaylistRequest>
 

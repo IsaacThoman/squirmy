@@ -576,13 +576,13 @@ struct JamAPI: Sendable {
     try await post("library/playlists", ["name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
   }
 
-  func add(_ tracks: [TrackSummary], to playlist: String, skipDuplicates: Bool = false) async throws {
+  func add(_ tracks: [TrackSummary], to playlist: String, skipDuplicates: Bool = false) async throws -> JamPlaylistAddResult {
     struct Items: Encodable, Sendable {
       let tracks: [JamPlaylistTrack]
       let skipDuplicates: Bool?
     }
     let items = Items(tracks: tracks.map(JamPlaylistTrack.init), skipDuplicates: skipDuplicates ? true : nil)
-    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items", items)
+    return try await post("library/playlists/\(identifier(playlist))/items", items)
   }
 
   func remove(_ item: String, from playlist: String) async throws {
