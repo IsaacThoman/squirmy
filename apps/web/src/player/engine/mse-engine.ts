@@ -3,6 +3,7 @@ import type { EngineEvent, EngineLoad, EngineMedia, EnginePreload, EngineState, 
 import type { PlaybackQuery, StreamIntent, StreamProfile } from '@squirmy/contracts'
 import { mseTypesFor } from '@/lib/codecs'
 import { isDesktopRuntime } from '@/lib/desktop'
+import { claimPlaybackAudioSession, watchAudioContext } from './audio-session'
 import type { EqGains, EqualizerCurve } from './equalizer'
 import { AUDIO_BLOCKED_MESSAGE, clampPosition, mediaErrorMessage, playFailure } from './errors'
 import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
@@ -189,9 +190,12 @@ export class MseEngine implements BrowserEngine {
   private pumping = false
   private pumpAgain = false
   private watchdog: ReturnType<typeof setInterval> | null = null
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null
   private boundaryTimer: ReturnType<typeof setTimeout> | null = null
   private lastProgress = { position: 0, at: 0 }
   private readonly listeners = new Set<(event: EngineEvent) => void>()
+  private readonly interruptedListeners = new Set<(entryId: string) => void>()
+  private readonly progressListeners = new Set<() => void>()
   private readonly detach: (() => void)[] = []
 
   /** Whether this browser has what the engine needs: MSE with `changeType`, and FLAC or AAC in MP4. */
@@ -219,6 +223,7 @@ export class MseEngine implements BrowserEngine {
 
   load(request: EngineLoad): void {
     this.generation += 1
+    this.clearResumeTimer()
     this.clearBoundaryTimer()
     const reuse = this.next?.entryId === request.entryId && this.pipeline !== null && !this.pipeline.closed
     this.wantPlay = request.autoplay
@@ -297,6 +302,7 @@ export class MseEngine implements BrowserEngine {
     }
     if (this.state === 'error' && !this.blocked) return
     this.blocked = false
+    this.wantPlay = true
     this.clearBoundaryTimer()
     // As an element that played to its end does, play starts the entry again.
     if (this.state === 'ended') this.moveTo(0)
@@ -308,6 +314,7 @@ export class MseEngine implements BrowserEngine {
   pause(): void {
     if (!this.current) return
     this.wantPlay = false
+    this.clearResumeTimer()
     this.audio.pause()
     if (this.state === 'loading') return this.continueLoading()
     if (this.state === 'error' && !this.blocked) return
@@ -347,13 +354,14 @@ export class MseEngine implements BrowserEngine {
 
   stop(): void {
     this.generation += 1
+    this.clearResumeTimer()
     this.clearBoundaryTimer()
+    this.wantPlay = false
     for (const item of [this.current, this.next]) if (item) this.cancelFill(item)
     this.current = null
     this.next = null
     this.close()
     this.target = null
-    this.wantPlay = false
     this.blocked = false
     this.state = 'idle'
     this.syncWatchdog()
@@ -372,20 +380,36 @@ export class MseEngine implements BrowserEngine {
     return () => this.listeners.delete(listener)
   }
 
+  onInterrupted(listener: (entryId: string) => void): () => void {
+    this.interruptedListeners.add(listener)
+    return () => this.interruptedListeners.delete(listener)
+  }
+
+  /** Fires on `timeupdate` so callers such as `CrossfadeEngine` do not rely on timers alone. */
+  onProgress(listener: () => void): () => void {
+    this.progressListeners.add(listener)
+    return () => this.progressListeners.delete(listener)
+  }
+
   isBlocked(): boolean {
     return this.blocked
   }
 
   unlock(): void {
-    this.warm()
+    if (this.blocked || this.wantsSound()) claimPlaybackAudioSession()
+    void this.warm()
     if (!this.blocked) return
     this.blocked = false
     this.state = 'paused'
     this.play()
   }
 
-  warm(): void {
-    void this.ensureContext().resume().catch(() => {})
+  warm(): Promise<boolean> {
+    const context = this.ensureContext()
+    return context.resume().then(
+      () => context.state === 'running',
+      () => false,
+    )
   }
 
   analyser(): AnalyserNode | null {
@@ -441,7 +465,10 @@ export class MseEngine implements BrowserEngine {
     on('playing', live(() => this.onPlaying()))
     on('waiting', live(() => this.onWaiting()))
     on('pause', live(() => this.onPaused()))
-    on('timeupdate', live(() => this.check()))
+    on('timeupdate', live(() => {
+      this.check()
+      for (const listener of [...this.progressListeners]) listener()
+    }))
     on('error', () => this.onError())
   }
 
@@ -1020,7 +1047,14 @@ export class MseEngine implements BrowserEngine {
   /** The element paused without being asked (the system took the output, say); report it. */
   private onPaused(): void {
     if (this.state !== 'playing' && this.state !== 'buffering') return
+    const external = this.wantPlay
+    const entryId = this.current?.entryId ?? null
+    this.wantPlay = false
+    this.clearResumeTimer()
     this.setState('paused')
+    if (external && entryId) {
+      for (const listener of [...this.interruptedListeners]) listener(entryId)
+    }
   }
 
   private onError(): void {
@@ -1080,6 +1114,7 @@ export class MseEngine implements BrowserEngine {
   private finish(): void {
     const finished = this.current!
     this.clearBoundaryTimer()
+    this.wantPlay = false
     this.state = 'ended'
     this.target = null
     this.boundaryTimer = setTimeout(() => {
@@ -1116,14 +1151,18 @@ export class MseEngine implements BrowserEngine {
   private startAudio(): void {
     const generation = this.generation
     this.started = generation
+    this.clearResumeTimer()
+    claimPlaybackAudioSession()
     const context = this.ensureContext()
     const stale = () => generation !== this.generation || !this.wantsSound()
     if (context.state !== 'running') void context.resume().catch(() => {})
     this.audio.play().then(
       () => {
         if (stale() || context.state === 'running') return
+        void context.resume().catch(() => {})
         // The element runs but a suspended context outputs silence. Give it a moment.
-        setTimeout(() => {
+        this.resumeTimer = setTimeout(() => {
+          this.resumeTimer = null
           if (!stale() && context.state !== 'running') this.block()
         }, this.options.resumeTimeoutMs ?? 500)
       },
@@ -1136,20 +1175,27 @@ export class MseEngine implements BrowserEngine {
     )
   }
 
+  private clearResumeTimer(): void {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer)
+    this.resumeTimer = null
+  }
+
   private wantsSound(): boolean {
     return this.state === 'playing' || this.state === 'buffering' || (this.state === 'loading' && this.wantPlay)
   }
 
   private block(): void {
-    this.audio.pause()
-    this.blocked = true
+    this.clearResumeTimer()
     this.wantPlay = false
+    this.blocked = true
     this.target = null
+    this.audio.pause()
     this.fail(AUDIO_BLOCKED_MESSAGE)
   }
 
   private fail(message: string): void {
     if (this.state === 'error' || !this.current) return
+    this.clearResumeTimer()
     this.clearBoundaryTimer()
     // A blocked entry plays once unlocked; a failed one fetches nothing more.
     if (message !== AUDIO_BLOCKED_MESSAGE) this.cancelFill(this.current)
@@ -1172,6 +1218,11 @@ export class MseEngine implements BrowserEngine {
     this.gainNode = context.createGain()
     context.createMediaElementSource(this.audio).connect(this.gainNode).connect(chain.input)
     this.applyGain()
+    this.detach.push(watchAudioContext(
+      context,
+      () => this.wantsSound() && !this.blocked,
+      () => this.applyGain(),
+    ))
     return context
   }
 

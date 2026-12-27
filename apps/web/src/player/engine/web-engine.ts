@@ -1,6 +1,7 @@
 import type { EngineEvent, EngineLoad, EnginePreload, EngineState, EngineStatus } from '@squirmy/client-core'
 import type { PlaybackQuery } from '@squirmy/contracts'
 import { playableCodecs } from '@/lib/codecs'
+import { claimPlaybackAudioSession, watchAudioContext } from './audio-session'
 import type { EqGains, EqualizerCurve } from './equalizer'
 import { AUDIO_BLOCKED_MESSAGE, clampPosition, mediaErrorMessage, playFailure } from './errors'
 import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
@@ -78,6 +79,7 @@ export class WebPlayerEngine implements BrowserEngine {
   /** Bumped by every load and stop, so late callbacks of an earlier entry do nothing. */
   private generation = 0
   private watchdog: ReturnType<typeof setInterval> | null = null
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null
   /** Starts the preloaded entry just before the current one ends, then gives up if it does not end. */
   private handoffTimer: ReturnType<typeof setTimeout> | null = null
   /** The preloaded entry is already playing, ahead of the current one's end. */
@@ -86,6 +88,8 @@ export class WebPlayerEngine implements BrowserEngine {
   private handoffMissed = -1
   private lastProgress = { position: 0, at: 0 }
   private readonly listeners = new Set<(event: EngineEvent) => void>()
+  private readonly interruptedListeners = new Set<(entryId: string) => void>()
+  private readonly progressListeners = new Set<() => void>()
   private readonly detach: (() => void)[] = []
 
   constructor(options: WebEngineOptions = {}) {
@@ -103,8 +107,10 @@ export class WebPlayerEngine implements BrowserEngine {
 
   load(request: EngineLoad): void {
     this.generation += 1
+    this.clearResumeTimer()
     this.cancelHandoff()
     const reuse = this.spare.entry?.entryId === request.entryId
+    this.wantPlay = false
     if (reuse) {
       [this.current, this.spare] = [this.spare, this.current]
       this.clear(this.spare)
@@ -152,6 +158,7 @@ export class WebPlayerEngine implements BrowserEngine {
     }
     if (this.state === 'error' && !this.blocked) return
     this.blocked = false
+    this.wantPlay = true
     this.setState('playing')
     this.startAudio()
   }
@@ -159,6 +166,7 @@ export class WebPlayerEngine implements BrowserEngine {
   pause(): void {
     if (!this.current.entry) return
     this.wantPlay = false
+    this.clearResumeTimer()
     this.cancelHandoff()
     this.current.audio.pause()
     if (this.state === 'loading') return this.continueLoading()
@@ -197,11 +205,12 @@ export class WebPlayerEngine implements BrowserEngine {
 
   stop(): void {
     this.generation += 1
+    this.clearResumeTimer()
     this.cancelHandoff()
+    this.wantPlay = false
     this.clear(this.current)
     this.clear(this.spare)
     this.target = null
-    this.wantPlay = false
     this.blocked = false
     this.state = 'idle'
     this.syncWatchdog()
@@ -219,6 +228,17 @@ export class WebPlayerEngine implements BrowserEngine {
     return () => this.listeners.delete(listener)
   }
 
+  onInterrupted(listener: (entryId: string) => void): () => void {
+    this.interruptedListeners.add(listener)
+    return () => this.interruptedListeners.delete(listener)
+  }
+
+  /** Fires on `timeupdate` for the current voice so callers such as `CrossfadeEngine` do not rely on timers alone. */
+  onProgress(listener: () => void): () => void {
+    this.progressListeners.add(listener)
+    return () => this.progressListeners.delete(listener)
+  }
+
   /** The browser refused to start audio; `unlock()` from a click or key press fixes it. */
   isBlocked(): boolean {
     return this.blocked
@@ -229,7 +249,8 @@ export class WebPlayerEngine implements BrowserEngine {
    * starts it: the play that was asked for, not one the engine decided on.
    */
   unlock(): void {
-    this.warm()
+    if (this.blocked || this.wantsSound()) claimPlaybackAudioSession()
+    void this.warm()
     if (!this.blocked) return
     this.blocked = false
     this.state = 'paused'
@@ -241,8 +262,12 @@ export class WebPlayerEngine implements BrowserEngine {
    * output device takes a moment, which would otherwise come after the stream has loaded,
    * as silence. Starts nothing the browser held back; that is `unlock`.
    */
-  warm(): void {
-    void this.ensureContext().resume().catch(() => {})
+  warm(): Promise<boolean> {
+    const context = this.ensureContext()
+    return context.resume().then(
+      () => context.state === 'running',
+      () => false,
+    )
   }
 
   analyser(): AnalyserNode | null {
@@ -296,7 +321,10 @@ export class WebPlayerEngine implements BrowserEngine {
     on('waiting', whenCurrent(() => { if (this.state === 'playing' && !audio.seeking) this.setState('buffering') }))
     on('pause', whenCurrent(() => this.onPaused()))
     on('ended', whenCurrent(() => this.onEnded()))
-    on('timeupdate', whenCurrent(() => this.scheduleHandoff()))
+    on('timeupdate', whenCurrent(() => {
+      this.scheduleHandoff()
+      for (const listener of [...this.progressListeners]) listener()
+    }))
     // A length that changes while playing (an estimate corrected) moves the end.
     on('durationchange', whenCurrent(() => this.cancelHandoff()))
     on('error', () => this.onError(voice))
@@ -340,9 +368,15 @@ export class WebPlayerEngine implements BrowserEngine {
 
   /** The element paused without being asked (the system took the output, say); report it. */
   private onPaused(): void {
-    const { audio } = this.current
+    const { audio, entry } = this.current
     if (audio.ended || (this.state !== 'playing' && this.state !== 'buffering')) return
+    const external = this.wantPlay
+    this.wantPlay = false
+    this.clearResumeTimer()
     this.setState('paused')
+    if (external && entry) {
+      for (const listener of [...this.interruptedListeners]) listener(entry.entryId)
+    }
   }
 
   private onEnded(): void {
@@ -365,6 +399,7 @@ export class WebPlayerEngine implements BrowserEngine {
       this.emitStatus()
       return
     }
+    this.wantPlay = false
     this.state = 'ended'
     this.syncWatchdog()
     this.emit({ type: 'ended', entryId: finished })
@@ -384,14 +419,20 @@ export class WebPlayerEngine implements BrowserEngine {
   private startAudio(): void {
     const voice = this.current
     const generation = this.generation
+    this.clearResumeTimer()
+    claimPlaybackAudioSession()
     const context = this.ensureContext()
     const stale = () => generation !== this.generation || voice !== this.current || !this.wantsSound()
     if (context.state !== 'running') void context.resume().catch(() => {})
     voice.audio.play().then(
       () => {
         if (stale() || context.state === 'running') return
+        // On WebKit/iOS Safari, starting the media element can activate the audio session so a
+        // second resume succeeds even when the earlier one stayed suspended or interrupted.
+        void context.resume().catch(() => {})
         // The element runs but a suspended context outputs silence. Give it a moment.
-        setTimeout(() => {
+        this.resumeTimer = setTimeout(() => {
+          this.resumeTimer = null
           if (!stale() && context.state !== 'running') this.block()
         }, this.options.resumeTimeoutMs ?? 500)
       },
@@ -404,20 +445,27 @@ export class WebPlayerEngine implements BrowserEngine {
     )
   }
 
+  private clearResumeTimer(): void {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer)
+    this.resumeTimer = null
+  }
+
   private wantsSound(): boolean {
     return this.state === 'playing' || this.state === 'buffering' || (this.state === 'loading' && this.wantPlay)
   }
 
   private block(): void {
-    this.current.audio.pause()
-    this.blocked = true
+    this.clearResumeTimer()
     this.wantPlay = false
+    this.blocked = true
     this.target = null
+    this.current.audio.pause()
     this.fail(AUDIO_BLOCKED_MESSAGE)
   }
 
   private fail(message: string): void {
     if (this.state === 'error') return
+    this.clearResumeTimer()
     this.cancelHandoff()
     const entryId = this.current.entry!.entryId
     this.state = 'error'
@@ -441,6 +489,14 @@ export class WebPlayerEngine implements BrowserEngine {
       context.createMediaElementSource(voice.audio).connect(voice.gain).connect(chain.input)
       this.applyGain(voice)
     }
+    this.detach.push(watchAudioContext(
+      context,
+      () => this.wantsSound() && !this.blocked,
+      () => {
+        this.applyGain(this.current)
+        this.scheduleHandoff()
+      },
+    ))
     return context
   }
 
@@ -470,6 +526,15 @@ export class WebPlayerEngine implements BrowserEngine {
     const { audio } = this.current
     const spare = this.spare
     const entry = spare.entry
+    // Hidden tabs throttle timers heavily (up to several seconds on iOS Safari), which can misfire
+    // the 4 ms pre-end lead or its grace timer. Let native `ended` swap voices directly while hidden.
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      if (!this.handedOff && this.handoffTimer) {
+        clearTimeout(this.handoffTimer)
+        this.handoffTimer = null
+      }
+      return
+    }
     if (this.handedOff || this.handoffMissed === this.generation || this.state !== 'playing' || audio.seeking || this.context?.state !== 'running') return
     if (!entry || spare.audio.readyState < HAVE_FUTURE_DATA || spare.audio.seeking) return
     const remainingMs = ((audio.duration - audio.currentTime) * 1000) / (audio.playbackRate || 1)

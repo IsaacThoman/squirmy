@@ -8,8 +8,8 @@ import { supportsOutputDevice } from './output'
 import type { BrowserEngine } from './types'
 import { WebPlayerEngine } from './web-engine'
 
-/** What counts as a user gesture for starting audio. */
-const GESTURES = ['pointerdown', 'keydown'] as const
+/** What counts as a user gesture for starting audio; iOS Safari needs `touchend` or `click` rather than `pointerdown`. */
+const GESTURES = ['pointerdown', 'touchend', 'click', 'keydown'] as const
 
 declare global {
   /** The page's engine in development builds, for the end-to-end scripts. */
@@ -77,16 +77,25 @@ export function EngineProvider({ children, elementOnly = false }: { children: Re
       navigator.mediaDevices?.removeEventListener?.('devicechange', replugged)
     }
   }, [engine])
-  // The first press anywhere opens the audio output, so the first song is heard as soon as it has loaded.
+  // The first gesture that successfully opens the audio output warms it ahead of playback, so the
+  // first song is heard as soon as it has loaded. Keep listening until the context actually runs:
+  // on iOS Safari, `pointerdown` or a scroll gesture may not unlock Web Audio.
   useEffect(() => {
     // Without Web Audio (a test's DOM) there is no output to open.
     if (typeof AudioContext === 'undefined') return
-    const warm = () => {
-      engine.warm()
+    let active = true
+    const detach = () => {
+      if (!active) return
+      active = false
       for (const type of GESTURES) window.removeEventListener(type, warm, true)
     }
+    const warm = () => {
+      void Promise.resolve(engine.warm()).then(ready => {
+        if (ready !== false) detach()
+      })
+    }
     for (const type of GESTURES) window.addEventListener(type, warm, true)
-    return () => { for (const type of GESTURES) window.removeEventListener(type, warm, true) }
+    return detach
   }, [engine])
   return <EngineContext value={slot}>{children}</EngineContext>
 }

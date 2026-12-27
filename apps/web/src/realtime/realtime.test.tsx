@@ -91,4 +91,38 @@ describe('the realtime socket follows the page', () => {
     act(() => pageShow(false))
     expect(connect).not.toHaveBeenCalled()
   })
+
+  it('reopens when visibility returns after pagehide or freeze without pageshow/resume', () => {
+    const { socket, connect } = mount()
+    act(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    expect(socket.connected).toBe(false)
+    act(() => setVisibility('visible'))
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(socket.connected).toBe(true)
+  })
+
+  it('renews a stale socket when coming back online while hidden (background network switch)', () => {
+    const { socket, connect, disconnect } = mount()
+    act(() => setVisibility('hidden'))
+    act(() => void vi.setSystemTime(Date.now() + STALE_AFTER_MS + 1))
+    act(() => void window.dispatchEvent(new Event('online')))
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(socket.connected).toBe(true)
+  })
+
+  it('retries an inactive disconnected socket immediately when returning visible or coming online', () => {
+    const { socket, connect } = mount()
+    act(() => {
+      socket.connected = false
+      socket.active = false
+      socket.serverEmit('connect_error', new Error('refused'))
+    })
+    act(() => void window.dispatchEvent(new Event('online')))
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(socket.connected).toBe(true)
+  })
 })

@@ -631,6 +631,67 @@ describe('dragging music to the queue and the player', () => {
     expect(await within(player).findByText(/Decode failed\. Skipped\./)).toBeInTheDocument()
   })
 
+  it('pauses the session when the browser or OS interrupts playback externally', async () => {
+    const { services, socket } = fakeServices()
+    const listeners = new Set<(event: EngineEvent) => void>()
+    const interruptedListeners = new Set<(entryId: string) => void>()
+    let status: { state: 'idle' | 'playing' | 'paused'; entryId: string | null; positionMs: number } = {
+      state: 'idle',
+      entryId: null,
+      positionMs: 0,
+    }
+    const fakeEngine: BrowserEngine = {
+      canBoost: false,
+      limiter: false,
+      load: vi.fn(request => {
+        status = { state: request.autoplay ? 'playing' : 'paused', entryId: request.entryId, positionMs: request.startMs }
+        for (const listener of listeners) listener({ type: 'status', status })
+      }),
+      preload: vi.fn(),
+      play: vi.fn(() => {
+        status = { ...status, state: 'playing' }
+        for (const listener of listeners) listener({ type: 'status', status })
+      }),
+      pause: vi.fn(() => {
+        status = { ...status, state: 'paused' }
+        for (const listener of listeners) listener({ type: 'status', status })
+      }),
+      seek: vi.fn(),
+      setGain: vi.fn(),
+      setRate: vi.fn(),
+      setEqualizer: vi.fn(),
+      setOutputDevice: vi.fn(async () => {}),
+      stop: vi.fn(),
+      unlock: vi.fn(),
+      warm: vi.fn(),
+      isBlocked: () => false,
+      getStatus: () => status,
+      playbackQuery: () => ({}),
+      subscribe: listener => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      onInterrupted: listener => {
+        interruptedListeners.add(listener)
+        return () => { interruptedListeners.delete(listener) }
+      },
+      dispose: vi.fn(),
+    }
+    renderWithApp(<EngineContext value={{ engine: fakeEngine, replace: vi.fn() }}><AppRoutes /></EngineContext>, `/album/${blueHour.id}`, services)
+    await playAlbum()
+    await waitFor(() => expect(socket.session.playing).toBe(true))
+    const currentId = socket.session.current!.id
+
+    act(() => {
+      status = { ...status, state: 'paused' }
+      for (const listener of listeners) listener({ type: 'status', status })
+      for (const listener of interruptedListeners) listener(currentId)
+    })
+
+    await waitFor(() => expect(socket.session.playing).toBe(false))
+    expect(socket.commands.at(-1)).toEqual({ type: 'pause' })
+  })
+
   it('applies a saved parametric EQ profile to the engine and supports live preview override without mutating storage', async () => {
     const { services, api } = fakeServices()
     const filters = [
