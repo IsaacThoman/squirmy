@@ -214,15 +214,16 @@ private struct JamShell: View {
   }
 
   @ViewBuilder private var browser: some View {
+    // Match the phone's default. Guests don't have the signed-in app's Tab Bar setting.
     if #available(iOS 26.1, *) {
       tabs
         .tabViewStyle(.tabBarOnly)
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(.never)
         .tabViewBottomAccessory(isEnabled: !hideAccessory) { compact }
     } else {
       tabs
         .tabViewStyle(.tabBarOnly)
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(.never)
         .tabViewBottomAccessory { if !hideAccessory { compact } }
     }
   }

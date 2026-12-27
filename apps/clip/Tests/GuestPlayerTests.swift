@@ -159,6 +159,46 @@ struct GuestArtworkTests {
     #expect(JamArtworkLayout.covers(nil, alternatives: [b, b, a, c, d, Artwork(id: "E")]) == [b, a, c, d])
   }
 
+  @Test("the viewer travels from the thumbnail without moving the whole page")
+  func openAndClose() {
+    let thumbnail = CGRect(x: 22, y: 124, width: 150, height: 150)
+    var pose = JamArtworkPose()
+    #expect(pose.picture(in: frame, from: thumbnail, radius: 9) == JamArtworkPlace(x: 22, y: 124, size: 150, radius: 9))
+    #expect(pose.backdrop == 0 && pose.chrome == 0)
+    pose.progress = 0.5
+    let halfway = pose.picture(in: frame, from: thumbnail, radius: 9)
+    #expect(halfway == JamArtworkPlace(x: 36, y: 162, size: 225, radius: 11.25))
+    #expect(pose.chrome == 0 && pose.backdrop == 0.5)
+    pose.progress = 1
+    #expect(pose.picture(in: frame, from: thumbnail, radius: 9) == JamArtworkPlace(x: 50, y: 200, size: 300, radius: 12))
+    #expect(pose.chrome == 1 && pose.aside == 1 && pose.backdrop == 1)
+    pose.pull = 160
+    #expect(pose.chrome == 0 && abs(pose.backdrop - 0.675) < 1e-6)
+    #expect(pose.picture(in: frame, from: thumbnail, radius: 9).y == 360)
+  }
+
+  @Test("an artist banner starts at its centered square and a reduced-motion viewer stays in place")
+  func bannerAndFade() {
+    let banner = CGRect(x: 0, y: 20, width: 500, height: 300)
+    let pose = JamArtworkPose()
+    #expect(pose.picture(in: frame, from: banner, radius: 0) == JamArtworkPlace(x: 100, y: 20, size: 300, radius: 0))
+    #expect(pose.picture(in: frame, from: nil, radius: 0) == JamArtworkPlace(x: 50, y: 200, size: 300, radius: 12))
+  }
+
+  @Test("a drag catches a double tap where it is drawn, retaining the detail under the finger")
+  func caughtZoom() throws {
+    let point = CGPoint(x: 120, y: 420)
+    let zoom = JamArtworkTransform.fit.doubleTap(at: point, in: frame)
+    let caught = JamArtworkTransform.fit.interpolated(to: zoom, progress: 0.4)
+    let from = try #require(JamArtworkContact([point]))
+    let to = try #require(JamArtworkContact([CGPoint(x: point.x + 10, y: point.y - 8)]))
+    let drag = caught.moving(from: from, to: to, in: frame)
+    #expect(caught == JamArtworkTransform(scale: 1.6, x: 48, y: -42))
+    #expect(drag == JamArtworkTransform(scale: 1.6, x: 58, y: -50))
+    let pose = JamArtworkPose(progress: 1, transform: drag)
+    #expect(pose.aside == 0 && pose.picture(in: frame, from: nil, radius: 0).radius == 12)
+  }
+
   @Test("double tap holds the tapped detail in place and a second returns to fit")
   func doubleTap() {
     let location = CGPoint(x: 120, y: 420)

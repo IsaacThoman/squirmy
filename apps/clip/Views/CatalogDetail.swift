@@ -1,3 +1,4 @@
+import SafariServices
 import SwiftUI
 
 /// Reuse the finished page's header while its details load. No menu, heart
@@ -219,7 +220,7 @@ private struct AlbumHeader: View {
   }
 
   private var cover: some View {
-    CoverButton(artwork: album.artwork, title: album.title, credit: album.artistCredit) {
+    CoverButton(artwork: album.artwork, title: album.title, credit: album.artistCredit, radius: wide || centered ? 12 : 9) {
       JamCover(artwork: album.artwork, size: wide ? 1200 : 600, radius: wide || centered ? 12 : 9)
         .frame(width: side, height: side)
         .shadow(color: .black.opacity(centered ? 0.42 : (wide ? 0.34 : 0.28)),
@@ -614,7 +615,7 @@ private struct ArtistHeader: View {
     let side = max(width, height)
     let ratio = height / width
     let focus: CGFloat = wide && ratio < 1 ? min(1, max(0, (0.40 - ratio / 2) / (1 - ratio))) : 0.30
-    return CoverButton(artwork: image, title: artist.name) {
+    return CoverButton(artwork: image, title: artist.name, radius: 0) {
       JamCover(artwork: image, size: 1200, radius: 0)
         .frame(width: side, height: side)
         .offset(y: (height - side) * (focus - 0.5))
@@ -654,6 +655,7 @@ private struct ReadMore: View {
   var source: String?
   @State private var expanded = false
   @State private var truncated = false
+  @State private var reading = false
   private var ink = CatalogInk()
 
   var body: some View {
@@ -678,7 +680,12 @@ private struct ReadMore: View {
       HStack(spacing: 20) {
         if truncated || expanded { Button(expanded ? "Less" : "More", action: toggle) }
         if let url = JamBrowseLink.source(source) {
-          Link("Read more", destination: url)
+          Button("Read more") {
+            UISelectionFeedbackGenerator().selectionChanged()
+            reading = true
+          }
+          .accessibilityAddTraits(.isLink)
+          .fullScreenCover(isPresented: $reading) { BiographyBrowser(url: url).ignoresSafeArea() }
         }
       }
       .font(.subheadline.weight(.semibold)).buttonStyle(.plain)
@@ -690,5 +697,31 @@ private struct ReadMore: View {
   private func toggle() {
     UISelectionFeedbackGenerator().selectionChanged()
     expanded.toggle()
+  }
+}
+
+/// Match the installed app's WebBrowser.openBrowserAsync while keeping the
+/// artist page, including its expanded biography and scroll position, in place.
+private struct BiographyBrowser: UIViewControllerRepresentable {
+  let url: URL
+  @Environment(\.dismiss) private var dismiss
+
+  func makeCoordinator() -> Coordinator { Coordinator(dismiss: dismiss) }
+
+  func makeUIViewController(context: Context) -> SFSafariViewController {
+    let configuration = SFSafariViewController.Configuration()
+    configuration.barCollapsingEnabled = false
+    let browser = SFSafariViewController(url: url, configuration: configuration)
+    browser.dismissButtonStyle = .done
+    browser.delegate = context.coordinator
+    return browser
+  }
+
+  func updateUIViewController(_ browser: SFSafariViewController, context: Context) {}
+
+  final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+    let dismiss: DismissAction
+    init(dismiss: DismissAction) { self.dismiss = dismiss }
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) { dismiss() }
   }
 }
