@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { libraryRows, reuseRows } from './libraryRows';
+import { libraryRows, nextLibraryRows, reuseRows, type LibraryRowsState } from './libraryRows';
 import { songRows } from './rows';
 import type { Collection } from './shared';
 
@@ -64,5 +64,40 @@ describe('reuseRows', () => {
     // The same song in a new row object is the same row.
     expect(after[3]).not.toBe(before[3]);
     expect(reuseRows(before, libraryRows({ mode: 'grid', items: [a, b, c], songs: songRows({ tracks: songs.map(row => row.track) }), columns: 2 }))[3]).toBe(before[3]);
+  });
+});
+
+describe('nextLibraryRows', () => {
+  it('incrementally appends songs and ungrouped collections without rebuilding earlier rows', () => {
+    const t1 = { id: 't1', title: 'One' } as unknown as TrackSummary;
+    const t2 = { id: 't2', title: 'Two' } as unknown as TrackSummary;
+    const t3 = { id: 't3', title: 'Three' } as unknown as TrackSummary;
+    const s1 = songRows({ tracks: [t1, t2] });
+    const s2 = s1.concat(songRows({ tracks: [t1, t2, t3] }, 2));
+
+    let state: LibraryRowsState | null = nextLibraryRows(null, { mode: 'grid', items: [], songs: s1, columns: 3, showSongHeading: false });
+    const firstRows = state.rows;
+    state = nextLibraryRows(state, { mode: 'grid', items: [], songs: s2, columns: 3, showSongHeading: false });
+    expect(state.rows).toHaveLength(3);
+    expect(state.rows[0]).toBe(firstRows[0]);
+    expect(state.rows[1]).toBe(firstRows[1]);
+    expect(state.rows[2]).toMatchObject({ kind: 'song', key: s2[2]!.key });
+
+    // Grid pagination with a partial tail row preserves complete earlier rows and rebuilds only the tail.
+    const [a, b, c, d, e] = [item('a'), item('b'), item('c'), item('d'), item('e')];
+    let gridState = nextLibraryRows(null, { mode: 'grid', items: [a, b, c], songs: [], columns: 2, showSongHeading: false });
+    const prevGrid = gridState.rows;
+    gridState = nextLibraryRows(gridState, { mode: 'grid', items: [a, b, c, d, e], songs: [], columns: 2, showSongHeading: false });
+    expect(gridState.rows[0]).toBe(prevGrid[0]);
+    expect(gridState.rows[1]).toEqual({ kind: 'tiles', key: 'tiles:1', items: [c, d] });
+    expect(gridState.rows[2]).toEqual({ kind: 'tiles', key: 'tiles:2', items: [e] });
+
+    // List pagination appends only the new collection rows.
+    let listState = nextLibraryRows(null, { mode: 'list', items: [a, b], songs: [], columns: 2, showSongHeading: false });
+    const prevList = listState.rows;
+    listState = nextLibraryRows(listState, { mode: 'list', items: [a, b, c], songs: [], columns: 2, showSongHeading: false });
+    expect(listState.rows[0]).toBe(prevList[0]);
+    expect(listState.rows[1]).toBe(prevList[1]);
+    expect(listState.rows[2]).toEqual({ kind: 'row', key: 'c', item: c });
   });
 });

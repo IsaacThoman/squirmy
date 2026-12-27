@@ -56,7 +56,7 @@ import { mixActions, runChoice } from './mixActions';
 import { useMixCommands } from './useMixCommands';
 import { useMenuSheet } from '../MenuSheet';
 import { TitleMenu, type RowAction } from './BrowseControls';
-import { SongList, type SongListProps } from './SongList';
+import { SongList } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
@@ -166,15 +166,33 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playable = useAnyPlayable(tracks);
   // Kept on the watch from the server, so only once there is something on it to play.
   const watchActions = useWatchActions(capabilities.watch && data && playable && !album.isPlaceholderData ? { kind: 'album', id: data.id, title: data.title } : null);
-  if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
-  const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
+  const albumId = data?.id;
+  const albumTitle = data?.title ?? '';
+  const albumArtistCredit = data?.artistCredit ?? '';
+  const albumContext = useMemo<PlaybackContext>(
+    () => ({ type: 'album', id: albumId ?? id, title: albumTitle }),
+    [albumId, albumTitle, id],
+  );
   // Automatic follows the account's format order, without Dolby Atmos where this device can't decode it.
   const formatOrder = { audioFormats: settings.data?.audioFormats, atmosCapable: atmosCapable(supportedCodecs()) };
-  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, formatOrder);
+  const prepare = Boolean(data) && !offline && !album.isPlaceholderData && albumNeedsPreparing(data!, viewer, formatOrder);
   const play = (shuffle?: boolean, start?: number) => {
     tapFeedback();
-    actions.playTracks(tracks, { start, shuffle, context, prepare });
+    actions.playTracks(tracks, { start, shuffle, context: albumContext, prepare });
   };
+  const albumHandlers = useRef({ play, continueFrom: actions.continueFrom, tracks, context: albumContext, onTrackMenu });
+  albumHandlers.current = { play, continueFrom: actions.continueFrom, tracks, context: albumContext, onTrackMenu };
+  const sections = useMemo(
+    () => (discs && albumId ? albumSections(discs, { id: albumId, artistCredit: albumArtistCredit }, {
+      context: albumContext,
+      only: local.only,
+      onPlay: start => albumHandlers.current.play(undefined, start),
+      onContinue: start => albumHandlers.current.continueFrom(albumHandlers.current.tracks, start, albumHandlers.current.context),
+      onTrackMenu: track => albumHandlers.current.onTrackMenu(track),
+    }) : []),
+    [albumArtistCredit, albumContext, albumId, discs, local.only],
+  );
+  if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const checkNow = async () => {
     tapFeedback();
     setChecking(true);
@@ -249,10 +267,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // iOS says the count and length under the songs, as a record's back does (`role: 'count'` keeps it out of the header).
   const footerCount = tracks.length > 0 ? local.summary ?? (onIos ? songCountSentence(tracks.length, data.durationMs) : songCount(tracks, data.durationMs)) : null;
   const hasFooter = Boolean(footerMeta.date || footerMeta.label || data.description || (onIos && footerCount));
-  const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
-    context, only: local.only,
-    onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
-  });
   return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks} explicit={onIos && tracks.some(track => track.explicit)}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
@@ -384,9 +398,24 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
     tapFeedback();
     withAll(Boolean(shuffle), start, all => actions.playTracks(all, { start, shuffle, context }));
   };
-  const songs: SongListProps = { tracks, artist: context.type === 'artist' ? context.id ?? undefined : undefined, context,
-    onPlay: start => play(undefined, start), onTrackMenu: track => props.onTrackMenu(track),
-    onContinue: start => withAll(false, start, all => actions.continueFrom(all, start, context)) };
+  const stableContext = useMemo(
+    () => context,
+    [context.type, context.id, context.title],
+  );
+  const trackListHandlers = useRef({ play, onTrackMenu: props.onTrackMenu, withAll, continueFrom: actions.continueFrom, context: stableContext });
+  trackListHandlers.current = { play, onTrackMenu: props.onTrackMenu, withAll, continueFrom: actions.continueFrom, context: stableContext };
+  const sections = useMemo<SongPageSection[]>(() => [{
+    id: 'songs',
+    songs: {
+      tracks,
+      artist: stableContext.type === 'artist' ? stableContext.id ?? undefined : undefined,
+      context: stableContext,
+      onPlay: start => trackListHandlers.current.play(undefined, start),
+      onTrackMenu: track => trackListHandlers.current.onTrackMenu(track),
+      onContinue: start => trackListHandlers.current.withAll(false, start, all => trackListHandlers.current.continueFrom(all, start, trackListHandlers.current.context)),
+    },
+  }], [stableContext, tracks]);
+  const totalDurationMs = useMemo(() => tracks.reduce((sum, track) => sum + track.durationMs, 0), [tracks]);
   // The ⋯ menu plays the whole list, as an album's does.
   const menu = [...playActions(playable, {
     play: shuffle => play(shuffle),
@@ -416,8 +445,8 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
     // The spinner for the next page hangs under the last song, in the room left for the mini-player:
     // the footer keeps its height, so the list never lays its songs out again for it.
-    songs={tracks.length ? { sections: [{ id: 'songs', songs }], footer: <NextPageFooter loading={loadingMore}
-      count={onIos ? songCountSentence(tracks.length, tracks.reduce((sum, track) => sum + track.durationMs, 0), complete) : null} /> } : undefined}>
+    songs={tracks.length ? { sections, footer: <NextPageFooter loading={loadingMore}
+      count={onIos ? songCountSentence(tracks.length, totalDurationMs, complete) : null} /> } : undefined}>
     {/* The header counts the songs, as an album's does. */}
     {tracks.length ? null
       : <PageEmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
@@ -520,27 +549,41 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const windowInsets = useContext(TabWindowInsets);
   const listBottom = useTabBarHidden() && editing && windowInsets ? windowInsets.bottom : bottomInset;
   const names = useMemo(() => (capabilities.playlistCollaborators && data ? addedByNames(data) : undefined), [capabilities.playlistCollaborators, data]);
-  const songListProps: SongListProps = {
-    tracks, only: local.only,
-    addedByNames: names,
-    context: data ? { type: 'playlist', id: data.id, title: data.name } : undefined,
-    onPlay: start => play(undefined, start),
-    onTrackMenu: (track, index) => onTrackMenu(track, editsItems ? { id, itemId: itemIds[index]! } : undefined),
-    playlist: editsItems ? {
-      id, itemIds, editing,
-      onMove: (itemId, toIndex) => {
-        const ids = currentIds.current;
-        const from = ids.indexOf(itemId);
-        const target = ids[toIndex];
-        if (from < 0 || !target || target === itemId) return;
-        const next = ids.filter(entry => entry !== itemId);
-        next.splice(toIndex, 0, itemId);
-        currentIds.current = next;
-        edits.move(id, itemId, toIndex, { itemId: target, side: from < toIndex ? 'after' : 'before' });
+  const playlistId = data?.id;
+  const playlistName = data?.name;
+  const playlistContext = useMemo<PlaybackContext | undefined>(
+    () => (playlistId && playlistName !== undefined ? { type: 'playlist', id: playlistId, title: playlistName } : undefined),
+    [playlistId, playlistName],
+  );
+  const playlistHandlers = useRef({ play, onTrackMenu, edits, editsItems, itemIds, id });
+  playlistHandlers.current = { play, onTrackMenu, edits, editsItems, itemIds, id };
+  const playlistSections = useMemo<SongPageSection[]>(() => [{
+    id: 'songs',
+    songs: {
+      tracks, only: local.only,
+      addedByNames: names,
+      context: playlistContext,
+      onPlay: start => playlistHandlers.current.play(undefined, start),
+      onTrackMenu: (track, index) => {
+        const h = playlistHandlers.current;
+        h.onTrackMenu(track, h.editsItems ? { id: h.id, itemId: h.itemIds[index]! } : undefined);
       },
-      onRemove: itemId => edits.removeItem(id, itemId),
-    } : undefined,
-  };
+      playlist: editsItems ? {
+        id, itemIds, editing,
+        onMove: (itemId, toIndex) => {
+          const ids = currentIds.current;
+          const from = ids.indexOf(itemId);
+          const target = ids[toIndex];
+          if (from < 0 || !target || target === itemId) return;
+          const next = ids.filter(entry => entry !== itemId);
+          next.splice(toIndex, 0, itemId);
+          currentIds.current = next;
+          playlistHandlers.current.edits.move(id, itemId, toIndex, { itemId: target, side: from < toIndex ? 'after' : 'before' });
+        },
+        onRemove: itemId => playlistHandlers.current.edits.removeItem(id, itemId),
+      } : undefined,
+    },
+  }], [editing, editsItems, id, itemIds, local.only, names, playlistContext, tracks]);
   if (!data) return <PageFallback query={playlist} what="this playlist" onBack={onBack} />;
   const rename = () => onOpen({ pathname: '/name-playlist', params: { mode: 'rename', id: data.id, name: data.name } });
   const remove = () => showAlert(`Delete “${data.name}”?`, 'This can’t be undone.', [
@@ -607,7 +650,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         // iOS: Share in ⋯ is a submenu of how long the link works.
         menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }) },
     ]}
-    onBack={onBack} bottomInset={listBottom} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
+    onBack={onBack} bottomInset={listBottom} songs={tracks.length ? { sections: playlistSections,
       footer: onIos && <NextPageFooter loading={false} count={local.summary ?? songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
