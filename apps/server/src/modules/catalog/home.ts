@@ -3,7 +3,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
-import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listCustomMixes, listMixes, mixOwnedByUser, mixSummaries, mostPlayedWindowFor } from '../radio/index.js'
+import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listCustomMixes, madeForYouMixes, mixOwnedByUser, mixSummaries, mostPlayedWindowFor } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
@@ -15,8 +15,8 @@ import { uuidArray } from './sql.js'
 import { albumSummaries, artistSummaries, artistSummaryMap, trackSummaries } from './summaries.js'
 
 const RAIL = 20
-/** Daily mixes surfaced on Home's Made for you rail; Library → Mixes discovers all of them plus presets. */
-const HOME_MADE_FOR_YOU_LIMIT = 6
+/** Made for you mixes surfaced on Home's rail; Library → Mixes discovers all of them plus every preset. */
+const HOME_MADE_FOR_YOU_LIMIT = 8
 /** Cards in Jump back in, and how many places are read to fill them past ones that cannot be played now. */
 const JUMP_BACK_IN = 12
 const JUMP_BACK_IN_READ = 30
@@ -60,10 +60,9 @@ const MIN_ARTIST_PLAYS = 3
  * and the mixes among themselves too (`byTimeOfDay`); nothing says so.
  */
 export async function home(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
-  const [{ wantlistEnabled }, picks, mixes, requester, allowsExplicit, blockedArtists, savedHomeMixes, mostPlayedWindow] = await Promise.all([
+  const [{ wantlistEnabled }, picks, requester, allowsExplicit, blockedArtists, savedHomeMixes, mostPlayedWindow] = await Promise.all([
     getServerSettings(),
     homePicksOf(userId),
-    listMixes(userId),
     isRequester(userId),
     explicitAllowed(userId),
     blockedArtistIds(userId).then((list) => new Set(list)),
@@ -81,7 +80,8 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const pickArtistIds = picks
     ? [...new Set([...picks.becauseArtistIds, ...(picks.becauseArtistId ? [picks.becauseArtistId] : []), ...picks.topArtistIds])]
     : []
-  const [jump, pickArtistById, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
+  const [mixes, jump, pickArtistById, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
+    madeForYouMixes(userId, picks?.madeForYouSlugs),
     jumpBackIn(userId, requester),
     pickArtistIds.length ? artistSummaryMap(pickArtistIds, userId) : Promise.resolve(new Map()),
     picks ? trackSummaries(userId, picks.rediscover).then(async (tracks) => {
@@ -95,7 +95,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
     wantlistEnabled ? homeWantedAlbums(userId) : [],
     tz && picks ? daypartFit(picks.hourly, tz) : null,
-    queueHomePicksWhenDue(userId, picks, mixes.length),
+    queueHomePicksWhenDue(userId, picks, picks?.madeForYouSlugs.length ?? 0),
   ])
   const because = picks
     ? picks.becauseArtistIds.flatMap((id) => { const artist = pickArtistById.get(id); return artist && !artist.blocked ? [artist] : [] })
@@ -109,7 +109,13 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
 
   const fit = (cards: string[][]) => (daypart ? fitOf(daypart, cards) : 0)
   const eachArtist = (ids: string[]) => ids.map((id) => [id])
-  const orderedMixes = byTimeOfDay(mixes, (one) => fit(eachArtist(one.artistIds))).slice(0, HOME_MADE_FOR_YOU_LIMIT).map((one) => one.mix)
+  const currentDaypart = tz ? daypartName(tz) : null
+  const mixFit = (one: (typeof mixes)[number]) => {
+    const artistScore = fit(eachArtist(one.artistIds))
+    if (artistScore > 0 || !currentDaypart || !one.dayparts?.length) return artistScore
+    return one.dayparts.includes(currentDaypart) ? 0.6 : 0.15
+  }
+  const orderedMixes = byTimeOfDay(mixes, mixFit).slice(0, HOME_MADE_FOR_YOU_LIMIT).map((one) => one.mix)
   const becauseArtists = becauseSeed ? because : []
   const rediscoverMix = homeMixSummaryOf({
     userId, slug: 'rediscover', tracks: rediscover, generatedAt: picks?.generatedAt ?? new Date(0),
@@ -264,11 +270,20 @@ function localHour(tz: string, now: Date): number | null {
 }
 
 const dayparts = [[5, 6, 7, 8, 9, 10, 11], [12, 13, 14, 15, 16], [17, 18, 19, 20, 21], [22, 23, 0, 1, 2, 3, 4]]
+const daypartNames = ['morning', 'afternoon', 'evening', 'night'] as const
 
 /** The local hours of the part of the day it is now in the time zone: morning, afternoon, evening or night. */
 export function daypartHours(tz: string, now = new Date()): number[] | null {
   const hour = localHour(tz, now)
   return hour === null ? null : dayparts.find((part) => part.includes(hour)) ?? null
+}
+
+/** The named part of the day in `tz` (`morning`, `afternoon`, `evening`, `night`), or null. */
+function daypartName(tz: string, now = new Date()): (typeof daypartNames)[number] | null {
+  const hour = localHour(tz, now)
+  if (hour === null) return null
+  const index = dayparts.findIndex((part) => part.includes(hour))
+  return index >= 0 ? daypartNames[index]! : null
 }
 
 /**

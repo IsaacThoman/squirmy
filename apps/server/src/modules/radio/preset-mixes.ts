@@ -21,15 +21,16 @@ import {
 } from '@squirmy/contracts'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
+import { customMixes, homePicks, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { blockedArtistIds } from '../catalog/blocked.js'
-import { tastePlay, uuidArray } from '../catalog/sql.js'
+import { placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
 import { servable } from '../catalog/summaries.js'
+import { sonicPoints } from '../sonic/index.js'
 import { generateCustomMixTracks } from './custom-mixes.js'
-import { mixDetailOf, summaries, type PresetMixRow } from './mix-shared.js'
+import { mixDetailOf, seededRandom, smoothOrder, summaries, type MixTrack, type PresetMixRow } from './mix-shared.js'
 import { listMixes } from './mixes.js'
 import {
   artistSearchMixId,
@@ -37,27 +38,35 @@ import {
   CURATED_PRESETS,
   DISCOVER_CATEGORIES,
   dynamicGenrePreset,
+  findGenrePresetForName,
   findPresetDefinition,
   genreSlugPart,
   presetMixId,
+  type Daypart,
   type MixPresetDefinition,
 } from './preset-catalog.js'
 import { isRequester } from './ranking.js'
 
-/** Fewest tracks before a preset tries its fallback recipe. */
-const MIN_PRESET_TRACKS = 5
+/** Target track floor before a preset backfills from its fallback recipe. */
+const MIN_PRESET_TRACKS = 20
 /** Presets unopened for this many days are pruned unless saved. */
 const KEPT_DAYS = 30
 /** Maximum dynamic server genres appended past the curated genre presets. */
 const MAX_DYNAMIC_GENRES = 60
+/** Maximum pre-materialized Made for you presets selected per day. */
+const MADE_FOR_YOU_LIMIT = 8
+/** Minimum completed taste plays in 90 days before generating Made for you mixes. */
+const MIN_MADE_FOR_YOU_PLAYS = 6
+/** Listening window and decay used when ranking personal genres for Made for you. */
+const MADE_FOR_YOU_DAYS = 90
+const MADE_FOR_YOU_DECAY_DAYS = 30
 const EPOCH_ISO = new Date(0).toISOString()
 
 const today = () => new Date().toISOString().slice(0, 10)
 const dayOf = (at: Date) => at.toISOString().slice(0, 10)
 
-/** Sample albums kept per genre/decade so per-user blocked-artist filtering in JS preserves 4 covers. */
+/** Sample albums kept per genre/decade/sonic bucket so per-user blocked-artist filtering preserves 4 covers. */
 const SAMPLE_ALBUMS_PER_BUCKET = 12
-const FALLBACK_ALBUM_POOL = 32
 const DEFAULT_CATALOG_SIGNALS_TTL_MS = 60_000
 
 type SampleAlbum = {
@@ -90,7 +99,13 @@ type CatalogSignals = {
   longTracks: number
   genres: CatalogGenreStat[]
   decades: CatalogDecadeStat[]
-  fallbackAlbums: SampleAlbum[]
+  lowEnergyAlbums: SampleAlbum[]
+  highEnergyAlbums: SampleAlbum[]
+  danceableAlbums: SampleAlbum[]
+  losslessAlbums: SampleAlbum[]
+  recentAddedAlbums: SampleAlbum[]
+  shortAlbums: SampleAlbum[]
+  longAlbums: SampleAlbum[]
 }
 
 type GenreStat = {
@@ -122,7 +137,15 @@ type LibrarySignals = {
   genres: GenreStat[]
   playedGenres: Map<string, number>
   decades: DecadeStat[]
-  fallbackAlbumIds: string[]
+  lowEnergyAlbumIds: string[]
+  highEnergyAlbumIds: string[]
+  danceableAlbumIds: string[]
+  losslessAlbumIds: string[]
+  recentAddedAlbumIds: string[]
+  shortAlbumIds: string[]
+  longAlbumIds: string[]
+  likedAlbumIds: string[]
+  playedAlbumIds: string[]
 }
 
 let catalogSignalsTtlOverrideMs: number | null = null
@@ -216,7 +239,18 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
         group by 1
         order by 1 desc`
 
-  const [genreRows, decadeRows, countsRow, fallbackAlbums] = await Promise.all([
+  const [
+    genreRows,
+    decadeRows,
+    countsRow,
+    lowEnergyRows,
+    highEnergyRows,
+    danceableRows,
+    losslessRows,
+    recentAddedRows,
+    shortRows,
+    longRows,
+  ] = await Promise.all([
     db.execute<{ genre: string; albumCount: number; sampleAlbumIds: string[] }>(genreQuery),
     db.execute<{ decade: number; albumCount: number; sampleAlbumIds: string[] }>(decadeQuery),
     // Single-pass FILTER aggregates over `media_files` and `sonic_analyses` (no per-column sorts).
@@ -246,25 +280,60 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
       ) mf,
       (
         select
-          count(*) filter (where energy is not null)::int as "analyzedTracks",
-          count(*) filter (where energy is not null and energy <= 0.5)::int as "lowEnergyTracks",
-          count(*) filter (where energy is not null and energy >= 0.65)::int as "highEnergyTracks",
-          count(*) filter (where danceability is not null and danceability >= 0.55)::int as "danceableTracks"
+          count(*) filter (where energy is not null and version is not null and error is null)::int as "analyzedTracks",
+          count(*) filter (where energy is not null and energy <= 0.5 and version is not null and error is null)::int as "lowEnergyTracks",
+          count(*) filter (where energy is not null and energy >= 0.65 and version is not null and error is null)::int as "highEnergyTracks",
+          count(*) filter (where danceability is not null and danceability >= 0.55 and version is not null and error is null)::int as "danceableTracks"
         from sonic_analyses
       ) sa`),
     db.execute<{ id: string }>(sql`
-      select al.id from albums al
-      where al.merged_into_id is null
-        and al.artwork_asset_id is not null
-        and ${ownedAlbumProbe}
-      order by al.created_at desc
-      limit ${FALLBACK_ALBUM_POOL}`),
+      select distinct f.album_id as id
+      from sonic_analyses s join media_files f on f.id = s.file_id
+      where s.version is not null and s.error is null and s.energy is not null and s.energy <= 0.52
+        and f.album_id is not null and (f.missing_since is null or f.remote)
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
+    db.execute<{ id: string }>(sql`
+      select distinct f.album_id as id
+      from sonic_analyses s join media_files f on f.id = s.file_id
+      where s.version is not null and s.error is null and s.energy is not null and s.energy >= 0.62
+        and f.album_id is not null and (f.missing_since is null or f.remote)
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
+    db.execute<{ id: string }>(sql`
+      select distinct f.album_id as id
+      from sonic_analyses s join media_files f on f.id = s.file_id
+      where s.version is not null and s.error is null and s.danceability is not null and s.danceability >= 0.55
+        and f.album_id is not null and (f.missing_since is null or f.remote)
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
+    db.execute<{ id: string }>(sql`
+      select distinct f.album_id as id from media_files f
+      where f.lossless and f.album_id is not null and (f.missing_since is null or f.remote)
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
+    db.execute<{ id: string }>(sql`
+      select f.album_id as id from media_files f
+      where f.album_id is not null and (f.missing_since is null or f.remote)
+        and f.added_at > now() - interval '90 days'
+      group by f.album_id order by max(f.added_at) desc
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
+    db.execute<{ id: string }>(sql`
+      select distinct f.album_id as id from media_files f
+      where f.duration_ms > 0 and f.duration_ms <= 185000 and f.album_id is not null and (f.missing_since is null or f.remote)
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
+    db.execute<{ id: string }>(sql`
+      select distinct f.album_id as id from media_files f
+      where f.duration_ms >= 360000 and f.album_id is not null and (f.missing_since is null or f.remote)
+      limit ${SAMPLE_ALBUMS_PER_BUCKET}`),
   ])
 
   const allSampleIds = [...new Set([
     ...genreRows.flatMap((row) => row.sampleAlbumIds ?? []),
     ...decadeRows.flatMap((row) => row.sampleAlbumIds ?? []),
-    ...fallbackAlbums.map((row) => row.id),
+    ...lowEnergyRows.map((row) => row.id),
+    ...highEnergyRows.map((row) => row.id),
+    ...danceableRows.map((row) => row.id),
+    ...losslessRows.map((row) => row.id),
+    ...recentAddedRows.map((row) => row.id),
+    ...shortRows.map((row) => row.id),
+    ...longRows.map((row) => row.id),
   ])]
 
   const artistRows = allSampleIds.length > 0
@@ -298,7 +367,13 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
       albumCount: row.albumCount,
       sampleAlbums: (row.sampleAlbumIds ?? []).map(toSample),
     })),
-    fallbackAlbums: fallbackAlbums.map((row) => toSample(row.id)),
+    lowEnergyAlbums: lowEnergyRows.map((row) => toSample(row.id)),
+    highEnergyAlbums: highEnergyRows.map((row) => toSample(row.id)),
+    danceableAlbums: danceableRows.map((row) => toSample(row.id)),
+    losslessAlbums: losslessRows.map((row) => toSample(row.id)),
+    recentAddedAlbums: recentAddedRows.map((row) => toSample(row.id)),
+    shortAlbums: shortRows.map((row) => toSample(row.id)),
+    longAlbums: longRows.map((row) => toSample(row.id)),
   }
 }
 
@@ -331,9 +406,11 @@ function buildLibrarySignals(
   blockedArtists: ReadonlySet<string>,
   playedGenreRows: readonly { genre: string; plays: number }[],
   userCounts: { likedTracks: number; playCount: number },
+  userAlbums: { likedAlbumIds: string[]; playedAlbumIds: string[] } = { likedAlbumIds: [], playedAlbumIds: [] },
 ): LibrarySignals {
   const isUnblocked = (album: SampleAlbum) =>
     blockedArtists.size === 0 || !album.artistIds.some((id) => blockedArtists.has(id))
+  const pickAlbums = (list: readonly SampleAlbum[]) => list.filter(isUnblocked).slice(0, 4).map((album) => album.id)
 
   const genres: GenreStat[] = []
   for (const stat of catalog.genres) {
@@ -380,7 +457,15 @@ function buildLibrarySignals(
     genres,
     playedGenres: new Map(playedGenreRows.map((row) => [row.genre, row.plays])),
     decades,
-    fallbackAlbumIds: catalog.fallbackAlbums.filter(isUnblocked).slice(0, 12).map((album) => album.id),
+    lowEnergyAlbumIds: pickAlbums(catalog.lowEnergyAlbums),
+    highEnergyAlbumIds: pickAlbums(catalog.highEnergyAlbums),
+    danceableAlbumIds: pickAlbums(catalog.danceableAlbums),
+    losslessAlbumIds: pickAlbums(catalog.losslessAlbums),
+    recentAddedAlbumIds: pickAlbums(catalog.recentAddedAlbums),
+    shortAlbumIds: pickAlbums(catalog.shortAlbums),
+    longAlbumIds: pickAlbums(catalog.longAlbums),
+    likedAlbumIds: userAlbums.likedAlbumIds,
+    playedAlbumIds: userAlbums.playedAlbumIds,
   }
 }
 
@@ -409,16 +494,45 @@ async function readUserCounts(userId: string): Promise<{ likedTracks: number; pl
   return row ?? { likedTracks: 0, playCount: 0 }
 }
 
+async function readUserDiscoveryAlbums(userId: string): Promise<{ likedAlbumIds: string[]; playedAlbumIds: string[] }> {
+  const [likedRows, playedRows] = await Promise.all([
+    db.execute<{ id: string }>(sql`
+      select distinct coalesce(f.album_id, r.album_hint_id) as id
+      from likes l
+      join recordings r on r.id = l.entity_id and r.merged_into_id is null
+      left join lateral (
+        select mf.album_id from media_files mf
+        where mf.recording_id = r.id and mf.album_id is not null and (mf.missing_since is null or mf.remote)
+        limit 1
+      ) f on true
+      where l.user_id = ${userId} and l.entity_type = 'recording'
+        and coalesce(f.album_id, r.album_hint_id) is not null
+      limit 8`),
+    db.execute<{ id: string }>(sql`
+      select p.album_id as id
+      from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')} and p.album_id is not null
+      group by p.album_id
+      order by count(*) desc, max(p.started_at) desc
+      limit 8`),
+  ])
+  return {
+    likedAlbumIds: likedRows.map((row) => row.id),
+    playedAlbumIds: playedRows.map((row) => row.id),
+  }
+}
+
 /** Reads server-wide catalog signals (cached for 60s outside tests) plus lightweight per-user slices. */
 async function readLibrarySignals(userId: string, knownRequester?: boolean): Promise<LibrarySignals> {
   const requester = knownRequester ?? await isRequester(userId)
-  const [catalog, blockedList, playedGenreRows, userCounts] = await Promise.all([
+  const [catalog, blockedList, playedGenreRows, userCounts, userAlbums] = await Promise.all([
     getCatalogSignals(requester),
     blockedArtistIds(userId),
     readUserPlayedGenres(userId),
     readUserCounts(userId),
+    readUserDiscoveryAlbums(userId),
   ])
-  return buildLibrarySignals(catalog, requester, new Set(blockedList), playedGenreRows, userCounts)
+  return buildLibrarySignals(catalog, requester, new Set(blockedList), playedGenreRows, userCounts, userAlbums)
 }
 
 type EvaluatedPreset = {
@@ -480,37 +594,47 @@ function evaluatePreset(preset: MixPresetDefinition, signals: LibrarySignals): E
   if (preset.category === 'discovery') {
     switch (preset.slug) {
       case 'discovery:lossless-showcase':
-        return { preset, eligible: signals.losslessTracks > 0, relevance: signals.losslessTracks, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: signals.losslessTracks > 0, relevance: signals.losslessTracks, sampleAlbumIds: signals.losslessAlbumIds }
       case 'discovery:liked-essentials':
-        return { preset, eligible: signals.likedTracks > 0, relevance: signals.likedTracks * 2, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: signals.likedTracks > 0, relevance: signals.likedTracks * 2, sampleAlbumIds: signals.likedAlbumIds }
       case 'discovery:forgotten-favorites':
       case 'discovery:recent-favorites':
       case 'discovery:deep-cuts':
-        return { preset, eligible: signals.playCount > 0, relevance: signals.playCount, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: signals.playCount > 0, relevance: signals.playCount, sampleAlbumIds: signals.playedAlbumIds }
       case 'discovery:new-on-server':
-        return { preset, eligible: signals.recentAdditions > 0, relevance: signals.recentAdditions, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: signals.recentAdditions > 0, relevance: signals.recentAdditions, sampleAlbumIds: signals.recentAddedAlbumIds }
       case 'discovery:short-and-sweet':
-        return { preset, eligible: signals.shortTracks > 0 || signals.requester, relevance: signals.shortTracks, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: signals.shortTracks > 0 || signals.requester, relevance: signals.shortTracks, sampleAlbumIds: signals.shortAlbumIds }
       case 'discovery:long-journeys':
-        return { preset, eligible: signals.longTracks > 0 || signals.requester, relevance: signals.longTracks, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: signals.longTracks > 0 || signals.requester, relevance: signals.longTracks, sampleAlbumIds: signals.longAlbumIds }
       default:
-        return { preset, eligible: hasMusic, relevance: signals.totalTracks, sampleAlbumIds: signals.fallbackAlbumIds.slice(0, 4) }
+        return { preset, eligible: hasMusic, relevance: signals.totalTracks, sampleAlbumIds: [] }
     }
   }
 
   // Mood & Activity presets: match genres, sonic analysis, or general library availability.
+  // Never invent unrelated recent-upload cover art when no matching genre/sonic albums exist.
   const genreMatch = matchingGenreStats(preset.genres, signals)
   const sonicReady = signals.analyzedTracks >= 5
   let sonicHits = 0
+  let sonicAlbums: string[] = []
   if (sonicReady && preset.sonic) {
-    if (preset.sonic.energyMax !== undefined && preset.sonic.energyMax <= 0.55) sonicHits = signals.lowEnergyTracks
-    else if (preset.sonic.energyMin !== undefined && preset.sonic.energyMin >= 0.6) sonicHits = signals.highEnergyTracks
-    else if (preset.sonic.danceabilityMin !== undefined) sonicHits = signals.danceableTracks
-    else sonicHits = signals.analyzedTracks
+    if (preset.sonic.energyMax !== undefined && preset.sonic.energyMax <= 0.55) {
+      sonicHits = signals.lowEnergyTracks
+      sonicAlbums = signals.lowEnergyAlbumIds
+    } else if (preset.sonic.energyMin !== undefined && preset.sonic.energyMin >= 0.6) {
+      sonicHits = signals.highEnergyTracks
+      sonicAlbums = signals.highEnergyAlbumIds
+    } else if (preset.sonic.danceabilityMin !== undefined) {
+      sonicHits = signals.danceableTracks
+      sonicAlbums = signals.danceableAlbumIds
+    } else {
+      sonicHits = signals.analyzedTracks
+    }
   }
   const eligible = genreMatch.count > 0 || sonicHits > 0 || signals.totalTracks >= 6 || signals.requester
   const relevance = genreMatch.plays * 3 + genreMatch.count * 2 + (sonicHits > 0 ? 4 : 0)
-  const sampleAlbumIds = genreMatch.albums.length > 0 ? genreMatch.albums : signals.fallbackAlbumIds.slice(0, 4)
+  const sampleAlbumIds = genreMatch.albums.length > 0 ? genreMatch.albums : sonicAlbums
   return { preset, eligible, relevance, sampleAlbumIds }
 }
 
@@ -558,7 +682,7 @@ function matchesPresetText(preset: MixPresetDefinition, queryKey: string): boole
  */
 export async function discoverMixes(userId: string, query: MixDiscoverQuery = {}): Promise<MixDiscoverResponse> {
   const [daily, signals, storedPresets] = await Promise.all([
-    !query.category || query.category === 'daily' ? listMixes(userId) : Promise.resolve([]),
+    !query.category || query.category === 'daily' ? madeForYouMixes(userId) : Promise.resolve([]),
     readLibrarySignals(userId),
     db.select().from(presetMixes).where(eq(presetMixes.userId, userId)),
   ])
@@ -644,6 +768,11 @@ async function resolvePresetForUser(slug: string): Promise<MixPresetDefinition |
   if (!direct) return null
   if (!direct.dynamicGenre) return direct
   const part = normalized.slice('genre:'.length)
+  const cached = getCachedCatalogSignals(true) ?? getCachedCatalogSignals(false)
+  if (cached) {
+    const hit = cached.genres.find((row) => genreSlugPart(row.genre) === part)
+    if (hit) return dynamicGenrePreset(hit.genre)
+  }
   const rows = await db.execute<{ genre: string }>(sql`
     select distinct g.genre from (
       select unnest(coalesce(genres, '{}')) as genre from albums where merged_into_id is null
@@ -656,21 +785,95 @@ async function resolvePresetForUser(slug: string): Promise<MixPresetDefinition |
   return matched ? dynamicGenrePreset(matched.genre) : direct
 }
 
+function leadArtistIds(tracks: readonly { artists: readonly { id: string }[] }[], max = 6): string[] {
+  const counts = new Map<string, number>()
+  for (const track of tracks) {
+    const id = track.artists[0]?.id
+    if (!id) continue
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, max)
+    .map(([id]) => id)
+}
+
 /** Concurrent preset builds deduplicated per `(userId, slug)`. */
 const making = new Map<string, Promise<PresetMixRow>>()
 
-function remakePreset(userId: string, preset: MixPresetDefinition, day: string): Promise<PresetMixRow> {
+function remakePreset(
+  userId: string,
+  preset: MixPresetDefinition,
+  day: string,
+  options: { externalBudgetMs?: number; announce?: boolean } = {},
+): Promise<PresetMixRow> {
   const lockKey = `${userId}:${preset.slug}`
   const pending = making.get(lockKey)
   if (pending) return pending
+  const externalBudgetMs = options.externalBudgetMs ?? 700
+  const announce = options.announce ?? true
   const run = (async () => {
     const seed = `${userId}:preset:${preset.slug}:${day}`
-    let generated = await generateCustomMixTracks(userId, preset.config, { seed })
-    if (generated.tracks.length < MIN_PRESET_TRACKS && preset.fallbackConfig) {
-      const fallback = await generateCustomMixTracks(userId, preset.fallbackConfig, { seed: `${seed}:fallback` })
-      if (fallback.tracks.length > generated.tracks.length) generated = fallback
+    const primary = await generateCustomMixTracks(userId, preset.config, {
+      seed,
+      sonicMode: preset.sonic ? 'soft' : 'strict',
+      calibrateSonic: Boolean(preset.sonic),
+      topicGenres: preset.genres,
+      tasteAnchor: true,
+      excludeNonSongs: true,
+      allowInstrumental: preset.allowInstrumental,
+      externalBudgetMs,
+    })
+
+    let tracks = primary.tracks
+    let artistIds = primary.artistIds
+    let storedTracks: MixTrack[] = primary.storedTracks
+
+    const targetFloor = Math.min(MIN_PRESET_TRACKS, preset.config.trackCount)
+    if (tracks.length < targetFloor && preset.fallbackConfig) {
+      // Backfill remaining slots without repeating slow external calls.
+      const existingIds = new Set(tracks.map((track) => track.id))
+      const backfill = await generateCustomMixTracks(userId, preset.fallbackConfig, {
+        seed: `${seed}:fallback`,
+        sonicMode: 'strict',
+        topicGenres: preset.genres,
+        tasteAnchor: true,
+        excludeNonSongs: true,
+        allowInstrumental: preset.allowInstrumental,
+        externalBudgetMs: 0,
+        excludeTrackIds: existingIds,
+      })
+      if (backfill.tracks.length > 0) {
+        const artistCounts = new Map<string, number>()
+        const albumCounts = new Map<string, number>()
+        for (const track of tracks) {
+          const artist = track.artists[0]?.id ?? track.artistCredit
+          artistCounts.set(artist, (artistCounts.get(artist) ?? 0) + 1)
+          if (track.album?.id) albumCounts.set(track.album.id, (albumCounts.get(track.album.id) ?? 0) + 1)
+        }
+        const merged = [...tracks]
+        for (const track of backfill.tracks) {
+          if (merged.length >= preset.config.trackCount) break
+          if (existingIds.has(track.id)) continue
+          const artist = track.artists[0]?.id ?? track.artistCredit
+          if ((artistCounts.get(artist) ?? 0) >= preset.fallbackConfig.maxPerArtist) continue
+          if (track.album?.id && (albumCounts.get(track.album.id) ?? 0) >= preset.fallbackConfig.maxPerAlbum) continue
+          existingIds.add(track.id)
+          artistCounts.set(artist, (artistCounts.get(artist) ?? 0) + 1)
+          if (track.album?.id) albumCounts.set(track.album.id, (albumCounts.get(track.album.id) ?? 0) + 1)
+          merged.push(track)
+        }
+        if (merged.length > tracks.length) {
+          tracks = preset.config.order === 'flow'
+            ? smoothOrder(merged, new Set(), await sonicPoints(merged.map((track) => track.id)))
+            : merged
+          artistIds = leadArtistIds(tracks)
+          storedTracks = tracks.map((track) => ({ id: track.id, albumId: track.album?.id ?? null, durationMs: track.durationMs }))
+        }
+      }
     }
-    if (generated.tracks.length === 0) {
+
+    if (tracks.length === 0) {
       throw new AppError(409, 'not_playable', 'No playable songs match this mix yet')
     }
     const id = presetMixId(userId, preset.slug)
@@ -681,25 +884,27 @@ function remakePreset(userId: string, preset: MixPresetDefinition, day: string):
       name: preset.name,
       category: preset.category,
       description: preset.description,
-      artistIds: generated.artistIds,
-      tracks: generated.storedTracks,
+      artistIds,
+      tracks: storedTracks,
     }).onConflictDoUpdate({
       target: [presetMixes.userId, presetMixes.slug],
       set: {
         name: preset.name,
         category: preset.category,
         description: preset.description,
-        artistIds: generated.artistIds,
-        tracks: generated.storedTracks,
+        artistIds,
+        tracks: storedTracks,
         generatedAt: sql`now()`,
         openedAt: sql`now()`,
       },
     }).returning()
-    const [saved] = await db.execute<{ found: boolean }>(sql`
-      select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${row!.id}) as found`)
-    if (saved?.found) {
-      await publishChanges({ user: userId }, [{ kind: 'updated', entity: 'mix', ids: [row!.id] }])
-      await invalidate({ user: userId }, [queryKeys.libraryItems()])
+    if (announce) {
+      const [saved] = await db.execute<{ found: boolean }>(sql`
+        select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${row!.id}) as found`)
+      if (saved?.found) {
+        await publishChanges({ user: userId }, [{ kind: 'updated', entity: 'mix', ids: [row!.id] }])
+        await invalidate({ user: userId }, [queryKeys.libraryItems()])
+      }
     }
     return row!
   })().finally(() => making.delete(lockKey))
@@ -722,7 +927,7 @@ export async function openPresetMix(userId: string, slug: string): Promise<MixDe
       sql`${presetMixes.generatedAt} >= ${`${day}T00:00:00Z`}::timestamptz`,
     ))
     .returning()
-  const row = stored ?? await remakePreset(userId, preset, day)
+  const row = stored ?? await remakePreset(userId, preset, day, { externalBudgetMs: 700 })
   const detail = await mixDetailOf(userId, row)
   return { ...detail, config: preset.config }
 }
@@ -734,11 +939,253 @@ export async function refreshPresetMix(userId: string, row: PresetMixRow): Promi
   const preset = await resolvePresetForUser(row.slug)
   if (!preset) return row
   try {
-    return await remakePreset(userId, preset, day)
+    return await remakePreset(userId, preset, day, { externalBudgetMs: 700 })
   } catch (error) {
     if (error instanceof AppError && error.status === 409) return row
     throw error
   }
+}
+
+// ---------------------------------------------------------------------------
+// Daily Made for you: stable, pre-materialized preset mixes rotated each day
+// ---------------------------------------------------------------------------
+
+export type MadeForYouMix = {
+  mix: MixSummary
+  artistIds: string[]
+  dayparts?: readonly Daypart[]
+}
+
+/**
+ * Selects today's personalized Made for you slate (top listened genres + daypart-diverse moods,
+ * activities, decade & discovery presets), pre-materializes them into `preset_mixes`, refreshes
+ * any user-saved preset mixes for today, and clears unsaved legacy `mixes` slot rows.
+ */
+export async function buildMadeForYou(userId: string, day: string): Promise<{ slugs: string[]; savedUpdatedIds: string[] }> {
+  const [playTotalRows, genreScoreRows, decadeScoreRows, savedPresetRows] = await Promise.all([
+    db.execute<{ plays: number }>(sql`
+      select count(*)::int as plays from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - make_interval(days => ${MADE_FOR_YOU_DAYS})`),
+    db.execute<{ genre: string; plays: number; score: number }>(sql`
+      with recent as materialized (
+        select p.recording_id, p.album_id,
+          exp(-extract(epoch from now() - p.started_at) / ${MADE_FOR_YOU_DECAY_DAYS * 86_400})::float8 as w
+        from plays p
+        where p.user_id = ${userId} and ${tastePlay('p')}
+          and p.started_at > now() - make_interval(days => ${MADE_FOR_YOU_DAYS})
+      ),
+      rec_artist as materialized (
+        select r.id as recording_id, ${playArtist('r')} as artist_id
+        from (select distinct recording_id from recent) d
+        join recordings r on r.id = d.recording_id
+      ),
+      genre_hits as (
+        select g.genre, rc.w
+        from recent rc
+        join albums al on al.id = rc.album_id
+        cross join unnest(coalesce(al.genres, '{}')) g(genre)
+        where length(trim(g.genre)) > 0
+        union all
+        select g.genre, rc.w
+        from recent rc
+        join rec_artist ra on ra.recording_id = rc.recording_id
+        join artists a on a.id = ra.artist_id
+        cross join unnest(coalesce(a.genres, '{}')) g(genre)
+        where a.merged_into_id is null and not ${placeholderArtist('a')}
+          and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
+          and length(trim(g.genre)) > 0
+      )
+      select min(trim(genre)) as genre, count(*)::int as plays, sum(w)::float8 as score
+      from genre_hits
+      group by lower(trim(genre))
+      order by score desc, lower(trim(genre))
+      limit 25`),
+    db.execute<{ decade: number; plays: number }>(sql`
+      select (floor(al.year / 10.0) * 10)::int as decade, count(*)::int as plays
+      from plays p join albums al on al.id = p.album_id
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - make_interval(days => ${MADE_FOR_YOU_DAYS})
+        and al.year between 1950 and 2029
+      group by 1
+      order by count(*) desc, 1 desc
+      limit 3`),
+    db.select().from(presetMixes)
+      .where(and(
+        eq(presetMixes.userId, userId),
+        sql`exists (
+          select 1 from likes l
+          where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${presetMixes.id}
+        )`,
+      )),
+  ])
+
+  const totalPlays = playTotalRows[0]?.plays ?? 0
+  const savedSlugSet = new Set(savedPresetRows.map((row) => row.slug))
+  const candidates: MixPresetDefinition[] = []
+  const pickedSlugs = new Set<string>()
+  const addCandidate = (preset: MixPresetDefinition | null | undefined) => {
+    if (!preset || pickedSlugs.has(preset.slug)) return
+    pickedSlugs.add(preset.slug)
+    candidates.push(preset)
+  }
+
+  if (totalPlays >= MIN_MADE_FOR_YOU_PLAYS) {
+    // 1. Top personal genre presets (up to 4, ordered by decayed listening score).
+    const genreCandidates: MixPresetDefinition[] = []
+    for (const row of genreScoreRows) {
+      if (genreCandidates.length >= 4) break
+      if (genreCandidates.length > 0 && row.plays < 2) continue
+      const preset = findGenrePresetForName(row.genre)
+      if (!preset || pickedSlugs.has(preset.slug)) continue
+      pickedSlugs.add(preset.slug)
+      genreCandidates.push(preset)
+    }
+    candidates.push(...genreCandidates)
+
+    // 2. When the library has real breadth (or on-demand is active), add a daily-rotated
+    //    mix of daypart-diverse moods/activities, the listener's top decade, and a discovery lens.
+    const signals = await readLibrarySignals(userId)
+    const hasBreadth = signals.totalTracks >= 30 || signals.requester
+    if (hasBreadth) {
+      const random = seededRandom(`${userId}:made-for-you:${day}`)
+      const shufflePick = <T>(items: readonly T[]): T[] => {
+        const copy = [...items]
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(random() * (i + 1))
+          ;[copy[i], copy[j]] = [copy[j]!, copy[i]!]
+        }
+        return copy
+      }
+
+      const moodAndActivity = CURATED_PRESETS
+        .filter((preset) => (preset.category === 'mood' || preset.category === 'activity') && !preset.config.excludeFromTaste)
+        .map((preset) => evaluatePreset(preset, signals))
+        .filter((item) => item.eligible && item.relevance > 0)
+        .sort((a, b) => b.relevance - a.relevance || a.preset.name.localeCompare(b.preset.name))
+        .slice(0, 18)
+
+      // Pick up to 3 mood/activity presets covering distinct dayparts so genres never get crowded off Home.
+      const daypartOrder: Daypart[] = shufflePick(['morning', 'afternoon', 'evening', 'night'] as const)
+      let moodAdded = 0
+      for (const part of daypartOrder) {
+        if (moodAdded >= 3) break
+        const pool = shufflePick(moodAndActivity.filter((item) => item.preset.dayparts?.includes(part) && !pickedSlugs.has(item.preset.slug)))
+        if (pool[0]) {
+          addCandidate(pool[0].preset)
+          moodAdded += 1
+        }
+      }
+      if (moodAdded < 3) {
+        for (const item of shufflePick(moodAndActivity)) {
+          if (moodAdded >= 3) break
+          if (pickedSlugs.has(item.preset.slug)) continue
+          addCandidate(item.preset)
+          moodAdded += 1
+        }
+      }
+
+      // Top played decade preset (if any).
+      const topDecade = decadeScoreRows[0]
+      if (topDecade && topDecade.plays >= 3) {
+        const decadePreset = CURATED_PRESETS.find((preset) => preset.slug === `decade:${topDecade.decade}s`)
+        if (decadePreset && evaluatePreset(decadePreset, signals).eligible) {
+          addCandidate(decadePreset)
+        }
+      }
+
+      // One rotated discovery lens (New to You, Deep Cuts, Forgotten Favorites, Liked Essentials).
+      const discoverySlugs = ['discovery:new-to-you', 'discovery:deep-cuts', 'discovery:forgotten-favorites', 'discovery:liked-essentials']
+      const eligibleDiscovery = shufflePick(discoverySlugs)
+        .map((slug) => findPresetDefinition(slug))
+        .filter((preset): preset is MixPresetDefinition => Boolean(preset && evaluatePreset(preset, signals).eligible))
+      if (eligibleDiscovery[0]) addCandidate(eligibleDiscovery[0])
+    }
+  }
+
+  const slate = candidates.slice(0, MADE_FOR_YOU_LIMIT)
+  const slateSlugs = slate.map((preset) => preset.slug)
+  const existingTodayRows = slateSlugs.length > 0
+    ? await db.select({ slug: presetMixes.slug }).from(presetMixes).where(and(
+        eq(presetMixes.userId, userId),
+        inArray(presetMixes.slug, slateSlugs),
+        sql`${presetMixes.generatedAt} >= ${`${day}T00:00:00Z`}::timestamptz`,
+      ))
+    : []
+  const freshToday = new Set(existingTodayRows.map((row) => row.slug))
+
+  const materializedSlugs: string[] = []
+  const savedUpdatedIds: string[] = []
+
+  for (const preset of slate) {
+    if (freshToday.has(preset.slug)) {
+      materializedSlugs.push(preset.slug)
+      continue
+    }
+    try {
+      const row = await remakePreset(userId, preset, day, { externalBudgetMs: 2000, announce: false })
+      materializedSlugs.push(row.slug)
+      if (savedSlugSet.has(row.slug)) savedUpdatedIds.push(row.id)
+    } catch (error) {
+      if (error instanceof AppError && error.status === 409) continue
+      throw error
+    }
+  }
+
+  // Refresh any saved preset mixes not in today's Made for you slate so library saves stay daily.
+  const materializedSet = new Set(materializedSlugs)
+  for (const savedRow of savedPresetRows) {
+    if (materializedSet.has(savedRow.slug) || dayOf(savedRow.generatedAt) >= day) continue
+    const preset = await resolvePresetForUser(savedRow.slug)
+    if (!preset) continue
+    try {
+      const refreshed = await remakePreset(userId, preset, day, { externalBudgetMs: 1500, announce: false })
+      savedUpdatedIds.push(refreshed.id)
+    } catch (error) {
+      if (error instanceof AppError && error.status === 409) continue
+      throw error
+    }
+  }
+
+  // Remove unsaved legacy slot mixes (`Mix 1..N`) while preserving any mixes the user saved.
+  await db.delete(mixes).where(sql`${mixes.userId} = ${userId}
+    and not exists (
+      select 1 from likes l
+      where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${mixes.id}
+    )`)
+
+  return { slugs: materializedSlugs, savedUpdatedIds }
+}
+
+/**
+ * Today's pre-materialized Made for you mixes (`preset_mixes` named by `home_picks.made_for_you_slugs`),
+ * falling back to legacy `mixes` rows only when no preset slate exists yet.
+ */
+export async function madeForYouMixes(userId: string, knownSlugs?: readonly string[]): Promise<MadeForYouMix[]> {
+  let slugs = knownSlugs
+  if (slugs === undefined) {
+    const [picks] = await db.select({ slugs: homePicks.madeForYouSlugs }).from(homePicks).where(eq(homePicks.userId, userId))
+    slugs = picks?.slugs ?? []
+  }
+  if (slugs.length === 0) {
+    return listMixes(userId)
+  }
+  const rows = await db.select().from(presetMixes).where(and(
+    eq(presetMixes.userId, userId),
+    inArray(presetMixes.slug, [...slugs]),
+  ))
+  if (rows.length === 0) return listMixes(userId)
+  const bySlug = new Map(rows.map((row) => [row.slug, row]))
+  const ordered = slugs.flatMap((slug) => bySlug.get(slug) ?? [])
+  const listed = await summaries(userId, ordered)
+  return listed.map((mix, index) => {
+    const row = ordered[index]!
+    return {
+      mix,
+      artistIds: row.artistIds,
+      dayparts: findPresetDefinition(row.slug)?.dayparts,
+    }
+  })
 }
 
 /** Deletes preset mixes unopened for `KEPT_DAYS`, sparing mixes saved to the user's library. */
@@ -834,7 +1281,10 @@ export async function searchMixesForQuery(
 
   const [customRows, dailyRows, requester, extraArtists] = await Promise.all([
     db.select().from(customMixes).where(eq(customMixes.userId, userId)).orderBy(desc(customMixes.createdAt)),
-    db.select().from(mixes).where(eq(mixes.userId, userId)).orderBy(asc(mixes.position)),
+    db.select().from(mixes).where(and(
+      eq(mixes.userId, userId),
+      sql`exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${mixes.id})`,
+    )).orderBy(asc(mixes.position)),
     isRequester(userId),
     options.findArtists || (explicitMix && (!options.artistCandidates || options.artistCandidates.length === 0))
       ? db.execute<{ id: string; name: string; imageId: string | null; color: string | null; thumbhash: string | null }>(sql`

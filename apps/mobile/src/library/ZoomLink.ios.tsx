@@ -1,7 +1,7 @@
 import { Link, type Href } from 'expo-router';
 import { createContext, useCallback, useContext, useMemo, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { handOff, type PagePreview } from '../data/handoff';
+import { handOff, previewTargetId, type PagePreview } from '../data/handoff';
 import { prefetchPage } from '../data/queries';
 
 /** What a finger landing on a `ZoomLink`'s cover does: starts loading the page it opens. */
@@ -17,7 +17,7 @@ const TouchStart = createContext<(() => void) | undefined>(undefined);
  */
 export function ZoomLink({ href, preview, children }: { href: Href; preview?: PagePreview; children: ReactElement }) {
   const kind = preview?.kind;
-  const id = preview?.summary.id;
+  const id = preview ? previewTargetId(preview) : null;
   const touchStart = useMemo(() => kind && id ? () => prefetchPage(kind, id) : undefined, [kind, id]);
   const onPress = useCallback(() => {
     if (preview) handOff(preview);

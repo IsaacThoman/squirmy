@@ -197,6 +197,8 @@ export const CreateCustomMixRequest = z.object({
   description: z.string().trim().max(CUSTOM_MIX_DESCRIPTION_MAX_LENGTH).nullable().optional(),
   config: CustomMixConfig,
   schedule: MixSchedule.default(() => MixSchedule.parse({})),
+  /** Optional deterministic seed returned by `POST /mixes/preview` so saving reproduces the previewed tracks. */
+  seed: z.string().trim().min(1).max(160).optional(),
 })
 export type CreateCustomMixRequest = z.infer<typeof CreateCustomMixRequest>
 
@@ -205,6 +207,8 @@ export const UpdateCustomMixRequest = z.object({
   description: z.string().trim().max(CUSTOM_MIX_DESCRIPTION_MAX_LENGTH).nullable().optional(),
   config: CustomMixConfig.optional(),
   schedule: MixSchedule.optional(),
+  /** Optional deterministic seed returned by `POST /mixes/preview` when saving a config edit. */
+  seed: z.string().trim().min(1).max(160).optional(),
 })
 export type UpdateCustomMixRequest = z.infer<typeof UpdateCustomMixRequest>
 
@@ -213,6 +217,8 @@ export const MixPreview = z.object({
   trackCount: z.number().int().nonnegative(),
   durationMs: z.number().int().nonnegative(),
   tracks: z.array(TrackSummary),
+  /** Deterministic seed used for this preview; pass it to `POST /mixes` or `PATCH /mixes/:id` to lock in these tracks. */
+  seed: z.string().trim().min(1).max(160).optional(),
 })
 export type MixPreview = z.infer<typeof MixPreview>
 

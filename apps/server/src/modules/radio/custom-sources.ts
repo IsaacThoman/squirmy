@@ -25,12 +25,15 @@ import { albumForTrackNoContext } from '../catalog/summaries.js'
 import { artistRadioTracks, trendingTrackRows } from '../enrichment/detail.js'
 import { genreKey } from './mix-shared.js'
 import { suggest } from './ranking.js'
-import { similarArtists } from './similar.js'
+import { similarArtists, type SimilarArtist } from './similar.js'
+import type { SonicBounds } from './sonic.js'
 
 export type SourceCandidate = {
   recordingId: string
   albumId: string | null
   score: number
+  /** Candidate came from a topic-coherent source (genre seeds, mood seeds, or a genre chart) so unanalyzed/untagged on-demand stubs stay eligible. */
+  trustedTopic?: boolean
 }
 
 export type SourceContext = {
@@ -44,12 +47,54 @@ export type SourceContext = {
   random: () => number
   salt: number
   exclude: ReadonlySet<string>
+  /** Active sonic bounds (raw filter bounds for strict custom mixes, calibrated bounds for presets). */
+  sonicBounds: SonicBounds | null
+  /** Soft sonic mode for mood/activity presets: prefer sonic matches without dropping unanalyzed on-demand tracks. */
+  softSonic: boolean
+  /** Preset topic genres used for genre-coherent discovery, taste-anchoring and SQL sonic prioritization. */
+  topicGenres: readonly string[]
+  /** When true (presets), anchor genre/mood seeds in the user's own played & liked tracks matching those genres. */
+  tasteAnchor: boolean
+  /** Max ms to wait on live external enrichment (Deezer/ListenBrainz); 0 uses cached data only. */
+  externalBudgetMs: number
+  /** Per-request memoized external lookups shared across sources in one mix build. */
+  similarMemo: Map<string, Promise<SimilarArtist[]>>
+  radioMemo: Map<string, Promise<string[]>>
 }
 
 const MAX_POOL = 250
-const SIMILAR_TIMEOUT_MS = 4000
-const RADIO_WAIT_MS = 2500
-const TRENDING_WAIT_MS = 4000
+const SIMILAR_TIMEOUT_MS = 2500
+const RADIO_WAIT_MS = 1500
+const TRENDING_WAIT_MS = 2500
+
+function memoSimilar(ctx: SourceContext, artistId: string, limit = 15): Promise<SimilarArtist[]> {
+  const key = `${artistId}:${limit}`
+  let pending = ctx.similarMemo.get(key)
+  if (!pending) {
+    pending = similarArtists(artistId, { limit }).catch(() => [])
+    ctx.similarMemo.set(key, pending)
+  }
+  return pending
+}
+
+function memoRadio(ctx: SourceContext, artistId: string, waitMs: number): Promise<string[]> {
+  let pending = ctx.radioMemo.get(artistId)
+  if (!pending) {
+    pending = artistRadioTracks(artistId, { waitMs }).catch(() => [])
+    ctx.radioMemo.set(artistId, pending)
+  }
+  return pending
+}
+
+function hasAnySonicBound(bounds: SonicBounds | null | undefined): bounds is SonicBounds {
+  if (!bounds) return false
+  return bounds.bpmMin != null
+    || bounds.bpmMax != null
+    || bounds.energyMin != null
+    || bounds.energyMax != null
+    || bounds.danceabilityMin != null
+    || bounds.danceabilityMax != null
+}
 
 const shuffle = (column: string, salt: number) => sql.raw(`uuid_hash_extended(${column}, ${salt})`)
 
@@ -302,9 +347,11 @@ function dedupeCandidates(candidates: SourceCandidate[]): SourceCandidate[] {
         recordingId: item.recordingId,
         albumId: item.albumId ?? existing?.albumId ?? null,
         score: item.score,
+        trustedTopic: Boolean(item.trustedTopic || existing?.trustedTopic),
       })
-    } else if (!existing.albumId && item.albumId) {
-      existing.albumId = item.albumId
+    } else {
+      if (!existing.albumId && item.albumId) existing.albumId = item.albumId
+      if (item.trustedTopic) existing.trustedTopic = true
     }
   }
   return [...best.values()].sort((a, b) => b.score - a.score)
@@ -330,11 +377,90 @@ export function parseReleaseDateMs(releaseDate: string | null, year: number | nu
   return null
 }
 
+/** Catalog tracks (owned or on-demand for requesters) from albums inside `[yearFrom, yearTo]`. */
+async function tracksByYears(
+  yearFrom: number | null | undefined,
+  yearTo: number | null | undefined,
+  ctx: SourceContext,
+  limit: number,
+  preferredArtistIds: readonly string[] = [],
+): Promise<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }[]> {
+  if (yearFrom == null && yearTo == null) return []
+  const albumYearExpr = sql`coalesce(al.year, case when al.release_date ~ '^[0-9]{4}' then substring(al.release_date from 1 for 4)::int end)`
+  const fromCond = yearFrom != null ? sql`and ${albumYearExpr} >= ${yearFrom}` : sql``
+  const toCond = yearTo != null ? sql`and ${albumYearExpr} <= ${yearTo}` : sql``
+  const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  const albumOwned = ctx.ownedOnly
+    ? sql`and coalesce((select true from media_files mf where mf.album_id = al.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null limit 1), false)`
+    : sql``
+  const prefBoost = preferredArtistIds.length > 0
+    ? sql`(al.primary_artist_id = any(${uuidArray(preferredArtistIds)}))`
+    : sql`false`
+
+  return db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
+    with matching_albums as materialized (
+      select al.id, ${prefBoost} as preferred
+      from albums al
+      where al.merged_into_id is null ${fromCond} ${toCond} ${albumOwned}
+      order by preferred desc, ${shuffle('al.id', ctx.salt)}
+      limit 45
+    ),
+    candidates as (
+      select track.id from matching_albums ma
+      cross join lateral (
+        select mf.recording_id as id from media_files mf
+        where mf.album_id = ma.id and mf.recording_id is not null and (mf.missing_since is null or mf.remote)
+        order by ${shuffle('mf.recording_id', ctx.salt)} limit 10
+      ) track
+      ${ctx.ownedOnly ? sql`` : sql`
+      union
+      select track.id from matching_albums ma
+      cross join lateral (
+        select rt.recording_id as id from releases rel
+        join release_tracks rt on rt.release_id = rel.id
+        where rel.album_id = ma.id
+        order by ${shuffle('rt.recording_id', ctx.salt)} limit 10
+      ) track
+      union
+      select track.id from matching_albums ma
+      cross join lateral (
+        select r.id from recordings r
+        where r.album_hint_id = ma.id and r.merged_into_id is null
+        order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 10
+      ) track`}
+    ),
+    picked as (
+      select r.id, r.primary_artist_id as "artistId", r.popularity
+      from candidates c
+      join recordings r on r.id = c.id and r.merged_into_id is null
+      where true ${ownCond}
+      order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
+      limit ${limit}
+    )
+    select p.id, ${bestAlbumOf()} as "albumId", p."artistId", p.popularity
+    from picked p
+    join recordings r on r.id = p.id
+    order by p.popularity desc nulls last, ${shuffle('p.id', ctx.salt)}`)
+}
+
+function genresOverlap(artistGenres: readonly string[], targets: readonly string[]): boolean {
+  if (artistGenres.length === 0 || targets.length === 0) return false
+  const needles = targets.map(genreKey).filter(Boolean)
+  return artistGenres.some((raw) => {
+    const key = genreKey(raw)
+    return key.length > 0 && needles.some((needle) => key === needle || key.includes(needle))
+  })
+}
+
 // ---------------------------------------------------------------------------
 // 1. Discover
 // ---------------------------------------------------------------------------
 
 async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): Promise<SourceCandidate[]> {
+  const targetGenres = ctx.filters.includeGenres.length > 0 ? ctx.filters.includeGenres : ctx.topicGenres
+  const hasTargetGenres = targetGenres.length > 0
+  const hasTargetYears = ctx.filters.yearFrom != null || ctx.filters.yearTo != null
+
   const [playedArtists, likedArtists] = await Promise.all([
     db.execute<{ id: string; plays: number; genres: string[] }>(sql`
       with recent as materialized (
@@ -366,39 +492,56 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
   ])
 
   const artistPlayCount = new Map(playedArtists.map((row) => [row.id, row.plays]))
-  const seedArtistIds: string[] = []
+  const seedArtistRows: { id: string; genres: string[] }[] = []
   const seenSeeds = new Set<string>()
   for (const row of playedArtists) {
-    if (!seenSeeds.has(row.id)) { seenSeeds.add(row.id); seedArtistIds.push(row.id) }
+    if (!seenSeeds.has(row.id)) { seenSeeds.add(row.id); seedArtistRows.push({ id: row.id, genres: row.genres }) }
   }
   for (const row of likedArtists) {
-    if (!seenSeeds.has(row.id)) { seenSeeds.add(row.id); seedArtistIds.push(row.id) }
+    if (!seenSeeds.has(row.id)) { seenSeeds.add(row.id); seedArtistRows.push({ id: row.id, genres: row.genres }) }
   }
 
   // Fallback for users with no plays/likes yet: artists from their library.
-  if (seedArtistIds.length === 0) {
-    const libraryArtists = await db.execute<{ id: string }>(sql`
-      select distinct aa.artist_id as id from album_artists aa
+  if (seedArtistRows.length === 0) {
+    const libraryArtists = await db.execute<{ id: string; genres: string[] }>(sql`
+      select distinct aa.artist_id as id, coalesce(a.genres, '{}') as genres from album_artists aa
       join artists a on a.id = aa.artist_id and a.merged_into_id is null and not ${placeholderArtist('a')}
       where ${albumIsMember('aa.album_id', ctx.userId)}
         and not exists (select 1 from blocked_artists ba where ba.user_id = ${ctx.userId} and ba.artist_id = a.id)
       limit 12`)
-    for (const row of libraryArtists) seedArtistIds.push(row.id)
+    for (const row of libraryArtists) seedArtistRows.push(row)
   }
 
-  const topSeeds = seedArtistIds.slice(0, 6)
-  const [similarLists, radioLists, playedAlbumGenres] = await Promise.all([
-    topSeeds.length > 0
-      ? within(Promise.all(topSeeds.map((id) => similarArtists(id, { limit: 15 }))), SIMILAR_TIMEOUT_MS, [])
+  // When targeting specific genres (e.g. Jazz Mix or Mellow Mix), seed discovery from the user's
+  // artists that actually align with those genres first instead of pulling unrelated top artists.
+  const orderedSeedArtists = hasTargetGenres
+    ? [
+        ...seedArtistRows.filter((row) => genresOverlap(row.genres, targetGenres)),
+        ...seedArtistRows.filter((row) => !genresOverlap(row.genres, targetGenres)),
+      ]
+    : seedArtistRows
+
+  const budget = Math.max(0, ctx.externalBudgetMs)
+  const similarBudget = Math.min(SIMILAR_TIMEOUT_MS, budget)
+  const radioBudget = Math.min(RADIO_WAIT_MS, budget)
+  const topSeeds = orderedSeedArtists.slice(0, 3).map((row) => row.id)
+  const chartGenre = hasTargetGenres && !ctx.ownedOnly && budget > 0 ? targetGenres[0] : null
+
+  const [similarLists, radioLists, playedAlbumGenres, chartIds] = await Promise.all([
+    topSeeds.length > 0 && similarBudget > 0
+      ? within(Promise.all(topSeeds.map((id) => memoSimilar(ctx, id, 15))), similarBudget, [])
       : [],
     topSeeds.length > 0
-      ? within(Promise.all(topSeeds.slice(0, 3).map((id) => artistRadioTracks(id, { waitMs: RADIO_WAIT_MS }))), RADIO_WAIT_MS + 300, [])
+      ? within(Promise.all(topSeeds.slice(0, 2).map((id) => memoRadio(ctx, id, radioBudget))), radioBudget + 150, [])
       : [],
-    topSeeds.length > 0
+    !hasTargetGenres && topSeeds.length > 0
       ? db.execute<{ genre: string }>(sql`
           select g.genre from albums al cross join unnest(al.genres) g(genre)
           where al.primary_artist_id = any(${uuidArray(topSeeds)})
           group by g.genre order by count(*) desc limit 10`)
+      : [],
+    chartGenre
+      ? trendingTrackRows({ genre: chartGenre, limit: 40, waitMs: Math.min(budget, 500) })
       : [],
   ])
 
@@ -413,33 +556,39 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
     })
   }
 
-  const topGenres = [...new Set([
-    ...playedArtists.slice(0, 10).flatMap((row) => row.genres),
-    ...likedArtists.slice(0, 10).flatMap((row) => row.genres),
-    ...playedAlbumGenres.map((row) => row.genre),
-  ])].slice(0, 8)
+  const effectiveGenres = hasTargetGenres
+    ? [...targetGenres]
+    : [...new Set([
+        ...playedArtists.slice(0, 10).flatMap((row) => row.genres),
+        ...likedArtists.slice(0, 10).flatMap((row) => row.genres),
+        ...playedAlbumGenres.map((row) => row.genre),
+      ])].slice(0, 8)
 
   const familiarArtistIds = [...new Set([...playedArtists.map((r) => r.id), ...likedArtists.map((r) => r.id)])]
   const similarArtistIds = [...similarScore.keys()]
   const radioIds = [...radioScore.keys()]
   const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  const radioAndChartIds = [...new Set([...radioIds, ...chartIds])]
 
-  const [similarTracks, familiarTracks, radioRows, genreTracks] = await Promise.all([
+  const [similarTracks, familiarTracks, externalRows, genreTracks, yearTracks] = await Promise.all([
     tracksByArtists(similarArtistIds, ctx, 120, true),
     source.familiarity !== 'new' ? tracksByArtists(familiarArtistIds, ctx, 120, false) : [],
-    radioIds.length > 0
+    radioAndChartIds.length > 0
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null }>(sql`
           select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId"
           from recordings r
-          where r.id = any(${uuidArray(radioIds)}) and r.merged_into_id is null ${ownCond}`)
+          where r.id = any(${uuidArray(radioAndChartIds)}) and r.merged_into_id is null ${ownCond}`)
       : [],
-    tracksByGenres(topGenres, ctx, 120),
+    tracksByGenres(effectiveGenres, ctx, 140),
+    hasTargetYears ? tracksByYears(ctx.filters.yearFrom, ctx.filters.yearTo, ctx, 140, [...similarArtistIds, ...familiarArtistIds]) : [],
   ])
 
+  const externalById = new Map(externalRows.map((row) => [row.id, row]))
   const candidates: SourceCandidate[] = []
   const isKnownArtist = (artistId: string | null) => artistId !== null && (artistPlayCount.get(artistId) ?? 0) >= 2
+  const seedAligned = hasTargetGenres && orderedSeedArtists.slice(0, 3).some((row) => genresOverlap(row.genres, targetGenres))
 
-  const push = (id: string, albumId: string | null, artistId: string | null, base: number) => {
+  const push = (id: string, albumId: string | null, artistId: string | null, base: number, trustedTopic = false) => {
     const known = isKnownArtist(artistId)
     if (source.familiarity === 'new' && known) return
     let score = base
@@ -451,22 +600,32 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
       score += known ? 0.1 : 0.35
     }
     score += 0.15 * ctx.random()
-    candidates.push({ recordingId: id, albumId, score })
+    candidates.push({ recordingId: id, albumId, score, trustedTopic })
   }
 
   for (const row of similarTracks) {
     const sim = row.artistId ? (similarScore.get(row.artistId) ?? 0.5) : 0.5
-    push(row.id, row.albumId, row.artistId, 1.5 + sim + (row.popularity ?? 0) * 0.3)
+    push(row.id, row.albumId, row.artistId, 1.5 + sim + (row.popularity ?? 0) * 0.3, seedAligned)
   }
-  for (const row of radioRows) {
-    push(row.id, row.albumId, row.artistId, 1.4 + (radioScore.get(row.id) ?? 0.5))
+  for (const id of radioIds) {
+    const row = externalById.get(id)
+    if (!row) continue
+    push(row.id, row.albumId, row.artistId, 1.4 + (radioScore.get(row.id) ?? 0.5), seedAligned)
   }
+  chartIds.forEach((id, index) => {
+    const row = externalById.get(id)
+    if (!row) return
+    push(row.id, row.albumId, row.artistId, 1.5 - (0.5 * index) / Math.max(1, chartIds.length), true)
+  })
   for (const row of genreTracks) {
-    push(row.id, row.albumId, row.artistId, 1.0 + (row.popularity ?? 0) * 0.3)
+    push(row.id, row.albumId, row.artistId, (hasTargetGenres ? 1.45 : 1.0) + (row.popularity ?? 0) * 0.3, hasTargetGenres)
+  }
+  for (const row of yearTracks) {
+    push(row.id, row.albumId, row.artistId, 1.35 + (row.popularity ?? 0) * 0.3, false)
   }
   for (const row of familiarTracks) {
     const plays = row.artistId ? Math.min(1, (artistPlayCount.get(row.artistId) ?? 1) / 10) : 0.2
-    push(row.id, row.albumId, row.artistId, 0.9 + plays * 0.6 + (row.popularity ?? 0) * 0.2)
+    push(row.id, row.albumId, row.artistId, 0.9 + plays * 0.6 + (row.popularity ?? 0) * 0.2, false)
   }
 
   return keepPlayable(dedupeCandidates(candidates).slice(0, MAX_POOL), ctx.ownedOnly)
@@ -507,13 +666,19 @@ async function resolveLibrarySample(
     ? sql`and exists (select 1 from media_files lf where lf.recording_id = r.id and (lf.missing_since is null or lf.remote) and lf.lossless)`
     : sql``
   const playCondFor = (recExpr: string): SQL => {
+    const parts: SQL[] = []
     if (maxPlays === 0) {
-      return sql`and not exists (select 1 from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped)`
+      parts.push(sql`and not exists (select 1 from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped)`)
+    } else if (maxPlays === 1) {
+      parts.push(sql`and (select count(*) from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped) <= 1`)
     }
-    if (maxPlays === 1) {
-      return sql`and (select count(*) from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped) <= 1`
+    if (ctx.filters.notPlayedInDays != null && maxPlays !== 0) {
+      parts.push(sql`and not exists (
+        select 1 from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped
+          and p.started_at > now() - make_interval(days => ${ctx.filters.notPlayedInDays})
+      )`)
     }
-    return sql``
+    return parts.length > 0 ? sql.join(parts, sql` `) : sql``
   }
   const playCountExpr = (recExpr: string): SQL =>
     maxPlays === 1
@@ -715,6 +880,91 @@ async function resolveLibrarySample(
       from picked p
       join recordings r on r.id = p.id
       order by ${orderAfterPick}`)
+  }
+
+  // Fast path 4b: sonic bounds pushed down directly to `sonic_analyses` (using the partial B-tree
+  // indexes on `energy`, `bpm`, and `danceability`) so selective sonic presets/filters never
+  // rely on sampling 250 random tracks and post-filtering them down to a handful of survivors.
+  if (hasAnySonicBound(ctx.sonicBounds)) {
+    const bounds = ctx.sonicBounds
+    const fileScopeCond = source.scope === 'server'
+      ? collectionFile('mf')
+      : sql`(mf.missing_since is null or mf.remote)`
+    const marginE = ctx.softSonic ? 0.14 : 0
+    const marginB = ctx.softSonic ? 15 : 0
+    const marginD = ctx.softSonic ? 0.18 : 0
+    const sonicConds: SQL[] = [sql`s.version is not null and s.error is null`]
+    if (bounds.energyMin != null) sonicConds.push(sql`s.energy >= ${Math.max(0, bounds.energyMin - marginE)}`)
+    if (bounds.energyMax != null) sonicConds.push(sql`s.energy <= ${Math.min(1, bounds.energyMax + marginE)}`)
+    if (bounds.danceabilityMin != null) sonicConds.push(sql`s.danceability >= ${Math.max(0, bounds.danceabilityMin - marginD)}`)
+    if (bounds.danceabilityMax != null) sonicConds.push(sql`s.danceability <= ${Math.min(1, bounds.danceabilityMax + marginD)}`)
+    if (bounds.bpmMin != null || bounds.bpmMax != null) {
+      if (ctx.softSonic) {
+        const lo = bounds.bpmMin != null ? bounds.bpmMin - marginB : 0
+        const hi = bounds.bpmMax != null ? bounds.bpmMax + marginB : 999
+        sonicConds.push(sql`s.bpm is not null and (
+          (s.bpm between ${lo} and ${hi})
+          or (s.bpm * 2 between ${lo} and ${hi})
+          or (s.bpm / 2 between ${lo} and ${hi})
+        )`)
+      } else {
+        if (bounds.bpmMin != null) sonicConds.push(sql`s.bpm >= ${bounds.bpmMin}`)
+        if (bounds.bpmMax != null) sonicConds.push(sql`s.bpm <= ${bounds.bpmMax}`)
+      }
+    }
+    const extraFileConds: SQL[] = []
+    if (ctx.filters.losslessOnly) extraFileConds.push(sql`and mf.lossless`)
+    if (ctx.filters.durationMinSec != null) extraFileConds.push(sql`and (mf.duration_ms = 0 or mf.duration_ms >= ${ctx.filters.durationMinSec * 1000})`)
+    if (ctx.filters.durationMaxSec != null) extraFileConds.push(sql`and (mf.duration_ms = 0 or mf.duration_ms <= ${ctx.filters.durationMaxSec * 1000})`)
+    const extraFileSql = extraFileConds.length > 0 ? sql.join(extraFileConds, sql` `) : sql``
+    const topicPat = ctx.softSonic ? genrePatternsArray(ctx.topicGenres) : null
+    const topicMatchExpr = topicPat
+      ? sql`coalesce(${genreColMatch(sql`al.genres`, topicPat)} or ${genreColMatch(sql`ar.genres`, topicPat)}, false)`
+      : sql`false`
+    const inExactExpr = ctx.softSonic
+      ? sql`(
+          (${bounds.energyMin == null ? sql`true` : sql`s.energy >= ${bounds.energyMin}`})
+          and (${bounds.energyMax == null ? sql`true` : sql`s.energy <= ${bounds.energyMax}`})
+          and (${bounds.danceabilityMin == null ? sql`true` : sql`s.danceability >= ${bounds.danceabilityMin}`})
+          and (${bounds.danceabilityMax == null ? sql`true` : sql`s.danceability <= ${bounds.danceabilityMax}`})
+        )`
+      : sql`true`
+
+    const sonicRows = await db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with matched as (
+        select distinct on (mf.recording_id)
+          mf.recording_id as id,
+          ${topicMatchExpr} as "topicMatch",
+          ${inExactExpr} as "inExact"
+        from sonic_analyses s
+        join media_files mf on mf.id = s.file_id
+        left join albums al on al.id = mf.album_id
+        left join artists ar on ar.id = al.primary_artist_id
+        where ${sql.join(sonicConds, sql` and `)}
+          and mf.recording_id is not null and ${fileScopeCond} ${extraFileSql} ${playCondFor('mf.recording_id')}
+        order by mf.recording_id, "topicMatch" desc, "inExact" desc
+      ),
+      picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays, m."topicMatch", m."inExact"
+        from matched m
+        join recordings r on r.id = m.id and r.merged_into_id is null
+        where true ${ownCond} ${losslessRecCond}
+        order by m."topicMatch" desc, m."inExact" desc, ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by p."topicMatch" desc, p."inExact" desc, ${orderAfterPick}`)
+
+    if (sonicRows.length > 0 || !ctx.softSonic) {
+      // In strict mode, if only BPM was requested and no `sonic_analyses` matched, fall through so
+      // tag-only / Deezer BPM hints can still be found by the multi-pivot scan.
+      const bpmOnly = bounds.bpmMin != null || bounds.bpmMax != null
+        ? (bounds.energyMin == null && bounds.energyMax == null && bounds.danceabilityMin == null && bounds.danceabilityMax == null)
+        : false
+      if (sonicRows.length > 0 || !bpmOnly) return sonicRows
+    }
   }
 
   // Fast path 5: seeded multi-pivot B-tree range scan on `media_files_collection_recording`.
@@ -1133,7 +1383,10 @@ async function resolveTrending(source: MixTrendingSource, ctx: SourceContext): P
     ? (source.genre ?? ctx.filters.includeGenres[0] ?? null)
     : null
 
-  const chartIds = await trendingTrackRows({ genre: effectiveGenre, limit: 80, waitMs: TRENDING_WAIT_MS })
+  const effectiveWaitMs = Math.min(TRENDING_WAIT_MS, Math.max(0, ctx.externalBudgetMs))
+  const chartIds = effectiveWaitMs > 0
+    ? await trendingTrackRows({ genre: effectiveGenre, limit: 80, waitMs: effectiveWaitMs })
+    : []
   const candidates: SourceCandidate[] = []
 
   if (chartIds.length > 0) {
@@ -1147,6 +1400,7 @@ async function resolveTrending(source: MixTrendingSource, ctx: SourceContext): P
         recordingId: id,
         albumId: albumOfId.get(id) ?? null,
         score: 2 - (0.8 * index) / chartIds.length,
+        trustedTopic: Boolean(effectiveGenre),
       })
     })
   }
@@ -1389,6 +1643,65 @@ async function resolveHistory(source: MixHistorySource, ctx: SourceContext): Pro
 // 6. Seeds
 // ---------------------------------------------------------------------------
 
+/** The user's own played and liked tracks matching `genres`, most played/liked first, for taste-anchored presets. */
+async function userGenreFavorites(
+  userId: string,
+  genres: readonly string[],
+  ctx: SourceContext,
+  limit = 40,
+): Promise<{ id: string; albumId: string | null; plays: number; liked: boolean }[]> {
+  const patArray = genrePatternsArray(genres)
+  if (!patArray) return []
+  const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  return db.execute<{ id: string; albumId: string | null; plays: number; liked: boolean }>(sql`
+    with user_plays as materialized (
+      select p.recording_id as id, count(*)::int as plays, max(p.started_at) as last_played
+      from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - interval '365 days'
+      group by p.recording_id
+    ),
+    user_likes as materialized (
+      select l.entity_id as id from likes l
+      where l.user_id = ${userId} and l.entity_type = 'recording'
+    ),
+    pool as (
+      select id from user_plays
+      union
+      select id from user_likes
+    ),
+    matched as (
+      select r.id, coalesce(up.plays, 0)::int as plays, (ul.id is not null) as liked, up.last_played
+      from pool p
+      join recordings r on r.id = p.id and r.merged_into_id is null
+      left join user_plays up on up.id = r.id
+      left join user_likes ul on ul.id = r.id
+      left join artists ar on ar.id = r.primary_artist_id
+      where true ${ownCond}
+        and (
+          ${genreColMatch(sql`ar.genres`, patArray)}
+          or exists (
+            select 1 from media_files mf join albums al on al.id = mf.album_id
+            where mf.recording_id = r.id and (mf.missing_since is null or mf.remote)
+              and ${genreColMatch(sql`al.genres`, patArray)}
+          )
+          or exists (
+            select 1 from albums al where al.id = r.album_hint_id and ${genreColMatch(sql`al.genres`, patArray)}
+          )
+          or exists (
+            select 1 from release_tracks rt join releases rel on rel.id = rt.release_id join albums al on al.id = rel.album_id
+            where rt.recording_id = r.id and ${genreColMatch(sql`al.genres`, patArray)}
+          )
+        )
+      order by (ul.id is not null) desc, coalesce(up.plays, 0) desc, up.last_played desc nulls last, ${shuffle('r.id', ctx.salt)}
+      limit ${limit}
+    )
+    select m.id, ${bestAlbumOf()} as "albumId", m.plays, m.liked
+    from matched m
+    join recordings r on r.id = m.id
+    order by m.liked desc, m.plays desc, ${shuffle('m.id', ctx.salt)}`)
+}
+
 async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise<SourceCandidate[]> {
   const [artistMap, albumMap, trackMap] = await Promise.all([
     source.artists.length > 0 ? resolveMerged('artists', source.artists) : new Map<string, string>(),
@@ -1403,8 +1716,9 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
   if (artistIds.length === 0 && albumIds.length === 0 && trackIds.length === 0 && genres.length === 0) return []
 
   const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  const wantGenreChart = genres.length > 0 && !ctx.ownedOnly && ctx.externalBudgetMs > 0
 
-  const [directTracks, albumTracks, artistTracks, genreTracks] = await Promise.all([
+  const [directTracks, albumTracks, artistTracks, genreTracks, personalGenreTracks, genreChartIds] = await Promise.all([
     trackIds.length > 0
       ? db.execute<{ id: string; albumId: string | null }>(sql`
           select r.id, ${bestAlbumOf()} as "albumId"
@@ -1428,25 +1742,54 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
           order by min(l.place), r.id limit 120`)
       : [],
     tracksByArtists(artistIds, ctx, 120, true),
-    tracksByGenres(genres, ctx, 120),
+    tracksByGenres(genres, ctx, 140),
+    ctx.tasteAnchor && genres.length > 0 ? userGenreFavorites(ctx.userId, genres, ctx, 40) : [],
+    wantGenreChart ? trendingTrackRows({ genre: genres[0], limit: 40, waitMs: Math.min(ctx.externalBudgetMs, 500) }) : [],
   ])
 
   const candidates: SourceCandidate[] = []
-  for (const row of directTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 2.5 + 0.1 * ctx.random() })
-  for (const row of albumTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.8 + 0.2 * ctx.random() })
-  for (const row of artistTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.6 + (row.popularity ?? 0) * 0.3 + 0.2 * ctx.random() })
-  for (const row of genreTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.3 + (row.popularity ?? 0) * 0.3 + 0.25 * ctx.random() })
+  for (const row of directTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 2.5 + 0.1 * ctx.random(), trustedTopic: true })
+  for (const row of albumTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.8 + 0.2 * ctx.random(), trustedTopic: true })
+  for (const row of artistTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.6 + (row.popularity ?? 0) * 0.3 + 0.2 * ctx.random(), trustedTopic: true })
+  for (const row of personalGenreTracks) {
+    const affinity = (row.liked ? 0.5 : 0) + Math.min(0.6, row.plays * 0.1)
+    candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.85 + affinity + 0.2 * ctx.random(), trustedTopic: true })
+  }
+  for (const row of genreTracks) candidates.push({ recordingId: row.id, albumId: row.albumId, score: 1.3 + (row.popularity ?? 0) * 0.3 + 0.25 * ctx.random(), trustedTopic: true })
+
+  if (genreChartIds.length > 0) {
+    const chartRows = await db.execute<{ id: string; albumId: string | null }>(sql`
+      select r.id, ${bestAlbumOf()} as "albumId"
+      from recordings r where r.id = any(${uuidArray(genreChartIds)}) and r.merged_into_id is null ${ownCond}`)
+    const albumOfChart = new Map(chartRows.map((row) => [row.id, row.albumId]))
+    genreChartIds.forEach((id, index) => {
+      if (!albumOfChart.has(id)) return
+      candidates.push({
+        recordingId: id,
+        albumId: albumOfChart.get(id) ?? null,
+        score: 1.65 - (0.5 * index) / genreChartIds.length + 0.15 * ctx.random(),
+        trustedTopic: true,
+      })
+    })
+  }
 
   if (source.mode === 'strict') {
     return keepPlayable(dedupeCandidates(candidates).slice(0, MAX_POOL), ctx.ownedOnly)
   }
 
-  // balanced / sonic: gather seed recording IDs and ask ranking's `suggest` for similar/sonic picks.
+  // balanced / sonic: gather seed recording IDs (preferring the user's own favorites in the genre)
+  // and ask ranking's `suggest` for similar/sonic picks. Pass `discover: !ctx.ownedOnly` so
+  // requesters get on-demand discovery instead of zeroing out unanalyzed tracks in sonic mode.
   const seedRecordings = [...new Set([
     ...directTracks.map((r) => r.id),
     ...albumTracks.slice(0, 4).map((r) => r.id),
     ...artistTracks.slice(0, 4).map((r) => r.id),
-    ...(directTracks.length === 0 && albumTracks.length === 0 && artistTracks.length === 0 ? genreTracks.slice(0, 4).map((r) => r.id) : []),
+    ...(directTracks.length === 0 && albumTracks.length === 0 && artistTracks.length === 0
+      ? [
+          ...personalGenreTracks.slice(0, 4).map((r) => r.id),
+          ...genreTracks.slice(0, 4).map((r) => r.id),
+        ]
+      : []),
   ])].slice(0, 10)
 
   if (seedRecordings.length > 0) {
@@ -1457,14 +1800,22 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
         exclude: [...ctx.exclude],
         limit: 80,
         mode: source.mode === 'sonic' ? 'sonic' : 'default',
+        discover: !ctx.ownedOnly,
       },
-      { random: ctx.random },
+      {
+        random: ctx.random,
+        requester: ctx.requester,
+        similarTimeoutMs: ctx.externalBudgetMs,
+        similarLookup: (id) => memoSimilar(ctx, id, 15),
+        radioLookup: (id, waitMs) => memoRadio(ctx, id, waitMs),
+      },
     )
     suggested.forEach((seed, index) => {
       candidates.push({
         recordingId: seed.trackId,
         albumId: seed.albumId ?? null,
         score: (source.mode === 'sonic' ? 2.4 : 2.1) - (0.8 * index) / Math.max(1, suggested.length),
+        trustedTopic: genres.length > 0 || artistIds.length > 0 || albumIds.length > 0 || trackIds.length > 0,
       })
     })
   }

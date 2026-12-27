@@ -401,7 +401,7 @@ export class SonicAnalyzer {
     // Frame t's flux reacts to audio around the end of its window.
     const beatOffsetMs = tempo ? Math.round((((tempo.phaseFrames * HOP) + FRAME * 0.75) / SAMPLE_RATE) * 1000) % Math.round(60000 / tempo.bpm) : null
     const keyStrength = key?.strength ?? 0
-    const energy = clamp01(0.5 * scale(levelDb, -40, -8) + 0.25 * scale(onsetRate, 0.5, 8) + 0.25 * scale(Math.log2(centroidHz), Math.log2(400), Math.log2(3500)))
+    const energy = clamp01(0.3 * scale(levelDb, -36, -6) + 0.4 * scale(onsetRate, 0.5, 7) + 0.3 * scale(Math.log2(centroidHz), Math.log2(400), Math.log2(3500)))
     const danceTempo = bpm ? Math.exp(-0.5 * (Math.log2(bpm / 118) / 0.35) ** 2) : 0
     const danceability = clamp01(bpmConfidence * (0.4 + 0.6 * danceTempo))
 

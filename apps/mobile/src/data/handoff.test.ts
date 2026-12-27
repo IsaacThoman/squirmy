@@ -1,6 +1,6 @@
-import type { AlbumSummary, PlaylistSummary } from '@squirmy/contracts';
+import type { AlbumSummary, MixSummary, PlaylistSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { clearHandoffs, handedOff, handOff } from './handoff';
+import { clearHandoffs, handedOff, handOff, previewTargetId } from './handoff';
 
 const album = (id: string) => ({ id, title: `Album ${id}` }) as AlbumSummary;
 
@@ -11,6 +11,17 @@ describe('handOff', () => {
     expect(handedOff('album', 'a1')?.title).toBe('Album a1');
     expect(handedOff('playlist', 'a1')?.name).toBe('Mix');
     expect(handedOff('artist', 'a1')).toBeUndefined();
+  });
+
+  it('hands preset mixes off under both id and preset slug, and skips prefetch for unmaterialized artist search mixes', () => {
+    const preset = { id: 'm1', name: 'Mellow Mix', presetSlug: 'mood:mellow', trackCount: 0, seed: null } as MixSummary;
+    handOff({ kind: 'mix', summary: preset });
+    expect(handedOff('mix', 'm1')?.name).toBe('Mellow Mix');
+    expect(handedOff('mix', 'preset:mood:mellow')?.name).toBe('Mellow Mix');
+    expect(previewTargetId({ kind: 'mix', summary: preset })).toBe('preset:mood:mellow');
+
+    const artistMix = { id: 'm2', name: 'Artist Mix', trackCount: 0, seed: { type: 'artist', id: 'art-1' } } as MixSummary;
+    expect(previewTargetId({ kind: 'mix', summary: artistMix })).toBeNull();
   });
 
   it('keeps the latest few, and forgets them all for another account', () => {

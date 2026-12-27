@@ -41,9 +41,11 @@ export type MixPresetDefinition = {
   }
   /** Parts of the day when this preset fits best. */
   dayparts?: readonly Daypart[]
+  /** Allow `(instrumental)` tracks in this preset (ambient, classical, focus, sleep, etc.). */
+  allowInstrumental?: boolean
   /** Primary recipe materialized on open. */
   config: CustomMixConfig
-  /** Relaxed recipe used if the primary recipe yields too few tracks (e.g. before sonic analysis). */
+  /** Relaxed recipe used to backfill if the primary recipe yields too few tracks. */
   fallbackConfig?: CustomMixConfig
   /** Dynamic genre preset synthesized from a server/library genre not in the curated list. */
   dynamicGenre?: string
@@ -113,24 +115,31 @@ type MoodSpec = {
   sonic?: MixPresetDefinition['sonic']
   dayparts?: Daypart[]
   excludeFromTaste?: boolean
+  allowInstrumental?: boolean
 }
 
 function moodPreset(spec: MoodSpec): MixPresetDefinition {
   const sources: MixSource[] = spec.genres?.length
     ? [
         { kind: 'seeds', weight: 50, artists: [], albums: [], tracks: [], genres: spec.genres.slice(0, 10), mode: 'sonic' },
-        { kind: 'library', weight: 30, scope: 'server', focus: 'all' },
-        { kind: 'discover', weight: 20, familiarity: 'balanced' },
+        { kind: 'discover', weight: 25, familiarity: 'balanced' },
+        { kind: 'library', weight: 25, scope: 'server', focus: 'all' },
       ]
     : [
-        { kind: 'library', weight: 60, scope: 'server', focus: 'all' },
-        { kind: 'discover', weight: 40, familiarity: 'balanced' },
+        { kind: 'library', weight: 55, scope: 'server', focus: 'all' },
+        { kind: 'discover', weight: 45, familiarity: 'balanced' },
       ]
   const sonicFilters: Partial<MixFilters> = spec.sonic ? { ...spec.sonic } : {}
   const genreFilters: Partial<MixFilters> = spec.genres?.length ? { includeGenres: spec.genres } : {}
   const config = makeConfig(sources, { ...sonicFilters }, { excludeFromTaste: spec.excludeFromTaste })
+  const fallbackSources: MixSource[] = spec.genres?.length
+    ? [
+        { kind: 'seeds', weight: 65, artists: [], albums: [], tracks: [], genres: spec.genres.slice(0, 10), mode: 'balanced' },
+        { kind: 'discover', weight: 35, familiarity: 'balanced' },
+      ]
+    : sources
   const fallbackConfig = spec.sonic
-    ? makeConfig(sources, genreFilters, { excludeFromTaste: spec.excludeFromTaste })
+    ? makeConfig(fallbackSources, genreFilters, { maxPerArtist: 6, maxPerAlbum: 4, excludeFromTaste: spec.excludeFromTaste })
     : undefined
   return {
     slug: `mood:${spec.id}`,
@@ -141,6 +150,7 @@ function moodPreset(spec: MoodSpec): MixPresetDefinition {
     genres: spec.genres,
     sonic: spec.sonic,
     dayparts: spec.dayparts,
+    allowInstrumental: spec.allowInstrumental,
     config,
     fallbackConfig,
   }
@@ -157,14 +167,15 @@ type GenreSpec = {
   genres: string[]
   keywords?: string[]
   description?: string
+  allowInstrumental?: boolean
 }
 
 function genrePreset(spec: GenreSpec): MixPresetDefinition {
   const label = spec.name.endsWith(' Mix') ? spec.name.slice(0, -4) : spec.name
   const sources: MixSource[] = [
     { kind: 'seeds', weight: 55, artists: [], albums: [], tracks: [], genres: spec.genres.slice(0, 10), mode: 'balanced' },
-    { kind: 'library', weight: 25, scope: 'server', focus: 'all' },
-    { kind: 'discover', weight: 20, familiarity: 'balanced' },
+    { kind: 'discover', weight: 25, familiarity: 'balanced' },
+    { kind: 'library', weight: 20, scope: 'server', focus: 'all' },
   ]
   return {
     slug: `genre:${spec.id}`,
@@ -173,18 +184,19 @@ function genrePreset(spec: GenreSpec): MixPresetDefinition {
     description: spec.description ?? `${label} favorites and songs in the same lane`,
     keywords: [...new Set([label.toLowerCase(), ...spec.genres, ...(spec.keywords ?? [])])],
     genres: spec.genres,
+    allowInstrumental: spec.allowInstrumental,
     config: makeConfig(sources, { includeGenres: spec.genres }),
     fallbackConfig: makeConfig([
-      { kind: 'seeds', weight: 70, artists: [], albums: [], tracks: [], genres: spec.genres.slice(0, 10), mode: 'balanced' },
-      { kind: 'library', weight: 30, scope: 'server', focus: 'all' },
-    ], {}, { maxPerArtist: 8, maxPerAlbum: 6 }),
+      { kind: 'seeds', weight: 65, artists: [], albums: [], tracks: [], genres: spec.genres.slice(0, 10), mode: 'balanced' },
+      { kind: 'discover', weight: 35, familiarity: 'balanced' },
+    ], { includeGenres: spec.genres }, { maxPerArtist: 8, maxPerAlbum: 6 }),
   }
 }
 
 function decadePreset(id: string, name: string, from: number, to: number, description: string, keywords: string[]): MixPresetDefinition {
   const sources: MixSource[] = [
-    { kind: 'library', weight: 65, scope: 'server', focus: 'all' },
-    { kind: 'discover', weight: 35, familiarity: 'balanced' },
+    { kind: 'library', weight: 55, scope: 'server', focus: 'all' },
+    { kind: 'discover', weight: 45, familiarity: 'balanced' },
   ]
   return {
     slug: `decade:${id}`,
@@ -253,7 +265,7 @@ const MOOD_PRESETS: MixPresetDefinition[] = [
     id: 'peaceful', name: 'Peaceful Mix', description: 'Still, hushed instrumentals and soft vocals',
     keywords: ['peaceful', 'serene', 'tranquil', 'quiet', 'zen', 'still'],
     genres: ['ambient', 'classical', 'piano', 'acoustic', 'new age', 'folk'],
-    sonic: { energyMax: 0.35, bpmMax: 100 }, dayparts: ['morning', 'night'],
+    sonic: { energyMax: 0.35, bpmMax: 100 }, dayparts: ['morning', 'night'], allowInstrumental: true,
   }),
   moodPreset({
     id: 'intense', name: 'Intense Mix', description: 'Heavy, cathartic tracks turned all the way up',
@@ -271,7 +283,7 @@ const MOOD_PRESETS: MixPresetDefinition[] = [
     id: 'atmospheric', name: 'Atmospheric Mix', description: 'Wide-screen soundscapes and spacious textures',
     keywords: ['atmospheric', 'spacious', 'soundscape', 'ambient', 'immersive'],
     genres: ['ambient', 'post-rock', 'electronic', 'shoegaze', 'downtempo', 'idm'],
-    sonic: { energyMax: 0.65 }, dayparts: ['evening', 'night'],
+    sonic: { energyMax: 0.65 }, dayparts: ['evening', 'night'], allowInstrumental: true,
   }),
   moodPreset({
     id: 'nostalgic', name: 'Nostalgic Mix', description: 'Throwback melodies and familiar warmth',
@@ -331,13 +343,13 @@ const MOOD_PRESETS: MixPresetDefinition[] = [
     id: 'cinematic', name: 'Cinematic Mix', description: 'Sweeping scores and dramatic storytelling',
     keywords: ['cinematic', 'epic', 'dramatic', 'film', 'movie', 'score'],
     genres: ['soundtrack', 'score', 'post-rock', 'classical', 'ambient', 'orchestral'],
-    dayparts: ['evening', 'night'],
+    dayparts: ['evening', 'night'], allowInstrumental: true,
   }),
   moodPreset({
     id: 'minimal', name: 'Minimal Mix', description: 'Clean, sparse arrangements with room to breathe',
     keywords: ['minimal', 'minimalist', 'sparse', 'clean', 'stripped'],
     genres: ['minimal', 'ambient', 'microhouse', 'modern classical', 'electronic', 'piano'],
-    sonic: { energyMax: 0.55 }, dayparts: ['afternoon', 'night'],
+    sonic: { energyMax: 0.55 }, dayparts: ['afternoon', 'night'], allowInstrumental: true,
   }),
   moodPreset({
     id: 'sunlit', name: 'Sunlit Mix', description: 'Breezy, golden-hour songs for bright skies',
@@ -391,13 +403,13 @@ const ACTIVITY_PRESETS: MixPresetDefinition[] = [
     id: 'focus', name: 'Focus & Study', description: 'Steady, low-distraction tracks to stay locked in',
     keywords: ['focus', 'study', 'studying', 'concentrate', 'concentration', 'work'],
     genres: ['ambient', 'lo-fi', 'classical', 'electronic', 'post-rock', 'instrumental', 'jazz'],
-    sonic: { energyMax: 0.55, bpmMin: 65, bpmMax: 120 }, dayparts: ['morning', 'afternoon'],
+    sonic: { energyMax: 0.55, bpmMin: 65, bpmMax: 120 }, dayparts: ['morning', 'afternoon'], allowInstrumental: true,
   }),
   activityPreset({
     id: 'deep-work', name: 'Deep Work', description: 'Minimal, flowing instrumentals for long sessions',
     keywords: ['deep work', 'productivity', 'flow state', 'office', 'desk'],
     genres: ['ambient', 'minimal', 'idm', 'modern classical', 'electronic', 'downtempo'],
-    sonic: { energyMax: 0.5 }, dayparts: ['morning', 'afternoon'],
+    sonic: { energyMax: 0.5 }, dayparts: ['morning', 'afternoon'], allowInstrumental: true,
   }),
   activityPreset({
     id: 'workout', name: 'Workout Mix', description: 'High-tempo tracks to power through every set',
@@ -451,25 +463,25 @@ const ACTIVITY_PRESETS: MixPresetDefinition[] = [
     id: 'wind-down', name: 'Wind Down', description: 'Quieter songs that don’t shape your recommendations',
     keywords: ['wind down', 'bedtime', 'rest', 'quiet time', 'decompress'],
     genres: ['ambient', 'acoustic', 'classical', 'folk', 'downtempo', 'jazz'],
-    sonic: { energyMax: 0.42 }, dayparts: ['night'], excludeFromTaste: true,
+    sonic: { energyMax: 0.42 }, dayparts: ['night'], excludeFromTaste: true, allowInstrumental: true,
   }),
   activityPreset({
     id: 'sleep-ambient', name: 'Sleep & Ambient', description: 'Soft, drift-away soundscapes kept out of your taste profile',
     keywords: ['sleep', 'sleeping', 'slumber', 'lullaby', 'drift', 'nighttime'],
     genres: ['ambient', 'drone', 'new age', 'piano', 'classical', 'sleep'],
-    sonic: { energyMax: 0.28, bpmMax: 90 }, dayparts: ['night'], excludeFromTaste: true,
+    sonic: { energyMax: 0.28, bpmMax: 90 }, dayparts: ['night'], excludeFromTaste: true, allowInstrumental: true,
   }),
   activityPreset({
     id: 'coding', name: 'Coding Flow', description: 'Electronic pulses and crisp textures for building',
     keywords: ['coding', 'programming', 'hacking', 'dev', 'synth', 'cyber'],
     genres: ['electronic', 'synthwave', 'idm', 'ambient', 'lo-fi', 'techno', 'downtempo'],
-    sonic: { energyMin: 0.3, energyMax: 0.72 }, dayparts: ['morning', 'afternoon', 'night'],
+    sonic: { energyMin: 0.3, energyMax: 0.72 }, dayparts: ['morning', 'afternoon', 'night'], allowInstrumental: true,
   }),
   activityPreset({
     id: 'reading', name: 'Reading Room', description: 'Quiet, lyric-light acoustic, jazz, and classical',
     keywords: ['reading', 'book', 'library', 'quiet', 'tea'],
     genres: ['classical', 'piano', 'ambient', 'jazz', 'acoustic', 'instrumental'],
-    sonic: { energyMax: 0.38 }, dayparts: ['afternoon', 'evening', 'night'],
+    sonic: { energyMax: 0.38 }, dayparts: ['afternoon', 'evening', 'night'], allowInstrumental: true,
   }),
   activityPreset({
     id: 'party', name: 'Party Mix', description: 'Dancefloor favorites and big-room energy',
@@ -517,7 +529,7 @@ const ACTIVITY_PRESETS: MixPresetDefinition[] = [
     id: 'yoga-stretch', name: 'Yoga & Stretch', description: 'Breath-paced ambient, acoustic, and gentle movement',
     keywords: ['yoga', 'stretch', 'meditation', 'mindfulness', 'breathe', 'pilates'],
     genres: ['ambient', 'new age', 'acoustic', 'downtempo', 'world', 'classical'],
-    sonic: { energyMax: 0.38, bpmMax: 105 }, dayparts: ['morning', 'evening'],
+    sonic: { energyMax: 0.38, bpmMax: 105 }, dayparts: ['morning', 'evening'], allowInstrumental: true,
   }),
 ]
 
@@ -543,14 +555,14 @@ const GENRE_PRESETS: MixPresetDefinition[] = [
   genrePreset({ id: 'r-and-b', name: 'R&B', genres: ['r&b', 'rnb', 'contemporary r&b', 'neo-soul'], keywords: ['rnb', 'r and b', 'rhythm and blues'] }),
   genrePreset({ id: 'soul', name: 'Soul', genres: ['soul', 'neo-soul', 'motown', 'r&b'] }),
   genrePreset({ id: 'funk', name: 'Funk', genres: ['funk', 'p-funk', 'boogie'] }),
-  genrePreset({ id: 'jazz', name: 'Jazz', genres: ['jazz', 'bebop', 'hard bop', 'cool jazz', 'fusion', 'spiritual jazz'] }),
-  genrePreset({ id: 'classical', name: 'Classical', genres: ['classical', 'orchestral', 'chamber', 'baroque', 'romantic', 'contemporary classical'] }),
-  genrePreset({ id: 'electronic', name: 'Electronic', genres: ['electronic', 'electronica', 'edm', 'electro'], keywords: ['edm'] }),
-  genrePreset({ id: 'house', name: 'House', genres: ['house', 'deep house', 'tech house', 'french house', 'progressive house'] }),
-  genrePreset({ id: 'techno', name: 'Techno', genres: ['techno', 'minimal techno', 'detroit techno', 'dub techno'] }),
-  genrePreset({ id: 'ambient', name: 'Ambient', genres: ['ambient', 'dark ambient', 'drone'] }),
-  genrePreset({ id: 'drum-and-bass', name: 'Drum & Bass', genres: ['drum and bass', 'drum & bass', 'jungle', 'liquid funk'], keywords: ['dnb', 'd&b', 'jungle'] }),
-  genrePreset({ id: 'lo-fi', name: 'Lo-Fi', genres: ['lo-fi', 'lofi', 'lo-fi hip hop', 'chillhop'], keywords: ['lofi', 'lo fi', 'chillhop'] }),
+  genrePreset({ id: 'jazz', name: 'Jazz', genres: ['jazz', 'bebop', 'hard bop', 'cool jazz', 'fusion', 'spiritual jazz'], allowInstrumental: true }),
+  genrePreset({ id: 'classical', name: 'Classical', genres: ['classical', 'orchestral', 'chamber', 'baroque', 'romantic', 'contemporary classical'], allowInstrumental: true }),
+  genrePreset({ id: 'electronic', name: 'Electronic', genres: ['electronic', 'electronica', 'edm', 'electro'], keywords: ['edm'], allowInstrumental: true }),
+  genrePreset({ id: 'house', name: 'House', genres: ['house', 'deep house', 'tech house', 'french house', 'progressive house'], allowInstrumental: true }),
+  genrePreset({ id: 'techno', name: 'Techno', genres: ['techno', 'minimal techno', 'detroit techno', 'dub techno'], allowInstrumental: true }),
+  genrePreset({ id: 'ambient', name: 'Ambient', genres: ['ambient', 'dark ambient', 'drone'], allowInstrumental: true }),
+  genrePreset({ id: 'drum-and-bass', name: 'Drum & Bass', genres: ['drum and bass', 'drum & bass', 'jungle', 'liquid funk'], keywords: ['dnb', 'd&b', 'jungle'], allowInstrumental: true }),
+  genrePreset({ id: 'lo-fi', name: 'Lo-Fi', genres: ['lo-fi', 'lofi', 'lo-fi hip hop', 'chillhop'], keywords: ['lofi', 'lo fi', 'chillhop'], allowInstrumental: true }),
   genrePreset({ id: 'folk', name: 'Folk', genres: ['folk', 'contemporary folk', 'singer-songwriter', 'acoustic'] }),
   genrePreset({ id: 'country', name: 'Country', genres: ['country', 'alt-country', 'outlaw country', 'country rock'] }),
   genrePreset({ id: 'americana', name: 'Americana', genres: ['americana', 'roots rock', 'alt-country', 'bluegrass'] }),
@@ -567,10 +579,10 @@ const GENRE_PRESETS: MixPresetDefinition[] = [
   genrePreset({ id: 'garage-rock', name: 'Garage Rock', genres: ['garage rock', 'garage', 'garage punk'] }),
   genrePreset({ id: 'synthwave', name: 'Synthwave', genres: ['synthwave', 'retrowave', 'outrun', 'vaporwave'], keywords: ['retrowave'] }),
   genrePreset({ id: 'trip-hop', name: 'Trip-Hop', genres: ['trip-hop', 'trip hop', 'downtempo'] }),
-  genrePreset({ id: 'idm', name: 'IDM', genres: ['idm', 'intelligent dance music', 'glitch', 'ambient techno', 'breakbeat'] }),
-  genrePreset({ id: 'post-rock', name: 'Post-Rock', genres: ['post-rock', 'post rock', 'math rock'] }),
+  genrePreset({ id: 'idm', name: 'IDM', genres: ['idm', 'intelligent dance music', 'glitch', 'ambient techno', 'breakbeat'], allowInstrumental: true }),
+  genrePreset({ id: 'post-rock', name: 'Post-Rock', genres: ['post-rock', 'post rock', 'math rock'], allowInstrumental: true }),
   genrePreset({ id: 'latin', name: 'Latin', genres: ['latin', 'salsa', 'bossa nova', 'reggaeton', 'cumbia', 'mpb', 'bachata'] }),
-  genrePreset({ id: 'soundtrack', name: 'Soundtracks & Scores', genres: ['soundtrack', 'score', 'film score', 'video game music'], keywords: ['ost', 'movie soundtrack', 'vgm'] }),
+  genrePreset({ id: 'soundtrack', name: 'Soundtracks & Scores', genres: ['soundtrack', 'score', 'film score', 'video game music'], keywords: ['ost', 'movie soundtrack', 'vgm'], allowInstrumental: true }),
 ]
 
 // ---------------------------------------------------------------------------
@@ -749,8 +761,8 @@ export function dynamicGenrePreset(genreName: string): MixPresetDefinition {
   const lower = clean.toLowerCase()
   const sources: MixSource[] = [
     { kind: 'seeds', weight: 55, artists: [], albums: [], tracks: [], genres: [lower], mode: 'balanced' },
-    { kind: 'library', weight: 25, scope: 'server', focus: 'all' },
-    { kind: 'discover', weight: 20, familiarity: 'balanced' },
+    { kind: 'discover', weight: 25, familiarity: 'balanced' },
+    { kind: 'library', weight: 20, scope: 'server', focus: 'all' },
   ]
   return {
     slug: `genre:${slugPart}`,
@@ -762,10 +774,32 @@ export function dynamicGenrePreset(genreName: string): MixPresetDefinition {
     dynamicGenre: clean,
     config: makeConfig(sources, { includeGenres: [lower] }),
     fallbackConfig: makeConfig([
-      { kind: 'seeds', weight: 70, artists: [], albums: [], tracks: [], genres: [lower], mode: 'balanced' },
-      { kind: 'library', weight: 30, scope: 'server', focus: 'all' },
-    ]),
+      { kind: 'seeds', weight: 65, artists: [], albums: [], tracks: [], genres: [lower], mode: 'balanced' },
+      { kind: 'discover', weight: 35, familiarity: 'balanced' },
+    ], { includeGenres: [lower] }, { maxPerArtist: 8, maxPerAlbum: 6 }),
   }
+}
+
+const CURATED_GENRE_BY_NAME = (() => {
+  const map = new Map<string, MixPresetDefinition>()
+  for (const preset of GENRE_PRESETS) {
+    map.set(preset.slug.slice('genre:'.length), preset)
+    map.set(genreSlugPart(preset.name.replace(/ Mix$/, '')), preset)
+    for (const g of preset.genres ?? []) {
+      const part = genreSlugPart(g)
+      if (part && !map.has(part)) map.set(part, preset)
+    }
+  }
+  return map
+})()
+
+/** Maps any raw genre tag to its curated genre preset when one exists, else a dynamic genre preset. */
+export function findGenrePresetForName(genreName: string): MixPresetDefinition | null {
+  const clean = genreName.trim()
+  if (!clean) return null
+  const part = genreSlugPart(clean)
+  if (!part) return null
+  return CURATED_GENRE_BY_NAME.get(part) ?? dynamicGenrePreset(clean)
 }
 
 /** Looks up a curated preset by exact slug, or parses a `genre:<part>` dynamic preset slug. */

@@ -1,7 +1,7 @@
 import { ApiError, type ApiClient, type ArtistSongKind } from '@squirmy/client-core'
 import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
 import type {
-  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixSeed,
+  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixDiscoverResponse, MixSeed,
   MixSnapshotRequest, MixSummary, Page, SearchFacets, SearchKind, TrackSummary, UpdateCustomMixRequest, UploaderFilter,
 } from '@squirmy/contracts'
 import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
@@ -155,10 +155,35 @@ export function useMix(id: string, enabled = true) {
   })
 }
 
+function patchDiscoverMix(queryClient: QueryClient, mix: MixDetail) {
+  const { tracks: _tracks, config: _config, ...summary } = mix
+  queryClient.setQueryData<MixDiscoverResponse>(queryKeys.mixDiscover(), current => {
+    if (!current) return current
+    let changed = false
+    const sections = current.sections.map(section => ({
+      ...section,
+      items: section.items.map(item => {
+        if (item.id !== mix.id && (!mix.presetSlug || item.presetSlug !== mix.presetSlug)) return item
+        changed = true
+        return { ...item, ...summary }
+      }),
+    }))
+    return changed ? { ...current, sections } : current
+  })
+}
+
 /** A lazy preset mix (`GET /mixes/preset/:slug`), generated on demand and cached for the day. */
 export function usePresetMix(slug: string) {
+  const api = useApi()
+  const queryClient = useQueryClient()
   return useQuery({
-    ...presetMixQuery(useApi(), slug),
+    queryKey: queryKeys.presetMix(slug),
+    queryFn: async () => {
+      const mix = await api.radio.presetMix(slug)
+      queryClient.setQueryData(queryKeys.mix(mix.id), mix)
+      patchDiscoverMix(queryClient, mix)
+      return mix
+    },
     enabled: slug.length > 0,
   })
 }

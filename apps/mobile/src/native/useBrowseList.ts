@@ -2,7 +2,7 @@ import type { Href } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
 import { Lists, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
 import { findRowAction, rowMenuEntries } from './menuEntries';
-import { handOff } from '../data/handoff';
+import { handOff, previewTargetId } from '../data/handoff';
 import { prefetchPage } from '../data/queries';
 import type { RowAction } from '../library/BrowseControls';
 import type { Collection } from '../library/collections';
@@ -65,7 +65,8 @@ export function useBrowseEvents(listId: string, { find, actionsFor, onOpen, onTi
       }
       case 'pressIn': {
         const preview = lookup(event.id)?.collection?.preview;
-        if (preview) prefetchPage(preview.kind, preview.summary.id);
+        const id = preview ? previewTargetId(preview) : null;
+        if (preview && id) prefetchPage(preview.kind, id);
         return;
       }
       case 'select': {
