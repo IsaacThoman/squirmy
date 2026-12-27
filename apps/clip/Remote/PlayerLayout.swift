@@ -95,7 +95,25 @@ func jamTitleAndCredit(_ title: String, _ credit: String) -> (title: String, cre
   return (String(match.1), combined)
 }
 
+/// As in client-core's addedByName, attribute any shared entry to another
+/// participant only while they are still in the room.
+func jamQueueLabels(_ members: [JamGuest], excluding participant: String?) -> [String: String] {
+  var labels: [String: String] = [:]
+  for member in members where member.userId != participant {
+    labels[member.userId] = "Added by \(member.name)"
+  }
+  return labels
+}
+
 extension JamSnapshot {
+  func heading(_ list: UpcomingList) -> String {
+    switch list {
+    case .manual: "Next in queue"
+    case .queue: state.context?.title.map { "Next from: \($0)" } ?? "Next up"
+    case .autoplayQueue: "Autoplay"
+    }
+  }
+
   /// Use the same output symbols as mobile/src/player/session.ts.
   var outputSymbol: String {
     switch deviceKind {
@@ -195,6 +213,11 @@ struct JamArtworkTransform: Equatable {
   static let fit = JamArtworkTransform()
   var zoomed: Bool { scale > 1.01 }
 
+  func interpolated(to target: Self, progress: CGFloat) -> Self {
+    Self(scale: scale + (target.scale - scale) * progress,
+         x: x + (target.x - x) * progress, y: y + (target.y - y) * progress)
+  }
+
   func doubleTap(at point: CGPoint, in frame: CGRect) -> Self {
     zoomed ? .fit : Self(scale: 2.5, x: (frame.midX - point.x) * 1.5, y: (frame.midY - point.y) * 1.5)
   }
@@ -235,6 +258,34 @@ struct JamArtworkTransform: Equatable {
 
   static func dismisses(distance: CGFloat, elapsed: TimeInterval) -> Bool {
     distance >= 88 || (distance >= 28 && distance > 760 * elapsed)
+  }
+}
+
+/// ArtworkViewer.tsx grows just the picture from the tapped cover. For a
+/// banner, use the square centered on its shorter side. Reduce Motion has no
+/// origin and reveals the picture in place.
+struct JamArtworkPose: Equatable {
+  var progress: CGFloat = 0
+  var transform = JamArtworkTransform.fit
+  var pull: CGFloat = 0
+
+  func picture(in frame: CGRect, from origin: CGRect?, radius: CGFloat) -> JamArtworkPlace {
+    let start = origin ?? frame
+    let remaining = 1 - progress
+    let startScale = min(start.width, start.height) / frame.width
+    let scale = 1 + (startScale - 1) * remaining
+    let size = frame.width * scale * transform.scale
+    let centerX = frame.midX + (start.midX - frame.midX) * remaining + transform.x
+    let centerY = frame.midY + (start.midY - frame.midY) * remaining + transform.y + pull
+    let startRadius = origin == nil ? 12 : radius / startScale
+    return JamArtworkPlace(x: centerX - size / 2, y: centerY - size / 2, size: size,
+                           radius: (12 + (startRadius - 12) * remaining) * scale)
+  }
+
+  var backdrop: CGFloat { progress * (1 - 0.65 * jamRamp(pull, 0, 320)) }
+  var chrome: CGFloat { jamRamp(progress, 0.55, 1) * (1 - jamRamp(pull, 0, 36)) }
+  var aside: CGFloat {
+    1 - max(jamRamp(transform.scale, 1, 1.1), jamRamp(hypot(transform.x, transform.y), 0, 36))
   }
 }
 

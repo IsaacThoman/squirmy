@@ -10,7 +10,7 @@ import { body, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
-import { spreadArtists } from './genre-picks.js'
+import { genreCandidatesQuery, spreadArtists } from './genre-picks.js'
 
 const covered = vi.hoisted(() => new Set<string>())
 const similar = vi.hoisted(() => ({ artists: [] as { artistId: string; name: string; score: number }[] }))
@@ -130,5 +130,21 @@ describe('genre recommendations', () => {
     await db.delete(albumArtists).where(eq(albumArtists.albumId, blockedAlbum.albumId))
     await db.insert(blockedArtists).values({ userId: user.id, artistId: blocked.id })
     expect((await picks(user, 'synthwave')).map((album) => album.title)).toEqual(['Allowed Synth LP'])
+  })
+
+  it('uses artist genres as seeds when a play has no album context', async () => {
+    similar.artists = []
+    const user = await signIn()
+    const artist = await createArtist({ name: 'Loose Seed Act' })
+    await db.update(artists).set({ genres: ['Post-Punk'] }).where(eq(artists.id, artist.id))
+    const played = await shelf({ artist, title: 'Played Without Album Context' })
+    await shelf({ artist, title: 'Next Post-Punk LP' })
+    await createPlay({ userId: user.id, recordingId: played.tracks[0]!.recordingId, albumId: null, minutesAgo: 30 })
+    const recommended = (await picks(user, 'post-punk')).map((album) => album.title)
+    expect(recommended).toContain('Next Post-Punk LP')
+
+    const selective = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(user.id, 'post-punk', [{ id: artist.id, weight: 1 }], [], '2026-12-27', true))
+    const broad = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(user.id, 'post-punk', [{ id: artist.id, weight: 1 }], [], '2026-12-27', false))
+    expect([...selective]).toEqual([...broad])
   })
 })

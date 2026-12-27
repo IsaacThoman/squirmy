@@ -67,7 +67,7 @@ private extension JamSearchScope {
     case .catalog(.lyrics): "Words from the lyrics"
     case .catalog(.credits): "Songwriters, producers, players"
     case .playlists: "Playlist names"
-    case .mixes: "Mix names"
+    case .mixes: "Mixes, genres, moods"
     }
   }
 }
@@ -78,23 +78,45 @@ struct JamSearch: View {
   @State private var scope = JamSearchScope.catalog(.all)
   @State private var filter = JamFilter()
   @State private var filtering = false
-  @State private var previous: [JamResult] = []
-  // Guests' recents last only for this session and never update the host's history.
+  // These live for the guest session only. No host history is read or written.
   @State private var recents: [JamResult] = []
-  @State private var albums: [AlbumSummary]?
   @State private var index = JamSearchIndex.pending
   @State private var retry = 0
   @State private var focused = false
   @State private var blurRequest = 0
+  @State private var previous: JamSearchPreview?
+  @State private var page: JamSearchPage?
+  @State private var request: Request?
+  @State private var slow = false
+  @State private var cards: [SearchCard]?
+  @State private var covers = [String: Artwork]()
+  @State private var browseFailed = false
   @EnvironmentObject private var client: JamClient
   @Environment(\.dynamicTypeSize) private var size
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+  private var scale: CGFloat { ListMetrics.fontScale(UIContentSizeCategory(size)) }
+
+  private struct Request: Equatable {
+    let query: JamQuery
+    var offset = 0
+  }
+
+  private struct Directory: Equatable {
+    let revision: Int
+    let genres: Bool
+    let retry: Int
+  }
 
   private var query: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var active: Bool { query.unicodeScalars.count >= 2 }
+  private var tooLong: Bool { query.utf16.count > 200 }
   private var shared: Bool { client.live?.allowLibraryEdits != nil }
+  private var genres: Bool { client.api.supportsLibraryFilters }
+  private var catalog: JamQuery? {
+    guard active, !tooLong, case .catalog(let kind) = scope else { return nil }
+    return JamQuery(text: query, scope: kind, filter: filter)
+  }
   private var searchLibrary: Bool {
-    shared && scope.usesLibrary && active && query.utf16.count <= 200 && (scope != .catalog(.all) || !filter.collectionOnly)
+    shared && scope.usesLibrary && active && !tooLong && (scope != .catalog(.all) || !filter.collectionOnly)
   }
   private var needsIndex: Bool {
     searchLibrary || (shared && !active && recents.contains(where: \.needsSummary))
@@ -102,9 +124,10 @@ struct JamSearch: View {
 
   var body: some View {
     let revision = client.libraryRevision
+    let directory = Directory(revision: revision, genres: genres, retry: retry)
     JamTabPage { _, titleWidth in
       titleRow(width: titleWidth)
-    } content: { _, row in
+    } content: { width, row in
       VStack(spacing: 0) {
         VStack(spacing: 6) {
           if row == nil { titleRow(width: nil).frame(minHeight: 48) }
@@ -113,20 +136,40 @@ struct JamSearch: View {
                             textColor: .jamText, mutedColor: .jamMuted,
                             onFocusChange: { focused = $0 })
         }
-        .padding(.horizontal, 22).padding(.top, row?.contentTop ?? 12).padding(.bottom, 12)
+        .padding(.horizontal, 22).padding(.top, row?.contentTop ?? 12)
         .foregroundStyle(Color.jamText).buttonStyle(.plain)
-        results.frame(maxWidth: .infinity, maxHeight: .infinity)
+        results(width: width, revision: revision)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .overlay(alignment: .top) { JamScrollEdge(solid: 0, fade: 12) }
       }
     }
     .sheet(isPresented: $filtering) {
       JamFilterEditor(draft: filter) { filter = $0 }
         .presentationDetents([.medium, .large])
     }
-    .task(id: client.libraryRevision) {
-      guard shared else { albums = []; return }
-      let page = try? await client.api.library(.albums, sort: .recent, cursor: nil)
-      guard !Task.isCancelled else { return }
-      albums = JamSearchLibrary.representatives(page?.items ?? [])
+    .task(id: shared && client.connected ? directory : nil) {
+      guard shared else { cards = []; return }
+      guard client.connected else { return }
+      browseFailed = false
+      do {
+        let updated: [SearchCard]
+        if directory.genres {
+          let page = try await client.api.genres()
+          updated = JamGenre.searchLanding(page.items).map { SearchCard(id: $0.name, title: $0.name, page: .genre($0.name)) }
+        } else {
+          // Hosts predating the genre directory can still browse by artist.
+          let albums = try await client.api.library(.albums, sort: .recent, cursor: nil)
+          updated = JamSearchLibrary.representatives(albums.items).compactMap { album in
+            guard let artist = album.artists.first else { return nil }
+            return SearchCard(id: artist.id, title: artist.name, page: .artist(artist.id), art: album.artwork)
+          }
+        }
+        try Task.checkCancellation()
+        cards = updated
+        covers = covers.filter { id, _ in updated.contains { $0.id == id } }
+      } catch {
+        if !Task.isCancelled { browseFailed = true }
+      }
     }
     // Typing another letter does not reload every playlist. A new Library
     // revision invalidates the in-memory index without disturbing the cursor.
@@ -134,7 +177,7 @@ struct JamSearch: View {
       guard needsIndex, index.current(at: revision) == nil else { return }
       index = .pending
       do {
-        try await Task.sleep(for: .milliseconds(190))
+        try await Task.sleep(for: .milliseconds(150))
         let updated = try await JamSearchLibrary.load(client.api, revision: revision)
         try Task.checkCancellation()
         guard revision == client.libraryRevision, shared else { return }
@@ -144,82 +187,178 @@ struct JamSearch: View {
         if !Task.isCancelled, revision == client.libraryRevision { index = .failed(revision: revision) }
       }
     }
-  }
-
-  private var landing: some View {
-    let visible = index.visible(recents, at: client.libraryRevision, shared: shared)
-    let showRecents = !visible.isEmpty || (!active && needsIndex)
-    return SearchRows(items: Array(visible.prefix(10)), query: "", mixed: true, onSelect: remember,
-                      header: showRecents ? AnyView(recentTitle) : nil,
-                      footer: showRecents && focused ? nil : AnyView(SearchLanding(albums: albums, empty: !showRecents, blur: { blurRequest += 1 })))
-  }
-
-  @ViewBuilder private var results: some View {
-    let library = index.current(at: client.libraryRevision)
-    let libraryFailed = searchLibrary && index.canRetry(at: client.libraryRevision)
-    let matches = searchLibrary ? library?.matches(query, scope: scope) ?? [] : []
-    if !active {
-      landing
-        .modifier(RefreshSearchHearts(items: $recents))
-        .onAppear { previous = [] }
-    } else if query.utf16.count > 200 {
-      RemoteEmpty(title: "Search Too Long", symbol: "text.magnifyingglass", message: "Try a shorter search.")
-    } else if case .catalog(let kind) = scope {
-      let search = JamQuery(text: query, scope: kind, filter: filter)
-      ResultsList(query: search, previous: $previous, library: matches,
-                  indexing: searchLibrary && library == nil && !libraryFailed,
-                  retryLibrary: libraryFailed ? { retry += 1 } : nil,
-                  landing: AnyView(landing), onSelect: remember, reset: reset)
-        .id(search)
-    } else if libraryFailed {
-      RemoteEmpty(title: "Can’t Search", symbol: "wifi.slash", message: "Try searching again in a moment.") {
-        Button("Retry") { retry += 1 }
-      }
-    } else if !matches.isEmpty {
-      SearchRows(items: matches, query: query, mixed: false, onSelect: remember)
-        .onChange(of: matches, initial: true) { previous = matches }
-    } else if !shared || library != nil {
-      RemoteEmpty(title: "No Results", symbol: "magnifyingglass", message: "Try another search.") {
-        Button("Search Everything", action: reset)
-      }
-    } else {
-      SearchPending(previous: previous, landing: AnyView(landing))
+    .onChange(of: active) { if !active { previous = nil } }
+    .onChange(of: catalog) {
+      page = nil
+      request = catalog.map { Request(query: $0) }
     }
+    .task(id: request) {
+      if let request { await load(request) }
+    }
+  }
+
+  /// Keep one native list throughout editing. A response changes only the
+  /// rows, without rebuilding the scroll view or stealing keyboard focus.
+  private func results(width: CGFloat, revision: Int) -> some View {
+    let library = index.current(at: revision)
+    let libraryFailed = searchLibrary && index.canRetry(at: revision)
+    let indexing = searchLibrary && library == nil && !libraryFailed
+    let matches = searchLibrary ? library?.matches(query, scope: scope) ?? [] : []
+    let answer = page?.query == catalog ? page : nil
+    let pending = catalog != nil && (answer == nil || request != nil)
+    let found = scope == .catalog(.all)
+      ? JamSearchPreview.mixed(answer?.items ?? [], collections: matches, previous: previous,
+                               query: query, revision: revision, pending: pending)
+      : (answer?.items ?? []) + matches
+    let waiting = active && !tooLong && found.isEmpty && (pending || indexing) && answer?.failure == nil
+    let current = active && !tooLong && !waiting
+      ? JamSearchPreview(text: query, scope: scope, items: found, revision: revision) : nil
+    let kept = waiting ? previous?.rows(for: query, scope: scope, revision: revision) ?? [] : []
+    let landing = !active || (waiting && kept.isEmpty && !slow)
+    let recent = Array(index.visible(recents, at: revision, shared: shared).prefix(10))
+    let rows = landing ? recent : (waiting ? kept : found)
+    let faded = waiting && slow && !kept.isEmpty
+    let more = pending || answer?.failure != nil ? nil : answer?.next
+    let retryAll = {
+      if let answer, answer.failure != nil { request = Request(query: answer.query, offset: answer.offset) }
+      if libraryFailed { retry += 1 }
+    }
+    let hasRecent = !recent.isEmpty || (!active && needsIndex)
+    let header: AnyView?
+    let footer: AnyView?
+    if landing {
+      header = hasRecent ? AnyView(recentTitle) : nil
+      footer = hasRecent && focused ? nil : AnyView(
+        SearchLanding(cards: cards, covers: $covers, genres: genres, width: width, empty: !hasRecent,
+                      failed: browseFailed, retry: { retry += 1 }, blur: { blurRequest += 1 })
+      )
+    } else if tooLong {
+      header = AnyView(SearchNotice(title: "Search Too Long", message: "Try a shorter search."))
+      footer = nil
+    } else if waiting {
+      header = kept.isEmpty ? AnyView(SearchBusy()) : nil
+      footer = nil
+    } else if rows.isEmpty {
+      if answer?.failure == .catalog {
+        header = AnyView(SearchNotice(title: "Couldn’t Search the Catalog", message: "Nothing on your server matches “\(query)”.",
+                                      retry: retryAll, busy: pending))
+      } else if answer?.failure != nil || libraryFailed {
+        header = AnyView(SearchNotice(title: "Search Isn’t Available", message: "Check your connection to the server.",
+                                      retry: retryAll, busy: pending))
+      } else {
+        let narrow = scope != .catalog(.all) || filter.collectionOnly
+        header = AnyView(SearchNotice(title: "No Results",
+                                      message: narrow ? "Search everything, or try another spelling." : "Try a different song, album, or artist.",
+                                      reset: narrow ? reset : nil))
+      }
+      footer = nil
+    } else {
+      if answer?.failure == .catalog {
+        header = AnyView(SearchRetry(message: "Couldn’t search the catalog. Only music on your server is listed.", busy: pending, retry: retryAll))
+      } else if answer?.failure == .search || libraryFailed {
+        header = AnyView(SearchRetry(message: "Some results didn’t load.", busy: pending, retry: retryAll))
+      } else {
+        header = nil
+      }
+      if answer?.failure == .more {
+        footer = AnyView(SearchRetry(message: "More results didn’t load.", busy: pending, retry: retryAll))
+      } else {
+        footer = pending ? AnyView(SearchBusy()) : nil
+      }
+    }
+    return SearchRows(items: rows, query: landing ? "" : query, mixed: landing || scope == .catalog(.all),
+                      remember: remember, blur: { blurRequest += 1 },
+                      header: header, footer: footer,
+                      more: more.map { offset in { if let catalog { request = Request(query: catalog, offset: offset) } } })
+      .opacity(faded ? 0.6 : 1)
+      .accessibilityHidden(faded)
+      .allowsHitTesting(!faded)
+      .modifier(RefreshSearchHearts(items: landing ? $recents : Binding(get: { page?.items ?? [] }, set: { page?.items = $0 }),
+                                    originalRevision: landing ? nil : answer?.revision))
+      .onChange(of: current) {
+        if let current { previous = current }
+        else if !active || tooLong { previous = nil }
+      }
+      .task(id: waiting) {
+        slow = false
+        guard waiting else { return }
+        // A first search keeps the landing for 400ms. The last rows remain
+        // interactive, without pulsing on each keystroke, for 300ms.
+        try? await Task.sleep(for: .milliseconds(kept.isEmpty ? 400 : 300))
+        if !Task.isCancelled { slow = true }
+      }
+  }
+
+  private func load(_ request: Request) async {
+    let search = request.query
+    guard search == catalog else { return }
+    var answer = page ?? JamSearchPage(query: search, revision: client.libraryRevision)
+    do {
+      if page == nil { try await Task.sleep(for: .milliseconds(150)) }
+      let deadline = ContinuousClock.now + .seconds(120)
+      var waiting = false
+      repeat {
+        let result = try await client.api.search(search.text, scope: search.scope, filter: search.filter,
+                                                 offset: request.offset, limit: search.limit, wait: waiting)
+        try Task.checkCancellation()
+        guard self.request == request, search == catalog else { return }
+        answer.received(result, at: request.offset)
+        page = answer
+        waiting = result.status == .pending
+        if waiting {
+          guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+          try await Task.sleep(for: .milliseconds(150))
+        }
+      } while waiting
+    } catch {
+      guard !Task.isCancelled, self.request == request else { return }
+      answer.failed(at: request.offset)
+      page = answer
+    }
+    self.request = nil
   }
 
   private var recentTitle: some View {
     let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                                         : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                                         : AnyLayout(HStackLayout(alignment: .center))
     return VStack(alignment: .leading, spacing: 0) {
       layout {
-        Text("Recently Viewed").font(.title2.bold()).foregroundStyle(Color.jamText).accessibilityAddTraits(.isHeader)
+        Text("Recently Viewed").font(.system(size: 22 * scale, weight: .bold))
+          .foregroundStyle(Color.jamText).accessibilityAddTraits(.isHeader)
         if !size.isAccessibilitySize { Spacer() }
-        Button("Clear") { recents.removeAll() }
-          .font(.subheadline).buttonStyle(.plain).foregroundStyle(Color.jamMuted).frame(minHeight: 44)
-          .accessibilityLabel("Clear all recently viewed")
+        BrowseButton(label: "Clear all recently viewed", title: "Clear", textColor: .jamText, accentColor: .jamAccent) {
+          UISelectionFeedbackGenerator().selectionChanged()
+          recents.removeAll()
+        }
       }
       if !active && needsIndex && index.current(at: client.libraryRevision) == nil {
         if index.canRetry(at: client.libraryRevision) {
-          LibraryRetry { retry += 1 }
+          SearchRetry(message: "Couldn’t load Library.", retry: { retry += 1 })
         } else {
           ProgressView().accessibilityLabel("Refreshing Library").frame(maxWidth: .infinity, minHeight: 56)
         }
       }
     }
-    .padding(.horizontal, 22).padding(.top, 8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 22).padding(.top, 6)
   }
 
   private func titleRow(width: CGFloat?) -> some View {
-    let options: [JamSearchScope] = [.catalog(.all), .catalog(.track), .catalog(.artist), .catalog(.album)]
+    let options: [JamSearchScope] = [.catalog(.all), .catalog(.track), .catalog(.album), .catalog(.artist)]
     return HStack(spacing: 12) {
       BrowseTitleMenu(title: scope == .catalog(.all) ? "Search" : scope.label, hint: "Chooses what Search finds",
                       size: width == nil ? 34 * min(scale, 1.3) : 34, singleLine: width != nil,
                       textColor: .jamText, chevronColor: .jamMuted) {
-        Section { scopes(shared ? options + [.playlists, .mixes] : options) }
+        Section { scopes(shared ? options + [.playlists] : options) }
         Section("Words in Songs") { scopes([.catalog(.lyrics), .catalog(.credits)]) }
-        if case .catalog = scope { Section { filters } }
+        if shared {
+          Section {
+            scopes([.mixes])
+            if case .catalog = scope { filters }
+          }
+        } else { Section { filters } }
       }
-      .menuOrder(.fixed)
+      .menuOrder(.fixed).tint(.primary)
       .frame(width: width, alignment: .leading)
       if width != nil { Spacer(minLength: 0) }
       if case .catalog = scope, filter.collectionOnly { filters }
@@ -228,7 +367,10 @@ struct JamSearch: View {
   }
 
   private func scopes(_ choices: [JamSearchScope]) -> some View {
-    Picker(selection: $scope, label: EmptyView()) {
+    Picker(selection: Binding(get: { scope }, set: { next in
+      UISelectionFeedbackGenerator().selectionChanged()
+      scope = next
+    }), label: EmptyView()) {
       ForEach(choices, id: \.self) { kind in
         Label(kind.label, systemImage: kind.icon).tag(kind)
       }
@@ -249,18 +391,9 @@ struct JamSearch: View {
   }
 
   private func remember(_ item: JamResult) {
-    blurRequest += 1
     recents.removeAll { $0.id == item.id }
     recents.insert(item, at: 0)
     recents = Array(recents.prefix(20))
-  }
-}
-
-private struct LibraryRetry: View {
-  let retry: () -> Void
-  var body: some View {
-    Button("Couldn’t Load Library · Retry", action: retry)
-      .buttonStyle(.plain).foregroundStyle(Color.jamAccent).frame(maxWidth: .infinity, minHeight: 56)
   }
 }
 
@@ -278,7 +411,8 @@ private struct SearchRows: View {
   let items: [JamResult]
   let query: String
   let mixed: Bool
-  let onSelect: (JamResult) -> Void
+  let remember: (JamResult) -> Void
+  let blur: () -> Void
   var header: AnyView?
   var footer: AnyView?
   var more: (() -> Void)?
@@ -289,20 +423,21 @@ private struct SearchRows: View {
   private func results() -> some View {
     var list = JamListContent()
     var slots = [String: AnyView]()
-    if let header {
-      list.addSection("header", slot: "header")
-      slots["header"] = header
-    }
-    var offset = 0
+    list.addSection("header", slot: "header")
+    slots["header"] = AnyView(VStack(spacing: 0) {
+      Color.clear.frame(height: 12)
+      header
+    })
+    var source = self.source
+    source.openedFromSearch = remember
+    let select: (Int) -> Void = { _ in blur() }
     for (run, group) in JamSearchRun.group(items).enumerated() {
       let id = "results:\(run)"
-      let start = offset
-      let select: (Int) -> Void = { index in onSelect(items[start + index]) }
       switch group {
       case .songs(let tracks):
         let selection = JamSelection(tracks: tracks, context: .search(query))
-        list.addSongs(selection, source: source, section: id, insetTrailing: 22, mixed: mixed, onSelect: select)
-        offset += tracks.count
+        list.addSongs(selection, source: source, section: id, ids: tracks.map { "search:track:\($0.id)" },
+                      insetTrailing: 22, mixed: mixed, onSelect: select)
       case .collections(let rows):
         list.addCollections(rows, source: source, section: id, layout: .rows(42), onSelect: select, subtitle: { item in
           switch item {
@@ -311,58 +446,134 @@ private struct SearchRows: View {
           default: item.jamByline
           }
         })
-        offset += rows.count
       case .note(let note): list.addNote(note, section: id)
       }
     }
-    if let footer {
-      list.addSection("footer", slot: "footer")
-      slots["footer"] = footer
-    }
+    list.addSection("footer", slot: "footer")
+    slots["footer"] = footer ?? AnyView(Color.clear.frame(height: 0))
     return JamNativeList(content: list, slots: slots, onEnd: more)
   }
 }
 
-/// The remote has no account genre directory. Use the same cover cards for
-/// artists from albums the host has shared, without fetching each detail.
+private struct SearchCard: Identifiable {
+  let id: String
+  let title: String
+  let page: JamPage
+  var art: Artwork?
+}
+
 private struct SearchLanding: View {
-  let albums: [AlbumSummary]?
+  let cards: [SearchCard]?
+  @Binding var covers: [String: Artwork]
+  let genres: Bool
+  let width: CGFloat
   let empty: Bool
+  let failed: Bool
+  let retry: () -> Void
   let blur: () -> Void
-  @State private var width: CGFloat = 0
   @Environment(\.displayScale) private var scale
   @EnvironmentObject private var client: JamClient
   @Environment(\.openJamPage) private var open
   @Environment(\.dynamicTypeSize) private var size
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if let albums, !albums.isEmpty {
-        Text("Browse by Artist").font(.title2.bold()).foregroundStyle(Color.jamText)
-          .accessibilityAddTraits(.isHeader).padding(.top, 22).padding(.bottom, 12)
-        if width > 0 { cards(albums) }
-      } else if albums != nil && empty {
-        RemoteEmpty(title: "Search Music", symbol: "magnifyingglass", message: "Find songs, albums and artists by name.")
-          .padding(.top, 25)
+    if let cards, !cards.isEmpty {
+      let titleScale = min(1.3, ListMetrics.fontScale(UIContentSizeCategory(size)))
+      let grid = JamBrowseLayout.cards(width: width, count: cards.count, accessibility: size.isAccessibilitySize)
+      let items = cards.map { card in
+        let art = card.art ?? covers[card.id]
+        let tone = Color(uiColor: UIColor(hex: JamCoverTone.hex(art)))
+        return BrowseCard(id: card.id, title: card.title, width: grid.side, color: tone,
+                          cover: client.artworkAPI.cover(art, size: JamBrowseLayout.artworkSize(grid.side, scale: scale)), dim: false)
+      }
+      VStack(alignment: .leading, spacing: 0) {
+        Text(genres ? "Browse by Genre" : "Browse by Artist")
+          .font(.system(size: 22 * titleScale, weight: .bold)).foregroundStyle(Color.jamText).accessibilityAddTraits(.isHeader)
+          .padding(.top, 22).padding(.bottom, 13)
+        BrowseCardGrid(items: items, columns: grid.columns, quietColor: .jamMuted, radius: 12) { id in
+          guard let card = cards.first(where: { $0.id == id }) else { return }
+          blur()
+          open(card.page)
+        }
+        .background {
+          // As in useGenreCovers, only these first six need a representative
+          // album. Keep the art between queries. Leaving the landing cancels.
+          if genres && client.connected {
+            ForEach(cards) { card in
+              Color.clear.task(id: card.id) {
+                guard covers[card.id] == nil, let art = try? await client.api.genreCover(card.id),
+                      !Task.isCancelled else { return }
+                covers[card.id] = art
+              }
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 22)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    } else if empty {
+      if failed {
+        SearchNotice(title: genres ? "Couldn’t Load Genres" : "Couldn’t Load Artists",
+                     message: "Check your connection to the server.", retry: retry)
+      } else if cards == nil {
+        ProgressView().accessibilityLabel("Loading genres").padding(.vertical, 60)
+      } else {
+        SearchNotice(title: "Search Your Music", message: "Find songs, albums, artists and playlists by name.")
       }
     }
-    .padding(.horizontal, 22)
-    .frame(maxWidth: .infinity, minHeight: 1, alignment: .leading)
-    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
   }
+}
 
-  private func cards(_ albums: [AlbumSummary]) -> some View {
-    let grid = JamBrowseLayout.cards(width: width, count: albums.count, accessibility: size.isAccessibilitySize)
-    let items = albums.compactMap { album -> BrowseCard? in
-      guard let artist = album.artists.first else { return nil }
-      let tone = Color(uiColor: UIColor(hex: JamCoverTone.hex(album.artwork)))
-      return BrowseCard(id: artist.id, title: artist.name, width: grid.side, color: tone,
-                        cover: client.artworkAPI.cover(album.artwork, size: JamBrowseLayout.artworkSize(grid.side, scale: scale)), dim: false)
+private struct SearchNotice: View {
+  let title: String
+  let message: String
+  var reset: (() -> Void)?
+  var retry: (() -> Void)?
+  var busy = false
+
+  var body: some View {
+    RemoteEmpty(title: title, symbol: retry == nil ? "magnifyingglass" : "wifi.exclamationmark", message: message) {
+      if let action = retry ?? reset {
+        Button {
+          UISelectionFeedbackGenerator().selectionChanged()
+          action()
+        } label: {
+          if busy { ProgressView().accessibilityLabel("Trying again") }
+          else { Text(retry == nil ? "Search Everything" : "Try Again") }
+        }
+        .buttonStyle(.glassProminent).controlSize(.large).tint(.jamAccent).disabled(busy)
+      }
     }
-    return BrowseCardGrid(items: items, columns: grid.columns, quietColor: .jamMuted, radius: 12) { id in
-      blur()
-      open(.artist(id))
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.horizontal, 22).padding(.top, 22)
+  }
+}
+
+private struct SearchBusy: View {
+  var body: some View {
+    ProgressView().tint(.jamMuted).accessibilityLabel("Searching").frame(maxWidth: .infinity, minHeight: 56)
+  }
+}
+
+private struct SearchRetry: View {
+  let message: String
+  var busy = false
+  let retry: () -> Void
+
+  var body: some View {
+    HStack {
+      Text(message).font(.subheadline).foregroundStyle(Color.jamMuted)
+      Spacer(minLength: 8)
+      if busy {
+        ProgressView().accessibilityLabel("Trying again")
+      } else {
+        BrowseButton(label: "Try again", title: "Try Again", textColor: .jamText, accentColor: .jamAccent) {
+          UISelectionFeedbackGenerator().selectionChanged()
+          retry()
+        }
+      }
     }
+    .padding(.horizontal, 22).frame(minHeight: 56)
   }
 }
 
@@ -437,136 +648,5 @@ private struct JamFilterEditor: View {
         }
       }
     }
-  }
-}
-
-/// Hold the previous list while typing, including the first search over the
-/// landing page. A slow result fades the stale rows without a second spinner.
-private struct SearchPending: View {
-  let previous: [JamResult]
-  let landing: AnyView
-  @State private var slow = false
-
-  var body: some View {
-    Group {
-      if !previous.isEmpty {
-        SearchRows(items: previous, query: "", mixed: true, onSelect: { _ in })
-          .opacity(slow ? 0.6 : 1)
-          .accessibilityHidden(slow)
-      } else if slow {
-        ProgressView().accessibilityLabel("Searching")
-      } else {
-        landing
-      }
-    }
-    .allowsHitTesting(false)
-    .task {
-      do {
-        try await Task.sleep(for: .milliseconds(300))
-        slow = true
-      } catch {}
-    }
-  }
-}
-
-private struct ResultsList: View {
-  let query: JamQuery
-  @Binding var previous: [JamResult]
-  let library: [JamResult]
-  let indexing: Bool
-  let retryLibrary: (() -> Void)?
-  let landing: AnyView
-  let onSelect: (JamResult) -> Void
-  let reset: () -> Void
-  @EnvironmentObject private var client: JamClient
-  @State private var items: [JamResult] = []
-  @State private var page = 0
-  @State private var retry = 0
-  @State private var more = false
-  @State private var loading = true
-  @State private var failed = false
-  @State private var catalogFailed = false
-  @State private var completed: Request?
-  @State private var firstRevision: Int?
-
-  private struct Request: Equatable {
-    let page: Int
-    let retry: Int
-  }
-
-  var body: some View {
-    let request = Request(page: page, retry: retry)
-    let found = items + library
-    let paging = !loading && more && !failed && !catalogFailed
-    Group {
-      if !found.isEmpty {
-        SearchRows(items: found, query: query.text, mixed: query.scope == .all, onSelect: onSelect,
-                   header: retryLibrary.map { AnyView(LibraryRetry(retry: $0)) },
-                   footer: loading || failed || catalogFailed ? AnyView(footer) : nil,
-                   more: paging ? { page += 1 } : nil)
-          .onChange(of: found, initial: true) { previous = found }
-      } else if loading || indexing {
-        SearchPending(previous: previous, landing: landing)
-      } else if failed || catalogFailed || retryLibrary != nil {
-        RemoteEmpty(title: "Can’t Search", symbol: "wifi.slash", message: "Try searching again in a moment.") {
-          Button("Retry") {
-            if failed || catalogFailed { retry += 1 }
-            retryLibrary?()
-          }
-        }
-      } else {
-        RemoteEmpty(title: "No Results", symbol: "magnifyingglass", message: "Try another search or change the filters.") {
-          if query.scope != .all || query.filter.collectionOnly { Button("Search Everything", action: reset) }
-        }
-      }
-    }
-    .modifier(RefreshSearchHearts(items: $items, originalRevision: firstRevision))
-    .scrollDismissesKeyboard(.immediately)
-    .task(id: request) { await load(request) }
-  }
-
-  private var footer: some View {
-    Group {
-      if loading {
-        ProgressView()
-      } else if failed || catalogFailed {
-        Button(catalogFailed ? "Catalog Unavailable · Retry" : "Search Failed · Retry") { retry += 1 }
-      }
-    }
-    .frame(maxWidth: .infinity, minHeight: 56)
-  }
-
-  private func load(_ request: Request) async {
-    guard completed != request else { return }
-    completed = nil
-    failed = false
-    loading = true
-    catalogFailed = false
-    let prior = request.page == 0 ? [] : items
-    let seen = Set(prior.map(\.id))
-    let offset = request.page * JamResults.pageSize
-    do {
-      if offset == 0 {
-        try await Task.sleep(for: .milliseconds(190))
-        firstRevision = client.libraryRevision
-      }
-      var pending = true
-      var attempts = 0
-      while pending {
-        let results = try await client.api.search(query.text, scope: query.scope, filter: query.filter, offset: offset)
-        try Task.checkCancellation()
-        items = prior + results.items.filter { !seen.contains($0.id) }
-        more = results.hasMore && offset + JamResults.pageSize <= 450
-        attempts += 1
-        pending = results.status == .pending && attempts < 15
-        catalogFailed = results.status == .failed || (results.status == .pending && !pending)
-        if pending { try await Task.sleep(for: .milliseconds(900)) }
-      }
-      completed = request
-    } catch {
-      guard !Task.isCancelled else { return }
-      failed = true
-    }
-    loading = false
   }
 }

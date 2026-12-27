@@ -5,8 +5,8 @@ import { z } from 'zod'
 import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { localId } from './identity.js'
 import { collectionArt, pageOf } from './helpers.js'
-import { read, type SubsonicApi } from './subsonic-api.js'
-import { durationMs, identifier, list, songSchema, type Metadata } from './subsonic-metadata.js'
+import { read, type SubsonicApi, type SubsonicParser } from './subsonic-api.js'
+import { durationMs, identifier, list, parseSubsonicSongs, type Metadata, type Song } from './subsonic-metadata.js'
 import type { ExternalOptions } from './types.js'
 
 const playlist = z.object({
@@ -15,6 +15,15 @@ const playlist = z.object({
   created: z.string().nullish(), changed: z.string().nullish(), songCount: z.number().nullish(),
   duration: z.number().nullish(), coverArt: identifier.nullish().catch(null),
 })
+const playlistsEnvelope = z.object({ playlist: list(playlist) })
+const playlistDetail: SubsonicParser<z.output<typeof playlist> & { entry: Song[] }> = {
+  safeParse(raw: unknown) {
+    const base = playlist.safeParse(raw)
+    if (!base.success) return { success: false }
+    const entry = parseSubsonicSongs((raw as Record<string, unknown>).entry)
+    return entry === null ? { success: false } : { success: true, data: { ...base.data, entry } }
+  },
+}
 
 const changed = () => new ApiError(409, 'playlist_changed', 'This playlist changed. Refresh it before editing again.')
 const readOnly = () => new ApiError(403, 'forbidden', 'This playlist is read-only.')
@@ -39,13 +48,13 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
 
   async function all(options?: CallOptions) {
     const result = await call('getPlaylists', {}, options)
-    return read(z.object({ playlist: list(playlist) }), result.playlists ?? {}).playlist
+    return read(playlistsEnvelope, result.playlists ?? {}).playlist
       .map(summary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
   async function detail(playlistId: string): Promise<PlaylistDetail> {
     const data = await call('getPlaylist', { id: remote(playlistId) })
-    const p = read(playlist.extend({ entry: list(songSchema) }), data.playlist)
+    const p = read(playlistDetail, data.playlist)
     const value = summary(p)
     // Subsonic identifies a slot by its index. Bind the index to this particular song
     // order so a later refresh cannot silently remove a different duplicate.

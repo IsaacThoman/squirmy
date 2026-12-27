@@ -401,6 +401,52 @@ describe('LibraryProvider heart updates', () => {
       ctx.close();
     }
   });
+
+  it('batches multiple settled hearts from an offline flush into a single ChangePlan patch', async () => {
+    const ctx = await setup(false);
+    const patchSpy = vi.fn();
+    const detach = attachLibraryStore(ctx.client, { patch: patchSpy, covers: () => false });
+    try {
+      const s2 = track('2', 'album-1', { liked: false, inLibrary: false });
+      const s3 = track('3', 'album-1', { liked: false, inLibrary: false });
+      ctx.client.setQueryData(queryKeys.track(s2.id), s2);
+      ctx.client.setQueryData(queryKeys.track(s3.id), s3);
+
+      // Queue 3 hearts while the first probe request fails offline; settle all queued flush attempts while offline.
+      await act(async () => {
+        ctx.setLiked('track', ctx.song.id, true);
+        ctx.setLiked('track', s2.id, true);
+        ctx.setLiked('track', s3.id, true);
+      });
+      for (let i = 0; i < 3; i++) {
+        await act(async () => {
+          ctx.likeCalls[i]?.reject(new ApiError(0, 'network_error', 'Offline'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
+
+      // Retry timer (60s after 3 failed flushes) triggers reconnect flush of all 3 queued hearts together.
+      const beforeRetry = ctx.likeCalls.length;
+      patchSpy.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        // Probe (song 1) resolves first, then songs 2 and 3 run concurrently.
+        ctx.likeCalls[beforeRetry]!.resolve();
+        for (let hop = 0; hop < 8; hop++) await Promise.resolve();
+        ctx.likeCalls[beforeRetry + 1]!.resolve();
+        ctx.likeCalls[beforeRetry + 2]!.resolve();
+        for (let hop = 0; hop < 8; hop++) await Promise.resolve();
+      });
+
+      // All 3 settled hearts applied in ONE batched ChangePlan to LibraryStore!
+      expect(patchSpy).toHaveBeenCalledTimes(1);
+      expect(patchSpy.mock.calls[0]![0].patches.size).toBe(3);
+    } finally {
+      detach();
+      ctx.close();
+    }
+  });
 });
 
 describe('LibraryProvider song and artist blocks', () => {

@@ -1,5 +1,6 @@
 import { ApiError } from '@squirmy/client-core';
-import { queryKeys, type DeleteAccountRequest } from '@squirmy/contracts';
+import type { DeleteAccountRequest } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';

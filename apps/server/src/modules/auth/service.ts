@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { APP_PASSWORD_LIMIT, type AppPassword, type AuthSession, type ClientDevice, type SignInMethod, type User } from '@squirmy/contracts'
+import { APP_PASSWORD_LIMIT, type ApiTokenScope, type AppPassword, type AuthSession, type ClientDevice, type SignInMethod, type User } from '@squirmy/contracts'
 import argon2 from 'argon2'
 import { and, count, desc, eq, getTableColumns, gt, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
@@ -18,8 +18,23 @@ const defaultAuthCacheTtlMs = 15_000
 const authCacheLimit = 2_048
 
 type CachedSession = { user: AuthUser; sessionId: string; lastSeenAt: Date; expiresAt: Date; cachedUntil: number }
+type CachedApiToken = { user: AuthUser; appPasswordId: string; scopes: ApiTokenScope[]; lastUsedAt: Date | null; expiresAt: Date | null; cachedUntil: number }
+type CachedAppKey = { user: AuthUser; appPasswordId: string; lastUsedAt: Date | null; expiresAt: Date | null; cachedUntil: number }
+type CachedAppSecret = { id: string; secret: string; lastUsedAt: Date | null; expiresAt: Date | null }
+type CachedUserAppPasswords = { user: AuthUser; passwords: CachedAppSecret[]; cachedUntil: number }
+
 const sessionCache = new Map<string, CachedSession>()
+const apiTokenCache = new Map<string, CachedApiToken>()
+const appKeyCache = new Map<string, CachedAppKey>()
+const userAppPasswordCache = new Map<string, CachedUserAppPasswords>()
+
+const sessionInFlight = new Map<string, Promise<{ user: AuthUser; sessionId: string; expiresAt: Date } | null>>()
+const apiTokenInFlight = new Map<string, Promise<{ user: AuthUser; scopes: ApiTokenScope[] } | null>>()
+const appKeyInFlight = new Map<string, Promise<(AuthUser & { appPasswordId: string }) | null>>()
+const userAppPasswordInFlight = new Map<string, Promise<CachedUserAppPasswords | null>>()
+
 const touchingSessions = new Set<string>()
+const touchingAppPasswords = new Set<string>()
 let authCacheGeneration = 0
 let authCacheTtlOverride: number | undefined
 
@@ -27,7 +42,7 @@ function authCacheTtl(): number {
   return authCacheTtlOverride ?? (getConfig().NODE_ENV === 'test' ? 0 : defaultAuthCacheTtlMs)
 }
 
-/** Overrides the in-process session cache TTL (for tests). Pass undefined to restore defaults. */
+/** Overrides the in-process auth cache TTL (for tests). Pass undefined to restore defaults. */
 export function setAuthCacheTtl(ms: number | undefined) {
   authCacheTtlOverride = ms
   if (ms === 0) clearAuthCache()
@@ -35,6 +50,9 @@ export function setAuthCacheTtl(ms: number | undefined) {
 
 export function clearAuthCache() {
   sessionCache.clear()
+  apiTokenCache.clear()
+  appKeyCache.clear()
+  userAppPasswordCache.clear()
   authCacheGeneration += 1
 }
 
@@ -45,19 +63,50 @@ export function invalidateAuthSession(sessionId: string) {
   }
 }
 
+function dropUserAppPasswordCaches(userId: string) {
+  for (const [key, entry] of apiTokenCache) {
+    if (entry.user.id === userId) apiTokenCache.delete(key)
+  }
+  for (const [key, entry] of appKeyCache) {
+    if (entry.user.id === userId) appKeyCache.delete(key)
+  }
+  for (const [key, entry] of userAppPasswordCache) {
+    if (entry.user.id === userId) userAppPasswordCache.delete(key)
+  }
+}
+
+function invalidateUserAppPasswords(userId: string) {
+  authCacheGeneration += 1
+  dropUserAppPasswordCaches(userId)
+}
+
+function invalidateAppPassword(userId: string, id: string) {
+  authCacheGeneration += 1
+  for (const [key, entry] of apiTokenCache) {
+    if (entry.appPasswordId === id) apiTokenCache.delete(key)
+  }
+  for (const [key, entry] of appKeyCache) {
+    if (entry.appPasswordId === id) appKeyCache.delete(key)
+  }
+  for (const [key, entry] of userAppPasswordCache) {
+    if (entry.user.id === userId) userAppPasswordCache.delete(key)
+  }
+}
+
 export function invalidateAuthUser(userId: string, options: { except?: string } = {}) {
   authCacheGeneration += 1
   for (const [key, entry] of sessionCache) {
     if (entry.user.id === userId && entry.sessionId !== options.except) sessionCache.delete(key)
   }
+  dropUserAppPasswordCaches(userId)
 }
 
-function storeSessionCache(tokenHash: string, entry: CachedSession) {
-  sessionCache.delete(tokenHash)
-  sessionCache.set(tokenHash, entry)
-  if (sessionCache.size > authCacheLimit) {
-    const oldest = sessionCache.keys().next().value
-    if (oldest !== undefined) sessionCache.delete(oldest)
+function storeBounded<T>(cache: Map<string, T>, key: string, entry: T) {
+  cache.delete(key)
+  cache.set(key, entry)
+  if (cache.size > authCacheLimit) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
   }
 }
 
@@ -73,6 +122,23 @@ function touchSessionAsync(sessionId: string, now: Date, expiresAt: Date) {
       // Sliding-expiry refresh is best-effort and retried on a subsequent request.
     } finally {
       touchingSessions.delete(sessionId)
+    }
+  })()
+}
+
+function touchAppPasswordAsync(id: string, now: Date) {
+  if (touchingAppPasswords.has(id)) return
+  touchingAppPasswords.add(id)
+  void (async () => {
+    try {
+      await db.update(appPasswords).set({ lastUsedAt: now }).where(and(
+        eq(appPasswords.id, id),
+        or(isNull(appPasswords.lastUsedAt), lt(appPasswords.lastUsedAt, new Date(now.getTime() - lastSeenIntervalMs))),
+      ))
+    } catch {
+      // Last-used refresh is best-effort and retried on a subsequent request.
+    } finally {
+      touchingAppPasswords.delete(id)
     }
   })()
 }
@@ -245,29 +311,38 @@ export async function authenticateToken(token: string): Promise<{ user: AuthUser
     }
   }
   const generation = authCacheGeneration
-  const [row] = await db
-    .select({ user: userColumns, sessionId: authSessions.id, lastSeenAt: authSessions.lastSeenAt, expiresAt: authSessions.expiresAt })
-    .from(authSessions)
-    .innerJoin(users, eq(users.id, authSessions.userId))
-    .where(and(eq(authSessions.tokenHash, tokenHash), gt(authSessions.expiresAt, now)))
-  if (!row || row.user.disabledAt) return null
-  let lastSeenAt = row.lastSeenAt
-  let expiresAt = row.expiresAt
-  if (nowMs - row.lastSeenAt.getTime() > lastSeenIntervalMs) {
-    lastSeenAt = now
-    expiresAt = new Date(nowMs + sessionLifetimeMs)
-    touchSessionAsync(row.sessionId, now, expiresAt)
-  }
-  if (ttl > 0 && authCacheGeneration === generation) {
-    storeSessionCache(tokenHash, {
-      user: row.user,
-      sessionId: row.sessionId,
-      lastSeenAt,
-      expiresAt,
-      cachedUntil: Math.min(nowMs + ttl, expiresAt.getTime()),
-    })
-  }
-  return { user: row.user, sessionId: row.sessionId, expiresAt }
+  const flightKey = `${generation}:${tokenHash}`
+  const existing = sessionInFlight.get(flightKey)
+  if (existing) return existing
+  const pending = (async () => {
+    const [row] = await db
+      .select({ user: userColumns, sessionId: authSessions.id, lastSeenAt: authSessions.lastSeenAt, expiresAt: authSessions.expiresAt })
+      .from(authSessions)
+      .innerJoin(users, eq(users.id, authSessions.userId))
+      .where(and(eq(authSessions.tokenHash, tokenHash), gt(authSessions.expiresAt, now)))
+    if (!row || row.user.disabledAt) return null
+    let lastSeenAt = row.lastSeenAt
+    let expiresAt = row.expiresAt
+    if (nowMs - row.lastSeenAt.getTime() > lastSeenIntervalMs) {
+      lastSeenAt = now
+      expiresAt = new Date(nowMs + sessionLifetimeMs)
+      touchSessionAsync(row.sessionId, now, expiresAt)
+    }
+    if (ttl > 0 && authCacheGeneration === generation) {
+      storeBounded(sessionCache, tokenHash, {
+        user: row.user,
+        sessionId: row.sessionId,
+        lastSeenAt,
+        expiresAt,
+        cachedUntil: Math.min(nowMs + ttl, expiresAt.getTime()),
+      })
+    }
+    return { user: row.user, sessionId: row.sessionId, expiresAt }
+  })().finally(() => {
+    sessionInFlight.delete(flightKey)
+  })
+  sessionInFlight.set(flightKey, pending)
+  return pending
 }
 
 export async function revokeSession(sessionId: string) {
@@ -317,7 +392,7 @@ export async function revokeUserSessions(executor: Executor, userId: string, exc
 
 const appPasswordPurpose = 'app-password'
 
-type TokenOptions = { scopes?: import('@squirmy/contracts').ApiTokenScope[]; expiresAt?: Date }
+type TokenOptions = { scopes?: ApiTokenScope[]; expiresAt?: Date }
 
 function toAppPassword(row: typeof appPasswords.$inferSelect, secret?: string): AppPassword {
   return {
@@ -339,7 +414,7 @@ export async function listAppPasswords(userId: string): Promise<AppPassword[]> {
 /** Creates an app password. The response is the only time the secret is shown. */
 export async function createAppPassword(userId: string, name: string, options: TokenOptions = {}): Promise<AppPassword> {
   const secret = options.scopes ? `sq_${randomToken(32)}` : randomToken(18)
-  return db.transaction(async (tx) => {
+  const created = await db.transaction(async (tx) => {
     // Subsonic auth decrypts every app password of the user on each request; bound them.
     await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update')
     const [held] = await tx.select({ count: count() }).from(appPasswords).where(eq(appPasswords.userId, userId))
@@ -357,17 +432,21 @@ export async function createAppPassword(userId: string, name: string, options: T
     }).returning()
     return toAppPassword(row!, secret)
   })
+  invalidateUserAppPasswords(userId)
+  return created
 }
 
 /** Deletes every app password of a user, for password resets and lost devices. */
 export async function revokeAppPasswords(executor: Executor, userId: string) {
   await executor.delete(appPasswords).where(eq(appPasswords.userId, userId))
+  invalidateUserAppPasswords(userId)
 }
 
 export async function deleteAppPassword(userId: string, id: string): Promise<boolean> {
   const deleted = await db.delete(appPasswords)
     .where(and(eq(appPasswords.id, id), eq(appPasswords.userId, userId)))
     .returning({ id: appPasswords.id })
+  if (deleted.length > 0) invalidateAppPassword(userId, id)
   return deleted.length > 0
 }
 
@@ -381,30 +460,134 @@ async function touchAppPassword(id: string, lastUsedAt: Date | null) {
   ))
 }
 
-/** OpenSubsonic `apiKey` auth: the key is an app password's secret. */
-export async function findAppPasswordByKey(apiKey: string): Promise<(AuthUser & { appPasswordId: string }) | null> {
-  const [row] = await db.select({ user: userColumns, id: appPasswords.id, lastUsedAt: appPasswords.lastUsedAt })
-    .from(appPasswords)
-    .innerJoin(users, eq(users.id, appPasswords.userId))
-    .where(and(eq(appPasswords.keyHash, hashToken(apiKey)), isNull(appPasswords.scopes), validExpiry()))
-  if (!row || row.user.disabledAt) return null
-  await touchAppPassword(row.id, row.lastUsedAt)
-  return { ...row.user, appPasswordId: row.id }
+function validExpiry(now = new Date()) {
+  return or(isNull(appPasswords.expiresAt), gt(appPasswords.expiresAt, now))
 }
 
-function validExpiry() {
-  return or(isNull(appPasswords.expiresAt), gt(appPasswords.expiresAt, new Date()))
+/** OpenSubsonic `apiKey` auth: the key is an app password's secret. */
+export async function findAppPasswordByKey(apiKey: string): Promise<(AuthUser & { appPasswordId: string }) | null> {
+  const keyHash = hashToken(apiKey)
+  const now = new Date()
+  const nowMs = now.getTime()
+  const ttl = authCacheTtl()
+  if (ttl > 0) {
+    const hit = appKeyCache.get(keyHash)
+    if (hit) {
+      if (hit.cachedUntil > nowMs && (hit.expiresAt === null || hit.expiresAt.getTime() > nowMs)) {
+        appKeyCache.delete(keyHash)
+        appKeyCache.set(keyHash, hit)
+        if (!hit.lastUsedAt || nowMs - hit.lastUsedAt.getTime() > lastSeenIntervalMs) {
+          hit.lastUsedAt = now
+          touchAppPasswordAsync(hit.appPasswordId, now)
+        }
+        return { ...hit.user, appPasswordId: hit.appPasswordId }
+      }
+      appKeyCache.delete(keyHash)
+    }
+  }
+  const generation = authCacheGeneration
+  const flightKey = `${generation}:${keyHash}`
+  const existing = appKeyInFlight.get(flightKey)
+  if (existing) return existing
+  const pending = (async () => {
+    const [row] = await db.select({
+      user: userColumns,
+      id: appPasswords.id,
+      lastUsedAt: appPasswords.lastUsedAt,
+      expiresAt: appPasswords.expiresAt,
+    })
+      .from(appPasswords)
+      .innerJoin(users, eq(users.id, appPasswords.userId))
+      .where(and(eq(appPasswords.keyHash, keyHash), isNull(appPasswords.scopes), validExpiry(now)))
+    if (!row || row.user.disabledAt) return null
+    let lastUsedAt = row.lastUsedAt
+    if (ttl > 0) {
+      if (!lastUsedAt || nowMs - lastUsedAt.getTime() > lastSeenIntervalMs) {
+        lastUsedAt = now
+        touchAppPasswordAsync(row.id, now)
+      }
+      if (authCacheGeneration === generation) {
+        storeBounded(appKeyCache, keyHash, {
+          user: row.user,
+          appPasswordId: row.id,
+          lastUsedAt,
+          expiresAt: row.expiresAt,
+          cachedUntil: row.expiresAt ? Math.min(nowMs + ttl, row.expiresAt.getTime()) : nowMs + ttl,
+        })
+      }
+    } else {
+      await touchAppPassword(row.id, lastUsedAt)
+    }
+    return { ...row.user, appPasswordId: row.id }
+  })().finally(() => {
+    appKeyInFlight.delete(flightKey)
+  })
+  appKeyInFlight.set(flightKey, pending)
+  return pending
 }
 
 export async function authenticateApiToken(token: string) {
   if (!/^sq_[A-Za-z0-9_-]{43}$/.test(token)) return null
-  const [row] = await db.select({ user: userColumns, id: appPasswords.id, scopes: appPasswords.scopes, lastUsedAt: appPasswords.lastUsedAt })
-    .from(appPasswords)
-    .innerJoin(users, eq(users.id, appPasswords.userId))
-    .where(and(eq(appPasswords.keyHash, hashToken(token)), validExpiry()))
-  if (!row?.scopes || row.user.disabledAt) return null
-  await touchAppPassword(row.id, row.lastUsedAt)
-  return { user: row.user, scopes: row.scopes }
+  const tokenHash = hashToken(token)
+  const now = new Date()
+  const nowMs = now.getTime()
+  const ttl = authCacheTtl()
+  if (ttl > 0) {
+    const hit = apiTokenCache.get(tokenHash)
+    if (hit) {
+      if (hit.cachedUntil > nowMs && (hit.expiresAt === null || hit.expiresAt.getTime() > nowMs)) {
+        apiTokenCache.delete(tokenHash)
+        apiTokenCache.set(tokenHash, hit)
+        if (!hit.lastUsedAt || nowMs - hit.lastUsedAt.getTime() > lastSeenIntervalMs) {
+          hit.lastUsedAt = now
+          touchAppPasswordAsync(hit.appPasswordId, now)
+        }
+        return { user: hit.user, scopes: hit.scopes }
+      }
+      apiTokenCache.delete(tokenHash)
+    }
+  }
+  const generation = authCacheGeneration
+  const flightKey = `${generation}:${tokenHash}`
+  const existing = apiTokenInFlight.get(flightKey)
+  if (existing) return existing
+  const pending = (async () => {
+    const [row] = await db.select({
+      user: userColumns,
+      id: appPasswords.id,
+      scopes: appPasswords.scopes,
+      lastUsedAt: appPasswords.lastUsedAt,
+      expiresAt: appPasswords.expiresAt,
+    })
+      .from(appPasswords)
+      .innerJoin(users, eq(users.id, appPasswords.userId))
+      .where(and(eq(appPasswords.keyHash, tokenHash), validExpiry(now)))
+    if (!row?.scopes || row.user.disabledAt) return null
+    let lastUsedAt = row.lastUsedAt
+    if (ttl > 0) {
+      if (!lastUsedAt || nowMs - lastUsedAt.getTime() > lastSeenIntervalMs) {
+        lastUsedAt = now
+        touchAppPasswordAsync(row.id, now)
+      }
+      if (authCacheGeneration === generation) {
+        storeBounded(apiTokenCache, tokenHash, {
+          user: row.user,
+          appPasswordId: row.id,
+          scopes: row.scopes,
+          lastUsedAt,
+          expiresAt: row.expiresAt,
+          cachedUntil: row.expiresAt ? Math.min(nowMs + ttl, row.expiresAt.getTime()) : nowMs + ttl,
+        })
+      }
+    } else {
+      await touchAppPassword(row.id, lastUsedAt)
+    }
+    return { user: row.user, scopes: row.scopes }
+  })().finally(() => {
+    apiTokenInFlight.delete(flightKey)
+  })
+  apiTokenInFlight.set(flightKey, pending)
+  return pending
 }
 
 const md5 = (value: string) => createHash('md5').update(value).digest('hex')
@@ -415,6 +598,53 @@ function sameText(a: string, b: string) {
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
+async function loadUserAppPasswords(userKey: string, now: Date, nowMs: number, ttl: number): Promise<CachedUserAppPasswords | null> {
+  if (ttl > 0) {
+    const hit = userAppPasswordCache.get(userKey)
+    if (hit) {
+      if (hit.cachedUntil > nowMs) {
+        userAppPasswordCache.delete(userKey)
+        userAppPasswordCache.set(userKey, hit)
+        return hit
+      }
+      userAppPasswordCache.delete(userKey)
+    }
+  }
+  const generation = authCacheGeneration
+  const flightKey = `${generation}:${userKey}`
+  const existing = userAppPasswordInFlight.get(flightKey)
+  if (existing) return existing
+  const pending = (async () => {
+    const rows = await db.select({
+      user: userColumns,
+      id: appPasswords.id,
+      secretEncrypted: appPasswords.secretEncrypted,
+      lastUsedAt: appPasswords.lastUsedAt,
+      expiresAt: appPasswords.expiresAt,
+    })
+      .from(appPasswords)
+      .innerJoin(users, eq(users.id, appPasswords.userId))
+      .where(and(eq(users.usernameKey, userKey), isNull(appPasswords.scopes), validExpiry(now)))
+    const first = rows[0]
+    if (!first || first.user.disabledAt) return null
+    const passwords: CachedAppSecret[] = rows.map((row) => ({
+      id: row.id,
+      secret: decrypt(appPasswordPurpose, row.secretEncrypted),
+      lastUsedAt: row.lastUsedAt,
+      expiresAt: row.expiresAt,
+    }))
+    const entry: CachedUserAppPasswords = { user: first.user, passwords, cachedUntil: nowMs + ttl }
+    if (ttl > 0 && authCacheGeneration === generation) {
+      storeBounded(userAppPasswordCache, userKey, entry)
+    }
+    return entry
+  })().finally(() => {
+    userAppPasswordInFlight.delete(flightKey)
+  })
+  userAppPasswordInFlight.set(flightKey, pending)
+  return pending
+}
+
 /**
  * Classic Subsonic auth against the user's app passwords: either the password itself
  * (`p`, already hex-decoded) or the token `t = md5(password + s)`.
@@ -423,19 +653,26 @@ export async function verifyAppPassword(
   username: string,
   credential: { password: string } | { token: string; salt: string },
 ): Promise<(AuthUser & { appPasswordId: string }) | null> {
-  const rows = await db.select({ user: userColumns, id: appPasswords.id, secretEncrypted: appPasswords.secretEncrypted, lastUsedAt: appPasswords.lastUsedAt })
-    .from(appPasswords)
-    .innerJoin(users, eq(users.id, appPasswords.userId))
-    .where(and(eq(users.usernameKey, usernameKey(username)), isNull(appPasswords.scopes), validExpiry()))
-  for (const row of rows) {
-    if (row.user.disabledAt) return null
-    const secret = decrypt(appPasswordPurpose, row.secretEncrypted)
+  const now = new Date()
+  const nowMs = now.getTime()
+  const ttl = authCacheTtl()
+  const loaded = await loadUserAppPasswords(usernameKey(username), now, nowMs, ttl)
+  if (!loaded || loaded.user.disabledAt) return null
+  for (const item of loaded.passwords) {
+    if (item.expiresAt && item.expiresAt.getTime() <= nowMs) continue
     const matches = 'password' in credential
-      ? sameText(secret, credential.password)
-      : sameText(md5(secret + credential.salt), credential.token.toLowerCase())
+      ? sameText(item.secret, credential.password)
+      : sameText(md5(item.secret + credential.salt), credential.token.toLowerCase())
     if (matches) {
-      await touchAppPassword(row.id, row.lastUsedAt)
-      return { ...row.user, appPasswordId: row.id }
+      if (ttl > 0) {
+        if (!item.lastUsedAt || nowMs - item.lastUsedAt.getTime() > lastSeenIntervalMs) {
+          item.lastUsedAt = now
+          touchAppPasswordAsync(item.id, now)
+        }
+      } else {
+        await touchAppPassword(item.id, item.lastUsedAt)
+      }
+      return { ...loaded.user, appPasswordId: item.id }
     }
   }
   return null

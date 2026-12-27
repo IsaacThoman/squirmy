@@ -19,13 +19,13 @@ import {
   type MixDiscoverSection,
   type MixSummary,
 } from '@squirmy/contracts'
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
-import { albumByBlockedArtist } from '../catalog/blocked.js'
+import { blockedArtistIds } from '../catalog/blocked.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { servable } from '../catalog/summaries.js'
 import { generateCustomMixTracks } from './custom-mixes.js'
@@ -54,6 +54,44 @@ const EPOCH_ISO = new Date(0).toISOString()
 
 const today = () => new Date().toISOString().slice(0, 10)
 const dayOf = (at: Date) => at.toISOString().slice(0, 10)
+
+/** Sample albums kept per genre/decade so per-user blocked-artist filtering in JS preserves 4 covers. */
+const SAMPLE_ALBUMS_PER_BUCKET = 12
+const FALLBACK_ALBUM_POOL = 32
+const DEFAULT_CATALOG_SIGNALS_TTL_MS = 60_000
+
+type SampleAlbum = {
+  id: string
+  artistIds: string[]
+}
+
+type CatalogGenreStat = {
+  genre: string
+  lower: string
+  albumCount: number
+  sampleAlbums: SampleAlbum[]
+}
+
+type CatalogDecadeStat = {
+  decade: number
+  albumCount: number
+  sampleAlbums: SampleAlbum[]
+}
+
+type CatalogSignals = {
+  totalTracks: number
+  analyzedTracks: number
+  lowEnergyTracks: number
+  highEnergyTracks: number
+  danceableTracks: number
+  losslessTracks: number
+  recentAdditions: number
+  shortTracks: number
+  longTracks: number
+  genres: CatalogGenreStat[]
+  decades: CatalogDecadeStat[]
+  fallbackAlbums: SampleAlbum[]
+}
 
 type GenreStat = {
   genre: string
@@ -87,59 +125,101 @@ type LibrarySignals = {
   fallbackAlbumIds: string[]
 }
 
-/** Reads lightweight aggregate stats for eligibility and sample covers in parallel. */
-async function readLibrarySignals(userId: string): Promise<LibrarySignals> {
-  const requester = await isRequester(userId)
-  const ownedAlbum = sql`exists (select 1 from media_files f where f.album_id = al.id and (f.missing_since is null or f.remote))`
-  const albumScope = requester
-    ? sql`(${ownedAlbum} or al.primary_artist_id is not null)`
-    : ownedAlbum
+let catalogSignalsTtlOverrideMs: number | null = null
+const catalogSignalsCache = new Map<boolean, { value: CatalogSignals; expiresAt: number }>()
+const catalogSignalsInFlight = new Map<boolean, Promise<CatalogSignals>>()
 
-  const [genreRows, playedGenreRows, decadeRows, countsRow, fallbackAlbums] = await Promise.all([
-    db.execute<{ genre: string; albumCount: number; sampleAlbumIds: string[] }>(sql`
-      with tagged as (
-        select al.id, g.genre
+function catalogSignalsTtlMs(): number {
+  if (catalogSignalsTtlOverrideMs !== null) return catalogSignalsTtlOverrideMs
+  return process.env.NODE_ENV === 'test' ? 0 : DEFAULT_CATALOG_SIGNALS_TTL_MS
+}
+
+/** Drops cached server-wide preset catalog signals (used by tests). */
+export function clearPresetSignalsCache(): void {
+  catalogSignalsCache.clear()
+  catalogSignalsInFlight.clear()
+}
+
+/** Overrides the server-wide preset signals cache TTL in ms (null restores the environment default). */
+export function setPresetSignalsCacheTtlMs(ms: number | null): void {
+  catalogSignalsTtlOverrideMs = ms
+  if (ms === 0) clearPresetSignalsCache()
+}
+
+function getCachedCatalogSignals(requester: boolean): CatalogSignals | null {
+  const ttl = catalogSignalsTtlMs()
+  if (ttl <= 0) return null
+  const hit = catalogSignalsCache.get(requester)
+  if (hit && hit.expiresAt > Date.now()) return hit.value
+  return null
+}
+
+/** Loads the server-wide catalog portion of preset signals (no per-user filters or scans). */
+async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
+  const ownedAlbumProbe = sql`coalesce((select true from media_files f where f.album_id = al.id and (f.missing_since is null or f.remote) limit 1), false)`
+
+  const genreQuery = requester
+    ? sql`
+        select min(g.genre) as genre,
+          count(distinct al.id)::int as "albumCount",
+          (array_agg(distinct al.id))[1:${SAMPLE_ALBUMS_PER_BUCKET}] as "sampleAlbumIds"
         from albums al
-        cross join unnest(coalesce(al.genres, '{}')) g(genre)
+        left join artists ar on ar.id = al.primary_artist_id
+        cross join lateral unnest(coalesce(al.genres, '{}') || coalesce(ar.genres, '{}')) g(genre)
         where al.merged_into_id is null
-          and ${albumScope}
-          and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
-        union
-        select al.id, g.genre
+          and (al.primary_artist_id is not null or ${ownedAlbumProbe})
+          and length(trim(g.genre)) > 0
+        group by lower(trim(g.genre))
+        order by count(distinct al.id) desc, lower(trim(g.genre))
+        limit 250`
+    : sql`
+        with owned_albums as materialized (
+          select distinct f.album_id as id
+          from media_files f
+          where f.album_id is not null and (f.missing_since is null or f.remote)
+        )
+        select min(g.genre) as genre,
+          count(distinct al.id)::int as "albumCount",
+          (array_agg(distinct al.id))[1:${SAMPLE_ALBUMS_PER_BUCKET}] as "sampleAlbumIds"
+        from owned_albums oa
+        join albums al on al.id = oa.id and al.merged_into_id is null
+        left join artists ar on ar.id = al.primary_artist_id
+        cross join lateral unnest(coalesce(al.genres, '{}') || coalesce(ar.genres, '{}')) g(genre)
+        where length(trim(g.genre)) > 0
+        group by lower(trim(g.genre))
+        order by count(distinct al.id) desc, lower(trim(g.genre))
+        limit 250`
+
+  const decadeQuery = requester
+    ? sql`
+        select (floor(al.year / 10.0) * 10)::int as decade,
+          count(*)::int as "albumCount",
+          (array_agg(al.id order by al.created_at desc))[1:${SAMPLE_ALBUMS_PER_BUCKET}] as "sampleAlbumIds"
         from albums al
-        join artists ar on ar.id = al.primary_artist_id
-        cross join unnest(coalesce(ar.genres, '{}')) g(genre)
         where al.merged_into_id is null
-          and ${albumScope}
-          and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
-      )
-      select min(genre) as genre,
-        count(distinct id)::int as "albumCount",
-        (array_agg(distinct id))[1:4] as "sampleAlbumIds"
-      from tagged
-      where length(trim(genre)) > 0
-      group by lower(trim(genre))
-      order by count(distinct id) desc, lower(trim(genre))
-      limit 250`),
-    db.execute<{ genre: string; plays: number }>(sql`
-      select lower(trim(g.genre)) as genre, count(*)::int as plays
-      from plays p
-      join albums al on al.id = p.album_id
-      cross join unnest(coalesce(al.genres, '{}')) g(genre)
-      where p.user_id = ${userId} and ${tastePlay('p')}
-        and p.started_at > now() - interval '180 days'
-      group by 1`),
-    db.execute<{ decade: number; albumCount: number; sampleAlbumIds: string[] }>(sql`
-      select (floor(al.year / 10.0) * 10)::int as decade,
-        count(*)::int as "albumCount",
-        (array_agg(al.id order by al.created_at desc))[1:4] as "sampleAlbumIds"
-      from albums al
-      where al.merged_into_id is null
-        and al.year between 1950 and 2029
-        and ${albumScope}
-        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
-      group by 1
-      order by 1 desc`),
+          and al.year between 1950 and 2029
+          and (al.primary_artist_id is not null or ${ownedAlbumProbe})
+        group by 1
+        order by 1 desc`
+    : sql`
+        with owned_albums as materialized (
+          select distinct f.album_id as id
+          from media_files f
+          where f.album_id is not null and (f.missing_since is null or f.remote)
+        )
+        select (floor(al.year / 10.0) * 10)::int as decade,
+          count(*)::int as "albumCount",
+          (array_agg(al.id order by al.created_at desc))[1:${SAMPLE_ALBUMS_PER_BUCKET}] as "sampleAlbumIds"
+        from owned_albums oa
+        join albums al on al.id = oa.id and al.merged_into_id is null
+        where al.year between 1950 and 2029
+        group by 1
+        order by 1 desc`
+
+  const [genreRows, decadeRows, countsRow, fallbackAlbums] = await Promise.all([
+    db.execute<{ genre: string; albumCount: number; sampleAlbumIds: string[] }>(genreQuery),
+    db.execute<{ decade: number; albumCount: number; sampleAlbumIds: string[] }>(decadeQuery),
+    // Single-pass FILTER aggregates over `media_files` and `sonic_analyses` (no per-column sorts).
     db.execute<{
       totalTracks: number
       analyzedTracks: number
@@ -147,55 +227,198 @@ async function readLibrarySignals(userId: string): Promise<LibrarySignals> {
       highEnergyTracks: number
       danceableTracks: number
       losslessTracks: number
-      likedTracks: number
-      playCount: number
       recentAdditions: number
       shortTracks: number
       longTracks: number
     }>(sql`
       select
-        (select count(distinct recording_id)::int from media_files where recording_id is not null and (missing_since is null or remote)) as "totalTracks",
-        (select count(*)::int from sonic_analyses where energy is not null) as "analyzedTracks",
-        (select count(*)::int from sonic_analyses where energy is not null and energy <= 0.5) as "lowEnergyTracks",
-        (select count(*)::int from sonic_analyses where energy is not null and energy >= 0.65) as "highEnergyTracks",
-        (select count(*)::int from sonic_analyses where danceability is not null and danceability >= 0.55) as "danceableTracks",
-        (select count(distinct recording_id)::int from media_files where recording_id is not null and (missing_since is null or remote) and lossless) as "losslessTracks",
-        (select count(*)::int from likes where user_id = ${userId} and entity_type = 'track') as "likedTracks",
-        (select count(*)::int from plays where user_id = ${userId} and ${tastePlay('plays')}) as "playCount",
-        (select count(distinct recording_id)::int from media_files where recording_id is not null and (missing_since is null or remote) and added_at > now() - interval '90 days') as "recentAdditions",
-        (select count(distinct f.recording_id)::int from media_files f join recordings r on r.id = f.recording_id where (f.missing_since is null or f.remote) and r.duration_ms > 0 and r.duration_ms <= 185000) as "shortTracks",
-        (select count(distinct f.recording_id)::int from media_files f join recordings r on r.id = f.recording_id where (f.missing_since is null or f.remote) and r.duration_ms >= 360000) as "longTracks"`),
+        mf."totalTracks", mf."losslessTracks", mf."recentAdditions", mf."shortTracks", mf."longTracks",
+        sa."analyzedTracks", sa."lowEnergyTracks", sa."highEnergyTracks", sa."danceableTracks"
+      from (
+        select
+          count(*)::int as "totalTracks",
+          count(*) filter (where f.lossless)::int as "losslessTracks",
+          count(*) filter (where f.added_at > now() - interval '90 days')::int as "recentAdditions",
+          count(*) filter (where f.duration_ms > 0 and f.duration_ms <= 185000)::int as "shortTracks",
+          count(*) filter (where f.duration_ms >= 360000)::int as "longTracks"
+        from media_files f
+        where f.recording_id is not null and (f.missing_since is null or f.remote)
+      ) mf,
+      (
+        select
+          count(*) filter (where energy is not null)::int as "analyzedTracks",
+          count(*) filter (where energy is not null and energy <= 0.5)::int as "lowEnergyTracks",
+          count(*) filter (where energy is not null and energy >= 0.65)::int as "highEnergyTracks",
+          count(*) filter (where danceability is not null and danceability >= 0.55)::int as "danceableTracks"
+        from sonic_analyses
+      ) sa`),
     db.execute<{ id: string }>(sql`
       select al.id from albums al
       where al.merged_into_id is null
         and al.artwork_asset_id is not null
-        and ${ownedAlbum}
-        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
+        and ${ownedAlbumProbe}
       order by al.created_at desc
-      limit 12`),
+      limit ${FALLBACK_ALBUM_POOL}`),
   ])
+
+  const allSampleIds = [...new Set([
+    ...genreRows.flatMap((row) => row.sampleAlbumIds ?? []),
+    ...decadeRows.flatMap((row) => row.sampleAlbumIds ?? []),
+    ...fallbackAlbums.map((row) => row.id),
+  ])]
+
+  const artistRows = allSampleIds.length > 0
+    ? await db.execute<{ id: string; artistIds: string[] }>(sql`
+        select al.id,
+          array_remove(
+            array[al.primary_artist_id::text] || array(select aa.artist_id::text from album_artists aa where aa.album_id = al.id),
+            null
+          ) as "artistIds"
+        from albums al
+        where al.id = any(${uuidArray(allSampleIds)})`)
+    : []
+  const artistsByAlbum = new Map(artistRows.map((row) => [row.id, [...new Set(row.artistIds ?? [])]]))
+  const toSample = (id: string): SampleAlbum => ({ id, artistIds: artistsByAlbum.get(id) ?? [] })
 
   const counts = countsRow[0] ?? {
     totalTracks: 0, analyzedTracks: 0, lowEnergyTracks: 0, highEnergyTracks: 0, danceableTracks: 0,
-    losslessTracks: 0, likedTracks: 0, playCount: 0, recentAdditions: 0, shortTracks: 0, longTracks: 0,
+    losslessTracks: 0, recentAdditions: 0, shortTracks: 0, longTracks: 0,
   }
+
   return {
-    requester,
     ...counts,
     genres: genreRows.map((row) => ({
       genre: row.genre.trim(),
       lower: row.genre.trim().toLowerCase(),
       albumCount: row.albumCount,
-      sampleAlbumIds: row.sampleAlbumIds ?? [],
+      sampleAlbums: (row.sampleAlbumIds ?? []).map(toSample),
     })),
-    playedGenres: new Map(playedGenreRows.map((row) => [row.genre, row.plays])),
     decades: decadeRows.map((row) => ({
       decade: row.decade,
       albumCount: row.albumCount,
-      sampleAlbumIds: row.sampleAlbumIds ?? [],
+      sampleAlbums: (row.sampleAlbumIds ?? []).map(toSample),
     })),
-    fallbackAlbumIds: fallbackAlbums.map((row) => row.id),
+    fallbackAlbums: fallbackAlbums.map((row) => toSample(row.id)),
   }
+}
+
+async function getCatalogSignals(requester: boolean): Promise<CatalogSignals> {
+  const ttl = catalogSignalsTtlMs()
+  if (ttl <= 0) return loadCatalogSignals(requester)
+  const hit = catalogSignalsCache.get(requester)
+  if (hit && hit.expiresAt > Date.now()) return hit.value
+  const pending = catalogSignalsInFlight.get(requester)
+  if (pending) return pending
+  const run = loadCatalogSignals(requester)
+    .then((value) => {
+      const currentTtl = catalogSignalsTtlMs()
+      if (currentTtl > 0) {
+        catalogSignalsCache.set(requester, { value, expiresAt: Date.now() + currentTtl })
+      }
+      return value
+    })
+    .finally(() => {
+      catalogSignalsInFlight.delete(requester)
+    })
+  catalogSignalsInFlight.set(requester, run)
+  return run
+}
+
+/** Applies per-user blocked-artist filtering and user listening slices onto cached catalog signals. */
+function buildLibrarySignals(
+  catalog: CatalogSignals,
+  requester: boolean,
+  blockedArtists: ReadonlySet<string>,
+  playedGenreRows: readonly { genre: string; plays: number }[],
+  userCounts: { likedTracks: number; playCount: number },
+): LibrarySignals {
+  const isUnblocked = (album: SampleAlbum) =>
+    blockedArtists.size === 0 || !album.artistIds.some((id) => blockedArtists.has(id))
+
+  const genres: GenreStat[] = []
+  for (const stat of catalog.genres) {
+    const visible = stat.sampleAlbums.filter(isUnblocked)
+    const albumCount = blockedArtists.size > 0 && stat.albumCount <= stat.sampleAlbums.length
+      ? visible.length
+      : stat.albumCount
+    if (albumCount <= 0) continue
+    genres.push({
+      genre: stat.genre,
+      lower: stat.lower,
+      albumCount,
+      sampleAlbumIds: visible.slice(0, 4).map((album) => album.id),
+    })
+  }
+
+  const decades: DecadeStat[] = []
+  for (const stat of catalog.decades) {
+    const visible = stat.sampleAlbums.filter(isUnblocked)
+    const albumCount = blockedArtists.size > 0 && stat.albumCount <= stat.sampleAlbums.length
+      ? visible.length
+      : stat.albumCount
+    if (albumCount <= 0) continue
+    decades.push({
+      decade: stat.decade,
+      albumCount,
+      sampleAlbumIds: visible.slice(0, 4).map((album) => album.id),
+    })
+  }
+
+  return {
+    requester,
+    totalTracks: catalog.totalTracks,
+    analyzedTracks: catalog.analyzedTracks,
+    lowEnergyTracks: catalog.lowEnergyTracks,
+    highEnergyTracks: catalog.highEnergyTracks,
+    danceableTracks: catalog.danceableTracks,
+    losslessTracks: catalog.losslessTracks,
+    likedTracks: userCounts.likedTracks,
+    playCount: userCounts.playCount,
+    recentAdditions: catalog.recentAdditions,
+    shortTracks: catalog.shortTracks,
+    longTracks: catalog.longTracks,
+    genres,
+    playedGenres: new Map(playedGenreRows.map((row) => [row.genre, row.plays])),
+    decades,
+    fallbackAlbumIds: catalog.fallbackAlbums.filter(isUnblocked).slice(0, 12).map((album) => album.id),
+  }
+}
+
+async function readUserPlayedGenres(userId: string): Promise<{ genre: string; plays: number }[]> {
+  return db.execute<{ genre: string; plays: number }>(sql`
+    with album_plays as (
+      select p.album_id, count(*)::int as plays
+      from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - interval '180 days'
+        and p.album_id is not null
+      group by p.album_id
+    )
+    select lower(trim(g.genre)) as genre, sum(ap.plays)::int as plays
+    from album_plays ap
+    join albums al on al.id = ap.album_id
+    cross join unnest(coalesce(al.genres, '{}')) g(genre)
+    group by 1`)
+}
+
+async function readUserCounts(userId: string): Promise<{ likedTracks: number; playCount: number }> {
+  const [row] = await db.execute<{ likedTracks: number; playCount: number }>(sql`
+    select
+      (select count(*)::int from likes where user_id = ${userId} and entity_type = 'recording') as "likedTracks",
+      (select count(*)::int from plays where user_id = ${userId} and ${tastePlay('plays')}) as "playCount"`)
+  return row ?? { likedTracks: 0, playCount: 0 }
+}
+
+/** Reads server-wide catalog signals (cached for 60s outside tests) plus lightweight per-user slices. */
+async function readLibrarySignals(userId: string, knownRequester?: boolean): Promise<LibrarySignals> {
+  const requester = knownRequester ?? await isRequester(userId)
+  const [catalog, blockedList, playedGenreRows, userCounts] = await Promise.all([
+    getCatalogSignals(requester),
+    blockedArtistIds(userId),
+    readUserPlayedGenres(userId),
+    readUserCounts(userId),
+  ])
+  return buildLibrarySignals(catalog, requester, new Set(blockedList), playedGenreRows, userCounts)
 }
 
 type EvaluatedPreset = {
@@ -310,11 +533,15 @@ async function sampleArtworks(userId: string, albumIds: readonly string[]): Prom
   const unique = [...new Set(albumIds)]
   if (unique.length === 0) return new Map()
   const rows = await db.execute<{ albumId: string; id: string; color: string | null; thumbhash: string | null }>(sql`
+    with blocked as materialized (
+      select artist_id from blocked_artists where user_id = ${userId}
+    )
     select al.id as "albumId", art.id, art.color, art.thumbhash
     from albums al
     join assets art on art.id = al.artwork_asset_id and ${servable('art')}
     where al.id = any(${uuidArray(unique)})
-      and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}`)
+      and (al.primary_artist_id is null or al.primary_artist_id not in (select artist_id from blocked))
+      and not exists (select 1 from album_artists aa where aa.album_id = al.id and aa.artist_id in (select artist_id from blocked))`)
   return new Map(rows.map(({ albumId, ...art }) => [albumId, art]))
 }
 
@@ -600,11 +827,15 @@ export async function searchMixesForQuery(
   const { topic, explicitMix } = stripMixSuffix(key)
   const offset = options.offset ?? 0
 
-  const [customRows, dailyRows, storedPresetRows, signals, extraArtists] = await Promise.all([
+  // Match curated presets in JS first so non-mix queries skip full library-signal queries.
+  const curatedHits = CURATED_PRESETS
+    .map((preset) => ({ preset, score: scorePresetForSearch(preset, topic, explicitMix) }))
+    .filter((entry) => entry.score > 0)
+
+  const [customRows, dailyRows, requester, extraArtists] = await Promise.all([
     db.select().from(customMixes).where(eq(customMixes.userId, userId)).orderBy(desc(customMixes.createdAt)),
     db.select().from(mixes).where(eq(mixes.userId, userId)).orderBy(asc(mixes.position)),
-    db.select().from(presetMixes).where(eq(presetMixes.userId, userId)),
-    readLibrarySignals(userId),
+    isRequester(userId),
     options.findArtists || (explicitMix && (!options.artistCandidates || options.artistCandidates.length === 0))
       ? db.execute<{ id: string; name: string; imageId: string | null; color: string | null; thumbhash: string | null }>(sql`
           select a.id, a.name, art.id as "imageId", art.color, art.thumbhash
@@ -618,10 +849,93 @@ export async function searchMixesForQuery(
       : Promise.resolve([]),
   ])
 
-  const storedSummaryList = await summaries(userId, [...customRows, ...dailyRows, ...storedPresetRows])
-  const customSummaries = storedSummaryList.slice(0, customRows.length)
-  const dailySummaries = storedSummaryList.slice(customRows.length, customRows.length + dailyRows.length)
-  const presetSummaries = storedSummaryList.slice(customRows.length + dailyRows.length)
+  // Filter custom and daily mixes by title before hydrating artwork/artist summaries.
+  const matchedCustom = customRows
+    .map((row) => ({ row, match: Math.max(scoreTerm(key, row.name), scoreTerm(topic, row.name)) }))
+    .filter((entry) => entry.match > 0)
+  const matchedDaily = dailyRows
+    .map((row) => ({ row, match: Math.max(scoreTerm(topic, row.label), scoreTerm(topic, `Mix ${row.position} · ${row.label}`)) }))
+    .filter((entry) => entry.match > 0)
+
+  // Match dynamic genre presets from cached catalog signals (or a lightweight distinct-genre scan when cold).
+  const cachedCatalog = getCachedCatalogSignals(requester)
+  const dynamicPresetHits = (genreNames: readonly string[]): { preset: MixPresetDefinition; score: number }[] => {
+    const hits: { preset: MixPresetDefinition; score: number }[] = []
+    const seenSlugs = new Set<string>(CURATED_GENRE_SLUGS)
+    for (const rawGenre of genreNames) {
+      const slugPart = genreSlugPart(rawGenre)
+      if (!slugPart || seenSlugs.has(slugPart)) continue
+      seenSlugs.add(slugPart)
+      const preset = dynamicGenrePreset(rawGenre)
+      const score = scorePresetForSearch(preset, topic, explicitMix)
+      if (score > 0) hits.push({ preset, score })
+    }
+    return hits
+  }
+
+  let candidatePresetHits: { preset: MixPresetDefinition; score: number }[] = [...curatedHits]
+  let signals: LibrarySignals | null = null
+
+  if (cachedCatalog) {
+    candidatePresetHits.push(...dynamicPresetHits(cachedCatalog.genres.slice(0, MAX_DYNAMIC_GENRES + CURATED_GENRE_SLUGS.size).map((g) => g.genre)))
+    if (candidatePresetHits.length > 0) {
+      const needsPlayedGenres = candidatePresetHits.some(({ preset }) =>
+        preset.category === 'genre' || preset.category === 'mood' || preset.category === 'activity')
+      const needsUserCounts = candidatePresetHits.some(({ preset }) => preset.category === 'discovery')
+      const [blockedList, playedGenreRows, userCounts] = await Promise.all([
+        blockedArtistIds(userId),
+        needsPlayedGenres ? readUserPlayedGenres(userId) : Promise.resolve([]),
+        needsUserCounts ? readUserCounts(userId) : Promise.resolve({ likedTracks: 0, playCount: 0 }),
+      ])
+      signals = buildLibrarySignals(cachedCatalog, requester, new Set(blockedList), playedGenreRows, userCounts)
+    }
+  } else {
+    let hasDynamicMatch = false
+    if (candidatePresetHits.length === 0) {
+      const distinctGenres = await db.execute<{ genre: string }>(sql`
+        select distinct trim(genre) as genre from (
+          select unnest(coalesce(genres, '{}')) as genre from albums where merged_into_id is null
+          union all
+          select unnest(coalesce(genres, '{}')) as genre from artists where merged_into_id is null
+        ) g
+        where length(trim(genre)) > 0`)
+      hasDynamicMatch = dynamicPresetHits(distinctGenres.map((row) => row.genre)).length > 0
+    }
+    if (candidatePresetHits.length > 0 || hasDynamicMatch) {
+      signals = await readLibrarySignals(userId, requester)
+      const allDynamic = allPresetsFor(signals).slice(CURATED_PRESETS.length)
+      for (const preset of allDynamic) {
+        const score = scorePresetForSearch(preset, topic, explicitMix)
+        if (score > 0) candidatePresetHits.push({ preset, score })
+      }
+    }
+  }
+
+  const matchedPresets = signals
+    ? candidatePresetHits
+        .map((entry) => ({ ...entry, eval: evaluatePreset(entry.preset, signals!) }))
+        .filter((entry) => entry.eval.eligible)
+        .sort((a, b) => b.score - a.score || b.eval.relevance - a.eval.relevance || a.preset.name.localeCompare(b.preset.name))
+        .slice(0, Math.max(options.limit + offset, 12))
+    : []
+
+  const matchedPresetSlugs = matchedPresets.map((entry) => entry.preset.slug)
+  const storedPresetRows = matchedPresetSlugs.length > 0
+    ? await db.select().from(presetMixes).where(and(
+        eq(presetMixes.userId, userId),
+        inArray(presetMixes.slug, matchedPresetSlugs),
+      ))
+    : []
+
+  const storedToHydrate = [
+    ...matchedCustom.map((entry) => entry.row),
+    ...matchedDaily.map((entry) => entry.row),
+    ...storedPresetRows,
+  ]
+  const storedSummaryList = storedToHydrate.length > 0 ? await summaries(userId, storedToHydrate) : []
+  const customSummaries = storedSummaryList.slice(0, matchedCustom.length)
+  const dailySummaries = storedSummaryList.slice(matchedCustom.length, matchedCustom.length + matchedDaily.length)
+  const presetSummaries = storedSummaryList.slice(matchedCustom.length + matchedDaily.length)
   const storedPresetBySlug = new Map<string, MixSummary>()
   for (let i = 0; i < storedPresetRows.length; i++) {
     storedPresetBySlug.set(storedPresetRows[i]!.slug, presetSummaries[i]!)
@@ -637,28 +951,20 @@ export async function searchMixesForQuery(
   }
 
   // 1. User's own custom mixes
-  for (const mix of customSummaries) {
-    const match = Math.max(scoreTerm(key, mix.name), scoreTerm(topic, mix.name))
-    if (match > 0) push(mix, Math.min(0.97, (explicitMix ? 0.55 + 0.42 * match : match * 0.88)))
+  for (let i = 0; i < matchedCustom.length; i++) {
+    const { match } = matchedCustom[i]!
+    const mix = customSummaries[i]!
+    push(mix, Math.min(0.97, (explicitMix ? 0.55 + 0.42 * match : match * 0.88)))
   }
 
   // 2. Daily Made for you mixes
-  for (let i = 0; i < dailyRows.length; i++) {
-    const row = dailyRows[i]!
+  for (let i = 0; i < matchedDaily.length; i++) {
+    const { match } = matchedDaily[i]!
     const mix = dailySummaries[i]!
-    const match = Math.max(scoreTerm(topic, row.label), scoreTerm(topic, mix.name))
-    if (match > 0) push(mix, Math.min(0.95, explicitMix ? 0.55 + 0.4 * match : match * 0.86))
+    push(mix, Math.min(0.95, explicitMix ? 0.55 + 0.4 * match : match * 0.86))
   }
 
   // 3. Curated + dynamic genre presets
-  const matchedPresets = allPresetsFor(signals)
-    .map((preset) => ({ preset, score: scorePresetForSearch(preset, topic, explicitMix) }))
-    .filter((entry) => entry.score > 0)
-    .map((entry) => ({ ...entry, eval: evaluatePreset(entry.preset, signals) }))
-    .filter((entry) => entry.eval.eligible)
-    .sort((a, b) => b.score - a.score || b.eval.relevance - a.eval.relevance || a.preset.name.localeCompare(b.preset.name))
-    .slice(0, Math.max(options.limit + offset, 12))
-
   const presetAlbumIds = matchedPresets.flatMap((entry) => (storedPresetBySlug.has(entry.preset.slug) ? [] : entry.eval.sampleAlbumIds))
   const coverMap = await sampleArtworks(userId, presetAlbumIds)
 

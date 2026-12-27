@@ -1,7 +1,7 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { expect, it } from 'vitest';
 import type { QueuePageInput, QueuePageItem } from '../../player/queueLayout';
-import { queueBarState, queuePaneItems } from './queuePaneItems';
+import { queueBarState, queuePaneItems, sameQueueBarState } from './queuePaneItems';
 
 const entry = (id: string) => ({ id, trackId: 'track-' + id, albumId: null, state: 'ready' } as QueueEntry);
 const keys = (items: QueuePageItem[]) => items.map(item => item.key);
@@ -75,4 +75,29 @@ it('keeps a reachable boundary when there are only past songs', () => {
   const { items, home } = queuePaneItems({ queue: { ...queue, history: [entry('1')] }, autoplay: false, context: null });
   expect(keys(items)).toEqual(['heading:history', 'h:1', 'empty']);
   expect(home).toBe(2);
+});
+
+it('precomputes heading intervals matching full-scan queueBarState and detects unchanged bar states', () => {
+  const state = queuePaneItems({
+    queue: {
+      history: [entry('h1'), entry('h2')],
+      playedInCycle: [],
+      manual: [entry('m1'), entry('m2'), entry('m3')],
+      queue: [entry('q1'), entry('q2')],
+      autoplayQueue: [entry('a1')],
+    },
+    context: { type: 'playlist', id: 'p1', title: 'Mix' },
+    autoplay: true,
+  });
+  expect(state.headings).toHaveLength(4);
+  for (let i = 0; i <= state.items.length; i += 0.5) {
+    const fast = queueBarState(state.items, state, i);
+    const full = queueBarState(state.items, { home: state.home, pastCount: state.pastCount, autoplayOnly: state.autoplayOnly }, i);
+    expect(fast).toEqual(full);
+  }
+  const a = queueBarState(state.items, state, state.home + 1);
+  const b = queueBarState(state.items, state, state.home + 2);
+  const c = queueBarState(state.items, state, state.home + 5);
+  expect(sameQueueBarState(a, b)).toBe(true);
+  expect(sameQueueBarState(a, c)).toBe(false);
 });

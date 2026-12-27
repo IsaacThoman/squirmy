@@ -5,19 +5,28 @@ import Foundation
 /// it back with the finger's speed, and it always continues from where it is drawn.
 struct JamMotionValue {
   enum Curve {
-    /// Mass 1. `clamped` stops at the target instead of passing it.
-    case spring(stiffness: Double, damping: Double, clamped: Bool)
+    case spring(stiffness: Double, damping: Double, mass: Double, clamped: Bool)
     case timing(duration: Double, ease: @Sendable (Double) -> Double)
 
-    static func critical(_ stiffness: Double) -> Curve { .spring(stiffness: stiffness, damping: 2 * stiffness.squareRoot(), clamped: true) }
+    // SwipeStrip.tsx leaves the mass at Reanimated's default of 4. Player.ios.tsx
+    // and transition.tsx explicitly use 1 for play/pause and the player's flight.
+    static let stripReturn = Curve.spring(stiffness: 320, damping: 30, mass: 4, clamped: false)
+    static let playback = Curve.spring(stiffness: 170, damping: 16, mass: 1, clamped: false)
+    static let mode = Curve.timing(duration: 0.36, ease: JamMotionValue.easeInOutCubic)
+    static let panel = Curve.timing(duration: 0.21, ease: JamMotionValue.easeInOutQuad)
+    static let transport = Curve.timing(duration: 0.25, ease: JamMotionValue.easeInOutQuad)
+    static func critical(_ stiffness: Double) -> Curve {
+      .spring(stiffness: stiffness, damping: 2 * stiffness.squareRoot(), mass: 1, clamped: true)
+    }
   }
 
   private struct Run {
     let from: Double
     let to: Double
-    let velocity: Double
     let curve: Curve
-    var start: Double?
+    let initialEnergy: Double
+    var last: Double?
+    var elapsed = 0.0
   }
 
   private(set) var value: Double
@@ -36,52 +45,106 @@ struct JamMotionValue {
     run = nil
   }
 
-  /// Without a `velocity` it keeps the one it has.
+  /// A change of selection can leave some timings running toward the same end.
+  /// Restarting those would stall the cover halfway through a quick switch.
+  mutating func move(to target: Double, _ curve: Curve, animated: Bool) {
+    if !animated { set(target) }
+    else if self.target != target { animate(to: target, curve) }
+  }
+
+  /// A retargeted spring keeps momentum only if it's headed toward the new target.
   mutating func animate(to target: Double, _ curve: Curve, velocity: Double? = nil) {
-    guard target != value || (velocity ?? self.velocity) != 0 else { return set(target) }
-    run = Run(from: value, to: target, velocity: velocity ?? self.velocity, curve: curve)
+    guard target != value else { return set(target) }
+    var energy = 0.0
+    if case .spring(let stiffness, _, let mass, _) = curve {
+      let distance = target - value
+      let speed = velocity ?? self.velocity
+      self.velocity = distance * speed < 0 ? 0 : speed
+      // Reanimated normalizes by the configured release velocity. The factor
+      // of 1/2 cancels in the ratio of remaining to initial energy.
+      let release = velocity ?? 0
+      energy = stiffness * distance * distance + mass * release * release
+    } else {
+      self.velocity = 0
+    }
+    run = Run(from: value, to: target, curve: curve, initialEnergy: energy)
   }
 
   /// Time starts with the first frame that is drawn, less that frame. Work before it (laying out the
   /// player for the first time) must not skip the start of the motion.
   mutating func step(to now: Double, frame: Double = 1 / 120) {
     guard var run else { return }
-    let start = run.start ?? now - frame
-    run.start = start
-    self.run = run
-    let time = max(0, now - start)
+    let delta = max(0, run.last.map { now - $0 } ?? frame)
+    run.last = now
     switch run.curve {
     case .timing(let duration, let ease):
-      if time >= duration { return set(run.to) }
-      let next = run.from + (run.to - run.from) * ease(time / duration)
-      velocity = 0
-      value = next
-    case .spring(let stiffness, let damping, let clamped):
-      let offset = run.from - run.to
-      let rate = damping / 2
+      run.elapsed += delta
+      if run.elapsed >= duration { return set(run.to) }
+      value = run.from + (run.to - run.from) * ease(run.elapsed / duration)
+    case .spring(let stiffness, let damping, let mass, let clamped):
+      // withSpring limits a delayed frame to 64 ms. Timed fades still follow the clock.
+      let time = min(delta, 0.064)
+      let offset = value - run.to
+      let rate = damping / (2 * mass)
       let decay = exp(-rate * time)
-      let swing = stiffness - rate * rate
-      let lead = run.velocity + rate * offset
+      let swing = stiffness / mass - rate * rate
+      let lead = velocity + rate * offset
       let position: Double
       if swing > 1e-6 {
         let wave = swing.squareRoot()
         let cosine = cos(wave * time), sine = sin(wave * time)
         position = decay * (offset * cosine + lead / wave * sine)
-        velocity = decay * (run.velocity * cosine - (rate * lead / wave + offset * wave) * sine)
+        velocity = decay * (velocity * cosine - (rate * lead / wave + offset * wave) * sine)
       } else {
         position = decay * (offset + lead * time)
-        velocity = decay * (run.velocity - rate * lead * time)
+        velocity = decay * (velocity - rate * lead * time)
       }
-      let passed = clamped && (offset == 0 ? position * run.velocity > 0 : position * offset < 0)
-      if passed || (abs(position) < 0.0005 && abs(velocity) < 0.005) { return set(run.to) }
+      let energy = stiffness * position * position + mass * velocity * velocity
+      if (clamped && position * offset <= 0) || energy <= run.initialEnergy * 6e-9 { return set(run.to) }
       value = run.to + position
     }
+    self.run = run
   }
 
   static let easeOutQuad: @Sendable (Double) -> Double = { 1 - (1 - $0) * (1 - $0) }
   static let easeOutCubic: @Sendable (Double) -> Double = { 1 - pow(1 - $0, 3) }
   static let easeInOutQuad: @Sendable (Double) -> Double = { $0 < 0.5 ? 2 * $0 * $0 : 1 - pow(2 - 2 * $0, 2) / 2 }
   static let easeInOutCubic: @Sendable (Double) -> Double = { $0 < 0.5 ? 4 * pow($0, 3) : 1 - pow(2 - 2 * $0, 3) / 2 }
+}
+
+enum JamPlayerPage {
+  case cover, lyrics, queue
+}
+
+/// Player.ios.tsx moves the cover for 360 ms, but crossfades the two pages in
+/// 210 ms. Sample both on the same frame, including when a tap reverses a fade.
+struct JamPlayerPanels {
+  private(set) var detail = JamMotionValue(0)
+  private(set) var queue = JamMotionValue(0)
+  private(set) var lyricsOpacity = JamMotionValue(0)
+  private(set) var queueOpacity = JamMotionValue(0)
+  private(set) var transportOpacity = JamMotionValue(1)
+
+  var moving: Bool { detail.moving || queue.moving || lyricsOpacity.moving || queueOpacity.moving || transportOpacity.moving }
+
+  mutating func showTransport(_ show: Bool, animated: Bool) {
+    transportOpacity.move(to: show ? 1 : 0, .transport, animated: animated)
+  }
+
+  mutating func show(_ page: JamPlayerPage, docked: Bool, animated: Bool) {
+    detail.move(to: !docked && page != .cover ? 1 : 0, .mode, animated: animated)
+    queue.move(to: !docked && page == .queue ? 1 : 0, .mode, animated: animated)
+    lyricsOpacity.move(to: page == .lyrics ? 1 : 0, .panel, animated: animated)
+    queueOpacity.move(to: page == .queue ? 1 : 0, .panel, animated: animated)
+  }
+
+  mutating func step(to now: Double, frame: Double) {
+    detail.step(to: now, frame: frame)
+    queue.step(to: now, frame: frame)
+    lyricsOpacity.step(to: now, frame: frame)
+    queueOpacity.step(to: now, frame: frame)
+    transportOpacity.step(to: now, frame: frame)
+  }
 }
 
 func jamRamp(_ value: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat {
@@ -158,6 +221,11 @@ struct JamPlayerStage: Equatable {
 
   var docked: Bool { pane > 0 }
 
+  /// The next cover begins at the pane's leading edge when the queue or lyrics are docked.
+  func stripWidth(paneOpen: Bool) -> CGFloat {
+    docked && paneOpen ? leading + width - pane : window.width
+  }
+
   func size(pane progress: CGFloat) -> CGFloat {
     artwork + (besidePane - artwork) * (docked ? progress : 0)
   }
@@ -196,6 +264,9 @@ struct JamPlayerPose: Equatable {
   /// From the artwork page (0) to the compact header of Lyrics and Queue (1).
   var detail: CGFloat = 0
   var queue: CGFloat = 0
+  var lyricsOpacity = 0.0
+  var queueOpacity = 0.0
+  var transportOpacity = 1.0
   var pane: CGFloat = 0
   var pause: CGFloat = 1
   /// How far the queue has scrolled its current song from the compact header.

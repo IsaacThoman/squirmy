@@ -4,7 +4,7 @@ import { useDownloadMenu } from '@/offline/use-download-menu'
 import { MemberAvatar } from '@/components/player/ListenTogether'
 import type { AlbumDisc, PlaybackContext, TrackSummary } from '@squirmy/contracts'
 import { ArrowDownFromLine, Clock3, Disc3, Music2, Pause, Play } from 'lucide-react'
-import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react'
+import { Fragment, memo, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { useScrollContainer } from '@/components/layout/scroll-context'
 import { ExplicitBadge, Spinner } from '@/components/ui/feedback'
@@ -495,14 +495,22 @@ function ListHeader({ variant, dated, continuable, className }: { variant: Track
   )
 }
 
-export function DiscHeader({ disc, title }: { disc: number; title: string | null }) {
+export function DiscHeader({ disc, title, style }: { disc: number; title: string | null; style?: CSSProperties }) {
   return (
-    <li className="flex h-10 items-end gap-3 px-2 pb-2 text-xs font-medium text-muted-foreground first:h-8">
+    <li style={style} className="flex h-10 items-end gap-3 px-2 pb-2 text-xs font-medium text-muted-foreground first:h-8">
       <span className="flex w-8 justify-center"><Disc3 aria-hidden className="size-3.5" /></span>
       <span>Disc {disc}{title && <span className="font-normal"> · {title}</span>}</span>
     </li>
   )
 }
+
+/** Lists larger than this auto-virtualize so box sets and large wantlists mount in constant time. */
+const AUTO_VIRTUALIZE_AT = 80
+
+type FlatTrackEntry =
+  | { kind: 'disc'; key: string; disc: number; title: string | null }
+  | { kind: 'work'; key: string; title: string }
+  | { kind: 'track'; key: string; track: TrackSummary; index: number; number?: number; movementName?: string }
 
 type TrackListProps = SharedProps & {
   tracks: TrackSummary[]
@@ -537,7 +545,12 @@ function useSelectionKeys(tracks: TrackSummary[], getItemKey?: (index: number) =
   return useMemo(() => tracks.map((track, index) => getItemKey?.(index) ?? track.id), [tracks, getItemKey])
 }
 
-export function TrackList({ tracks, discs, addedAt, addedByNames, header = true, label, variant = 'album', isWanted, isCachePinned, onPlay, onMove, batch, ...rest }: TrackListProps) {
+export function TrackList(props: TrackListProps) {
+  if (props.tracks.length > AUTO_VIRTUALIZE_AT) return <AutoVirtualTrackList {...props} />
+  return <PlainTrackList {...props} />
+}
+
+function PlainTrackList({ tracks, discs, addedAt, addedByNames, header = true, label, variant = 'album', isWanted, isCachePinned, onPlay, onMove, batch, ...rest }: TrackListProps) {
   const reorderState = useReorder(tracks.length, onMove)
   const list = useRef<HTMLOListElement>(null)
   const keys = useSelectionKeys(tracks)
@@ -598,6 +611,139 @@ export function TrackList({ tracks, discs, addedAt, addedByNames, header = true,
               </Fragment>
             ))
             : rows(tracks, 0)}
+        </ol>
+      </div>
+      {selection.bar}
+    </div>,
+  )
+}
+
+/** Auto-virtualized `TrackList` for large albums (box sets), wantlists, and search song lists. */
+function AutoVirtualTrackList({ tracks, discs, addedAt, addedByNames, header = true, label, variant = 'album', isWanted, isCachePinned, onPlay, onMove, batch, ...rest }: TrackListProps) {
+  const scroller = useScrollContainer()
+  const list = useRef<HTMLOListElement>(null)
+  const reorderState = useReorder(tracks.length, onMove)
+  const keys = useSelectionKeys(tracks)
+  const selection = useTrackSelection({ tracks, keys, batch, list, onAlbumPage: variant === 'album' })
+  const [focused, setFocused] = useState<number>()
+  const [dragged, setDragged] = useState<number>()
+  const [menuRow, setMenuRow] = useState<number>()
+  const rowHeight = TRACK_ROW_HEIGHT[useDensity()]
+
+  const { entries, trackToEntry } = useMemo(() => {
+    const built: FlatTrackEntry[] = []
+    const toEntry = new Int32Array(tracks.length)
+    const showDiscs = Boolean(discs && discs.length > 1)
+    const workCounts = new Map<string, number>()
+    if (variant === 'album') {
+      for (const track of tracks) {
+        if (track.works?.length !== 1) continue
+        const id = track.works[0]!.id
+        workCounts.set(id, (workCounts.get(id) ?? 0) + 1)
+      }
+    }
+    const pushRows = (items: TrackSummary[], start: number) => {
+      for (let i = 0; i < items.length; i += 1) {
+        const track = items[i]!
+        const work = variant === 'album' && track.works?.length === 1 ? track.works[0] : undefined
+        const grouped = work && (workCounts.get(work.id) ?? 0) > 1 ? work : undefined
+        const previous = items[i - 1]?.works
+        const heading = grouped && !(previous?.length === 1 && previous[0]?.id === grouped.id)
+        if (heading) built.push({ kind: 'work', key: `work-${grouped.id}-${start + i}`, title: grouped.title })
+        const trackIndex = start + i
+        toEntry[trackIndex] = built.length
+        built.push({
+          kind: 'track',
+          key: `${track.id}-${trackIndex}`,
+          track,
+          index: trackIndex,
+          number: variant === 'album' ? grouped?.movementNumber ?? track.position ?? trackIndex + 1 : undefined,
+          movementName: grouped?.movementName,
+        })
+      }
+    }
+    if (showDiscs && discs) {
+      let start = 0
+      for (const disc of discs) {
+        built.push({ kind: 'disc', key: `disc-${disc.disc}`, disc: disc.disc, title: disc.title })
+        pushRows(disc.tracks, start)
+        start += disc.tracks.length
+      }
+    } else {
+      pushRows(tracks, 0)
+    }
+    return { entries: built, trackToEntry: toEntry }
+  }, [tracks, discs, variant])
+
+  const getItemKey = useCallback((index: number) => entries[index]!.key, [entries])
+  const onFocusTrack = useCallback((trackIndex: number) => setFocused(trackToEntry[trackIndex]), [trackToEntry])
+  const onDragTrack = useCallback((trackIndex: number | undefined) => setDragged(trackIndex === undefined ? undefined : trackToEntry[trackIndex]), [trackToEntry])
+  const onMenuTrack = useCallback((trackIndex: number | undefined) => setMenuRow(trackIndex === undefined ? undefined : trackToEntry[trackIndex]), [trackToEntry])
+  const virtualizer = useVirtualRows({
+    list,
+    scroller,
+    count: entries.length,
+    rowHeight,
+    focused,
+    pinned: dragged ?? menuRow,
+    getItemKey,
+  })
+  const items = virtualizer.getVirtualItems()
+
+  return selection.provide(
+    <div className="px-2">
+      <div className="@container">
+        {header && <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} className="-mx-2" />}
+        <ol
+          ref={list}
+          aria-label={label}
+          className="relative -mx-2"
+          style={{ height: virtualizer.getTotalSize() }}
+          onKeyDown={selection.onListKeyDown}
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
+          }}
+        >
+          {items.map(item => {
+            const entry = entries[item.index]!
+            const y = item.start - virtualizer.options.scrollMargin
+            if (entry.kind === 'disc') {
+              return <DiscHeader key={item.key} disc={entry.disc} title={entry.title} style={{ position: 'absolute', insetInline: 0, top: 0, height: rowHeight, transform: `translateY(${y}px)` }} />
+            }
+            if (entry.kind === 'work') {
+              return (
+                <li key={item.key} style={{ position: 'absolute', insetInline: 0, top: 0, height: rowHeight, transform: `translateY(${y}px)` }} className="flex items-end gap-3 px-2 pb-2 text-sm font-medium text-muted-foreground">
+                  <span className="flex w-8 shrink-0 justify-center"><Music2 aria-hidden className="size-3.5" /></span>
+                  <h3 className="truncate">{entry.title}</h3>
+                </li>
+              )
+            }
+            return (
+              <VirtualTrackRow
+                key={item.key}
+                track={entry.track}
+                index={entry.index}
+                selectionKey={keys[entry.index]}
+                number={entry.number}
+                movementName={entry.movementName}
+                y={y}
+                variant={variant}
+                addedAt={addedAt?.[entry.index]}
+                addedByName={addedByNames?.[entry.index]}
+                wanted={isWanted?.(entry.track)}
+                cachePinned={isCachePinned?.(entry.track)}
+                onPlayAt={onPlay}
+                reorder={reorderState?.reorder}
+                dropSide={reorderState?.target?.index === entry.index ? reorderState.target.side : undefined}
+                setSize={tracks.length}
+                onFocusRow={onFocusTrack}
+                onDragRow={onDragTrack}
+                onMenuRow={onMenuTrack}
+                contained={false}
+                {...rest}
+              />
+            )
+          })}
         </ol>
       </div>
       {selection.bar}

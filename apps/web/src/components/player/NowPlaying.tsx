@@ -1,5 +1,5 @@
 import { useDesktop } from '@/desktop/context'
-import { isDesktopRuntime } from '@/lib/desktop'
+import { desktopOs, isDesktopRuntime } from '@/lib/desktop'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import { ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
@@ -18,7 +18,7 @@ import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { useLibraryCommands } from '@/player/library-context'
-import { nowPlayingOutput, usePlayer } from '@/player/player-context'
+import { nowPlayingOutput, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
 import { AmbientArtwork } from './AmbientArtwork'
@@ -231,6 +231,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   )
 
   return (
+    <PlaybackVisibilityContext value={open}>
     <div
       ref={root} tabIndex={leanBack ? -1 : undefined} aria-label={leanBack ? 'Full screen player' : undefined}
       data-lean-back={leanBack ? '' : undefined} data-idle={idle || undefined}
@@ -257,6 +258,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         onBlurCapture={() => { if (isDesktopRuntime()) setKeyboardFocus(false) }}
         className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5"
       >
+        {desktopOs() === 'win32' && <div aria-hidden className="desktop-drag pointer-events-none absolute inset-y-0 left-0 right-(--desktop-right) max-md:hidden" />}
         <DialogPrimitive.Close asChild>
           <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
         </DialogPrimitive.Close>
@@ -318,5 +320,6 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       {codeId && <GuestCode key={codeId} id={codeId} artwork={artwork} />}
       <TrackInfoDialog player={player} open={info} onOpenChange={setInfo} />
     </div>
+    </PlaybackVisibilityContext>
   )
 }

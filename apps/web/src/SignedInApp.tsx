@@ -14,7 +14,13 @@ import { AppRoutes } from './App'
 export async function createSignedInApp() {
   void claimTabDevice()
   const queryClient = createQueryClient()
-  const services = await createServices(() => io({ path: '/socket.io', withCredentials: true, autoConnect: false }))
+  const services = await createServices(() => io({
+    path: '/socket.io',
+    withCredentials: true,
+    transports: ['websocket', 'polling'],
+    tryAllTransports: true,
+    autoConnect: false,
+  }))
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
     void queryClient.prefetchQuery(setupStatusQuery(services.api))
     void queryClient.prefetchQuery(meQuery(services.api, queryClient))

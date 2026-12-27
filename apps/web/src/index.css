@@ -372,6 +372,33 @@ html[data-desktop="true"] .dialog-centered {
   max-height: min(34rem, calc(100dvh - var(--palette-top) - 1rem));
 }
 html[data-desktop="true"] :is([data-desktop-titlebar], .desktop-drag) { user-select: none; }
-html[data-desktop="true"] [data-caption-underlay] {
-  background: linear-gradient(to right, transparent, var(--background) 32px);
+/* In a wide Windows window the page and Now Playing start at the top too, beside the caption
+   buttons: controls keep out of that corner, and what scrolls through it fades away. */
+@media (width >= 768px) {
+  html[data-desktop-os="win32"][data-desktop-window="main"]:not([data-desktop-fullscreen="true"]) {
+    & .now-playing-slide { padding-top: env(safe-area-inset-top); }
+    & .now-playing-toolbar { padding-right: calc(var(--desktop-right) + 12px); }
+    & [data-titlebar-header] {
+      & [data-page-header].sticky { padding-right: calc(var(--desktop-right) + 12px); }
+      /* A page without a visible header starts level with the bottom of the buttons. */
+      & [data-page-title-only] { height: 14px; }
+      /* A large title's action sits just below the buttons, still at the page's edge. */
+      & [data-page-header]:not(.sticky) > :not(h1) { position: relative; top: 12px; }
+      @variant short-landscape {
+        & [data-collection-actions] { right: calc(var(--desktop-right) + 8px); }
+      }
+      /* A sticky header covers what scrolls under it, and a mask here would undo its blur. */
+      & main:not(:has([data-page-header].sticky)) {
+        mask-image:
+          linear-gradient(to bottom, transparent 32px, black 44px),
+          linear-gradient(to left, transparent var(--desktop-right), black calc(var(--desktop-right) + 8px));
+      }
+      & main {
+        /* The standard properties cannot start the track below the buttons. */
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+        &::-webkit-scrollbar-track { margin-top: var(--desktop-top); }
+      }
+    }
+  }
 }

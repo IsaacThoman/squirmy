@@ -1,7 +1,7 @@
 import { availableLyricAlternates, LYRIC_GAP, shownLyricAlternates } from '@squirmy/client-core'
 import type { Lyrics, LyricWord } from '@squirmy/contracts'
 import { MessageSquareQuote } from 'lucide-react'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
 import { Button } from '@/components/ui/button'
 import { LoadError } from '@/components/ui/query-state'
@@ -65,10 +65,31 @@ function SungWords({ words, visible }: { words: readonly LyricWord[]; visible: b
  * only once the server said so: while they load the pane shows lines to come, and a failure offers
  * a retry, since the song may well have lyrics.
  */
-export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry, visible = true }: LyricsPaneProps) {
+export const LyricsPane = memo(function LyricsPane(props: LyricsPaneProps) {
+  // Only subscribe to `PlayerContext` while lyrics are missing and status/retry must fall back to it;
+  // once lyrics or explicit status are supplied, player updates (e.g. volume drags) skip this subtree.
+  if (!props.lyrics && (props.status === undefined || (props.status === 'failed' && props.onRetry === undefined))) {
+    return <PlayerLyricsFallback {...props} />
+  }
+  return (
+    <LyricsPaneContent
+      lyrics={props.lyrics}
+      onSeek={props.onSeek}
+      status={props.status ?? (props.lyrics ? 'ready' : 'none')}
+      onRetry={props.onRetry}
+      visible={props.visible}
+    />
+  )
+})
+
+function PlayerLyricsFallback({ lyrics, onSeek, status: given, onRetry: givenRetry, visible }: LyricsPaneProps) {
   const player = useContext(PlayerContext)
   const status = given ?? player?.state.lyricsStatus ?? (lyrics ? 'ready' : 'none')
   const onRetry = givenRetry ?? player?.state.retryLyrics
+  return <LyricsPaneContent lyrics={lyrics} onSeek={onSeek} status={status} onRetry={onRetry} visible={visible} />
+}
+
+function LyricsPaneContent({ lyrics, onSeek, status, onRetry, visible = true }: Omit<LyricsPaneProps, 'status'> & { status: LyricsStatus }) {
   const lines = useMemo(() => syncedLines(lyrics), [lyrics])
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines])
   const [shown, setShown] = useState({ translation: true, romanized: false })

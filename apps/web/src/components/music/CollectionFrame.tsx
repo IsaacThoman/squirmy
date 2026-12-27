@@ -21,7 +21,7 @@ export function CollectionFrame({ art, actions, children, className, style }: {
         <div className="contents min-w-0 max-w-full wrap-anywhere md:flex md:flex-col md:items-start md:gap-1.5">
           {children}
           {/* On a touch screen the 44 px targets of the 40 px buttons keep a gap between them. */}
-          {actions && <div className="flex items-center gap-1 pointer-coarse:gap-2 max-md:absolute max-md:right-2 max-md:top-1 md:-ml-2 md:mt-3 short-landscape:absolute short-landscape:top-1 short-landscape:right-2 short-landscape:m-0!">{actions}</div>}
+          {actions && <div data-collection-actions="" className="flex items-center gap-1 pointer-coarse:gap-2 max-md:absolute max-md:right-2 max-md:top-1 md:-ml-2 md:mt-3 short-landscape:absolute short-landscape:top-1 short-landscape:right-2 short-landscape:m-0!">{actions}</div>}
         </div>
       </div>
     </header>

@@ -7,6 +7,7 @@ private struct JamArtworkAPIKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+  @Entry var jamBackdropEdge: Color? = nil
   /// Collection pages include the tab bar and mini-player in their bottom safe area.
   @Entry var jamArtworkBottomInset: CGFloat? = nil
 
@@ -39,7 +40,11 @@ private final class JamDecodedCovers: @unchecked Sendable {
 actor JamArtworkLoader {
   static let shared = JamArtworkLoader()
   private nonisolated let memory = JamDecodedCovers()
-  private var inFlight: [String: Task<UIImage?, Never>] = [:]
+  private struct Load {
+    let task: Task<UIImage?, Never>
+    var readers: Set<UUID>
+  }
+  private var inFlight: [String: Load] = [:]
 
   nonisolated static func key(origin: URL, artworkId: String, size: Int) -> String {
     "\(origin.absoluteString):\(artworkId):\(size)"
@@ -50,18 +55,36 @@ actor JamArtworkLoader {
   }
 
   func image(artworkId: String, size: Int, api: JamAPI) async -> UIImage? {
+    guard !Task.isCancelled else { return nil }
     let key = Self.key(origin: api.invitation.origin, artworkId: artworkId, size: size)
     if let hit = memory.image(for: key) { return hit }
-    if let existing = inFlight[key] { return await existing.value }
-    let memory = self.memory
-    let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
-      guard let data = try? await api.artwork(artworkId, size: size) else { return nil }
-      return Self.decode(data, maxPixels: size, key: key, into: memory)
+    let reader = UUID()
+    let task: Task<UIImage?, Never>
+    if let existing = inFlight[key]?.task {
+      task = existing
+      inFlight[key]?.readers.insert(reader)
+    } else {
+      let memory = self.memory
+      task = Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled, let data = try? await api.artwork(artworkId, size: size),
+              !Task.isCancelled else { return nil }
+        return Self.decode(data, maxPixels: size, key: key, into: memory)
+      }
+      inFlight[key] = Load(task: task, readers: [reader])
     }
-    inFlight[key] = task
-    let decoded = await task.value
-    inFlight[key] = nil
-    return decoded
+    defer { release(reader, for: key) }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      Task { await self.release(reader, for: key) }
+    }
+  }
+
+  /// A fling can cancel a prefetch while a visible row or the player still
+  /// needs the same image. Only the last reader can stop the HTTP request.
+  private func release(_ reader: UUID, for key: String) {
+    guard inFlight[key]?.readers.remove(reader) != nil, inFlight[key]?.readers.isEmpty == true else { return }
+    inFlight.removeValue(forKey: key)?.task.cancel()
   }
 
   private nonisolated static func decode(_ data: Data, maxPixels: Int, key: String, into memory: JamDecodedCovers) -> UIImage? {
@@ -83,11 +106,7 @@ extension Color {
     self.init(red: rgb.red, green: rgb.green, blue: rgb.blue)
   }
 
-  static let jamAccent = Color(uiColor: UIColor { appearance in
-    appearance.userInterfaceStyle == .dark
-      ? UIColor(red: 139/255, green: 116/255, blue: 242/255, alpha: 1)
-      : UIColor(red: 91/255, green: 67/255, blue: 158/255, alpha: 1)
-  })
+  static let jamAccent = jamColor(light: 0x5B439E, dark: 0x8B74F2, high: (0x46308A, 0xA291FF))
 }
 
 /// The full app's image pipeline knows the signed-in account. The guest uses only
@@ -106,7 +125,7 @@ struct JamCover: View {
       artwork.map { JamArtworkLoader.key(origin: api.invitation.origin, artworkId: $0.id, size: size) }
     }
     let image = key.flatMap { key in
-      JamArtworkLoader.shared.memoryImage(for: key) ?? (loaded?.0 == key ? loaded?.1 : nil)
+      loaded?.0 == key ? loaded?.1 : JamArtworkLoader.shared.memoryImage(for: key)
     }
     let placeholder = Color.jamMuted.opacity(0.11)
     (artwork?.color.flatMap(RGB.init(hex:)).map(Color.init) ?? placeholder)
@@ -123,22 +142,35 @@ struct JamCover: View {
       .clipShape(RoundedRectangle(cornerRadius: artist ? 600 : radius, style: .continuous))
       .accessibilityHidden(true)
       .task(id: key) {
-        guard let api, let artwork, let key else { return }
-        if JamArtworkLoader.shared.memoryImage(for: key) != nil { return }
+        guard let api, let artwork, let key, loaded?.0 != key else { return }
+        // Another view can finish a request between layout and this task.
+        // Retain the full rendition while visible, even if scrolling evicts
+        // its cache entry. Otherwise the player can get stuck on a thumbnail.
+        if let image = image ?? JamArtworkLoader.shared.memoryImage(for: key) {
+          loaded = (key, image)
+          return
+        }
         guard let decoded = await JamArtworkLoader.shared.image(artworkId: artwork.id, size: size, api: api),
               !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { loaded = (key, decoded) }
+        // Crossfading two renditions of the same picture lets the backing
+        // color show through halfway. Swap resolution without dimming the art.
+        if preview != nil {
+          loaded = (key, decoded)
+        } else {
+          withAnimation(.easeInOut(duration: 0.25)) { loaded = (key, decoded) }
+        }
       }
   }
 }
 
 extension Color {
   static let jamText = jamColor(light: 0x211B2D, dark: 0xF5F2FF)
-  static let jamMuted = jamColor(light: 0x625A70, dark: 0xA9A2B4)
+  static let jamMuted = jamColor(light: 0x625A70, dark: 0xA9A2B4, high: (0x433C4F, 0xD2CCDC))
 
-  private static func jamColor(light: Int, dark: Int) -> Color {
+  private static func jamColor(light: Int, dark: Int, high: (light: Int, dark: Int)? = nil) -> Color {
     Color(uiColor: UIColor { appearance in
-      let hex = appearance.userInterfaceStyle == .dark ? dark : light
+      let contrast = appearance.accessibilityContrast == .high ? high : nil
+      let hex = appearance.userInterfaceStyle == .dark ? (contrast?.dark ?? dark) : (contrast?.light ?? light)
       return UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                      blue: CGFloat(hex & 255) / 255, alpha: 1)
     })
@@ -149,28 +181,44 @@ extension Color {
 /// Decode once per cover. Clock ticks and volume changes do no image work.
 struct JamBackdrop: View {
   let artwork: Artwork?
+  var onEdge: ((Color) -> Void)?
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var image: CGImage?
+  @State private var picture: Picture?
+
+  // ThumbHashes are safe, tiny local images. Keep them across pushes and
+  // player transitions, separate from the large decoded covers.
+  private final class Picture: Sendable {
+    let image: CGImage
+    let top: RGB
+    init(_ image: CGImage, top: RGB) { self.image = image; self.top = top }
+  }
+
+  private static let cache: NSCache<NSString, Picture> = {
+    let cache = NSCache<NSString, Picture>()
+    cache.countLimit = 64
+    return cache
+  }()
 
   private struct Key: Hashable {
     let hash: String?
     let dark: Bool
+    let color: String?
   }
 
   var body: some View {
     let appearance: BackdropAppearance = scheme == .dark ? .dark : .light
     let color = artwork?.color.flatMap(RGB.init(hex:)) ?? RGB(0x3f, 0x48, 0x54)
     let flat = Color(backdropPixel(color, appearance, vibrant: false))
-    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark)
+    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark, color: artwork?.color)
     flat
       .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: color)
       .overlay {
-        if let image, !reduceTransparency {
-          Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill()
-            .id(key).transition(.opacity)
+        if let picture, !reduceTransparency {
+          Image(decorative: picture.image, scale: 1).resizable().interpolation(.high).scaledToFill()
+            .id(ObjectIdentifier(picture)).transition(.opacity)
         }
       }
       .clipped()
@@ -183,29 +231,58 @@ struct JamBackdrop: View {
       .allowsHitTesting(false)
       .accessibilityHidden(true)
       .task(id: key) {
-        let next: CGImage?
-        if let hash = key.hash {
-          next = await Task.detached(priority: .userInitiated) {
-            Self.decode(hash, appearance)
-          }.value
-        } else {
-          next = nil
+        guard let hash = key.hash else {
+          picture = nil
+          onEdge?(flat)
+          return
         }
+        let id = (key.dark ? "d" + hash : "l" + hash) as NSString
+        if let hit = Self.cache.object(forKey: id) {
+          picture = hit
+          onEdge?(Color(hit.top))
+          return
+        }
+        let next = await Task.detached(priority: .userInitiated) { Self.decode(hash, appearance) }.value
+        if let next { Self.cache.setObject(next, forKey: id) }
         guard !Task.isCancelled else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { image = next }
+        onEdge?(next.map { Color($0.top) } ?? flat)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { picture = next }
       }
   }
 
-  private nonisolated static func decode(_ hash: String, _ appearance: BackdropAppearance) -> CGImage? {
+  private nonisolated static func decode(_ hash: String, _ appearance: BackdropAppearance) -> Picture? {
     guard var pixels = ThumbHash.decode(base64: hash) else { return nil }
     backdropPixels(&pixels, appearance, vibrant: false)
     guard let data = CGDataProvider(data: Data(pixels.pixels) as CFData),
           let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-    return CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32,
+    guard let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32,
                    bytesPerRow: pixels.width * 4, space: space,
                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                   provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                   provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+    return Picture(image, top: Backdrop(image: pixels, rows: 2, columns: 2).top)
   }
+}
+
+/// The cover can live in a hosting controller inside a scrolling native list.
+/// Read its window coordinates once, on tap, without observing every scroll.
+private struct JamArtworkSource: UIViewRepresentable {
+  @MainActor final class Anchor {
+    weak var view: UIView?
+    var frame: CGRect? {
+      guard let view, let window = view.window else { return nil }
+      let frame = view.convert(view.bounds, to: window)
+      return frame.isEmpty ? nil : frame
+    }
+  }
+
+  let anchor: Anchor
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    anchor.view = view
+    return view
+  }
+  func updateUIView(_ view: UIView, context: Context) {}
 }
 
 struct CoverButton<Content: View>: View {
@@ -213,10 +290,13 @@ struct CoverButton<Content: View>: View {
   let title: String
   var credit: String? = nil
   var artworks: [Artwork] = []
+  var radius: CGFloat = 8
   @ViewBuilder let content: () -> Content
   @Environment(\.jamArtworkBottomInset) private var bottom
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Namespace private var source
+  @State private var anchor = JamArtworkSource.Anchor()
+  @State private var origin: CGRect?
+  @State private var hidden = false
   @State private var presenting = false
 
   var body: some View {
@@ -226,33 +306,35 @@ struct CoverButton<Content: View>: View {
     } else {
       Button {
         UISelectionFeedbackGenerator().selectionChanged()
+        origin = reduceMotion ? nil : anchor.frame
         present(true)
-      } label: { content().contentShape(Rectangle()) }
+      } label: {
+        content().opacity(hidden ? 0 : 1).contentShape(Rectangle())
+          .background(JamArtworkSource(anchor: anchor))
+      }
       .buttonStyle(.plain)
       .accessibilityLabel("Artwork for \(title)")
       .accessibilityHint("Shows the artwork larger")
       .accessibilityAddTraits(.isImage)
-      .matchedTransitionSource(id: "cover", in: source)
       .fullScreenCover(isPresented: $presenting) {
-        let viewer = JamArtworkViewer(covers: covers, title: title, credit: credit, bottom: bottom ?? 0) {
-          present(false)
-        }
-        .environment(\.jamArtworkPage, true)
-        .interactiveDismissDisabled()
-        .presentationBackground(.clear)
-        if reduceMotion {
-          viewer
-        } else {
-          viewer.navigationTransition(.zoom(sourceID: "cover", in: source))
-        }
+        JamArtworkViewer(covers: covers, title: title, credit: credit, bottom: bottom ?? 0,
+                         origin: origin, radius: radius, dismiss: { present(false) })
+          .environment(\.jamArtworkPage, true)
+          .interactiveDismissDisabled()
+          .presentationBackground(.clear)
+          .onAppear { hidden = true }
+          .onDisappear { hidden = false }
       }
     }
   }
 
   private func present(_ show: Bool) {
     var transaction = Transaction()
-    transaction.disablesAnimations = reduceMotion
-    withTransaction(transaction) { presenting = show }
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      if !show { hidden = false }
+      presenting = show
+    }
   }
 }
 
@@ -289,19 +371,126 @@ private struct JamViewedArtwork: View {
   }
 }
 
+/// The gesture recognizer and the display link share the currently drawn
+/// transform, so pinching during a double tap catches the picture in flight.
+@MainActor @Observable private final class JamArtworkMotion: JamFrames {
+  private(set) var pose = JamArtworkPose()
+  private(set) var closing = false
+  private(set) var aside = 1.0
+  @ObservationIgnored private var progress = JamMotionValue(0)
+  @ObservationIgnored private var zoom = JamMotionValue(0)
+  @ObservationIgnored private var pull = JamMotionValue(0)
+  @ObservationIgnored private var controls = JamMotionValue(1)
+  @ObservationIgnored private var from = JamArtworkTransform.fit
+  @ObservationIgnored private var to = JamArtworkTransform.fit
+  @ObservationIgnored private var ended: (() -> Void)?
+  @ObservationIgnored var reduceMotion = false
+
+  private static let opening = UnitCurve.bezier(startControlPoint: .init(x: 0.2, y: 0.9), endControlPoint: .init(x: 0.25, y: 1))
+  private static let closingCurve = UnitCurve.bezier(startControlPoint: .init(x: 0.3, y: 0), endControlPoint: .init(x: 0.2, y: 1))
+  private static let openMotion = timing(0.34, opening)
+  private static let closeMotion = timing(0.26, closingCurve)
+  private static let zoomMotion = timing(0.24, opening)
+  private static let fade = JamMotionValue.Curve.timing(duration: 0.16, ease: JamMotionValue.easeInOutQuad)
+
+  private static func timing(_ duration: Double, _ curve: UnitCurve) -> JamMotionValue.Curve {
+    .timing(duration: duration) { curve.value(at: $0) }
+  }
+
+  func open() {
+    if reduceMotion {
+      progress.set(1)
+      pose.progress = 1
+      return
+    }
+    progress.animate(to: 1, Self.openMotion)
+    run()
+  }
+
+  func close(_ completion: @escaping () -> Void) {
+    guard !closing else { return }
+    closing = true
+    if reduceMotion { return completion() }
+    ended = completion
+    controls.set(aside)
+    controls.animate(to: 0, Self.fade)
+    progress.animate(to: 0, Self.closeMotion)
+    settle(.fit, Self.closeMotion)
+  }
+
+  func grab() {
+    zoom.set(0)
+    from = pose.transform
+    pull.set(pose.pull)
+  }
+
+  func move(_ transform: JamArtworkTransform) {
+    guard !closing else { return }
+    from = transform
+    pose.transform = transform
+    aside = pose.aside
+  }
+
+  func drag(_ distance: CGFloat) {
+    guard !closing else { return }
+    pull.set(distance)
+    pose.pull = distance
+  }
+
+  func releasePull() {
+    pull.move(to: 0, Self.zoomMotion, animated: !reduceMotion)
+    if reduceMotion { pose.pull = 0 }
+    if pull.moving { run() }
+  }
+
+  func settle(_ target: JamArtworkTransform) {
+    guard !closing else { return }
+    if reduceMotion {
+      grab()
+      move(target)
+      drag(0)
+    } else {
+      settle(target, Self.zoomMotion)
+    }
+  }
+
+  private func settle(_ target: JamArtworkTransform, _ curve: JamMotionValue.Curve) {
+    grab()
+    to = target
+    if from != to { zoom.animate(to: 1, curve) }
+    pull.animate(to: 0, curve)
+    run()
+  }
+
+  override func frame(_ now: Double, interval: Double) -> Bool {
+    progress.step(to: now, frame: interval)
+    zoom.step(to: now, frame: interval)
+    pull.step(to: now, frame: interval)
+    controls.step(to: now, frame: interval)
+    pose = JamArtworkPose(progress: progress.value, transform: from.interpolated(to: to, progress: zoom.value), pull: pull.value)
+    aside = closing ? controls.value : pose.aside
+    if closing && !progress.moving {
+      ended?()
+      ended = nil
+      return false
+    }
+    return progress.moving || zoom.moving || pull.moving || controls.moving
+  }
+}
+
 private struct JamArtworkViewer: View {
   let covers: [Artwork]
   let title: String
   let credit: String?
   let bottom: CGFloat
+  let origin: CGRect?
+  let radius: CGFloat
   let dismiss: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var type
-  @State private var transform = JamArtworkTransform.fit
-  @State private var pull: CGFloat = 0
-  @State private var shown = false
-  @State private var closing = false
+  @State private var motion = JamArtworkMotion()
+  @State private var resized = false
   private var ink = CatalogInk()
 
   var body: some View {
@@ -310,40 +499,46 @@ private struct JamArtworkViewer: View {
         let insets = safe.safeAreaInsets
         let layout = JamArtworkLayout(size: window.size, top: insets.top, bottom: max(bottom, insets.bottom))
         viewer(layout.frame, in: window.size, insets: insets)
-          .onChange(of: window.size) { transform = .fit; pull = 0 }
+          .onChange(of: window.size) {
+            resized = true
+            motion.grab()
+            motion.move(.fit)
+            motion.drag(0)
+          }
       }
       .ignoresSafeArea()
     }
     .accessibilityAction(.escape, close)
-    .onAppear {
-      withAnimation(.easeOut(duration: reduceMotion ? 0.16 : 0.24)) { shown = true }
-    }
+    .onAppear { motion.reduceMotion = reduceMotion; motion.open() }
+    .onChange(of: reduceMotion) { motion.reduceMotion = reduceMotion }
   }
 
   private func viewer(_ frame: CGRect, in size: CGSize, insets: EdgeInsets) -> some View {
-    let scale = transform.scale
-    let away = max(pull, hypot(transform.x, transform.y))
-    let chrome = shown ? max(0, min(1 - away / 36, 1 - (scale - 1) / 0.1)) : 0
+    let pose = motion.pose
+    let start = reduceMotion || resized ? nil : origin
+    let art = pose.picture(in: frame, from: start, radius: radius)
+    let scale = art.size / frame.width
+    let chrome = pose.chrome * motion.aside
     return ZStack(alignment: .top) {
       JamBackdrop(artwork: covers.first)
-        .opacity(shown ? 1 - 0.65 * min(1, pull / 320) : 0)
+        .opacity(pose.backdrop)
       JamViewedArtwork(covers: covers, side: frame.width)
         .frame(width: frame.width, height: frame.height)
-        .clipShape(RoundedRectangle(cornerRadius: 12 / scale))
+        .clipShape(RoundedRectangle(cornerRadius: art.radius / scale))
         .scaleEffect(scale)
-        .position(x: frame.midX + transform.x, y: frame.midY + transform.y + pull)
-        .opacity(reduceMotion && !shown ? 0 : 1)
+        .position(x: art.x + art.size / 2, y: art.y + art.size / 2)
+        .opacity(start == nil ? pose.progress : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Artwork for \(title)")
         .accessibilityAddTraits(.isImage)
-        .accessibilityAction(named: transform.zoomed ? "Zoom Out" : "Zoom In") {
+        .accessibilityAction(named: pose.transform.zoomed ? "Zoom Out" : "Zoom In") {
           let center = CGPoint(x: frame.midX, y: frame.midY)
-          transform = transform.doubleTap(at: center, in: frame)
+          motion.settle(pose.transform.doubleTap(at: center, in: frame))
         }
         .accessibilityAction(named: "Close", close)
       caption.padding(.horizontal, 22).offset(y: frame.maxY + 18)
         .opacity(chrome)
-      JamArtworkInput(frame: frame, transform: $transform, pull: $pull, reduceMotion: reduceMotion, close: close)
+      JamArtworkInput(frame: frame, motion: motion, close: close)
         .frame(width: size.width, height: size.height)
         .accessibilityHidden(true)
       Button(action: close) {
@@ -361,7 +556,7 @@ private struct JamArtworkViewer: View {
     .frame(width: size.width, height: size.height)
     .foregroundStyle(ink.text)
     .tint(ink.text)
-    .allowsHitTesting(!closing)
+    .allowsHitTesting(!motion.closing)
   }
 
   private var caption: some View {
@@ -376,34 +571,15 @@ private struct JamArtworkViewer: View {
     .lineLimit(1)
   }
 
-  private func close() {
-    guard !closing else { return }
-    closing = true
-    if reduceMotion {
-      withAnimation(.easeOut(duration: 0.16)) { shown = false } completion: { dismiss() }
-    } else {
-      withAnimation(.timingCurve(0.3, 0, 0.2, 1, duration: 0.26)) {
-        shown = false
-        transform = .fit
-        pull = 0
-      }
-      dismiss()
-    }
-  }
+  private func close() { motion.close(dismiss) }
 }
 
 /// The viewer owns a single continuous gesture across one- and two-finger
 /// movement. The close button is above this surface and has its own target.
 private struct JamArtworkInput: UIViewRepresentable {
   let frame: CGRect
-  @Binding var transform: JamArtworkTransform
-  @Binding var pull: CGFloat
-  let reduceMotion: Bool
+  let motion: JamArtworkMotion
   let close: () -> Void
-
-  private var motion: Animation? {
-    reduceMotion ? nil : .timingCurve(0.2, 0.9, 0.25, 1, duration: 0.24)
-  }
 
   func makeCoordinator() -> Drag { Drag(self) }
 
@@ -444,9 +620,10 @@ private struct JamArtworkInput: UIViewRepresentable {
 
     @objc func tap(_ recognizer: UITapGestureRecognizer) {
       let point = recognizer.location(in: view)
+      let transform = input.motion.pose.transform
       if recognizer.numberOfTapsRequired == 2 {
-        withAnimation(input.motion) { input.transform = input.transform.doubleTap(at: point, in: input.frame) }
-      } else if !input.transform.zoomed && !input.frame.contains(point) {
+        input.motion.settle(transform.doubleTap(at: point, in: input.frame))
+      } else if !transform.zoomed && !input.frame.contains(point) {
         input.close()
       }
     }
@@ -454,27 +631,29 @@ private struct JamArtworkInput: UIViewRepresentable {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
       fingers.formUnion(touches)
       previous = contact
-      guard fingers.count >= 2 else { return }
+      guard fingers.count >= 2, !input.motion.closing else { return }
+      if state == .possible { input.motion.grab(); state = .began }
       if dismissal != nil {
         dismissal = nil
-        withAnimation(input.motion) { input.pull = 0 }
+        input.motion.releasePull()
       }
-      if state == .possible { state = .began }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-      guard let from = previous, let to = contact else { return }
+      guard let from = previous, let to = contact, !input.motion.closing else { return }
+      let pose = input.motion.pose
       if state == .possible {
         guard hypot(to.point.x - from.point.x, to.point.y - from.point.y) >= 6 else { return }
-        if input.transform.startsDismissal(from: from, to: to) {
-          dismissal = (from.point.y - input.pull, event.timestamp)
+        input.motion.grab()
+        if pose.transform.startsDismissal(from: from, to: to) {
+          dismissal = (from.point.y - pose.pull, event.timestamp)
         }
         state = .began
       }
       if let dismissal {
-        input.pull = max(0, to.point.y - dismissal.y)
+        input.motion.drag(max(0, to.point.y - dismissal.y))
       } else {
-        input.transform = input.transform.moving(from: from, to: to, in: input.frame)
+        input.motion.move(pose.transform.moving(from: from, to: to, in: input.frame))
       }
       previous = to
       state = .changed
@@ -485,7 +664,7 @@ private struct JamArtworkInput: UIViewRepresentable {
       previous = contact
       guard fingers.isEmpty else { return }
       guard state != .possible else { state = .failed; return }
-      if let dismissal, JamArtworkTransform.dismisses(distance: input.pull, elapsed: event.timestamp - dismissal.time) {
+      if let dismissal, JamArtworkTransform.dismisses(distance: input.motion.pose.pull, elapsed: event.timestamp - dismissal.time) {
         input.close()
       } else {
         settle()
@@ -499,10 +678,7 @@ private struct JamArtworkInput: UIViewRepresentable {
     }
 
     private func settle() {
-      withAnimation(input.motion) {
-        input.pull = 0
-        input.transform = input.transform.resting(in: input.frame)
-      }
+      input.motion.settle(input.motion.pose.transform.resting(in: input.frame))
     }
 
     override func reset() {

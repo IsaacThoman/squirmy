@@ -1,14 +1,12 @@
 import type { LibraryItemsQuery, LibraryQuery } from '@squirmy/contracts'
-import { z } from 'zod'
 import { ApiError } from '../api/unvalidated.js'
 import { pageOf } from './helpers.js'
 import { optional, read, type SubsonicApi } from './subsonic-api.js'
-import { albumSchema, artistSchema, list, songSchema, type Metadata, type Song } from './subsonic-metadata.js'
+import { albumListParser, artistIndexParser, songListParser, type Album, type Metadata, type Song } from './subsonic-metadata.js'
 
-const albums = z.object({ album: list(albumSchema) })
-const songs = z.object({ song: list(songSchema) })
-const artistIndex = z.object({ index: list(z.object({ artist: list(artistSchema) })) })
-type Album = z.output<typeof albumSchema>
+const albums = albumListParser
+const songs = songListParser
+const artistIndex = artistIndexParser
 type Query = Partial<LibraryQuery>
 
 // Reserve one record for lookahead within the protocol's 500-item limit.

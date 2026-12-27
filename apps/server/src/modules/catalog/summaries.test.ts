@@ -234,6 +234,13 @@ describe('summaries', () => {
     expect(artistList.map((artist) => [artist.name, artist.inLibrary])).toEqual([['Catalog Artist', false], ['Owned Artist', true]])
   })
 
+  it('falls back to the chosen album when an explicit album context no longer exists', async () => {
+    const user = await createUser()
+    const album = await createAlbum({ title: 'Real Album', owned: true, tracks: [{ title: 'Stay' }] })
+    const [summary] = await trackSummaries(user.id, [{ id: album.tracks[0]!.recordingId, albumId: newId() }])
+    expect(summary!.album).toMatchObject({ id: album.albumId, title: 'Real Album' })
+  })
+
   it('returns nothing for nothing', async () => {
     const user = await createUser()
     expect(await trackSummaries(user.id, [])).toEqual([])

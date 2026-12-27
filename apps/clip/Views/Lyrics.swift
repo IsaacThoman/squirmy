@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// Keep the current song's answer above the three panels. An incidental visit
@@ -6,22 +7,28 @@ private final class JamLyricSource: ObservableObject {
   // Use the requested ID. A merged recording may answer with a different, canonical one.
   @Published var track: String?
   @Published var lyrics: Lyrics?
-  @Published var failed = false
+  @Published var failure: Error?
   @Published var retry = 0
 }
 
 extension View {
-  func jamPrepareLyrics(entry: QueueEntry?, selected: Bool) -> some View {
-    modifier(JamLyricPreparation(track: entry?.trackId, selected: selected))
+  func jamPrepareLyrics(entry: QueueEntry?, selected: Bool, shown: Bool) -> some View {
+    modifier(JamLyricPreparation(track: entry?.trackId, selected: selected, shown: shown))
   }
 }
 
 private struct JamLyricPreparation: ViewModifier {
   let track: String?
   let selected: Bool
+  let shown: Bool
   @EnvironmentObject private var client: JamClient
   @StateObject private var source = JamLyricSource()
   @State private var requested: String?
+
+  private struct Preparation: Equatable {
+    let track: String?
+    let visible: Bool
+  }
 
   private struct Request: Equatable {
     let track: String?
@@ -29,32 +36,43 @@ private struct JamLyricPreparation: ViewModifier {
   }
 
   func body(content: Content) -> some View {
-    let request = Request(track: requested, retry: source.retry)
+    // Don't trigger a lookup from the mini-player. The host can also tell us
+    // there's nothing to warm. Opening Lyrics still checks for instrumentals.
+    let warm = shown && (selected || client.currentSummary?.hasLyrics != false)
+    let plan = Preparation(track: warm ? track : nil, visible: selected && shown)
+    let request = Request(track: plan.track == requested ? requested : nil, retry: source.retry)
     content
       .environmentObject(source)
-      .onChange(of: selected) {
-        if selected { requested = track }
-      }
-      .task(id: track) {
+      .task(id: plan) {
+        guard let track = plan.track, requested != track else { return }
         // FollowingLyrics skips intermediate songs during a quick run of skips.
-        if requested != nil && !selected && track != nil {
+        if requested != nil && !plan.visible {
           try? await Task.sleep(for: .milliseconds(350))
         }
         if !Task.isCancelled { requested = track }
       }
       .task(id: request) {
-        source.track = request.track
-        source.failed = false
-        source.lyrics = nil
         guard let track = request.track else { return }
+        if source.track == track, let answer = source.lyrics, answer.pending != true { return }
+        source.track = request.track
+        source.failure = nil
+        source.lyrics = nil
         do {
+          // As in followPendingDetail: a server that answers pending at once
+          // mustn't turn a hidden player into a tight polling loop.
+          let deadline = ContinuousClock.now + .seconds(120)
           repeat {
-            let result = try await client.api.lyrics(track, wait: source.lyrics != nil)
+            let started = ContinuousClock.now
+            let waiting = source.lyrics != nil
+            let result = try await client.api.lyrics(track, wait: waiting)
             try Task.checkCancellation()
             source.lyrics = result
-          } while source.lyrics?.pending == true
+            if result.pending != true { return }
+            if waiting { try await Task.sleep(until: started + .seconds(1), clock: .continuous) }
+          } while ContinuousClock.now < deadline
+          throw URLError(.timedOut)
         } catch {
-          if !Task.isCancelled { source.failed = true }
+          if !Task.isCancelled { source.failure = error }
         }
       }
   }
@@ -66,12 +84,13 @@ struct JamLyricMenu: View {
   var body: some View {
     Menu {
       ForEach(options.available, id: \.self) { field in
-        Toggle(field.rawValue, isOn: Binding(
-          get: { options.shown.contains(field) },
-          set: { shown in
-            if shown { options.shown.insert(field) } else { options.shown.remove(field) }
-          }
-        ))
+        Button {
+          options.shown.formSymmetricDifference([field])
+        } label: {
+          if options.shown.contains(field) { Label(field.rawValue, systemImage: "checkmark") }
+          else { Text(field.rawValue) }
+        }
+        .accessibilityAddTraits(options.shown.contains(field) ? [.isSelected] : [])
       }
     } label: {
       Image(systemName: "translate").font(.system(size: 20))
@@ -83,6 +102,11 @@ struct JamLyricMenu: View {
   }
 }
 
+extension Animation {
+  /// Easing.out(Easing.cubic) in Player.ios.tsx, once the transport has faded.
+  static let jamLyricReach = Animation.timingCurve(1.0 / 3, 1, 2.0 / 3, 1, duration: 0.26)
+}
+
 struct JamLyrics: View {
   let entry: QueueEntry
   let running: Bool
@@ -91,7 +115,9 @@ struct JamLyrics: View {
   @Binding var options: JamLyricOptions
   let interaction: Int
   @Binding var hidingControls: Bool
+  let expanded: Bool
   var coverMiddle: CGFloat? = nil
+  let windowHeight: CGFloat
 
   @EnvironmentObject private var source: JamLyricSource
 
@@ -101,25 +127,42 @@ struct JamLyrics: View {
     Group {
       if let lyrics, lyrics.jamTimed || !lyrics.jamPlainLines.isEmpty {
         JamLyricLines(lyrics: lyrics, entry: entry, running: running, shown: shown, docked: docked, options: options,
-                      interaction: interaction, hidingControls: $hidingControls, coverMiddle: coverMiddle)
+                      interaction: interaction, hidingControls: $hidingControls, expanded: expanded,
+                      coverMiddle: coverMiddle, windowHeight: windowHeight)
           .overlay(alignment: .topTrailing) {
             if docked && !options.available.isEmpty {
-              JamLyricMenu(options: $options).buttonStyle(.plain).padding(.trailing, 24)
+              JamLyricMenu(options: $options)
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .padding(.trailing, 24)
             }
           }
-      } else if current && source.failed {
-        RemoteEmpty(title: "Couldn’t Load Lyrics", symbol: "exclamationmark.circle", message: "Please try again.") {
-          Button("Try Again") {
-            UISelectionFeedbackGenerator().selectionChanged()
-            source.retry += 1
+      } else if current, let failure = source.failure {
+        let server = failure as? JamFailure
+        let missing = server?.code == "track_not_found"
+        RemoteEmpty(title: "Couldn’t Load Lyrics", symbol: server == nil ? "wifi.exclamationmark" : "exclamationmark.circle",
+                    message: missing ? "It isn’t on the server any more." : (server?.localizedDescription ?? "Check your connection to the server.")) {
+          if !missing {
+            Button("Try Again") {
+              UISelectionFeedbackGenerator().selectionChanged()
+              source.retry += 1
+            }
+            .buttonStyle(.glass).controlSize(.large)
           }
-          .buttonStyle(.glass).controlSize(.large)
         }
+        .fixedSize(horizontal: false, vertical: true)
       } else if let lyrics, lyrics.pending != true {
-        RemoteEmpty(title: lyrics.instrumental ? "Instrumental" : "No Lyrics Available",
-                    symbol: lyrics.instrumental ? "music.note" : "quote.bubble", message: "")
+        // The phone's Expo host includes the description slot even when it
+        // is empty. Omitting it puts the icon and title lower in the pane.
+        ContentUnavailableView {
+          Label(lyrics.instrumental ? "Instrumental" : "No Lyrics Available",
+                systemImage: lyrics.instrumental ? "music.note" : "quote.bubble")
+        } description: {
+          Text(verbatim: "")
+        }
+        .fixedSize(horizontal: false, vertical: true)
       } else {
-        ProgressView().accessibilityLabel("Loading lyrics")
+        ProgressView().tint(.white.opacity(0.75)).accessibilityLabel("Loading lyrics")
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,6 +181,43 @@ private struct JamLyricClock: Equatable {
   let running: Bool
   let active: Bool
   let lineCount: Int
+
+  struct Reading {
+    let clock: JamLyricClock
+    let index: Int
+  }
+}
+
+/// One transform for the lines and credits. Only the modifier below observes
+/// it. Frames of a spring never rebuild the lines or change their measurements.
+@MainActor @Observable private final class JamLyricRide: JamFrames {
+  @ObservationIgnored var scroll = JamLyricScroll()
+  @ObservationIgnored private var value = JamMotionValue(0)
+  private(set) var shift: CGFloat = 0
+
+  func stop() {
+    value.set(0)
+    shift = 0
+  }
+
+  func start(_ distance: CGFloat) {
+    shift = distance
+    value.set(distance)
+    value.animate(to: 0, JamLyricScroll.wave)
+    run()
+  }
+
+  override func frame(_ now: Double, interval: Double) -> Bool {
+    guard value.moving else { return false }
+    value.step(to: now, frame: interval)
+    shift = value.value
+    return value.moving
+  }
+}
+
+private struct JamLyricOffset: ViewModifier {
+  let ride: JamLyricRide
+  func body(content: Content) -> some View { content.offset(y: ride.shift) }
 }
 
 /// Measure once per page width and text size. A word boundary or a guest name
@@ -172,7 +252,9 @@ private struct JamLyricLines: View {
   let options: JamLyricOptions
   let interaction: Int
   @Binding var hidingControls: Bool
+  let expanded: Bool
   let coverMiddle: CGFloat?
+  let windowHeight: CGFloat
 
   @EnvironmentObject private var client: JamClient
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -183,18 +265,24 @@ private struct JamLyricLines: View {
   // The installed app also presents this view from a UIKit hosting controller.
   @State private var active = UIApplication.shared.applicationState == .active
   @State private var layout = JamLyricLayout()
-  @State private var currentLine: Int?
+  @State private var currentLine: JamLyricClock.Reading?
+  @State private var ride = JamLyricRide()
   @State private var position = ScrollPosition()
   @State private var target: Target?
-  @State private var placed = false
+  @State private var lingering = false
+  @State private var prepared = 6
   @State private var browsing = false
   @State private var scrolling = false
-  @State private var scrollRun: CGFloat = 0
   @State private var touch = 0
 
   private struct Target: Equatable {
     let index: Int
     let offset: CGFloat
+  }
+
+  private struct ScrollRange: Equatable {
+    let position: CGFloat
+    let limit: CGFloat
   }
 
   private struct Chrome: Equatable {
@@ -204,35 +292,38 @@ private struct JamLyricLines: View {
     let scrolling: Bool
   }
 
-  private var canHide: Bool { shown && !docked && running && !voiceOver && lyrics.jamTimed }
+  private var canHide: Bool { active && shown && !docked && running && !voiceOver && lyrics.jamTimed }
 
   var body: some View {
     let state = client.live?.state
     let clock = JamLyricClock(positionMs: state?.positionMs ?? 0, anchorAt: state?.anchorAt ?? 0,
-                              rate: state?.rate ?? 1, durationMs: entry.durationMs, running: running, active: active && shown,
+                              rate: state?.rate ?? 1, durationMs: entry.durationMs, running: running, active: active && (shown || lingering),
                               lineCount: lyrics.lines.count)
     GeometryReader { area in
       let scale = LyricBreaks.fontScale(for: UIContentSizeCategory(type))
       let lines = layout.set(lyrics, width: min(530, area.size.width - 40), scale: scale)
+      let count = shown ? lines.count : min(prepared, lines.count)
       let anchor = min(40 + 26 * scale, area.size.height * 0.3).rounded()
       let timed = lyrics.jamTimed
       let middle = timed ? coverMiddle : nil
       let lead = max(anchor, middle ?? 0).rounded()
       // On reveal, lay out the live line immediately, even before the first task runs.
-      let sung = currentLine ?? lyrics.lineIndex(at: client.position(at: Date())) ?? -1
+      let sung = clock.active && currentLine?.clock != clock
+        ? lyrics.lineIndex(at: client.position(at: Date())) ?? -1 : currentLine?.index ?? -1
+      let goal = shown && active && !browsing && target?.index == max(0, sung) ? target : nil
       let reach = max(8, Int(ceil(area.size.height / 48)) + 1)
       ScrollView {
         // Use real line heights for seeking and following, including lines
         // off screen and multi-line translations at accessibility text sizes.
         VStack(alignment: .leading, spacing: 20) {
-          ForEach(lines.indices, id: \.self) { index in
+          ForEach(0..<count, id: \.self) { index in
             let distance = timed ? index - sung : 0
             let soft = !reduceMotion && !opaque && !voiceOver && abs(distance) <= reach
             JamLyricRow(
               line: lines[index], distance: distance, blur: soft, browsing: browsing,
               strong: contrast == .increased,
               subtitle: timed ? options.subtitle(for: lyrics.lines[index]) : "",
-              clock: clock, position: { client.position(at: $0) },
+              clock: distance == 0 && lines[index].words?.isEmpty == false ? clock : nil,
               seek: timed ? { seek(to: index) } : nil
             )
             .background {
@@ -245,45 +336,47 @@ private struct JamLyricLines: View {
               }
             }
           }
-          if let credits = lyrics.jamCredits {
+          if count == lines.count, let credits = lyrics.jamCredits {
             Text("Written By: \(credits)").font(.subheadline.weight(.semibold))
               .opacity(browsing ? 0.62 : 0.45).padding(.top, 8)
           }
         }
         .coordinateSpace(name: "JamLyrics")
+        .modifier(JamLyricOffset(ride: ride))
         .frame(maxWidth: 530, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 24).padding(.trailing, 16)
         .padding(.top, lead)
-        .padding(.bottom, area.size.height)
+        .padding(.bottom, 20 + max(windowHeight * 0.6, middle == nil ? 0 : area.size.height))
       }
       .scrollPosition($position)
-      .onChange(of: browsing ? nil : target) { before, after in
-        guard let after else { return }
-        let animate = placed && !reduceMotion && before?.index != after.index
-        placed = true
-        let far = before.map { abs($0.offset - after.offset) > area.size.height * 0.6 } ?? true
-        let motion: Animation = far ? .easeInOut(duration: 0.35) : .spring(response: 0.5, dampingFraction: 0.82)
-        withAnimation(animate ? motion : nil) { position.scrollTo(y: after.offset) }
+      .onChange(of: goal) {
+        guard let goal else { return }
+        let move = ride.scroll.follow(index: goal.index, to: goal.offset, height: area.size.height,
+                                      shift: ride.shift, animate: !reduceMotion)
+        switch move {
+        case .stay: return
+        case .scroll, .jump: ride.stop()
+        case .wave(let distance): ride.start(distance)
+        }
+        withAnimation(move == .scroll ? .easeInOut(duration: 0.35) : nil) { position.scrollTo(y: goal.offset) }
       }
       .onScrollPhaseChange { _, phase in
         if phase == .interacting {
           browsing = timed
           scrolling = true
-          scrollRun = 0
+          ride.scroll.grab()
         } else if phase == .idle && scrolling {
           scrolling = false
           touch += 1
         }
       }
-      .onScrollGeometryChange(for: CGFloat?.self) { geometry in
-        let y = geometry.contentOffset.y
-        return y >= 0 && y <= geometry.contentSize.height - geometry.containerSize.height ? y : nil
-      } action: { before, now in
-        guard scrolling, canHide, let before, let now, before != now else { return }
-        let step = now - before
-        scrollRun = step.sign == scrollRun.sign ? scrollRun + step : step
-        if abs(scrollRun) >= 12 { hidingControls = scrollRun > 0 }
+      .onScrollGeometryChange(for: ScrollRange.self) { geometry in
+        ScrollRange(position: geometry.contentOffset.y, limit: geometry.contentSize.height - geometry.containerSize.height)
+      } action: { _, now in
+        if let hide = ride.scroll.moved(to: now.position, limit: now.limit, reading: scrolling && canHide) {
+          hidingControls = hide
+        }
       }
       .contentShape(Rectangle())
       .simultaneousGesture(TapGesture().onEnded { follow() })
@@ -292,13 +385,36 @@ private struct JamLyricLines: View {
           LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
           Color.black
           LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-            .frame(height: hidingControls ? 0 : 28)
+            .frame(height: expanded ? 0 : 28)
+            .animation(expanded && !reduceMotion ? .jamLyricReach : nil, value: expanded)
+        }
+      }
+      // Prepare the hidden song a few rows at a time, without delaying a reveal.
+      .task(id: shown ? 0 : lines.count) {
+        if shown { prepared = lines.count; return }
+        while prepared < lines.count {
+          try? await Task.sleep(for: .milliseconds(34))
+          if Task.isCancelled { return }
+          prepared = min(prepared + 6, lines.count)
         }
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in active = true }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in active = false }
     .task(id: clock) { await track(clock) }
+    // Let the outgoing panel finish its fade. A quick return, including one
+    // during a fling, always follows the live line, never the old browse timer.
+    .task(id: shown) {
+      if !shown { ride.scroll.hide() }
+      if !shown && lingering && !reduceMotion {
+        try? await Task.sleep(for: .milliseconds(250))
+        if Task.isCancelled { return }
+      }
+      lingering = shown
+      scrolling = false
+      browsing = false
+      ride.stop()
+    }
     // Start both timers at rest, after the end of a fling. Returning to the
     // sung line after three seconds must not restart the four-second fade.
     .task(id: Chrome(canHide: canHide, interaction: interaction, touch: touch, scrolling: scrolling)) {
@@ -307,8 +423,8 @@ private struct JamLyricLines: View {
       try? await Task.sleep(for: .seconds(4))
       if !Task.isCancelled { hidingControls = true }
     }
-    .task(id: scrolling) {
-      guard browsing && !scrolling else { return }
+    .task(id: browsing && !scrolling && shown) {
+      guard browsing && !scrolling && shown else { return }
       try? await Task.sleep(for: .seconds(3))
       if !Task.isCancelled { browsing = false }
     }
@@ -331,7 +447,9 @@ private struct JamLyricLines: View {
     while !Task.isCancelled {
       let time = client.position(at: Date())
       let now = lyrics.lineIndex(at: time) ?? -1
-      if currentLine != now { currentLine = now }
+      if currentLine?.index != now || currentLine?.clock != clock {
+        currentLine = .init(clock: clock, index: now)
+      }
       let next = now + 1
       guard clock.running, clock.rate > 0, lyrics.lines.indices.contains(next) else { return }
       let boundary = Double(lyrics.lines[next].startMs)
@@ -353,15 +471,9 @@ private struct JamLyricRow: View {
   let browsing: Bool
   let strong: Bool
   let subtitle: String
-  let clock: JamLyricClock
-  let position: (Date) -> Double
+  let clock: JamLyricClock?
   let seek: (() -> Void)?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  private struct Appearance: Equatable {
-    let opacity: Double
-    let blur: CGFloat
-  }
 
   var body: some View {
     let isCurrent = distance == 0
@@ -372,7 +484,6 @@ private struct JamLyricRow: View {
     let opacity = isCurrent ? 1 : (browsing ? (strong ? 0.75 : 0.62) : steps[min(steps.count - 1, max(0, away - 1))])
     let radius: CGFloat = !blur || strong || browsing || isCurrent || distance == 1
       ? 0 : min(2.75, CGFloat(away - (distance > 0 ? 1 : 0)) * 0.55 + 0.4)
-    let appearance = Appearance(opacity: opacity, blur: radius)
     Group {
       if let seek {
         // A horizontal drag can dismiss the whole pane on iPad. A button
@@ -389,15 +500,17 @@ private struct JamLyricRow: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .opacity(appearance.opacity)
-    .blur(radius: appearance.blur)
-    .animation(reduceMotion ? nil : .easeInOut(duration: 0.42), value: appearance)
+    // Keep the ease local to these effects. A transition on the label itself
+    // leaves the old text behind while the new word-timed line is moving.
+    .animation(reduceMotion ? nil : .easeInOut(duration: 0.42)) { row in
+      row.blur(radius: radius).opacity(opacity)
+    }
   }
 
   private var label: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if distance == 0, let words = line.words, !words.isEmpty {
-        JamActiveLyricWords(line: line, words: words, clock: clock, position: position)
+      if let clock, let words = line.words {
+        JamActiveLyricWords(line: line, words: words, clock: clock)
       } else {
         Text(line.text).font(.largeTitle.bold())
       }
@@ -410,28 +523,71 @@ private struct JamLyricRow: View {
   }
 }
 
+/// The text and its wrapping stay fixed for a line. Only the ink of the
+/// incoming word changes during the 240ms ease, without measuring it again.
+private struct JamLyricWord: TextAttribute {
+  let index: Int
+}
+
+private struct JamLyricInk: TextRenderer {
+  var sung: Double
+  var animatableData: Double {
+    get { sung }
+    set { sung = newValue }
+  }
+
+  func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+    for line in layout {
+      for run in line {
+        var ink = context
+        if let word = run[JamLyricWord.self] {
+          ink.opacity *= 0.45 + 0.55 * min(1, max(0, sung - Double(word.index)))
+        }
+        ink.draw(run)
+      }
+    }
+  }
+}
+
 /// Only the active word-timed line follows word boundaries, sleeping directly to each word start.
 private struct JamActiveLyricWords: View {
-  let line: JamLyricText
+  let text: Text
   let words: [LyricWord]
   let clock: JamLyricClock
-  let position: (Date) -> Double
-  @State private var time: Double?
+  @EnvironmentObject private var client: JamClient
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var reading: JamLyricClock.Reading?
+
+  init(line: JamLyricText, words: [LyricWord], clock: JamLyricClock) {
+    self.words = words
+    self.clock = clock
+    text = line.runs.reduce(Text(verbatim: "")) { text, run in
+      let part = Text(verbatim: run.text)
+      let tagged = run.word.map { part.customAttribute(JamLyricWord(index: $0)) } ?? part
+      return Text("\(text)\(tagged)")
+    }
+  }
+
+  private func count(at time: Double) -> Int {
+    words.prefix { Double($0.startMs) <= time }.count
+  }
 
   var body: some View {
-    Text(attributedWords(at: time ?? position(Date())))
-      .font(.largeTitle.bold())
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: time)
+    let sung = reading?.clock == clock || !clock.active
+      ? reading?.index ?? 0 : count(at: client.position(at: Date()))
+    text.font(.largeTitle.bold())
+      .textRenderer(JamLyricInk(sung: Double(sung)))
       .task(id: clock) {
         guard clock.active else { return }
         while !Task.isCancelled {
-          let now = position(Date())
-          time = now
-          guard clock.running, clock.rate > 0,
-                let next = words.first(where: { Double($0.startMs) > now }),
-                clock.durationMs <= 0 || next.startMs <= clock.durationMs else { return }
-          let delayMs = (Double(next.startMs) - now) / clock.rate
+          let now = client.position(at: Date())
+          let index = count(at: now)
+          // Reveals, seeks and clock corrections should be right on their first frame.
+          let fade = !reduceMotion && clock.running && reading?.clock == clock && reading?.index == index - 1
+          withAnimation(fade ? .easeOut(duration: 0.24) : nil) { reading = .init(clock: clock, index: index) }
+          guard clock.running, clock.rate > 0, words.indices.contains(index),
+                clock.durationMs <= 0 || words[index].startMs <= clock.durationMs else { return }
+          let delayMs = (Double(words[index].startMs) - now) / clock.rate
           do {
             try await Task.sleep(for: .milliseconds(max(16, delayMs)))
           } catch {
@@ -439,17 +595,5 @@ private struct JamActiveLyricWords: View {
           }
         }
       }
-  }
-
-  /// Colour runs in the original line to preserve punctuation, spacing and wrapping.
-  private func attributedWords(at time: Double) -> AttributedString {
-    var text = AttributedString(line.text)
-    var start = text.startIndex
-    for word in words where !word.text.isEmpty {
-      guard let range = text[start...].range(of: word.text) else { continue }
-      if Double(word.startMs) > time { text[range].foregroundColor = .white.opacity(0.45) }
-      start = range.upperBound
-    }
-    return text
   }
 }

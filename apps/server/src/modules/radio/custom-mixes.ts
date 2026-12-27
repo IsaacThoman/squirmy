@@ -27,6 +27,7 @@ import { customMixRuns, customMixes } from '../../database/schema.js'
 import { conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
+import { collectionCounts } from '../catalog/availability.js'
 import { blockedArtistIds } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
@@ -38,6 +39,7 @@ import { computeNextRunAt } from './custom-schedule.js'
 import { parseReleaseDateMs, resolveMixSource, type SourceContext } from './custom-sources.js'
 import { artistLine, mixDetailOf, seededRandom, smoothOrder, summaries, type MixTrack } from './mix-shared.js'
 import { mixDetail } from './mixes.js'
+import { deduplicateMixSources } from './preset-catalog.js'
 import { isRequester } from './ranking.js'
 
 const PREVIEW_TRACKS = 25
@@ -124,23 +126,30 @@ export async function generateCustomMixTracks(
   config: CustomMixConfig,
   options: { cooldownTrackIds?: ReadonlySet<string>; seed?: string } = {},
 ): Promise<GeneratedMix> {
-  const [requester, allowsExplicit] = await Promise.all([isRequester(userId), explicitAllowed(userId)])
+  const [requester, allowsExplicit, includesServerRow] = await Promise.all([
+    isRequester(userId),
+    explicitAllowed(userId),
+    db.execute<{ yes: boolean }>(sql`select ${collectionCounts(userId)} as yes`),
+  ])
+  const includesServer = Boolean(includesServerRow[0]?.yes)
   const ownedOnly = config.filters.availability === 'owned' || !requester
   const random = options.seed ? seededRandom(options.seed) : Math.random
   const salt = Math.floor(random() * 2 ** 32)
   const cooldown = options.cooldownTrackIds ?? new Set<string>()
+  const effectiveSources = deduplicateMixSources(config.sources, includesServer)
 
   const ctx: SourceContext = {
     userId,
     requester,
     ownedOnly,
+    includesServer,
     filters: config.filters,
     random,
     salt,
     exclude: new Set(),
   }
 
-  const perSourceRaw = await Promise.all(config.sources.map((source) => resolveMixSource(source, ctx)))
+  const perSourceRaw = await Promise.all(effectiveSources.map((source) => resolveMixSource(source, ctx)))
 
   // Dedupe refs across all sources for one batched filter pass.
   const refMap = new Map<string, string | null>()
@@ -174,7 +183,7 @@ export async function generateCustomMixTracks(
     return { fresh, cooled }
   })
 
-  const quotas = allocateQuotas(config.sources, config.trackCount)
+  const quotas = allocateQuotas(effectiveSources, config.trackCount)
   const picked: ScoredItem[] = []
   const pickedIds = new Set<string>()
   const artistCounts = new Map<string, number>()
@@ -201,7 +210,7 @@ export async function generateCustomMixTracks(
   }
 
   // Pass 1: proportional round-robin from fresh candidates respecting per-source quotas.
-  const sourceOrder = config.sources
+  const sourceOrder = effectiveSources
     .map((source, index) => ({ index, weight: source.weight }))
     .sort((a, b) => b.weight - a.weight)
     .map((one) => one.index)

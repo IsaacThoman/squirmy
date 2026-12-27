@@ -182,6 +182,9 @@ const candidateOrder = sql`candidate.rank, candidate.own, candidate.kind, candid
 /** The native album choice for a requested recording (lateral to `req` and `r`). */
 export const albumForTrack = sql`select candidate.album_id from ${albumCandidates} order by ${candidateOrder} limit 1`
 export const albumForTrackNoContext = sql`select candidate.album_id from ${albumCandidatesNoContext} order by ${candidateOrder} limit 1`
+/** Same as `albumForTrackNoContext`, gated inside the lateral so Postgres skips the union when `condition` is false. */
+export const albumForTrackWhen = (condition: SQL) =>
+  sql`select candidate.album_id from ${albumCandidatesNoContext} where ${condition} order by ${candidateOrder} limit 1`
 
 /** `trackSummaries`, but with null in place of each id that does not exist, so results line up with `refs`. */
 export async function alignedTrackSummaries(userId: string, refs: readonly TrackRef[]): Promise<(TrackSummary | null)[]> {
@@ -219,7 +222,7 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       left join ratings rt_user on rt_user.user_id = ${userId} and rt_user.entity_type = 'recording' and rt_user.entity_id = r.id
       left join blocked_tracks bt on bt.user_id = ${userId} and bt.recording_id = r.id
       left join albums context on context.id = req.album_id
-      left join lateral (${albumForTrackNoContext}) chosen on context.id is null
+      left join lateral (${albumForTrackWhen(sql`context.id is null`)}) chosen on true
       left join albums al on al.id = coalesce(context.id, chosen.album_id)
       left join assets own on own.id = al.artwork_asset_id and ${servable('own')}
       -- A track whose album has no cover shows another album it is on that has one.

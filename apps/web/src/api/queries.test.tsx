@@ -1,12 +1,13 @@
+import { queryKeys } from '@squirmy/contracts/runtime'
 import type { AlbumDetail } from '@squirmy/contracts'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { album } from '@/fixtures/catalog'
+import { album, likedTracks } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
 import { createQueryClient } from './query-client'
-import { TRACK_LIST_FOLLOW_MS, useAlbum } from './queries'
+import { likedTracksKey, TRACK_LIST_FOLLOW_MS, useAlbum, useCustomMixes, useLikedSummary } from './queries'
 import { ServicesContext } from './services'
 
 describe('useAlbum', () => {
@@ -36,5 +37,42 @@ describe('useAlbum', () => {
     await act(async () => { await result.current.refetch() })
     await act(() => vi.advanceTimersByTimeAsync(10_000))
     expect(api.catalog.album.mock.calls.length).toBeGreaterThan(spent + 2)
+  })
+})
+
+describe('useCustomMixes', () => {
+  it('calls api.radio.mixes once without looping even if nextCursor is present', async () => {
+    const { services, api } = fakeServices()
+    api.radio.mixes.mockResolvedValue({ items: [], nextCursor: 'unexpected-cursor' })
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <ServicesContext value={services}><QueryClientProvider client={client}>{children}</QueryClientProvider></ServicesContext>
+    )
+    const { result } = renderHook(() => useCustomMixes(), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(api.radio.mixes).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useLikedSummary', () => {
+  it('prefetches page 1 without registering an active infinite observer, and skips off-screen refetches when already 100+', async () => {
+    const { services, api } = fakeServices()
+    api.userdata.likes.mockResolvedValue({ items: likedTracks, nextCursor: 'page-2' })
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <ServicesContext value={services}><QueryClientProvider client={client}>{children}</QueryClientProvider></ServicesContext>
+    )
+    const { result } = renderHook(() => useLikedSummary(), { wrapper })
+    await waitFor(() => expect(result.current).toEqual({ count: likedTracks.length, hasMore: true }))
+
+    // The underlying infinite query has zero active observers.
+    const query = client.getQueryCache().find({ queryKey: likedTracksKey, exact: true })
+    expect(query?.getObserversCount()).toBe(0)
+
+    // Invalidating likes while off-screen triggers 0 HTTP requests when `hasMore` is already true.
+    api.userdata.likes.mockClear()
+    await client.invalidateQueries({ queryKey: queryKeys.likes() })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(api.userdata.likes).not.toHaveBeenCalled()
   })
 })

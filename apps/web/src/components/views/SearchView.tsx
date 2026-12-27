@@ -1,9 +1,10 @@
 import { searchFilters, searchItemKey, tooShortToSearch, type RecentSearch, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { SearchFacets, TrackSummary } from '@squirmy/contracts'
 import { Download, Play, RotateCw, Search, SlidersHorizontal, WifiOff, X } from 'lucide-react'
-import { memo, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
+import { useScrollContainer } from '@/components/layout/scroll-context'
 import { GenreTile } from '@/components/music/Cards'
 import { Equalizer } from '@/components/music/Equalizer'
 import { SaveHeart } from '@/components/music/LibrarySave'
@@ -19,6 +20,7 @@ import { useTrackRowMenu } from '@/components/music/TrackRowMenu'
 import { usePickedTracks, useTrackSelection } from '@/components/music/track-selection'
 import { commandKey } from '@/components/music/use-list-selection'
 import { useSearchRows } from '@/components/music/use-search-rows'
+import { useVirtualRows } from '@/components/music/use-virtual-rows'
 import { Button } from '@/components/ui/button'
 import { EmptyState, Skeleton, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
@@ -88,6 +90,8 @@ type SearchViewProps = {
 
 /** How many recently viewed results the page offers. */
 const RECENT_ITEMS = 10
+/** Above this count, search results virtualize inside the page scroller. */
+const SEARCH_VIRTUALIZE_AT = 60
 
 /**
  * One list of results for what is typed, every kind mixed and ranked by the server, with
@@ -333,10 +337,24 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
         // One region for the songs of every section, so a press in any of them keeps the picked songs.
         <div ref={rowsList} onKeyDown={selection.onListKeyDown} className="contents">
           {items.length > 0 && (
-            // Results of an earlier query stay, faded, while this one's load, but are not there to be opened.
-            <ol aria-label={`Results for ${term}`} inert={stale || undefined} className="@container -mx-2.5 flex flex-col">
-              {resultRows(items)}
-            </ol>
+            items.length > SEARCH_VIRTUALIZE_AT ? (
+              <VirtualSearchList
+                term={term}
+                items={items}
+                songIndexes={songIndexes}
+                reasonFor={reasonFor}
+                stale={stale}
+                onChoose={stableChoose}
+                trackMenu={stableTrackMenu}
+                resultMenu={stableResultMenu}
+                onLike={stableLike}
+              />
+            ) : (
+              // Results of an earlier query stay, faded, while this one's load, but are not there to be opened.
+              <ol aria-label={`Results for ${term}`} inert={stale || undefined} className="@container -mx-2.5 flex flex-col">
+                {resultRows(items)}
+              </ol>
+            )
           )}
           {creditItems?.length ? (
             <section inert={stale || undefined}>
@@ -354,6 +372,77 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
   )
 }
 
+type VirtualSearchListProps = {
+  term: string
+  items: SearchItem[]
+  songIndexes: Map<string, number>
+  reasonFor: SearchViewProps['reasonFor']
+  stale: boolean
+  onChoose: (item: SearchItem) => void
+  trackMenu: (track: TrackSummary, unavailable: boolean, songIndex: number) => MenuEntry[]
+  resultMenu: ReturnType<typeof useResultMenus>
+  onLike: (track: TrackSummary, songIndex: number) => void
+}
+
+function VirtualSearchList({ term, items, songIndexes, reasonFor, stale, onChoose, trackMenu, resultMenu, onLike }: VirtualSearchListProps) {
+  const scroller = useScrollContainer()
+  const list = useRef<HTMLOListElement>(null)
+  const [focused, setFocused] = useState<number>()
+  const [menuRow, setMenuRow] = useState<number>()
+  const hasSnippets = useMemo(() => items.some(item => item.type === 'track' && Boolean(item.matchDetail)), [items])
+  const rowHeight = hasSnippets ? 76 : 56
+  const getItemKey = useCallback((index: number) => searchItemKey(items[index]!), [items])
+  const virtualizer = useVirtualRows({
+    list,
+    scroller,
+    count: items.length,
+    rowHeight,
+    focused,
+    pinned: menuRow,
+    getItemKey,
+  })
+  const measureRow = useCallback((element: HTMLLIElement | null) => {
+    if (element && element.getBoundingClientRect().height > 0) virtualizer.measureElement(element)
+  }, [virtualizer])
+  const visible = virtualizer.getVirtualItems()
+  return (
+    <ol
+      ref={list}
+      aria-label={`Results for ${term}`}
+      inert={stale || undefined}
+      className="@container relative -mx-2.5"
+      style={{ height: virtualizer.getTotalSize() }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
+      }}
+    >
+      {visible.map(row => {
+        const item = items[row.index]!
+        const songIndex = item.type === 'track' ? (songIndexes.get(item.track.id) ?? -1) : undefined
+        return (
+          <VirtualResultRow
+            key={row.key}
+            item={item}
+            reason={reasonFor(item)}
+            songIndex={songIndex}
+            stale={stale}
+            onChoose={onChoose}
+            trackMenu={item.type === 'track' ? trackMenu : undefined}
+            resultMenu={resultMenu}
+            onLike={item.type === 'track' ? onLike : undefined}
+            y={row.start - virtualizer.options.scrollMargin}
+            rowIndex={row.index}
+            setSize={items.length}
+            onFocusRow={setFocused}
+            onMenuRow={setMenuRow}
+            measureRef={hasSnippets ? measureRow : undefined}
+          />
+        )
+      })}
+    </ol>
+  )
+}
+
 type ResultRowProps = {
   item: SearchItem
   reason?: string
@@ -364,7 +453,17 @@ type ResultRowProps = {
   onLike?: (track: TrackSummary, songIndex: number) => void
   /** A song's place among the songs found, for picking it. */
   songIndex?: number
+  style?: CSSProperties
+  rowIndex?: number
+  setSize?: number
+  onFocusRow?: (index: number) => void
+  onMenuRow?: (index: number | undefined) => void
+  measureRef?: (element: HTMLLIElement | null) => void
 }
+
+const VirtualResultRow = memo(function VirtualResultRow({ y, ...props }: Omit<ResultRowProps, 'style'> & { y: number }) {
+  return <ResultRow {...props} style={{ position: 'absolute', insetInline: 0, top: 0, transform: `translateY(${y}px)` }} />
+})
 
 const noSubscribe = () => () => {}
 
@@ -377,10 +476,15 @@ const focusedRow = 'has-[[data-search-row]:focus-visible]:bg-accent'
  * play is gray and opens its album. Its heart and its menu (the overflow button, or a right
  * click) are controls of their own beside it, the menu the one the same kind has everywhere.
  */
-const ResultRow = memo(function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resultMenu, onLike, songIndex }: ResultRowProps) {
+const ResultRow = memo(function ResultRow({ item, reason: itemReason, stale, onChoose, trackMenu, resultMenu, onLike, songIndex, style, rowIndex, setSize, onFocusRow, onMenuRow, measureRef }: ResultRowProps) {
   const controls = usePlayerControls()
   const detailId = useId()
-  const { rowProps, trigger, renderMenu } = useTrackRowMenu()
+  const { rowProps, trigger, renderMenu, present } = useTrackRowMenu()
+  useLayoutEffect(() => {
+    if (!present || !onMenuRow || rowIndex === undefined) return
+    onMenuRow(rowIndex)
+    return () => onMenuRow(undefined)
+  }, [present, rowIndex, onMenuRow])
   const { title, detail } = searchItemText(item)
   const snippet = item.type === 'track' ? item.matchDetail : undefined
   const track = item.type === 'track' ? item.track : null
@@ -440,7 +544,13 @@ const ResultRow = memo(function ResultRow({ item, reason: itemReason, stale, onC
 
   return (
     <li
+      ref={measureRef}
       {...rowProps}
+      style={style}
+      data-index={rowIndex}
+      aria-posinset={setSize !== undefined && rowIndex !== undefined ? rowIndex + 1 : undefined}
+      aria-setsize={setSize}
+      onFocus={onFocusRow && rowIndex !== undefined ? () => onFocusRow(rowIndex) : undefined}
       // A song that does not play still opens its album, and its heart and menu work. Its control's name says "Not available".
       title={reason}
       data-selected={pickedCount > 0 || undefined}

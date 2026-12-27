@@ -131,6 +131,8 @@ type Fill = {
 type Pipeline = {
   source: MediaSource
   url: string
+  /** True once `url` has been revoked (or supplied by `createObjectUrl`). */
+  revoked: boolean
   buffer: SourceBuffer | null
   type: string | null
   /** The fill whose bytes the parser is in the middle of. */
@@ -531,13 +533,13 @@ export class MseEngine implements BrowserEngine {
     const source = this.options.createMediaSource?.() ?? new MediaSource()
     const url = this.options.createObjectUrl?.(source) ?? URL.createObjectURL(source)
     const pipeline: Pipeline = {
-      source, url, buffer: null, type: null, parsing: null, appending: null, failed: null,
+      source, url, revoked: Boolean(this.options.createObjectUrl), buffer: null, type: null, parsing: null, appending: null, failed: null,
       removals: [], seekTo: null, fullUntil: null, closed: false, waiters: new Set(),
     }
     this.pipeline = pipeline
     source.addEventListener('sourceopen', () => {
       if (pipeline !== this.pipeline) return
-      if (!this.options.createObjectUrl) URL.revokeObjectURL(url)
+      this.revokeUrl(pipeline)
       this.kick()
     }, { once: true })
     item.start = 0
@@ -545,10 +547,17 @@ export class MseEngine implements BrowserEngine {
     this.audio.src = url
   }
 
+  private revokeUrl(pipeline: Pipeline): void {
+    if (pipeline.revoked) return
+    pipeline.revoked = true
+    URL.revokeObjectURL(pipeline.url)
+  }
+
   private close(): void {
     const pipeline = this.pipeline
     if (!pipeline) return
     pipeline.closed = true
+    this.revokeUrl(pipeline)
     for (const wake of pipeline.waiters) wake()
     pipeline.waiters.clear()
     this.pipeline = null
@@ -573,38 +582,58 @@ export class MseEngine implements BrowserEngine {
 
   private async download(item: Item, fill: Fill, fromStart: boolean, intent: StreamIntent): Promise<void> {
     const { signal } = fill.controller
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    const onAbort = () => { void reader?.cancel().catch(() => {}) }
+    signal.addEventListener('abort', onAbort, { once: true })
     try {
       const response = item.blob
         ? new Response(item.blob)
         : await (this.options.fetch ?? fetch)(streamUrl(item.url, intent, fromStart ? fill.fromMs : null), { signal })
+      if (signal.aborted) {
+        void response.body?.cancel().catch(() => {})
+        return
+      }
       // A refusal (gone, expired, not allowed) is the stream's own; anything else is the download.
       if (!response.ok || !response.body) throw new StreamError(mediaErrorMessage(response.status >= 400 && response.status < 500 ? 4 : 2)!)
       const header = response.headers.get('x-squirmy-start-frame')
       fill.startFrame = fromStart ? Number(header) : 0
       if (!Number.isSafeInteger(fill.startFrame)) throw new StreamError(mediaErrorMessage(4)!)
       this.kick()
-      const reader = response.body.getReader()
+      reader = response.body.getReader()
       for (;;) {
-        while (fill.bytes >= MAX_QUEUED_BYTES) await new Promise<void>(resolve => { fill.drained = resolve })
+        while (fill.bytes >= MAX_QUEUED_BYTES && !signal.aborted) {
+          await new Promise<void>(resolve => { fill.drained = resolve })
+        }
+        if (signal.aborted) break
         const { done, value } = await reader.read()
-        if (done) break
+        if (done || signal.aborted) break
         fill.chunks.push(value)
         fill.bytes += value.byteLength
         this.kick()
       }
-      fill.done = true
+      if (!signal.aborted) fill.done = true
     } catch (error) {
       if (signal.aborted) return
       fill.error = error instanceof StreamError ? error.message : mediaErrorMessage(2)!
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      fill.drained = null
+      if (signal.aborted) {
+        fill.chunks.length = 0
+        fill.bytes = 0
+        void reader?.cancel().catch(() => {})
+      }
     }
-    this.kick()
+    if (!signal.aborted) this.kick()
   }
 
   private cancelFill(item: Item): void {
     const fill = item.fill
     if (!fill) return
     fill.controller.abort()
-    fill.drained?.()
+    const wake = fill.drained
+    fill.drained = null
+    wake?.()
   }
 
   private kick(): void {

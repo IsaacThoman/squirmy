@@ -15,14 +15,21 @@ describe('a refused library change', () => {
       </LibraryFailuresContext>,
     )
     const heart = screen.getByRole('button', { name: 'Save Amber to library' })
+    // With tooltip={false} and no active failure, no Radix tooltip trigger is mounted.
+    expect(heart).not.toHaveAttribute('data-state')
     expect(screen.queryByRole('tooltip')).toBeNull()
+    heart.focus()
+    expect(heart).toHaveFocus()
     act(() => failures.fail('save:amber', 'Couldn’t save. Try again.', 'Couldn’t save “Amber” to your library. Try again.'))
-    // Only that heart says it, in the error color, and it is the same button as before.
+    // Only that heart says it, in the error color, and it is the same focused button as before.
     expect(screen.getByRole('tooltip')).toHaveTextContent('Couldn’t save. Try again.')
     expect(document.querySelector('[data-tone="error"]')).not.toBeNull()
     expect(screen.getByRole('button', { name: 'Save Amber to library' })).toBe(heart)
+    expect(heart).toHaveFocus()
     act(() => failures.clear('save:amber'))
     expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save Amber to library' })).toBe(heart)
+    expect(heart).toHaveFocus()
   })
 
   it('says so beside the Wantlist button of the album or artist page', () => {

@@ -572,6 +572,9 @@ func TestPatchConfigPartialUpdateAndAsyncRestart(t *testing.T) {
 	var archive bytes.Buffer
 	if _, err := backup.WriteArchive(context.Background(), &archive, backup.Options{
 		AppVersion: "test-1.2.3",
+		DumpDB: func(_ context.Context, out string) error {
+			return os.WriteFile(out, []byte("PGDMP"), 0o600)
+		},
 	}); err != nil {
 		t.Fatalf("WriteArchive: %v", err)
 	}

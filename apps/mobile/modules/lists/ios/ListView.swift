@@ -578,6 +578,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
       pendingSnapshot = next
       return
     }
+    if applyIncrementalAppendIfPossible(next) { return }
     snapshot = next
     installBrowseTouches(next)
     specs = Dictionary(next.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -678,6 +679,60 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   }
 
   /**
+   * Incremental append-only fast path for list-mode pagination: when section order, list settings,
+   * and section metadata are unchanged and sections only supplied `append`, append just the new
+   * tail ids directly instead of rebuilding `sectionOfItem`, `seen`, `heights`, and the full
+   * diffable snapshot across thousands of existing items.
+   */
+  private func applyIncrementalAppendIfPossible(_ next: ListSnapshot) -> Bool {
+    guard isListMode,
+          pendingReconfigure.isEmpty,
+          crossMoved == nil,
+          let previous = snapshot,
+          let appends = next.incrementalAppends,
+          previous.home == next.home,
+          previous.snapsToHome == next.snapsToHome,
+          previous.bottomPadding == next.bottomPadding,
+          previous.swipes == next.swipes,
+          previous.fullSwipe == next.fullSwipe,
+          previous.sections.count == next.sections.count else { return false }
+    for (oldSection, newSection) in zip(previous.sections, next.sections) {
+      guard oldSection.sameMetadata(as: newSection),
+            appends[newSection.id] != nil,
+            newSection.items.count >= oldSection.items.count else { return false }
+    }
+    snapshot = next
+    installBrowseTouches(next)
+    var diffable = dataSource.snapshot()
+    var appendedAny = false
+    for section in next.sections {
+      specs[section.id] = section
+      guard let addedCount = appends[section.id], addedCount > 0 else { continue }
+      let tail = section.items.suffix(addedCount)
+      var seen = Set<String>()
+      seen.reserveCapacity(addedCount)
+      let unique = tail.filter { sectionOfItem[$0] == nil && seen.insert($0).inserted }
+      guard !unique.isEmpty else { continue }
+      diffable.appendItems(unique, toSection: section.id)
+      for item in unique { sectionOfItem[item] = section.id }
+      appendedAny = true
+    }
+    if appendedAny {
+      dataSource.apply(diffable, animatingDifferences: false)
+      collectionView.layoutIfNeeded()
+    }
+    if let store, !store.retired.isEmpty {
+      let headers = Set(next.sections.compactMap(\.header))
+      store.purgeRetired(keeping: Set(sectionOfItem.keys).union(headers))
+    }
+    placeIfNeeded()
+    reportVisibleRange(force: true)
+    positionSlots()
+    fitHeight()
+    return true
+  }
+
+  /**
    * The topmost row wholly in view, below any pinned heading, that `items` keeps, and how far
    * below the view's top it is. `partly`: a row whose top is above the view will do.
    */
@@ -733,10 +788,16 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
       return
     }
     var relayout = false
+    let wraps = ListMetrics.rowWraps(category)
     for id in ids where sectionOfItem[id] != nil || isHeader(id) {
-      guard let old = heights.removeValue(forKey: id) else { continue }
-      let new = isHeader(id) ? headerHeight(id, width: old.width) : itemHeight(id, width: old.width)
-      if abs(new - old.height) > 0.5 { relayout = true }
+      if let old = heights.removeValue(forKey: id) {
+        let new = isHeader(id) ? headerHeight(id, width: old.width) : itemHeight(id, width: old.width)
+        if abs(new - old.height) > 0.5 { relayout = true }
+      } else if wraps, !isHeader(id), let frame = layout.frame(of: id) {
+        // Windowed Accessibility rows may arrive for the first time while still carrying an estimated height.
+        let new = itemHeight(id, width: frame.width)
+        if abs(new - frame.height) > 0.5 { relayout = true }
+      }
     }
     let changed = Set(ids)
     for cell in collectionView.visibleCells {
@@ -896,6 +957,48 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     sections.map { ListMoves.Section(id: $0.spec.id, items: $0.items, group: $0.spec.moveGroup, reorders: $0.spec.reorder == true) }
   }
 
+  var usesEstimatedHeights: Bool {
+    ListMetrics.rowWraps(category)
+  }
+
+  var hasPlaced: Bool {
+    placed
+  }
+
+  func cachedItemHeight(_ id: String, width: CGFloat) -> CGFloat? {
+    if let known = heights[id], known.width == width { return known.height }
+    return nil
+  }
+
+  func estimatedItemHeight(_ id: String, width: CGFloat) -> CGFloat {
+    let content = store?.items[id]
+    let kind = sectionOfItem[id].flatMap { specs[$0]?.kind }
+    if kind == "nowPlaying" || kind == "song" || BrowseRegistrations.kinds.contains(kind ?? "") {
+      return itemHeight(id, width: width)
+    }
+    let reorders = sectionOfItem[id].flatMap { specs[$0]?.reorder } == true
+    return estimatedQueueRowHeight(content ?? ItemContent(kind: "queue"), width: width, reorders: reorders)
+  }
+
+  /** Fast O(1) Accessibility queue row height estimate using character count & font pointSize (zero CoreText). */
+  private func estimatedQueueRowHeight(_ content: ItemContent, width: CGFloat, reorders: Bool) -> CGFloat {
+    let contentWidth = reorders ? width - PinnedListLayout.handleMargin - ListMetrics.rowHandleWidth : width
+    let textWidth = max(1, ListMetrics.rowTextWidth(contentWidth, heart: content.heart != nil, reorders: reorders))
+    let bodyFont = ListMetrics.font(.body, category)
+    var text = ListMetrics.lineHeight(bodyFont) * CGFloat(estimatedWrapLines(content.title ?? "", font: bodyFont, width: textWidth))
+    if let line = content.detail, !line.isEmpty {
+      let subFont = ListMetrics.font(.subheadline, category)
+      text += 2 + ListMetrics.lineHeight(subFont) * CGFloat(estimatedWrapLines(line, font: subFont, width: textWidth))
+    }
+    return max(ListMetrics.rowFloor(category), max(44, ListMetrics.rowCover, text) + 8)
+  }
+
+  private func estimatedWrapLines(_ text: String, font: UIFont, width: CGFloat) -> Int {
+    guard !text.isEmpty, width > 0 else { return 1 }
+    let charsPerLine = max(1, Int(floor(width / max(1, font.pointSize * 0.55))))
+    return max(1, (text.utf16.count + charsPerLine - 1) / charsPerLine)
+  }
+
   func itemHeight(_ id: String, width: CGFloat) -> CGFloat {
     if let known = heights[id], known.width == width { return known.height }
     let content = store?.items[id]
@@ -977,6 +1080,13 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   private func restore(_ place: Place) {
     if case let .row(id, top) = place, let frame = layout.frame(of: id) {
       setOffset(frame.minY - top)
+      if layout.hasEstimatedItems {
+        let bounds = collectionView.bounds
+        let window = CGRect(x: 0, y: collectionView.contentOffset.y - bounds.height, width: bounds.width, height: bounds.height * 3)
+        layout.refineVisible(in: window, anchorY: collectionView.contentOffset.y)
+        collectionView.layoutIfNeeded()
+        if let updated = layout.frame(of: id) { setOffset(updated.minY - top) }
+      }
     } else {
       goHome()
     }
@@ -1006,7 +1116,14 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   }
 
   private func goHome() {
-    guard let home = layout.homeY else { return }
+    guard var home = layout.homeY else { return }
+    if layout.hasEstimatedItems, collectionView.bounds.height > 0 {
+      let bounds = collectionView.bounds
+      let window = CGRect(x: 0, y: home - bounds.height, width: bounds.width, height: bounds.height * 3)
+      layout.refineVisible(in: window, anchorY: home)
+      collectionView.layoutIfNeeded()
+      home = layout.homeY ?? home
+    }
     setOffset(home)
   }
 
@@ -1020,7 +1137,14 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    if !isListMode { recordShift() }
+    if !isListMode {
+      if layout.hasEstimatedItems, collectionView.bounds.height > 0 {
+        let bounds = collectionView.bounds
+        let window = CGRect(x: 0, y: bounds.minY - bounds.height, width: bounds.width, height: bounds.height * 3)
+        layout.refineVisible(in: window, anchorY: bounds.minY)
+      }
+      recordShift()
+    }
     #if SQUIRMY_GUEST_UI
     // In list mode didScroll can still see the old cells after a large jump.
     if !isListMode { reportVisibleRange(force: false) }
@@ -1213,7 +1337,11 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     }
     guard force || ranges != lastRanges else { return }
     lastRanges = ranges
+    // Guest lists already have the item models. Let the visible cells
+    // request their covers, so offscreen tiles can't delay them on a fling.
+    #if !SQUIRMY_GUEST_UI
     if isListMode { preloadCovers(near) }
+    #endif
     onVisibleRange(["ranges": ranges])
   }
 
@@ -1685,6 +1813,7 @@ extension ListView: BrowseCellDelegate {
   }
 
   func configureBrowse(_ cell: UICollectionViewCell, id: String) {
+    if isListMode { measuredItems.insert(id) }
     let content = store?.items[id]
     switch cell {
     case let cell as TileRowCell:
@@ -1837,45 +1966,102 @@ extension ListView: BrowseCellDelegate {
   }
 
   /**
-   * A section of browse rows in list mode: one group whose rows' frames are worked out here from
-   * their heights (`browseHeight`), as the pinned layout does, so no cell measures itself.
+   * A section of browse rows in list mode: standard per-item compositional layout so UIKit lays
+   * out and self-sizes only visible cells (or uses a uniform fixed height for non-accessibility
+   * grids with no top inset on row 0), avoiding eager layout across thousands of off-screen rows.
    */
   fileprivate func browseListSection(_ index: Int, _ spec: SectionSpec, _ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? {
     guard BrowseRegistrations.kinds.contains(spec.kind ?? "") else { return nil }
+    let count = collectionView.numberOfItems(inSection: index)
+    guard count > 0 else { return nil }
     let leading = CGFloat(spec.inset ?? 0)
     let trailing = CGFloat(spec.insetTrailing ?? spec.inset ?? 0)
     let width = max(0, environment.container.effectiveContentSize.width - leading - trailing)
-    // The section's rows as the data source has them (repeated ids dropped), without copying its snapshot.
-    var seen = Set<String>()
-    let ids = spec.items.filter { sectionOfItem[$0] == spec.id && seen.insert($0).inserted }
-    guard !ids.isEmpty else { return nil }
-    var frames: [NSCollectionLayoutGroupCustomItem] = []
-    frames.reserveCapacity(ids.count)
-    var y: CGFloat = 0
-    for id in ids {
-      let height = itemHeight(id, width: width)
-      frames.append(NSCollectionLayoutGroupCustomItem(frame: CGRect(x: 0, y: y, width: width, height: height)))
-      y += height
-    }
-    let group = NSCollectionLayoutGroup.custom(layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: .absolute(max(1, y)))) { _ in frames }
+    let sample = sampleBrowseContent(for: spec)
+    let heightDimension = browseRowHeightDimension(kind: spec.kind ?? "", sample: sample, firstItemId: spec.items.first, width: width)
+    let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: heightDimension)
+    let item = NSCollectionLayoutItem(layoutSize: itemSize)
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
     let section = NSCollectionLayoutSection(group: group)
     section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing)
     return section
   }
 
-  /** List mode: browse rows on screen whose content changed are drawn again, and laid out again when their height changed. */
-  fileprivate func browseItemsChanged(_ ids: [String]) {
-    var relayout = false
-    let changed = Set(ids)
-    for id in ids where sectionOfItem[id] != nil {
-      guard let kind = sectionOfItem[id].flatMap({ specs[$0]?.kind }), BrowseRegistrations.kinds.contains(kind),
-            let old = heights.removeValue(forKey: id) else { continue }
-      if abs(itemHeight(id, width: old.width) - old.height) > 0.5 { relayout = true }
+  /** Picks one populated `ItemContent` from the section in O(1) to derive accurate estimated/uniform row heights. */
+  private func sampleBrowseContent(for spec: SectionSpec) -> ItemContent? {
+    guard let items = store?.items else { return nil }
+    for id in spec.items.prefix(32) {
+      if let content = items[id] { return content }
     }
     for cell in collectionView.visibleCells {
-      if let id = browseItemId(cell), changed.contains(id) { configureBrowse(cell, id: id) }
+      if let id = browseItemId(cell), sectionOfItem[id] == spec.id, let content = items[id] { return content }
     }
-    if relayout { collectionView.collectionViewLayout.invalidateLayout() }
+    return nil
+  }
+
+  private func browseRowHeightDimension(kind: String, sample: ItemContent?, firstItemId: String?, width: CGFloat) -> NSCollectionLayoutDimension {
+    switch kind {
+    case "tiles":
+      let browse = sample?.browse
+      if !BrowseMetrics.large(category), let browse, browse.compact != true, (browse.size ?? 0) > 0, (browse.top ?? 0) == 0 {
+        let firstTop = firstItemId.flatMap { store?.items[$0]?.browse?.top } ?? 0
+        if firstTop == 0 {
+          return .absolute(max(1, BrowseMetrics.gridRowHeight(browse, category: category)))
+        }
+      }
+      let estimated = (browse != nil && (browse?.size ?? 0) > 0) ? BrowseMetrics.gridRowHeight(browse!, category: category) : 220
+      return .estimated(max(1, estimated))
+    case "collection":
+      let coverSize = CGFloat(sample?.browse?.size ?? 50)
+      return .estimated(max(1, BrowseMetrics.defaultCollectionRowHeight(size: coverSize, category: category)))
+    case "rail":
+      let estimated = sample?.browse.map { BrowseMetrics.railHeight($0, width: width, category: category) } ?? 200
+      return .estimated(max(1, estimated))
+    case "browseTitle":
+      let estimated = sample?.browse.map { BrowseMetrics.sectionHeight($0, width: width, category: category) } ?? 44
+      return .estimated(max(1, estimated))
+    case "browseNote":
+      let estimated = sample?.browse.map { BrowseMetrics.noteHeight($0, width: width, category: category) } ?? 30
+      return .estimated(max(1, estimated))
+    default:
+      return .estimated(64)
+    }
+  }
+
+  /** List mode: browse rows on screen whose content changed are drawn again, and self-sized rows whose height changed are reconfigured. */
+  fileprivate func browseItemsChanged(_ ids: [String]) {
+    var visible: [String: UICollectionViewCell] = [:]
+    for cell in collectionView.visibleCells {
+      if let id = browseItemId(cell) { visible[id] = cell }
+    }
+    var relayout: [String] = []
+    var seen = Set<String>()
+    for id in ids where seen.insert(id).inserted {
+      guard let sectionId = sectionOfItem[id], let spec = specs[sectionId],
+            let kind = spec.kind, BrowseRegistrations.kinds.contains(kind) else { continue }
+      heights.removeValue(forKey: id)
+      if let cell = visible[id] {
+        configureBrowse(cell, id: id)
+        let width = cell.bounds.width > 0 ? cell.bounds.width : songRowWidth(for: spec)
+        if let expected = browseHeight(kind, content: store?.items[id], width: width),
+           cell.bounds.height > 0, abs(expected - cell.bounds.height) > 0.5 {
+          relayout.append(id)
+        }
+      } else if measuredItems.contains(id) {
+        relayout.append(id)
+      }
+    }
+    guard !relayout.isEmpty else { return }
+    if isMoving {
+      pendingReconfigure.formUnion(relayout)
+      return
+    }
+    var diffable = dataSource.snapshot()
+    let valid = relayout.filter { diffable.indexOfItem($0) != nil }
+    guard !valid.isEmpty else { return }
+    diffable.reconfigureItems(valid)
+    for id in valid where visible[id] == nil { measuredItems.remove(id) }
+    dataSource.apply(diffable, animatingDifferences: false)
   }
 }
 #endif

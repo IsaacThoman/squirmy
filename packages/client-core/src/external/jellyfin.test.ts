@@ -138,6 +138,10 @@ describe('Jellyfin accounts', () => {
     const malformed = fixture(() => ({ data: 'Invalid password: secret' }))
     await expect(loginJellyfin(malformed.input)).rejects.toMatchObject({ code: 'invalid_response' })
     await expect(malformed.catalog.albums!()).rejects.toMatchObject({ code: 'invalid_response' })
+    const badField = fixture(() => ({ data: { Items: [{ ...album, ProductionYear: 'not-a-number' }] } }))
+    await expect(badField.catalog.albums!()).rejects.toMatchObject({ code: 'invalid_response' })
+    const withPath = fixture(() => ({ data: { Items: [{ ...song, Path: '/srv/private/track.flac', ExtraSecret: 'nope' }] } }))
+    expect(JSON.stringify(await withPath.catalog.tracks!())).not.toContain('/srv/private/')
     const offline = fixture(() => { throw new Error('secret-token') })
     await expect(offline.check()).rejects.toMatchObject({ code: 'network_error', message: expect.not.stringContaining('secret-token') })
   })
@@ -300,12 +304,14 @@ describe('Jellyfin library', () => {
   })
 
   it('changes a single occurrence of a repeated playlist song and leaves visibility alone', async () => {
-    const { id, userdata, calls } = fixture()
+    const { id, userdata, calls, db } = fixture()
     const key = id('playlist', playlist.Id)
     const data = PlaylistDetail.parse(await userdata.playlist!(key))
     expect(data.artworks).toHaveLength(1)
     const ids = data.items.map(i => i.itemId)
     expect(new Set(ids).size).toBe(3)
+    // Ephemeral playlist-entry IDs are computed locally without persisting to account storage.
+    for (const itemId of ids) expect(db.has('id.' + itemId)).toBe(false)
     await userdata.movePlaylistItem!(key, { itemId: ids[2]!, toIndex: 1, anchor: { itemId: ids[1]!, side: 'before' } })
     await userdata.removePlaylistItem!(key, ids[2]!)
     const writes = calls.filter(c => c.init.method === 'POST')

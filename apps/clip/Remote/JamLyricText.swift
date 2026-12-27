@@ -51,7 +51,7 @@ extension Lyrics {
 
 /// A Core Text break is a UTF-16 offset into the whole line. Apply it to the
 /// matching word too, so the words stay in exactly the same place as they light.
-struct JamLyricText {
+struct JamLyricText: Equatable {
   let text: String
   let words: [LyricWord]?
 
@@ -79,5 +79,87 @@ struct JamLyricText {
       copy.text = String(decoding: units, as: UTF16.self)
       return copy
     }
+  }
+
+  // Preserve punctuation and spacing even when a server normalizes the line
+  // separately from the timed words. Never restart a search at the first word.
+  struct Run: Equatable {
+    let text: String
+    let word: Int?
+  }
+
+  var runs: [Run] {
+    var runs = [Run]()
+    var start = text.startIndex
+    for (index, word) in (words ?? []).enumerated() where !word.text.isEmpty {
+      guard let range = text.range(of: word.text, options: .literal, range: start..<text.endIndex) else { continue }
+      if start < range.lowerBound { runs.append(Run(text: String(text[start..<range.lowerBound]), word: nil)) }
+      runs.append(Run(text: String(text[range]), word: index))
+      start = range.upperBound
+    }
+    if start < text.endIndex { runs.append(Run(text: String(text[start...]), word: nil)) }
+    return runs
+  }
+}
+
+/// Like lyrics.ts, the page moves to the new offset immediately for short
+/// moves, with one translation keeping all the lines where the reader saw them.
+struct JamLyricScroll {
+  enum Move: Equatable {
+    case stay, jump, scroll, wave(CGFloat)
+  }
+
+  // Like springRemaining in lyrics.ts, follow the song's clock even if the
+  // display misses a frame. The next line can take over this offset mid-wave.
+  private static let waveDuration = 0.9
+  static let wave = JamMotionValue.Curve.timing(duration: waveDuration) { progress in
+    let time = progress * waveDuration
+    let rate = 2 * Double.pi / 0.5
+    let decay = rate * 0.82
+    let ring = (rate * rate - decay * decay).squareRoot()
+    return 1 - exp(-decay * time) * (cos(ring * time) + decay / ring * sin(ring * time))
+  }
+
+  private var offset: CGFloat = 0
+  private var run: CGFloat = 0
+  private var heading: FloatingPointSign?
+  private var last: Int?
+  private var readAhead = false
+
+  mutating func hide() {
+    last = nil
+    readAhead = false
+  }
+
+  mutating func grab() {
+    readAhead = true
+    run = 0
+    heading = nil
+  }
+
+  /// Only a turn by hand changes the transport. Ignore bounce at either edge.
+  mutating func moved(to next: CGFloat, limit: CGFloat, reading: Bool) -> Bool? {
+    let step = next - offset
+    defer { offset = next }
+    guard reading, step != 0, offset >= 0, offset <= limit, next >= 0, next <= limit else { return nil }
+    run = run.sign == step.sign ? run + step : step
+    guard abs(run) >= 12, heading != run.sign else { return nil }
+    heading = run.sign
+    return run > 0
+  }
+
+  mutating func follow(index: Int, to target: CGFloat, height: CGFloat, shift: CGFloat, animate: Bool) -> Move {
+    let delta = target - offset
+    defer {
+      last = index
+      readAhead = false
+    }
+    // A resize for the same line, including showing a translation, should
+    // place it directly. A new line may arrive before its predecessor settles.
+    guard abs(delta) >= 1 else { return .stay }
+    guard animate, let last, last != index || readAhead else { return .jump }
+    let reach = height * 0.6
+    guard abs(delta) <= reach else { return .scroll }
+    return .wave(min(reach, max(-reach, delta + shift)))
   }
 }

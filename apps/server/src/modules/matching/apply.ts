@@ -14,11 +14,11 @@ import {
 } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
-import { enqueue } from '../../jobs/index.js'
+import { enqueue, enqueueMany } from '../../jobs/index.js'
 import type { MbArtistCredit, MbRelease } from '../metadata/musicbrainz.js'
 import { uuidArray } from '../catalog/sql.js'
 import { deleteOrphanLocalReleases } from './local.js'
-import { mergeAlbum, mergeArtist, mergeRecording, resolveMerged } from './merge.js'
+import { mergeAlbum, mergeArtists, mergeRecordings, resolveMerged, type MergePair } from './merge.js'
 import { formatSummary, type Evaluation } from './score.js'
 
 export type ApplyInput = {
@@ -34,6 +34,11 @@ export type ApplyInput = {
    * Off for loose tracks, which only happen to share a group.
    */
   attachExtras: boolean
+  /**
+   * Skip per-artist transactional `enqueue` calls so callers can bulk-enqueue via
+   * {@link enqueueEnrichment} right after the transaction commits.
+   */
+  deferEnrichment?: boolean
 }
 
 export type ApplyResult = {
@@ -42,6 +47,15 @@ export type ApplyResult = {
   /** Albums that changed, including local-only ones merged away. */
   albumIds: string[]
   artistIds: string[]
+}
+
+/** Queues album and artist enrichment jobs in bulk after `applyMatch` commits. */
+export async function enqueueEnrichment(results: readonly ApplyResult[]): Promise<void> {
+  if (results.length === 0) return
+  const albumIds = [...new Set(results.map((result) => result.albumId))]
+  const artistIds = [...new Set(results.flatMap((result) => result.artistIds))]
+  await enqueueMany('enrichment.album', albumIds.map((albumId) => ({ data: { albumId }, singletonKey: albumId })))
+  await enqueueMany('enrichment.artist', artistIds.map((artistId) => ({ data: { artistId }, singletonKey: artistId })))
 }
 
 function allCredits(release: MbRelease): MbArtistCredit[] {
@@ -55,6 +69,41 @@ function allCredits(release: MbRelease): MbArtistCredit[] {
 async function byMbid(tx: Transaction, table: typeof artists | typeof albums | typeof recordings, mbid: string): Promise<string | null> {
   const [row] = await tx.select({ id: table.id }).from(table).where(eq(table.mbid, mbid))
   return row ? resolveMerged(tx, table, row.id) : null
+}
+
+/** Bulk MBID lookup with merge-redirect resolution in one recursive query. */
+async function byMbids(
+  tx: Transaction,
+  table: 'artists' | 'recordings',
+  mbids: readonly string[],
+): Promise<Map<string, { ownId: string; resolvedId: string; redirected: boolean }>> {
+  const unique = [...new Set(mbids)]
+  const result = new Map<string, { ownId: string; resolvedId: string; redirected: boolean }>()
+  if (unique.length === 0) return result
+  const name = sql.raw(table)
+  const rows = await tx.execute<{ ownId: string; mbid: string; resolvedId: string; cycle: boolean }>(sql`
+    with recursive direct as (
+      select id as own_id, mbid, merged_into_id
+      from ${name}
+      where mbid = any(${uuidArray(unique)})
+    ),
+    walk(own_id, mbid, current_id, next_id, path) as (
+      select own_id, mbid, own_id, merged_into_id, array[own_id]
+      from direct
+      union all
+      select w.own_id, w.mbid, t.id, t.merged_into_id, w.path || t.id
+      from walk w
+      join ${name} t on t.id = w.next_id
+      where not (t.id = any(w.path))
+    )
+    select own_id as "ownId", mbid, current_id as "resolvedId", (next_id is not null) as cycle
+    from walk
+    where next_id is null or next_id = any(path)`)
+  for (const row of rows) {
+    if (row.cycle) throw new Error(`Merge cycle at ${row.resolvedId}`)
+    result.set(row.mbid, { ownId: row.ownId, resolvedId: row.resolvedId, redirected: row.ownId !== row.resolvedId })
+  }
+  return result
 }
 
 /**
@@ -71,24 +120,63 @@ export async function lockUpserts(tx: Transaction) {
  * MBID → row id. Call it under `lockUpserts`.
  */
 export async function upsertArtists(tx: Transaction, credits: readonly MbArtistCredit[], localArtistIds: readonly string[] = []): Promise<Map<string, string>> {
+  const uniqueCredits: MbArtistCredit[] = []
+  const seenMbids = new Set<string>()
+  for (const credit of credits) {
+    if (seenMbids.has(credit.mbid)) continue
+    seenMbids.add(credit.mbid)
+    uniqueCredits.push(credit)
+  }
+  const ids = new Map<string, string>()
+  if (uniqueCredits.length === 0) return ids
+
   const locals = localArtistIds.length === 0 ? [] : await tx.select({ id: artists.id, nameKey: artists.nameKey }).from(artists)
     .where(and(inArray(artists.id, [...localArtistIds]), isNull(artists.mbid), isNull(artists.mergedIntoId)))
-  const ids = new Map<string, string>()
-  for (const credit of credits) {
-    if (ids.has(credit.mbid)) continue
+  const localsByKey = new Map<string, string[]>()
+  for (const local of locals) {
+    const list = localsByKey.get(local.nameKey)
+    if (list) list.push(local.id)
+    else localsByKey.set(local.nameKey, [local.id])
+  }
+
+  const existing = await byMbids(tx, 'artists', uniqueCredits.map((credit) => credit.mbid))
+  const toMerge: MergePair[] = []
+  const toAdopt: { id: string; mbid: string; name: string; nameKey: string }[] = []
+  const toInsert: { id: string; mbid: string; name: string; sortName: string; nameKey: string }[] = []
+
+  for (const credit of uniqueCredits) {
     const nameKey = matchKey(credit.name)
-    const localIndex = locals.findIndex((local) => local.nameKey === nameKey)
-    const local = localIndex >= 0 ? locals.splice(localIndex, 1)[0] : undefined
-    let id = await byMbid(tx, artists, credit.mbid)
-    if (id && local) await mergeArtist(local.id, id, tx)
-    else if (!id && local) {
-      await tx.update(artists).set({ mbid: credit.mbid, name: credit.name, nameKey, updatedAt: new Date() }).where(eq(artists.id, local.id))
-      id = local.id
-    } else if (!id) {
-      await tx.insert(artists).values({ id: newId(), mbid: credit.mbid, name: credit.name, sortName: credit.name, nameKey }).onConflictDoNothing()
-      id = (await byMbid(tx, artists, credit.mbid))!
+    const localId = localsByKey.get(nameKey)?.shift()
+    const found = existing.get(credit.mbid)?.resolvedId
+    if (found) {
+      if (localId) toMerge.push({ fromId: localId, intoId: found })
+      ids.set(credit.mbid, found)
+    } else if (localId) {
+      toAdopt.push({ id: localId, mbid: credit.mbid, name: credit.name, nameKey })
+      ids.set(credit.mbid, localId)
+    } else {
+      const id = newId()
+      toInsert.push({ id, mbid: credit.mbid, name: credit.name, sortName: credit.name, nameKey })
+      ids.set(credit.mbid, id)
     }
-    ids.set(credit.mbid, id)
+  }
+
+  if (toMerge.length > 0) await mergeArtists(toMerge, tx)
+  if (toAdopt.length > 0) {
+    const now = new Date().toISOString()
+    await tx.execute(sql`
+      update artists a set mbid = v.mbid, name = v.name, name_key = v."nameKey", updated_at = ${now}::timestamptz
+      from jsonb_to_recordset(${JSON.stringify(toAdopt)}::jsonb) as v(id uuid, mbid uuid, name text, "nameKey" text)
+      where a.id = v.id`)
+  }
+  if (toInsert.length > 0) {
+    const inserted = await tx.insert(artists).values(toInsert).onConflictDoNothing().returning({ id: artists.id, mbid: artists.mbid })
+    if (inserted.length < toInsert.length) {
+      const insertedMbids = new Set(inserted.map((row) => row.mbid!))
+      const conflicted = toInsert.filter((row) => !insertedMbids.has(row.mbid)).map((row) => row.mbid)
+      const resolved = await byMbids(tx, 'artists', conflicted)
+      for (const [mbid, row] of resolved) ids.set(mbid, row.resolvedId)
+    }
   }
   return ids
 }
@@ -251,18 +339,60 @@ export async function upsertRelease(tx: Transaction, release: MbRelease, adoptio
   await tx.update(albums).set({ canonicalReleaseId: releaseId })
     .where(and(eq(albums.id, albumId), options.canonical === 'unless-owned' ? sql`not ${owned}` : options.canonical === 'unless-held' ? sql`not ${held}` : undefined))
 
-  // Recordings and tracks.
+  // Recordings and tracks (batched in set-based SQL).
   const localRecordingIds = [...(adoption.recordings?.values() ?? [])].map((recording) => recording.id)
   const adoptableRecordings = new Set(localRecordingIds.length === 0 ? [] : (await tx.select({ id: recordings.id }).from(recordings)
     .where(and(inArray(recordings.id, localRecordingIds), isNull(recordings.mbid), isNull(recordings.mergedIntoId)))).map((row) => row.id))
-  const tracks = new Map<string, { recordingId: string; releaseTrackId: string }>()
-  const related = new Map<string, MbRelease['mediums'][number]['tracks'][number]['recording']>()
+
+  type FlatEntry = {
+    medium: MbRelease['mediums'][number]
+    track: MbRelease['mediums'][number]['tracks'][number]
+    key: string
+    local: { id: string; isrcs: string[] } | undefined
+    recordingId: string
+    redirected: boolean
+  }
+  const flatEntries: FlatEntry[] = []
   for (const medium of release.mediums) {
     for (const track of medium.tracks) {
-      const mb = track.recording
       const key = `${medium.position}:${track.position}`
       const candidate = adoption.recordings?.get(key)
       const local = candidate && adoptableRecordings.delete(candidate.id) ? candidate : undefined
+      flatEntries.push({ medium, track, key, local, recordingId: '', redirected: false })
+    }
+  }
+
+  const tracks = new Map<string, { recordingId: string; releaseTrackId: string }>()
+  const related = new Map<string, MbRelease['mediums'][number]['tracks'][number]['recording']>()
+
+  if (flatEntries.length > 0) {
+    const existingRecordings = await byMbids(tx, 'recordings', flatEntries.map((entry) => entry.track.recording.mbid))
+    const stateByMbid = new Map<string, { recordingId: string; redirected: boolean }>()
+    for (const [mbid, row] of existingRecordings) {
+      stateByMbid.set(mbid, { recordingId: row.resolvedId, redirected: row.redirected })
+    }
+
+    type RecordingValues = {
+      id: string
+      mbid: string
+      title: string
+      artistCredit: string
+      primaryArtistId: string | null
+      durationMs: number | null
+      titleKey: string
+      matchKey: string
+      isrcs: string[]
+    }
+    const toAdopt: RecordingValues[] = []
+    const toInsert: (typeof recordings.$inferInsert)[] = []
+    const toMerge: MergePair[] = []
+    const toUpdateFull = new Map<string, RecordingValues>()
+    const toUpdateRedirected = new Map<string, { id: string; isrcs: string[] }>()
+    const creditsByRecording = new Map<string, MbArtistCredit[]>()
+
+    for (const entry of flatEntries) {
+      const { track, local } = entry
+      const mb = track.recording
       const values = {
         mbid: mb.mbid,
         title: mb.title,
@@ -271,43 +401,197 @@ export async function upsertRelease(tx: Transaction, release: MbRelease, adoptio
         durationMs: mb.durationMs ?? track.durationMs,
         titleKey: matchKey(mb.title),
         matchKey: creditKey(mb.artistName, mb.title),
-        updatedAt: now,
       }
-      let recordingId = await byMbid(tx, recordings, mb.mbid)
-      // The row with this MBID may have been merged into another recording of the same song
-      // (a track with no file of its own into the copy another release holds). That row keeps
-      // its own MBID and title; it only learns this recording's ISRCs.
-      const [own] = recordingId ? await tx.select({ id: recordings.id }).from(recordings).where(eq(recordings.mbid, mb.mbid)) : []
-      const redirected = Boolean(recordingId && own && own.id !== recordingId)
-      if (recordingId) {
-        if (local) await mergeRecording(local.id, recordingId, tx)
-        const [existing] = await tx.select({ isrcs: recordings.isrcs }).from(recordings).where(eq(recordings.id, recordingId))
-        const isrcs = [...new Set([...existing!.isrcs, ...mb.isrcs])]
-        await tx.update(recordings).set(redirected ? { isrcs, updatedAt: now } : { ...values, isrcs }).where(eq(recordings.id, recordingId))
+      const known = stateByMbid.get(mb.mbid)
+      if (known) {
+        entry.recordingId = known.recordingId
+        entry.redirected = known.redirected
+        if (local) toMerge.push({ fromId: local.id, intoId: known.recordingId })
+        if (known.redirected) {
+          // The row with this MBID was merged into another recording of the same song;
+          // it keeps its own MBID and title and only learns this recording's ISRCs.
+          const prev = toUpdateRedirected.get(known.recordingId)
+          toUpdateRedirected.set(known.recordingId, {
+            id: known.recordingId,
+            isrcs: prev ? [...new Set([...prev.isrcs, ...mb.isrcs])] : [...mb.isrcs],
+          })
+        } else {
+          const prev = toUpdateFull.get(known.recordingId)
+          toUpdateFull.set(known.recordingId, {
+            id: known.recordingId,
+            ...values,
+            isrcs: prev ? [...new Set([...prev.isrcs, ...mb.isrcs])] : [...mb.isrcs],
+          })
+        }
       } else if (local) {
-        recordingId = local.id
-        await tx.update(recordings).set({ ...values, isrcs: [...new Set([...local.isrcs, ...mb.isrcs])] }).where(eq(recordings.id, recordingId))
+        entry.recordingId = local.id
+        entry.redirected = false
+        stateByMbid.set(mb.mbid, { recordingId: local.id, redirected: false })
+        toAdopt.push({ id: local.id, ...values, isrcs: [...new Set([...local.isrcs, ...mb.isrcs])] })
       } else {
-        await tx.insert(recordings).values({ id: newId(), ...values, isrcs: mb.isrcs }).onConflictDoNothing()
-        recordingId = (await byMbid(tx, recordings, mb.mbid))!
+        const id = newId()
+        entry.recordingId = id
+        entry.redirected = false
+        stateByMbid.set(mb.mbid, { recordingId: id, redirected: false })
+        toInsert.push({ id, ...values, isrcs: mb.isrcs, updatedAt: now })
       }
-      if (!redirected) {
-        await replaceCredits(tx, recordingArtists, recordingId, mb.artistCredit, artistIds)
-        if (mb.relationshipCredits || mb.works) related.set(recordingId, mb)
+      if (!entry.redirected) {
+        creditsByRecording.set(entry.recordingId, mb.artistCredit)
+        if (mb.relationshipCredits || mb.works) related.set(entry.recordingId, mb)
       }
+    }
 
-      const trackValues = {
+    const nowIso = now.toISOString()
+    if (toAdopt.length > 0) {
+      await tx.execute(sql`
+        update recordings r set
+          mbid = v.mbid,
+          title = v.title,
+          artist_credit = v."artistCredit",
+          primary_artist_id = v."primaryArtistId",
+          duration_ms = v."durationMs",
+          title_key = v."titleKey",
+          match_key = v."matchKey",
+          isrcs = coalesce(array(select jsonb_array_elements_text(v.isrcs)), '{}'::text[]),
+          updated_at = ${nowIso}::timestamptz
+        from jsonb_to_recordset(${JSON.stringify(toAdopt)}::jsonb) as v(
+          id uuid, mbid uuid, title text, "artistCredit" text, "primaryArtistId" uuid,
+          "durationMs" integer, "titleKey" text, "matchKey" text, isrcs jsonb
+        )
+        where r.id = v.id`)
+    }
+    if (toInsert.length > 0) {
+      const insertedMbids = new Set<string>()
+      for (let i = 0; i < toInsert.length; i += 2000) {
+        const rows = await tx.insert(recordings).values(toInsert.slice(i, i + 2000)).onConflictDoNothing().returning({ mbid: recordings.mbid })
+        for (const row of rows) if (row.mbid) insertedMbids.add(row.mbid)
+      }
+      if (insertedMbids.size < toInsert.length) {
+        const conflicted = toInsert.filter((row) => !insertedMbids.has(row.mbid!))
+        const resolved = await byMbids(tx, 'recordings', conflicted.map((row) => row.mbid!))
+        const remap = new Map<string, { resolvedId: string; redirected: boolean }>()
+        for (const row of conflicted) {
+          const hit = resolved.get(row.mbid!)
+          if (hit) remap.set(row.id!, { resolvedId: hit.resolvedId, redirected: hit.redirected })
+        }
+        for (const entry of flatEntries) {
+          const hit = remap.get(entry.recordingId)
+          if (!hit) continue
+          const oldId = entry.recordingId
+          entry.recordingId = hit.resolvedId
+          entry.redirected = hit.redirected
+          if (hit.redirected) {
+            creditsByRecording.delete(oldId)
+            related.delete(oldId)
+          } else {
+            const credits = creditsByRecording.get(oldId)
+            if (credits) {
+              creditsByRecording.delete(oldId)
+              creditsByRecording.set(hit.resolvedId, credits)
+            }
+            const rel = related.get(oldId)
+            if (rel) {
+              related.delete(oldId)
+              related.set(hit.resolvedId, rel)
+            }
+          }
+        }
+        for (const pair of toMerge) {
+          const hit = remap.get(pair.intoId)
+          if (hit) pair.intoId = hit.resolvedId
+        }
+      }
+    }
+    if (toMerge.length > 0) await mergeRecordings(toMerge, tx)
+    if (toUpdateFull.size > 0) {
+      await tx.execute(sql`
+        update recordings r set
+          mbid = v.mbid,
+          title = v.title,
+          artist_credit = v."artistCredit",
+          primary_artist_id = v."primaryArtistId",
+          duration_ms = v."durationMs",
+          title_key = v."titleKey",
+          match_key = v."matchKey",
+          isrcs = array(
+            select x from unnest(r.isrcs || coalesce(array(select jsonb_array_elements_text(v.isrcs)), '{}'::text[])) with ordinality as u(x, ord)
+            group by x order by min(ord)
+          ),
+          updated_at = ${nowIso}::timestamptz
+        from jsonb_to_recordset(${JSON.stringify([...toUpdateFull.values()])}::jsonb) as v(
+          id uuid, mbid uuid, title text, "artistCredit" text, "primaryArtistId" uuid,
+          "durationMs" integer, "titleKey" text, "matchKey" text, isrcs jsonb
+        )
+        where r.id = v.id`)
+    }
+    if (toUpdateRedirected.size > 0) {
+      await tx.execute(sql`
+        update recordings r set
+          isrcs = array(
+            select x from unnest(r.isrcs || coalesce(array(select jsonb_array_elements_text(v.isrcs)), '{}'::text[])) with ordinality as u(x, ord)
+            group by x order by min(ord)
+          ),
+          updated_at = ${nowIso}::timestamptz
+        from jsonb_to_recordset(${JSON.stringify([...toUpdateRedirected.values()])}::jsonb) as v(id uuid, isrcs jsonb)
+        where r.id = v.id`)
+    }
+
+    if (creditsByRecording.size > 0) {
+      const creditRecIds = [...creditsByRecording.keys()]
+      await tx.execute(sql`delete from recording_artists where recording_id = any(${uuidArray(creditRecIds)})`)
+      const creditRows: (typeof recordingArtists.$inferInsert)[] = []
+      for (const [recordingId, credits] of creditsByRecording) {
+        for (let position = 0; position < credits.length; position++) {
+          const credit = credits[position]!
+          creditRows.push({
+            recordingId,
+            position,
+            artistId: artistIds.get(credit.mbid)!,
+            creditedName: credit.name,
+            joinPhrase: credit.joinPhrase,
+          })
+        }
+      }
+      for (let i = 0; i < creditRows.length; i += 4000) {
+        await tx.insert(recordingArtists).values(creditRows.slice(i, i + 4000))
+      }
+    }
+
+    // Deduplicate by (disc, position) keeping last, matching sequential upsert semantics.
+    const uniqueTracks = new Map<string, typeof releaseTracks.$inferInsert>()
+    for (const entry of flatEntries) {
+      const { medium, track, key, recordingId } = entry
+      uniqueTracks.set(key, {
+        id: newId(),
+        releaseId,
+        disc: medium.position,
+        position: track.position,
         mbid: track.mbid,
         recordingId,
         title: track.title,
         artistCredit: track.artistName,
-        durationMs: track.durationMs ?? mb.durationMs,
+        durationMs: track.durationMs ?? track.recording.durationMs,
         discTitle: medium.title || null,
+      })
+    }
+    const trackValuesList = [...uniqueTracks.values()]
+    for (let i = 0; i < trackValuesList.length; i += 2000) {
+      const rows = await tx.insert(releaseTracks).values(trackValuesList.slice(i, i + 2000))
+        .onConflictDoUpdate({
+          target: [releaseTracks.releaseId, releaseTracks.disc, releaseTracks.position],
+          set: {
+            mbid: sql`excluded.mbid`,
+            recordingId: sql`excluded.recording_id`,
+            title: sql`excluded.title`,
+            artistCredit: sql`excluded.artist_credit`,
+            durationMs: sql`excluded.duration_ms`,
+            discTitle: sql`excluded.disc_title`,
+          },
+        })
+        .returning({ id: releaseTracks.id, disc: releaseTracks.disc, position: releaseTracks.position, recordingId: releaseTracks.recordingId })
+      for (const row of rows) {
+        tracks.set(`${row.disc}:${row.position}`, { recordingId: row.recordingId, releaseTrackId: row.id })
       }
-      const [row] = await tx.insert(releaseTracks).values({ id: newId(), releaseId, disc: medium.position, position: track.position, ...trackValues })
-        .onConflictDoUpdate({ target: [releaseTracks.releaseId, releaseTracks.disc, releaseTracks.position], set: trackValues })
-        .returning({ id: releaseTracks.id })
-      tracks.set(key, { recordingId, releaseTrackId: row!.id })
     }
   }
   // A track MusicBrainz no longer lists on this release.
@@ -346,7 +630,7 @@ async function writeRecordingRelationships(
  * Applies `input.release` to the files in the caller's transaction: upserts its artists,
  * album (release group), release, recordings and every medium's tracks, links assigned
  * files as `matched`, and attaches extras (when asked) as `unmatched` with no track.
- * Queues enrichment for the album and artists with the transaction.
+ * Queues enrichment for the album and artists with the transaction unless `deferEnrichment` is set.
  */
 export async function applyMatch(tx: Transaction, input: ApplyInput): Promise<ApplyResult> {
   await lockUpserts(tx)
@@ -409,23 +693,51 @@ export async function applyMatch(tx: Transaction, input: ApplyInput): Promise<Ap
     return track ? [[pair.fileId, track] as const] : []
   }))
 
+  const matchedFileIds: string[] = []
+  const matchedRecordingIds: string[] = []
+  const matchedTrackIds: string[] = []
+  const unmatchedFileIds: string[] = []
   for (const file of files) {
     const link = links.get(file.id)
-    const common = { matchLocked: input.locked, matchSource: input.source, updatedAt: now }
     if (link) {
-      await tx.update(mediaFiles).set({ ...common, ...link, releaseId, albumId, matchStatus: 'matched', matchConfidence: evaluation.score })
-        .where(eq(mediaFiles.id, file.id))
-    } else if (input.attachExtras) {
-      await tx.update(mediaFiles).set({ ...common, releaseTrackId: null, releaseId, albumId, matchStatus: 'unmatched', matchConfidence: null })
-        .where(eq(mediaFiles.id, file.id))
+      matchedFileIds.push(file.id)
+      matchedRecordingIds.push(link.recordingId)
+      matchedTrackIds.push(link.releaseTrackId)
     } else {
-      await tx.update(mediaFiles).set({ ...common, matchStatus: 'unmatched', matchConfidence: null }).where(eq(mediaFiles.id, file.id))
+      unmatchedFileIds.push(file.id)
     }
+  }
+  const nowIso = now.toISOString()
+  if (matchedFileIds.length > 0) {
+    await tx.execute(sql`
+      update media_files f set
+        recording_id = v.recording_id,
+        release_track_id = v.release_track_id,
+        release_id = ${releaseId},
+        album_id = ${albumId},
+        match_status = 'matched',
+        match_confidence = ${evaluation.score},
+        match_locked = ${input.locked},
+        match_source = ${input.source},
+        updated_at = ${nowIso}::timestamptz
+      from unnest(
+        ${uuidArray(matchedFileIds)},
+        ${uuidArray(matchedRecordingIds)},
+        ${uuidArray(matchedTrackIds)}
+      ) as v(id, recording_id, release_track_id)
+      where f.id = v.id`)
+  }
+  if (unmatchedFileIds.length > 0) {
+    const common = { matchLocked: input.locked, matchSource: input.source, updatedAt: now, matchStatus: 'unmatched' as const, matchConfidence: null }
+    await tx.update(mediaFiles).set(input.attachExtras ? { ...common, releaseTrackId: null, releaseId, albumId } : common)
+      .where(inArray(mediaFiles.id, unmatchedFileIds))
   }
   await deleteOrphanLocalReleases(tx, localReleaseIds.filter((id) => id !== releaseId))
 
   const touchedArtists = [...new Set(upserted.artistIds.values())]
-  await enqueue('enrichment.album', { albumId }, { singletonKey: albumId, tx })
-  for (const artistId of touchedArtists) await enqueue('enrichment.artist', { artistId }, { singletonKey: artistId, tx })
+  if (!input.deferEnrichment) {
+    await enqueue('enrichment.album', { albumId }, { singletonKey: albumId, tx })
+    for (const artistId of touchedArtists) await enqueue('enrichment.artist', { artistId }, { singletonKey: artistId, tx })
+  }
   return { albumId, releaseId, albumIds: [albumId, ...upserted.mergedAlbumIds], artistIds: touchedArtists }
 }

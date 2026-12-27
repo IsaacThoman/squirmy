@@ -15,7 +15,7 @@ import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
 import { type } from '../theme';
 import { ink } from './ink';
-import { queueBarState, queuePaneItems, type SongItem } from './queuePaneItems';
+import { queueBarState, queuePaneItems, sameQueueBarState, type QueueBarState, type SongItem } from './queuePaneItems';
 
 type Props = { awake: () => boolean; idle: boolean; live: boolean };
 const rowHeight = 104;
@@ -27,26 +27,34 @@ export function QueuePane({ awake, idle, live }: Props) {
   const { autoplay, context } = usePlaybackModes();
   const currentTrackId = useCurrentTrackId();
   const currentFromAutoplay = useCurrentFromAutoplay();
-  const { items, home, pastCount, autoplayOnly } = useMemo(
+  const pane = useMemo(
     () => queuePaneItems({ queue, autoplay, context, currentTrackId, currentFromAutoplay }),
     [queue, autoplay, context, currentTrackId, currentFromAutoplay],
   );
+  const { items, home, pastCount } = pane;
   const list = useRef<FlatList<QueuePageItem>>(null);
   const inQueue = useRef(false);
-  const [scrollIndex, setScrollIndex] = useState(home);
+  const scrollIndexRef = useRef(home);
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
+  const [bar, setBar] = useState<QueueBarState>(() => queueBarState(items, pane, home));
   useEffect(() => {
     if (idle || !live || !inQueue.current) {
       list.current?.scrollToOffset({ offset: home * rowHeight, animated: false });
-      setScrollIndex(home);
+      scrollIndexRef.current = home;
     }
-  }, [home, idle, live]);
+    const next = queueBarState(items, pane, scrollIndexRef.current);
+    setBar(current => (sameQueueBarState(current, next) ? current : next));
+  }, [home, idle, items, live, pane]);
+  // Evaluate the active heading against the ≤5 precomputed intervals and only trigger a React
+  // state update when `heading.title`, `heading.detail`, `heading.autoplay`, or `inPast` changes.
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    setScrollIndex(event.nativeEvent.contentOffset.y / rowHeight);
+    const index = event.nativeEvent.contentOffset.y / rowHeight;
+    scrollIndexRef.current = index;
+    const currentPane = paneRef.current;
+    const next = queueBarState(currentPane.items, currentPane, index);
+    setBar(current => (sameQueueBarState(current, next) ? current : next));
   }, []);
-  const bar = useMemo(
-    () => queueBarState(items, { home, pastCount, autoplayOnly }, scrollIndex),
-    [autoplayOnly, home, items, pastCount, scrollIndex],
-  );
   // Reserve the rest of the six-row viewport even when only a heading is left.
   const paddingBottom = Math.max(0, 6 - (items.length - home)) * rowHeight;
   const empty = items.length === home + 1 && home > 0;

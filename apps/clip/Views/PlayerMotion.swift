@@ -22,12 +22,20 @@ struct JamMarquee: View {
 
   var body: some View {
     let line = Text(text).font(font).lineLimit(1)
+    if reduceMotion || !shown || scene != .active {
+      line.frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      marquee(line)
+    }
+  }
+
+  private func marquee(_ line: some View) -> some View {
     line.hidden()
       .frame(maxWidth: .infinity, alignment: .leading)
       .overlay {
         GeometryReader { geometry in
           let width = geometry.size.width
-          let scrolls = length > width && shown && !reduceMotion && scene == .active
+          let scrolls = length > width && width > 0
           let fade = min(width * 0.4, mini ? 7 : 16)
           HStack(spacing: 32) {
             line.fixedSize()
@@ -46,7 +54,7 @@ struct JamMarquee: View {
             if scrolls {
               LinearGradient(stops: [
                 .init(color: .clear, location: 0), .init(color: .white, location: fade / (width + fade)),
-                .init(color: .white, location: width / (width + fade)), .init(color: .clear, location: 1),
+                .init(color: .white, location: 1 - min(16, width * 0.4) / (width + fade)), .init(color: .clear, location: 1),
               ], startPoint: .leading, endPoint: .trailing)
               .padding(.leading, -fade)
             } else { Rectangle() }
@@ -77,7 +85,7 @@ struct JamMarquee: View {
 @MainActor class JamFrames {
   private var link: CADisplayLink?
 
-  func frame(_ now: Double) -> Bool { false }
+  func frame(_ now: Double, interval: Double) -> Bool { false }
 
   final func run() {
     guard link == nil else { return }
@@ -88,7 +96,7 @@ struct JamMarquee: View {
   }
 
   private func tick(_ link: CADisplayLink) {
-    if !frame(link.targetTimestamp) {
+    if !frame(link.targetTimestamp, interval: link.targetTimestamp - link.timestamp) {
       link.invalidate()
       self.link = nil
     }
@@ -123,8 +131,38 @@ struct JamMarquee: View {
   private(set) var visible: Bool
   /// The queue's own row shows the current song.
   private(set) var onQueue = false
+  private(set) var queueVisible = false
+  private(set) var transportVisible = true
+  private(set) var showArtworkDetails = true
+  private(set) var showCompactDetails = false
   /// The shape of the mini-player that the player grows from.
   private(set) var compact = false
+  private var waiting: String?
+  private var slow = false
+
+  /// One delay for all copies of the player. As in loading.ts, keep the song's artist during
+  /// short stalls. The spinner first appears after six seconds and the message after eight.
+  func watchLoading(_ id: String?) async {
+    waiting = nil
+    slow = false
+    guard let id else { return }
+    do {
+      try await Task.sleep(for: .seconds(6))
+      waiting = id
+      try await Task.sleep(for: .seconds(2))
+      slow = true
+    } catch {}
+  }
+
+  func loading(_ live: JamSnapshot) -> Bool {
+    waiting != nil && waiting == live.waitingForAudio
+  }
+
+  func status(_ live: JamSnapshot) -> String? {
+    if live.deviceName == nil { return "No playback device" }
+    if live.state.current?.state == .failed { return "Unavailable" }
+    return slow && loading(live) ? "Still loading…" : nil
+  }
 
   // Publishing each measurement of the accessory makes iOS 26 lay it out again without end.
   @ObservationIgnored var accessory: JamBubble?
@@ -134,16 +172,15 @@ struct JamMarquee: View {
   @ObservationIgnored private var bubble: JamBubble?
   @ObservationIgnored private var lead: JamMotionValue
   @ObservationIgnored private var follow: JamMotionValue
-  @ObservationIgnored private var detail = JamMotionValue(0)
-  @ObservationIgnored private var queue = JamMotionValue(0)
+  @ObservationIgnored private var panels = JamPlayerPanels()
   @ObservationIgnored private var pane = JamMotionValue(0)
   @ObservationIgnored private var pause = JamMotionValue(1)
   @ObservationIgnored private var shift: CGFloat = 0
   @ObservationIgnored private(set) var dragging = false
   @ObservationIgnored private var start = (lead: 0.0, follow: 0.0)
   @ObservationIgnored private var paneStart = 1.0
+  @ObservationIgnored private var hide: Task<Void, Never>?
 
-  private static let mode = JamMotionValue.Curve.timing(duration: 0.36, ease: JamMotionValue.easeInOutCubic)
   private static let fade = JamMotionValue.Curve.timing(duration: 0.22, ease: JamMotionValue.easeOutQuad)
 
   init(open: Bool) {
@@ -200,22 +237,26 @@ struct JamMarquee: View {
   }
 
   func show(_ page: JamPlayerPage, docked: Bool, animated: Bool = true) {
-    let detail = docked || page == .cover ? 0.0 : 1
-    let queue = !docked && page == .queue ? 1.0 : 0
-    // The queue opens on the current song. Left, the cover starts from where the list has it.
-    if self.queue.target != queue { shift = queue == 1 ? 0 : readShift() ?? shift }
     let glides = animated && active && !reduceMotion
-    move(&self.detail, to: detail, glides)
-    move(&self.queue, to: queue, glides)
-    move(&pane, to: docked && page != .cover ? 1 : 0, glides && docked)
+    let previous = panels.queue.target
+    panels.show(page, docked: docked, animated: glides)
+    // The queue opens on the current song. Leaving, take the cover from where the list has it.
+    if previous != panels.queue.target { shift = previous == 0 ? 0 : readShift() ?? shift }
+    pane.move(to: docked && page != .cover ? 1 : 0, .mode, animated: glides && docked)
     publish()
     run()
+  }
+
+  func showTransport(_ show: Bool) {
+    panels.showTransport(show, animated: active && !reduceMotion)
+    publish()
+    if panels.moving { run() }
   }
 
   func play(_ playing: Bool, animated: Bool = true) {
     let size = playing ? 1 : Double(JamPlayerLayout.pausedScale)
     if animated && active && !reduceMotion {
-      pause.animate(to: size, .spring(stiffness: 170, damping: 16, clamped: false))
+      pause.animate(to: size, .playback)
     } else {
       pause.set(size)
     }
@@ -245,19 +286,18 @@ struct JamMarquee: View {
     // It already closes for another reason, such as a tap on its button.
     if pane.moving && pane.target == 0 { return false }
     if !cancelled && (pane.value < 0.66 || velocity > 650) { return true }
-    move(&pane, to: 1, !reduceMotion)
+    pane.move(to: 1, .mode, animated: !reduceMotion)
     publish()
     run()
     return false
   }
 
-  override func frame(_ now: Double) -> Bool {
-    lead.step(to: now)
-    follow.step(to: now)
-    detail.step(to: now)
-    queue.step(to: now)
-    pane.step(to: now)
-    pause.step(to: now)
+  override func frame(_ now: Double, interval: Double) -> Bool {
+    lead.step(to: now, frame: interval)
+    follow.step(to: now, frame: interval)
+    panels.step(to: now, frame: interval)
+    pane.step(to: now, frame: interval)
+    pause.step(to: now, frame: interval)
     if active && !expanded && !dragging
       && lead.value <= Double(JamPlayerPose.leadRest) && follow.value <= Double(JamPlayerPose.followRest) {
       lead.set(0)
@@ -265,7 +305,7 @@ struct JamMarquee: View {
       active = false
     }
     publish()
-    return [lead, follow, detail, queue, pane, pause].contains(where: \.moving)
+    return lead.moving || follow.moving || panels.moving || pane.moving || pause.moving
   }
 
   private func present() {
@@ -297,32 +337,40 @@ struct JamMarquee: View {
     run()
   }
 
-  private func move(_ value: inout JamMotionValue, to target: Double, _ glides: Bool) {
-    if !glides { value.set(target) } else if value.target != target || !value.moving { value.animate(to: target, Self.mode) }
-  }
-
   private func publish() {
     var next = JamPlayerPose()
     next.bubble = bubble
     next.open(lead: CGFloat(lead.value), follow: CGFloat(follow.value))
-    next.detail = CGFloat(detail.value)
-    next.queue = CGFloat(queue.value)
+    next.detail = CGFloat(panels.detail.value)
+    next.queue = CGFloat(panels.queue.value)
+    next.lyricsOpacity = panels.lyricsOpacity.value
+    next.queueOpacity = panels.queueOpacity.value
+    next.transportOpacity = panels.transportOpacity.value
     next.pane = CGFloat(pane.value)
     next.pause = CGFloat(pause.value)
     next.shift = shift
     if pose != next { pose = next }
     // Views that build the player read only these, which change a few times as it opens or closes.
     update(\.onQueue, next.onQueue)
+    update(\.queueVisible, next.queueOpacity > 0)
+    update(\.transportVisible, next.transportOpacity > 0)
+    update(\.showArtworkDetails, next.artworkDetails > 0)
+    update(\.showCompactDetails, next.compactDetails > 0 && !next.onQueue)
     if let bubble { update(\.compact, bubble.compact) }
     update(\.covers, expanded && !dragging && lead.value > 0.985)
     update(\.settled, expanded && !dragging && lead.value >= 1 && follow.value >= 1)
     update(\.touchable, active && (expanded || lead.value > 0.25))
     if active {
+      hide?.cancel()
+      hide = nil
       update(\.visible, true)
-    } else if visible {
-      Task { [weak self] in
+    } else if visible && hide == nil {
+      hide = Task { [weak self] in
         try? await Task.sleep(for: .milliseconds(50))
-        if let self, !self.active { self.update(\.visible, false) }
+        if !Task.isCancelled, let self, !self.active {
+          self.update(\.visible, false)
+          self.hide = nil
+        }
       }
     }
   }
@@ -336,11 +384,9 @@ struct JamMarquee: View {
 /// covers and the mini-player's titles each have their own.
 @MainActor @Observable final class JamStrip: JamFrames {
   private(set) var offset: CGFloat = 0
-  private(set) var fade = 1.0
   @ObservationIgnored var width: CGFloat = 0
   @ObservationIgnored var reduceMotion = false
   @ObservationIgnored private var position = JamMotionValue(0)
-  @ObservationIgnored private var opacity = JamMotionValue(1)
   @ObservationIgnored private var start: CGFloat?
   @ObservationIgnored private var landing: (() -> Void)?
   /// Where the strip has gone ahead of the session, until the song there plays.
@@ -376,13 +422,14 @@ struct JamMarquee: View {
       return back()
     }
     let page = action == .previous ? width : -width
-    landing = { [weak self] in self?.land(on: page, skip(action == .previous)) }
+    // SwipeStrip's timing animations respect the system setting, including the skip fade.
     if reduceMotion {
-      opacity.animate(to: 0, .timing(duration: 0.09, ease: JamMotionValue.easeInOutQuad))
-    } else {
-      let duration = JamSkipDrag.duration(remaining: page - CGFloat(position.value), velocity: velocity)
-      position.animate(to: Double(page), .timing(duration: duration, ease: JamMotionValue.easeOutCubic))
+      position.set(Double(page))
+      return land(on: page, skip(action == .previous))
     }
+    landing = { [weak self] in self?.land(on: page, skip(action == .previous)) }
+    let duration = JamSkipDrag.duration(remaining: page - CGFloat(position.value), velocity: velocity)
+    position.animate(to: Double(page), .timing(duration: duration, ease: JamMotionValue.easeOutCubic))
     run()
   }
 
@@ -399,23 +446,17 @@ struct JamMarquee: View {
     if caught == nil { back() } else { publish() }
   }
 
-  override func frame(_ now: Double) -> Bool {
-    position.step(to: now)
-    opacity.step(to: now)
-    if let landing, !position.moving, !opacity.moving {
+  override func frame(_ now: Double, interval: Double) -> Bool {
+    position.step(to: now, frame: interval)
+    if let landing, !position.moving {
       self.landing = nil
       landing()
     }
     publish()
-    return position.moving || opacity.moving
+    return position.moving
   }
 
   private func land(on page: CGFloat, _ playing: Bool?) {
-    if reduceMotion {
-      position.set(Double(page))
-      opacity.animate(to: 1, .timing(duration: 0.16, ease: JamMotionValue.easeInOutQuad))
-      run()
-    }
     guard let playing else { return back() }
     if playing {
       position.set(position.value - Double(page))
@@ -433,14 +474,13 @@ struct JamMarquee: View {
   }
 
   private func back() {
-    if reduceMotion { position.set(0) } else { position.animate(to: 0, .spring(stiffness: 320, damping: 30, clamped: false), velocity: 0) }
+    if reduceMotion { position.set(0) } else { position.animate(to: 0, .stripReturn, velocity: 0) }
     publish()
-    run()
+    if position.moving { run() }
   }
 
   private func publish() {
     if offset != CGFloat(position.value) { offset = CGFloat(position.value) }
-    if fade != opacity.value { fade = opacity.value }
   }
 }
 
@@ -458,6 +498,7 @@ struct JamPan: UIGestureRecognizerRepresentable {
   func updateUIGestureRecognizer(_ pan: Recognizer, context: Context) {
     pan.limits = limits
     pan.isEnabled = enabled
+    pan.maximumNumberOfTouches = 1
   }
 
   func handleUIGestureRecognizerAction(_ pan: Recognizer, context: Context) {
@@ -535,8 +576,10 @@ extension JamPan {
       guard let release = target() else { return }
       strip.release(travel.x, velocity: velocity.x, cancelled: cancelled, release) { previous in
         // Another listener may skip while the page still slides. Never skip twice.
-        guard let live = client.live, JamSkipEntries(live).target.current == release.current else { return nil }
-        return client.skip(JamSkipEntries(live).target, previous: previous)
+        guard let live = client.live else { return nil }
+        let current = JamSkipEntries(live).target
+        guard current.current == release.current else { return nil }
+        return client.skip(current, previous: previous)
       }
     }
   }
@@ -566,22 +609,23 @@ struct JamStripPage: ViewModifier {
 
   func body(content: Content) -> some View {
     let x = strip.offset + CGFloat(slot) * width
-    content.offset(x: x).opacity(slot == 0 || abs(x) < width - 0.5 ? strip.fade : 0)
+    content.offset(x: x).opacity(slot == 0 || abs(x) < width - 0.5 ? 1 : 0)
   }
 }
 
 struct JamSkipPage: Identifiable {
-  let id: String
+  var id: String? { entry?.id }
   let slot: Int
-  let entry: QueueEntry
+  let entry: QueueEntry?
 }
 
 extension JamSkipEntries {
   /// Keyed by entry, so a page keeps its picture as it becomes the current one.
   func pages(_ current: QueueEntry?) -> [JamSkipPage] {
-    guard let current else { return [] }
+    // The empty player's music-note placeholder follows the same path.
+    guard let current else { return [JamSkipPage(slot: 0, entry: nil)] }
     return [(previous, -1), (current, 0), (next, 1)].compactMap { entry, slot in
-      entry.map { JamSkipPage(id: $0.id, slot: slot, entry: $0) }
+      entry.map { JamSkipPage(slot: slot, entry: $0) }
     }
   }
 }

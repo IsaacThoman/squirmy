@@ -129,18 +129,27 @@ describe('external account isolation', () => {
     expect(artworkUrl(baseUrl, cover, 300)).toBeNull()
   })
 
-  it('evicts externalIds with LRU instead of wiping hot keys at 4,096 and skips redundant storage writes', () => {
+  it('evicts externalIds with LRU, holds large 10k playlists in memory without thrashing, and skips redundant storage writes', () => {
     const saved = new Map<string, string>()
     const get = vi.fn((key: string) => saved.get(key) ?? null)
     const set = vi.fn((key: string, value: string) => { saved.set(key, value) })
-    const ids = externalIds('user-lru', { get, set })
 
+    // Default 32,768 capacity keeps an entire 10,000-track playlist warm in memory with zero storage reads on reload.
+    const large = externalIds('user-large', { get, set })
+    for (let i = 0; i < 10_000; i += 1) large.id('track', `pl-${i}`)
+    get.mockClear()
+    set.mockClear()
+    for (let i = 0; i < 10_000; i += 1) large.id('track', `pl-${i}`)
+    expect(get).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
+
+    // Explicit small limit verifies exact LRU eviction and redundant-write suppression.
+    const ids = externalIds('user-lru', { get, set }, 128)
     const hotKey = ids.id('track', 'hot-0')
     const coldKey = ids.id('track', 'cold-1')
-    // Fill past the 4,096 capacity while keeping hot-0 recently accessed.
-    for (let i = 2; i < 4200; i += 1) {
+    for (let i = 2; i < 200; i += 1) {
       ids.id('track', `item-${i}`)
-      if (i % 500 === 0) expect(ids.id('track', 'hot-0')).toBe(hotKey)
+      if (i % 50 === 0) expect(ids.id('track', 'hot-0')).toBe(hotKey)
     }
 
     get.mockClear()

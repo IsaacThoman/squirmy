@@ -436,3 +436,44 @@ describe('TrackRow', () => {
     expect(screen.queryByRole('menuitem', { name: 'Download file' })).toBeNull()
   })
 })
+
+describe('TrackList auto-virtualization', () => {
+  it('auto-virtualizes large multi-disc album box sets and compact lists while preserving playback and headers', async () => {
+    const base = track('soft-signal')
+    const many: TrackSummary[] = Array.from({ length: 200 }, (_, i) => ({
+      ...base,
+      id: `00000000-0000-4000-8900-${String(i).padStart(12, '0')}`,
+      title: `Box Track ${i + 1}`,
+      position: (i % 100) + 1,
+      disc: i < 100 ? 1 : 2,
+    }))
+    const discs = [
+      { disc: 1, title: 'Opening', tracks: many.slice(0, 100) },
+      { disc: 2, title: 'Closing', tracks: many.slice(100) },
+    ]
+    const onPlay = vi.fn()
+    const { unmount } = renderWithApp(
+      <OnDemandContext value={{ viewer: requester }}>
+        <TrackList label="Box Set tracks" tracks={many} discs={discs} variant="album" onPlay={onPlay} onAction={vi.fn()} />
+      </OnDemandContext>,
+    )
+    const list = screen.getByRole('list', { name: 'Box Set tracks' })
+    const rows = list.querySelectorAll('[data-slot="track-row"]')
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.length).toBeLessThan(60)
+    expect(rows[0]).toHaveAttribute('aria-setsize', '200')
+    expect(within(list).getByText('Disc 1')).toBeInTheDocument()
+    await userEvent.click(within(list).getByRole('button', { name: 'Play Box Track 1' }))
+    expect(onPlay).toHaveBeenCalledWith(0)
+    unmount()
+
+    // Compact variant with header={false} (e.g. WantlistView) also auto-virtualizes without mounting a header.
+    const { container } = renderWithApp(
+      <OnDemandContext value={{ viewer: requester }}>
+        <TrackList label="Wanted songs" tracks={many} variant="compact" header={false} onPlay={onPlay} onAction={vi.fn()} />
+      </OnDemandContext>,
+    )
+    expect(container.querySelectorAll('[data-slot="track-row"]').length).toBeLessThan(60)
+    expect(screen.queryByText('Title')).toBeNull()
+  })
+})

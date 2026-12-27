@@ -39,7 +39,7 @@ export type Members = string | null
 
 /** Condition: the album (alias) carries the genre, ignoring case; `true` without one. */
 export function hasGenre(album: string, genre: string | undefined): SQL {
-  return genre ? sql`exists (select 1 from unnest(${sql.raw(album)}.genres) as genre where lower(genre) = lower(${genre}))` : sql`true`
+  return genre ? sql`lower_text_array(${sql.raw(album)}.genres) @> array[lower(${genre})]` : sql`true`
 }
 
 /**
@@ -47,9 +47,12 @@ export function hasGenre(album: string, genre: string | undefined): SQL {
  * `SMALL_LIBRARY` albums or tracks) is read from its members, sorted, and cut to a page:
  * cheap however many search stubs the catalog holds. A `large` one walks the catalog's
  * sort index and keeps members, which reads about `limit` rows when most of the catalog
- * is library and stays bounded down to a library of `SMALL_LIBRARY` items.
+ * is library and stays bounded down to a library of `SMALL_LIBRARY` items. A `genre`
+ * shape drives from the matching albums via `albums_genres_lower_gin` when a genre filter
+ * matches fewer than `SMALL_LIBRARY` albums (or files on them for tracks), avoiding a full
+ * index walk on rare or empty genres.
  */
-export type LibraryShape = 'small' | 'large'
+export type LibraryShape = 'small' | 'large' | 'genre'
 const SMALL_LIBRARY = 2000
 
 /**
@@ -147,9 +150,34 @@ export function libraryShapeQuery(userId: Members, kind: 'albums' | 'tracks'): S
 }
 
 /** Whether the library lists its albums or tracks from the members or from the catalog's index. */
-export async function libraryShape(userId: Members, kind: 'albums' | 'tracks'): Promise<LibraryShape> {
+export async function libraryShape(userId: Members, kind: 'albums' | 'tracks'): Promise<'small' | 'large'> {
   const [row] = await db.execute<{ count: number }>(libraryShapeQuery(userId, kind))
   return row!.count < SMALL_LIBRARY ? 'small' : 'large'
+}
+
+/** Counts albums (or present/remote files on them for tracks) carrying `genre`, capped at `SMALL_LIBRARY`. Exported for EXPLAIN in tests. */
+export function genreSelectivityQuery(kind: 'albums' | 'tracks', genre: string): SQL {
+  if (kind === 'albums') {
+    return sql`
+      select count(*)::int as count from (
+        select 1 from albums a where ${hasGenre('a', genre)} limit ${SMALL_LIBRARY}
+      ) matched`
+  }
+  return sql`
+    select count(*)::int as count from (
+      select 1 from albums a join media_files f on f.album_id = a.id
+      where ${hasGenre('a', genre)} and (f.missing_since is null or f.remote) and f.recording_id is not null
+      limit ${SMALL_LIBRARY}
+    ) matched`
+}
+
+/** Chooses `'genre'` when a genre filter is selective enough to drive from `albums_genres_lower_gin`, else the library's own shape. */
+export async function libraryListShape(userId: Members, kind: 'albums' | 'tracks', sort: LibrarySort, genre?: string): Promise<LibraryShape> {
+  if (genre) {
+    const [row] = await db.execute<{ count: number }>(genreSelectivityQuery(kind, genre))
+    if (row!.count < SMALL_LIBRARY) return 'genre'
+  }
+  return sort === 'recent' ? 'large' : libraryShape(userId, kind)
 }
 
 /** Newest first, ties by id: the order of `recent`, by when each item entered the library. */
@@ -218,9 +246,29 @@ export function libraryAlbumsQuery(userId: Members, query: LibraryQuery, shape: 
   const limit = query.limit + 1
   if (query.sort === 'recent') {
     const unplayed = (album: string) => (branch.unplayed && userId ? neverPlayed('album', album, userId) : sql`true`)
+    const counts = collectionCounts(userId)
+    if (shape === 'genre' && query.genre) {
+      return sql`
+        with matched as materialized (
+          select a.id from albums a where ${genre}
+        ),
+        dated as (
+          select m.id,
+            greatest(
+              (select f.added_at from media_files f
+              where f.album_id = m.id and ${collectionFile('f')} and ${counts}
+              order by f.added_at desc, f.id desc limit 1),
+              ${userId ? sql`(select s.created_at from likes s where s.user_id = ${userId} and s.entity_type = 'album' and s.entity_id = m.id)` : sql`null::timestamptz`}
+            ) as at
+          from matched m
+        )
+        select m.id, ${cursorKeys(ordering)}
+        from dated m
+        where m.at is not null and ${unplayed('m.id')} and ${after(ordering, query.cursor)}
+        order by ${orderBy(ordering)} limit ${limit}`
+    }
     const collection = byRecency(ordering.name, 'f.added_at', 'f.album_id')
     const saves = byRecency(ordering.name, 's.created_at', 's.entity_id')
-    const counts = collectionCounts(userId)
     return sql`
       select m.id, ${cursorKeys(ordering)} from (
         (select f.album_id as id, f.added_at as at
@@ -251,6 +299,16 @@ export function libraryAlbumsQuery(userId: Members, query: LibraryQuery, shape: 
       ) m
       order by ${orderBy(ordering)} limit ${limit}`
   }
+  if (shape === 'genre' && query.genre) {
+    return sql`
+      with matched as materialized (
+        select a.id from albums a where ${genre}
+      )
+      select a.id, ${cursorKeys(ordering)}
+      from matched m join albums a on a.id = m.id
+      where ${albumIsMember('a.id', userId)} and ${after(ordering, query.cursor)}
+      order by ${orderBy(ordering)} limit ${limit}`
+  }
   const member = shape === 'small' ? sql`a.id = any(array(${libraryAlbumIds(userId)}))` : albumIsMember('a.id', userId)
   return sql`
     select a.id, ${cursorKeys(ordering)}
@@ -261,7 +319,7 @@ export function libraryAlbumsQuery(userId: Members, query: LibraryQuery, shape: 
 
 /** One page of the library's albums (with null, the server's albums). */
 export async function listLibraryAlbums(userId: Members, query: LibraryQuery): Promise<AlbumPage> {
-  const shape = query.sort === 'recent' ? 'large' : await libraryShape(userId, 'albums')
+  const shape = await libraryListShape(userId, 'albums', query.sort, query.genre)
   const rows = await db.execute<IdRow>(libraryAlbumsQuery(userId, query, shape))
   const ids = rows.slice(0, query.limit).map((row) => row.id)
   return toPage(albumOrderings[query.sort], rows, query.limit, await albumSummaries(ids))
@@ -338,7 +396,34 @@ function recordingHasGenre(recording: string, genre: string | undefined): SQL {
 export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: LibraryShape): SQL {
   const ordering = trackOrderings[query.sort]
   const limit = query.limit + 1
+  const genreRecsCte = (genre: string) => sql`
+    genre_albums as materialized (
+      select a.id from albums a where ${hasGenre('a', genre)}
+    ),
+    genre_recs as materialized (
+      select distinct g.recording_id as id
+      from genre_albums ga
+      join media_files g on g.album_id = ga.id
+      where (g.missing_since is null or g.remote) and g.recording_id is not null
+    )`
   if (query.sort === 'year') {
+    if (shape === 'genre' && query.genre) {
+      return sql`
+        with genre_albums as materialized (
+          select a.id from albums a where ${hasGenre('a', query.genre)}
+        )
+        select f.recording_id as id, f.album_id as "albumId", ${cursorKeys(ordering)}
+        from genre_albums ga
+        join albums a on a.id = ga.id
+        join media_files f on f.album_id = a.id
+        where (f.missing_since is null or f.remote) and f.recording_id is not null
+          and not exists (
+            select 1 from media_files newer
+            where newer.recording_id = f.recording_id and (newer.missing_since is null or newer.remote) and (newer.added_at, newer.id) > (f.added_at, f.id)
+          )
+          and ${recordingIsMember('f.recording_id', userId)} and ${after(ordering, query.cursor)}
+        order by ${orderBy(ordering)} limit ${limit}`
+    }
     const member = shape === 'small' ? sql`f.recording_id = any(array(${libraryRecordingIds(userId)}))` : recordingIsMember('f.recording_id', userId)
     return sql`
       select f.recording_id as id, f.album_id as "albumId", ${cursorKeys(ordering)}
@@ -349,6 +434,49 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
           where newer.recording_id = f.recording_id and (newer.missing_since is null or newer.remote) and (newer.added_at, newer.id) > (f.added_at, f.id)
         )
         and ${member} and ${after(ordering, query.cursor)}
+      order by ${orderBy(ordering)} limit ${limit}`
+  }
+  if (query.sort === 'recent' && shape === 'genre' && query.genre) {
+    if (!userId) {
+      return sql`
+        with ${genreRecsCte(query.genre)}
+        select m.id, m."albumId", ${cursorKeys(ordering)}
+        from genre_recs gr
+        cross join lateral (
+          select f.recording_id as id, f.album_id as "albumId", f.added_at as at, f.rel_path as path
+          from media_files f
+          where f.recording_id = gr.id and ${collectionFile('f')}
+          order by f.added_at desc, f.id desc limit 1
+        ) m
+        where ${after(ordering, query.cursor)}
+        order by ${orderBy(ordering)} limit ${limit}`
+    }
+    const counts = collectionCounts(userId)
+    return sql`
+      with ${genreRecsCte(query.genre)}
+      select m.id, m."albumId", ${cursorKeys(ordering)}
+      from genre_recs gr
+      cross join lateral (
+        select id, "albumId", at, path from (
+          (select f.recording_id as id, f.album_id as "albumId", f.added_at as at, f.rel_path as path, 3 as priority
+          from media_files f
+          where f.recording_id = gr.id and ${collectionFile('f')} and ${counts}
+          order by f.added_at desc, f.id desc limit 1)
+          union all
+          (select s.entity_id, null::uuid, s.created_at, ''::text, 2
+          from likes s
+          where s.user_id = ${userId} and s.entity_type = 'recording' and s.entity_id = gr.id)
+          union all
+          (select gr.id, s.entity_id, s.created_at, min(f.rel_path), 1
+          from media_files f
+          join likes s on s.user_id = ${userId} and s.entity_type = 'album' and s.entity_id = f.album_id
+          where f.recording_id = gr.id and (f.missing_since is null or f.remote)
+          group by s.entity_id, s.created_at
+          order by s.created_at desc, s.entity_id desc limit 1)
+        ) ways
+        order by at desc, priority desc limit 1
+      ) m
+      where ${after(ordering, query.cursor)}
       order by ${orderBy(ordering)} limit ${limit}`
   }
   if (query.sort === 'recent' && !userId) return collectionTracksByRecency(query)
@@ -425,6 +553,15 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
       ) m
       order by ${orderBy(ordering)} limit ${limit}`
   }
+  if (shape === 'genre' && query.genre) {
+    return sql`
+      with ${genreRecsCte(query.genre)}
+      select r.id, null::uuid as "albumId", ${cursorKeys(ordering)}
+      from genre_recs gr
+      join recordings r on r.id = gr.id
+      where ${recordingIsMember('r.id', userId)} and ${after(ordering, query.cursor)}
+      order by ${orderBy(ordering)} limit ${limit}`
+  }
   const member = shape === 'small' ? sql`r.id = any(array(${libraryRecordingIds(userId)}))` : recordingIsMember('r.id', userId)
   return sql`
     select r.id, null::uuid as "albumId", ${cursorKeys(ordering)}
@@ -462,7 +599,7 @@ export async function listLibraryTracks(userId: Members, query: LibraryQuery, vi
   const viewer = viewerId ?? userId
   if (!viewer) throw new Error('The server\'s songs are summarized for a viewer')
   const ordering = trackOrderings[query.sort]
-  const shape = query.sort === 'recent' ? 'large' : await libraryShape(userId, 'tracks')
+  const shape = await libraryListShape(userId, 'tracks', query.sort, query.genre)
   const rows = await db.execute<IdRow & { albumId: string | null }>(libraryTracksQuery(userId, query, shape))
   const refs = rows.slice(0, query.limit).map((row) => ({ id: row.id, albumId: row.albumId }))
   return toPage(ordering, rows, query.limit, await trackSummaries(viewer, refs))

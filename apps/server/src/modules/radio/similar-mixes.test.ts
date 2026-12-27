@@ -1,10 +1,10 @@
 import { MixDetail, type TrackSummary } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, artists, blockedArtists, blockedTracks, likes, recordings, similarMixes, sonicAnalyses } from '../../database/schema.js'
+import { albums, artists, blockedArtists, blockedTracks, likes, ratings, recordings, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -12,13 +12,16 @@ import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import * as enrichment from '../enrichment/detail.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
+import * as sonic from '../sonic/index.js'
 import { resetSonicIndex } from '../sonic/vectors.js'
-import { radioModule } from './index.js'
+import { guestSimilarMix, radioModule } from './index.js'
 import { seededRandom } from './mix-shared.js'
 import { mixSummaries } from './mixes.js'
 import { suggest } from './ranking.js'
 import { balanceMix, songKey } from './similar-mixes.js'
+import * as similar from './similar.js'
 
 const onDemand = vi.hoisted(() => new Set<string>())
 vi.mock('../acquisition/coverage.js', () => ({
@@ -68,6 +71,82 @@ describe('similar songs', () => {
     await app.close()
   })
   beforeEach(() => onDemand.clear())
+
+  it('makes ephemeral guest mixes from shared tracks without consulting or changing the account’s mix and taste', async () => {
+    const host = await signIn()
+    const band = rock[0]!
+    const first = band.tracks[0]!
+    const favourite = band.tracks[2]!
+    await db.update(recordings).set({ popularity: 90 }).where(eq(recordings.id, first.recordingId))
+    // A participant UUID is only a shuffle salt, even if it happens to equal the host's.
+    const visit = () => guestSimilarMix(host.id, 'album', first.albumId)
+    const before = await visit()
+    await createPlay({ userId: host.id, ...favourite, minutesAgo: 10 })
+    const mine = await open(host, 'album', first.albumId)
+    expect(mine.tracks[0]!.id).toBe(favourite.recordingId)
+    await db.insert(likes).values([
+      { userId: host.id, entityType: 'mix', entityId: mine.id },
+      { userId: host.id, entityType: 'recording', entityId: first.recordingId },
+    ])
+    await db.insert(ratings).values({ userId: host.id, entityType: 'recording', entityId: first.recordingId, rating: 5 })
+    const stored = () => db.select().from(similarMixes).orderBy(similarMixes.id)
+    const saved = () => db.select().from(likes).orderBy(likes.entityId)
+    const [rows, hearts] = await Promise.all([stored(), saved()])
+    const analyze = vi.spyOn(sonic, 'analyzeSoon').mockResolvedValue(undefined)
+    const radio = vi.spyOn(enrichment, 'artistRadioTracks').mockResolvedValue([])
+    const artists = vi.spyOn(similar, 'similarArtists').mockResolvedValue([])
+    onTestFinished(() => { vi.restoreAllMocks() })
+
+    const album = MixDetail.parse(await visit())
+    expect(album).toMatchObject({ name: 'Similar to Rock A 1', seed: { type: 'album', id: first.albumId }, liked: false, custom: false })
+    expect(album.id).not.toBe(mine.id)
+    expect(album.id).not.toBe(before.id)
+    expect(ids(album)).toEqual(ids(before))
+    expect(album.tracks[0]).toMatchObject({ id: first.recordingId, liked: false, rating: null })
+    expect(album.tracks.slice(1).some((track) => track.album?.id === first.albumId)).toBe(false)
+    const guestId = newId()
+    const artist = MixDetail.parse(await guestSimilarMix(guestId, 'artist', band.artist.id))
+    expect(artist.tracks[0]!.id).toBe(first.recordingId)
+    const song = MixDetail.parse(await guestSimilarMix(guestId, 'track', favourite.recordingId))
+    expect(song.tracks[0]!.id).toBe(favourite.recordingId)
+    for (const mix of [album, artist, song]) {
+      expect(mix.trackCount).toBeGreaterThan(20)
+      expect(mix.trackCount).toBe(new Set(ids(mix)).size)
+      expect(mix.artworks).toHaveLength(4)
+      expect(mix.tracks.every((track) => track.availability === 'server' && !track.liked && track.rating === null)).toBe(true)
+    }
+    expect(await stored()).toEqual(rows)
+    expect(await saved()).toEqual(hearts)
+    expect(analyze).not.toHaveBeenCalled()
+    expect(radio).not.toHaveBeenCalled()
+    expect(artists).not.toHaveBeenCalled()
+  })
+
+  it('draws a guest mix’s description, artwork and totals only from tracks the room presents', async () => {
+    const band = rock[0]!
+    const seed = band.tracks[0]!.recordingId
+    const present = vi.fn(async (tracks: TrackSummary[]) => [tracks.find((track) => track.artists[0]!.id !== band.artist.id)!])
+    const mix = await guestSimilarMix(newId(), 'track', seed, present)
+    expect(present).toHaveBeenCalledOnce()
+    expect(mix.tracks).toHaveLength(1)
+    const [only] = mix.tracks
+    expect(mix).toMatchObject({ description: only!.artistCredit, artworks: [only!.album!.artwork], trackCount: 1, durationMs: only!.durationMs })
+    await expect(guestSimilarMix(newId(), 'track', seed, async () => [])).rejects.toMatchObject({ status: 409, code: 'not_playable' })
+  })
+
+  it('rejects unknown and on-demand-only guest seeds and finds a held song below an artist’s unowned hits', async () => {
+    const guestId = newId()
+    const missing = await createAlbum({ owned: false, tracks: Array.from({ length: 50 }, (_, i) => ({ title: `Unavailable ${i}` })) })
+    for (const track of missing.tracks) onDemand.add(track.recordingId)
+    for (const [type, id] of [['track', missing.tracks[0]!.recordingId], ['album', missing.albumId], ['artist', missing.artist.id]] as const) {
+      await expect(guestSimilarMix(guestId, type, newId())).rejects.toMatchObject({ status: 404, code: 'not_found' })
+      await expect(guestSimilarMix(guestId, type, id)).rejects.toMatchObject({ status: 409, code: 'not_playable' })
+    }
+    const held = await createAlbum({ artist: missing.artist, owned: true, tracks: [{ title: 'Available' }] })
+    const mix = await guestSimilarMix(guestId, 'artist', missing.artist.id)
+    expect(mix.tracks[0]!.id).toBe(held.tracks[0]!.recordingId)
+    expect(mix.tracks.some((track) => onDemand.has(track.id))).toBe(false)
+  })
 
   it('opens a song’s mix on the song, the same all day, and remakes it the next day with the same id', async () => {
     const user = await signIn()

@@ -41,27 +41,72 @@ const deezerBatch = 100
 
 export type AlbumTrackRepair = { albums: number; merged: number; relinked: number }
 
+/** Query behind `albumsWithTwins`: finds stray recordings first, then matches canonical tracks. Exported for EXPLAIN in tests. */
+export function albumsWithTwinsQuery(limit = albumBatch) {
+  return sql`
+    with
+      -- Only albums that actually have a release (skips search stubs without releases).
+      albums_with_canon as materialized (
+        select a.id as album_id, ${canonicalRelease('a')} as canonical_release_id
+        from (select distinct album_id from releases) ra
+        join albums a on a.id = ra.album_id
+        where a.merged_into_id is null
+      ),
+      -- Releases on an album other than its canonical release (most albums have only one).
+      release_strays as (
+        select a.album_id, a.canonical_release_id,
+          s.id as stray_id, s.title_key, s.isrcs, s.duration_ms, rt.disc, rt.position
+        from releases rl
+        join albums_with_canon a on a.album_id = rl.album_id
+        join release_tracks rt on rt.release_id = rl.id
+        join recordings s on s.id = rt.recording_id
+        where rl.id <> a.canonical_release_id
+          and s.mbid is null and s.merged_into_id is null
+          and not exists (
+            select 1 from release_tracks listed
+            where listed.release_id = a.canonical_release_id and listed.recording_id = s.id
+          )
+      ),
+      -- Present or held files on an album whose recording is absent from the album's canonical release.
+      unlisted_files as materialized (
+        select distinct f.album_id, a.canonical_release_id, f.recording_id as stray_id
+        from media_files f
+        join albums_with_canon a on a.album_id = f.album_id
+        where (f.missing_since is null or f.remote) and f.album_id is not null and f.recording_id is not null
+          and not exists (
+            select 1 from release_tracks listed
+            where listed.release_id = a.canonical_release_id and listed.recording_id = f.recording_id
+          )
+      ),
+      file_strays as (
+        select u.album_id, u.canonical_release_id,
+          s.id as stray_id, s.title_key, s.isrcs, s.duration_ms, null::smallint as disc, null::smallint as position
+        from unlisted_files u
+        join recordings s on s.id = u.stray_id
+        where s.mbid is null and s.merged_into_id is null
+      ),
+      strays as materialized (
+        select * from release_strays
+        union all
+        select * from file_strays
+      ),
+      matched as (
+        select distinct s.album_id as id
+        from strays s
+        join release_tracks ct on ct.release_id = s.canonical_release_id
+        join recordings c on c.id = ct.recording_id
+        where s.stray_id <> c.id
+          and (s.title_key = c.title_key or s.isrcs && c.isrcs
+            or (s.disc = ct.disc and s.position = ct.position and abs(s.duration_ms - c.duration_ms) <= 2000))
+      )
+    select id from matched
+    -- A daily order keeps albums whose rows are genuinely different songs from holding the batch.
+    order by md5(id::text || current_date::text) limit ${limit}`
+}
+
 /** The albums that may list a song twice, as the module comment describes. */
 export async function albumsWithTwins(limit = albumBatch): Promise<string[]> {
-  const rows = await db.execute<{ id: string }>(sql`
-    select a.id from albums a
-    where a.merged_into_id is null and exists (
-      select 1 from release_tracks ct join recordings c on c.id = ct.recording_id
-      join lateral (
-        select s.id, s.title_key, s.isrcs, s.duration_ms, s.mbid, s.merged_into_id, rt.disc, rt.position
-        from releases rl join release_tracks rt on rt.release_id = rl.id join recordings s on s.id = rt.recording_id
-        where rl.album_id = a.id and rl.id <> ct.release_id
-        union all
-        select s.id, s.title_key, s.isrcs, s.duration_ms, s.mbid, s.merged_into_id, null, null
-        from media_files f join recordings s on s.id = f.recording_id
-        where f.album_id = a.id and (f.missing_since is null or f.remote)
-      ) s on true
-      where ct.release_id = ${canonicalRelease('a')} and s.mbid is null and s.merged_into_id is null and s.id <> c.id
-        and not exists (select 1 from release_tracks listed where listed.release_id = ct.release_id and listed.recording_id = s.id)
-        and (s.title_key = c.title_key or s.isrcs && c.isrcs
-          or (s.disc = ct.disc and s.position = ct.position and abs(s.duration_ms - c.duration_ms) <= 2000)))
-    -- A daily order keeps albums whose rows are genuinely different songs from holding the batch.
-    order by md5(a.id::text || current_date::text) limit ${limit}`)
+  const rows = await db.execute<{ id: string }>(albumsWithTwinsQuery(limit))
   return rows.map((row) => row.id)
 }
 

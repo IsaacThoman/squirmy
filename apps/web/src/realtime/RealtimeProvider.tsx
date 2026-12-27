@@ -1,9 +1,10 @@
 import { RealtimeBatch } from '@squirmy/client-core'
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys } from '@squirmy/contracts/runtime'
 import type { EntityChanges, ServerEvent } from '@squirmy/contracts'
-import { onlineManager, useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useQueryClient, type Query } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useSocketFactory } from '@/api/services'
+import { installInfiniteTrimGuard, trimInfiniteQueries } from '@/api/queries'
+import { useApi, useSocketFactory } from '@/api/services'
 import { useIsExternal } from '@/auth/external'
 import { applyChanges } from './apply-changes'
 import { RealtimeContext, type Realtime } from './realtime-context'
@@ -20,6 +21,20 @@ export const BATCH_MS = 100
 
 /** A socket that has heard no ping for this long is dead, whatever it believes: the server pings every few seconds. */
 export const STALE_AFTER_MS = HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS
+
+/** Queries whose answers are static or explicitly invalidated by the server, never refetched blindly on reconnect. */
+const RECONNECT_EXCLUDED_ROOTS = new Set<unknown>(['lyrics', 'setup-status'])
+/** Query roots whose mutations are recorded in `sync_changes` (`seq`). */
+const SYNC_COVERED_ROOTS = new Set<unknown>(['library', 'likes', 'playlists', 'album', 'artist', 'track', 'mixes'])
+
+function shouldInvalidateOnReconnect(query: Query): boolean {
+  if (RECONNECT_EXCLUDED_ROOTS.has(query.queryKey[0])) return false
+  const activeObservers = query.observers.filter(observer => observer.options.enabled !== false)
+  if (activeObservers.length > 0 && activeObservers.every(observer => observer.options.staleTime === Infinity)) {
+    return false
+  }
+  return true
+}
 
 /**
  * One socket.io connection for the signed-in user, authenticated by the session cookie.
@@ -44,6 +59,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 }
 
 function SocketRealtimeProvider({ children }: { children: ReactNode }) {
+  const api = useApi()
   const createSocket = useSocketFactory()
   const queryClient = useQueryClient()
   const [socket] = useState(createSocket)
@@ -52,14 +68,33 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
   const [listeners] = useState(() => new Set<(event: ServerEvent) => void>())
 
   useEffect(() => {
+    installInfiniteTrimGuard(queryClient)
     const batch = new RealtimeBatch(({ keys, changes }) => {
       // Patches first: a list refetched in the same batch then starts from patched rows.
       if (changes.length > 0) applyChanges(queryClient, changes)
-      for (const queryKey of keys.get('refetch') ?? []) void queryClient.invalidateQueries({ queryKey })
+      for (const queryKey of keys.get('refetch') ?? []) {
+        trimInfiniteQueries(queryClient, { queryKey }, 1)
+        void queryClient.invalidateQueries({ queryKey })
+      }
     }, BATCH_MS)
     let everConnected = false
+    let lastSeq: bigint | null = null
+    let reconnectGen = 0
     let retry: ReturnType<typeof setTimeout> | undefined
+    const observeSeq = (seq?: string) => {
+      if (!seq) return
+      try {
+        const next = BigInt(seq)
+        if (lastSeq === null || next > lastSeq) lastSeq = next
+      } catch {
+        // Ignore malformed seq values.
+      }
+    }
     const recheckSession = () => queryClient.invalidateQueries({ queryKey: queryKeys.me(), exact: true })
+    const invalidateAfterReconnect = (predicate: (query: Query) => boolean) => {
+      trimInfiniteQueries(queryClient, { predicate }, 1)
+      void queryClient.invalidateQueries({ predicate })
+    }
     const onConnect = () => {
       clearTimeout(retry)
       retry = undefined
@@ -67,10 +102,43 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
       onlineManager.setOnline(true)
       setConnected(true)
       setDown(false)
-      // Anything could have changed while the connection was down.
+      // Refresh stale state after a drop without refetching immutable queries or walking 50+ pages.
       if (everConnected) {
         batch.clear()
-        void queryClient.invalidateQueries()
+        const gen = ++reconnectGen
+        const since = lastSeq
+        const checkSync = since !== null ? api?.sync?.changes : undefined
+        if (checkSync) {
+          void checkSync({ since: since!.toString() }).then(
+            result => {
+              if (gen !== reconnectGen) return
+              observeSeq(result.seq)
+              const syncUnchanged = !result.resync
+                && result.seq === since!.toString()
+                && result.library === null
+                && result.liked === null
+                && result.albums.length === 0
+                && result.artists.length === 0
+                && result.playlists.length === 0
+                && result.mixes.length === 0
+                && result.tracks.length === 0
+                && result.likes.length === 0
+                && result.removedAlbums.length === 0
+                && result.removedArtists.length === 0
+                && result.removedPlaylists.length === 0
+                && result.removedMixes.length === 0
+              invalidateAfterReconnect(syncUnchanged
+                ? query => shouldInvalidateOnReconnect(query) && !SYNC_COVERED_ROOTS.has(query.queryKey[0])
+                : shouldInvalidateOnReconnect)
+            },
+            () => {
+              if (gen !== reconnectGen) return
+              invalidateAfterReconnect(shouldInvalidateOnReconnect)
+            },
+          )
+        } else {
+          invalidateAfterReconnect(shouldInvalidateOnReconnect)
+        }
       }
       everConnected = true
     }
@@ -92,8 +160,14 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
         socket.connect()
       }, REFUSED_RETRY_MS)
     }
-    const onInvalidate = ({ keys }: { keys: readonly (readonly unknown[])[] }) => batch.invalidate(keys)
-    const onChanges = ({ changes }: EntityChanges) => batch.change(changes)
+    const onInvalidate = ({ keys, seq }: { keys: readonly (readonly unknown[])[]; seq?: string }) => {
+      observeSeq(seq)
+      batch.invalidate(keys)
+    }
+    const onChanges = ({ changes, seq }: EntityChanges) => {
+      observeSeq(seq)
+      batch.change(changes)
+    }
     const onEvent = (event: ServerEvent) => {
       for (const listener of [...listeners]) listener(event)
     }
@@ -159,6 +233,7 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
     addEventListener('online', onOnline)
     socket.connect()
     return () => {
+      reconnectGen += 1
       clearTimeout(retry)
       removeEventListener('pagehide', park)
       removeEventListener('pageshow', onPageShow)
@@ -177,7 +252,7 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
       batch.clear()
       socket.disconnect()
     }
-  }, [socket, queryClient, listeners])
+  }, [api, socket, queryClient, listeners])
 
   useEffect(() => {
     if (connected) return

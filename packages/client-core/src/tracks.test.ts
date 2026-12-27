@@ -1,6 +1,6 @@
 import type { TrackSummariesRequest, TrackSummary } from '@squirmy/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TrackStore } from './tracks.js'
+import { TRACK_STORE_MAX_ENTRIES, TrackStore } from './tracks.js'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const summary = (n: number, albumId: string | null = null): TrackSummary => ({
@@ -283,5 +283,52 @@ describe('TrackStore', () => {
     expect(store['byEntity'].has(uuid(60))).toBe(false)
     store.patch(new Map([[uuid(61), { title: 'Updated Work' }]]))
     expect(store.peek(uuid(1))?.works?.[0]?.title).toBe('Updated Work')
+  })
+
+  it('bounds cache and missing maps with LRU eviction while preserving hot and in-flight entries', async () => {
+    let release!: () => void
+    const api = vi.fn(async (request: TrackSummariesRequest) => {
+      if (request.tracks.some(t => t.id === uuid(99))) await new Promise<void>(resolve => { release = resolve })
+      return answer(request.tracks.map(t => summary(Number(t.id.slice(-12)), t.albumId ?? null)))
+    })
+    const store = new TrackStore(api, 10, 3)
+    const t1 = { ...summary(1, uuid(90)), artists: [{ id: uuid(50), name: 'Artist 1' }] }
+    const t2 = { ...summary(2, uuid(91)), artists: [{ id: uuid(51), name: 'Artist 2' }] }
+    const t3 = { ...summary(3, uuid(92)), artists: [{ id: uuid(52), name: 'Artist 3' }] }
+    const t4 = { ...summary(4, uuid(93)), artists: [{ id: uuid(53), name: 'Artist 4' }] }
+    store.prime([t1, t2, t3])
+    // Touch t1 so t2 becomes the least-recently-used entry.
+    expect(store.get(uuid(1), uuid(90))).toBe(t1)
+    store.prime([t4])
+
+    expect(store.peek(uuid(1), uuid(90))).toBe(t1)
+    expect(store.peek(uuid(2), uuid(91))).toBeUndefined()
+    expect(store.peek(uuid(3), uuid(92))).toBe(t3)
+    expect(store.peek(uuid(4), uuid(93))).toBe(t4)
+    // Evicted entry is cleanly unlinked from byTrack and byEntity.
+    expect(store['byTrack'].has(uuid(2))).toBe(false)
+    expect(store['byEntity'].has(uuid(2))).toBe(false)
+    expect(store['byEntity'].has(uuid(91))).toBe(false)
+    expect(store['byEntity'].has(uuid(51))).toBe(false)
+
+    // In-flight entries stay protected from eviction while their request is pending.
+    store.prime([summary(99)])
+    store.refresh(uuid(99))
+    await vi.advanceTimersByTimeAsync(10)
+    store.prime([summary(10), summary(11), summary(12)])
+    expect(store.peek(uuid(99))).toBeDefined()
+    release()
+    await vi.runAllTimersAsync()
+
+    // Missing markers are also bounded to maxEntries and unlinked from byTrack on eviction.
+    const emptyStore = new TrackStore(fakeApi(() => []), 10, 2)
+    for (let n = 1; n <= 4; n += 1) emptyStore.get(uuid(n))
+    await vi.runAllTimersAsync()
+    expect(emptyStore['missing'].size).toBe(2)
+    expect(emptyStore['byTrack'].has(uuid(1))).toBe(false)
+    expect(emptyStore['byTrack'].has(uuid(2))).toBe(false)
+    expect(emptyStore['byTrack'].has(uuid(4))).toBe(true)
+
+    expect(TRACK_STORE_MAX_ENTRIES).toBeGreaterThanOrEqual(10_000)
   })
 })

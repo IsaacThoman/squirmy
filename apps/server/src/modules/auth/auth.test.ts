@@ -11,7 +11,7 @@ import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createUser } from '../../test/factories.js'
-import { findAppPasswordByKey, insertUser, rememberDevice, setAuthCacheTtl, verifyAppPassword } from './service.js'
+import { authenticateApiToken, authenticateToken, clearAuthCache, createAppPassword, deleteAppPassword, findAppPasswordByKey, insertUser, rememberDevice, revokeAppPasswords, setAuthCacheTtl, verifyAppPassword } from './service.js'
 
 const device = { id: 'device-0001', name: 'Test phone', kind: 'ios' as const }
 
@@ -337,6 +337,66 @@ describe('auth', () => {
       // Admin disable evicts all remaining cached sessions immediately.
       expect((await call({ method: 'PATCH', url: `/api/v1/admin/users/${userId}`, headers: bearer(adminToken), payload: { disabled: true } })).statusCode).toBe(200)
       expect((await call({ url: '/api/v1/auth/me', headers: bearer(second) })).statusCode).toBe(401)
+    } finally {
+      setAuthCacheTtl(undefined)
+    }
+  })
+
+  it('caches API tokens and app passwords, coalesces concurrent cold loads, and invalidates on create/delete/revoke/disable', async () => {
+    setAuthCacheTtl(15_000)
+    try {
+      const created = await call({ method: 'POST', url: '/api/v1/admin/users', headers: bearer(adminToken), payload: { username: 'cached-sub', password: 'cached password' } })
+      expect(created.statusCode).toBe(201)
+      const userId = created.json().id as string
+      const loginToken = (await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'cached-sub', password: 'cached password' } })).json().token as string
+
+      const apiTok = await createAppPassword(userId, 'api-1', { scopes: ['library:read'] })
+      const subPass1 = await createAppPassword(userId, 'sub-1')
+
+      // Concurrent cold-cache lookups coalesce cleanly.
+      clearAuthCache()
+      const [sessions, apiTokens, subChecks] = await Promise.all([
+        Promise.all(Array.from({ length: 16 }, () => authenticateToken(loginToken))),
+        Promise.all(Array.from({ length: 16 }, () => authenticateApiToken(apiTok.secret!))),
+        Promise.all(Array.from({ length: 16 }, (_, i) => {
+          const salt = `s${i}`
+          const token = createHash('md5').update(subPass1.secret! + salt).digest('hex')
+          return verifyAppPassword('cached-sub', { token, salt })
+        })),
+      ])
+      expect(sessions.every((s) => s?.user.id === userId)).toBe(true)
+      expect(apiTokens.every((t) => t?.user.id === userId && t.scopes.includes('library:read'))).toBe(true)
+      expect(subChecks.every((u) => u?.id === userId)).toBe(true)
+      expect((await findAppPasswordByKey(subPass1.secret!))?.id).toBe(userId)
+
+      // Creating a second app password invalidates the cached user app-password list immediately.
+      const subPass2 = await createAppPassword(userId, 'sub-2')
+      expect((await verifyAppPassword('cached-sub', { password: subPass2.secret! }))?.id).toBe(userId)
+
+      // Deleting an API token or app password evicts it immediately.
+      expect(await deleteAppPassword(userId, apiTok.id)).toBe(true)
+      expect(await authenticateApiToken(apiTok.secret!)).toBeNull()
+      expect(await deleteAppPassword(userId, subPass1.id)).toBe(true)
+      expect(await findAppPasswordByKey(subPass1.secret!)).toBeNull()
+      expect(await verifyAppPassword('cached-sub', { password: subPass1.secret! })).toBeNull()
+      expect((await verifyAppPassword('cached-sub', { password: subPass2.secret! }))?.id).toBe(userId)
+
+      // Revoking all app passwords evicts remaining cached keys immediately.
+      await revokeAppPasswords(db, userId)
+      expect(await verifyAppPassword('cached-sub', { password: subPass2.secret! })).toBeNull()
+      expect(await findAppPasswordByKey(subPass2.secret!)).toBeNull()
+
+      // Account disable evicts newly cached API tokens and app passwords immediately.
+      const apiTok2 = await createAppPassword(userId, 'api-2', { scopes: ['library:read'] })
+      const subPass3 = await createAppPassword(userId, 'sub-3')
+      expect((await authenticateApiToken(apiTok2.secret!))?.user.id).toBe(userId)
+      expect((await findAppPasswordByKey(subPass3.secret!))?.id).toBe(userId)
+      expect((await verifyAppPassword('cached-sub', { password: subPass3.secret! }))?.id).toBe(userId)
+
+      expect((await call({ method: 'PATCH', url: `/api/v1/admin/users/${userId}`, headers: bearer(adminToken), payload: { disabled: true } })).statusCode).toBe(200)
+      expect(await authenticateApiToken(apiTok2.secret!)).toBeNull()
+      expect(await findAppPasswordByKey(subPass3.secret!)).toBeNull()
+      expect(await verifyAppPassword('cached-sub', { password: subPass3.secret! })).toBeNull()
     } finally {
       setAuthCacheTtl(undefined)
     }

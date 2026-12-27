@@ -38,7 +38,9 @@ function protocolError(code: number) {
 
 const invalidResponse = () => new ApiError(502, 'invalid_response', 'The server did not return a valid Subsonic response.')
 
-export function read<T>(schema: z.ZodType<T>, data: unknown): T {
+export type SubsonicParser<T> = { safeParse(data: unknown): { success: true; data: T } | { success: false } }
+
+export function read<T>(schema: SubsonicParser<T>, data: unknown): T {
   const result = schema.safeParse(data)
   if (!result.success) throw invalidResponse()
   return result.data

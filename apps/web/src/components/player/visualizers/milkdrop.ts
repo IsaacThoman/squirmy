@@ -1,9 +1,13 @@
-import { MILKDROP_FFT_SIZE, milkdropPreset, type MilkdropAudioLevels } from '@squirmy/client-core'
+import { MILKDROP_FFT_SIZE, milkdropPreset, nextMilkdropPreset, type MilkdropAudioLevels } from '@squirmy/client-core'
 // @ts-expect-error butterchurn ships an untyped UMD bundle.
 import butterchurnModule from 'butterchurn/lib/butterchurn.min.js'
-// @ts-expect-error butterchurnExtraImages ships an untyped UMD bundle.
-import extraImagesModule from 'butterchurn/lib/butterchurnExtraImages.min.js'
-import { cloneMilkdropPreset, type MilkdropPresetData } from '../../../../../../packages/visualizers/milkdrop/presets.js'
+import {
+  loadMilkdropPreset,
+  peekMilkdropPreset,
+  prefetchMilkdropPreset,
+  presetNeedsExtraImages,
+  type MilkdropPresetData,
+} from '../../../../../../packages/visualizers/milkdrop/manifest.js'
 
 type ButterchurnVisualizer = {
   loadPreset(preset: MilkdropPresetData, blendTime?: number): void
@@ -69,6 +73,23 @@ const WEBGL_ATTRIBUTES: WebGLContextAttributes = {
 const DEFAULT_MESH_WIDTH = 48
 const DEFAULT_MESH_HEIGHT = 36
 
+let extraImagesPromise: Promise<Record<string, unknown> | null> | null = null
+
+function loadExtraImages(): Promise<Record<string, unknown> | null> {
+  if (!extraImagesPromise) {
+    extraImagesPromise = (
+      // @ts-expect-error butterchurnExtraImages ships an untyped UMD bundle.
+      import('butterchurn/lib/butterchurnExtraImages.min.js') as Promise<unknown>
+    )
+      .then(mod => {
+        const extraImagesApi = unwrapDefault<ExtraImagesApi>(mod)
+        return typeof extraImagesApi?.getImages === 'function' ? extraImagesApi.getImages() : null
+      })
+      .catch(() => null)
+  }
+  return extraImagesPromise
+}
+
 export function createMilkdropRenderer(canvas: HTMLCanvasElement, initialPresetId: string): MilkdropRenderer {
   const gl = canvas.getContext('webgl2', WEBGL_ATTRIBUTES)
   if (!gl) throw new Error('WebGL 2 unavailable')
@@ -88,21 +109,61 @@ export function createMilkdropRenderer(canvas: HTMLCanvasElement, initialPresetI
     textureRatio: 1,
   })
 
-  try {
-    const extraImagesApi = unwrapDefault<ExtraImagesApi>(extraImagesModule)
-    const extraImages = typeof extraImagesApi?.getImages === 'function' ? extraImagesApi.getImages() : null
-    if (extraImages && typeof visualizer.loadExtraImages === 'function') {
-      visualizer.loadExtraImages(extraImages)
-    }
-  } catch {
-    // Extra textures are optional; some presets work without them and headless environments may skip Image decoding.
-  }
-
   let currentWidth = initialWidth
   let currentHeight = initialHeight
   let activePresetId = milkdropPreset(initialPresetId).id
   let disposed = false
-  visualizer.loadPreset(cloneMilkdropPreset(activePresetId), 0)
+  let presetLoaded = false
+  let extraImagesAttached = false
+  let loadToken = 0
+  let pendingDraw: { elapsedSeconds: number; audioLevels: MilkdropAudioLevels } | null = null
+
+  const renderFrame = (elapsedSeconds: number, audioLevels: MilkdropAudioLevels) => {
+    if (disposed || !visualizer) return
+    // Butterchurn divides by cumulative elapsed time when computing FPS, so keep dt strictly positive.
+    const elapsedTime = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0
+      ? Math.max(1 / 240, Math.min(0.1, elapsedSeconds))
+      : 1 / 60
+    visualizer.render({ elapsedTime, audioLevels })
+  }
+
+  const commitPreset = (preset: MilkdropPresetData, blend: number, extraImages: Record<string, unknown> | null) => {
+    if (disposed || !visualizer) return
+    if (extraImages && !extraImagesAttached && typeof visualizer.loadExtraImages === 'function') {
+      try {
+        visualizer.loadExtraImages(extraImages)
+        extraImagesAttached = true
+      } catch {
+        // Extra textures are optional; some presets work without them and headless environments may skip Image decoding.
+      }
+    }
+    visualizer.loadPreset(preset, presetLoaded ? blend : 0)
+    presetLoaded = true
+    if (pendingDraw) {
+      const queued = pendingDraw
+      pendingDraw = null
+      renderFrame(queued.elapsedSeconds, queued.audioLevels)
+    }
+  }
+
+  const schedulePresetLoad = (resolvedId: string, blend: number) => {
+    const token = ++loadToken
+    const needsExtra = presetNeedsExtraImages(resolvedId) && !extraImagesAttached
+    const cached = peekMilkdropPreset(resolvedId)
+    if (cached && !needsExtra) {
+      commitPreset(cached, blend, null)
+      return
+    }
+    const extraPromise = needsExtra ? loadExtraImages() : Promise.resolve(null)
+    void Promise.all([loadMilkdropPreset(resolvedId), extraPromise]).then(([preset, extraImages]) => {
+      if (disposed || !visualizer || token !== loadToken) return
+      commitPreset(preset, blend, extraImages)
+    }).catch(() => {
+      // Leave the previous preset active if a chunk load fails.
+    })
+  }
+
+  schedulePresetLoad(activePresetId, 0)
 
   return {
     resize(width: number, height: number) {
@@ -122,19 +183,22 @@ export function createMilkdropRenderer(canvas: HTMLCanvasElement, initialPresetI
       if (resolvedId === activePresetId) return
       activePresetId = resolvedId
       const blend = Number.isFinite(blendSeconds) && blendSeconds > 0 ? blendSeconds : 0
-      visualizer.loadPreset(cloneMilkdropPreset(resolvedId), blend)
+      schedulePresetLoad(resolvedId, blend)
+      if (blend > 0) prefetchMilkdropPreset(nextMilkdropPreset(resolvedId, 1).id)
     },
     draw(elapsedSeconds: number, audioLevels: MilkdropAudioLevels) {
       if (disposed || !visualizer) return
-      // Butterchurn divides by cumulative elapsed time when computing FPS, so keep dt strictly positive.
-      const elapsedTime = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0
-        ? Math.max(1 / 240, Math.min(0.1, elapsedSeconds))
-        : 1 / 60
-      visualizer.render({ elapsedTime, audioLevels })
+      if (!presetLoaded) {
+        pendingDraw = { elapsedSeconds, audioLevels }
+        return
+      }
+      renderFrame(elapsedSeconds, audioLevels)
     },
     dispose() {
       if (disposed) return
       disposed = true
+      loadToken += 1
+      pendingDraw = null
       visualizer = null
       try {
         if (!gl.isContextLost()) {

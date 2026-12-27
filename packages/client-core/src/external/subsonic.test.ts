@@ -111,6 +111,10 @@ describe('Subsonic and OpenSubsonic accounts', () => {
     await expect(check()).rejects.toMatchObject({ status: 0, message: 'Couldn’t reach the music server.' })
     fetch.mockResolvedValueOnce({ ok: true, status: 200, statusText: '', text: async () => '<html>Sign in</html>' })
     await expect(check()).rejects.toMatchObject({ code: 'invalid_response' })
+    const badSong = server({ getPlaylist: { playlist: { ...playlist, entry: [{ id: '', title: 'Bad' }] } } })
+    await expect(badSong.userdata.playlist!(badSong.id('playlist', '123'))).rejects.toMatchObject({ code: 'invalid_response' })
+    const stripped = server({ getPlaylist: { playlist: { ...playlist, entry: [{ ...song, path: '/srv/private/waves.flac' }] } } })
+    expect(JSON.stringify(await stripped.userdata.playlist!(stripped.id('playlist', '123')))).not.toContain('/srv/private/')
   })
 })
 

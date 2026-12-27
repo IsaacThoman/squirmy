@@ -46,19 +46,17 @@ export const shareNotFound = () => notFound('This link does not work. It may hav
 const tokenShape = /^[A-Za-z0-9_-]{43}$/
 
 /**
- * Conditions every live link meets, over `shares s`: not expired, made by an enabled account,
+ * Conditions every live link meets, over `shares`: not expired, made by an enabled account,
  * and for a playlist, one its creator can still see. The operator's switch is checked apart.
  */
-const live = sql`(s.expires_at is null or s.expires_at > now())
-  and exists (select 1 from users u where u.id = s.user_id and u.disabled_at is null)
-  and (s.kind <> 'playlist' or exists (
-    select 1 from playlists p where p.id = s.playlist_id and (p.owner_id = s.user_id or p.is_public)))`
+const live = sql`(${shares.expiresAt} is null or ${shares.expiresAt} > now())
+  and exists (select 1 from users u where u.id = ${shares.userId} and u.disabled_at is null)
+  and (${shares.kind} <> 'playlist' or exists (
+    select 1 from playlists p where p.id = ${shares.playlistId} and (p.owner_id = ${shares.userId} or p.is_public)))`
 
-async function liveShare(where: ReturnType<typeof sql>): Promise<ShareRow> {
+async function liveShare(where: ReturnType<typeof eq>): Promise<ShareRow> {
   if (!(await getServerSettings()).sharingEnabled) throw shareNotFound()
-  const [row] = await db.execute<{ id: string }>(sql`select s.id from shares s where ${where} and ${live}`)
-  if (!row) throw shareNotFound()
-  const [share] = await db.select().from(shares).where(eq(shares.id, row.id))
+  const [share] = await db.select().from(shares).where(and(where, live))
   if (!share) throw shareNotFound()
   return share
 }
@@ -66,12 +64,12 @@ async function liveShare(where: ReturnType<typeof sql>): Promise<ShareRow> {
 /** The live link a token names, or the uniform 404. */
 export async function shareForToken(token: string): Promise<ShareRow> {
   if (!tokenShape.test(token)) throw shareNotFound()
-  return liveShare(sql`s.token_hash = ${hashToken(token)}`)
+  return liveShare(eq(shares.tokenHash, hashToken(token)))
 }
 
 /** The live link with this id (from a signed stream URL), or the uniform 404. */
 export async function shareForId(id: string): Promise<ShareRow> {
-  return liveShare(sql`s.id = ${id}`)
+  return liveShare(eq(shares.id, id))
 }
 
 /** Counts an opening of the public page. */
@@ -101,8 +99,47 @@ export async function shareTracks(share: ShareRow): Promise<(TrackRef & { disc: 
   return [{ id: recordingId ?? share.recordingId!, albumId: albumId ?? share.albumId, disc: null, position: null }]
 }
 
-/** The ref of a track (by its current id) when the shared item holds it now. */
-export async function shareTrack(share: ShareRow, trackId: string): Promise<TrackRef | null> {
+/**
+ * Looks up whether `share` currently holds `trackId` (following recording merges in both
+ * directions up to 16 hops). For playlists this probes `recordings_merged_into` and
+ * `playlist_items_recording` directly rather than loading all playlist items.
+ */
+async function findShareTrack(share: ShareRow, trackId: string, resolveAlbum: boolean): Promise<TrackRef | null> {
+  if (share.kind === 'track') {
+    const resolved = await resolveMerged('recordings', [share.recordingId!, trackId])
+    const shareRecordingId = resolved.get(share.recordingId!) ?? share.recordingId!
+    const targetId = resolved.get(trackId) ?? trackId
+    if (shareRecordingId !== targetId) return null
+    const albumId = resolveAlbum && share.albumId ? (await resolveOne('albums', share.albumId)) ?? share.albumId : null
+    return { id: targetId, albumId }
+  }
+  if (share.kind === 'playlist') {
+    const targetId = (await resolveOne('recordings', trackId)) ?? trackId
+    // Expand reverse merges from the canonical id via `recordings_merged_into` (partial index),
+    // then probe `playlist_items_recording` per id in a lateral join so Postgres never falls
+    // back to scanning the playlist or the recordings table.
+    const [match] = await db.execute<{ albumId: string | null }>(sql`
+      with recursive targets(id, depth) as (
+        select ${targetId}::uuid, 0
+        union all
+        select r.id, t.depth + 1
+        from recordings r
+        join targets t on r.merged_into_id = t.id
+        where t.depth < 16
+      )
+      select m."albumId"
+      from (select distinct id from targets) t
+      cross join lateral (
+        select pi.album_id as "albumId", pi.position, pi.id
+        from playlist_items pi
+        where pi.recording_id = t.id and pi.playlist_id = ${share.playlistId!}
+      ) m
+      order by m.position, m.id
+      limit 1`)
+    if (!match) return null
+    const albumId = resolveAlbum && match.albumId ? (await resolveOne('albums', match.albumId)) ?? match.albumId : null
+    return { id: targetId, albumId }
+  }
   const [refs, resolvedTrackId] = await Promise.all([
     shareTracks(share),
     resolveOne('recordings', trackId),
@@ -111,8 +148,18 @@ export async function shareTrack(share: ShareRow, trackId: string): Promise<Trac
   const current = await resolveMerged('recordings', refs.map((ref) => ref.id))
   const found = refs.find((ref) => (current.get(ref.id) ?? ref.id) === targetId)
   if (!found) return null
-  const albumId = found.albumId ? (await resolveOne('albums', found.albumId)) ?? found.albumId : null
+  const albumId = resolveAlbum && found.albumId ? (await resolveOne('albums', found.albumId)) ?? found.albumId : null
   return { id: targetId, albumId }
+}
+
+/** The ref of a track (by its current id) when the shared item holds it now. */
+export async function shareTrack(share: ShareRow, trackId: string): Promise<TrackRef | null> {
+  return findShareTrack(share, trackId, true)
+}
+
+/** Whether the shared item currently holds `trackId` (used on every stream/Range request). */
+export async function shareHasTrack(share: ShareRow, trackId: string): Promise<boolean> {
+  return (await findShareTrack(share, trackId, false)) !== null
 }
 
 const tooMany = () => conflict(`You can have at most ${SHARE_LIMIT} share links. Revoke some first.`, 'too_many_shares')

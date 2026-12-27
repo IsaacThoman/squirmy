@@ -142,17 +142,25 @@ struct JamGuest: Decodable, Equatable, Sendable {
   let name: String
 }
 
-struct JamSnapshot: Decodable, Sendable {
+struct JamStreamFormat: Decodable, Equatable, Sendable {
+  let label: String
+  let accessibilityLabel: String
+}
+
+struct JamSnapshot: Decodable, Equatable, Sendable {
   let version: Int
   let queueVersion: Int
   var libraryVersion: Int?
   var allowLibraryEdits: Bool?
-  let serverTime: Double
+  var supportsLibraryFilters: Bool?
+  var supportsSimilarSongs: Bool?
+  var serverTime: Double
   let hostName: String
   let members: [JamGuest]
   let deviceName: String?
   var deviceKind: String?
   var outputId: String?
+  var streamFormat: JamStreamFormat?
   var volume: Double
   /// This guest's latest command that the session already includes.
   var appliedCommandId: String?
@@ -313,7 +321,7 @@ struct JamFailure: Error, Decodable, Sendable, LocalizedError {
     case "jam_ended": "The host ended Listen Together."
     case "jam_expired": "Scan the code again to rejoin."
     case "rate_limited": "Too many requests. Try again in a moment."
-    case "nothing_playable": "These songs aren’t available to play."
+    case "nothing_playable", "not_playable": "These songs aren’t available to play."
     case "queue_full": "The queue is full. Remove a song first."
     case "device_unavailable": "Ask the host to select a playback device."
     case "output_changed": "Playback changed before that adjustment reached the host. Try again."
@@ -329,7 +337,8 @@ struct JamFailure: Error, Decodable, Sendable, LocalizedError {
 struct JamAPI: Sendable {
   let invitation: JamInvitation
   var token: String?
-  private let session: URLSession
+  var supportsLibraryFilters = false
+  private let session: URLSession?
 
   private final class DirectOnly: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -348,12 +357,25 @@ struct JamAPI: Sendable {
     return config
   }
 
-  private static let connection = URLSession(configuration: configuration(), delegate: DirectOnly(), delegateQueue: nil)
+  /// Public covers are immutable. A small cache of compressed responses
+  /// avoids a second download on the way back up a long grid, after the
+  /// much larger decoded images have fallen out of memory.
+  static func artworkConfiguration() -> URLSessionConfiguration {
+    let config = configuration()
+    config.urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0, directory: nil)
+    return config
+  }
+
+  // Separate pools keep Play responsive on HTTP/1.1 servers even while a
+  // whole screen of covers or a long-running catalog search is in flight.
+  private static let controls = URLSession(configuration: configuration(), delegate: DirectOnly(), delegateQueue: nil)
+  private static let catalog = URLSession(configuration: configuration(), delegate: DirectOnly(), delegateQueue: nil)
+  private static let covers = URLSession(configuration: artworkConfiguration(), delegate: DirectOnly(), delegateQueue: nil)
 
   init(_ invitation: JamInvitation, token: String? = nil, session: URLSession? = nil) {
     self.invitation = invitation
     self.token = token
-    self.session = session ?? Self.connection
+    self.session = session
   }
 
   func join(resume: String?) async throws -> JamJoined {
@@ -385,9 +407,10 @@ struct JamAPI: Sendable {
     try await post("tracks/summaries", ["tracks": entries])
   }
 
-  func search(_ query: String, scope: JamScope, filter: JamFilter = JamFilter(), offset: Int) async throws -> JamResults {
+  func search(_ query: String, scope: JamScope, filter: JamFilter = JamFilter(), offset: Int,
+              limit: Int = JamResults.pageSize, wait: Bool = false) async throws -> JamResults {
     try await request("/search", query: [
-      "q": query, "limit": String(JamResults.pageSize), "offset": String(offset),
+      "q": query, "limit": String(limit), "offset": String(offset), "wait": wait ? "15000" : nil,
       "type": scope == .all ? nil : scope.rawValue,
       "genre": filter.genreValue, "decade": filter.decade.map(String.init), "quality": filter.quality,
       "catalog": filter.collectionOnly ? "false" : nil,
@@ -408,6 +431,10 @@ struct JamAPI: Sendable {
     ])
   }
 
+  func trackDetails(_ id: String, albumId: String? = nil) async throws -> JamTrackDetails {
+    try await request("/tracks/\(identifier(id))", query: ["albumId": try albumId.map(identifier)])
+  }
+
   func lyrics(_ id: String, wait: Bool) async throws -> Lyrics {
     do {
       return try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil])
@@ -416,7 +443,55 @@ struct JamAPI: Sendable {
     }
   }
 
+  func genres(cursor: String? = nil) async throws -> Page<JamGenre> {
+    try await request("/library/genres", query: ["limit": "200", "cursor": cursor])
+  }
+
+  func homeShelves() async throws -> JamHomeShelves {
+    try await request("/library/home")
+  }
+
+  func collectionAlbums(sort: JamLibrarySort, cursor: String?, limit: Int = 100) async throws -> Page<AlbumSummary> {
+    try await request("/library/collection/albums", query: [
+      "sort": sort.rawValue, "cursor": cursor, "limit": String(limit),
+    ])
+  }
+
+  func genreCover(_ name: String) async throws -> Artwork? {
+    let page: Page<AlbumSummary> = try await request("/library/albums", query: ["genre": name, "limit": "1"])
+    return page.items.first?.artwork
+  }
+
+  func genreAlbums(_ name: String, cursor: String?) async throws -> Page<AlbumSummary> {
+    try await request("/library/albums", query: ["genre": name, "limit": "50", "sort": "artist", "cursor": cursor])
+  }
+
+  func recommended(_ genre: String) async throws -> [AlbumSummary] {
+    struct Picks: Decodable { let albums: [AlbumSummary] }
+    let picks: Picks = try await request("/library/genres/recommended", query: ["genre": genre])
+    return picks.albums
+  }
+
+  func artistLikes(_ id: String, cursor: String? = nil) async throws -> Page<TrackSummary> {
+    try await request("/library/artists/\(identifier(id))/liked", query: ["limit": "200", "cursor": cursor])
+  }
+
+  func libraryMatches(_ text: String) async throws -> SearchResults {
+    try await request("/library/search", query: ["q": text])
+  }
+
+  func collectionMatches(_ text: String) async throws -> SearchResults {
+    try await request("/library/collection/search", query: ["q": text])
+  }
+
   func library(_ category: JamLibraryCategory, sort: JamLibrarySort, cursor: String?) async throws -> Page<LibraryItem> {
+    if supportsLibraryFilters, let kind = category.itemKind {
+      // Slice the same sorted, pinned list as All before the server cuts its page.
+      return try await request("/library/items", query: [
+        "limit": "100", "cursor": cursor, "sort": sort.rawValue,
+        "kind": kind,
+      ])
+    }
     let query = ["limit": "100", "cursor": cursor, "sort": category.sorts.contains(sort) ? sort.rawValue : nil]
     let path = "/library/\(category.rawValue)"
     switch category {
@@ -440,9 +515,9 @@ struct JamAPI: Sendable {
     }
   }
 
-  func songs(liked: Bool, sort: JamLibrarySort = .recent, cursor: String?) async throws -> Page<TrackSummary> {
+  func songs(liked: Bool, sort: JamLibrarySort = .recent, cursor: String?, limit: Int = 100) async throws -> Page<TrackSummary> {
     try await request(liked ? "/library/liked" : "/library/tracks", query: [
-      "limit": "100", "cursor": cursor, "sort": liked ? nil : sort.rawValue,
+      "limit": String(limit), "cursor": cursor, "sort": liked ? nil : sort.rawValue,
     ])
   }
 
@@ -473,6 +548,10 @@ struct JamAPI: Sendable {
     try await request("/library/playlists/\(identifier(id))")
   }
 
+  func similar(_ seed: JamSimilarSeed) async throws -> MixDetail {
+    try await request("/library/similar/\(seed.kind)/\(identifier(seed.id))")
+  }
+
   func mix(_ id: String) async throws -> MixDetail {
     try await request("/library/mixes/\(identifier(id))")
   }
@@ -490,8 +569,13 @@ struct JamAPI: Sendable {
     try await post("library/playlists", ["name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
   }
 
-  func add(_ tracks: [TrackSummary], to playlist: String) async throws {
-    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items", ["tracks": tracks.map(JamPlaylistTrack.init)])
+  func add(_ tracks: [TrackSummary], to playlist: String, skipDuplicates: Bool = false) async throws {
+    struct Items: Encodable, Sendable {
+      let tracks: [JamPlaylistTrack]
+      let skipDuplicates: Bool?
+    }
+    let items = Items(tracks: tracks.map(JamPlaylistTrack.init), skipDuplicates: skipDuplicates ? true : nil)
+    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items", items)
   }
 
   func remove(_ item: String, from playlist: String) async throws {
@@ -532,7 +616,12 @@ struct JamAPI: Sendable {
       guard let token else { throw URLError(.userAuthenticationRequired) }
       request.setValue(token, forHTTPHeaderField: "X-Jam-Token")
     }
-    let (data, response) = try await session.data(for: request)
+    let connection: URLSession
+    switch path {
+    case "/join", "/session", "/command", "/leave", "/name": connection = session ?? Self.controls
+    default: connection = session ?? Self.catalog
+    }
+    let (data, response) = try await connection.data(for: request)
     try Task.checkCancellation()
     guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     guard (200..<300).contains(response.statusCode) else {
@@ -542,11 +631,11 @@ struct JamAPI: Sendable {
     return try JSONDecoder().decode(T.self, from: data)
   }
 
-  /// Public artwork uses the same cookie-free connection, without a participant token.
+  /// Public artwork never receives the participant token.
   func artwork(_ id: String, size: Int) async throws -> Data {
     guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
     let url = invitation.origin.appending(path: "/api/v1/art/\(id)/\(size)")
-    let (bytes, response) = try await session.data(from: url)
+    let (bytes, response) = try await (session ?? Self.covers).data(from: url)
     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
     return bytes
   }

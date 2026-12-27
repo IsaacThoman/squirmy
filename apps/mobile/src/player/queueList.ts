@@ -84,6 +84,167 @@ export function queueItemEntry(id: string): { part: QueuePart; entryId: string }
   return null;
 }
 
+/** Rows either side of the visible range whose `ListItem` payloads are built and sent natively. */
+export const queueRowsAhead = 75;
+
+const queuePartOrder: readonly QueuePart[] = ['history', 'previous', 'manual', 'upNext', 'autoplay'];
+
+/**
+ * Returns a predicate saying whether `(part, index)` is within `ahead` rows of `ranges` across
+ * the flattened queue (so windows seamlessly spill over section boundaries like `manual` → `upNext`).
+ * Before `onVisibleRange` reports any queue part, windows `±ahead` rows around `home`.
+ */
+export function queueNear(
+  counts: Readonly<Record<QueuePart, number>>,
+  ranges: Readonly<Record<string, readonly [number, number]>> | null | undefined,
+  ahead = queueRowsAhead,
+): (part: QueuePart, index: number, count: number) => boolean {
+  const offsets: Record<QueuePart, number> = {
+    history: 0,
+    previous: counts.history,
+    manual: counts.history + counts.previous,
+    upNext: counts.history + counts.previous + counts.manual,
+    autoplay: counts.history + counts.previous + counts.manual + counts.upNext,
+  };
+  let minLinear = Infinity;
+  let maxLinear = -Infinity;
+  if (ranges) {
+    for (const part of queuePartOrder) {
+      const count = counts[part];
+      const range = ranges[part];
+      if (!range || count <= 0) continue;
+      const base = offsets[part];
+      const lo = base + Math.max(0, Math.min(count - 1, range[0]));
+      const hi = base + Math.max(0, Math.min(count - 1, range[1]));
+      if (lo < minLinear) minLinear = lo;
+      if (hi > maxLinear) maxLinear = hi;
+    }
+  }
+  if (minLinear > maxLinear) {
+    const homeLinear = offsets.manual;
+    minLinear = homeLinear;
+    maxLinear = homeLinear;
+  }
+  const from = Math.max(0, minLinear - ahead);
+  const to = maxLinear + ahead;
+  return (part, index) => {
+    const linear = offsets[part] + index;
+    return linear >= from && linear <= to;
+  };
+}
+
+function sameListCover(a: ListCover | undefined, b: ListCover | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.uri === b.uri && a.key === b.key && a.thumbhash === b.thumbhash;
+}
+
+function sameListHeart(a: ListHeart | undefined, b: ListHeart | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.icon === b.icon && a.label === b.label && a.selected === b.selected && a.tone === b.tone;
+}
+
+type CachedQueueRow = {
+  entry: QueueEntry;
+  part: QueuePart;
+  track: TrackSummary | undefined;
+  hasPosition: boolean;
+  canUp: boolean;
+  canDown: boolean;
+  isNotLast: boolean;
+  playable: boolean;
+  offline: boolean;
+  viewer: Viewer | null | undefined;
+  addedBy: string | null;
+  cover: ListCover | undefined;
+  heart: ListHeart | undefined;
+  item: ListItem;
+};
+
+/**
+ * Reuses built queue `ListItem`s, headings, toggles, and per-part id arrays across renders so
+ * hearting one track or advancing the queue avoids rebuilding and re-stringifying unchanged rows.
+ */
+export class QueueItemCache {
+  private readonly rows = new Map<string, CachedQueueRow>();
+  private readonly seen = new Set<string>();
+  private readonly statics = new Map<string, { key: string; item: ListItem }>();
+  private readonly partIds = new Map<QueuePart, { entries: readonly QueueEntry[]; ids: readonly string[] }>();
+
+  begin(): void {
+    this.seen.clear();
+  }
+
+  ids(part: QueuePart, entries: readonly QueueEntry[]): readonly string[] {
+    const cached = this.partIds.get(part);
+    if (cached && cached.entries === entries) return cached.ids;
+    const prefix = prefixes[part];
+    const next = new Array<string>(entries.length);
+    for (let i = 0; i < entries.length; i++) next[i] = prefix + entries[i]!.id;
+    this.partIds.set(part, { entries, ids: next });
+    return next;
+  }
+
+  row(
+    id: string,
+    input: QueueListInput,
+    entry: QueueEntry,
+    part: QueuePart,
+    track: TrackSummary | undefined,
+    position: QueuePosition | undefined,
+    across: { above?: boolean; below?: boolean },
+  ): ListItem {
+    this.seen.add(id);
+    const hasPosition = position !== undefined;
+    const canUp = hasPosition && (position.index > 0 || Boolean(across.above));
+    const canDown = hasPosition && (position.index + 1 < position.total || Boolean(across.below));
+    const isNotLast = hasPosition && position.index + 1 < position.total;
+    const playable = track ? input.canPlay(track) : false;
+    const addedBy = input.addedBy(entry);
+    const artwork = track?.album?.artwork;
+    const cover = artwork ? input.cover(artwork) : undefined;
+    const heart = track && input.heart ? input.heart(track) : undefined;
+    const known = this.rows.get(id);
+    if (
+      known
+      && known.entry === entry
+      && known.part === part
+      && known.track === track
+      && known.hasPosition === hasPosition
+      && known.canUp === canUp
+      && known.canDown === canDown
+      && known.isNotLast === isNotLast
+      && known.playable === playable
+      && known.offline === input.offline
+      && known.viewer === input.viewer
+      && known.addedBy === addedBy
+      && sameListCover(known.cover, cover)
+      && sameListHeart(known.heart, heart)
+    ) {
+      return known.item;
+    }
+    const item = buildQueueItem(input, entry, part, track, position, across, playable, addedBy, cover, heart);
+    this.rows.set(id, {
+      entry, part, track, hasPosition, canUp, canDown, isNotLast, playable,
+      offline: input.offline, viewer: input.viewer, addedBy, cover, heart, item,
+    });
+    return item;
+  }
+
+  staticItem(id: string, key: string, make: () => ListItem): ListItem {
+    const known = this.statics.get(id);
+    if (known && known.key === key) return known.item;
+    const item = make();
+    this.statics.set(id, { key, item });
+    return item;
+  }
+
+  finish(): void {
+    for (const id of this.rows.keys()) if (!this.seen.has(id)) this.rows.delete(id);
+  }
+}
+
 export type QueueListInput = {
   queue: {
     history: readonly QueueEntry[];
@@ -105,6 +266,10 @@ export type QueueListInput = {
   cover: (artwork: Artwork) => ListCover | undefined;
   /** A song's heart, as on a song row; none while its summary is loading. */
   heart?: (track: TrackSummary) => ListHeart;
+  /** Optional window predicate: only rows where `near(part, index, count)` returns true populate `items`. */
+  near?: (part: QueuePart, index: number, count: number) => boolean;
+  /** Optional reusable cache preserving `ListItem` and id-array identity across renders. */
+  cache?: QueueItemCache;
 };
 
 /** Where an entry of what plays next sits, for its menu and VoiceOver's actions. */
@@ -189,6 +354,11 @@ export function queueMoveNotice(part: UpcomingPart, context: PlaybackContext | n
   return { message: `Moved to ${heading}`, ...title ? { detail: title } : {} };
 }
 
+function acrossFromShown(shown: readonly UpcomingPart[], part: QueuePart): { above: boolean; below: boolean } {
+  const at = isUpcoming(part) ? shown.indexOf(part) : -1;
+  return { above: at > 0, below: at >= 0 && at + 1 < shown.length };
+}
+
 /**
  * The queue as a native list, laid out and scrolled as Apple Music's queue: the history and
  * Previous from above, out of view, then the song playing (where the list rests), the row of
@@ -199,28 +369,48 @@ export function queueMoveNotice(part: UpcomingPart, context: PlaybackContext | n
  * drags within its list or into another of the three.
  */
 export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapshot; items: Record<string, ListItem> } {
-  const { queue, modes, nowPlaying } = input;
+  const { queue, modes, nowPlaying, near, cache } = input;
   const behind = queueBehind(queue.history, queue.playedInCycle ?? []);
   const items: Record<string, ListItem> = {};
   const sections: ListSection[] = [];
-  const ids = (part: QueuePart, entries: readonly QueueEntry[]) => entries.map((entry, index) => {
-    const id = queueItemId(part, entry.id);
-    const position = part === 'history' || part === 'previous' ? undefined : { index, total: entries.length, list: lists[part] };
-    // Move up and Move down cross into the part shown above or below.
-    items[id] = queueItem(input, entry, part, input.track(entry, part, index), position, queueAcross(queue, modes.autoplay, part));
-    return id;
-  });
-  const reorder = upcomingMoves(queue, modes.autoplay);
+  cache?.begin();
+  const shown = shownUpcomingParts(queue, modes.autoplay);
+  const reorder = shown.reduce((count, part) => count + entriesOf(queue, part).length, 0) > 1;
+  const staticItem = (id: string, key: string, make: () => ListItem): ListItem =>
+    cache ? cache.staticItem(id, key, make) : make();
+
+  const ids = (part: QueuePart, entries: readonly QueueEntry[]): readonly string[] => {
+    const partIds = cache ? cache.ids(part, entries) : entries.map(entry => queueItemId(part, entry.id));
+    // Hoisted out of the per-entry loop: `across` depends only on the part and which parts are non-empty.
+    const across = acrossFromShown(shown, part);
+    const isPast = part === 'history' || part === 'previous';
+    const listKind = isPast ? undefined : lists[part];
+    const total = entries.length;
+    for (let index = 0; index < total; index++) {
+      if (near && !near(part, index, total)) continue;
+      const entry = entries[index]!;
+      const id = partIds[index]!;
+      const position = listKind ? { index, total, list: listKind } : undefined;
+      const track = input.track(entry, part, index);
+      items[id] = cache
+        ? cache.row(id, input, entry, part, track, position, across)
+        : queueItem(input, entry, part, track, position, across);
+    }
+    return partIds;
+  };
 
   if (behind.history.length) {
-    items[queueIds.history] = { kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear', spoken: queueHistoryPrompt.label } };
+    items[queueIds.history] = staticItem(queueIds.history, 'history', () => ({
+      kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear', spoken: queueHistoryPrompt.label },
+    }));
     sections.push({
       id: 'history', kind: 'queue', header: queueIds.history, headerKind: 'heading', items: ids('history', behind.history),
       inset: queueInset, clip: true, pin: { limit: 'section' },
     });
   }
   if (behind.previous.length) {
-    items[queueIds.previous] = { kind: 'heading', title: previousFromTitle(modes.context) };
+    const title = previousFromTitle(modes.context);
+    items[queueIds.previous] = staticItem(queueIds.previous, title, () => ({ kind: 'heading', title }));
     sections.push({
       id: 'previous', kind: 'queue', header: queueIds.previous, headerKind: 'heading', items: ids('previous', behind.previous),
       inset: queueInset, clip: true, pin: { limit: 'section' },
@@ -230,22 +420,23 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[queueIds.now] = nowPlaying;
     sections.push({ id: 'now', kind: 'nowPlaying', items: [queueIds.now], inset: 0 });
   }
-  items[queueIds.toggles] = {
+  items[queueIds.toggles] = staticItem(queueIds.toggles, `${modes.shuffle}|${modes.repeat}|${modes.autoplay}`, () => ({
     kind: 'toggles',
     toggles: [
       { id: 'shuffle', symbol: 'shuffle', label: 'Shuffle', active: modes.shuffle },
       { id: 'repeat', symbol: modes.repeat === 'one' ? 'repeat.1' : 'repeat', label: `Repeat ${modes.repeat}`, active: modes.repeat !== 'off' },
       { id: 'autoplay', symbol: 'infinity', label: 'Autoplay', active: modes.autoplay },
     ],
-  };
+  }));
   sections.push({ id: 'controls', kind: 'queue', header: queueIds.toggles, headerKind: 'toggles', items: [], inset: queueInset, pin: { limit: 'none' } });
 
   if (queue.manual.length) {
     // As on the web, the songs queued by hand clear at once, with Undo on the player.
-    items[queueIds.manual] = {
-      kind: 'heading', title: MANUAL_QUEUE_TITLE, detail: songCount(queue.manual.length),
+    const count = queue.manual.length;
+    items[queueIds.manual] = staticItem(queueIds.manual, String(count), () => ({
+      kind: 'heading', title: MANUAL_QUEUE_TITLE, detail: songCount(count),
       action: { id: 'clear', label: 'Clear', spoken: 'Clear queue' },
-    };
+    }));
     sections.push({
       id: 'manual', kind: 'queue', header: queueIds.manual, headerKind: 'heading', items: ids('manual', queue.manual),
       inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
@@ -254,7 +445,11 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
 
   // Next from only while the context has songs left: a heading over nothing reads as songs to come.
   if (queue.queue.length) {
-    items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), detail: songCount(queue.queue.length) };
+    const title = nextFromTitle(modes.context);
+    const count = queue.queue.length;
+    items[queueIds.upNext] = staticItem(queueIds.upNext, `${title}|${count}`, () => ({
+      kind: 'heading', title, detail: songCount(count),
+    }));
     sections.push({
       id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
       inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
@@ -262,16 +457,17 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
   }
 
   const suggestions = modes.autoplay ? queue.autoplayQueue : [];
-  items[queueIds.autoplay] = {
+  items[queueIds.autoplay] = staticItem(queueIds.autoplay, String(modes.autoplay), () => ({
     kind: 'heading', title: 'Autoplay', symbol: 'infinity', ...modes.autoplay ? {} : { symbolTone: 'quiet' as const },
     detail: autoplayHint(modes.autoplay),
-  };
+  }));
   sections.push({
     id: 'autoplay', kind: 'queue', header: queueIds.autoplay, headerKind: 'heading', items: ids('autoplay', suggestions),
     // Its rows take a song dragged in only while they show.
     inset: queueInset, reorder: reorder && suggestions.length > 0, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'none' },
   });
 
+  cache?.finish();
   return {
     snapshot: {
       sections, home: nowPlaying ? queueIds.now : queueIds.toggles,
@@ -293,14 +489,22 @@ function queueItem(
   across: { above?: boolean; below?: boolean },
 ): ListItem {
   const playable = track ? input.canPlay(track) : false;
+  const addedBy = input.addedBy(entry);
+  const artwork = track?.album?.artwork;
+  const cover = artwork ? input.cover(artwork) : undefined;
+  const heart = track && input.heart ? input.heart(track) : undefined;
+  return buildQueueItem(input, entry, part, track, position, across, playable, addedBy, cover, heart);
+}
+
+function buildQueueItem(
+  input: QueueListInput, entry: QueueEntry, part: QueuePart, track: TrackSummary | undefined, position: QueuePosition | undefined,
+  across: { above?: boolean; below?: boolean }, playable: boolean, addedBy: string | null, cover: ListCover | undefined, heart: ListHeart | undefined,
+): ListItem {
   const row = queueRow(entry, track, { playable, offline: input.offline, viewer: input.viewer });
   const failed = row.unavailable;
   const pending = track ? null : pendingQueueRow(input.offline);
   const title = track?.title ?? '';
-  const addedBy = input.addedBy(entry);
   const detail = [pending?.detail || row.detail, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
-  const artwork = track?.album?.artwork;
-  const cover = artwork ? input.cover(artwork) : undefined;
   const swipes = queueRowSwipes(part, position, Boolean(track) && playable && !failed);
   const placements = position ? queuePlacementEntries(position, across) : [];
   return {
@@ -312,7 +516,7 @@ function queueItem(
     ...cover ? { cover } : {},
     label: [pending?.title ?? title, detail].filter(Boolean).join(', '),
     ...track || placements.length ? { menu: true, menuLabel: `More options for ${title || 'this song'}` } : {},
-    ...track && input.heart ? { heart: input.heart(track) } : {},
+    ...heart ? { heart } : {},
     ...placements.length ? { actions: placements.map(({ id, title: name }) => ({ id, title: name })) } : {},
     ...swipes.leading.length ? { leading: swipes.leading } : {},
     ...swipes.trailing.length ? { trailing: swipes.trailing } : {},

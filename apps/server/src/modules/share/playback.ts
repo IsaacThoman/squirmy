@@ -15,9 +15,8 @@ import { decrypt, encrypt } from '../../lib/crypto.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { explicitAllowed, fileExplicit } from '../catalog/explicit.js'
-import { resolveMerged, resolveOne } from '../catalog/redirects.js'
 import { mimeFor, profiles, selectFile } from '../streaming/index.js'
-import { shareForId, shareNotFound, shareTrack, shareTracks, type ShareRow } from './links.js'
+import { shareForId, shareHasTrack, shareNotFound, shareTrack, type ShareRow } from './links.js'
 import { PREVIEW_MIME } from './preview.js'
 
 /**
@@ -106,13 +105,10 @@ export async function authorizeShareStream(sealed: string) {
   if (!modeAllows(sharePlayback, key.profile)) throw forbidden('This server plays only previews of shared music', 'share_previews_only')
   const [file] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, key.fileId))
   if (!file?.recordingId || file.missingSince) throw songUnavailable()
-  await assertSharerAllows(share, file)
-  const refs = await shareTracks(share)
-  const [current, fileRecording] = await Promise.all([
-    resolveMerged('recordings', refs.map((ref) => ref.id)),
-    resolveOne('recordings', file.recordingId),
+  const [, inShare] = await Promise.all([
+    assertSharerAllows(share, file),
+    shareHasTrack(share, file.recordingId),
   ])
-  const targetRecordingId = fileRecording ?? file.recordingId
-  if (!refs.some((ref) => (current.get(ref.id) ?? ref.id) === targetRecordingId)) throw songUnavailable()
+  if (!inShare) throw songUnavailable()
   return { share, file, profile: key.profile }
 }

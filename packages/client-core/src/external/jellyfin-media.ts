@@ -24,7 +24,13 @@ const playbackInfo = z.object({
     MediaStreams: z.array(audioStream).nullish(),
   })).nullish(),
 })
-const downloadItem = jellyfinItem.extend({ MediaSources: playbackInfo.shape.MediaSources })
+const downloadItem = {
+  parse(raw: unknown) {
+    const item = jellyfinItem.parse(raw)
+    const MediaSources = playbackInfo.shape.MediaSources.parse((raw as Record<string, unknown>).MediaSources)
+    return { ...item, MediaSources }
+  },
+}
 const directContainers = ['aac', 'mp3', 'flac', 'wav', 'm4a', 'mp4', 'aiff', 'ogg', 'opus', 'oga', 'alac', 'eac3', 'ac3']
 
 function stamp(ms: number) {

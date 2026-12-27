@@ -1,13 +1,14 @@
-import { JamNameRequest } from '@squirmy/contracts'
 import { LogOut, Speaker } from 'lucide-react'
 import { useState } from 'react'
-import { errorMessage, useFormSubmit } from '@/api/errors'
+import { errorMessage, errorsFromApi, type FormErrors } from '@/api/errors'
 import { LogoMark } from '@/components/layout/Logo'
 import { MemberAvatar, MemberStack } from '@/components/player/ListenTogether'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogForm, DialogTrigger } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
 import type { JamRemote } from './remote'
+
+const JAM_NAME_RE = /^[^\p{Cc}\u202a-\u202e\u2066-\u2069]*$/u
 
 type HeaderProps = { remote: JamRemote; snapshot: ReturnType<JamRemote['getSnapshot']> }
 
@@ -16,10 +17,30 @@ function ParticipantSettings({ remote, snapshot, name, close }: HeaderProps & { 
   const [draft, setDraft] = useState(name)
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState<string>()
-  const form = useFormSubmit(JamNameRequest, async ({ name }) => {
-    await remote.rename(name)
-    close()
-  })
+  const [formErrors, setFormErrors] = useState<FormErrors>({})
+  const [saving, setSaving] = useState(false)
+  const saveName = async () => {
+    setError(undefined)
+    const trimmed = draft.trim()
+    if (trimmed.length > 32) {
+      setFormErrors({ name: 'At most 32 characters' })
+      return
+    }
+    if (!JAM_NAME_RE.test(trimmed)) {
+      setFormErrors({ name: 'Invalid string' })
+      return
+    }
+    setFormErrors({})
+    setSaving(true)
+    try {
+      await remote.rename(trimmed)
+      close()
+    } catch (err) {
+      setFormErrors(errorsFromApi(err))
+    } finally {
+      setSaving(false)
+    }
+  }
   const leave = async () => {
     setLeaving(true)
     try {
@@ -49,11 +70,11 @@ function ParticipantSettings({ remote, snapshot, name, close }: HeaderProps & { 
         ))}
       </ul>
       <DialogForm
-        onSubmit={() => { setError(undefined); void form.submit({ name: draft }) }}
-        errors={{ form: error ?? form.errors.form }} pending={form.pending} disabled={leaving} submitLabel="Save name"
-        cancel={<Button variant="ghost" className="text-destructive sm:mr-auto" pending={leaving} disabled={form.pending} onClick={() => void leave()}><LogOut />Leave session</Button>}
+        onSubmit={() => void saveName()}
+        errors={{ form: error ?? formErrors.form }} pending={saving} disabled={leaving} submitLabel="Save name"
+        cancel={<Button variant="ghost" className="text-destructive sm:mr-auto" pending={leaving} disabled={saving} onClick={() => void leave()}><LogOut />Leave session</Button>}
       >
-        <Field htmlFor="guest-name" label="Your name" hint="Optional. Leave blank to use a guest name." error={form.errors.name}>
+        <Field htmlFor="guest-name" label="Your name" hint="Optional. Leave blank to use a guest name." error={formErrors.name}>
           <Input id="guest-name" value={draft} maxLength={32} placeholder="Guest" autoComplete="nickname" aria-describedby="guest-name-message" onChange={event => setDraft(event.target.value)} />
         </Field>
       </DialogForm>

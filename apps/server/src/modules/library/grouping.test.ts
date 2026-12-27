@@ -162,4 +162,26 @@ describe('planGroup', () => {
     expect(plan.album).toMatchObject({ title: 'X', year: 2013, date: '2013-05-17', genres: ['Electronic', 'Disco'] })
     expect(plan.release).toMatchObject({ label: 'Columbia', barcode: '886443927087', mbReleaseId: 'r1', discCount: 1 })
   })
+
+  it('plans a large untagged folder linearly without stack overflow', () => {
+    const count = 5_000
+    const untagged = Array.from({ length: count }, (_, i) =>
+      file(`Dump/CD${(i % 2) + 1}/track_${String(i).padStart(5, '0')}.mp3`, {
+        album: 'Big Untagged Dump',
+        artist: `Artist ${i % 25}`,
+        title: `Track ${i}`,
+      }),
+    )
+    const plan = planGroup(untagged)
+    expect(plan.tracks).toHaveLength(count)
+    expect(plan.release.discCount).toBe(2)
+    const disc1 = plan.tracks.filter((track) => track.disc === 1)
+    const disc2 = plan.tracks.filter((track) => track.disc === 2)
+    expect(disc1).toHaveLength(count / 2)
+    expect(disc2).toHaveLength(count / 2)
+    expect(disc1[0]!.position).toBe(1)
+    expect(disc1.at(-1)!.position).toBe(count / 2)
+    expect(disc2[0]!.position).toBe(1)
+    expect(disc2.at(-1)!.position).toBe(count / 2)
+  })
 })

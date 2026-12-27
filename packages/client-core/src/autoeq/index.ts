@@ -28,6 +28,9 @@ export type AutoEqSearchOptions = {
 type IndexedRow = {
   id: string
   index: number
+  nameRank: number
+  firstChar: number
+  baseRank: number
   name: string
   searchName: string
   compactName: string
@@ -141,9 +144,14 @@ function ensureIndex(): AutoEqIndex {
     const compactName = compact(searchName)
     const searchAll = `${searchName} ${sourceNorm[sourceIdx] ?? ''} ${rigNorm[rigIdx] ?? 'over ear'}`
     const id = `${sourceIdx}:${rigIdx}:${name}`
+    const sourceRank = sourceRanks[sourceIdx] ?? 20
+    const rigRank = rigRanks[rigIdx] ?? 2
     const row: IndexedRow = {
       id,
       index: i,
+      nameRank: 0,
+      firstChar: searchName.charCodeAt(0) || 0,
+      baseRank: sourceRank * 4 + rigRank * 2,
       name,
       searchName,
       compactName,
@@ -151,14 +159,17 @@ function ensureIndex(): AutoEqIndex {
       sourceIdx,
       rigIdx,
       form: rigForms[rigIdx] ?? 'over-ear',
-      sourceRank: sourceRanks[sourceIdx] ?? 20,
-      rigRank: rigRanks[rigIdx] ?? 2,
+      sourceRank,
+      rigRank,
       preampDb: Number.isFinite(preampDb) ? preampDb : 0,
       rawFilters,
     }
     rows.push(row)
     if (!byId.has(id)) byId.set(id, row)
   }
+  const compareName = new Intl.Collator().compare
+  const byName = rows.slice().sort((a, b) => compareName(a.name, b.name))
+  for (let i = 0; i < byName.length; i++) byName[i]!.nameRank = i
   cachedIndex = { rows, byId, rigDetails, featuredByForm: new Map() }
   return cachedIndex
 }
@@ -266,48 +277,145 @@ export function searchAutoEq(query: string, options: AutoEqSearchOptions = {}): 
 
   const tokens = normalized.split(' ').filter(Boolean)
   const compactQuery = compact(normalized)
-  const scored: { row: IndexedRow; score: number }[] = []
+  const hasCompact = compactQuery.length >= 2
+  const normLen = normalized.length
+  const top: { row: IndexedRow; score: number }[] = []
+  let filled = false
+  const compactThreshold = Math.max(limit * 2, 64)
+  let worstScore = Infinity
+  let worstRank = Infinity
+  const cmp = (a: { row: IndexedRow; score: number }, b: { row: IndexedRow; score: number }) =>
+    a.score - b.score || a.row.nameRank - b.row.nameRank
 
-  for (const row of rows) {
-    if (form !== 'all' && row.form !== form) continue
-
-    let matched = true
-    let score = 0
-
-    // Fast path: check if compact query matches directly (handles "hd650" → "hd 650", "xm5" → "1000xm5").
-    const compactMatch = compactQuery.length >= 2 && row.compactName.includes(compactQuery)
-    for (const token of tokens) {
-      if (row.searchName.includes(token)) {
-        if (row.searchName === token) score -= 80
-        else if (row.searchName.startsWith(`${token} `) || row.searchName.startsWith(token)) score -= 40
-        else if (row.searchName.includes(` ${token} `) || row.searchName.endsWith(` ${token}`)) score -= 30
-        else score -= 15
-      } else if (row.compactName.includes(token)) {
-        score -= 12
-      } else if (row.searchAll.includes(token)) {
-        score -= 5
-      } else {
-        matched = false
-        break
-      }
+  const pushCandidate = (row: IndexedRow, score: number) => {
+    if (score > worstScore || (score === worstScore && row.nameRank >= worstRank)) return
+    top.push({ row, score })
+    if (!filled && top.length === limit) {
+      filled = true
+      top.sort(cmp)
+      const worst = top[limit - 1]!
+      worstScore = worst.score
+      worstRank = worst.row.nameRank
+    } else if (top.length >= compactThreshold) {
+      top.sort(cmp)
+      top.length = limit
+      const worst = top[limit - 1]!
+      worstScore = worst.score
+      worstRank = worst.row.nameRank
     }
-
-    if (!matched && !compactMatch) continue
-
-    if (row.searchName === normalized) score -= 500
-    else if (row.compactName === compactQuery) score -= 450
-    else if (row.searchName.startsWith(normalized)) score -= 220
-    else if (row.compactName.startsWith(compactQuery)) score -= 180
-    else if (row.searchName.includes(normalized)) score -= 120
-    else if (compactMatch) score -= 80
-
-    // Favor trusted measurement sources & modern rigs, and shorter exact model names over long pad variants.
-    score += row.sourceRank * 4 + row.rigRank * 2 + Math.min(30, Math.abs(row.searchName.length - normalized.length) * 0.4)
-    scored.push({ row, score })
   }
 
-  scored.sort((a, b) => a.score - b.score || a.row.name.localeCompare(b.row.name))
-  return scored.slice(0, limit).map(item => materialize(item.row, rigDetails))
+  if (tokens.length === 1) {
+    const token = tokens[0]!
+    const firstChar = token.charCodeAt(0)
+    const padded = ` ${token} `
+    const endToken = ` ${token}`
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      if (form !== 'all' && row.form !== form) continue
+
+      // Any non-prefix match has score >= -150 + baseRank, so once top-K is below that we can skip in O(1).
+      if (row.firstChar !== firstChar && -150 + row.baseRank > worstScore) continue
+
+      const searchName = row.searchName
+      const idx = searchName.indexOf(token)
+      if (idx === 0) {
+        const score = (searchName.length === normLen ? -580 : -260)
+          + row.baseRank + Math.min(30, Math.abs(searchName.length - normLen) * 0.4)
+        pushCandidate(row, score)
+        continue
+      }
+
+      if (idx !== -1) {
+        const lenPenalty = Math.min(30, Math.abs(searchName.length - normLen) * 0.4)
+        let bonus = -120
+        if (row.firstChar === firstChar) {
+          const compactName = row.compactName
+          if (compactName === compactQuery) bonus = -450
+          else if (compactName.startsWith(compactQuery)) bonus = -180
+        }
+        // Check token lower bound (-30) before scanning for word boundaries.
+        if (-30 + bonus + row.baseRank + lenPenalty > worstScore) continue
+        const tokenScore = searchName.includes(padded, idx - 1) || searchName.endsWith(endToken) ? -30 : -15
+        pushCandidate(row, tokenScore + bonus + row.baseRank + lenPenalty)
+        continue
+      }
+
+      // Not in searchName; check compactName (single scan) then searchAll if score can beat worstScore.
+      if (hasCompact) {
+        const compactName = row.compactName
+        const cIdx = compactName.indexOf(compactQuery)
+        if (cIdx !== -1) {
+          const bonus = cIdx === 0
+            ? (compactName.length === compactQuery.length ? -450 : -180)
+            : -80
+          const score = -12 + bonus + row.baseRank + Math.min(30, Math.abs(searchName.length - normLen) * 0.4)
+          pushCandidate(row, score)
+          continue
+        }
+      }
+      if (-5 + row.baseRank > worstScore) continue
+      if (row.searchAll.includes(token)) {
+        const score = -5 + row.baseRank + Math.min(30, Math.abs(searchName.length - normLen) * 0.4)
+        pushCandidate(row, score)
+      }
+    }
+  } else {
+    const paddedTokens = tokens.map(token => ` ${token} `)
+    const endTokens = tokens.map(token => ` ${token}`)
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      if (form !== 'all' && row.form !== form) continue
+
+      const searchName = row.searchName
+      const compactName = row.compactName
+      let matched = true
+      let score = 0
+
+      // Fast path: check if compact query matches directly (handles "hd650" → "hd 650", "xm5" → "1000xm5").
+      const compactMatch = hasCompact && compactName.includes(compactQuery)
+      for (let t = 0; t < tokens.length; t++) {
+        const token = tokens[t]!
+        const idx = searchName.indexOf(token)
+        if (idx !== -1) {
+          if (idx === 0) {
+            score -= searchName.length === token.length ? 80 : 40
+          } else if (searchName.includes(paddedTokens[t]!, idx - 1) || searchName.endsWith(endTokens[t]!)) {
+            score -= 30
+          } else {
+            score -= 15
+          }
+        } else if (compactName.includes(token)) {
+          score -= 12
+        } else if ((compactMatch || score - 5 - 80 * (tokens.length - 1 - t) + row.baseRank <= worstScore) && row.searchAll.includes(token)) {
+          score -= 5
+        } else {
+          matched = false
+          break
+        }
+      }
+
+      if (!matched && !compactMatch) continue
+
+      const normIdx = searchName.indexOf(normalized)
+      if (normIdx === 0 && searchName.length === normLen) score -= 500
+      else if (compactName === compactQuery) score -= 450
+      else if (normIdx === 0) score -= 220
+      else if (compactName.startsWith(compactQuery)) score -= 180
+      else if (normIdx !== -1) score -= 120
+      else if (compactMatch) score -= 80
+
+      // Favor trusted measurement sources & modern rigs, and shorter exact model names over long pad variants.
+      score += row.baseRank + Math.min(30, Math.abs(searchName.length - normLen) * 0.4)
+      pushCandidate(row, score)
+    }
+  }
+
+  top.sort(cmp)
+  const count = Math.min(limit, top.length)
+  const results = new Array<AutoEqEntry>(count)
+  for (let i = 0; i < count; i++) results[i] = materialize(top[i]!.row, rigDetails)
+  return results
 }
 
 const GENERIC_OUTPUT_WORDS = new Set([

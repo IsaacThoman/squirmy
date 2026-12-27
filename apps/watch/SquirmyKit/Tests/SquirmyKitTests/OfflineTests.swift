@@ -309,3 +309,70 @@ struct ResponseStoreTests {
     #expect(Endpoint<AlbumDetail>.album("x").cacheKey.hasPrefix(cachePrefixes(forQueryKey: [.string("album"), .string("x")])[0]))
   }
 }
+
+@Suite("download manifest")
+struct DownloadManifestTests {
+  @Test(arguments: ["manifest.json", "index.json", "transfers.json"])
+  func unreadableMetadataPreservesDownloadsAndRecoveryFiles(_ damaged: String) throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let files = folder.appendingPathComponent("files")
+    try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+    let song = files.appendingPathComponent("song.flac")
+    try Data([1, 2]).write(to: song)
+    let index = folder.appendingPathComponent("index.json")
+    let transfers = folder.appendingPathComponent("transfers.json")
+    try JSONEncoder().encode(OfflineIndex()).write(to: index)
+    try Data("{}".utf8).write(to: transfers)
+    let broken = folder.appendingPathComponent(damaged)
+    try Data("{".utf8).write(to: broken)
+
+    for _ in 0..<2 {
+      #expect(throws: DecodingError.self) {
+        _ = try DownloadManifest.restore(from: folder) { try? FileManager.default.removeItem(at: $0) }
+      }
+      #expect(try Data(contentsOf: song) == Data([1, 2]))
+      #expect(try Data(contentsOf: broken) == Data("{".utf8))
+      #expect(FileManager.default.fileExists(atPath: index.path))
+      #expect(FileManager.default.fileExists(atPath: transfers.path))
+    }
+  }
+
+  @Test func missingIndexIsOnlySafeForAnEmptyLibrary() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let fresh = try DownloadManifest.restore(from: folder) { _ in Issue.record("Unexpected cleanup") }
+    #expect(fresh.manifest.index == OfflineIndex())
+    let files = folder.appendingPathComponent("files")
+    try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+    try Data([1]).write(to: files.appendingPathComponent("song.flac"))
+    #expect(throws: CocoaError.self) {
+      _ = try DownloadManifest.restore(from: folder) { _ in Issue.record("Unexpected cleanup") }
+    }
+  }
+
+  @Test func validManifestRetiresLegacyMetadataAndKeepsIndexedFiles() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let files = folder.appendingPathComponent("files")
+    try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+    var index = OfflineIndex()
+    index.put(album("a", [1]))
+    index.finished(file(1))
+    let song = files.appendingPathComponent(file(1).fileName)
+    try Data([1]).write(to: song)
+    let orphan = files.appendingPathComponent("orphan.flac")
+    try Data([2]).write(to: orphan)
+    let legacy = folder.appendingPathComponent("index.json")
+    try JSONEncoder().encode(index).write(to: legacy)
+    let migrated = try DownloadManifest.restore(from: folder) { try? FileManager.default.removeItem(at: $0) }
+    #expect(FileManager.default.fileExists(atPath: legacy.path))
+    #expect(migrated.manifest.index == index)
+    try JSONEncoder().encode(migrated.manifest).write(to: folder.appendingPathComponent("manifest.json"))
+    let restored = try DownloadManifest.restore(from: folder) { try? FileManager.default.removeItem(at: $0) }
+    #expect(restored.trackIdsByName == [file(1).fileName: "t1"])
+    #expect(FileManager.default.fileExists(atPath: song.path))
+    #expect(!FileManager.default.fileExists(atPath: orphan.path))
+    #expect(!FileManager.default.fileExists(atPath: legacy.path))
+  }
+}
