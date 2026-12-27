@@ -307,7 +307,7 @@ final class AirPlayTests: XCTestCase {
     harness.engine.queue.sync { harness.output.completePartialFlush() }
     XCTAssertEqual(harness.status.positionMs, 20_000)
     harness.run(seconds: 0.3)
-    XCTAssertEqual(harness.status.positionMs, 20_290, "the first 10 ms are the outgoing de-click tail")
+    XCTAssertEqual(harness.status.positionMs, 20_300)
     XCTAssertEqual(harness.output.starved, 0)
   }
 

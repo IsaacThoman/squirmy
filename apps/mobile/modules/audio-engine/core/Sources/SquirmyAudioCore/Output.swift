@@ -54,24 +54,6 @@ struct PCMHistory {
   }
 
   mutating func reset() { chunks.removeAll(keepingCapacity: true) }
-
-  func fadeOut(from start: Int64, to end: Int64) -> OutputChunk? {
-    var samples: [Float] = []
-    var frame = start
-    for chunk in chunks where chunk.end > frame {
-      guard chunk.start <= frame, frame < end else { break }
-      samples += chunk.slice(from: frame, to: end)
-      frame = min(chunk.end, end)
-    }
-    let count = samples.count / 2
-    guard count > 0 else { return nil }
-    for index in 0..<count {
-      let gain = Float(count - 1 - index) / Float(max(1, count - 1))
-      samples[index * 2] *= gain
-      samples[index * 2 + 1] *= gain
-    }
-    return OutputChunk(start: start, samples: samples[...])
-  }
 }
 
 /**

@@ -194,10 +194,10 @@ final class EngineTests: XCTestCase {
     harness.settle()
     XCTAssertEqual(harness.status.entryId, "b")
     XCTAssertEqual(harness.status.positionMs, 0)
-    try checkTransition(harness, at: cut, outgoing: first, incoming: decodeFile(pair.b), from: 0)
+    try checkTransition(harness, at: cut, incoming: decodeFile(pair.b), from: 0)
   }
 
-  func testPlayingSeekFadesOutBeforeTheFiveMillisecondFadeIn() throws {
+  func testPlayingSeekFlushesAndStartsWithTheFiveMillisecondFadeIn() throws {
     let harness = Harness(fadeIn: 0.005)
     let url = Fixtures.pair("flac", "flac").a
     harness.engine.load(harness.item("a", url), autoplay: false)
@@ -215,10 +215,10 @@ final class EngineTests: XCTestCase {
       harness.output.flush()
       harness.output.onEvent?(.flushedAutomatically(at: Int64(cut + 150)))
     }
-    try checkTransition(harness, at: cut, outgoing: whole, incoming: whole, from: 44_100)
+    try checkTransition(harness, at: cut, incoming: whole, from: 44_100)
   }
 
-  func testStopPlaysOnlyTheFadeBeforeStoppingTheClock() {
+  func testStopFlushesAndStopsTheClockImmediately() {
     let harness = Harness()
     let url = Fixtures.pair("flac", "flac").a
     harness.engine.load(harness.item("a", url), autoplay: false)
@@ -229,16 +229,14 @@ final class EngineTests: XCTestCase {
     harness.engine.stop()
     harness.engine.tickNow()
     XCTAssertEqual(harness.status.state, .idle)
-    XCTAssertEqual(harness.output.queuedEnd, Int64(cut + 441))
-    harness.engine.queue.sync { harness.output.advance(441) }
-    harness.engine.tickNow()
     XCTAssertEqual(harness.output.rate, 0)
+    XCTAssertEqual(harness.output.queuedEnd, Int64(cut))
+    XCTAssertEqual(harness.output.heard.count, cut * 2)
     XCTAssertEqual(harness.output.starved, 0)
-    XCTAssertEqual(Array(harness.output.heard.suffix(2)), [0, 0])
     XCTAssertTrue(harness.ended.isEmpty)
   }
 
-  func testPausedReplacementWaitsAfterTheOutgoingFade() {
+  func testPausedReplacementFlushesWithoutReplayingOutgoingAudio() {
     let harness = Harness(fadeIn: 0.005)
     let pair = Fixtures.pair("flac", "flac")
     harness.engine.load(harness.item("a", pair.a), autoplay: false)
@@ -249,10 +247,7 @@ final class EngineTests: XCTestCase {
     let cut = advanceToCut(harness, decodeFile(pair.a))
     harness.engine.load(harness.item("b", pair.b), autoplay: false)
     harness.settle()
-    // A feed tick may arrive after the tail has drained.
-    harness.engine.queue.sync { harness.output.advance(600) }
-    harness.engine.tickNow()
-    XCTAssertEqual(harness.output.heard.count, (cut + 441) * 2)
+    XCTAssertEqual(harness.output.heard.count, cut * 2)
     XCTAssertEqual(harness.output.rate, 0)
     XCTAssertEqual(harness.status.state, .paused)
     XCTAssertEqual(harness.status.positionMs, 0)
@@ -262,7 +257,52 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(Array(harness.output.heard.suffix(2)), Array(decodeFile(pair.b)[442..<444]))
   }
 
-  /// Cut near a crest, with a fade that straddles two output buffers.
+  /// Switching from a playing track to a track that is still loading on a latent route
+  /// (such as Bluetooth) must not re-enqueue any outgoing PCM after `flush()`: only digital
+  /// silence may queue while loading, followed by the new track's fade-in from zero.
+  func testSwitchingToLoadingTrackOnLatentRouteDoesNotReplayOutgoingAudio() throws {
+    let pair = Fixtures.pair("flac", "flac")
+    let harness = Harness(fadeIn: 0.005)
+    let latencySeconds = 0.2
+    harness.output.latency = Int((latencySeconds * Fixtures.rate).rounded())
+    harness.engine.routeChanged(airPlay: false, sampleRate: Fixtures.rate, latency: latencySeconds)
+    let gate = try GatedSource(url: pair.b, allowed: 0)
+    harness.factory.gates[pair.b] = gate
+
+    harness.engine.load(harness.item("a", pair.a), autoplay: true)
+    harness.settle()
+    let first = decodeFile(pair.a)
+    let cut = advanceToCut(harness, first)
+    let heardBeforeSwitch = harness.output.heard.count
+
+    harness.engine.load(harness.item("b", pair.b), autoplay: true)
+    // Run several ticks while Track B is still waiting on bytes: nothing non-zero may be
+    // heard after the flush.
+    harness.run(seconds: 0.1, decoders: false)
+    let loadingHeard = harness.output.heard[heardBeforeSwitch...]
+    XCTAssertTrue(loadingHeard.allSatisfy { $0 == 0 }, "loading after a track switch must emit only silence, not an outgoing burst")
+
+    // Track B's bytes arrive: loading silence is flushed and Track B fades in cleanly from 0.
+    let heardBeforeArrival = harness.output.heard.count
+    gate.allow(Int64.max)
+    harness.settle()
+    harness.run(seconds: 0.05)
+
+    let incoming = decodeFile(pair.b)
+    let afterArrival = Array(harness.output.heard[heardBeforeArrival...])
+    let inFrames = Int((0.005 * Fixtures.rate).rounded())
+    XCTAssertGreaterThan(afterArrival.count, (inFrames + 32) * 2)
+    for channel in 0..<2 {
+      XCTAssertEqual(afterArrival[channel], 0, accuracy: 1e-7, "incoming track should start at zero")
+      for i in 0..<(inFrames + 32) {
+        let level = min(1, Float(i) / Float(inFrames))
+        XCTAssertEqual(afterArrival[i * 2 + channel], incoming[i * 2 + channel] * level, accuracy: 1e-7)
+      }
+    }
+    XCTAssertEqual(cut, heardBeforeSwitch / 2)
+  }
+
+  /// Cut near a crest, with a transition that straddles two output buffers.
   private func advanceToCut(_ harness: Harness, _ samples: [Float]) -> Int {
     let boundary = 2048 * 7
     let cut = ((boundary - 300)..<(boundary - 100)).max { abs(samples[$0 * 2]) < abs(samples[$1 * 2]) }!
@@ -271,12 +311,11 @@ final class EngineTests: XCTestCase {
     return cut
   }
 
-  private func checkTransition(_ harness: Harness, at cut: Int, outgoing: [Float], incoming: [Float], from target: Int) throws {
-    let outFrames = 441
+  private func checkTransition(_ harness: Harness, at cut: Int, incoming: [Float], from target: Int) throws {
     let inFrames = 221
     let after = 32
     harness.engine.queue.sync {
-      let end = cut + outFrames + inFrames + after
+      let end = cut + inFrames + after
       harness.output.advance(end - Int(harness.output.currentFrame()))
     }
     harness.engine.tickNow()
@@ -284,21 +323,14 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(harness.output.starved, 0)
     XCTAssertTrue(harness.ended.isEmpty)
     let heard = harness.output.heard
-    guard heard.count == (cut + outFrames + inFrames + after) * 2 else { return XCTFail("missing transition frames") }
+    guard heard.count == (cut + inFrames + after) * 2 else { return XCTFail("missing transition frames") }
     for channel in 0..<2 {
       let sample = { (frame: Int) in heard[frame * 2 + channel] }
-      for i in 0..<outFrames {
-        let level = Float(outFrames - 1 - i) / Float(outFrames - 1)
-        XCTAssertEqual(sample(cut + i), outgoing[(cut + i) * 2 + channel] * level, accuracy: 1e-7)
-      }
+      XCTAssertEqual(sample(cut), 0, accuracy: 1e-7, "post-flush audio should fade in from zero")
       for i in 0..<(inFrames + after) {
         let level = min(1, Float(i) / Float(inFrames))
-        XCTAssertEqual(sample(cut + outFrames + i), incoming[(target + i) * 2 + channel] * level, accuracy: 1e-7)
+        XCTAssertEqual(sample(cut + i), incoming[(target + i) * 2 + channel] * level, accuracy: 1e-7)
       }
-      let jumps = (cut..<(cut + outFrames + inFrames + after)).map { abs(sample($0) - sample($0 - 1)) }
-      let maxJump = try XCTUnwrap(jumps.max())
-      let abruptJump = abs(outgoing[(cut - 1) * 2 + channel])
-      XCTAssertLessThan(maxJump, abruptJump / 2, "the transition should be smoother than an abrupt cut to the fade-in")
     }
   }
 
@@ -689,9 +721,8 @@ final class EngineTests: XCTestCase {
     let pausedFirst = try XCTUnwrap(start(of: whole, in: pausedHarness.output.heard))
     XCTAssertEqual(pausedFirst, 0, "real PCM should flush loading silence even while output.rate == 0")
 
-    // Seek while playing when the target is not decoded yet: queued silence after the 10 ms
-    // fade-out tail is flushed when decoded frames arrive, so the seek target begins immediately
-    // after the fade-out tail instead of behind loading silence.
+    // Seek while playing when the target is not decoded yet: queued loading silence is flushed
+    // when decoded frames arrive, so the seek target begins immediately instead of behind silence.
     let seekRate = 8_000.0
     let seekUrl = FileManager.default.temporaryDirectory.appendingPathComponent("seek-flush-\(UUID().uuidString).caf")
     defer { try? FileManager.default.removeItem(at: seekUrl) }
@@ -725,12 +756,11 @@ final class EngineTests: XCTestCase {
     seekHarness.run(seconds: 0.1, decoders: false)
     let cutFrame = seekHarness.engine.queue.sync { Int64(seekHarness.output.currentFrame()) }
     seekHarness.engine.seek(toMs: 2_500)
-    // Run one tick while the seek target is still gated so silence queues after the fade-out tail.
+    // Run one tick while the seek target is still gated so loading silence queues.
     seekHarness.engine.tickNow()
     let queuedDuringSeek = seekHarness.engine.queue.sync { seekHarness.output.queuedEnd }
-    let fadeOutFrames = Int64((0.01 * seekRate).rounded())
-    XCTAssertGreaterThan(queuedDuringSeek, cutFrame + fadeOutFrames + 200,
-                         "expected loading silence to be queued after fade-out tail while seeking")
+    XCTAssertGreaterThan(queuedDuringSeek, cutFrame + 200,
+                         "expected loading silence to be queued while seeking")
     seekGate.allow(seekSize)
     seekHarness.settle()
     seekHarness.run(seconds: 0.2)
@@ -741,8 +771,8 @@ final class EngineTests: XCTestCase {
       heard[frame * 2..<(frame * 2 + 512)].elementsEqual(probe)
     }
     let seekStart = try XCTUnwrap(found, "sought audio never heard")
-    XCTAssertEqual(Int64(seekStart), cutFrame + fadeOutFrames,
-                   "sought audio should begin immediately after the outgoing fade-out tail, not behind silence")
+    XCTAssertEqual(Int64(seekStart), cutFrame,
+                   "sought audio should begin immediately at the cut, not behind silence")
   }
 
   func testDecodeWakeupStartsPlaybackWithoutWaitingForTimer() throws {
@@ -832,8 +862,7 @@ final class EngineTests: XCTestCase {
     engine.queue.sync {}
     XCTAssertTrue(engine.isTicking, "timer should restart when playing from ended")
 
-    // Pause before loading a failing track so no outgoing fade-out tail blocks on FakeOutput's manual clock.
-    // Wait for the seek-to-0 kicked off by `play()` from `.ended` to land before asserting the timer stops.
+    // Wait for the seek-to-0 kicked off by `play()` from `.ended` to land before pausing.
     engine.pause()
     let deadlinePause = Date().addingTimeInterval(5)
     while engine.isTicking && Date() < deadlinePause { usleep(2_000) }
