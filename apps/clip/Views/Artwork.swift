@@ -264,8 +264,9 @@ struct JamBackdrop: View {
 }
 
 /// The cover can live in a hosting controller inside a scrolling native list.
-/// Read its window coordinates once, on tap, without observing every scroll.
-private struct JamArtworkSource: UIViewRepresentable {
+/// Share its live position between the page transition and the full-screen
+/// viewer without observing every scroll.
+struct JamArtworkSource: UIViewRepresentable {
   @MainActor final class Anchor {
     weak var view: UIView?
     var frame: CGRect? {
@@ -275,14 +276,17 @@ private struct JamArtworkSource: UIViewRepresentable {
     }
   }
 
-  let anchor: Anchor
+  var anchor: Anchor?
   func makeUIView(context: Context) -> UIView {
     let view = UIView()
     view.isUserInteractionEnabled = false
-    anchor.view = view
     return view
   }
-  func updateUIView(_ view: UIView, context: Context) {}
+
+  func updateUIView(_ view: UIView, context: Context) {
+    anchor?.view = view
+    context.environment.jamPageZoom?.target = view
+  }
 }
 
 struct CoverButton<Content: View>: View {
@@ -302,7 +306,7 @@ struct CoverButton<Content: View>: View {
   var body: some View {
     let covers = JamArtworkLayout.covers(artwork, alternatives: artworks)
     if covers.isEmpty {
-      content()
+      content().background(JamArtworkSource())
     } else {
       Button {
         UISelectionFeedbackGenerator().selectionChanged()

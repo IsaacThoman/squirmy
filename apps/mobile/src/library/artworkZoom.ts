@@ -14,6 +14,28 @@ const largest = 760;
 export const maxZoom = 5;
 /** How far a double tap zooms in. */
 export const doubleTapZoom = 2.5;
+export const artworkTapDistance = 10;
+
+type TouchPosition = { pageX: number; pageY: number };
+
+/** A cancelled navigation drag may end inside the cover. Remember the
+ * entire stroke, including a drag that comes back to its starting point. */
+export function artworkTap() {
+  let start: TouchPosition | null = null;
+  function move({ pageX, pageY }: TouchPosition) {
+    if (start && Math.hypot(pageX - start.pageX, pageY - start.pageY) > artworkTapDistance) start = null;
+  }
+  return {
+    begin({ pageX, pageY }: TouchPosition) { start = { pageX, pageY }; },
+    move,
+    accepts(release?: TouchPosition) {
+      // Accessibility activation has no touch sequence.
+      if (!release) return true;
+      move(release);
+      return start !== null;
+    },
+  };
+}
 
 /**
  * The artwork's square, as large as the screen allows: inside the sides, and with the room for
