@@ -20,19 +20,41 @@ export function OfflineDownloadsProvider({ userId, canDownload = true, children 
     if (!store) return
     const lifetime = new AbortController()
     controller.current = lifetime
-    const refresh = () => {
-      void store.initialize().then(
+    const stopWatching = store.startWatching()
+    let idleId: number | undefined
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    const scheduleReconcile = () => {
+      const run = () => {
+        if (!lifetime.signal.aborted) void store.reconcile().catch(() => {})
+      }
+      if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(run, { timeout: 5000 })
+      else idleTimer = setTimeout(run, 2000)
+    }
+    void store.load().then(
+      () => {
+        if (!lifetime.signal.aborted) {
+          setError(null)
+          scheduleReconcile()
+        }
+      },
+      () => { if (!lifetime.signal.aborted) setError('Offline storage couldn’t be opened.') },
+    )
+    // Another tab may have made downloads since this one was last in use; BroadcastChannel
+    // (or revision check fallback) keeps unchanged focuses a 0 ms no-op.
+    const onFocus = () => {
+      void store.syncOnFocus().then(
         () => { if (!lifetime.signal.aborted) setError(null) },
         () => { if (!lifetime.signal.aborted) setError('Offline storage couldn’t be opened.') },
       )
     }
-    refresh()
-    // Another tab may have made downloads since this one was last in use.
-    window.addEventListener('focus', refresh)
+    window.addEventListener('focus', onFocus)
     return () => {
       lifetime.abort()
       controller.current = null
-      window.removeEventListener('focus', refresh)
+      if (idleId !== undefined && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
+      if (idleTimer !== undefined) clearTimeout(idleTimer)
+      window.removeEventListener('focus', onFocus)
+      stopWatching()
     }
   }, [store])
   const fetchImpl = useMemo(() => (external ? createExternalMediaFetch(runtimeTransportUrl() || external.baseUrl) : undefined), [external])

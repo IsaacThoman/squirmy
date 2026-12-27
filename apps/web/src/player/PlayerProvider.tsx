@@ -19,9 +19,9 @@ import { explicitBlocked, isPlayable, isTrackBlocked, playableIfUnblocked } from
 import { browserName, claimTabDevice, saveBrowserName } from '@/lib/device'
 import { useDocumentTitle } from '@/lib/document-title'
 import { playerLyrics } from '@/lib/lyrics'
-import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offline-downloads'
+import { downloadedTrack, emptyDownloads } from '@/lib/offline-downloads'
 import { useEventCallback } from '@/lib/use-event-callback'
-import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
+import { useDownloadIndex, useOffline, useOfflineDownloads, useOfflineLyrics } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
 import { publishAudio } from './visualizer-audio'
 import { useRealtime } from '@/realtime/realtime-context'
@@ -225,20 +225,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       offlinePlayback.dispose()
     }
   }, [client, offlinePlayback, reports])
-  const pastDownloads = useRef<DownloadIndex>(emptyDownloads)
-  useEffect(() => {
-    const previous = pastDownloads.current.tracks
-    const next = downloadIndex.tracks
-    pastDownloads.current = downloadIndex
-    const changed = new Set<string>()
-    for (const [key, track] of Object.entries(previous)) {
-      if (track.cacheKey !== next[key]?.cacheKey) changed.add(track.track.id)
-    }
-    for (const [key, track] of Object.entries(next)) {
-      if (track.cacheKey !== previous[key]?.cacheKey) changed.add(track.track.id)
-    }
-    for (const id of changed) client.forgetPlayback(id)
-  }, [client, downloadIndex])
+  useEffect(() => downloads?.onTracksChanged?.(ids => {
+    for (const id of ids) client.forgetPlayback(id)
+  }), [client, downloads])
   useEffect(() => {
     if (offline) client.forgetPlayback()
     else void reports?.flush()
@@ -314,8 +303,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     ask: (wait, signal) => askLyrics(track!.id, { wait }, { signal }),
     isPending: answer => Boolean(answer?.pending),
   })
+  const localLyrics = useOfflineLyrics(local)
   const shownLyrics = playerLyrics({
-    hasLyrics: track?.hasLyrics, answer: lyrics.data, kept: local?.lyrics, offline, failed: Boolean(lyrics.error) && !lyrics.isFetching,
+    hasLyrics: track?.hasLyrics, answer: lyrics.data, kept: localLyrics, offline, failed: Boolean(lyrics.error) && !lyrics.isFetching,
   })
 
   const behind = useMemo(() => queueBehind(queue.history, queue.playedInCycle), [queue.history, queue.playedInCycle])
