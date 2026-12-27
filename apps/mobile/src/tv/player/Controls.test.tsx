@@ -5,6 +5,7 @@ import { createElement, type ComponentProps } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PlayerItem } from '../../../modules/tv-menu/player';
 import { Controls } from './Controls';
+import type { GuestSession } from './useGuestCode';
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(), menu: vi.fn(), rate: vi.fn(),
@@ -33,7 +34,7 @@ vi.mock('../menus', () => ({
 function mount(
   awake = true,
   mode = 'liquid',
-  overrides: { likedPresets?: typeof MILKDROP_PRESETS; cycleSource?: 'all' | 'liked'; randomize?: boolean } = {},
+  overrides: { likedPresets?: typeof MILKDROP_PRESETS; cycleSource?: 'all' | 'liked'; randomize?: boolean; guests?: Pick<GuestSession, 'hosting' | 'code'> } = {},
 ) {
   const actions = { previous: vi.fn(), next: vi.fn(), toggleShuffle: vi.fn(), cycleRepeat: vi.fn(), toggleAutoplay: vi.fn() };
   const likedPresets = overrides.likedPresets ?? [];
@@ -42,6 +43,7 @@ function mount(
     track: { title: 'Test' }, shuffle: false, repeat: 'one', autoplay: true, heart: { label: 'Save', icon: 'heart' },
     actions, awake: () => awake, artwork: 'compact', lyrics: false, queue: true,
     onArtwork: vi.fn(), onPanel: vi.fn(),
+    guests: overrides.guests ? { ...overrides.guests, start: vi.fn(), toggleCode: vi.fn(), end: vi.fn() } : null,
     visualizer: {
       backdrop: mode !== 'off', mode, presetId: milkdropPreset(0).id, autoCycle: true,
       cycleSource: overrides.cycleSource ?? 'all',
@@ -155,4 +157,26 @@ it('hides the liked submenu and disables liked cycling until a preset is liked',
   const cycleActions = button.actions!.find(item => item.id === 'cycle')!.children!;
   const likedOption = cycleActions.find(item => item.id === 'cycle-source')!.children!.find(item => item.id === 'source:liked')!;
   expect(likedOption.disabled).toBe(true);
+});
+
+it('starts a listening session with one press, then offers its code and its end', () => {
+  const guestsItem = () => mocks.items.find(item => item.id === 'guests');
+  mount();
+  expect(guestsItem()).toBeUndefined();
+  cleanup();
+
+  const { guests } = mount(true, 'liquid', { guests: { hosting: false, code: undefined } });
+  expect(guestsItem()).toMatchObject({ label: 'Listen together', active: false, actions: undefined });
+  mocks.send('guests');
+  expect(guests!.start).toHaveBeenCalledOnce();
+  cleanup();
+
+  const hosting = mount(true, 'liquid', { guests: { hosting: true, code: 'session' } }).guests!;
+  expect(guestsItem()).toMatchObject({ label: 'Listening together', active: true });
+  expect(guestsItem()!.actions!.map(item => [item.title, item.checked])).toEqual([['Show QR code', true], ['End session', undefined]]);
+  mocks.send('guests', 'code');
+  expect(hosting.toggleCode).toHaveBeenCalledOnce();
+  expect(hosting.end).not.toHaveBeenCalled();
+  mocks.send('guests', 'end');
+  expect(hosting.end).toHaveBeenCalledOnce();
 });

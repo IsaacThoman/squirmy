@@ -81,7 +81,8 @@ export type Chrome = 'shown' | 'menu' | 'idle';
 export type PanelButton = 'lyrics' | 'queue';
 export type Panel = 'none' | PanelButton;
 export type Art = 'center' | 'compact' | 'hidden';
-export type PlayerView = { panel: Panel; artwork?: Art };
+/** `code`: the guests' QR code stays in the corner while a listening session runs. */
+export type PlayerView = { panel: Panel; artwork?: Art; code?: boolean };
 
 export function displayView(view: PlayerView, liquid: boolean) {
   const artwork = view.artwork ?? (liquid ? 'hidden' : 'center');

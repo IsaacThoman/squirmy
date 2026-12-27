@@ -8,7 +8,6 @@ import { tv } from '../theme';
 import { PlayerTimeline } from '../../../modules/tv-menu/player';
 import { progressOf, seekSettleMs, seekStep, steppedPosition } from './model';
 
-const barWidth = 1920 - tv.gutter * 2;
 export type ScrubberRef = { requestTVFocus: () => void };
 
 type Props = {
@@ -134,6 +133,6 @@ export const Scrubber = memo(function Scrubber({ ref, opacity, awake, disabled, 
 });
 
 const styles = StyleSheet.create({
-  guide: { width: barWidth, alignSelf: 'center' },
-  hit: { width: barWidth, height: 70 },
+  guide: { marginHorizontal: tv.gutter },
+  hit: { height: 70 },
 });
