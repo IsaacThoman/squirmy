@@ -877,6 +877,33 @@ struct JamHTTPTests {
     #expect(writes[7].path.hasSuffix("/playlists/\(created.id)/items/\(move.itemId)"))
   }
 
+  @Test("a stale undo reloads once with inline feedback but a removed guest still leaves the session")
+  func playlistConflict() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
+    let loop = Task { await client.follow() }
+    defer { loop.cancel() }
+    try await eventually { client.canEditLibrary }
+    let revision = client.libraryRevision
+    var failures: [String] = []
+    let inline: (Error) -> Void = { failures.append(($0 as? JamFailure)?.code ?? "network") }
+    let saved: Void? = await client.editLibrary(onFailure: inline) { _ in
+      throw JamFailure(code: "playlist_changed", message: "Changed")
+    }
+    #expect(saved == nil && client.libraryRevision == revision + 1)
+    #expect(client.notice == nil && client.canEditLibrary)
+    #expect(failures == ["playlist_changed"])
+    let removed: Void? = await client.editLibrary(onFailure: inline) { _ in
+      throw JamFailure(code: "jam_removed", message: "Removed")
+    }
+    #expect(removed == nil && client.ended?.code == "jam_removed")
+    #expect(failures == ["playlist_changed"])
+  }
+
   @Test("a last-moment refusal rolls back the shared heart and keeps the queue and playback controls")
   func readOnly() async throws {
     let session = RoomProtocol.session()

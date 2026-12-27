@@ -44,6 +44,7 @@ struct JamListHeader: View {
   let width: CGFloat
   var byline: String?
   var info: String?
+  var songsGap: CGFloat = 18
   @Environment(\.dynamicTypeSize) private var type
   @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 1
   private var ink = CatalogInk()
@@ -56,7 +57,7 @@ struct JamListHeader: View {
     let artists = byline ?? mixArtists
     let art = JamLibraryArt(item: item, size: layout.side)
       .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
-    layout.header(item.jamTitle, artist: artists, scale: scale) {
+    layout.header(item.jamTitle, artist: artists, scale: scale, songsGap: songsGap) {
       if case .playlist(let playlist, _, _) = item, let first = playlist.artworks.first {
         CoverButton(artwork: first, title: playlist.name, artworks: playlist.artworks) { art }
       } else {
@@ -246,6 +247,12 @@ private struct JamPlaylistRows: View {
   private var source = JamListSource()
   @StateObject private var edits = JamPlaylistEdits()
   @State private var removal: Removal?
+  @State private var failure: (id: UUID, message: String)?
+
+  private func fail(_ message: String) {
+    failure = (UUID(), message)
+    UIAccessibility.post(notification: .announcement, argument: message)
+  }
 
   private struct Removal {
     let id = UUID()
@@ -266,7 +273,11 @@ private struct JamPlaylistRows: View {
     let id = playlist.id
     let client = client
     return JamPlaylistEdits.Host(allowed: { client.canEditLibrary }, write: { move in
-      let saved: Void? = await client.editLibrary { try await $0.move(move, in: id) }
+      failure = nil
+      let saved: Void? = await client.editLibrary(onFailure: { error in
+        let conflict = move.expectedSource != nil && (error as? JamFailure)?.playlistChanged == true
+        fail(conflict ? "The playlist changed before the move could be undone." : "Couldn’t move the song. Try again.")
+      }) { try await $0.move(move, in: id) }
       return saved == nil ? nil : client.libraryRevision
     }, read: {
       do {
@@ -274,10 +285,26 @@ private struct JamPlaylistRows: View {
         guard current.editable, client.canEditLibrary else { return nil }
         return current.items
       } catch {
-        if !Task.isCancelled { client.notice = "Couldn’t check the playlist. Your moves may still be saved." }
+        if !Task.isCancelled { fail("Couldn’t check the playlist. Your moves may still be saved.") }
         return nil
       }
-    }, stale: { client.notice = "The playlist changed. Try the move again." })
+    }, stale: { fail("The playlist changed. Try the move again.") })
+  }
+
+  private func header(_ summary: PlaylistSummary) -> some View {
+    VStack(spacing: 0) {
+      JamListHeader(item: .playlist(summary, playedAt: nil, pinned: false), width: width,
+                    songsGap: failure == nil ? 18 : 14)
+      if let failure {
+        HStack(spacing: 5) {
+          Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+          Text(failure.message).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(Color(scheme == .dark ? RGB(255, 143, 135) : RGB(196, 43, 43)))
+        .padding(.horizontal, 22).padding(.bottom, 15)
+      }
+    }
   }
 
   var body: some View {
@@ -287,7 +314,7 @@ private struct JamPlaylistRows: View {
     let summary = draft?.preview(base) ?? base
     let selection = JamSelection(tracks: rows.map(\.track), context: .playlist(summary))
     JamNativeList(content: songs(rows, selection: selection), slots: [
-      "header": AnyView(JamListHeader(item: .playlist(summary, playedAt: nil, pinned: false), width: width)),
+      "header": AnyView(header(summary)),
       "footer": AnyView(JamListFooter(count: rows.count, durationMs: summary.durationMs,
                                      message: editable ? "Choose Add to Playlist from a song’s menu to put it here." : ""))
     ], editing: editing, onMove: { move in
@@ -301,6 +328,12 @@ private struct JamPlaylistRows: View {
     .background { JamBackdrop(artwork: summary.artworks.first ?? .jamEmptyBackdrop) }
     .toolbar(editing ? .hidden : .automatic, for: .tabBar)
     .preference(key: JamHideAccessory.self, value: editing)
+    .task(id: failure?.id) {
+      guard let failure else { return }
+      // Match the signed-in app's inlineFeedback lifetime, including repeated failures.
+      do { try await Task.sleep(for: .seconds(8)) } catch { return }
+      if self.failure?.id == failure.id { self.failure = nil }
+    }
     .onChange(of: editable) { if !editable { edits.stop(); removal = nil } }
     .onChange(of: revision) {
       if !removing && applied == nil { removal = nil }
@@ -362,7 +395,10 @@ private struct JamPlaylistRows: View {
     let edit = Removal(rows: rows, summary: summary)
     removal = edit
     Task {
-      let saved: Void? = await client.editLibrary { try await $0.remove(item.itemId, from: playlist.id) }
+      failure = nil
+      let saved: Void? = await client.editLibrary(onFailure: { _ in
+        fail("Couldn’t remove the song. Try again.")
+      }) { try await $0.remove(item.itemId, from: playlist.id) }
       guard removal?.id == edit.id else { return }
       if saved != nil { removal?.savedAt = client.libraryRevision }
       else { removal = nil }
