@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "description": "Building blocks for an acquisition provider: the HTTP side of docs/provider-protocol.md.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

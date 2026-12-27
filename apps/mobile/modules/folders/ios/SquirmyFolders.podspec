@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'Folder listings for Squirmy'
   s.description    = 'Lists a folder with its file sizes off the main and JavaScript threads.'
-  s.license        = 'MIT'
+  s.license        = 'AGPL-3.0-only'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0', :tvos => '16.4' }

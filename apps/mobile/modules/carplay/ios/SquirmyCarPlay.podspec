@@ -2,7 +2,7 @@ Pod::Spec.new do |s|
   s.name           = 'SquirmyCarPlay'
   s.version        = '1.0.0'
   s.summary        = 'CarPlay browsing and playback controls for Squirmy'
-  s.license        = 'MIT'
+  s.license        = 'AGPL-3.0-only'
   s.author         = 'Squirmy'
   s.homepage       = 'https://github.com/IsaacThoman/squirmy'
   s.platforms      = { :ios => '26.0' }

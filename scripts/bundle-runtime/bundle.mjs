@@ -1182,7 +1182,7 @@ function stageLicenses(outDir, versions, targetInfo) {
 
   const repoLicense = path.join(REPO_ROOT, 'LICENSE')
   if (existsSync(repoLicense)) {
-    copyFileSync(repoLicense, path.join(licensesDir, 'SQUIRMY-MIT.txt'))
+    copyFileSync(repoLicense, path.join(licensesDir, 'SQUIRMY-AGPL-3.0.txt'))
   }
 
   const vcRuntimeNotice =
@@ -1199,8 +1199,8 @@ function stageLicenses(outDir, versions, targetInfo) {
   const notices = `Squirmy Desktop Runtime - Third-Party Notices
 =============================================
 
-Squirmy itself is licensed under the MIT License. See SQUIRMY-MIT.txt in this
-directory.
+Squirmy itself is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0-only). See SQUIRMY-AGPL-3.0.txt in this directory.
 Source code: https://github.com/IsaacThoman/squirmy
 
 This runtime bundle redistributes the following third-party software:
