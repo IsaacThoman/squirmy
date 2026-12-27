@@ -1,7 +1,7 @@
 import { guestCodeShape } from '@squirmy/client-core/guest-code'
 import type { JamInfo } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PlayerContext, usePlayer, type PlayerControls, type PlayerState } from '@/player/player-context'
 import { fakeServices } from '@/test/fake-services'
@@ -34,7 +34,7 @@ function setup({ screen: matches = TV, ...state }: Partial<PlayerState> & { scre
   function Host() {
     const player = usePlayer()
     const [session, setSession] = useState(state.jam)
-    update = setSession
+    useEffect(() => { update = setSession }, [])
     return (
       <PlayerContext value={{ state: { ...player.state, canJam: true, ...state, jam: session }, controls: { ...player.controls, jam: request } }}>
         <ListenTogetherProvider>
