@@ -34,7 +34,13 @@ export async function createServices(createSocket?: () => SquirmySocket, options
   const { io } = await import('socket.io-client')
   return {
     api,
-    createSocket: () => io({ path: '/socket.io', withCredentials: true, autoConnect: false }),
+    createSocket: () => io({
+      path: '/socket.io',
+      withCredentials: true,
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      autoConnect: false,
+    }),
   }
 }
 
