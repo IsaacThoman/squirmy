@@ -179,6 +179,13 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler|react-router)[\\/]/ },
+            // Boot-only theme, density and desktop bridge helpers: must stay separate from app/ui so
+            // index.html and public routes (/s/:token, /jam/:id) do not pull signed-in code on entry.
+            {
+              name: 'boot',
+              includeDependenciesRecursively: false,
+              test: /apps[\\/]web[\\/]src[\\/]lib[\\/](?:appearance|density|desktop|color-themes|color)\.ts$/,
+            },
             // zod-config.ts goes with the schemas: in a chunk of its own, the app's, it would run after them.
             {
               name: 'schemas',
@@ -190,14 +197,32 @@ export default defineConfig({
               includeDependenciesRecursively: false,
               test: /packages[\\/]client-core[\\/](?:dist|src)[\\/]external[\\/]|node_modules[\\/]@noble[\\/]hashes[\\/]/,
             },
-            { name: 'socket', test: /node_modules[\\/](socket\.io-client|engine\.io-client|socket\.io-parser|@socket\.io)[\\/]/ },
-            { name: 'ui', test: /node_modules[\\/](radix-ui|@radix-ui|@floating-ui|@tanstack|lucide-react|clsx|class-variance-authority|tailwind-merge)[\\/]/ },
-            // Group eager shared app primitives so route/dialog splits do not fragment into dozens of tiny chunks.
-            // Everything statically imported by these modules must stay in this group or in react/ui above to avoid chunk cycles.
+            // Lightweight shared runtime & UI primitives needed by public share links (/s/:token) as well as
+            // signed-in views. Kept strictly below `ui` and `app` in the chunk DAG so public routes stay lean.
+            {
+              name: 'core',
+              includeDependenciesRecursively: false,
+              test: /node_modules[\\/](?:@tanstack[\\/](?:react-query|query-core)|clsx|class-variance-authority|tailwind-merge|@floating-ui|thumbhash|lucide-react[\\/]dist[\\/]esm[\\/](?:shared[\\/]|(?:createLucideIcon|Icon|context)\.mjs$|icons[\\/](?:cloud-off|eighth-note|link-2-off|pause|play|rotate-cw|triangle-exclamation-point)\.mjs$)|@radix-ui[\\/](?:react-tooltip|react-popper|react-slot|react-compose-refs|react-primitive|primitive|react-context|react-presence|react-dismissable-layer|react-focus-scope|react-portal|react-visually-hidden|react-use-[^\\/]+|react-id|react-arrow|number|rect)[\\/])|packages[\\/]contracts[\\/](?:dist[\\/]runtime\.js|src[\\/]runtime\.ts)|packages[\\/]client-core[\\/](?:dist|src)[\\/](?:api[\\/]unvalidated|format|timers|detail-wait|played|home|streaming|artwork)\.(?:js|ts)$|apps[\\/]web[\\/]src[\\/](?:api[\\/](?:errors|follow-pending|queries|query-client|services)|auth[\\/](?:session|external-context)|components[\\/]layout[\\/](?:Logo|ErrorBoundary)|components[\\/]music[\\/](?:Cover|use-crossfade)|components[\\/]ui[\\/](?:button|icon-button|tooltip|tooltip-signal|feedback|input|query-state)|lib[\\/](?:artwork|catalog|codecs|document-title|format|use-debounced|utils)|player[\\/](?:played|engine[\\/]audio-session))\.(?:ts|tsx)$/,
+            },
+            // Heavy interactive Radix widgets, virtualizers and app icons used by signed-in and Jam views, not /s/:token.
+            {
+              name: 'ui',
+              test: /node_modules[\\/](?:radix-ui|@radix-ui|@tanstack|lucide-react|react-remove-scroll|react-remove-scroll-bar|react-style-singleton|use-callback-ref|use-sidecar|get-nonce|aria-hidden|detect-node-es)[\\/]/,
+            },
+            // Shared app runtime & components used by both public Jam (/jam/:id) and SignedInApp.
+            // Kept strictly below `shell` in the chunk DAG so /jam/:id never downloads SignedInApp-only
+            // session/engine/home/offline code, while avoiding tiny chunk fragmentation.
             {
               name: 'app',
               includeDependenciesRecursively: false,
-              test: /node_modules[\\/]thumbhash[\\/]|packages[\\/]client-core[\\/](?!(?:dist|src)[\\/](?:autoeq|external)[\\/]|(?:dist|src)[\\/]guest-code\.|(?:dist|src)[\\/]api[\\/](?:client|routes)\.|(?:dist|src)[\\/]session[\\/]reducer\.)|packages[\\/]contracts[\\/](?:dist[\\/]runtime\.js|src[\\/]runtime\.ts)|apps[\\/]web[\\/]src[\\/](desktop[\\/]context|components[\\/]desktop[\\/]DesktopServerIdentity|api[\\/](errors|follow-pending|queries|query-client|services|prefetch|persist|playlist-folders)|auth[\\/](session|actions|external-context|external-ids|external-url)|components[\\/]ui[\\/]|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](Logo|Page|FolderTarget|ErrorBoundary)|components[\\/]music[\\/](Cover|CollectionArt|use-crossfade)|components[\\/]player[\\/](ListenTogether|listen-together|use-guest-code|pop-out)|lib[\\/](?!(appearance|density|color-themes|color|sso|passkeys|mix-recipe|file-download)\.)|player[\\/](played|player-context|library-context|on-demand-context|use-still-loading|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
+              test: /packages[\\/]client-core[\\/](?!(?:dist|src)[\\/](?:autoeq|external)[\\/]|(?:dist|src)[\\/]guest-code\.|(?:dist|src)[\\/]api[\\/](?:client|routes)\.|(?:dist|src)[\\/]session[\\/](?:reducer|scope|client|local|queue-ops|undo|validate)\.|(?:dist|src)[\\/](?:index|abr|equalizer|hearts|socket|transition)\.)|apps[\\/]web[\\/]src[\\/](?:desktop[\\/]context|api[\\/](?:prefetch|patch|use-search)|auth[\\/](?:external-ids|external-url)|offline[\\/](?:context|DownloadedBadge|use-download-menu)|components[\\/]ui[\\/]|components[\\/]layout[\\/](?:Page|scroll-context)|components[\\/]music[\\/](?:CollectionArt|library-save-entry|TrackRowMenu|ArtworkCanvas|ArtworkBackdrop|backdrop\.css|PrefetchLink|Equalizer|LibrarySave|selection|track-menu|SelectionBar|use-list-selection|use-artwork-pixels|album-menu|result-menus|Cards|use-end-reached|ArtistLinks|use-virtual-rows|search-row|SearchRow)|components[\\/]player[\\/](?:ListenTogether|listen-together|use-guest-code|mute|progress|Transport|PlayerStatus|SleepTimer|playback-speed|use-song-menu|SongMenu)|lib[\\/](?!(?:appearance|density|desktop|color-themes|color|sso|passkeys|file-download|fuzzy|recent-searches|use-after-paint)\.)|player[\\/](?:player-context|library-context|on-demand-context|use-still-loading|queue-items|status|visualizer-audio|shortcuts|use-dropped-music|visualizer|use-track-actions|use-play-collections|use-album-menu|use-playlist-menu|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
+            },
+            // SignedInApp-only shared modules (not used by /s/:token or /jam/:id): coalesced into a single
+            // chunk alongside socket.io so SignedInApp stage 3 fits inside 1 HTTP/1.1 6-connection wave.
+            {
+              name: 'shell',
+              includeDependenciesRecursively: false,
+              test: /node_modules[\\/](?:socket\.io-client|engine\.io-client|engine\.io-parser|socket\.io-parser|@socket\.io)[\\/]|packages[\\/]client-core[\\/](?:dist|src)[\\/](?:session[\\/](?:client|local|queue-ops|undo|validate)|abr|equalizer|hearts|socket|transition)\.(?:js|ts)$|apps[\\/]web[\\/]src[\\/](?:components[\\/]desktop[\\/]DesktopServerIdentity|api[\\/](?:persist|playlist-folders)|auth[\\/](?:actions|external\.ts$|ExternalSessionProvider)|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](?:FolderTarget|scroll-memory|page-backdrop)|components[\\/]music[\\/](?:TrackList|mix-menu|Rail|CollectionFrame|Skeletons|SectionHeader|TrackSelectionBar|track-selection|whole-links)|components[\\/]player[\\/](?:pop-out|Devices|use-now-playing-wheel)|components[\\/]views[\\/]HomeView|pages[\\/](?:home|use-search-choice)|lib[\\/](?:fuzzy|recent-searches|use-after-paint)|player[\\/](?:audio-settings|use-mix-menu|engine[\\/](?:equalizer|limiter-worklet|output|crossfade-engine)))/,
             },
           ],
         },

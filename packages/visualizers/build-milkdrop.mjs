@@ -2,10 +2,11 @@
 // from butterchurn@2.6.7 and butterchurn-presets@2.4.7 (both MIT-licensed).
 // Run after upgrading butterchurn or butterchurn-presets:
 //   node packages/visualizers/build-milkdrop.mjs
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 
 const require = createRequire(import.meta.url)
 const dir = dirname(fileURLToPath(import.meta.url))
@@ -15,7 +16,52 @@ const butterchurnMinPath = require.resolve('butterchurn/lib/butterchurn.min.js',
 const extraImagesPath = require.resolve('butterchurn/lib/butterchurnExtraImages.min.js', { paths: [root, join(root, 'apps/web')] })
 const presetsModulePath = require.resolve('butterchurn-presets/lib/butterchurnPresets.min.js', { paths: [root, join(root, 'apps/web')] })
 
+const butterchurnMin = readFileSync(butterchurnMinPath, 'utf8')
+const extraImagesMin = readFileSync(extraImagesPath, 'utf8')
 const rawPresets = require(presetsModulePath).getPresets()
+
+const MEGABUF_SIZE = 1048576
+
+function readExtraImageKeys(source) {
+  const sandbox = { window: {} }
+  const mod = { exports: {} }
+  vm.runInNewContext(`(function(module, exports, window) {\n${source}\n})`, sandbox)(mod, mod.exports, sandbox.window)
+  const exported = mod.exports?.default ?? mod.exports ?? sandbox.window.butterchurnExtraImages
+  const images = typeof exported?.getImages === 'function' ? exported.getImages() : {}
+  return new Set(Object.keys(images))
+}
+
+const extraImageKeys = readExtraImageKeys(extraImagesMin)
+
+function presetUsesExtraImages(preset) {
+  for (const field of ['warp', 'comp']) {
+    const src = preset[field]
+    if (typeof src !== 'string') continue
+    const bodyIndex = src.indexOf('shader_body')
+    const header = bodyIndex > -1 ? src.slice(0, bodyIndex) : src
+    for (const match of header.matchAll(/uniform\s+sampler2D\s+sampler_(.+?)\s*;/g)) {
+      if (extraImageKeys.has(match[1])) return true
+    }
+  }
+  return false
+}
+
+/** Rewrites constant zero-fill loops on `megabuf`/`gmegabuf` into native `.fill(0)` calls. */
+function optimizeMegabufZeroLoops(src) {
+  return src.replace(
+    /(?<=^|[;{])(\s*)for\s*\(\s*(var\s+)?(\w+)\s*=\s*a\.(\w+)\s*=\s*0\s*;\s*([0-9eE.+]+)\s*>\s*\3\s*;\s*\3\+\+\s*\)\s*(a\.(?:g?megabuf)\[Math\.floor\(a\.\4\)\]\s*=\s*0(?:\s*,\s*a\.(?:g?megabuf)\[Math\.floor\(a\.\4\)\]\s*=\s*0)?)\s*,\s*a\.\4\s*\+=\s*1(?=\s*;)/g,
+    (match, leadingWs, varKeyword, loopVar, idxVar, rawCount, body) => {
+      const count = Number(rawCount)
+      if (!Number.isInteger(count) || count <= 0 || count > MEGABUF_SIZE) return match
+      const targets = [...body.matchAll(/a\.(g?megabuf)\[/g)].map(m => m[1])
+      if (targets.length === 0) return match
+      const fills = targets
+        .map(buf => (count === MEGABUF_SIZE ? `a.${buf}.fill(0)` : `a.${buf}.fill(0,0,${count})`))
+        .join(';')
+      return `${leadingWs}${varKeyword ?? ''}${loopVar}=a.${idxVar}=${count};${fills}`
+    },
+  )
+}
 
 function parseDisplayMeta(rawKey) {
   const cleaned = rawKey.replace(/^_+/, '').replace(/\.milk$/i, '').trim()
@@ -32,23 +78,29 @@ const orderedEntries = Object.entries(rawPresets)
   .map(([id, preset]) => {
     const { name, author } = parseDisplayMeta(id)
     const rating = typeof preset.baseVals?.rating === 'number' ? preset.baseVals.rating : 0
-    return { id, name, author, rating, preset }
+    const needsExtraImages = presetUsesExtraImages(preset)
+    return { id, name, author, rating, needsExtraImages, preset }
   })
   .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })
     || a.author.localeCompare(b.author, 'en', { sensitivity: 'base' })
     || a.id.localeCompare(b.id))
 
+let rewrittenZeroLoops = 0
 function emitEqFn(body) {
   if (!body || typeof body !== 'string' || body.trim() === '') return '""'
+  const optimized = optimizeMegabufZeroLoops(body)
+  if (optimized !== body) rewrittenZeroLoops++
   // Validate strict-mode syntax at build time so no preset can ever fail at runtime.
-  new Function('a', `"use strict";\n${body}\nreturn a;`)
-  return `function(a){${body}\nreturn a;}`
+  new Function('a', `"use strict";\n${optimized}\nreturn a;`)
+  return `function(a){${optimized}\nreturn a;}`
 }
 
 function emitAlwaysFn(body) {
-  const src = typeof body === 'string' ? body : ''
-  new Function('a', `"use strict";\n${src}\nreturn a;`)
-  return `function(a){${src}\nreturn a;}`
+  const raw = typeof body === 'string' ? body : ''
+  const optimized = optimizeMegabufZeroLoops(raw)
+  if (optimized !== raw) rewrittenZeroLoops++
+  new Function('a', `"use strict";\n${optimized}\nreturn a;`)
+  return `function(a){${optimized}\nreturn a;}`
 }
 
 function serializePreset(preset) {
@@ -69,8 +121,14 @@ function serializePreset(preset) {
   return `{baseVals:${JSON.stringify(preset.baseVals ?? {})},shapes:[${shapes.join(',')}],waves:[${waves.join(',')}],init_eqs:${emitAlwaysFn(preset.init_eqs_str)},frame_eqs:${emitAlwaysFn(preset.frame_eqs_str)},pixel_eqs:${emitEqFn(preset.pixel_eqs_str)},warp:${JSON.stringify(preset.warp ?? '')},comp:${JSON.stringify(preset.comp ?? '')}}`
 }
 
-const compiledEntriesJs = orderedEntries
-  .map(({ id, preset }) => `${JSON.stringify(id)}:${serializePreset(preset)}`)
+const serializedEntries = orderedEntries.map((entry, index) => ({
+  ...entry,
+  chunkId: `p${String(index).padStart(3, '0')}`,
+  serialized: serializePreset(entry.preset),
+}))
+
+const compiledEntriesJs = serializedEntries
+  .map(({ id, serialized }) => `${JSON.stringify(id)}:${serialized}`)
   .join(',\n')
 
 // 1. Typed metadata catalog in packages/client-core/src/milkdrop-catalog.ts
@@ -202,18 +260,40 @@ export function cycleMilkdropPreset(
 
 writeFileSync(join(root, 'packages/client-core/src/milkdrop-catalog.ts'), catalogTs)
 
-// 2. CSP-safe precompiled ESM preset module for Web & Desktop
+// 2. CSP-safe precompiled ESM per-preset modules + lazy manifest for Web & Desktop
 const milkdropDir = join(dir, 'milkdrop')
-mkdirSync(milkdropDir, { recursive: true })
+const presetChunksDir = join(milkdropDir, 'presets')
+mkdirSync(presetChunksDir, { recursive: true })
 
-const presetsJs = `// Generated from butterchurn-presets by packages/visualizers/build-milkdrop.mjs.
-// Precompiled JS equation functions so MilkDrop runs with zero eval / new Function under strict CSP.
-export const milkdropPresets = {
-${compiledEntriesJs}
-};
+const expectedChunkFiles = new Set(serializedEntries.map(({ chunkId }) => `${chunkId}.js`))
+for (const existing of readdirSync(presetChunksDir)) {
+  if (existing.endsWith('.js') && !expectedChunkFiles.has(existing)) {
+    unlinkSync(join(presetChunksDir, existing))
+  }
+}
 
-export function cloneMilkdropPreset(id) {
-  const source = milkdropPresets[id] || milkdropPresets[${JSON.stringify(orderedEntries[0].id)}];
+let totalPresetChunkBytes = 0
+for (const { chunkId, serialized } of serializedEntries) {
+  const chunkJs = `// Generated from butterchurn-presets by packages/visualizers/build-milkdrop.mjs.\nexport default ${serialized};\n`
+  totalPresetChunkBytes += Buffer.byteLength(chunkJs)
+  writeFileSync(join(presetChunksDir, `${chunkId}.js`), chunkJs)
+}
+
+const defaultPresetId = serializedEntries[0].id
+const extraImagePresetIds = serializedEntries.filter(entry => entry.needsExtraImages).map(entry => entry.id)
+
+const manifestJs = `// Generated from butterchurn-presets by packages/visualizers/build-milkdrop.mjs.
+// Dynamic per-preset loaders so the web app downloads only the active preset chunk (zero eval / new Function).
+export const DEFAULT_MILKDROP_PRESET_ID = ${JSON.stringify(defaultPresetId)};
+
+export const MILKDROP_EXTRA_IMAGE_PRESETS = new Set(${JSON.stringify(extraImagePresetIds)});
+
+export function presetNeedsExtraImages(id) {
+  const resolved = Object.prototype.hasOwnProperty.call(milkdropPresetLoaders, id) ? id : DEFAULT_MILKDROP_PRESET_ID;
+  return MILKDROP_EXTRA_IMAGE_PRESETS.has(resolved);
+}
+
+export function cloneMilkdropPresetData(source) {
   return {
     ...source,
     baseVals: { ...source.baseVals },
@@ -221,9 +301,51 @@ export function cloneMilkdropPreset(id) {
     waves: source.waves.map(w => ({ ...w, baseVals: { ...w.baseVals } })),
   };
 }
+
+export const milkdropPresetLoaders = {
+${serializedEntries.map(({ id, chunkId }) => `  ${JSON.stringify(id)}: () => import(${JSON.stringify(`./presets/${chunkId}.js`)}),`).join('\n')}
+};
+
+const loadedPresets = new Map();
+const pendingPresets = new Map();
+
+function resolvePresetId(id) {
+  return Object.prototype.hasOwnProperty.call(milkdropPresetLoaders, id) ? id : DEFAULT_MILKDROP_PRESET_ID;
+}
+
+export function peekMilkdropPreset(id) {
+  const cached = loadedPresets.get(resolvePresetId(id));
+  return cached ? cloneMilkdropPresetData(cached) : null;
+}
+
+export function loadMilkdropPreset(id) {
+  const resolved = resolvePresetId(id);
+  const cached = loadedPresets.get(resolved);
+  if (cached) return Promise.resolve(cloneMilkdropPresetData(cached));
+  let pending = pendingPresets.get(resolved);
+  if (!pending) {
+    pending = milkdropPresetLoaders[resolved]().then(mod => {
+      const preset = mod.default;
+      loadedPresets.set(resolved, preset);
+      pendingPresets.delete(resolved);
+      return preset;
+    }, err => {
+      pendingPresets.delete(resolved);
+      throw err;
+    });
+    pendingPresets.set(resolved, pending);
+  }
+  return pending.then(cloneMilkdropPresetData);
+}
+
+export function prefetchMilkdropPreset(id) {
+  const resolved = resolvePresetId(id);
+  if (loadedPresets.has(resolved) || pendingPresets.has(resolved)) return;
+  void loadMilkdropPreset(resolved).catch(() => {});
+}
 `
 
-const presetsDts = `export type MilkdropPresetFunction = (a: Record<string, unknown>) => Record<string, unknown>
+const manifestDts = `export type MilkdropPresetFunction = (a: Record<string, unknown>) => Record<string, unknown>
 
 export type MilkdropPresetShape = {
   baseVals: Record<string, number>
@@ -249,6 +371,40 @@ export type MilkdropPresetData = {
   comp: string
 }
 
+export declare const DEFAULT_MILKDROP_PRESET_ID: string
+export declare const MILKDROP_EXTRA_IMAGE_PRESETS: ReadonlySet<string>
+export declare function presetNeedsExtraImages(id: string): boolean
+export declare function cloneMilkdropPresetData(source: MilkdropPresetData): MilkdropPresetData
+export declare const milkdropPresetLoaders: Record<string, () => Promise<{ default: MilkdropPresetData }>>
+export declare function peekMilkdropPreset(id: string): MilkdropPresetData | null
+export declare function loadMilkdropPreset(id: string): Promise<MilkdropPresetData>
+export declare function prefetchMilkdropPreset(id: string): void
+`
+
+writeFileSync(join(milkdropDir, 'manifest.js'), manifestJs)
+writeFileSync(join(milkdropDir, 'manifest.d.ts'), manifestDts)
+
+// Backwards-compatible synchronous barrel re-exporting the same per-preset modules.
+const presetsJs = `// Generated from butterchurn-presets by packages/visualizers/build-milkdrop.mjs.
+// Precompiled JS equation functions so MilkDrop runs with zero eval / new Function under strict CSP.
+import { cloneMilkdropPresetData, DEFAULT_MILKDROP_PRESET_ID } from './manifest.js';
+${serializedEntries.map(({ chunkId }) => `import ${chunkId} from './presets/${chunkId}.js';`).join('\n')}
+
+export const milkdropPresets = {
+${serializedEntries.map(({ id, chunkId }) => `  ${JSON.stringify(id)}: ${chunkId},`).join('\n')}
+};
+
+export function cloneMilkdropPreset(id) {
+  const source = Object.prototype.hasOwnProperty.call(milkdropPresets, id)
+    ? milkdropPresets[id]
+    : milkdropPresets[DEFAULT_MILKDROP_PRESET_ID];
+  return cloneMilkdropPresetData(source);
+}
+`
+
+const presetsDts = `import type { MilkdropPresetData } from './manifest.js'
+export type { MilkdropPresetData, MilkdropPresetFunction, MilkdropPresetShape, MilkdropPresetWave } from './manifest.js'
+
 export declare const milkdropPresets: Record<string, MilkdropPresetData>
 export declare function cloneMilkdropPreset(id: string): MilkdropPresetData
 `
@@ -257,8 +413,6 @@ writeFileSync(join(milkdropDir, 'presets.js'), presetsJs)
 writeFileSync(join(milkdropDir, 'presets.d.ts'), presetsDts)
 
 // 3. Self-contained JSC bundle for Apple TV (tvOS JavaScriptCore + OpenGLES 3.0)
-const butterchurnMin = readFileSync(butterchurnMinPath, 'utf8')
-const extraImagesMin = readFileSync(extraImagesPath, 'utf8')
 const iosResourcesDir = join(root, 'apps/mobile/modules/audio-engine/ios/Resources')
 mkdirSync(iosResourcesDir, { recursive: true })
 
@@ -388,4 +542,4 @@ ${compiledEntriesJs}
 
 writeFileSync(join(iosResourcesDir, 'milkdrop-runtime.js'), runtimeJs)
 
-console.log(`Generated MilkDrop catalog (${orderedEntries.length} presets), CSP-safe presets.js (${(presetsJs.length / 1024).toFixed(1)} KB), and tvOS milkdrop-runtime.js (${(runtimeJs.length / 1024).toFixed(1)} KB).`)
+console.log(`Generated MilkDrop catalog (${orderedEntries.length} presets, ${extraImagePresetIds.length} needing extra images, ${rewrittenZeroLoops} zero-fill eqs rewritten), manifest.js (${(manifestJs.length / 1024).toFixed(1)} KB), ${serializedEntries.length} preset chunks (${(totalPresetChunkBytes / 1024).toFixed(1)} KB total), and tvOS milkdrop-runtime.js (${(runtimeJs.length / 1024).toFixed(1)} KB).`)

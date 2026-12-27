@@ -1,9 +1,9 @@
 import { PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
-import { JamCreatePlaylistRequest, type JamPlaylist, type TrackSummary } from '@squirmy/contracts'
+import type { JamPlaylist, TrackSummary } from '@squirmy/contracts'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ChevronLeft, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { errorMessage, useFormSubmit } from '@/api/errors'
+import { errorMessage, errorsFromApi, type FormErrors } from '@/api/errors'
 import { PlaylistCover } from '@/components/music/CollectionArt'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogForm } from '@/components/ui/dialog'
@@ -28,6 +28,8 @@ export function PlaylistPicker({ library, edit, tracks, close }: PickerProps) {
   const [adding, setAdding] = useState<string>()
   const [error, setError] = useState<string>()
   const [name, setName] = useState('')
+  const [formErrors, setFormErrors] = useState<FormErrors>({})
+  const [saving, setSaving] = useState(false)
   const lists = useInfiniteQuery({
     queryKey: ['guest-library', 'playlists'],
     queryFn: ({ pageParam, signal }) => library.read.playlists({ cursor: pageParam, signal }),
@@ -40,12 +42,29 @@ export function PlaylistPicker({ library, edit, tracks, close }: PickerProps) {
     await edit.change(editor => editor.add(id, refs))
     close()
   }
-  const form = useFormSubmit(JamCreatePlaylistRequest, async ({ name }) => {
-    const playlist = created ?? await edit.change(editor => editor.create(name))
-    if (!tracks.length) return close()
-    setCreated(playlist)
-    await add(playlist.id)
-  })
+  const savePlaylist = async () => {
+    const trimmed = name.trim()
+    if (trimmed.length < 1) {
+      setFormErrors({ name: 'Required' })
+      return
+    }
+    if (trimmed.length > PLAYLIST_NAME_MAX_LENGTH) {
+      setFormErrors({ name: `At most ${PLAYLIST_NAME_MAX_LENGTH} characters` })
+      return
+    }
+    setFormErrors({})
+    setSaving(true)
+    try {
+      const playlist = created ?? await edit.change(editor => editor.create(trimmed))
+      if (!tracks.length) return close()
+      setCreated(playlist)
+      await add(playlist.id)
+    } catch (err) {
+      setFormErrors(errorsFromApi(err))
+    } finally {
+      setSaving(false)
+    }
+  }
   const pick = async (id: string) => {
     setError(undefined)
     setAdding(id)
@@ -60,17 +79,17 @@ export function PlaylistPicker({ library, edit, tracks, close }: PickerProps) {
   return (
     <Dialog open onOpenChange={open => { if (!open) close() }}>
       {creating ? (
-        <DialogContent title="New playlist" description={created && !form.pending
+        <DialogContent title="New playlist" description={created && !saving
           ? `“${created.name}” was created. Try adding the songs again.`
           : `This creates a private playlist in ${library.host}’s library.`}>
-          <DialogForm onSubmit={() => void form.submit({ name })} errors={form.errors} pending={form.pending}
-            submitLabel={created && !form.pending ? 'Retry adding songs' : tracks.length ? 'Create and add' : 'Create'} disabled={!name.trim()}
+          <DialogForm onSubmit={() => void savePlaylist()} errors={formErrors} pending={saving}
+            submitLabel={created && !saving ? 'Retry adding songs' : tracks.length ? 'Create and add' : 'Create'} disabled={!name.trim()}
             cancel={tracks.length && !created
-              ? <Button variant="ghost" disabled={form.pending} onClick={() => setCreating(false)}><ChevronLeft />Back</Button>
+              ? <Button variant="ghost" disabled={saving} onClick={() => setCreating(false)}><ChevronLeft />Back</Button>
               : undefined}>
-            <Field label="Name" htmlFor="guest-playlist" error={form.errors.name}>
+            <Field label="Name" htmlFor="guest-playlist" error={formErrors.name}>
               <Input autoFocus id="guest-playlist" value={name} maxLength={PLAYLIST_NAME_MAX_LENGTH} placeholder="Late night drive"
-                disabled={Boolean(created) || form.pending} onChange={event => setName(event.target.value)} />
+                disabled={Boolean(created) || saving} onChange={event => setName(event.target.value)} />
             </Field>
           </DialogForm>
         </DialogContent>
