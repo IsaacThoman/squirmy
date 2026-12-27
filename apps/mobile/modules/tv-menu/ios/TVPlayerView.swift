@@ -142,7 +142,7 @@ final class TVPlayerView: ExpoView {
       }
     }
     x = panels.frame.minX
-    for id in ["device", "artwork", "liquid"] {
+    for id in ["device", "guests", "artwork", "liquid"] {
       x -= spacing + size
       buttons[id]?.frame = CGRect(x: x, y: bottom, width: size, height: size)
       indicators[id]?.frame = CGRect(x: (size - 5) / 2, y: size - 11, width: 5, height: 5)

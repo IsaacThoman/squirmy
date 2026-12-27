@@ -4,7 +4,7 @@ description: Connect the Squirmy app directly to Navidrome, Subsonic, OpenSubson
 
 # Playing from other music servers
 
-Squirmy can play music directly from OpenSubsonic, Subsonic, Jellyfin, Plex or Emby. You can keep the music and playlists where they are. The phone connects directly to the server you choose. You don’t need to run Squirmy alongside it.
+Squirmy can play music directly from OpenSubsonic, Subsonic, Jellyfin, Plex or Emby. You can keep the music and playlists where they are. The phone or desktop app connects directly to the server you choose. You don’t need to run Squirmy alongside it.
 
 If you already run Squirmy, choose **Squirmy** to keep shared playback sessions, Listen Together, uploads, Apple Watch pairing and other server features. The [OpenSubsonic server guide](./server/subsonic.md) covers the opposite direction, connecting another player to a Squirmy server.
 
@@ -52,11 +52,11 @@ Give a download time to finish before disconnecting. You can play it after quitt
 
 Open **Account** to switch between servers. Each account keeps its own queue, downloads, settings and cached pages. Server playlists can span libraries. Switching back restores the queue paused. Signing out keeps the files for the next sign-in. To clear an inactive account and its files, use **Settings → Storage**.
 
-## Web app
+## Desktop app
 
-Choose **Other music servers** on the sign-in screen. Choose a server type, then link Plex or enter the full address and sign in. Browser credentials last for the tab session. Reloading requires signing in again. Downloads saved for offline playback in that browser are scoped to the account. A cold start offline requires the phone app.
+Choose **Other music servers** from the server picker in the [desktop app](./use/desktop.md). Choose a server type, then link Plex or enter the full address and sign in. Your session stays in memory until you switch servers, sign out or quit Squirmy. Downloads saved for offline playback are scoped to the account.
 
-The browser contacts the music server directly. Its administrator must allow CORS from the exact origin serving the web app. Use HTTPS for both sites. A Squirmy installation serving the web app also needs the music server’s origin in [SQUIRMY_MUSIC_ORIGINS](./server/configuration.md). For **Link with Plex**, also include `https://plex.tv` and make sure the exact Plex server origin you select is allowed. A server on the same origin can use a different path. Enter the final server address to avoid redirects. Squirmy does not proxy credentials through its server.
+Direct connections to other music servers are supported in the mobile and desktop apps; the web app served by a Squirmy server signs in to that server only.
 
 ## Compatibility
 

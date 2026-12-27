@@ -1,17 +1,14 @@
-import { queryKeys } from '@squirmy/contracts';
-import { useQuery } from '@tanstack/react-query';
 import * as Clipboard from 'expo-clipboard';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Platform, Share, View } from 'react-native';
-import { useSignedInApi } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
 import { showAlert } from './dialog';
 import { titleCase } from './dialogButtons';
 import { announce } from './inlineFeedback';
 import { useJam, usePlaybackState } from './playback';
-import { guestCount, jamDescription, jamFailure, jamLibraryLabel, jamLibraryNote, useJamRun } from './player/jam';
+import { guestCount, jamDescription, jamFailure, jamLibraryLabel, jamLibraryNote, useJamLink, useJamRun } from './player/jam';
 import { SheetAction, SheetFrame, SheetInfo, SheetLoading, SheetNote, SheetPicture, SheetRow, SheetRows, SheetSwitch } from './SheetUI';
 import { deviceNoun } from './thisDevice';
 
@@ -87,8 +84,7 @@ const codeSize = 208;
 
 /** The host's link stays in memory only while shown. A new id resets the QR code and copy feedback together. */
 function JamLink({ id }: { id: string }) {
-  const api = useSignedInApi();
-  const link = useQuery({ queryKey: queryKeys.jamLink(id), queryFn: () => api!.sessions.jamLink(), enabled: Boolean(api), retry: false, gcTime: 0 });
+  const link = useJamLink(id);
   const [copied, setCopied] = useState(false);
   const [failure, setFailure] = useState<string>();
   const [codeFailed, setCodeFailed] = useState(false);

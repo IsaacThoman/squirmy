@@ -33,7 +33,7 @@ vi.mock('../menus', () => ({
 function mount(
   awake = true,
   mode = 'liquid',
-  overrides: { likedPresets?: typeof MILKDROP_PRESETS; cycleSource?: 'all' | 'liked'; randomize?: boolean } = {},
+  overrides: { likedPresets?: typeof MILKDROP_PRESETS; cycleSource?: 'all' | 'liked'; randomize?: boolean; hosting?: boolean } = {},
 ) {
   const actions = { previous: vi.fn(), next: vi.fn(), toggleShuffle: vi.fn(), cycleRepeat: vi.fn(), toggleAutoplay: vi.fn() };
   const likedPresets = overrides.likedPresets ?? [];
@@ -41,7 +41,7 @@ function mount(
   const props = {
     track: { title: 'Test' }, shuffle: false, repeat: 'one', autoplay: true, heart: { label: 'Save', icon: 'heart' },
     actions, awake: () => awake, artwork: 'compact', lyrics: false, queue: true,
-    onArtwork: vi.fn(), onPanel: vi.fn(),
+    onArtwork: vi.fn(), onPanel: vi.fn(), hosting: overrides.hosting,
     visualizer: {
       backdrop: mode !== 'off', mode, presetId: milkdropPreset(0).id, autoCycle: true,
       cycleSource: overrides.cycleSource ?? 'all',
@@ -155,4 +155,18 @@ it('hides the liked submenu and disables liked cycling until a preset is liked',
   const cycleActions = button.actions!.find(item => item.id === 'cycle')!.children!;
   const likedOption = cycleActions.find(item => item.id === 'cycle-source')!.children!.find(item => item.id === 'source:liked')!;
   expect(likedOption.disabled).toBe(true);
+});
+
+it('opens Listen together only where a session can run', () => {
+  const guests = () => mocks.items.find(item => item.id === 'guests');
+  mount();
+  expect(guests()).toBeUndefined();
+  cleanup();
+  mount(true, 'liquid', { hosting: false });
+  expect(guests()).toMatchObject({ label: 'Listen together', active: false });
+  mocks.send('guests');
+  expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/listen-together');
+  cleanup();
+  mount(true, 'liquid', { hosting: true });
+  expect(guests()).toMatchObject({ label: 'Listening together', active: true });
 });

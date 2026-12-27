@@ -4,22 +4,18 @@ import { ApiError } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import { DuplicateLibraryRootDetails, TwoFactorChallenge, type CreateLibraryRootRequest, type UpdateLibraryRootRequest, type User } from '@squirmy/contracts'
 import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useState } from 'react'
+import { useState } from 'react'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { useFolderListing, useNativeFolderPicker } from '@/api/folders'
 import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
-import { useExternalActions } from '@/auth/external'
 import { safeNext, setSetupDone, setSignedInUser, useCurrentUser, useMe, useSetupStatus, useSignInNotice } from '@/auth/session'
-import { SplashView } from '@/components/auth/AuthShell'
 import { LoginView, PendingView, SetupAccountView, SetupDoneView, SetupLibraryView, SignupView, TwoFactorView } from '@/components/auth/AuthViews'
 import { DeleteAccountDialog } from '@/components/settings/DeleteAccountDialog'
 import { webDevice } from '@/lib/device'
 import { browserSupportsPasskeys, getPasskey, passkeyCancelled } from '@/lib/passkeys'
 import { ssoMessage, startSso } from '@/lib/sso'
-
-const ExternalLoginView = lazy(() => import('@/components/auth/ExternalLoginView').then(module => ({ default: module.ExternalLoginView })))
 
 /** Signing in only updates the session; the signed-out guard then moves on to `next`. */
 function useSignedIn() {
@@ -36,8 +32,6 @@ export function LoginPage() {
   const { data: status } = useSetupStatus()
   const signedIn = useSignedIn()
   const notice = useSignInNotice()
-  const { connect: connectExternal } = useExternalActions()
-  const [externalMode, setExternalMode] = useState(false)
   // Set when the password was right and the account wants a code as well.
   const [challenge, setChallenge] = useState<string | null>(null)
   const login = useMutation({ mutationFn: api.auth.login, onSuccess: signedIn, meta: { inline: true } })
@@ -63,17 +57,6 @@ export function LoginPage() {
       setChallenge(details.challenge)
     }
   }
-  if (externalMode) {
-    return (
-      <Suspense fallback={<SplashView />}>
-        <ExternalLoginView
-          version={status!.version}
-          onConnected={(baseUrl, auth) => { void connectExternal(baseUrl, auth) }}
-          onBack={() => setExternalMode(false)}
-        />
-      </Suspense>
-    )
-  }
   if (challenge) {
     return (
       <TwoFactorView
@@ -95,7 +78,6 @@ export function LoginPage() {
       sso={status!.ssoName ? { name: status!.ssoName, onStart: () => startSso(safeNext(params.get('next')), desktop?.serverUrl) } : undefined}
       passwordLogin={status!.passwordLoginEnabled}
       ssoError={ssoError ? ssoMessage(ssoError) : null}
-      onExternal={desktop ? undefined : () => setExternalMode(true)}
       initialUsername={desktop?.savedServers.find(row => row.kind === 'squirmy' && row.baseUrl === desktop.serverUrl)?.username}
     />
   )
