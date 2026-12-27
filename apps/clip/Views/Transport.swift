@@ -1,11 +1,6 @@
 import SwiftUI
 import UIKit
 
-enum JamPlayerPage {
-  case cover, lyrics, queue
-  static let crossfade = 0.21
-}
-
 struct JamTransport: View {
   let live: JamSnapshot
   let layout: JamPlayerLayout
