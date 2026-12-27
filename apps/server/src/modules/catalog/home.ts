@@ -110,12 +110,9 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const fit = (cards: string[][]) => (daypart ? fitOf(daypart, cards) : 0)
   const eachArtist = (ids: string[]) => ids.map((id) => [id])
   const currentDaypart = tz ? daypartName(tz) : null
-  const mixFit = (one: (typeof mixes)[number]) => {
-    const artistScore = fit(eachArtist(one.artistIds))
-    if (artistScore > 0 || !currentDaypart || !one.dayparts?.length) return artistScore
-    return one.dayparts.includes(currentDaypart) ? 0.6 : 0.15
-  }
-  const orderedMixes = byTimeOfDay(mixes, mixFit).slice(0, HOME_MADE_FOR_YOU_LIMIT).map((one) => one.mix)
+  const rankedMixes = byTimeOfDay(mixes, (one) => mixDaypartFit(daypart, currentDaypart, one.artistIds, one.dayparts))
+    .slice(0, HOME_MADE_FOR_YOU_LIMIT)
+  const orderedMixes = rankedMixes.map((one) => one.mix)
   const becauseArtists = becauseSeed ? because : []
   const rediscoverMix = homeMixSummaryOf({
     userId, slug: 'rediscover', tracks: rediscover, generatedAt: picks?.generatedAt ?? new Date(0),
@@ -126,7 +123,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     liked: likedHomeMixIds.has(homeMixId(userId, 'most-played')), blockedArtists, mostPlayedWindow,
   })
   const personal: { section: HomeSection; cards: string[][] }[] = [
-    { section: { kind: 'items', id: 'made-for-you', title: 'Made for you', items: orderedMixes.map(mixItem) }, cards: mixes.map((one) => one.artistIds) },
+    { section: { kind: 'items', id: 'made-for-you', title: 'Made for you', items: orderedMixes.map(mixItem) }, cards: rankedMixes.map((one) => one.artistIds) },
     {
       section: { kind: 'artists', id: 'because-you-listened', title: becauseSeed ? `Similar to ${becauseSeed.name}` : '', artists: becauseArtists },
       cards: becauseSeed ? [[becauseSeed.id], ...eachArtist(becauseArtists.map((artist) => artist.id))] : [],
@@ -321,6 +318,24 @@ export function fitOf(fit: Map<string, number>, cards: readonly (readonly string
     return known.length ? [known.reduce((sum, one) => sum + one, 0) / known.length] : []
   })
   return values.length ? values.reduce((sum, one) => sum + one, 0) / values.length : 0
+}
+
+/**
+ * How well one Made for you mix fits this part of the day: the user's listening fit over its
+ * artists whenever any of them have enough plays to tell (even when that fit is 0), falling back
+ * to the preset's static daypart hints only when none do.
+ */
+export function mixDaypartFit(
+  daypart: Map<string, number> | null,
+  currentDaypart: (typeof daypartNames)[number] | null,
+  artistIds: readonly string[],
+  dayparts?: readonly (typeof daypartNames)[number][],
+): number {
+  if (daypart && artistIds.some((id) => daypart.has(id))) {
+    return fitOf(daypart, artistIds.map((id) => [id]))
+  }
+  if (!currentDaypart || !dayparts?.length) return 0
+  return dayparts.includes(currentDaypart) ? 0.6 : 0.15
 }
 
 /**
