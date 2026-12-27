@@ -87,8 +87,8 @@ class FakeAudio extends EventTarget {
   fire(type: string) { this.dispatchEvent(new Event(type)) }
 }
 
-class FakeContext {
-  state: 'running' | 'suspended' = 'running'
+class FakeContext extends EventTarget {
+  state: 'running' | 'suspended' | 'interrupted' = 'running'
   currentTime = 0
   destination = {}
   readonly gains: { gain: { value: number; ramps: { target: number; timeConstant: number }[] } }[] = []
@@ -152,6 +152,8 @@ beforeEach(() => {
 
 afterEach(() => {
   engine.dispose()
+  Object.defineProperty(navigator, 'audioSession', { value: undefined, configurable: true, writable: true })
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
   vi.useRealTimers()
 })
 
@@ -436,6 +438,103 @@ describe('WebPlayerEngine', () => {
     ready('/a')
     await flush()
     expect(engine.getStatus().state).toBe('playing')
+  })
+
+  it('claims navigator.audioSession playback only when playback starts, not during warm()', async () => {
+    const session = Object.assign(new EventTarget(), { type: 'auto', state: 'inactive' })
+    Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true, writable: true })
+
+    await engine.warm()
+    expect(session.type).toBe('auto')
+
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: true, gain: 1 })
+    ready('/a')
+    await flush()
+    expect(session.type).toBe('playback')
+  })
+
+  it('retries AudioContext.resume() after audio.play() resolves and recovers from interrupted state', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    context.state = 'suspended'
+    let attempts = 0
+    context.resume.mockImplementation(async () => {
+      attempts += 1
+      // First resume (before audio.play()) stays suspended; second (after audio.play()) succeeds.
+      if (attempts >= 2) {
+        context.state = 'running'
+        context.dispatchEvent(new Event('statechange'))
+      }
+    })
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: false, gain: 1 })
+    ready('/a')
+    engine.play()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(engine.isBlocked()).toBe(false)
+    expect(engine.getStatus().state).toBe('playing')
+    expect(attempts).toBe(2)
+
+    // Interruption while playing triggers recovery automatically.
+    context.state = 'interrupted'
+    context.dispatchEvent(new Event('statechange'))
+    expect(attempts).toBe(3)
+    expect(context.state).toBe('running')
+  })
+
+  it('skips timer-based pre-end handoff while hidden and swaps cleanly on ended', async () => {
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: true, gain: 1 })
+    const first = ready('/a')
+    engine.preload({ entryId: 'e2', url: '/b', gain: 1 })
+    const second = ready('/b', 5)
+    await flush()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    first.advance(9.5)
+    first.fire('timeupdate')
+    vi.advanceTimersByTime(600)
+    expect(second.paused).toBe(true)
+
+    first.finish()
+    expect(engine.getStatus()).toEqual({ entryId: 'e2', state: 'playing', positionMs: 0 })
+    expect(second.paused).toBe(false)
+  })
+
+  it('reports external pauses via onInterrupted, and never on internal pauses or track end', async () => {
+    const interrupted: string[] = []
+    engine.onInterrupted(entryId => interrupted.push(entryId))
+
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: false, gain: 1 })
+    const first = ready('/a')
+    engine.play()
+    await flush()
+    expect(engine.getStatus().state).toBe('playing')
+
+    // External OS/browser pause (e.g. headphones unplugged).
+    first.pause()
+    expect(engine.getStatus().state).toBe('paused')
+    expect(interrupted).toEqual(['e1'])
+
+    // Internal pause, load, stop, block and natural end must not fire onInterrupted.
+    engine.play()
+    await flush()
+    engine.pause()
+    expect(interrupted).toEqual(['e1'])
+
+    engine.play()
+    await flush()
+    engine.load({ entryId: 'e2', url: '/b', startMs: 0, autoplay: true, gain: 1 })
+    const second = ready('/b')
+    await flush()
+    expect(interrupted).toEqual(['e1'])
+
+    second.finish()
+    expect(interrupted).toEqual(['e1'])
+
+    engine.load({ entryId: 'e3', url: '/c', startMs: 0, autoplay: true, gain: 1 })
+    ready('/c')
+    await flush()
+    engine.stop()
+    expect(interrupted).toEqual(['e1'])
   })
 })
 

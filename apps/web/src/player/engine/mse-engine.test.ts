@@ -201,8 +201,8 @@ class FakeAudio extends EventTarget {
   fire(type: string) { this.dispatchEvent(new Event(type)) }
 }
 
-class FakeContext {
-  state: 'running' | 'suspended' = 'running'
+class FakeContext extends EventTarget {
+  state: 'running' | 'suspended' | 'interrupted' = 'running'
   currentTime = 10
   destination = {}
   readonly ramps: { target: number; at: number }[] = []
@@ -307,6 +307,8 @@ beforeEach(() => {
 
 afterEach(() => {
   engine.dispose()
+  Object.defineProperty(navigator, 'audioSession', { value: undefined, configurable: true, writable: true })
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
   vi.useRealTimers()
 })
 
@@ -481,6 +483,45 @@ describe('MseEngine', () => {
     held.forEach(send => send())
     await flush()
     expect(engine.getStatus().state).toBe('playing')
+  })
+
+  it('claims audioSession on play, recovers interrupted context, and reports external pauses', async () => {
+    const session = Object.assign(new EventTarget(), { type: 'auto', state: 'inactive' })
+    Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true, writable: true })
+    const interrupted: string[] = []
+    engine.onInterrupted(entryId => interrupted.push(entryId))
+
+    await engine.warm()
+    expect(session.type).toBe('auto')
+
+    served.set('/a', { frames: 3000 })
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: false, gain: 1, media: media(3000) })
+    await flush()
+    engine.play()
+    await flush()
+    expect(session.type).toBe('playback')
+    expect(engine.getStatus().state).toBe('playing')
+
+    // Context interruption recovers automatically.
+    context.resume.mockClear()
+    context.state = 'interrupted'
+    context.dispatchEvent(new Event('statechange'))
+    expect(context.resume).toHaveBeenCalledTimes(1)
+
+    // External pause fires onInterrupted; internal pause and stop do not.
+    audio.pause()
+    expect(engine.getStatus().state).toBe('paused')
+    expect(interrupted).toEqual(['e1'])
+
+    engine.play()
+    await flush()
+    engine.pause()
+    expect(interrupted).toEqual(['e1'])
+
+    engine.play()
+    await flush()
+    engine.stop()
+    expect(interrupted).toEqual(['e1'])
   })
 })
 

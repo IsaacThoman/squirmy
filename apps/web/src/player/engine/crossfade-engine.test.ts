@@ -8,6 +8,8 @@ class Inner extends FakeEngine implements InnerEngine {
   readonly canBoost = true
   stage: { input: unknown } | null = null
   readonly shared: InnerOptions
+  private readonly progressListeners = new Set<() => void>()
+  private readonly interruptedListeners = new Set<(entryId: string) => void>()
   constructor(shared: InnerOptions) {
     super()
     this.shared = shared
@@ -20,6 +22,21 @@ class Inner extends FakeEngine implements InnerEngine {
     this.calls.push(['warm'])
     const context = this.shared.createContext()
     this.stage ??= this.shared.attachOutput(context, () => {})
+    return Promise.resolve(true)
+  }
+  onProgress(listener: () => void) {
+    this.progressListeners.add(listener)
+    return () => this.progressListeners.delete(listener)
+  }
+  onInterrupted(listener: (entryId: string) => void) {
+    this.interruptedListeners.add(listener)
+    return () => this.interruptedListeners.delete(listener)
+  }
+  emitProgress() {
+    for (const listener of [...this.progressListeners]) listener()
+  }
+  emitInterrupted(entryId: string) {
+    for (const listener of [...this.interruptedListeners]) listener(entryId)
   }
   setEqualizer() {}
   async setOutputDevice() {}
@@ -29,7 +46,9 @@ class Inner extends FakeEngine implements InnerEngine {
 type Automation = [kind: string, ...args: unknown[]]
 
 class FakeContext {
+  state: 'running' | 'suspended' = 'running'
   currentTime = 100
+  resume = vi.fn(async () => {})
   close = async () => {}
   destination = { connect: () => {} }
   readonly fades: { gain: { value: number; events: Automation[] } & Record<string, (...args: unknown[]) => void> }[] = []
@@ -368,5 +387,81 @@ describe('CrossfadeEngine', () => {
     expect(incomingStage.gain.value).toBe(0)
     engine.setCrossfade(0)
     expect(incomingStage.gain.value).toBe(1)
+  })
+
+  it('starts a crossfade from onProgress even before the polling interval ticks', () => {
+    engine.dispose()
+    inners = []
+    events = []
+    engine = new CrossfadeEngine({
+      createEngine: shared => {
+        const inner = new Inner(shared)
+        inners.push(inner)
+        return inner
+      },
+      createContext: () => context as unknown as AudioContext,
+      limiter: true,
+      createLimiter: async () => ({ connect: (next: unknown) => next, disconnect: () => {} }) as unknown as AudioNode,
+      // Simulate a heavily throttled background timer.
+      watchMs: 10_000,
+    })
+    engine.subscribe(event => events.push(event))
+    for (const inner of inners) inner.warm()
+
+    engine.setCrossfade(4)
+    playing(DURATION - 10_000)
+    expect(second().getStatus().state).toBe('paused')
+    // Move into the fade window without letting the 10 s polling interval tick.
+    first().seek(DURATION - 4_050)
+    first().emitProgress()
+    expect(second().getStatus().state).toBe('playing')
+    expect(engine.getStatus().entryId).toBe('b')
+  })
+
+  it('hands over directly to standby if the active entry ends before the fade window was caught', () => {
+    engine.setCrossfade(4)
+    playing(0)
+    const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+    incomingStage.gain.value = 0
+
+    let statusAtEnd: unknown
+    engine.subscribe(event => { if (event.type === 'ended') statusAtEnd = engine.getStatus() })
+    const before = events.length
+    first().finish()
+
+    expect(statusAtEnd).toMatchObject({ entryId: 'b', state: 'playing' })
+    expect(events.slice(before)).toEqual([
+      { type: 'ended', entryId: 'a' },
+      { type: 'status', status: expect.objectContaining({ entryId: 'b', state: 'playing' }) },
+    ])
+    expect(incomingStage.gain.value).toBe(1)
+    expect(first().getStatus().state).toBe('idle')
+    expect(second().getStatus().state).toBe('playing')
+  })
+
+  it('emits playing rather than sticking in loading when load() takes over an already-playing standby', () => {
+    engine.setCrossfade(4)
+    playing(0)
+    // Put standby in playing state directly (e.g. a race right before load() takes over).
+    second().play()
+    const before = events.length
+    engine.load({ ...request('b'), startMs: 0, autoplay: true })
+    expect(events.slice(before).at(-1)).toEqual({
+      type: 'status',
+      status: expect.objectContaining({ entryId: 'b', state: 'playing' }),
+    })
+  })
+
+  it('forwards onInterrupted only from the active slot', () => {
+    const interrupted: string[] = []
+    engine.onInterrupted(entryId => interrupted.push(entryId))
+    engine.setCrossfade(4)
+    playing(0)
+
+    second().emitInterrupted('b')
+    expect(interrupted).toEqual([])
+
+    first().emitInterrupted('a')
+    expect(interrupted).toEqual(['a'])
   })
 })

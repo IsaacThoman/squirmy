@@ -30,15 +30,22 @@ describe('public share page', () => {
 
   it('plays a song through the URL the server gives for it, and only songs it holds', async () => {
     const { services, api } = fakeServices({ user: null })
+    const session = { type: 'auto' }
+    Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true, writable: true })
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
-    renderWithApp(<AppRoutes />, '/s/abc123', services)
-    const songs = within(await screen.findByRole('list', { name: 'Blue Hour songs' }))
-    expect(songs.queryByRole('button', { name: 'Play Glass City' })).not.toBeInTheDocument()
-    await userEvent.click(songs.getByRole('button', { name: 'Play Night Swimming' }))
-    await waitFor(() => expect(play).toHaveBeenCalled())
-    expect(api.share.trackPlayback).toHaveBeenCalledWith('abc123', publicShare.tracks[0]!.id, { codecs: expect.any(String) })
-    expect(document.querySelector('audio')!.getAttribute('src') ?? (document.querySelector('audio') as HTMLAudioElement).src).toContain('/api/v1/share/stream?key=k')
-    play.mockRestore()
+    try {
+      renderWithApp(<AppRoutes />, '/s/abc123', services)
+      const songs = within(await screen.findByRole('list', { name: 'Blue Hour songs' }))
+      expect(songs.queryByRole('button', { name: 'Play Glass City' })).not.toBeInTheDocument()
+      await userEvent.click(songs.getByRole('button', { name: 'Play Night Swimming' }))
+      await waitFor(() => expect(play).toHaveBeenCalled())
+      expect(session.type).toBe('playback')
+      expect(api.share.trackPlayback).toHaveBeenCalledWith('abc123', publicShare.tracks[0]!.id, { codecs: expect.any(String) })
+      expect(document.querySelector('audio')!.getAttribute('src') ?? (document.querySelector('audio') as HTMLAudioElement).src).toContain('/api/v1/share/stream?key=k')
+    } finally {
+      Object.defineProperty(navigator, 'audioSession', { value: undefined, configurable: true, writable: true })
+      play.mockRestore()
+    }
   })
 
   it('offers no playing when the server plays nothing for shared pages', async () => {

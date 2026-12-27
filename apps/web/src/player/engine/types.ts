@@ -17,8 +17,10 @@ export interface BrowserEngine extends PlayerEngine {
   isBlocked(): boolean
   /** Call from a user gesture: resumes the output and starts a play the browser held back. */
   unlock(): void
-  /** Call from a user gesture: opens the output before the first play. */
-  warm(): void
+  /** Call from a user gesture: opens the output before the first play. Resolves with whether the context is running when known. */
+  warm(): void | Promise<boolean>
+  /** Fires when the browser or OS pauses playback externally (e.g. headphones unplugged or another app taking audio). */
+  onInterrupted?(listener: (entryId: string) => void): () => void
   /** This browser's equalizer curve or graphic bands in dB (see `EQ_BANDS`); null preamp follows the largest boost. */
   setEqualizer(gains: EqGains | EqualizerCurve | null, preamp?: number | null): void
   /** Plays through the output device `sinkId` ('' for the system's default). Rejects on failure, or calls unavailable if the context only opens later. */
