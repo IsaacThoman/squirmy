@@ -77,6 +77,21 @@ struct JamSummaryRequest: Hashable {
   let revision: Int
 }
 
+/// Only changes to the visible actions should rebuild an open player menu.
+/// A second play of the same song still needs handlers for the new entry.
+enum JamMenuRevision: Equatable {
+  case links(entry: String?, song: TrackSummary)
+  case options(entry: String?, song: TrackSummary?, editableLibrary: String?, suggestions: Bool,
+               library: Int, undo: String?, members: Int, rate: Double, timer: SleepTimer?, context: PlaybackContextType?)
+
+  static func options(_ live: JamSnapshot, song: TrackSummary?, editableLibrary: String?,
+                      suggestions: Bool, library: Int, undo: String?) -> Self {
+    .options(entry: live.state.current?.id, song: song, editableLibrary: editableLibrary, suggestions: suggestions,
+             library: library, undo: undo, members: live.members.count, rate: live.state.rate,
+             timer: live.state.sleepTimer, context: live.state.context?.type)
+  }
+}
+
 extension TrackSummary {
   /// The server masks on-demand and restricted tracks the host cannot play.
   var playableInJam: Bool { availability != .none && !blocked }

@@ -36,7 +36,7 @@ export type DeviceButtonProps = {
   /** iOS: the button's view, which the route picker's popover points at. */
   anchorRef?: Ref<HostInstance>;
 };
-export type TrackMenuButtonProps = { track: TrackSummary; onPress: () => void };
+export type TrackMenuButtonProps = { track: TrackSummary | undefined; onPress: () => void };
 /** The translate button of the lyrics: each of `available` on or off, as `shown` has it. */
 export type LyricsAlternatesButtonProps = {
   available: readonly LyricAlternate[];

@@ -16,6 +16,7 @@ struct JamQueue: View {
 
   @State private var homeRequest = 0
   @State private var orderRequest = 0
+  @State private var menuSong: TrackSummary?
 
   private let now = "now"
   private typealias Behind = JamQueueWindow.Behind
@@ -174,7 +175,12 @@ struct JamQueue: View {
   }
 
   private func menu(_ item: String, _ name: String) -> [MenuEntry] {
-    if item == now { return name == "links" ? player.queueLinks : player.options }
+    if item == now {
+      // Like QueuePage.ios, the native list answers once at presentation.
+      // The "now" row keeps its ID across skips, but its menu names this song.
+      menuSong = client.currentSummary
+      return name == "links" ? player.queueLinks : player.options
+    }
     if let row = Behind.entry(item, in: live) {
       let song = trackStore.summary(row.entry)
       let play: [MenuEntry] = song?.playableInJam == true && row.entry.isPlayable
@@ -225,7 +231,12 @@ struct JamQueue: View {
   private func perform(_ type: String, _ item: String, _ id: String?) {
     let action = id ?? type
     if item == now {
-      player.perform(action)
+      if type == "select" {
+        player.perform(action, song: menuSong)
+        menuSong = nil
+      } else {
+        player.perform(action)
+      }
       return
     }
     if type == "toggle" {
