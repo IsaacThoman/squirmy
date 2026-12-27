@@ -153,4 +153,39 @@ describe('lyric search ranking', () => {
     expect(rankedTracks(answer)[0]).toBe('The Lantern That You Kept')
     expect(rankedTracks(answer)).not.toContain('Paper Boats')
   })
+
+  it('ranks exact-phrase lyric hits ahead of non-phrase matches and pages across both phases', async () => {
+    const artist = await createArtist({ name: 'Breeze Quartet' })
+    const album = await createAlbum({
+      title: 'Harbor Winds',
+      artist,
+      owned: true,
+      tracks: [
+        { title: 'Exact Twice' },
+        { title: 'Exact Once' },
+        { title: 'Near Phrase' },
+        { title: 'Scattered Words' },
+      ],
+    })
+    await db.insert(lyrics).values([
+      { recordingId: album.tracks[0]!.recordingId, plain: 'Golden harbor breeze\nSinging in the golden harbor breeze tonight', source: 'embedded' },
+      { recordingId: album.tracks[1]!.recordingId, plain: 'We waited for the golden harbor breeze to pass', source: 'embedded' },
+      { recordingId: album.tracks[2]!.recordingId, plain: 'Golden quiet harbor breeze over calm seas', source: 'embedded' },
+      { recordingId: album.tracks[3]!.recordingId, plain: 'A cool breeze swept across the harbor under golden skies', source: 'embedded' },
+    ])
+    await db.execute(sql`analyze lyrics`)
+
+    const full = (await search('golden harbor breeze', { type: 'lyrics', limit: '10' })).lyrics ?? []
+    expect(full.map(({ track }) => track.title)).toEqual(['Exact Twice', 'Exact Once', 'Near Phrase', 'Scattered Words'])
+
+    // Page 1 satisfied entirely by Phase 1 (exact phrases); page 2 falls through cleanly to Phase 2.
+    const page1 = (await search('golden harbor breeze', { type: 'lyrics', limit: '2', offset: '0' })).lyrics ?? []
+    const page2 = (await search('golden harbor breeze', { type: 'lyrics', limit: '2', offset: '2' })).lyrics ?? []
+    expect(page1.map(({ track }) => track.title)).toEqual(['Exact Twice', 'Exact Once'])
+    expect(page2.map(({ track }) => track.title)).toEqual(['Near Phrase', 'Scattered Words'])
+
+    // Single-word query returns every matching lyric without needing a second phase.
+    const single = (await search('breeze', { type: 'lyrics', limit: '10' })).lyrics ?? []
+    expect(single.map(({ track }) => track.title).sort()).toEqual(['Exact Once', 'Exact Twice', 'Near Phrase', 'Scattered Words'])
+  })
 })

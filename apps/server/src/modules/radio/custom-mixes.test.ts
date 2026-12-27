@@ -815,4 +815,54 @@ describe('custom mixes engine & API', () => {
     expect(memPlayable.tracks.map((t) => t.id)).toContain(ownedAlb.tracks[0]!.recordingId)
     expect(memPlayable.tracks.map((t) => t.id)).not.toContain(remoteAlb.tracks[0]!.recordingId)
   })
+
+  it('scopes personal library all, unheard, and deepCuts when libraryIncludesServerMusic is false', async () => {
+    const user = await signIn({ username: 'personal-lib-user', role: 'member' })
+    await db.update(users).set({ settings: { libraryIncludesServerMusic: false } }).where(eq(users.id, user.id))
+
+    const likedArtist = await createArtist({ name: 'Personal Fav Artist' })
+    const otherArtist = await createArtist({ name: 'Server Only Artist' })
+    const likedAlb = await createAlbum({
+      artist: likedArtist,
+      title: 'Personal LP',
+      owned: true,
+      tracks: [{ title: 'Played Hit' }, { title: 'Personal Deep Cut' }],
+    })
+    const serverOnlyAlb = await createAlbum({
+      artist: otherArtist,
+      title: 'Unliked Server LP',
+      owned: true,
+      tracks: [{ title: 'Server Track 1' }, { title: 'Server Track 2' }],
+    })
+
+    await db.insert(likes).values({ userId: user.id, entityType: 'album', entityId: likedAlb.albumId })
+    for (let i = 0; i < 3; i++) {
+      await createPlay({
+        userId: user.id,
+        recordingId: likedAlb.tracks[0]!.recordingId,
+        albumId: likedAlb.albumId,
+        completed: true,
+        minutesAgo: (i + 1) * 30,
+      })
+    }
+
+    const allRes = body(await app.inject({
+      method: 'POST', url: '/api/v1/mixes/preview', headers: user.headers,
+      payload: { sources: [{ kind: 'library', weight: 100, scope: 'library', focus: 'all' }], trackCount: 10, maxPerArtist: 5, maxPerAlbum: 5 },
+    }), MixPreview)
+    expect(allRes.tracks.map((t) => t.id).sort()).toEqual(likedAlb.tracks.map((t) => t.recordingId).sort())
+    expect(allRes.tracks.some((t) => serverOnlyAlb.tracks.some((s) => s.recordingId === t.id))).toBe(false)
+
+    const unheardRes = body(await app.inject({
+      method: 'POST', url: '/api/v1/mixes/preview', headers: user.headers,
+      payload: { sources: [{ kind: 'library', weight: 100, scope: 'library', focus: 'unheard' }], trackCount: 10, maxPerArtist: 5, maxPerAlbum: 5 },
+    }), MixPreview)
+    expect(unheardRes.tracks.map((t) => t.id)).toEqual([likedAlb.tracks[1]!.recordingId])
+
+    const deepCutsRes = body(await app.inject({
+      method: 'POST', url: '/api/v1/mixes/preview', headers: user.headers,
+      payload: { sources: [{ kind: 'library', weight: 100, scope: 'library', focus: 'deepCuts' }], trackCount: 10, maxPerArtist: 5, maxPerAlbum: 5 },
+    }), MixPreview)
+    expect(deepCutsRes.tracks.map((t) => t.id)).toEqual([likedAlb.tracks[1]!.recordingId])
+  })
 })

@@ -1,4 +1,5 @@
-import { PLAYLIST_NAME_MAX_LENGTH, type PlaylistSummary } from '@squirmy/contracts';
+import type { PlaylistSummary } from '@squirmy/contracts';
+import { PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';

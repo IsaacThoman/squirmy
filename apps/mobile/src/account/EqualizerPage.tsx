@@ -1,7 +1,8 @@
 import { Button, HStack, Section, Text, VStack } from '@expo/ui/swift-ui';
 import { accessibilityAddTraits, accessibilityLabel, background, disabled, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import { parametricResponseDb } from '@squirmy/client-core';
-import { isParametricEqualizerProfile, type EqualizerProfile } from '@squirmy/contracts';
+import type { EqualizerProfile } from '@squirmy/contracts';
+import { isParametricEqualizerProfile } from '@squirmy/contracts/runtime';
 import { useState } from 'react';
 import { Alert, useWindowDimensions } from 'react-native';
 import { isAccessibilitySize } from '../fontScale';

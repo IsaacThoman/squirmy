@@ -41,6 +41,8 @@ Start downloads directly on the watch or send them from your iPhone:
 - **Account match**: iPhone-to-watch downloads only appear when both devices use the same account; switching accounts on the watch cancels pending requests.
 - **Managing on iPhone**: **Settings → Apple Watch** shows install status, **Signed In As**, **Connect Name**, **Downloaded** size, **Watch Delivery** (open Squirmy on the watch and tap **Try Again** if a request stalls), and **On Apple Watch** (swipe left to remove).
 
+If Squirmy cannot read the download list, it keeps the saved files and retries automatically. You can still stream while connected. Offline playback and download changes have to wait until Squirmy can read the list again.
+
 ## Watch faces, Smart Stack and Siri
 
 - **Complications**: show the playing song on your watch face (the rectangular complication adds play/pause).

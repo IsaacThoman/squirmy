@@ -611,4 +611,39 @@ describe('search page', () => {
       `/similar/artist/${artists[0]!.id}`,
     ])
   })
+
+  it('virtualizes large search result lists while preserving multi-select, keyboard navigation, and Show more', async () => {
+    const { services, api } = fakeServices()
+    const base = track('amber')
+    const many = Array.from({ length: 150 }, (_, n) => ({
+      ...base,
+      id: `00000000-0000-4000-8e00-${String(n).padStart(12, '0')}`,
+      title: `Nocturne ${n + 1}`,
+    }))
+    api.search.find.mockResolvedValue(libraryOnly({
+      artists: [], albums: [], tracks: many, playlists: [], provider: null, top: null, ranked: rankedTracks(many),
+    }))
+
+    renderWithApp(<AppRoutes />, '/search?q=nocturne&type=track', services)
+    const list = await results()
+    const rendered = within(list).getAllByRole('listitem')
+    expect(rendered.length).toBeGreaterThan(0)
+    expect(rendered.length).toBeLessThan(60)
+    expect(rendered[0]).toHaveAttribute('aria-setsize', '150')
+
+    // Multi-select works on virtualized rows.
+    fireEvent.click(within(list).getByRole('button', { name: 'Play Nocturne 1' }), { ctrlKey: true })
+    fireEvent.click(within(list).getByRole('button', { name: 'Play Nocturne 2' }), { ctrlKey: true })
+    expect(screen.getByRole('toolbar', { name: 'Selected songs' })).toHaveTextContent('2 songs selected')
+
+    // Arrow key navigation moves from the search field into the virtualized rows.
+    field().focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(within(list).getByRole('button', { name: 'Play Nocturne 1' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(within(list).getByRole('button', { name: 'Play Nocturne 2' })).toHaveFocus()
+
+    // Pagination sentinel remains available below the virtualized list.
+    expect(await screen.findByRole('button', { name: 'Show more' })).toBeInTheDocument()
+  })
 })

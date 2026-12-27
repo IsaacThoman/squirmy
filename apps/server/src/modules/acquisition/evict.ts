@@ -38,7 +38,7 @@ import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { tierMatchesFile } from '../catalog/versions.js'
 import { incomingFolder } from '../imports/service.js'
-import { deleteLibraryFile } from '../library/delete.js'
+import { deleteLibraryFile, deleteLibraryFiles } from '../library/delete.js'
 import { isPinned, pinnedFile, playingRecordings, queuedRecordings, type PinPolicy } from '../userdata/pins.js'
 import { getAcquisitionPolicy } from './policy.js'
 import { requestedTier, type TierRequest } from './tiers.js'
@@ -119,13 +119,15 @@ type Candidate = { id: string; size: number }
 
 /** How many candidates one ranking returns; a run that needs more ranks again. */
 const RANK_BATCH = 5_000
+/** How many cached files are pin-checked and deleted together in one catalog-locked batch. */
+const DELETE_BATCH = 200
 
 /**
  * `acquisition.evict`: deletes least recently used, unpinned cached files until the cache
- * is under {@link EVICT_TO} of the limit. Each file's pins are checked again just before it
- * goes (`isPinned`), so a track queued or played since the run began is spared. When pinned
- * files alone are over the target, everything unpinned past its grace goes and the cache
- * stays over: the limit is then too small for what users hold on to. Returns what it deleted.
+ * is under {@link EVICT_TO} of the limit. Each batch's pins are checked again right before
+ * deletion, so a track queued or played since the run began is spared. When pinned files
+ * alone are over the target, everything unpinned past its grace goes and the cache stays
+ * over: the limit is then too small for what users hold on to. Returns what it deleted.
  */
 export async function evictCache(): Promise<{ files: number; bytes: number }> {
   const { storageQuotaBytes, keepSavedMusic, cachePinsEnabled } = await getAcquisitionPolicy()
@@ -141,21 +143,28 @@ export async function evictCache(): Promise<{ files: number; bytes: number }> {
   while (usage > target) {
     const ranked = await candidates(await queuedRecordings(), [...skipped], pinPolicy)
     if (ranked.length === 0) break
-    for (const candidate of ranked) {
-      if (usage <= target) break
-      const deleted = await deleteCachedFile(candidate.id, { unpinned: true, pinPolicy }).catch((error: unknown) => {
-        report(error)
-        return null
-      })
-      if (!deleted) {
-        skipped.add(candidate.id)
-        continue
+    let offset = 0
+    while (usage > target && offset < ranked.length) {
+      const batch: Candidate[] = []
+      const needed = usage - target
+      let planned = 0
+      while (offset < ranked.length && batch.length < DELETE_BATCH && planned < needed) {
+        const candidate = ranked[offset++]!
+        batch.push(candidate)
+        planned += candidate.size
       }
-      usage -= deleted.size
-      evicted.files += 1
-      evicted.bytes += deleted.size
-      if (deleted.recordingId) recordings.add(deleted.recordingId)
-      if (deleted.albumId) albums.add(deleted.albumId)
+      const deleted = await deleteCachedFiles(batch.map((candidate) => candidate.id), { unpinned: true, pinPolicy })
+      const deletedIds = new Set(deleted.map((row) => row.id))
+      for (const candidate of batch) {
+        if (!deletedIds.has(candidate.id)) skipped.add(candidate.id)
+      }
+      for (const row of deleted) {
+        usage -= row.size
+        evicted.files += 1
+        evicted.bytes += row.size
+        if (row.recordingId) recordings.add(row.recordingId)
+        if (row.albumId) albums.add(row.albumId)
+      }
     }
     if (ranked.length < RANK_BATCH) break
   }
@@ -211,21 +220,21 @@ export async function clearCache(options: ClearAcquisitionCacheRequest): Promise
       skipped.size > 0 ? sql`${mediaFiles.id} <> all(${uuidArray([...skipped])})` : undefined,
     )).orderBy(mediaFiles.id).limit(RANK_BATCH)
     if (batch.length === 0) break
-    for (const candidate of batch) {
-      const deleted = await deleteCachedFile(candidate.id, {
-        unpinned: !options.includePinned, pinPolicy, lossyOnly,
-      }).catch((error: unknown) => {
-        report(error)
-        return null
+    for (let offset = 0; offset < batch.length; offset += DELETE_BATCH) {
+      const slice = batch.slice(offset, offset + DELETE_BATCH).map((candidate) => candidate.id)
+      const deleted = await deleteCachedFiles(slice, {
+        unpinned: !options.includePinned, sparePlaying: true, pinPolicy, lossyOnly,
       })
-      if (!deleted) {
-        skipped.add(candidate.id)
-        continue
+      const deletedIds = new Set(deleted.map((row) => row.id))
+      for (const id of slice) {
+        if (!deletedIds.has(id)) skipped.add(id)
       }
-      deletedFiles += 1
-      deletedBytes += deleted.size
-      if (deleted.recordingId) recordings.add(deleted.recordingId)
-      if (deleted.albumId) albums.add(deleted.albumId)
+      for (const row of deleted) {
+        deletedFiles += 1
+        deletedBytes += row.size
+        if (row.recordingId) recordings.add(row.recordingId)
+        if (row.albumId) albums.add(row.albumId)
+      }
     }
     if (batch.length < RANK_BATCH) break
   }
@@ -240,6 +249,46 @@ export async function clearCache(options: ClearAcquisitionCacheRequest): Promise
 }
 
 type Deleted = { size: number; recordingId: string | null; albumId: string | null }
+
+/**
+ * Deletes a batch of cached files in managed roots in one catalog-locked pass. Re-checks
+ * pins and active playback once for the whole batch outside the catalog lock so newly
+ * queued, played or saved tracks are spared without per-file transactions.
+ */
+async function deleteCachedFiles(
+  fileIds: readonly string[],
+  check: { unpinned?: boolean; sparePlaying?: boolean; pinPolicy?: PinPolicy; lossyOnly?: boolean } = {},
+): Promise<(Deleted & { id: string })[]> {
+  const uniqueIds = [...new Set(fileIds)]
+  if (uniqueIds.length === 0) return []
+  let eligibleIds = uniqueIds
+  if (check.unpinned || check.sparePlaying) {
+    const policy = check.pinPolicy ?? await getAcquisitionPolicy()
+    const [queued, playing] = await Promise.all([
+      check.unpinned ? queuedRecordings() : Promise.resolve([] as string[]),
+      check.sparePlaying ? playingRecordings() : Promise.resolve([] as string[]),
+    ])
+    if (check.unpinned || playing.length > 0) {
+      const rows = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
+        sql`${mediaFiles.id} = any(${uuidArray(uniqueIds)})`,
+        eq(mediaFiles.cached, true),
+        present,
+        check.lossyOnly ? lossyFile() : undefined,
+        check.unpinned ? sql`not ${pinnedFile(fileLinks, queued, policy)}` : undefined,
+        playing.length > 0 ? sql`(${mediaFiles.recordingId} is null or ${mediaFiles.recordingId} <> all(${uuidArray(playing)}))` : undefined,
+      ))
+      eligibleIds = rows.map((row) => row.id)
+      if (eligibleIds.length === 0) return []
+    }
+  }
+  const removed = await deleteLibraryFiles(eligibleIds, {
+    where: and(eq(mediaFiles.cached, true), check.lossyOnly ? lossyFile() : undefined),
+    onError: (_file, error) => report(error),
+  })
+  if (removed.length === 0) return []
+  usageCache = undefined
+  return removed.map((row) => ({ id: row.id, size: row.size, recordingId: row.recordingId, albumId: row.albumId }))
+}
 
 /**
  * Deletes one cached file in a managed root from disk and the database. With `unpinned`,

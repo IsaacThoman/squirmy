@@ -36,6 +36,8 @@ type DisplayProps = {
   onPanel: (button: PanelButton) => void;
   onArtwork: (art: Art) => void;
   visualizer: ReturnType<typeof useNowPlayingView>;
+  /** Whether a listening session runs; undefined where one can't. */
+  hosting: boolean | undefined;
 };
 
 const presetActionPrefix = 'preset:';
@@ -122,7 +124,7 @@ const layouts = [
 /** Keep session actions here and let UIKit handle layout, menus and remote focus. */
 export const Controls = memo(function Controls({
   track, shuffle, repeat, autoplay, heart, onHeart, actions, awake, live, outputIcon, elsewhere,
-  artwork, visualizer, lyrics, queue, onPanel, onArtwork,
+  artwork, visualizer, lyrics, queue, hosting, onPanel, onArtwork,
 }: PlaybackProps & DisplayProps) {
   const router = useRouter();
   const songMenu = useTrackMenu(track);
@@ -162,6 +164,7 @@ export const Controls = memo(function Controls({
     { id: 'info', label: 'Info', disabled: !track },
     { id: 'artwork', label: `Album artwork, ${artwork}`, icon: 'photo',
       actions: layouts.map(item => ({ ...item, checked: item.id === artwork })) },
+    ...hosting === undefined ? [] : [{ id: 'guests', label: hosting ? 'Listening together' : 'Listen together', icon: 'person.2.fill', active: hosting } as const],
     { id: 'device', label: 'Playback device', icon: elsewhere ? outputIcon : 'airplay.audio', active: elsewhere },
     { id: 'lyrics', label: lyrics ? 'Hide lyrics' : 'Show lyrics', icon: 'quote.bubble', active: lyrics },
     { id: 'queue', label: queue ? 'Hide queue' : 'Show queue', icon: 'list.bullet', active: queue },
@@ -194,6 +197,7 @@ export const Controls = memo(function Controls({
         case 'lyrics': case 'queue': return onPanel(id);
         case 'heart': return onHeart();
         case 'info': return router.push('/track-info' as Href);
+        case 'guests': return router.push('/listen-together' as Href);
         case 'device': return router.push('/devices' as Href);
       }
     }} />;

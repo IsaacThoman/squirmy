@@ -60,11 +60,13 @@ Press **F** for a larger version of the same layout. On wide screens, the title 
 
 Press **Q** for the queue and **L** or **Y** for lyrics in full screen. With centered artwork, either pane appears beside the cover on wide screens. Choosing the other pane replaces the first. Select the active pane again to close it.
 
+To let people in the room add songs, start [Listen together](../server/playback.md#listening-together) and turn on **Show QR code in full screen**. The guests' code sits in the bottom-left corner and moves up out of the way while the controls are showing. It stays off until you turn it on, and starts off again with each new session. Full screen needs a landscape window of at least 1024 × 640 to show it.
+
 Visualizers use WebGL 2 and hold still (with auto-cycle paused) when reduced motion is enabled. You can also [watch while another device plays](../server/playback.md#visualizers-on-other-devices) or open the waveform in a Listen Together remote — MilkDrop synthesizes a phase-coherent stereo waveform from the synced spectrum envelope — and use **Sync offset** in the artwork menu if a Bluetooth speaker or receiver adds extra audio delay.
 
 ## Playlists and custom mixes
 
-Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 1,000 playlists per account). Use **Find in playlist**, **Sort**, **⋯ → Remove duplicates** (optionally **Include other editions**), and **⋯ → Change cover**.
+Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 1,000 playlists per account). Add up to 1,000 songs at a time. If you select more, split the selection into smaller groups. Use **Find in playlist**, **Sort**, **⋯ → Remove duplicates** (optionally **Include other editions**), and **⋯ → Change cover**.
 
 - **Collaborators**: **⋯ → Collaborators** invites server accounts as **Can edit songs** or **Add only** (including on private playlists); songs show who added them.
 - **Folders**: create personal folders via **+ → Playlist folder** or **Library → Playlists → New folder**; deleting a folder returns its playlists to the top level.

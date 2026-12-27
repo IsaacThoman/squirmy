@@ -312,4 +312,15 @@ describe('diffQueue and applyQueueOps', () => {
     expect(applyQueueOps(queue, [{ op: 'splice', list: 'queue', at: 0, remove: 1, insert: [] }], lengths)).toBeNull()
     expect(applyQueueOps(queue, [], lengths)).toEqual(queue)
   })
+
+  it('handles duplicate ids with changed fields in a multi-item splice', () => {
+    const base = splitSession(run(createInitialSession(), { type: 'playTracks', tracks: seeds(4), seed: 1 }, 0)).queue
+    const orig = base.queue[0]!
+    const modified = { ...orig, state: 'failed' as const }
+    // Inserting modified before original (which matches previous) exercises inline-before-ref resolution.
+    const next = { ...base, manual: [modified, orig] }
+    const ops = diffQueue(base, next, QUEUE_OPS_LIMITS)
+    expect(ops).not.toBeNull()
+    expect(applyQueueOps(base, ops!, queueLengths(next))).toEqual(next)
+  })
 })

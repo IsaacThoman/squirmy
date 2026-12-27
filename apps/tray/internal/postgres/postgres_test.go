@@ -170,3 +170,42 @@ func TestStopRunsPGCtlEvenWithCanceledContext(t *testing.T) {
 		t.Fatal("postgres process still alive after Stop")
 	}
 }
+
+func TestExistingClusterNeverGetsAReplacementPassword(t *testing.T) {
+	for _, existing := range []string{"", "short\n"} {
+		dir := t.TempDir()
+		pgdata := filepath.Join(dir, "pgdata")
+		if err := os.Mkdir(pgdata, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pgdata, "PG_VERSION"), []byte("17"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "pg.pass")
+		if existing != "" {
+			if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m := NewManager(pgdata, path, 0, runtime.Bundle{}, nil)
+		if _, err := m.ensurePassword(); err == nil {
+			t.Error("accepted missing or invalid pg.pass")
+		}
+		data, err := os.ReadFile(path)
+		if existing == "" && !errors.Is(err, os.ErrNotExist) || existing != "" && (err != nil || string(data) != existing) {
+			t.Error("pg.pass was replaced")
+		}
+	}
+}
+
+func TestFreshClusterReusesGeneratedPassword(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(filepath.Join(dir, "pgdata"), filepath.Join(dir, "pg.pass"), 0, runtime.Bundle{}, nil)
+	first, err := m.ensurePassword()
+	if err != nil || len(first) < 16 {
+		t.Fatalf("generate: %v", err)
+	}
+	if second, err := m.ensurePassword(); err != nil || first != second {
+		t.Fatalf("reuse: %v", err)
+	}
+}

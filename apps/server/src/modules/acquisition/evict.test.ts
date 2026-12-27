@@ -523,4 +523,76 @@ describe('clearing the provider cache', () => {
     expect(clearedAll.deletedFiles).toBe(1)
     expect(await present([atmosLoose.fileId, atmosSaved.fileId])).toEqual([atmosSaved.fileId])
   })
+
+  it('evicts and clears across batch boundaries (>200 files) while sparing pinned and actively playing tracks', async () => {
+    await db.delete(mediaFiles)
+    await db.delete(likes)
+    await db.delete(playlistItems)
+    await db.delete(playbackSessions)
+    await db.delete(detachedSessions)
+    await db.delete(cachePins)
+
+    const fan = await createUser()
+    const artist = await createArtist({ name: 'Batch Evict Artist' })
+    const album = await createAlbum({
+      title: 'Batch Evict Album',
+      artist,
+      rootId,
+      mbid: crypto.randomUUID(),
+      tracks: Array.from({ length: 225 }, (_, i) => ({ title: `Batch Track ${i + 1}` })),
+    })
+    const batchDir = path.join(rootDir, '_Fetched', 'Batch Evict')
+    await mkdir(batchDir, { recursive: true })
+    const oldBase = Date.now() - 5 * day * 60_000
+    const unpinnedFileIds: string[] = []
+    const pinnedFileIds: string[] = []
+    const rows: (typeof mediaFiles.$inferInsert)[] = []
+
+    for (let i = 0; i < 225; i++) {
+      const track = album.tracks[i]!
+      const fileId = newId()
+      const relPath = `_Fetched/Batch Evict/t_${String(i).padStart(3, '0')}.flac`
+      await writeFile(path.join(rootDir, relPath), 'audio')
+      rows.push({
+        id: fileId, rootId, relPath, size: MB, mtime: new Date(oldBase), addedAt: new Date(oldBase + i * 1000),
+        container: 'flac', codec: 'flac', lossless: true, durationMs: 200_000,
+        recordingId: track.recordingId, albumId: album.albumId, source: 'provider:test', matchStatus: 'matched', probeStage: 2,
+      })
+      if (i >= 220) {
+        pinnedFileIds.push(fileId)
+      } else {
+        unpinnedFileIds.push(fileId)
+      }
+    }
+    await db.insert(mediaFiles).values(rows)
+    // Pin the last 5 tracks (3 liked, 1 queued, 1 actively playing).
+    await db.insert(likes).values(album.tracks.slice(220, 223).map((t) => ({ userId: fan.id, entityType: 'recording' as const, entityId: t.recordingId })))
+    const entry = (trackId: string) => ({ id: newId(), trackId, albumId: null, durationMs: 1000, state: 'ready' })
+    await db.insert(playbackSessions).values({
+      userId: fan.id,
+      state: {
+        state: { current: entry(album.tracks[224]!.recordingId), playing: true },
+        queue: { manual: [], queue: [entry(album.tracks[223]!.recordingId)], autoplayQueue: [] },
+      },
+    })
+
+    // 225 MB against 20 MB quota -> target 18 MB -> must evict exactly 207 oldest unpinned files
+    // (crossing the 200-file batch boundary), leaving 13 newest unpinned + 5 pinned = 18 MB.
+    await updateAcquisitionPolicy({ storageQuotaBytes: 20 * MB, keepSavedMusic: true, cachePinsEnabled: false })
+    try {
+      const evicted = await evictCache()
+      expect(evicted).toEqual({ files: 207, bytes: 207 * MB })
+      expect(await present(unpinnedFileIds.slice(0, 207))).toEqual([])
+      expect(await present(unpinnedFileIds.slice(207))).toHaveLength(13)
+      expect(await present(pinnedFileIds)).toHaveLength(5)
+    } finally {
+      await updateAcquisitionPolicy({ storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false })
+    }
+
+    // clearCache with includePinned clears the remaining 13 unpinned + 4 non-playing pinned,
+    // while still sparing the actively playing track.
+    const cleared = await clearCache({ scope: 'all', includePinned: true })
+    expect(cleared.deletedFiles).toBe(17)
+    expect(await present(pinnedFileIds)).toEqual([pinnedFileIds[4]!])
+  })
 })

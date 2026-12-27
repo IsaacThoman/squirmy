@@ -10,6 +10,7 @@ import { newId } from '../../lib/ids.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate, publish } from '../../realtime/index.js'
 import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
+import { uuidArray } from '../catalog/sql.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
 import { ANALYZE_PRIORITY, TAG_VERSION } from './probe.js'
 import { invalidateSoon, publishProbeProgress, warn } from './progress.js'
@@ -319,12 +320,30 @@ async function requeueUnfinished(rootId: string) {
 export async function purgeMissing(): Promise<number> {
   const { missingFileGraceDays } = await getServerSettings()
   const cutoff = new Date(Date.now() - missingFileGraceDays * 24 * 60 * 60 * 1000)
+  const expired = and(isNotNull(mediaFiles.missingSince), lte(mediaFiles.missingSince, cutoff), eq(mediaFiles.remote, false))
+  // Find candidate ids outside the exclusive catalog lock so the lock is only held for the
+  // primary-key delete and scoped orphan cleanup.
+  const expiredIds = (await db.select({ id: mediaFiles.id }).from(mediaFiles).where(expired)).map((row) => row.id)
+  if (expiredIds.length === 0) return 0
   const purged = await db.transaction(async (tx) => {
     await lockCatalog(tx)
     // Never a holding: `missing_since` on one says the file is at its provider, not lost,
-    // and only the holdings sync removes it.
-    const deleted = await tx.delete(mediaFiles).where(and(isNotNull(mediaFiles.missingSince), lte(mediaFiles.missingSince, cutoff), eq(mediaFiles.remote, false))).returning({ id: mediaFiles.id })
-    if (deleted.length > 0) await removeOrphans(tx)
+    // and only the holdings sync removes it. Re-check `expired` under the lock in case a
+    // file returned before the delete ran.
+    const deleted = await tx.delete(mediaFiles)
+      .where(and(sql`${mediaFiles.id} = any(${uuidArray(expiredIds)})`, expired))
+      .returning({
+        albumId: mediaFiles.albumId,
+        releaseId: mediaFiles.releaseId,
+        recordingId: mediaFiles.recordingId,
+      })
+    if (deleted.length > 0) {
+      await removeOrphans(tx, {
+        albumIds: deleted.map((row) => row.albumId),
+        releaseIds: deleted.map((row) => row.releaseId),
+        recordingIds: deleted.map((row) => row.recordingId),
+      })
+    }
     return deleted.length
   })
   if (purged > 0) invalidateSoon([queryKeys.library(), queryKeys.home()])

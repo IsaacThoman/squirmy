@@ -2,15 +2,23 @@ import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-l
 import userEvent from '@testing-library/user-event'
 import { ApiError, type EngineEvent } from '@squirmy/client-core'
 import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, UNDO_LIMIT } from '@squirmy/contracts/runtime'
-import type { QueueEntry, TrackSummary } from '@squirmy/contracts'
+import type { PlaybackDescriptor, QueueEntry, TrackSummary } from '@squirmy/contracts'
+import { Suspense, useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
+import { CurrentUserContext } from '@/auth/session'
 import { album, allTracks, playlistDetail, track } from '@/fixtures/catalog'
 import { currentUser, userSettings } from '@/fixtures/server'
 import { AUDIO_STORAGE_KEY, BYPASS_EQUALIZER_CURVE, readOutputKey, reloadAudioSettings, setEqualizerPreview, setOutputEqualizer } from '@/player/audio-settings'
 import { EngineContext } from '@/player/engine/engine-context'
 import { DEFAULT_EQUALIZER, type EqualizerCurve } from '@/player/engine/equalizer'
 import type { BrowserEngine } from '@/player/engine/types'
+import { LibraryProvider } from '@/player/LibraryProvider'
+import { OnDemandProvider } from '@/player/OnDemandProvider'
+import { usePlayer, type Player } from '@/player/player-context'
+import { PlayerProvider } from '@/player/PlayerProvider'
+import { RealtimeProvider } from '@/realtime/RealtimeProvider'
+import { claimTabDevice } from '@/lib/device'
 import { endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { TRACK_ROW_HEIGHT } from '@/lib/density'
 import { dataTransfer } from '@/test/data-transfer'
@@ -811,5 +819,141 @@ describe('playing a long list', () => {
     expect(await within(player).findByText(/^Couldn’t load the whole list\./)).toBeInTheDocument()
     expect(within(player).getByText(/Playing the songs loaded so far\./)).toBeInTheDocument()
     await waitFor(() => expect([socket.session.current, ...socket.session.queue].filter(Boolean).map(entry => entry!.trackId)).toEqual(liked.slice(0, 2).map(track => track.id)))
+  })
+})
+
+describe('volume throttling and stable hydrated queues', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('coalesces rapid setVolume drags over the network while updating local engine gain immediately, and preserves unchanged queue/volume references', async () => {
+    await claimTabDevice()
+    const { services, socket, api } = fakeServices()
+    const descriptor: PlaybackDescriptor = {
+      trackId: blueHour.discs[0]!.tracks[0]!.id,
+      albumId: blueHour.id,
+      fileId: '00000000-0000-7000-8000-000000000101',
+      url: '/api/v1/stream/test',
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      profile: 'original',
+      transcoded: false,
+      mime: 'audio/flac',
+      codec: 'flac',
+      lossless: true,
+      bitrate: 900_000,
+      sampleRate: 44_100,
+      bitDepth: 16,
+      durationMs: 210_000,
+      bytes: 20_000_000,
+      normalization: { trackGainDb: -6, trackPeak: 0.9, albumGainDb: -6, albumPeak: 0.9 },
+      source: { codec: 'flac', lossless: true, bitrate: 900_000, sampleRate: 44_100, bitDepth: 16, channels: 2, bytes: 20_000_000, versionId: null },
+      transcodeReason: null,
+      timing: null,
+    }
+    ;(api.streaming.playback as unknown as { mockResolvedValue: (value: PlaybackDescriptor) => void }).mockResolvedValue(descriptor)
+    const gains: number[] = []
+    const fakeEngine: BrowserEngine = {
+      limiter: false,
+      canBoost: false,
+      load: vi.fn(req => { gains.push(req.gain) }),
+      preload: vi.fn(),
+      play: vi.fn(),
+      pause: vi.fn(),
+      seek: vi.fn(),
+      stop: vi.fn(),
+      setGain: vi.fn(gain => { gains.push(gain) }),
+      setEqualizer: vi.fn(),
+      setOutputDevice: vi.fn(async () => {}),
+      warm: vi.fn(async () => true),
+      unlock: vi.fn(),
+      isBlocked: () => false,
+      getStatus: () => ({ state: 'idle', entryId: null, positionMs: 0 }),
+      playbackQuery: () => ({}),
+      subscribe: () => () => {},
+      dispose: vi.fn(),
+    }
+    let playerRef!: Player
+    function Capture() {
+      const player = usePlayer()
+      useEffect(() => { playerRef = player })
+      return null
+    }
+
+    renderWithApp(
+      <EngineContext value={{ engine: fakeEngine, replace: vi.fn() }}>
+        <CurrentUserContext value={currentUser}>
+          <RealtimeProvider>
+            <OnDemandProvider>
+              <LibraryProvider>
+                <Suspense fallback={null}>
+                  <PlayerProvider>
+                    <Capture />
+                  </PlayerProvider>
+                </Suspense>
+              </LibraryProvider>
+            </OnDemandProvider>
+          </RealtimeProvider>
+        </CurrentUserContext>
+      </EngineContext>,
+      '/',
+      services,
+    )
+    await waitFor(() => expect(playerRef).toBeDefined())
+    act(() => playerRef.controls.playTracks(blueHour.discs[0]!.tracks, 0, { type: 'album', id: blueHour.id, title: blueHour.title }))
+    await waitFor(() => expect(socket.session.current).not.toBeNull())
+    await waitFor(() => expect(gains.length).toBeGreaterThan(0))
+
+    // Unrelated track patch preserves all unaffected hydrated queue array references.
+    const before = {
+      manual: playerRef.state.manual,
+      history: playerRef.state.history,
+      previous: playerRef.state.previous,
+      autoplayQueue: playerRef.state.autoplayQueue,
+      volumes: playerRef.state.volumes,
+    }
+    act(() => {
+      socket.serverEmit('changes', {
+        changes: [{ kind: 'patch', entity: 'track', id: blueHour.discs[0]!.tracks[1]!.id, fields: { liked: !blueHour.discs[0]!.tracks[1]!.liked } }],
+      })
+    })
+    expect(playerRef.state.manual).toBe(before.manual)
+    expect(playerRef.state.history).toBe(before.history)
+    expect(playerRef.state.previous).toBe(before.previous)
+    expect(playerRef.state.autoplayQueue).toBe(before.autoplayQueue)
+    expect(playerRef.state.volumes).toBe(before.volumes)
+
+    // Rapid 10-step volume drag coalesces socket commands while updating local engine gain on intermediate steps.
+    const baselineGain = gains.at(-1)!
+    expect(baselineGain).toBeLessThan(0.7) // -6 dB normalization applied
+    const cmdStart = socket.commands.length
+    const gainStart = gains.length
+    await act(async () => {
+      for (let step = 1; step <= 10; step += 1) playerRef.controls.setVolume(step / 10)
+      await Promise.resolve()
+    })
+    // Leading edge dispatched immediately; intermediate steps previewed locally with normalization preserved.
+    const immediateCmds = socket.commands.slice(cmdStart).filter(c => c.type === 'setVolume')
+    expect(immediateCmds).toHaveLength(1)
+    expect(immediateCmds[0]).toMatchObject({ type: 'setVolume', value: 0.1 })
+    expect(gains.length - gainStart).toBeGreaterThanOrEqual(9)
+    expect(gains.at(-1)!).toBeCloseTo(baselineGain, 3)
+
+    // Trailing timer flushes the final target value (1.0).
+    await waitFor(() => {
+      const sent = socket.commands.slice(cmdStart).filter(c => c.type === 'setVolume')
+      expect(sent.at(-1)).toMatchObject({ type: 'setVolume', value: 1 })
+    })
+    const totalCmds = socket.commands.slice(cmdStart).filter(c => c.type === 'setVolume')
+    expect(totalCmds).toHaveLength(2)
+
+    // Mute (0) always dispatches immediately even inside the throttle window.
+    const beforeMute = socket.commands.length
+    await act(async () => {
+      playerRef.controls.setVolume(0)
+      await Promise.resolve()
+    })
+    expect(socket.commands.slice(beforeMute).filter(c => c.type === 'setVolume')).toHaveLength(1)
+    expect(socket.commands.at(-1)).toMatchObject({ type: 'setVolume', value: 0 })
   })
 })

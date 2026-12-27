@@ -366,7 +366,10 @@ final class TileRowCell: UICollectionViewCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    layoutAttributes
+    guard let browse = content?.browse else { return layoutAttributes }
+    let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+    attributes.size.height = BrowseMetrics.gridRowHeight(browse, category: category)
+    return attributes
   }
 }
 
@@ -505,7 +508,13 @@ final class CollectionRowCell: UICollectionViewCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    layoutAttributes
+    let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+    if let browse = content?.browse, let row = browse.row {
+      attributes.size.height = BrowseMetrics.rowHeight(row, size: CGFloat(browse.size ?? 50), width: attributes.size.width, category: category)
+    } else {
+      attributes.size.height = BrowseMetrics.defaultCollectionRowHeight(size: size > 0 ? size : 50, category: category)
+    }
+    return attributes
   }
 }
 
@@ -659,7 +668,10 @@ final class BrowseTitleCell: UICollectionViewCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    layoutAttributes
+    guard let browse = content?.browse else { return layoutAttributes }
+    let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+    attributes.size.height = BrowseMetrics.sectionHeight(browse, width: attributes.size.width, category: category)
+    return attributes
   }
 }
 
@@ -848,13 +860,17 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    layoutAttributes
+    guard let browse = content?.browse else { return layoutAttributes }
+    let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+    attributes.size.height = BrowseMetrics.railHeight(browse, width: attributes.size.width, category: category)
+    return attributes
   }
 }
 /** A line of text under the row before it, two lines at most: what in a song a search matched. */
 final class BrowseNoteCell: UICollectionViewCell {
   private(set) var itemId = ""
   private(set) var content: ItemContent?
+  private var category = UIContentSizeCategory.large
   private let label = UILabel()
 
   override init(frame: CGRect) {
@@ -869,6 +885,7 @@ final class BrowseNoteCell: UICollectionViewCell {
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     itemId = id
     self.content = content
+    self.category = category
     label.font = BrowseMetrics.noteFont(category)
     label.textColor = colors.muted
     label.text = content?.browse?.detail
@@ -883,7 +900,10 @@ final class BrowseNoteCell: UICollectionViewCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    layoutAttributes
+    guard let browse = content?.browse else { return layoutAttributes }
+    let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+    attributes.size.height = BrowseMetrics.noteHeight(browse, width: attributes.size.width, category: category)
+    return attributes
   }
 }
 #endif

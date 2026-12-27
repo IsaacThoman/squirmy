@@ -239,4 +239,44 @@ describe('BrowseItemCache', () => {
     expect(tiles2[0]).toBe(tiles1[0]);
     expect(tiles2[1]).toBe(tiles1[1]);
   });
+
+  it('windows grid and list sections to near rows while preserving all section ids and deduplicating incrementally', () => {
+    const cache = new BrowseItemCache();
+    const page1 = Array.from({ length: 300 }, (_, i) => make(`a${i}`));
+    const tile = (scope: string) => (item: Collection) => cache.tile(scope, item, { size: 50, radius: 6, source, menu: true, plain: true });
+
+    cache.begin();
+    const list1 = cache.windowedRowsSection('rows:all', [...page1, page1[0]!], { size: 50, inset: 22, tile: tile('rows:all') });
+    cache.finish();
+    expect(list1.sections[0]!.items).toHaveLength(300);
+    expect(Object.keys(list1.items)).toHaveLength(100);
+    expect(list1.items['rows:all:a0']).toBeDefined();
+    expect(list1.items['rows:all:a200']).toBeUndefined();
+
+    // Scrolling updates the materialized window and appends a new page incrementally.
+    const page2 = [...page1, ...Array.from({ length: 50 }, (_, i) => make(`a${300 + i}`))];
+    cache.begin();
+    const list2 = cache.windowedRowsSection('rows:all', page2, { size: 50, inset: 22, range: [250, 274], tile: tile('rows:all') });
+    cache.finish();
+    expect(list2.sections[0]!.items).toHaveLength(350);
+    expect(list2.items['rows:all:a0']).toBeUndefined();
+    expect(list2.items['rows:all:a250']).toBeDefined();
+    expect(list2.items['rows:all:a349']).toBeDefined();
+
+    // Grid mode: 300 items in 3 columns = 100 rows; initial window materializes ~34 rows (~102 tiles).
+    cache.begin();
+    const grid1 = cache.windowedGridSection('grid:all', page1, { columns: 3, size: 112, inset: 22, tile: tile('grid:all') });
+    cache.finish();
+    expect(grid1.sections[0]!.items).toHaveLength(100);
+    expect(Object.keys(grid1.items).length).toBeLessThanOrEqual(40);
+    expect(grid1.items['grid:all:0']).toBeDefined();
+    expect(grid1.items['grid:all:99']).toBeUndefined();
+
+    // Re-running with the same item count reuses both the id array and materialized rows.
+    cache.begin();
+    const grid2 = cache.windowedGridSection('grid:all', page1, { columns: 3, size: 112, inset: 22, tile: tile('grid:all') });
+    cache.finish();
+    expect(grid2.sections[0]!.items).toBe(grid1.sections[0]!.items);
+    expect(grid2.items['grid:all:0']).toBe(grid1.items['grid:all:0']);
+  });
 });

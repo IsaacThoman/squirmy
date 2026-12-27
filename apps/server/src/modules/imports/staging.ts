@@ -37,7 +37,7 @@ export type WriteCheck = {
  * Streams into a new file, failing with {@link TooLargeError} once more than `limit` bytes
  * arrive, or with whatever `periodic.check` throws. The file is created exclusively (`wx`),
  * so an existing file or symbolic link at `file` is never written through. Returns the bytes
- * written; on failure the file is removed.
+ * written; on failure only a file created by this call is removed.
  */
 export async function writeLimited(source: Readable, file: string, limit: number, periodic?: WriteCheck): Promise<number> {
   let bytes = 0
@@ -51,11 +51,14 @@ export async function writeLimited(source: Readable, file: string, limit: number
       periodic.check(bytes).then(() => callback(null, chunk), callback)
     },
   })
+  const output = createWriteStream(file, { flags: 'wx' })
+  let created = false
+  output.once('open', () => { created = true })
   try {
-    await pipeline(source, counter, createWriteStream(file, { flags: 'wx' }))
+    await pipeline(source, counter, output)
     return bytes
   } catch (error) {
-    await rm(file, { force: true })
+    if (created) await rm(file, { force: true })
     throw error
   }
 }

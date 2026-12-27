@@ -1,5 +1,5 @@
 import type { SquirmySocket } from '@squirmy/client-core/socket';
-import { queryKeys } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';

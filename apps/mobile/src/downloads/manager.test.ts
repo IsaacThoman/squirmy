@@ -1185,6 +1185,48 @@ describe('DownloadManager sync', () => {
     await syncing;
     expect(putSpy).not.toHaveBeenCalled();
   });
+
+  it('batches unchanged checkFiles metadata updates without bumping stateVersion or overwriting concurrent edits', async () => {
+    const songs = [track(1), track(2), track(3)];
+    const { manager, source, index, settle } = await downloaded(songs);
+    source.collections.set(id(500), { tracks: songs, playlist: playlist(songs) });
+    // First sync aligns the playlist snapshot with the server so the next sync has unchanged collection content.
+    await manager.sync();
+    await settle();
+
+    // Advance clock past 24h so all 3 files are due for checkFiles().
+    vi.setSystemTime(Date.now() + 25 * 3600_000);
+    const stateBefore = manager.getStateVersion();
+    const stateListener = vi.fn();
+    const markListener = vi.fn();
+    const stopState = manager.subscribeState(stateListener);
+    const stopMarks = manager.subscribeMarks(markListener);
+    const putDownloadsSpy = vi.spyOn(index, 'putDownloads');
+    const putCollectionSpy = vi.spyOn(index, 'putCollection');
+
+    // Block track 1 mid-check after its describe() settles to ensure buffered metadata flush does not overwrite it.
+    const realDescribe = source.describe.getMockImplementation()!;
+    source.describe.mockImplementation(async (trackId, alb, quality) => {
+      const result = await realDescribe(trackId, alb, quality);
+      if (trackId === id(3)) manager.setBlocked(id(1), true);
+      return result;
+    });
+
+    await manager.sync();
+    await settle();
+
+    // Unchanged collection skipped redundant putCollection write; checkFiles flushed tracks 2 and 3 in 1 batch.
+    expect(putCollectionSpy).not.toHaveBeenCalled();
+    expect(manager.getStateVersion()).toBe(stateBefore + 1);
+    expect(stateListener).toHaveBeenCalledTimes(1);
+    expect(markListener).not.toHaveBeenCalled();
+    expect(putDownloadsSpy).toHaveBeenCalledTimes(2);
+    expect(putDownloadsSpy.mock.calls[1]![0].map(row => row.trackId).sort()).toEqual([id(2), id(3)].sort());
+    expect(index.row(id(1))?.track.blocked).toBe(true);
+    expect(index.row(id(2))?.checkedAt).toBe(Date.now());
+    stopState();
+    stopMarks();
+  });
 });
 
 describe('DownloadManager lyrics', () => {

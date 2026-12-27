@@ -113,31 +113,55 @@ const likedTracksKey = [...queryKeys.likes(), 'track'];
  * or the server's collection for a user who includes it), so `inLibrary` waits for the server's patch then
  * (`heartFields`). A refusal passes the `fields` that put the item back as it was.
  */
-function patchLike(queryClient: QueryClient, tracks: TrackStore, type: LikeEntityType, id: string, liked: boolean, fields = heartFields(type, liked)) {
-  const plan = planChanges([{ kind: 'patch', entity: type, id, fields }]);
+type LikePatchEntry = {
+  type: LikeEntityType;
+  id: string;
+  liked: boolean;
+  fields: Record<string, unknown>;
+};
+
+/**
+ * Shows one or more hearts everywhere at once in a single `ChangePlan` pass (`applyChanges`),
+ * so flushing a backlog of offline hearts updates the query cache, track store, library store
+ * and Liked Songs once instead of once per heart.
+ */
+function patchLikes(queryClient: QueryClient, tracks: TrackStore, entries: readonly LikePatchEntry[]) {
+  if (!entries.length) return;
+  const plan = planChanges(entries.map(({ type, id, fields }) => ({ kind: 'patch' as const, entity: type, id, fields })));
   applyChanges(queryClient, plan, { own: true });
   tracks.patch(plan.patches);
-  if (type !== 'track') return;
   const list = queryClient.getQueryState<InfiniteData<Page<TrackSummary>>>(likedTracksKey);
   if (!list?.data) return;
-  let track: TrackSummary | undefined;
-  if (liked) {
-    // A confirmation usually finds the optimistic addition at the top.
-    // withLikedTrack checks the rest of the list before inserting.
-    if (list.data.pages[0]?.items[0]?.id === id) return;
-    for (const answer of cachedAnswers(queryClient)) {
-      track = findTrack(answer, id);
-      if (track) break;
+  let current = list.data;
+  let invalidated = false;
+  for (const { type, id, liked } of entries) {
+    if (type !== 'track') continue;
+    let track: TrackSummary | undefined;
+    if (liked) {
+      // A confirmation usually finds the optimistic addition at the top.
+      // withLikedTrack checks the rest of the list before inserting.
+      if (current.pages[0]?.items[0]?.id === id) continue;
+      for (const answer of cachedAnswers(queryClient)) {
+        track = findTrack(answer, id);
+        if (track) break;
+      }
+      // An optimistic removal may just have taken the only query copy out of Liked Songs.
+      track ??= tracks.recording(id);
+      if (!track) {
+        if (!invalidated) {
+          invalidated = true;
+          void queryClient.invalidateQueries({ queryKey: likedTracksKey, refetchType: 'none' });
+        }
+        continue;
+      }
     }
-    // An optimistic removal may just have taken the only query copy out of Liked Songs.
-    track ??= tracks.recording(id);
-    if (!track) {
-      void queryClient.invalidateQueries({ queryKey: likedTracksKey, refetchType: 'none' });
-      return;
-    }
+    current = withLikedTrack(current, id, track ?? null);
   }
-  const next = withLikedTrack(list.data, id, track ?? null);
-  if (next !== list.data) queryClient.setQueryData(likedTracksKey, next, { updatedAt: list.dataUpdatedAt });
+  if (current !== list.data) queryClient.setQueryData(likedTracksKey, current, { updatedAt: list.dataUpdatedAt });
+}
+
+function patchLike(queryClient: QueryClient, tracks: TrackStore, type: LikeEntityType, id: string, liked: boolean, fields = heartFields(type, liked)) {
+  patchLikes(queryClient, tracks, [{ type, id, liked, fields }]);
 }
 
 /**
@@ -232,28 +256,34 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     clearTimeout(retry.current.timer);
     void queue.flush().then(({ applied, refused }) => {
       if (activeQueue.current !== queue) return;
+      const pendingKeys = queue.pending.length ? new Set(queue.pending.map(item => `${item.type}:${item.id}`)) : null;
+      const isPending = (like: QueuedLike) => Boolean(pendingKeys?.has(`${like.type}:${like.id}`));
+      const ratingFavorites = Boolean(activeApi.current?.external?.ratingFavorites);
+
       // The server has these now, and every cached copy (query cache, library store and track store)
-      // is patched before dropping the local override, so readers never snap back while the socket
-      // echo is still batched or in flight.
-      for (const like of applied) {
-        if (queue.pending.some(item => item.type === like.type && item.id === like.id)) continue;
-        patchLike(queryClient, tracks, like.type, like.id, like.liked);
-        if (like.type === 'track' && activeApi.current?.external?.ratingFavorites) {
-          const plan = planChanges([{ kind: 'patch', entity: 'track', id: like.id, fields: { rating: like.liked ? 5 : null } }]);
-          tracks.patch(plan.patches);
-          applyChanges(queryClient, plan, { own: true });
-        }
-        remember(`${like.type}:${like.id}`, undefined);
+      // is patched in one batch before dropping the local overrides, so readers never snap back
+      // while the socket echoes are still batched or in flight.
+      const settledApplied = applied.filter(like => !isPending(like));
+      const settledRefused = refused.filter(like => !isPending(like));
+      const batch: LikePatchEntry[] = [];
+      for (const like of settledApplied) {
+        const base = heartFields(like.type, like.liked);
+        const fields = like.type === 'track' && ratingFavorites ? { ...base, rating: like.liked ? 5 : null } : base;
+        batch.push({ type: like.type, id: like.id, liked: like.liked, fields });
       }
-      const rollBack = (like: QueuedLike) => {
-        if (queue.pending.some(item => item.type === like.type && item.id === like.id)) return;
-        patchLike(queryClient, tracks, like.type, like.id, !like.liked, heartRollback(like.type, like.liked, like.inLibrary));
+      for (const like of settledRefused) {
+        batch.push({ type: like.type, id: like.id, liked: !like.liked, fields: heartRollback(like.type, like.liked, like.inLibrary) });
+      }
+      if (batch.length) patchLikes(queryClient, tracks, batch);
+      for (const like of settledApplied) remember(`${like.type}:${like.id}`, undefined);
+      const notifyRefusal = (like: QueuedLike) => {
         remember(`${like.type}:${like.id}`, undefined);
         // The heart shows it, and a tap on it sends the same change again.
         failLike(`${like.type}:${like.id}`, like.liked);
         announce(heartFailure(like.liked, like.title));
       };
-      refused.forEach(rollBack);
+      settledRefused.forEach(notifyRefusal);
+
       // Offline, the reconnect sends what is left, however long that takes: hearts made on
       // a plane wait for the ground. Online, the server could not be reached, so try again a
       // few times, then give up and say so rather than show a heart that never saved.
@@ -265,7 +295,13 @@ export function LibraryProvider({ children }: PropsWithChildren) {
       clearTimeout(retry.current.timer);
       if (delay === null) {
         retry.current.failedTries = 0;
-        queue.giveUp().forEach(rollBack);
+        const dropped = queue.giveUp();
+        if (dropped.length) {
+          patchLikes(queryClient, tracks, dropped.map(like => ({
+            type: like.type, id: like.id, liked: !like.liked, fields: heartRollback(like.type, like.liked, like.inLibrary),
+          })));
+          dropped.forEach(notifyRefusal);
+        }
       } else {
         retry.current.timer = setTimeout(flush, delay);
       }

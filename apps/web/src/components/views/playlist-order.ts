@@ -32,6 +32,60 @@ type Index = {
 
 // Edits and reorders replace the items array. Discard its keys when the playlist leaves the cache.
 const indexes = new WeakMap<readonly PlaylistItem[], Index>()
+// Weak references to recently indexed arrays let non-ordering patches (likes, ratings, availability)
+// reuse computed sort orders and search text without retaining evicted playlists.
+const recent: WeakRef<readonly PlaylistItem[]>[] = []
+const MAX_RECENT = 8
+
+function sameOrderInputs(a: readonly PlaylistItem[], b: readonly PlaylistItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!
+    const right = b[i]!
+    if (left === right) continue
+    if (
+      left.itemId !== right.itemId
+      || left.addedAt !== right.addedAt
+      || left.track.id !== right.track.id
+      || left.track.title !== right.track.title
+      || left.track.artistCredit !== right.track.artistCredit
+      || (left.track.album?.title ?? '') !== (right.track.album?.title ?? '')
+      || left.track.durationMs !== right.track.durationMs
+      || (left.track.disc ?? 0) !== (right.track.disc ?? 0)
+      || (left.track.position ?? 0) !== (right.track.position ?? 0)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function findReusableIndex(items: readonly PlaylistItem[]): Index | null {
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const candidate = recent[i]!.deref()
+    if (!candidate) {
+      recent.splice(i, 1)
+      continue
+    }
+    const existing = indexes.get(candidate)
+    if (!existing || existing.length !== candidate.length) {
+      recent.splice(i, 1)
+      continue
+    }
+    if (sameOrderInputs(items, candidate)) {
+      recent.splice(i, 1)
+      recent.push(new WeakRef(items))
+      indexes.set(items, existing)
+      return existing
+    }
+  }
+  return null
+}
+
+function rememberItems(items: readonly PlaylistItem[]): void {
+  recent.push(new WeakRef(items))
+  if (recent.length > MAX_RECENT) recent.shift()
+}
 
 function orderBy(items: readonly PlaylistItem[], sort: PlaylistSort): number[] {
   const order = items.map((_, i) => i)
@@ -60,8 +114,12 @@ function orderBy(items: readonly PlaylistItem[], sort: PlaylistSort): number[] {
 export function playlistOrder(items: readonly PlaylistItem[], query: string, sort: PlaylistSort): number[] {
   let index = indexes.get(items)
   if (!index || index.length !== items.length) {
-    index = { length: items.length, orders: {} }
-    indexes.set(items, index)
+    index = findReusableIndex(items) ?? undefined
+    if (!index) {
+      index = { length: items.length, orders: {} }
+      indexes.set(items, index)
+      rememberItems(items)
+    }
   }
   const order = index.orders[sort] ??= orderBy(items, sort)
   const key = playlistQueryKey(query)

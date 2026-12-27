@@ -4,9 +4,9 @@ import type {
   AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixSeed,
   MixSnapshotRequest, MixSummary, Page, SearchFacets, SearchKind, TrackSummary, UpdateCustomMixRequest, UploaderFilter,
 } from '@squirmy/contracts'
-import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient } from '@tanstack/react-query'
+import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
 import { useFollowPending } from './follow-pending'
 import { useApi } from './services'
@@ -37,9 +37,66 @@ async function everything<T>(load: (cursor: string | undefined) => Promise<Page<
   do {
     const page = await load(cursor)
     items.push(...page.items)
-    cursor = page.nextCursor ?? undefined
+    const next = page.nextCursor ?? undefined
+    if (!next || next === cursor) break
+    cursor = next
   } while (cursor)
   return { items, nextCursor: null }
+}
+
+export function isInfiniteData(data: unknown): data is InfiniteData<Page<unknown>, unknown> {
+  return Boolean(
+    data && typeof data === 'object'
+    && 'pages' in data && Array.isArray((data as { pages: unknown }).pages)
+    && 'pageParams' in data && Array.isArray((data as { pageParams: unknown }).pageParams),
+  )
+}
+
+/**
+ * Trims multi-page infinite queries down to `maxPages` before an invalidation refetch so
+ * heart clicks and socket reconnects refresh only the head page instead of walking 50-100 cursors.
+ */
+export function trimInfiniteQueries(
+  queryClient: QueryClient,
+  filters?: QueryFilters,
+  maxPages = 1,
+): void {
+  for (const query of queryClient.getQueryCache().findAll(filters)) {
+    const data = query.state.data
+    if (!isInfiniteData(data) || data.pages.length <= maxPages) continue
+    if (query.state.fetchStatus === 'fetching') continue
+    query.setState({
+      data: {
+        pages: data.pages.slice(0, maxPages),
+        pageParams: data.pageParams.slice(0, maxPages),
+      },
+    })
+  }
+}
+
+const guardedClients = new WeakSet<QueryClient>()
+
+/** Ensures any invalidation of a multi-page infinite query trims cached pages to page 1 before refetching. */
+export function installInfiniteTrimGuard(queryClient: QueryClient): void {
+  if (guardedClients.has(queryClient)) return
+  guardedClients.add(queryClient)
+  queryClient.getQueryCache().subscribe(event => {
+    if (event.type !== 'updated' || event.action.type !== 'invalidate') return
+    const data = event.query.state.data
+    if (!isInfiniteData(data) || data.pages.length <= 1) return
+    if (event.query.state.fetchStatus === 'fetching') return
+    event.query.setState({
+      data: {
+        pages: data.pages.slice(0, 1),
+        pageParams: data.pageParams.slice(0, 1),
+      },
+    })
+  })
+}
+
+function useInfiniteTrimGuard() {
+  const queryClient = useQueryClient()
+  useEffect(() => installInfiniteTrimGuard(queryClient), [queryClient])
 }
 
 /** Imports: their list, each one, and the upload options. `import.updated` refreshes them all. */
@@ -120,7 +177,7 @@ export function useDiscoverMixes(enabled = true) {
 /** The user's own custom mixes, newest first. */
 export function useCustomMixes(enabled = true) {
   const api = useApi()
-  return useQuery({ queryKey: queryKeys.customMixes(), queryFn: () => everything(() => api.radio.mixes()), enabled })
+  return useQuery({ queryKey: queryKeys.customMixes(), queryFn: () => api.radio.mixes(), enabled })
 }
 
 /** Past refreshes of a custom mix, newest first, to restore one. */
@@ -279,6 +336,7 @@ export function useArtistSongs(id: string, kind: ArtistSongKind, enabled = true)
 
 /** One section of an artist page, a page at a time as it scrolls ("See all"). */
 export function useArtistReleases(id: string, section: ArtistSectionKey, enabled = true) {
+  useInfiniteTrimGuard()
   const api = useApi()
   return useInfiniteQuery({
     queryKey: queryKeys.artistReleases(id, section),
@@ -375,6 +433,7 @@ export const libraryListQuery = <K extends LibraryKind>(api: ApiClient, kind: K,
  * combined Library loads only the lists its filter shows (`enabled`).
  */
 export function useLibraryList<K extends LibraryKind>(kind: K, filter: LibraryFilter, enabled = true) {
+  useInfiniteTrimGuard()
   return useInfiniteQuery({ ...libraryListQuery(useApi(), kind, filter), placeholderData: keepPreviousData, enabled })
 }
 
@@ -384,6 +443,7 @@ const collectionKeys = { albums: queryKeys.collectionAlbums, artists: queryKeys.
 
 /** One of the server's lists, a page at a time: the library's lists over all of the server's music (Home's See all). */
 export function useCollectionList<K extends CollectionKind>(kind: K, filter: LibraryFilter, enabled = true) {
+  useInfiniteTrimGuard()
   const api = useApi()
   const fetchers = { albums: api.catalog.collectionAlbums, artists: api.catalog.collectionArtists, tracks: api.catalog.collectionTracks }
   const sort = filter.sort === 'played' ? 'recent' : filter.sort
@@ -407,6 +467,7 @@ const uploadsKey = (scope: UploadsScope) => (scope.admin ? [...queryKeys.adminUp
 
 /** Uploads by album, newest first, a page at a time. */
 export function useUploads(scope: UploadsScope) {
+  useInfiniteTrimGuard()
   const api = useApi()
   return useInfiniteQuery({
     queryKey: uploadsKey(scope),
@@ -448,14 +509,113 @@ export function useLibraryMatches(text: string, genre?: string, serverKind?: Sea
   return { ...query, pending: typed !== q || query.isFetching, stale: typed !== q || query.isPlaceholderData }
 }
 
+export const likedTracksKey = [...queryKeys.likes(), 'track'] as const
+
+export const likedTracksQuery = (api: ApiClient) => infiniteQueryOptions({
+  queryKey: likedTracksKey,
+  queryFn: ({ pageParam }) => api.userdata.likes('track', { cursor: pageParam, limit: 100 }),
+  initialPageParam: undefined as string | undefined,
+  getNextPageParam: page => page.nextCursor ?? undefined,
+})
+
 export function useLikedTracks() {
+  useInfiniteTrimGuard()
+  return useInfiniteQuery(likedTracksQuery(useApi()))
+}
+
+export type LikedSummary = { count: number; hasMore: boolean }
+
+/**
+ * Lightweight sidebar view of Liked Songs without keeping an unbounded infinite query observer
+ * permanently active across every route. Reads the cached first page when present, prefetches
+ * page 1 once when no screen is already loading it, and skips off-screen refetches once the
+ * badge already shows `100+`.
+ */
+export function useLikedSummary(): LikedSummary | null {
   const api = useApi()
-  return useInfiniteQuery({
-    queryKey: [...queryKeys.likes(), 'track'],
-    queryFn: ({ pageParam }) => api.userdata.likes('track', { cursor: pageParam, limit: 100 }),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: page => page.nextCursor ?? undefined,
-  })
+  const queryClient = useQueryClient()
+  const snapshotRef = useRef<{ data: unknown; summary: LikedSummary | null }>({ data: undefined, summary: null })
+
+  const subscribe = useCallback((notify: () => void) => (
+    queryClient.getQueryCache().subscribe(event => {
+      const key = event.query.queryKey
+      if (key.length !== 2 || key[0] !== likedTracksKey[0] || key[1] !== likedTracksKey[1]) return
+      if (event.type === 'updated' && event.action.type === 'invalidate' && !event.query.isActive()) {
+        const data = event.query.state.data
+        // Only refresh off-screen when an exact count (< 100) could visibly change; "100+" needs 0 requests.
+        if (isInfiniteData(data) && !data.pages.at(-1)?.nextCursor) {
+          void queryClient.prefetchInfiniteQuery({ ...likedTracksQuery(api), staleTime: 0 })
+        }
+        return
+      }
+      // Only notify when cached data actually changes; ignore render-time observer/add events.
+      if (event.type === 'removed' || (event.type === 'updated' && (event.action.type === 'success' || event.action.type === 'setState'))) {
+        notify()
+      }
+    })
+  ), [api, queryClient])
+
+  const getSnapshot = useCallback((): LikedSummary | null => {
+    const data = queryClient.getQueryData<InfiniteData<Page<TrackSummary>>>(likedTracksKey)
+    if (data === snapshotRef.current.data) return snapshotRef.current.summary
+    const summary: LikedSummary | null = data
+      ? { count: itemsOf(data).length, hasMore: Boolean(data.pages.at(-1)?.nextCursor) }
+      : null
+    snapshotRef.current = { data, summary }
+    return summary
+  }, [queryClient])
+
+  useEffect(() => {
+    installInfiniteTrimGuard(queryClient)
+    const existing = queryClient.getQueryCache().find({ queryKey: likedTracksKey, exact: true })
+    if (!existing || (existing.state.data === undefined && existing.state.fetchStatus !== 'fetching')) {
+      void queryClient.prefetchInfiniteQuery(likedTracksQuery(api))
+    }
+  }, [api, queryClient])
+
+  return useSyncExternalStore(subscribe, getSnapshot)
+}
+
+/**
+ * Loads up to `limit` Liked Songs for sidebar playback without storing 50+ pages in the query
+ * cache while off the Liked Songs page. Reuses page 1 when fresh and follows cursors directly.
+ */
+export async function loadLikedTracks(
+  queryClient: QueryClient,
+  api: ApiClient,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<{ items: TrackSummary[]; complete: boolean }> {
+  const state = queryClient.getQueryState<InfiniteData<Page<TrackSummary>>>(likedTracksKey)
+  let pages: Page<TrackSummary>[]
+  if (state?.data && !state.isInvalidated && state.data.pages.length > 0) {
+    pages = state.data.pages
+  } else {
+    try {
+      const loaded = await queryClient.fetchInfiniteQuery(likedTracksQuery(api))
+      pages = loaded.pages
+    } catch {
+      return { items: [], complete: false }
+    }
+  }
+  const items = pages.flatMap(page => page.items)
+  let cursor = pages.at(-1)?.nextCursor ?? undefined
+  while (cursor && items.length < limit) {
+    if (signal?.aborted) return { items: [], complete: false }
+    try {
+      const next = await api.userdata.likes('track', { cursor, limit: 100 })
+      items.push(...next.items)
+      const nextCursor = next.nextCursor ?? undefined
+      if (!nextCursor || nextCursor === cursor) {
+        cursor = undefined
+        break
+      }
+      cursor = nextCursor
+    } catch {
+      return { items: items.slice(0, limit), complete: false }
+    }
+  }
+  return { items: items.slice(0, limit), complete: true }
 }
 
 export type PagedResult<T> = InfiniteQueryObserverResult<InfiniteData<Page<T>>>

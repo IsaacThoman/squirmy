@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   unauthorized: [] as Array<() => void>,
   loginExternal: vi.fn(),
   login: vi.fn(),
+  createValidated: vi.fn(),
+  createUnvalidated: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
   initial: null as { server: Server | null; token: string | null; user: typeof userA | null } | null,
@@ -60,10 +62,8 @@ vi.mock('../data/cache', () => ({
   removeCache: vi.fn(),
   saveCache: () => ({ flush: vi.fn(), stop: vi.fn() }),
 }));
-vi.mock('@squirmy/client-core', async original => ({
-  ...await original<typeof import('@squirmy/client-core')>(),
-  loginExternal: mocks.loginExternal,
-  createApiClient: ({ onUnauthorized }: { onUnauthorized?: () => void }) => {
+vi.mock('@squirmy/client-core', async original => {
+  const makeClient = ({ onUnauthorized }: { onUnauthorized?: () => void }) => {
     if (onUnauthorized) mocks.unauthorized.push(onUnauthorized);
     return {
       auth: {
@@ -74,8 +74,20 @@ vi.mock('@squirmy/client-core', async original => ({
         setupStatus: vi.fn(async () => ({})),
       },
     };
-  },
-}));
+  };
+  return {
+    ...await original<typeof import('@squirmy/client-core')>(),
+    loginExternal: mocks.loginExternal,
+    createApiClient: (options: { onUnauthorized?: () => void }) => {
+      mocks.createValidated(options);
+      return makeClient(options);
+    },
+    createUnvalidatedApiClient: (options: { onUnauthorized?: () => void }) => {
+      mocks.createUnvalidated(options);
+      return makeClient(options);
+    },
+  };
+});
 vi.mock('@tanstack/react-query', async original => {
   const query = await original<typeof import('@tanstack/react-query')>();
   const client = new query.QueryClient();
@@ -112,6 +124,9 @@ beforeEach(() => {
   mocks.logout.mockClear();
   mocks.unauthorized = [];
   mocks.loginExternal.mockReset();
+  mocks.login.mockReset();
+  mocks.createValidated.mockClear();
+  mocks.createUnvalidated.mockClear();
   mocks.deleteAccount.mockClear();
   mocks.accounts = [
     { id: 'acc-a', key: keyA, server: serverA, user: userA, usedAt: 2, current: true, signedIn: true },
@@ -338,6 +353,25 @@ describe('AccountProvider', () => {
       await act(async () => { await view.result.current.deleteAccount({ currentPassword: 'secret' }); });
       expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
       expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('uses createUnvalidatedApiClient in production builds and handles two-factor challenges inline', async () => {
+    mocks.initial = { server: serverA, token: null, user: null };
+    const { ApiError } = await import('@squirmy/client-core');
+    mocks.login.mockRejectedValueOnce(new ApiError(401, 'two_factor_required', 'Code needed', {
+      challenge: 'tok-123',
+      expiresAt: '2026-12-31T00:00:00.000Z',
+    }));
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signIn'));
+      expect(mocks.createUnvalidated).toHaveBeenCalled();
+      expect(mocks.createValidated).not.toHaveBeenCalled();
+      const res = await view.result.current.signIn('alice', 'secret');
+      expect(res).toEqual({ twoFactor: 'tok-123' });
     } finally {
       view.unmount();
     }

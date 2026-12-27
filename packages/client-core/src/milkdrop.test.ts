@@ -141,4 +141,67 @@ describe('MilkdropWaveformSynth', () => {
     for (let i = 0; i < MILKDROP_FFT_SIZE; i++) diff += Math.abs(a[i]! - b[i]!)
     expect(diff).toBeGreaterThan(100)
   })
+
+  it('matches direct trigonometric synthesis within 0/255 across stereo frames and onset transients', () => {
+    const BAND_COUNT = 32
+    const SAMPLE_RATE = 44_100
+    const TWO_PI = Math.PI * 2
+    const freqs = Float64Array.from({ length: BAND_COUNT }, (_, i) => 20 * 800 ** ((i + 0.5) / BAND_COUNT))
+    const refPhases = Float64Array.from({ length: BAND_COUNT }, (_, i) => (i * 2.399963229728653) % TWO_PI)
+    const clampByte = (v: number) => {
+      const r = Math.round(128 + v * 127)
+      return r <= 0 ? 0 : r >= 255 ? 255 : r
+    }
+
+    const synth = new MilkdropWaveformSynth()
+    const bands = Float32Array.from({ length: BAND_COUNT }, (_, i) => 0.25 + 0.65 * Math.sin(i * 0.45) ** 2)
+    const frames = [
+      { bands, onset: 0.7, leftRms: 0.4, rightRms: 0.6, width: 0.85, dt: 1 / 60 },
+      { bands, onset: 0.0, leftRms: 0.5, rightRms: 0.5, width: 0.0, dt: 1 / 120 },
+      { bands, onset: 0.35, leftRms: 0.7, rightRms: 0.3, width: 0.5, dt: 1 / 60 },
+    ]
+
+    for (const f of frames) {
+      const out = synth.synthesize(f, f.dt)
+      const amps = Float64Array.from(f.bands, v => v * v)
+      let energy = 0
+      for (let k = 0; k < BAND_COUNT; k++) energy += amps[k]!
+      const norm = 0.85 / Math.max(1.8, Math.sqrt(energy * 2.2))
+      const stereo = f.leftRms + f.rightRms
+      const leftBal = Math.min(1.35, (2 * f.leftRms) / stereo)
+      const rightBal = Math.min(1.35, (2 * f.rightRms) / stereo)
+      for (let k = 0; k < BAND_COUNT; k++) refPhases[k] = (refPhases[k]! + TWO_PI * freqs[k]! * f.dt) % TWO_PI
+      const onsetGain = f.onset * 0.28
+
+      let maxDiff = 0
+      for (let n = 0; n < MILKDROP_FFT_SIZE; n++) {
+        const t = n / SAMPLE_RATE
+        let sL = 0
+        let sR = 0
+        for (let k = 0; k < BAND_COUNT; k++) {
+          const amp = amps[k]!
+          if (amp < 1e-4) continue
+          const base = refPhases[k]! + TWO_PI * freqs[k]! * t
+          const shift = f.width * (0.15 + 1.15 * (k / (BAND_COUNT - 1))) * Math.PI * 0.5
+          sL += amp * Math.sin(base - shift)
+          sR += amp * Math.sin(base + shift)
+        }
+        if (onsetGain > 1e-4 && n < 256) {
+          const tr = Math.sin(n * 0.37 + refPhases[18]!) * (1 - n / 256) * onsetGain
+          sL += tr
+          sR += tr * (1 - f.width * 0.35)
+        }
+        const l = Math.tanh(sL * norm * leftBal)
+        const r = Math.tanh(sR * norm * rightBal)
+        const m = 0.5 * (l + r)
+        maxDiff = Math.max(
+          maxDiff,
+          Math.abs(out.timeByteArray[n]! - clampByte(m)),
+          Math.abs(out.timeByteArrayL[n]! - clampByte(l)),
+          Math.abs(out.timeByteArrayR[n]! - clampByte(r)),
+        )
+      }
+      expect(maxDiff).toBe(0)
+    }
+  })
 })

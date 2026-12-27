@@ -6,6 +6,7 @@ struct JamMiniPlayer: View {
   let live: JamSnapshot
   let motion: JamPlayerMotion
   let session: () -> Void
+  @EnvironmentObject private var client: JamClient
   @Environment(\.tabViewBottomAccessoryPlacement) private var placement
   @State private var strip = JamStrip()
 
@@ -14,6 +15,10 @@ struct JamMiniPlayer: View {
     MiniContent(live: live, compact: compact, strip: strip, motion: motion, session: session)
       // The player grows from exactly this frame, so fill the accessory. Match its cap in tabChrome.ts.
       .frame(maxWidth: 600, maxHeight: .infinity)
+      // The finger can start over any control. A pan cancels the underlying button's tap.
+      .contentShape(Rectangle())
+      .gesture(JamPan.skip(.skipTitle, strip, client, enabled: !motion.active))
+      .gesture(JamPan.pullUp(motion))
       .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
         guard !frame.isEmpty else { return }
         motion.accessory = JamBubble(frame: frame, coverSize: MiniContent.cover(compact), coverInset: MiniContent.inset(compact),
@@ -43,7 +48,7 @@ struct MiniContent: View {
   var body: some View {
     let track = client.currentSummary
     let title = track?.title ?? (live.state.current == nil ? "Not Playing" : "")
-    let status = client.confirmation ?? live.playbackStatus
+    let status = client.confirmation ?? motion.status(live)
     let twoLines = !compact && (status != nil || (live.state.current != nil && type <= .xLarge))
     let target = JamSkipEntries(live).target
     let cover = Self.cover(compact)
@@ -53,7 +58,7 @@ struct MiniContent: View {
       HStack(spacing: 0) {
         JamCover(artwork: track?.album?.artwork)
           .frame(width: cover, height: cover)
-          .opacity(stage != nil && live.state.current != nil ? 0 : 1)
+          .opacity(stage != nil ? 0 : 1)
         if let stage {
           titles.posed(motion) { $0.offset(x: $1.bubbleTitle(stage)) }
         } else {
@@ -63,30 +68,27 @@ struct MiniContent: View {
       .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
       .contentShape(Rectangle())
       .onTapGesture { motion.open() }
-      .gesture(JamPan.skip(.skipTitle, strip, client, enabled: !motion.active))
-      .gesture(JamPan.pullUp(motion))
       .accessibilityElement(children: .ignore)
       .accessibilityAddTraits(.isButton)
-      .accessibilityLabel(["Open Now Playing", title, track?.artistCredit, status]
+      .accessibilityLabel(["Open Now Playing", title, track?.artistCredit, client.spokenConfirmation ?? status]
         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
       .accessibilityAction { motion.open() }
       .accessibilityActions {
         if target.canAdvance { Button("Next track") { client.skip(target) } }
         if target.previous != nil { Button("Previous track") { client.skip(target, previous: true) } }
       }
-      if client.confirmation != nil, let undo = client.undoID {
-        Button("Undo") { client.send(.undo(commandId: undo)) }
-          .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
-      } else if !compact {
-        Button(action: session) {
-          Image(systemName: live.outputSymbol).font(.system(size: 19))
-            .foregroundStyle(Color.jamAccent)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+      if !compact {
+        Image(systemName: live.outputSymbol).font(.system(size: 19))
+          .foregroundStyle(Color.jamAccent)
+          .frame(width: 44, height: 44)
+          .jamOutputButton(live, session: session, mini: true)
+        if let track {
+          JamHeart(item: .track(track), size: 19)
+        } else if live.state.current != nil && live.allowLibraryEdits != nil {
+          Color.clear.frame(width: 44, height: 44)
         }
-        .accessibilityLabel("Playback device: \(live.deviceName ?? "None")")
-        if let track { JamHeart(item: .track(track), size: 19) }
       }
-      JamPlayButton(live: live, size: compact ? 19 : 21, width: 44)
+      JamPlayButton(live: live, size: compact ? 19 : 21, width: 44, busy: motion.loading(live))
         .disabled(live.state.current == nil && !live.canPlayQueue)
     }
     .padding(.leading, Self.inset(compact))
@@ -167,15 +169,20 @@ struct JamHome: View {
   let homeRequest: Int
   @EnvironmentObject private var client: JamClient
   @EnvironmentObject private var trackStore: JamTrackStore
+  @Environment(\.openJamPage) private var open
   @Environment(\.dynamicTypeSize) private var type
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
   @State private var mixes: [LibraryItem] = []
   @State private var playlists: [LibraryItem] = []
+  @State private var recent: [LibraryItem] = []
+  @State private var loadedRevision: Int?
+  @State private var shelfFailed = false
+  @State private var shelfAttempt = 0
   private var source = JamListSource()
 
   private var upcoming: [QueueEntry] {
     guard let queue = live.queue else { return [] }
-    return Array(live.visibleLists.flatMap { $0.entries(in: queue).prefix(6) }.prefix(6))
+    return Array(live.visibleLists.flatMap { $0.entries(in: queue).prefix(5) }.prefix(5))
   }
 
   private var albums: [LibraryItem] {
@@ -198,15 +205,32 @@ struct JamHome: View {
     .task(id: next.map { client.summaryRequest($0) }) {
       for entry in next { client.request(entry) }
     }
-    .task(id: client.connected ? client.libraryRevision : nil) {
-      guard client.connected, live.allowLibraryEdits != nil else { return }
-      // One page of already-shared cards, with no detail fetch per album.
-      // A failed refresh preserves the current shelves and live queue.
-      guard let page = try? await client.api.library(.items, sort: .played, cursor: nil), !Task.isCancelled else { return }
-      var seen = Set<String>()
-      let unique = page.items.filter { seen.insert($0.id).inserted }
-      mixes = Array(unique.filter { if case .mix = $0 { true } else { false } }.prefix(12))
-      playlists = Array(unique.filter { if case .playlist = $0 { true } else { false } }.prefix(12))
+    .task(id: client.connected ? [client.libraryRevision, shelfAttempt] : nil) {
+      let revision = client.libraryRevision
+      guard client.connected, live.allowLibraryEdits != nil, loadedRevision != revision else { return }
+      // Keep the previous shelves if a refresh fails. A pop back from an
+      // album with no Library change shouldn't start any new requests.
+      shelfFailed = false
+      do {
+        try await client.waitForLibraryEdits(revision)
+        if client.api.supportsLibraryFilters {
+          let home = try await client.api.homeShelves()
+          try Task.checkCancellation()
+          mixes = home.mixes.map { .mix($0, playedAt: nil, pinned: false) }
+          playlists = home.playlists.map { .playlist($0.summary, playedAt: nil, pinned: false) }
+          recent = home.recent.map { .album($0, playedAt: nil, pinned: false) }
+        } else {
+          let page = try await client.api.library(.items, sort: .played, cursor: nil)
+          try Task.checkCancellation()
+          var seen = Set<String>()
+          let unique = page.items.filter { seen.insert($0.id).inserted }
+          mixes = Array(unique.filter { if case .mix = $0 { true } else { false } }.prefix(12))
+          playlists = Array(unique.filter { if case .playlist = $0 { true } else { false } }.prefix(12))
+        }
+        loadedRevision = revision
+      } catch {
+        if !Task.isCancelled, client.libraryRevision == revision { shelfFailed = true }
+      }
     }
   }
 
@@ -219,6 +243,12 @@ struct JamHome: View {
     list.addSection("header", slot: "header", kind: "tiles")
     if !shelf.isEmpty {
       list.addCollections(shelf, source: source, section: "recent", layout: .grid(grid, compact: true))
+    }
+    if client.connected, live.allowLibraryEdits != nil, loadedRevision == nil || shelfFailed {
+      list.addSection("shelfStatus", slot: "shelfStatus")
+      slots["shelfStatus"] = AnyView(JamPageFooter(loading: !shelfFailed, failed: shelfFailed, more: false) {
+        shelfAttempt += 1
+      })
     }
     if live.allowLibraryEdits != nil && !mixes.isEmpty {
       list.addTitle("Saved Mixes", section: "mixesTitle", top: shelf.isEmpty ? 0 : 26)
@@ -243,7 +273,11 @@ struct JamHome: View {
       list.addTitle("Playlists", section: "playlistsTitle", top: 26)
       list.addCollections(playlists, source: source, section: "playlists", layout: rail)
     }
-    return JamNativeList(content: list, slots: slots, tabRow: row, homeRequest: homeRequest)
+    if live.supportsLibraryFilters == true && !recent.isEmpty {
+      list.addTitle("Recently Added", section: "collectionTitle", top: 26, seeAll: { open(.collectionAlbums) })
+      list.addCollections(recent, source: source, section: "collection", layout: rail)
+    }
+    return JamNativeList(content: list, slots: slots, tabRow: row, tabRoot: true, homeRequest: homeRequest)
   }
 
   @ViewBuilder private func header(_ row: JamTabRow?) -> some View {
@@ -281,6 +315,8 @@ struct JamSessionSheet: View {
   @EnvironmentObject private var client: JamClient
   @Environment(\.dismiss) private var dismiss
   @State private var editingName = false
+  @State private var savingName = false
+  @State private var nameError: String?
   @State private var text = ""
   @State private var leaving = false
 
@@ -289,7 +325,15 @@ struct JamSessionSheet: View {
       List {
         if let live = client.live {
           Section {
-            Label(live.deviceName ?? "No playback device", systemImage: live.outputSymbol)
+            Label {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(live.deviceName ?? "No playback device")
+                if live.deviceName != nil {
+                  Text(live.state.current == nil ? "Not Playing" : live.state.playing ? "Playing" : "Paused")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                }
+              }
+            } icon: { Image(systemName: live.outputSymbol) }
             if let editing = live.allowLibraryEdits {
               LabeledContent {
                 Text(editing ? "Can Edit" : "View Only")
@@ -298,18 +342,27 @@ struct JamSessionSheet: View {
               }
             }
             Button {
-              let name = client.name ?? ""
-              text = name.hasPrefix("Guest ") && Int(name.dropFirst(6)) != nil ? "" : name
+              if nameError == nil {
+                let name = client.name ?? ""
+                text = name.hasPrefix("Guest ") && Int(name.dropFirst(6)) != nil ? "" : name
+              }
               editingName = true
             } label: {
               HStack {
                 Label("Edit Name", systemImage: "pencil")
                 Spacer()
-                Text(client.name ?? "Guest").foregroundStyle(.secondary)
+                if savingName { ProgressView() } else { Text(client.name ?? "Guest").foregroundStyle(.secondary) }
               }
             }
+            .disabled(!client.connected || savingName)
           } footer: {
-            Text("Music plays on the host’s device. This device stays silent.")
+            if client.disconnected {
+              Text("Reconnecting…")
+            } else if let nameError {
+              Text(nameError).foregroundStyle(.red)
+            } else {
+              Text("Music plays on the host’s device. This device stays silent.")
+            }
           }
           Section(plural(live.members.count, "Listener")) {
             ForEach(live.members, id: \.userId) { member in
@@ -329,31 +382,37 @@ struct JamSessionSheet: View {
             Button(role: .destructive) { leaving = true } label: {
               Label("Leave Session", systemImage: "rectangle.portrait.and.arrow.right")
             }
+            .confirmationDialog("Leave Listen Together?", isPresented: $leaving, titleVisibility: .visible) {
+              Button("Leave Session", role: .destructive) {
+                Task { await client.leave() }
+                close?()
+              }
+              Button("Cancel", role: .cancel) {}
+            }
           }
         }
       }
+      .listSectionSpacing(.compact)
       .navigationTitle("Listening Together")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button { dismiss() } label: { Label("Close", systemImage: "xmark") }
-        }
+        ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
       }
     }
     .alert("Your Name", isPresented: $editingName) {
       TextField("Name (optional)", text: $text)
         .textContentType(.nickname).textInputAutocapitalization(.words)
-      Button("Save") { Task { await client.rename(text) } }.disabled(text.utf16.count > 32)
-      Button("Cancel", role: .cancel) {}
+      Button("Save") {
+        savingName = true
+        Task {
+          nameError = await client.rename(text)
+          savingName = false
+        }
+      }
+      .disabled(!client.connected || text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 32)
+      Button("Cancel", role: .cancel) { nameError = nil }
     } message: {
       Text("Everyone in this session sees your name. Leave it blank to appear as a guest.")
-    }
-    .confirmationDialog("Leave Listen Together?", isPresented: $leaving, titleVisibility: .visible) {
-      Button("Leave Session", role: .destructive) {
-        Task { await client.leave() }
-        close?()
-      }
-      Button("Cancel", role: .cancel) {}
     }
   }
 }

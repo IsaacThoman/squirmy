@@ -36,8 +36,8 @@ Playing separately survives reloads and automatically rejoins after a week away.
 
 **Listen together** lets friends use their phones as remotes for one shared queue (up to **256** guests). Music plays only on the host's selected device; guests join from a QR code or link with no account, password, or app required.
 
-1. Open the device picker on web, iOS, or Android and start **Listen together** (rejoin your other devices first if playing separately).
-2. Share the QR code or link. Guests can enter a display name or keep the assigned one.
+1. Open the device picker on web, iOS, or Android and start **Listen together** (rejoin your other devices first if playing separately). On Apple TV, choose the two people in Now Playing.
+2. Share the QR code or link. To let people in the room scan it, you can keep the code on screen in [the web player's full screen](../use/web.md#visualizers) or in [Now Playing on Apple TV](../use/apple-tv.md#now-playing-on-tv). Guests can enter a display name or keep the assigned one.
 3. Everyone can play, pause, skip, seek, adjust volume and speed, set a sleep timer, change shuffle, repeat or autoplay, and reorder or remove upcoming tracks. The queue shows who added each song. See [Joining Listen Together on iPhone and iPad](../use/ios.md#joining-listen-together).
 4. Open the session controls anytime to issue a **New link** (retires the old link while keeping current guests), remove a guest (also replaces the link), or **End session** (closes remotes and keeps playback running).
 
@@ -48,6 +48,10 @@ For guests on another network, set `PUBLIC_URL` to your public HTTPS address, fo
 Guests can open **Show visualizer** in the browser remote. Guests receive the current song's feature timeline (`/api/v1/jam/visualizer/envelope`) and precision playhead updates (`/api/v1/jam/visualizer/sync`) without ever receiving raw audio or internal file IDs. Removing a guest or ending the session closes their stream immediately. If updates arrive in bursts behind a reverse proxy, disable response buffering for `/api/v1/jam/visualizer/sync` (and `/api/v1/jam/visualizer` for older clients). These routes use the same guest credential as the other remote controls.
 
 ### iOS App Clip
+
+The App Clip and the installed iOS guest window use the same controls. Guests can see the playing track’s format when the output reports it. The server keeps file paths, device identifiers and playback credentials private.
+
+Guests can browse genres and generate **Similar Songs** from a song, album or artist. Suggestions use music already available on the server and respect the host’s playback restrictions. Generating a mix leaves the host’s saved mixes and personal recommendations alone. When Library edits are enabled, **Save as Playlist** creates a private playlist in the host’s library.
 
 The browser remote works with zero Apple setup. To open guest links in the native iOS App Clip instead:
 

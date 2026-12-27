@@ -4,13 +4,13 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, likes, presetMixes, similarMixes } from '../../database/schema.js'
+import { albums, blockedArtists, likes, presetMixes, similarMixes } from '../../database/schema.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
-import { CURATED_PRESETS, presetMixId } from './preset-catalog.js'
-import { prunePresetMixes } from './preset-mixes.js'
+import { CURATED_PRESETS, deduplicateMixSources, presetMixId } from './preset-catalog.js'
+import { clearPresetSignalsCache, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
 
 vi.mock('../acquisition/coverage.js', () => ({
   onDemandRecordings: vi.fn(async () => new Set<string>()),
@@ -32,6 +32,21 @@ describe('preset catalog', () => {
     expect(presetMixId(userId, 'mood:chill')).toBe(presetMixId(userId, 'MOOD:CHILL'))
     expect(presetMixId(userId, 'mood:chill')).not.toBe(presetMixId(otherUser, 'mood:chill'))
     expect(presetMixId(userId, 'mood:chill')).not.toBe(presetMixId(userId, 'mood:upbeat'))
+  })
+
+  it('deduplicates library + server sources with matching focus only when library includes server music', () => {
+    const sources = [
+      { kind: 'library' as const, weight: 70, scope: 'library' as const, focus: 'deepCuts' as const },
+      { kind: 'library' as const, weight: 30, scope: 'server' as const, focus: 'deepCuts' as const },
+      { kind: 'library' as const, weight: 20, scope: 'server' as const, focus: 'unheard' as const },
+      { kind: 'trending' as const, weight: 15, scope: 'global' as const },
+    ]
+    expect(deduplicateMixSources(sources, false)).toEqual(sources)
+    expect(deduplicateMixSources(sources, true)).toEqual([
+      { kind: 'library', weight: 100, scope: 'library', focus: 'deepCuts' },
+      { kind: 'library', weight: 20, scope: 'server', focus: 'unheard' },
+      { kind: 'trending', weight: 15, scope: 'global' },
+    ])
   })
 })
 
@@ -216,5 +231,56 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     // None of those searches materialized rows in preset_mixes or similar_mixes.
     expect(await db.select().from(presetMixes).where(eq(presetMixes.userId, user.id))).toHaveLength(0)
     expect(await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).toHaveLength(0)
+  })
+
+  it('keeps per-user likes and blocked artists isolated when catalog preset signals are cached', async () => {
+    const userA = await signIn({ username: 'cache-user-a', role: 'member' })
+    const userB = await signIn({ username: 'cache-user-b', role: 'member' })
+    const { shoegazeAlbum } = await seedLibrary('Cached ')
+    const zeuhlArtist = await createArtist({ name: 'Cached Magma Echo' })
+    const zeuhlAlbum = await createAlbum({
+      artist: zeuhlArtist,
+      title: 'Kobaia Echoes',
+      year: 1974,
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Zeuhl ${i + 1}`, durationMs: 220_000 })),
+    })
+    await db.update(albums).set({ genres: ['zeuhl'] }).where(eq(albums.id, zeuhlAlbum.albumId))
+
+    // User A likes a recording -> eligible for discovery:liked-essentials.
+    await db.insert(likes).values({
+      userId: userA.id,
+      entityType: 'recording',
+      entityId: shoegazeAlbum.tracks[0]!.recordingId,
+    })
+    // User B has no likes and blocks zeuhlArtist -> no liked-essentials, no Zeuhl Mix.
+    await db.insert(blockedArtists).values({ userId: userB.id, artistId: zeuhlArtist.id })
+
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    try {
+      const discA = body(
+        await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: userA.headers }),
+        MixDiscoverResponse,
+      )
+      const discoverySlugsA = discA.sections.find((s) => s.category === 'discovery')?.items.map((m) => m.presetSlug) ?? []
+      const genreSlugsA = discA.sections.find((s) => s.category === 'genre')?.items.map((m) => m.presetSlug) ?? []
+      expect(discoverySlugsA).toContain('discovery:liked-essentials')
+      expect(genreSlugsA).toContain('genre:zeuhl')
+
+      // User B hits the warm catalog cache populated by User A, yet sees their own likes & blocks.
+      const discB = body(
+        await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: userB.headers }),
+        MixDiscoverResponse,
+      )
+      const discoverySlugsB = discB.sections.find((s) => s.category === 'discovery')?.items.map((m) => m.presetSlug) ?? []
+      const genreSlugsB = discB.sections.find((s) => s.category === 'genre')?.items.map((m) => m.presetSlug) ?? []
+      expect(discoverySlugsB).not.toContain('discovery:liked-essentials')
+      expect(genreSlugsB).not.toContain('genre:zeuhl')
+      expect(genreSlugsB).toContain('genre:shoegaze')
+    } finally {
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
+    }
   })
 })

@@ -1,4 +1,4 @@
-import { formatBytes, GIGABYTE, plural, reduceSession, type Session } from '@squirmy/client-core';
+import { formatBytes, GIGABYTE, plural, reduceParsedSession, type Session } from '@squirmy/client-core';
 import type { PlaybackDescriptor, QueueEntry, StreamQuality, TrackSummary } from '@squirmy/contracts';
 import { checkIntervalMs, isCodecStale, type NetworkKind } from '../downloads/model';
 import type { DeviceNoun } from '../thisDevice';
@@ -105,7 +105,10 @@ export function evictions(rows: readonly CacheRow[], limitBytes: number, keep: R
 
 /** As `evictions`, with other accounts' rows counted toward the limit too. `keep` names this account's tracks only. */
 export function evictionsAcross(rows: readonly CacheRow[], foreign: readonly ForeignRow[], limitBytes: number, keep: ReadonlySet<string>) {
-  let total = [...rows, ...foreign].reduce((sum, row) => sum + row.bytes, 0);
+  let total = 0;
+  for (let i = 0; i < rows.length; i++) total += rows[i]!.bytes;
+  for (let i = 0; i < foreign.length; i++) total += foreign[i]!.bytes;
+  if (total <= limitBytes) return { own: [] as CacheRow[], foreign: [] as ForeignRow[] };
   const own: CacheRow[] = [];
   const others: ForeignRow[] = [];
   const candidates = [
@@ -164,7 +167,7 @@ export function outlookOf(session: Session, role: Outlook['role']): Outlook {
   let state = session;
   for (let step = 0; step < lookahead; step += 1) {
     const ended = state.current!;
-    const next = reduceSession(state, { command: { type: 'trackEnded', entryId: ended.id }, now: state.anchorAt, commandId: `ahead-${step}` });
+    const next = reduceParsedSession(state, { command: { type: 'trackEnded', entryId: ended.id }, now: state.anchorAt, commandId: `ahead-${step}` });
     if (!next.current || next.current.id === ended.id) break;
     upcoming.push(near(next.current));
     state = next;

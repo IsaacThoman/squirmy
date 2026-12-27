@@ -4,12 +4,15 @@ import Animated, { useAnimatedRef, useAnimatedScrollHandler, type SharedValue } 
 import type { Href } from 'expo-router';
 import { tileDownloadId } from '../downloads/model';
 import { gutter, shape } from '../material';
+import { usePlaybackActions } from '../playback';
 import { CollectionGridRow, CollectionRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
-import { libraryRows, reuseRows, type LibraryGroup, type LibraryRow } from './libraryRows';
+import { nextLibraryRows, type LibraryGroup, type LibraryRow, type LibraryRowsState } from './libraryRows';
+import { songRows, useSongRowHandlers, type SongRowItem } from './rows';
 import type { SongListProps } from './SongList';
-import { useSongListItems } from './songListRows';
+import { SongRow } from './songListRows';
 import { CollectionCover, songRowLead, type Collection } from './shared';
+import { useTrackActionRunner } from './trackActions';
 import { SectionHeader } from '../material';
 
 /** What a screen can ask of its list. */
@@ -60,22 +63,38 @@ const libraryRowKey = (row: LibraryRow) => row.key;
  */
 export function LibraryList({ handle, mode, items, groups, songs: songProps, showSongHeading, columns, tileSize: size, header, footer, onEndReached, contentTop, bottomInset, scrollY }: LibraryListProps) {
   const collectionActions = useCollectionActions();
-  const songs = useSongListItems(songProps);
+  const songHandlers = useSongRowHandlers(songProps, usePlaybackActions());
+  const { run: runTrackAction } = useTrackActionRunner();
+  const songCache = useRef<{ inputs: readonly unknown[]; rows: readonly SongRowItem[] } | null>(null);
+  const songData = useMemo(() => {
+    const { tracks, only, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, onUnavailable } = songProps;
+    const opens = Boolean(onUnavailable);
+    const inputs: readonly unknown[] = [tracks, only, numbered, playlist?.id, playlist?.itemIds, album?.id, album?.artistCredit, artist, kind, addedByNames, forceUnavailable, context?.type, context?.id, context?.title, opens];
+    const known = songCache.current;
+    if (known && known.inputs.length === inputs.length && known.inputs.every((value, index) => value === inputs[index])) {
+      return known.rows;
+    }
+    const grew = !only && known !== null && songInputsGrewByPage(known.inputs, inputs);
+    const from = grew ? known!.rows.length : 0;
+    const added = songRows({ tracks, only, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, opens }, from);
+    const next = from ? known!.rows.concat(added) : added;
+    songCache.current = { inputs, rows: next };
+    return next;
+  }, [songProps]);
   const list = useAnimatedRef<Animated.FlatList<LibraryRow>>();
   const onScroll = useAnimatedScrollHandler(event => {
     if (scrollY) scrollY.value = event.contentOffset.y;
   });
   useImperativeHandle(handle, () => ({ scrollToTop: animated => list.current?.scrollToOffset({ offset: 0, animated }) }), [list]);
-  const shownRows = useRef<readonly LibraryRow[]>([]);
+  const rowsState = useRef<LibraryRowsState | null>(null);
   const rows = useMemo(() => {
-    const next = reuseRows(shownRows.current, libraryRows({ mode, items, groups, songs: songs.data, columns, showSongHeading }));
-    shownRows.current = next;
-    return next;
-  }, [columns, groups, items, mode, showSongHeading, songs.data]);
-  const renderSong = songs.renderItem;
+    const next = nextLibraryRows(rowsState.current, { mode, items, groups, songs: songData, columns, showSongHeading });
+    rowsState.current = next;
+    return next.rows;
+  }, [columns, groups, items, mode, showSongHeading, songData]);
   const renderRow = useCallback(({ item: row }: { item: LibraryRow }) => {
     switch (row.kind) {
-      case 'song': return <View style={styles.songs}>{renderSong({ item: row.song })}</View>;
+      case 'song': return <View style={styles.songs}><SongRow item={row.song} handlers={songHandlers} run={runTrackAction} /></View>;
       // The list is inset already; the title brings its own inset.
       case 'heading': return <SectionHeader title={row.title} style={styles.songsHeading} />;
       // Tiles keyed by column, as their rows are by place (`libraryRows`): a tile shows the next item rather than being drawn again.
@@ -90,7 +109,7 @@ export function LibraryList({ handle, mode, items, groups, songs: songProps, sho
           cover={<CollectionCover item={row.item} size={56} radius={row.item.round ? 28 : shape.small} />} href={row.item.href} preview={row.item.preview} actions={collectionActions(row.item)} />
       </View>;
     }
-  }, [collectionActions, renderSong, size]);
+  }, [collectionActions, runTrackAction, size, songHandlers]);
 
   return <>
     {/* `strictMode`: rows are drawn again only when `renderRow` or a row changes, not on every
@@ -103,6 +122,21 @@ export function LibraryList({ handle, mode, items, groups, songs: songProps, sho
       contentContainerStyle={[styles.body, { paddingTop: contentTop, paddingBottom: bottomInset }]}
       ListHeaderComponent={header} ListFooterComponent={footer} />
   </>;
+}
+
+const pagedSongInputIndexes = [0, 4, 9];
+
+function songInputsGrewByPage(before: readonly unknown[], next: readonly unknown[]): boolean {
+  if (before.length !== next.length) return false;
+  for (let index = 0; index < next.length; index++) {
+    if (next[index] === before[index]) continue;
+    if (!pagedSongInputIndexes.includes(index)) return false;
+    const old = before[index] as readonly unknown[] | undefined;
+    const now = next[index] as readonly unknown[] | undefined;
+    if (!old || !now || now.length <= old.length) return false;
+    for (let item = 0; item < old.length; item++) if (now[item] !== old[item]) return false;
+  }
+  return (next[0] as readonly unknown[]).length > (before[0] as readonly unknown[]).length;
 }
 
 const styles = StyleSheet.create({

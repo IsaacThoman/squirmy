@@ -3,7 +3,6 @@ import { createReadStream, constants, type Stats } from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { foldPath } from './template.js'
 
 /**
  * File-system steps for organizing. Every function here is safe to run again after a
@@ -106,10 +105,23 @@ export async function fsyncPath(target: string) {
 /** True when both paths are the same file (inode), for example two spellings on a case-insensitive file system. */
 const sameInode = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino
 
-/** True when the directory lists exactly this name, as opposed to a different-case spelling of it. */
-async function listsExactly(file: string): Promise<boolean> {
-  const name = path.basename(file).normalize('NFC')
-  return (await fsp.readdir(path.dirname(file))).some((entry) => entry.normalize('NFC') === name)
+// A case or normalization alias can resolve to the only entry, even when the
+// parent directories are spelled differently. Only unlink proven hard links.
+async function finishSameInodeMove(from: string, to: string, ops: FileOps) {
+  const sourceDir = path.dirname(from)
+  const targetDir = path.dirname(to)
+  if (sourceDir !== targetDir && !sameInode(await fsp.stat(sourceDir), await fsp.stat(targetDir))) {
+    return fsp.unlink(from)
+  }
+  const sourceName = path.basename(from)
+  const targetName = path.basename(to)
+  if (sourceName === targetName) return
+  const entries = await fsp.readdir(sourceDir)
+  if (entries.includes(sourceName) && entries.includes(targetName)) {
+    await fsp.unlink(from)
+  } else if (!entries.some((name) => name.normalize('NFC') === targetName.normalize('NFC'))) {
+    await ops.rename(from, to)
+  }
 }
 
 /** Places `from` at `to` within one file system without ever replacing an existing `to`. */
@@ -188,16 +200,7 @@ export async function moveFile(from: string, to: string, options: MoveOptions): 
   if (!source.isFile()) throw new MoveError('Not a regular file')
 
   if (target) {
-    if (sameInode(source, target)) {
-      if (foldPath(from) !== foldPath(to) || (await listsExactly(from) && await listsExactly(to))) {
-        // Two hard links to one file: the move stopped between link() and unlink().
-        await fsp.unlink(from)
-      } else if (!await listsExactly(to)) {
-        // A case-only rename on a case-insensitive file system: both names are one entry.
-        await options.ops.rename(from, to)
-      }
-      return
-    }
+    if (sameInode(source, target)) return finishSameInodeMove(from, to, options.ops)
     if (target.isFile() && target.size === source.size && await sha256File(to) === await sha256File(from)) {
       // An identical copy is already in place, as a cross-device move leaves it when it
       // stops before deleting the source. Nothing is lost by deleting the source.

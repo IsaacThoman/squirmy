@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Executor } from '../../database/client.js'
+import { uuidArray } from '../catalog/sql.js'
 
 /**
  * Serializes the jobs that create, relink and delete local catalog rows (ingest, move
@@ -23,7 +24,7 @@ const ids = (values: readonly (string | null)[] | undefined) => [...new Set((val
 function within(column: SQL, values: string[] | undefined): SQL {
   if (values === undefined) return sql`true`
   if (values.length === 0) return sql`false`
-  return sql`${column} in ${values}`
+  return sql`${column} = any(${uuidArray(values)})`
 }
 
 const noUserData = (type: 'album' | 'recording' | 'artist', column: SQL) => sql`
@@ -87,25 +88,29 @@ export async function removeOrphans(tx: Executor, scope?: OrphanCandidates) {
       and not exists (select 1 from acquisition_jobs j where j.album_id = a.id and j.status not in ('completed', 'failed', 'rejected'))
       and ${noUserData('album', sql`a.id`)}`)
   if (albums.length > 0) {
+    const albumArr = uuidArray(albums)
     freedRecordings.push(...await column(tx, sql`
-      select rt.recording_id as id from release_tracks rt join releases r on r.id = rt.release_id where r.album_id in ${albums}`))
+      select rt.recording_id as id from release_tracks rt join releases r on r.id = rt.release_id where r.album_id = any(${albumArr})`))
     freedArtists.push(...await column(tx, sql`
-      select artist_id as id from album_artists where album_id in ${albums}
-      union select primary_artist_id from albums where id in ${albums} and primary_artist_id is not null`))
-    await tx.execute(sql`delete from albums where id in ${albums}`)
+      select artist_id as id from album_artists where album_id = any(${albumArr})
+      union select primary_artist_id from albums where id = any(${albumArr}) and primary_artist_id is not null`))
+    await tx.execute(sql`delete from albums where id = any(${albumArr})`)
   }
 
-  const releases = !sweep && releaseIds!.length === 0 ? [] : await column(tx, sql`
-    select r.id from releases r
+  const releaseRows = !sweep && releaseIds!.length === 0 ? [] : await tx.execute<{ id: string; albumId: string }>(sql`
+    select r.id, r.album_id as "albumId" from releases r
     where r.mbid is null and ${within(sql`r.id`, releaseIds)}
       and not exists (select 1 from media_files f where f.release_id = r.id)
       and exists (select 1 from releases other where other.album_id = r.album_id and other.id <> r.id)`)
-  if (releases.length > 0) {
-    freedRecordings.push(...await column(tx, sql`select recording_id as id from release_tracks where release_id in ${releases}`))
-    await tx.execute(sql`delete from releases where id in ${releases}`)
+  if (releaseRows.length > 0) {
+    const deletedReleaseIds = releaseRows.map((row) => row.id)
+    const releaseAlbumIds = [...new Set(releaseRows.map((row) => row.albumId))]
+    const releaseArr = uuidArray(deletedReleaseIds)
+    freedRecordings.push(...await column(tx, sql`select recording_id as id from release_tracks where release_id = any(${releaseArr})`))
+    await tx.execute(sql`delete from releases where id = any(${releaseArr})`)
     await tx.execute(sql`
       update albums a set canonical_release_id = (select r.id from releases r where r.album_id = a.id order by r.created_at limit 1)
-      where a.canonical_release_id in ${releases}`)
+      where a.id = any(${uuidArray(releaseAlbumIds)}) and a.canonical_release_id = any(${releaseArr})`)
   }
 
   const recordingCandidates = sweep ? undefined : ids([...recordingIds!, ...freedRecordings])
@@ -120,10 +125,11 @@ export async function removeOrphans(tx: Executor, scope?: OrphanCandidates) {
       and not exists (select 1 from acquisition_jobs j where (j.recording_id = rec.id or rec.id = any(j.recording_ids)) and j.status not in ('completed', 'failed', 'rejected'))
       and ${noUserData('recording', sql`rec.id`)}`)
   if (recordings.length > 0) {
+    const recArr = uuidArray(recordings)
     freedArtists.push(...await column(tx, sql`
-      select artist_id as id from recording_artists where recording_id in ${recordings}
-      union select primary_artist_id from recordings where id in ${recordings} and primary_artist_id is not null`))
-    await tx.execute(sql`delete from recordings where id in ${recordings}`)
+      select artist_id as id from recording_artists where recording_id = any(${recArr})
+      union select primary_artist_id from recordings where id = any(${recArr}) and primary_artist_id is not null`))
+    await tx.execute(sql`delete from recordings where id = any(${recArr})`)
   }
 
   if (sweep) {

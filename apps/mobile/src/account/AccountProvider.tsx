@@ -2,10 +2,10 @@ import { getPasskey } from '../../modules/passkeys';
 import AppIntents from '../../modules/app-intents';
 import NativeAudio from '../../modules/audio-engine';
 import {
-  ApiError, createApiClient, createExternalClient, externalUser, loginExternal, registerExternalArtwork, startJellyfinConnect,
-  type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary, type PlexServerChoice,
+  ApiError, createExternalClient, createUnvalidatedApiClient, externalUser, loginExternal, registerExternalArtwork, startJellyfinConnect,
+  type ApiClient, type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary, type PlexServerChoice,
 } from '@squirmy/client-core';
-import { TwoFactorChallenge, type User, type DeleteAccountRequest } from '@squirmy/contracts';
+import type { DeleteAccountRequest, User } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -29,7 +29,7 @@ import { clientName, externalServer, fetchWithTimeout, serverFrom, type Server }
 import { clientDevice, createAccountStore, externalStorage, forgetExternalStorage, keychain, randomUUID, rememberUsername } from './storage';
 import { deviceNoun } from '../thisDevice';
 
-export type Api = ReturnType<typeof createApiClient> & { external?: ExternalBackend };
+export type Api = ApiClient & { external?: ExternalBackend };
 export type LibraryChoice = { libraries: ExternalLibrary[]; select: (id?: string) => Promise<void>; cancel: () => void };
 
 const requestTimeoutMs = 15_000;
@@ -66,14 +66,25 @@ function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUn
       fetch: reach ? reach.watch(fetch) : fetch,
     });
   }
-  return createApiClient({
+  const options = {
     baseUrl: serverUrl,
     getToken: () => token,
     client: clientName,
-    validate: __DEV__,
     fetch: reach ? reach.watch(fetch) : fetch,
     onUnauthorized,
-  });
+  };
+  if (__DEV__) {
+    const { createApiClient } = require('@squirmy/client-core') as typeof import('@squirmy/client-core');
+    return createApiClient({ ...options, validate: true });
+  }
+  return createUnvalidatedApiClient(options);
+}
+
+function twoFactorChallenge(details: unknown): string | undefined {
+  if (!details || typeof details !== 'object') return undefined;
+  const { challenge, expiresAt } = details as { challenge?: unknown; expiresAt?: unknown };
+  if (typeof challenge !== 'string' || typeof expiresAt !== 'string' || Number.isNaN(Date.parse(expiresAt))) return undefined;
+  return challenge;
 }
 
 /**
@@ -469,8 +480,8 @@ function loginActions(server: Server | null, api: Api | null, complete: Complete
       try {
         response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice() });
       } catch (error) {
-        const challenge = error instanceof ApiError && error.code === 'two_factor_required' ? TwoFactorChallenge.safeParse(error.details).data : undefined;
-        if (challenge) return { twoFactor: challenge.challenge };
+        const challenge = error instanceof ApiError && error.code === 'two_factor_required' ? twoFactorChallenge(error.details) : undefined;
+        if (challenge) return { twoFactor: challenge };
         throw error;
       }
       await complete(server!, response.token, response.user);

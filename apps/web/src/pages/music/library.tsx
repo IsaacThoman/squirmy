@@ -140,20 +140,23 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     const source = discoverDaily?.length ? discoverDaily : daily.data
     if (!source?.length) return undefined
     const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
-    return source.map(mix => saved.get(mix.id) ?? mix)
-      .filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
+    const q = query.trim()
+    const resolved = source.map(mix => saved.get(mix.id) ?? mix)
+    return (q ? resolved.filter(mix => matches(q, mix.name, mix.description)) : resolved).map(mix => ({ kind: 'mix', mix }) as const)
   }, [filter, discover.data, daily.data, savedMixes, query])
   const discoverSections = useMemo(() => {
     if (filter !== 'mixes' || !discover.data?.sections.length) return undefined
     const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
+    const q = query.trim()
     return discover.data.sections
       .filter(section => section.category !== 'daily')
-      .map(section => ({
-        ...section,
-        items: section.items
-          .map(mix => saved.get(mix.id) ?? mix)
-          .filter(mix => matches(query, mix.name, mix.description, section.title)),
-      }))
+      .map(section => {
+        const resolved = section.items.map(mix => saved.get(mix.id) ?? mix)
+        return {
+          ...section,
+          items: q ? resolved.filter(mix => matches(q, mix.name, mix.description, section.title)) : resolved,
+        }
+      })
       .filter(section => section.items.length > 0)
   }, [filter, discover.data, savedMixes, query])
   const mixList = likedMixList.error ? likedMixList : customMixList
@@ -181,41 +184,45 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
 
   const items = useMemo((): LibraryItem[] | undefined => {
     if (filter === 'songs') return undefined
+    const q = query.trim()
     if (filter === 'all' && !searching) {
       if (listFailed) return []
-      return all.data && itemsOf(all.data).filter(item => matches(query, ...itemText(item)))
+      if (!all.data) return undefined
+      const loaded = itemsOf(all.data)
+      return q ? loaded.filter(item => matches(q, ...itemText(item))) : loaded
     }
     if (filter === 'mixes') {
       if (mixesFailed) return []
       if (!savedMixes?.length && daily.isLoading) return undefined
       const made = new Set(madeForYou?.map(item => item.mix.id))
-      return savedMixes?.filter(mix => !made.has(mix.id) && matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
+      return savedMixes?.filter(mix => !made.has(mix.id) && (!q || matches(q, mix.name, mix.description))).map(mix => ({ kind: 'mix', mix }) as const)
     }
     const collections: LibraryItem[] = []
     if (showsPlaylists) {
       if (!playlists && !playlistsFailed) return undefined
+      const playlistItems = [{ kind: 'liked' } as const, ...(playlists ?? []).map(playlist => ({ kind: 'playlist', playlist }) as const)]
       collections.push(
-        ...[{ kind: 'liked' } as const, ...(playlists ?? []).map(playlist => ({ kind: 'playlist', playlist }) as const)]
-          .filter(item => matches(query, item.kind === 'liked' ? 'Liked Songs' : item.playlist.name, item.kind === 'liked' ? '' : item.playlist.ownerName)),
+        ...(q ? playlistItems.filter(item => matches(q, item.kind === 'liked' ? 'Liked Songs' : item.playlist.name, item.kind === 'liked' ? '' : item.playlist.ownerName)) : playlistItems),
       )
     }
     if (filter === 'playlists') {
       if (selectedFolder) return collections.filter(item => item.kind === 'playlist' && item.playlist.folderId === selectedFolder.id)
-      if (!query.trim()) return collections.filter(item => item.kind !== 'playlist' || !item.playlist.folderId || !folderIds.has(item.playlist.folderId))
+      if (!q) return collections.filter(item => item.kind !== 'playlist' || !item.playlist.folderId || !folderIds.has(item.playlist.folderId))
     }
     if (showsMixes && savedMixes) {
-      collections.push(
-        ...savedMixes.filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const),
-      )
+      const visibleMixes = q ? savedMixes.filter(mix => matches(q, mix.name, mix.description)) : savedMixes
+      collections.push(...visibleMixes.map(mix => ({ kind: 'mix', mix }) as const))
     }
     if (showsAlbums && !(albumsFailed && !searching)) {
-      const list = searching ? matched?.albums : albums.data && itemsOf(albums.data).filter(album => matches(query, album.title, album.artistCredit))
+      const loaded = albums.data && itemsOf(albums.data)
+      const list = searching ? matched?.albums : loaded && (q ? loaded.filter(album => matches(q, album.title, album.artistCredit)) : loaded)
       if (!list) return undefined
       collections.push(...list.map(album => ({ kind: 'album', album }) as const))
     }
     // All shows artists beside the rest, so a search of it finds them there too.
     if (filter === 'artists' || filter === 'all') {
-      const list = searching ? matched?.artists : artists.data && itemsOf(artists.data).filter(artist => matches(query, artist.name))
+      const loaded = artists.data && itemsOf(artists.data)
+      const list = searching ? matched?.artists : loaded && (q ? loaded.filter(artist => matches(q, artist.name)) : loaded)
       if (!list) return undefined
       collections.push(...list.map(artist => ({ kind: 'artist', artist }) as const))
     }
@@ -225,7 +232,10 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const tracks = useMemo(() => {
     if (filter !== 'songs') return undefined
     if (searching) return matched?.tracks
-    return songs.data && itemsOf(songs.data).filter(track => matches(query, track.title, track.artistCredit, track.album?.title ?? ''))
+    if (!songs.data) return undefined
+    const loaded = itemsOf(songs.data)
+    const q = query.trim()
+    return q ? loaded.filter(track => matches(q, track.title, track.artistCredit, track.album?.title ?? '')) : loaded
   }, [filter, searching, matched, songs.data, query])
 
   const { onEndReached, loadingMore, moreFailure } = useNextPage(listed ?? undefined, searching)
@@ -370,19 +380,25 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
 
   const items = useMemo((): LibraryItem[] | undefined => {
     if (filter === 'songs') return undefined
+    const q = query.trim()
     if (filter === 'albums') {
       if (listFailed && !searching) return []
-      const list = searching ? matched?.albums : albums.data && itemsOf(albums.data).filter(album => matches(query, album.title, album.artistCredit))
+      const loaded = albums.data && itemsOf(albums.data)
+      const list = searching ? matched?.albums : loaded && (q ? loaded.filter(album => matches(q, album.title, album.artistCredit)) : loaded)
       return list?.map(album => ({ kind: 'album', album }) as const)
     }
-    const list = searching ? matched?.artists : artists.data && itemsOf(artists.data).filter(artist => matches(query, artist.name))
+    const loaded = artists.data && itemsOf(artists.data)
+    const list = searching ? matched?.artists : loaded && (q ? loaded.filter(artist => matches(q, artist.name)) : loaded)
     return list?.map(artist => ({ kind: 'artist', artist }) as const)
   }, [filter, listFailed, searching, matched, albums.data, artists.data, query])
 
   const tracks = useMemo(() => {
     if (filter !== 'songs') return undefined
     if (searching) return matched?.tracks
-    return songs.data && itemsOf(songs.data).filter(track => matches(query, track.title, track.artistCredit, track.album?.title ?? ''))
+    if (!songs.data) return undefined
+    const loaded = itemsOf(songs.data)
+    const q = query.trim()
+    return q ? loaded.filter(track => matches(q, track.title, track.artistCredit, track.album?.title ?? '')) : loaded
   }, [filter, searching, matched, songs.data, query])
 
   const { onEndReached, loadingMore, moreFailure } = useNextPage(listed, searching)

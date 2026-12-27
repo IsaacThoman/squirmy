@@ -1,7 +1,7 @@
-import {
-  isLastFmReturn, queryKeys, type DolbyAtmosMode, type NormalizationMode, type NormalizationTarget, type ScrobbleService, type ScrobblingStatus, type StreamQuality,
-  type UpdateUserSettings, type UserSettings,
+import type {
+  DolbyAtmosMode, NormalizationMode, NormalizationTarget, ScrobbleService, ScrobblingStatus, StreamQuality, UpdateUserSettings, UserSettings,
 } from '@squirmy/contracts';
+import { isLastFmReturn, queryKeys } from '@squirmy/contracts/runtime';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';

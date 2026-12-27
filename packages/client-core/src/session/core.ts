@@ -611,28 +611,90 @@ function shuffleOn(s: Session, seed: number): Session {
  * of the context's, only the queue is put back in order.
  */
 function shuffleOff(s: Session, context: Context): Session {
-  const rank = ranks(s.playOrder)
+  const order = s.playOrder
+  const rank = ranks(order)
   const at = s.current && !s.fromManual ? rank.get(s.current.id) : undefined
-  const sorted = (entries: QueueEntry[]) => [...entries].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
-  if (at === undefined) return { ...s, shuffle: false, playOrder: [], queue: sorted(s.queue) }
-  const ranked = (entry: QueueEntry) => rank.has(entry.id) && isPlayable(entry)
-  const behindRanked = s.playedInCycle.filter(ranked)
-  const fromBehind = new Set(behindRanked.map(entry => entry.id))
-  const collection = sorted([...behindRanked, ...s.queue])
-  const isBefore = (entry: QueueEntry) => (rank.get(entry.id) ?? rank.size) < at
+  const slots: (QueueEntry | QueueEntry[] | undefined)[] = new Array(order.length)
+  const place = (r: number, entry: QueueEntry) => {
+    const existing = slots[r]
+    if (existing === undefined) slots[r] = entry
+    else if (Array.isArray(existing)) existing.push(entry)
+    else slots[r] = [existing, entry]
+  }
+  if (at === undefined) {
+    const tail: QueueEntry[] = []
+    for (let i = 0; i < s.queue.length; i += 1) {
+      const entry = s.queue[i]!
+      const r = rank.get(entry.id)
+      if (r !== undefined) place(r, entry)
+      else tail.push(entry)
+    }
+    const queue: QueueEntry[] = []
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]
+      if (slot === undefined) continue
+      if (Array.isArray(slot)) for (let j = 0; j < slot.length; j += 1) queue.push(slot[j]!)
+      else queue.push(slot)
+    }
+    for (let i = 0; i < tail.length; i += 1) queue.push(tail[i]!)
+    return { ...s, shuffle: false, playOrder: [], queue }
+  }
+
+  const before: QueueEntry[] = []
+  let fromBehind: Set<string> | null = null
+  for (let i = 0; i < s.playedInCycle.length; i += 1) {
+    const entry = s.playedInCycle[i]!
+    const r = isPlayable(entry) ? rank.get(entry.id) : undefined
+    if (r !== undefined) {
+      place(r, entry)
+      ;(fromBehind ??= new Set()).add(entry.id)
+    } else {
+      before.push(entry)
+    }
+  }
+  const unrankedQueue: QueueEntry[] = []
+  for (let i = 0; i < s.queue.length; i += 1) {
+    const entry = s.queue[i]!
+    const r = rank.get(entry.id)
+    if (r !== undefined) place(r, entry)
+    else unrankedQueue.push(entry)
+  }
+
+  const after: QueueEntry[] = []
   // An entry coming back from behind may be in history, so it is queued under a fresh id.
-  const after = collection.filter(entry => !isBefore(entry)).map(entry => (fromBehind.has(entry.id) ? { ...entry, id: context.nextId() } : entry))
+  const pushAfter = (entry: QueueEntry) => {
+    after.push(fromBehind?.has(entry.id) ? { ...entry, id: context.nextId() } : entry)
+  }
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i]
+    if (slot === undefined) continue
+    if (i < at) {
+      if (Array.isArray(slot)) for (let j = 0; j < slot.length; j += 1) before.push(slot[j]!)
+      else before.push(slot)
+    } else if (Array.isArray(slot)) {
+      for (let j = 0; j < slot.length; j += 1) pushAfter(slot[j]!)
+    } else {
+      pushAfter(slot)
+    }
+  }
+  if (rank.size < at) {
+    for (let i = 0; i < unrankedQueue.length; i += 1) before.push(unrankedQueue[i]!)
+  } else {
+    for (let i = 0; i < unrankedQueue.length; i += 1) pushAfter(unrankedQueue[i]!)
+  }
   return {
     ...s,
     shuffle: false,
     playOrder: [],
     queue: after,
-    playedInCycle: [...s.playedInCycle.filter(entry => !ranked(entry)), ...collection.filter(isBefore)].slice(-CYCLE_LIMIT),
+    playedInCycle: before.length > CYCLE_LIMIT ? before.slice(-CYCLE_LIMIT) : before,
   }
 }
 
 function ranks(order: readonly string[]): Map<string, number> {
-  return new Map(order.map((id, index) => [id, index]))
+  const map = new Map<string, number>()
+  for (let i = 0; i < order.length; i += 1) map.set(order[i]!, i)
+  return map
 }
 
 /** `playOrder` without the ids of entries no longer behind, current or queued. */

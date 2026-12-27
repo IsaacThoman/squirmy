@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
-import { renameWithRetry } from './files.js'
+import { link, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { moveFile, realFileOps, renameWithRetry } from './files.js'
 
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code })
 
@@ -62,5 +65,37 @@ describe('renameWithRetry', () => {
 
     expect(rename).toHaveBeenCalledTimes(1)
     expect(sleep).not.toHaveBeenCalled()
+  })
+})
+
+describe('moveFile', () => {
+  it.each([
+    ['a parent directory alias', './song.flac', 'song.flac'],
+    ['Unicode normalization', 'Cafe\u0301.flac', 'Café.flac'],
+    ['case alone', 'Song.flac', 'song.flac'],
+  ])('keeps the only entry across %s, including a retry', async (_, source, target) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'squirmy-move-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const from = dir + path.sep + source
+    const to = path.join(dir, target)
+    const options = { temp: path.join(dir, 'temp'), ops: realFileOps, ensureDirectory: async () => {}, isMovedFile: async () => true }
+    await writeFile(from, 'music')
+    await moveFile(from, to, options)
+    await moveFile(from, to, options)
+    expect(await readFile(to, 'utf8')).toBe('music')
+    expect((await readdir(dir)).map((name) => name.normalize('NFC'))).toEqual([target])
+  })
+
+  it.each(['other.flac', 'album/song.flac'])('finishes an interrupted hard link to %s', async (target) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'squirmy-link-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    await mkdir(path.join(dir, 'album'))
+    const from = path.join(dir, 'song.flac')
+    const to = path.join(dir, target)
+    await writeFile(from, 'music')
+    await link(from, to)
+    await moveFile(from, to, { temp: path.join(dir, 'temp'), ops: realFileOps, ensureDirectory: async () => {}, isMovedFile: async () => false })
+    await expect(readFile(from)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(to, 'utf8')).toBe('music')
   })
 })

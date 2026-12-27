@@ -23,25 +23,25 @@ describe('the tab bar minimizing', () => {
     vi.resetModules();
   });
 
-  it('is on until it is changed, and kept for this device', async () => {
+  it('is off until it is changed, and kept for this device', async () => {
     const { useTabBarMinimizes, minimizeBehavior } = await import('./tabBarMinimize');
-    expect(useTabBarMinimizes()).toBe(true);
-    expect(minimizeBehavior(true)).toBe('onScrollDown');
+    expect(useTabBarMinimizes()).toBe(false);
+    expect(minimizeBehavior(false)).toBe('never');
     expect(accounts).toEqual(['device']);
   });
 
-  it('saves a change and keeps a tab bar that does not move', async () => {
+  it('saves a change and shrinks the tab bar on scroll when enabled', async () => {
     const { setTabBarMinimizes, useTabBarMinimizes, minimizeBehavior } = await import('./tabBarMinimize');
-    setTabBarMinimizes(false);
-    expect(useTabBarMinimizes()).toBe(false);
-    expect(stored.get('tabBarMinimizes')).toBe(false);
-    expect(minimizeBehavior(false)).toBe('never');
+    setTabBarMinimizes(true);
+    expect(useTabBarMinimizes()).toBe(true);
+    expect(stored.get('tabBarMinimizes')).toBe(true);
+    expect(minimizeBehavior(true)).toBe('onScrollDown');
   });
 
   it('reads what was stored', async () => {
-    stored.set('tabBarMinimizes', false);
+    stored.set('tabBarMinimizes', true);
     const { useTabBarMinimizes } = await import('./tabBarMinimize');
-    expect(useTabBarMinimizes()).toBe(false);
+    expect(useTabBarMinimizes()).toBe(true);
   });
 
   it('is a setting only on the iPhone’s floating tab bar', async () => {

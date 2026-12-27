@@ -10,7 +10,7 @@ export type EntityPatches = ReadonlyMap<string, Readonly<Record<string, unknown>
 const indexed = new WeakMap<object, ReadonlySet<string>>()
 /** For large arrays inside cached answers, maps each nested entity id to the index(es) holding it. */
 const arrayIndex = new WeakMap<unknown[], Map<string, number | number[]>>()
-const arrayIndexMinLength = 64
+const arrayIndexMinLength = 16
 const noIds: ReadonlySet<string> = new Set()
 
 /**
@@ -79,7 +79,22 @@ function collectIds(data: object, into: Set<string>, idxMap?: Map<string, number
 export function mentionsAny(data: unknown, ids: Iterable<string>): boolean {
   const known = entityIds(data)
   if (known.size === 0) return false
+  if (ids instanceof Set && known.size <= ids.size) {
+    for (const id of known) if (ids.has(id)) return true
+    return false
+  }
   for (const id of ids) if (known.has(id)) return true
+  return false
+}
+
+function mentionsAnyPatch(data: unknown, patches: EntityPatches): boolean {
+  const known = entityIds(data)
+  if (known.size === 0) return false
+  if (known.size <= patches.size) {
+    for (const id of known) if (patches.has(id)) return true
+    return false
+  }
+  for (const id of patches.keys()) if (known.has(id)) return true
   return false
 }
 
@@ -92,7 +107,7 @@ export function mentionsAny(data: unknown, ids: Iterable<string>): boolean {
  * names none of the entities is not walked (`entityIds`).
  */
 export function patchEntities<T>(data: T, patches: EntityPatches): T {
-  if (patches.size === 0 || !mentionsAny(data, patches.keys())) return data
+  if (patches.size === 0 || !mentionsAnyPatch(data, patches)) return data
   return walk(data, patches, { changes: 0 })
 }
 
@@ -107,16 +122,30 @@ function walk<T>(data: T, patches: EntityPatches, layout: { changes: number }): 
     if (idxMap) {
       let single = -1
       let matched: Set<number> | null = null
-      for (const id of patches.keys()) {
-        const hit = idxMap.get(id)
-        if (hit === undefined) continue
-        if (typeof hit === 'number') {
-          if (matched) matched.add(hit)
-          else if (single === -1) single = hit
-          else if (single !== hit) matched = new Set([single, hit])
-        } else {
-          if (!matched) matched = single === -1 ? new Set<number>() : new Set([single])
-          for (let i = 0; i < hit.length; i++) matched.add(hit[i]!)
+      if (idxMap.size <= patches.size) {
+        for (const [id, hit] of idxMap) {
+          if (!patches.has(id)) continue
+          if (typeof hit === 'number') {
+            if (matched) matched.add(hit)
+            else if (single === -1) single = hit
+            else if (single !== hit) matched = new Set([single, hit])
+          } else {
+            if (!matched) matched = single === -1 ? new Set<number>() : new Set([single])
+            for (let i = 0; i < hit.length; i++) matched.add(hit[i]!)
+          }
+        }
+      } else {
+        for (const id of patches.keys()) {
+          const hit = idxMap.get(id)
+          if (hit === undefined) continue
+          if (typeof hit === 'number') {
+            if (matched) matched.add(hit)
+            else if (single === -1) single = hit
+            else if (single !== hit) matched = new Set([single, hit])
+          } else {
+            if (!matched) matched = single === -1 ? new Set<number>() : new Set([single])
+            for (let i = 0; i < hit.length; i++) matched.add(hit[i]!)
+          }
         }
       }
       if (single === -1 && !matched) return data
@@ -224,22 +253,82 @@ export function planChanges(changes: readonly EntityChange[]): ChangePlan {
   return { patches, refetch: [...refetch.values()], gone: [...gone.values()], fields }
 }
 
+type TrieNode = true | Map<string, TrieNode>
+
+function encodeKeyPart(part: unknown): string {
+  switch (typeof part) {
+    case 'string':
+      return 's:' + part
+    case 'number':
+      return Number.isFinite(part) ? 'n:' + (part === 0 ? '0' : String(part)) : 'null'
+    case 'boolean':
+      return part ? 't' : 'f'
+    case 'undefined':
+      return 'u'
+    default:
+      return part === null ? 'null' : 'j:' + JSON.stringify(part)
+  }
+}
+
 /**
  * The keys without repeats and without those a shorter key in the list already covers
  * (keys match by prefix, so `['library']` covers `['library', 'albums']`).
  */
 export function coverKeys(keys: readonly QueryKey[]): QueryKey[] {
-  const unique = new Map<string, { key: QueryKey; parts: string[] }>()
-  for (const key of keys) {
-    const hash = JSON.stringify(key)
-    if (!unique.has(hash)) unique.set(hash, { key, parts: key.map(part => JSON.stringify(part)) })
+  if (keys.length <= 1) return [...keys]
+
+  let maxLen = 0
+  for (let i = 0; i < keys.length; i++) {
+    const len = keys[i]!.length
+    if (len === 0) return [keys[i]!]
+    if (len > maxLen) maxLen = len
   }
-  const sorted = [...unique.values()].sort((a, b) => a.parts.length - b.parts.length)
-  const kept: { key: QueryKey; parts: string[] }[] = []
-  for (const entry of sorted) {
-    if (!kept.some((shorter) => shorter.parts.every((part, index) => part === entry.parts[index]))) kept.push(entry)
+
+  // Group stably by key length so shorter prefixes are inserted before longer keys.
+  let ordered: readonly QueryKey[]
+  if (maxLen <= 16) {
+    const buckets: QueryKey[][] = Array.from({ length: maxLen + 1 }, () => [])
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!
+      buckets[key.length]!.push(key)
+    }
+    const flat: QueryKey[] = []
+    for (let len = 1; len <= maxLen; len++) {
+      const bucket = buckets[len]!
+      for (let i = 0; i < bucket.length; i++) flat.push(bucket[i]!)
+    }
+    ordered = flat
+  } else {
+    ordered = [...keys].sort((a, b) => a.length - b.length)
   }
-  return kept.map((entry) => entry.key)
+
+  const root = new Map<string, TrieNode>()
+  const kept: QueryKey[] = []
+  for (let i = 0; i < ordered.length; i++) {
+    const key = ordered[i]!
+    const last = key.length - 1
+    let node = root
+    let covered = false
+    for (let j = 0; j < last; j++) {
+      const segment = encodeKeyPart(key[j])
+      let child = node.get(segment)
+      if (child === true) {
+        covered = true
+        break
+      }
+      if (!child) {
+        child = new Map<string, TrieNode>()
+        node.set(segment, child)
+      }
+      node = child
+    }
+    if (covered) continue
+    const leaf = encodeKeyPart(key[last])
+    if (node.get(leaf) === true) continue
+    node.set(leaf, true)
+    kept.push(key)
+  }
+  return kept
 }
 
 /**
@@ -259,12 +348,14 @@ export class RealtimeBatch<Tag extends string = 'refetch'> {
 
   /** Query keys to invalidate, under a tag the flush tells apart (how eagerly to refetch them). */
   invalidate(keys: readonly QueryKey[], tag: Tag = 'refetch' as Tag) {
-    this.keys.set(tag, [...this.keys.get(tag) ?? [], ...keys])
+    let list = this.keys.get(tag)
+    if (!list) this.keys.set(tag, list = [])
+    for (let i = 0; i < keys.length; i++) list.push(keys[i]!)
     this.schedule()
   }
 
   change(changes: readonly EntityChange[]) {
-    this.changes.push(...changes)
+    for (let i = 0; i < changes.length; i++) this.changes.push(changes[i]!)
     this.schedule()
   }
 

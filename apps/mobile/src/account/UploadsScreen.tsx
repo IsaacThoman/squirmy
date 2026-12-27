@@ -1,5 +1,6 @@
 import { formatBytes, formatDuration, plural } from '@squirmy/client-core';
-import { queryKeys, type UploadAlbum, type UploadFile } from '@squirmy/contracts';
+import type { UploadAlbum, UploadFile } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';

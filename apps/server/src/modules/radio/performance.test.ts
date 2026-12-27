@@ -11,6 +11,7 @@
 import { sql } from 'drizzle-orm'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
+import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createUser } from '../../test/factories.js'
@@ -18,6 +19,7 @@ import { seedLargeLibrary } from '../../test/library-seed.js'
 import { sonicNeighbours } from '../sonic/index.js'
 import { resetSonicIndex, sonicIndex } from '../sonic/vectors.js'
 import { suggest } from './ranking.js'
+import { guestSimilarMix } from './similar-mixes.js'
 
 const RUNS = 20
 
@@ -85,5 +87,25 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('radio performance', () => {
     const sonic = await time(49)
     report.push(`analysed, radio of 49: median ${sonic.median.toFixed(1)} ms, p95 ${sonic.p95.toFixed(1)} ms, max ${sonic.max.toFixed(1)} ms`)
     expect(batch.median).toBeLessThan(100)
+  }, 300_000)
+
+  it('builds guest Similar songs from track, album and artist seeds', async () => {
+    const guestId = newId()
+    const samples = await db.execute<{ track: string; album: string; artist: string }>(sql`
+      select f.recording_id as track, f.album_id as album, r.primary_artist_id as artist
+      from media_files f join recordings r on r.id = f.recording_id
+      where f.missing_since is null and f.album_id is not null and r.primary_artist_id is not null
+      order by f.id limit ${RUNS}`)
+    for (const type of ['track', 'album', 'artist'] as const) {
+      const times: number[] = []
+      for (const sample of samples) {
+        const started = performance.now()
+        const mix = await guestSimilarMix(guestId, type, sample[type])
+        times.push(performance.now() - started)
+        expect(mix.tracks.length).toBeGreaterThan(1)
+      }
+      times.sort((a, b) => a - b)
+      report.push(`guest ${type} mix: median ${times[Math.floor(times.length / 2)]!.toFixed(1)} ms, max ${times.at(-1)!.toFixed(1)} ms`)
+    }
   }, 300_000)
 })

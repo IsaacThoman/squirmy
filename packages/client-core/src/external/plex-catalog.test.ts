@@ -84,6 +84,9 @@ describe('Plex music library', () => {
       Metadata: [{ ratingKey: '23', Media: [{ Part: [{ size: 13000, accessible: true, Stream: [{ streamType: 2, gain: -2.5, bitDepth: 24 }] }] }] }],
     })
     expect(JSON.stringify(parsed)).not.toContain('/private/')
+    expect(PlexContainer.safeParse(null).success).toBe(false)
+    expect(PlexContainer.safeParse({ Metadata: 'not-an-array' }).success).toBe(false)
+    expect(PlexContainer.safeParse({ Metadata: [null] }).success).toBe(false)
   })
 
   it('scopes paging and sorts to the selected library and advances by the returned size', async () => {

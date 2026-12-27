@@ -3,6 +3,16 @@ import Foundation
 import SquirmyKit
 #endif
 
+extension JamGenre {
+  /// The same six tiles, in the same order, as useGenres in the phone app.
+  static func searchLanding(_ genres: [JamGenre]) -> [JamGenre] {
+    Array(genres.sorted { lhs, rhs in
+      if lhs.albumCount != rhs.albumCount { return lhs.albumCount > rhs.albumCount }
+      return lhs.name.localizedCompare(rhs.name) == .orderedAscending
+    }.prefix(6))
+  }
+}
+
 enum JamScope: String, CaseIterable, Identifiable {
   case all, track, artist, album, lyrics, credits
   var id: String { rawValue }
@@ -24,6 +34,14 @@ enum JamResult: Identifiable, Sendable, Hashable {
   case artist(ArtistSummary)
   /// Playlists and saved mixes come from the shared Library, not the catalog.
   case collection(LibraryItem)
+
+  init(opening item: LibraryItem) {
+    switch item {
+    case .artist(let artist, _, _): self = .artist(artist)
+    case .album(let album, _, _): self = .album(album)
+    default: self = .collection(item)
+    }
+  }
 
   var id: String {
     switch self {
@@ -150,8 +168,10 @@ struct JamResults: Decodable, Sendable {
 
   let items: [JamResult]
   let status: CatalogStatus
-  let hasMore: Bool
+  /// Count before deduplication. A whole page can overlap the preceding one.
+  let pageCount: Int
   static let pageSize = 25
+  var hasMore: Bool { pageCount >= Self.pageSize }
 
   init(from decoder: Decoder) throws {
     let response = try SearchResponse(from: decoder)
@@ -161,7 +181,7 @@ struct JamResults: Decodable, Sendable {
     var order: [String: Int] = [:]
     var results: [JamResult] = []
     var seen: Set<String> = []
-    var more = false
+    var count = 0
     for part in parts {
       for hit in part.ranked {
         let key = "\(hit.type):\(hit.id)"
@@ -170,13 +190,13 @@ struct JamResults: Decodable, Sendable {
       }
       let rows = part.tracks.map { JamResult.track($0) } + part.albums.map(JamResult.album) + part.artists.map(JamResult.artist)
       results += rows.filter { seen.insert($0.id).inserted }
-      more = more || max(part.tracks.count, part.albums.count, part.artists.count) >= Self.pageSize
+      count = max(count, part.tracks.count, part.albums.count, part.artists.count)
     }
     for key in [Keys.lyrics, .credits] {
       let matches = try rows.decodeIfPresent([Match].self, forKey: key) ?? []
-      more = more || matches.count >= Self.pageSize
+      count = max(count, matches.count)
       for match in matches {
-        let detail = match.snippet ?? match.matched?.map { "\($0.artist.name) · \($0.role.capitalized)" }.joined(separator: ", ")
+        let detail = match.snippet ?? match.matched?.map { "\($0.role.capitalized) · \($0.artist.name)" }.joined(separator: " / ")
         let item = JamResult.track(match.track, detail)
         if seen.insert(item.id).inserted { results.append(item) }
       }
@@ -186,7 +206,7 @@ struct JamResults: Decodable, Sendable {
       let b = (scores[rhs.id] ?? 0) * rhs.relevanceWeight
       return a == b ? (order[lhs.id] ?? Int.max) < (order[rhs.id] ?? Int.max) : a > b
     }
-    hasMore = more
+    pageCount = count
     status = response.catalogStatus
   }
 }
@@ -210,6 +230,111 @@ struct JamQuery: Hashable, Sendable {
   let text: String
   let scope: JamScope
   let filter: JamFilter
+
+  var limit: Int { scope == .all ? 20 : 30 }
+}
+
+/// Keep what the guest has already seen under their finger. Use the new
+/// version of each row, dropping anything no longer in the response.
+private func progressiveOrder(_ rows: [JamResult], after previous: ArraySlice<JamResult>, pending: Bool) -> [JamResult] {
+  let count = pending ? max(5, previous.count) : rows.count
+  guard !previous.isEmpty else { return pending ? Array(rows.prefix(count)) : rows }
+  var fresh = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+  let known = previous.compactMap { fresh.removeValue(forKey: $0.id) }
+  return known + rows.lazy.filter { fresh[$0.id] != nil }.prefix(max(0, count - known.count))
+}
+
+/// A mixed search shows the best of each kind. A single kind keeps paging.
+/// A pending catalog locks the first five hits in place, as progressiveOrder
+/// does on the phone, even when the final ranking comes back in another order.
+struct JamSearchPage {
+  enum Failure { case search, catalog, more }
+
+  let query: JamQuery
+  let revision: Int
+  var items: [JamResult] = []
+  var failure: Failure?
+  private(set) var offset = 0
+  private(set) var next: Int?
+  private var start = 0
+
+  init(query: JamQuery, revision: Int) {
+    self.query = query
+    self.revision = revision
+  }
+
+  private mutating func begin(at offset: Int) {
+    if offset != self.offset {
+      start = items.count
+      self.offset = offset
+    }
+  }
+
+  mutating func failed(at offset: Int) {
+    begin(at: offset)
+    failure = offset > 0 ? .more : (items.isEmpty ? .search : .catalog)
+    next = nil
+  }
+
+  mutating func received(_ answer: JamResults, at offset: Int) {
+    begin(at: offset)
+    let prior = items.prefix(start)
+    var seen = Set(prior.map(\.id))
+    let page = answer.items.filter { seen.insert($0.id).inserted }
+    items = Array(prior) + progressiveOrder(page, after: items.dropFirst(start), pending: answer.status == .pending)
+    failure = answer.status == .failed ? .catalog : nil
+    let candidate = offset + query.limit
+    next = query.scope != .all && answer.status != .pending && answer.pageCount >= query.limit && candidate <= 450
+      ? candidate : nil
+  }
+}
+
+/// Which results can fill in between keystrokes. A change from Everything
+/// lends only rows of the requested kind. A library edit must never revive
+/// a playlist that the host has just stopped sharing.
+struct JamSearchPreview: Equatable {
+  let text: String
+  let scope: JamSearchScope
+  let items: [JamResult]
+  let revision: Int
+
+  /// Shared playlists and mixes can answer before the catalog. Both use
+  /// one fast batch so that neither can displace a result already in view.
+  static func mixed(_ catalog: [JamResult], collections: [JamResult], previous: Self?,
+                    query: String, revision: Int, pending: Bool) -> [JamResult] {
+    guard !collections.isEmpty else { return catalog }
+    let current = previous?.scope == .catalog(.all) && previous?.text == query && previous?.revision == revision
+    let shown = current ? previous?.items ?? [] : []
+    return progressiveOrder(catalog + collections, after: shown[...], pending: pending)
+  }
+
+  func rows(for query: String, scope next: JamSearchScope, revision: Int) -> [JamResult] {
+    let current = revision == self.revision ? items : items.filter { !$0.needsSummary }
+    if scope == next { return current }
+    guard scope == .catalog(.all) else { return [] }
+    let left = text.lowercased(), right = query.lowercased()
+    guard left.hasPrefix(right) || right.hasPrefix(left) else { return [] }
+    return current.filter { item in
+      switch (item, next) {
+      case (.track, .catalog(.track)), (.album, .catalog(.album)), (.artist, .catalog(.artist)),
+           (.collection(.playlist), .playlists), (.collection(.liked), .playlists), (.collection(.mix), .mixes): true
+      default: false
+      }
+    }
+  }
+}
+
+extension PlaybackContext {
+  /// The installed Library names this one list explicitly. Up Next also
+  /// uses .other to render rows, but has no playback context of its own.
+  static let jamSongs = PlaybackContext(type: .other, title: "Songs")
+
+  var isJamList: Bool {
+    if self == .jamSongs { return true }
+    guard type == .other, title == "Similar Songs", let pieces = id?.split(separator: ":", maxSplits: 1),
+          pieces.count == 2, ["album", "track", "artist"].contains(String(pieces[0])) else { return false }
+    return UUID(uuidString: String(pieces[1])) != nil
+  }
 }
 
 /// Picking a song uses the row's index, not just its recording id. A release can
@@ -217,14 +342,18 @@ struct JamQuery: Hashable, Sendable {
 struct JamSelection {
   let tracks: [TrackSummary]
   let context: PlaybackContext
+  /// Library → Songs uses usePlayAll's bounded window. A filtered list
+  /// already contains exactly the songs that should play.
+  static let songWindow = 300
+  var windowed = false
 
-  /// Library Songs and Search do not represent a collection. A tap on
-  /// the current recording there restarts it in its existing queue.
+  private var playbackContext: PlaybackContext? {
+    context.type != .other || context.isJamList ? context : nil
+  }
+
+  /// A tap on the current recording in Search restarts its existing queue.
   func isOtherList(than current: PlaybackContext?) -> Bool {
-    switch context.type {
-    case .search, .other: false
-    default: PlaybackContext.isOther(context, than: current)
-    }
+    return context.type != .search && PlaybackContext.isOther(playbackContext, than: current)
   }
 
   /// Search rows can be adjacent for layout, but the server should receive
@@ -233,6 +362,10 @@ struct JamSelection {
     guard tracks.indices.contains(index) else { return nil }
     if context.type == .search {
       return JamSelection(tracks: [tracks[index]], context: context).play(0)
+    }
+    if windowed, tracks.count - index > Self.songWindow {
+      let prefix = Array(tracks.prefix(index + Self.songWindow))
+      return JamSelection(tracks: prefix, context: context).play(index, continuing: continuing)
     }
     return play(index, continuing: continuing)
   }
@@ -255,11 +388,11 @@ struct JamSelection {
       start = selected - offset
     }
     let seeds = playable.dropFirst(offset).prefix(commandTrackLimit).map(QueueSeed.init(track:))
-    if continuing, let start, context.type != .other {
+    if continuing, let start, let context = playbackContext {
       return .continueFrom(tracks: seeds, index: start, seed: randomSeed(), context: context)
     }
     return .playTracks(tracks: seeds, startIndex: start, shuffle: shuffle, seed: randomSeed(),
-                       context: context.type == .other ? nil : context,
+                       context: playbackContext,
                        startedFrom: start == nil ? .collection : .song)
   }
 }

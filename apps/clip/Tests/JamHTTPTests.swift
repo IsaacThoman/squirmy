@@ -56,7 +56,8 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
     {
       "version":12, "queueVersion":4, "libraryVersion":8, "allowLibraryEdits":true, "serverTime":500,
       "hostName":"Host", "members":[{"userId":"person","name":"Guest 1"}], "volume":0.5,
-      "deviceName":"Room", "outputId":"room-output",
+      "deviceName":"Room", "outputId":"room-output", "supportsSimilarSongs":true,
+      "streamFormat":{"label":"FLAC","accessibilityLabel":"Lossless, FLAC"},
       "state":{"playing":false,"current":{"id":"playing","trackId":"song","durationMs":9000,"state":"ready"}},
       "queue":{"manual":[],"queue":[],"autoplayQueue":[]}
     }
@@ -91,6 +92,28 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
       json = #"{"library":{"artists":[],"albums":[],"tracks":[],"ranked":[]},"catalogStatus":"ready"}"#
     case "/api/v1/jam/tracks/summaries":
       json = #"{"requestedIds":["a"],"tracks":[{"id":"a","title":"Song","artists":[]}]}"#
+    case "/api/v1/jam/tracks/\(Self.songID)":
+      json = #"""
+      {"id":"\#(Self.songID)","credits":[{"role":"composer","artist":{"id":"group","name":"June"}}],
+       "works":[{"title":"Morning","movementNumber":2}],
+       "audioSections":[{"title":"File","rows":[{"label":"Format","value":"FLAC"}]}]}
+      """#
+    case "/api/v1/jam/albums/\(Self.itemID)":
+      json = #"{"id":"\#(Self.itemID)","title":"Day","formatLabel":"FLAC","discs":[]}"#
+    case "/api/v1/jam/artists/\(Self.otherID)":
+      json = #"{"id":"\#(Self.otherID)","name":"June","bioUrl":"https://example.org/artist"}"#
+    case "/api/v1/jam/library/home":
+      json = #"{"playlists":[{\#(Self.playlist)}],"mixes":[{\#(Self.mix)}],"recent":[{"id":"a","title":"Day"}]}"#
+    case "/api/v1/jam/library/genres":
+      json = #"{"items":[{"name":"Jazz & Blues","albumCount":2}],"nextCursor":"next"}"#
+    case "/api/v1/jam/library/genres/recommended":
+      json = #"{"albums":[{"id":"pick","title":"Dusk"}]}"#
+    case "/api/v1/jam/library/albums", "/api/v1/jam/library/collection/albums":
+      json = #"{"items":[{"id":"album","title":"Night","artwork":{"id":"art"}}],"nextCursor":null}"#
+    case "/api/v1/jam/library/search", "/api/v1/jam/library/collection/search":
+      json = #"{"artists":[],"albums":[],"tracks":[\#(Self.song)]}"#
+    case "/api/v1/jam/library/artists/\(Self.otherID)/liked":
+      json = #"{"items":[\#(Self.song)],"nextCursor":"more"}"#
     case "/api/v1/jam/library/likes":
       json = #"{"tracks":["\#(Self.songID)"],"albums":[],"artists":["\#(Self.itemID)"]}"#
     case let path where path.contains("/library/") && sent.method != "GET" && Self.readOnly.withLock({ $0 }):
@@ -113,7 +136,10 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
       json = sent.query.contains("cursor=next")
         ? #"{"items":[{\#(Self.mix)},{"id":"later","name":"Evening Mix","artworks":[],"trackCount":2,"durationMs":10000,"custom":true,"liked":true}],"nextCursor":null}"#
         : #"{"items":[{\#(Self.mix)}],"nextCursor":"next"}"#
-    case "/api/v1/jam/library/mixes/\(Self.mixID)":
+    case "/api/v1/jam/library/mixes/\(Self.mixID)",
+         "/api/v1/jam/library/similar/album/\(Self.itemID)",
+         "/api/v1/jam/library/similar/artist/\(Self.otherID)",
+         "/api/v1/jam/library/similar/track/\(Self.songID)":
       json = #"{\#(Self.mix),"tracks":[\#(Self.song)]}"#
     case let path where path.hasSuffix("/lyrics"):
       status = 404
@@ -269,6 +295,77 @@ struct JamHTTPTests {
     try await check(client)
   }
 
+  @Test("Similar Songs shares one preview with See All, using guest requests and the current library")
+  func suggestions() async throws {
+    try await withGuest { client in
+      #expect(client.canSuggest)
+      #expect(client.live?.streamFormat?.accessibilityLabel == "Lossless, FLAC")
+      let album = JamSimilarSeed.album(RoomProtocol.itemID)
+      let preview = try await client.similarMix(album)
+      #expect(preview.tracks.map(\.id) == [RoomProtocol.songID])
+      let more = try await client.similarMix(album)
+      #expect(more == preview)
+      var changed = try #require(client.live)
+      changed.libraryVersion = 9
+      try client.accept(changed, received: Date())
+      _ = try await client.similarMix(album)
+      _ = try await client.similarMix(.artist(RoomProtocol.otherID))
+      _ = try await client.similarMix(.track(RoomProtocol.songID))
+      await #expect(throws: URLError(.badURL)) {
+        try await client.similarMix(.track("../album"))
+      }
+      changed.supportsSimilarSongs = nil
+      try client.accept(changed, received: Date())
+      #expect(!client.canSuggest)
+      let requests = RoomProtocol.requests.withLock { $0.filter { $0.path.contains("/similar/") } }
+      #expect(requests.map(\.path) == [
+        "/api/v1/jam/library/similar/album/\(RoomProtocol.itemID)",
+        "/api/v1/jam/library/similar/album/\(RoomProtocol.itemID)",
+        "/api/v1/jam/library/similar/artist/\(RoomProtocol.otherID)",
+        "/api/v1/jam/library/similar/track/\(RoomProtocol.songID)",
+      ])
+      #expect(requests.allSatisfy { $0.method == "GET" && $0.guest == "participant-key" && $0.authorization == nil })
+    }
+  }
+
+  @Test("a saved mix offers Open without losing or reusing the queue's Undo")
+  func playlistConfirmation() async throws {
+    try await withGuest { client in
+      client.send(.clearQueue)
+      let undo = try #require(client.undoID)
+      let playlist = try await client.api.playlist(RoomProtocol.playlistID)
+      client.savedPlaylist(playlist)
+      #expect(client.confirmationPlaylistID == playlist.id)
+      #expect(client.confirmationAction == "Open")
+      #expect(client.spokenConfirmation == "Saved as a playlist. Party")
+      #expect(client.undoID == undo)
+      client.send(.clearQueue)
+      #expect(client.confirmationPlaylistID == nil)
+      #expect(client.confirmationAction == "Undo")
+      #expect(client.confirmation == "Queue cleared")
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 2 } }
+    }
+  }
+
+  @Test("name failures stay in the guest sheet and a removed guest cannot retry")
+  func nameChanges() async throws {
+    try await withGuest { client in
+      RoomProtocol.reply.withLock { $0 = (13, "unavailable") }
+      let failure = await client.rename("River")
+      #expect(failure == "Refused")
+      #expect(client.connected && client.notice == nil && client.name == "Guest 1")
+      RoomProtocol.reply.withLock { $0 = (13, nil) }
+      let retry = await client.rename("River")
+      #expect(retry == nil)
+      RoomProtocol.reply.withLock { $0 = (13, "jam_removed") }
+      await client.rename("Sun")
+      #expect(client.ended?.code == "jam_removed" && !client.connected)
+      let removed = await client.rename("Moon")
+      #expect(removed != nil)
+      #expect(RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/name") }.count } == 3)
+    }
+  }
+
   @Test("Home and Queue act on the chosen entry even before a repeated song's metadata loads")
   func queuedEntries() async throws {
     try await withGuest { client in
@@ -290,8 +387,11 @@ struct JamHTTPTests {
       client.queue("failed", placement: .next)
       client.queue("removed", placement: .last)
       client.queue("second", placement: .next)
+      #expect(client.confirmation == nil && client.undoID != nil)
       client.queue("second", placement: .last)
       client.queue("album", placement: .next)
+      #expect(client.confirmation == "Moved to Next in queue")
+      #expect(client.spokenConfirmation == "Moved to Next in queue")
       client.queue("suggestion", placement: .next)
       client.queue("later", placement: .last)
       let shown = try #require(client.live?.queue)
@@ -310,6 +410,28 @@ struct JamHTTPTests {
       let append = try #require(commands.first { $0["type"] as? String == "enqueue" })
       #expect(append["placement"] as? String == "last")
       #expect((append["tracks"] as? [[String: Any]])?.first?["trackId"] as? String == RoomProtocol.songID)
+    }
+  }
+
+  @Test("a reorder clears an old queue notice while keeping the new edit available for Undo")
+  func reorderFeedback() async throws {
+    try await withGuest { client in
+      let rows = ["a", "b", "c"].map { QueueEntry(id: $0, trackId: RoomProtocol.songID, durationMs: 16_000) }
+      let live = JamSnapshot(version: 13, queueVersion: 5, libraryVersion: 8, serverTime: 0, hostName: "Host",
+                             members: [], deviceName: "Room", volume: 1, state: SessionState(),
+                             queue: SessionQueue(manual: rows))
+      try client.accept(live, received: Date())
+      client.trackStore.introduce([TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", durationMs: 16_000)])
+      client.send(.removeFromQueue(entryId: "a"))
+      let removed = try #require(client.undoID)
+      #expect(client.confirmation == "Removed from queue")
+      #expect(client.spokenConfirmation == "Removed from queue. Sunrise")
+      client.move(rows[2], to: .manual, index: 0)
+      #expect(client.confirmation == nil)
+      #expect(client.confirmationDetail == nil && client.spokenConfirmation == nil)
+      #expect(client.undoID != nil && client.undoID != removed)
+      #expect(client.live?.queue?.manual.map(\.id) == ["c", "b"])
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 2 } }
     }
   }
 
@@ -455,10 +577,12 @@ struct JamHTTPTests {
       client.send(.enqueue(tracks: [.init(track: song)], placement: .next), songs: [song])
       let added = try #require(client.live?.queue?.manual.first)
       #expect(client.summary(added)?.title == "Sunrise")
-      #expect(client.confirmation == "Playing Next" && client.undoID != nil)
+      #expect(client.confirmation == "Playing next" && client.undoID != nil)
+      #expect(client.spokenConfirmation == "Playing next. Sunrise")
       try await eventually { client.notice != nil }
       #expect(client.live?.queue?.manual.isEmpty == true)
       #expect(client.confirmation == nil && client.undoID == nil)
+      #expect(client.confirmationDetail == nil)
       #expect(client.notice == "The queue is full. Remove a song first.")
       #expect(client.live?.state.current?.id == "playing")
     }
@@ -515,6 +639,60 @@ struct JamHTTPTests {
     } catch let failure as JamFailure {
       #expect(failure.code == "track_not_found")
     }
+  }
+
+  @Test("new browse routes remain credential-scoped and older servers still use the dedicated album list")
+  func browseRoutes() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    var api = JamAPI(invite(), token: "participant", session: session)
+    _ = try await api.library(.albums, sort: .recent, cursor: nil)
+    api.supportsLibraryFilters = true
+    _ = try await api.library(.albums, sort: .played, cursor: "next")
+    let shelves = try await api.homeShelves()
+    #expect(shelves.recent.map(\.title) == ["Day"])
+    #expect(shelves.playlists.first?.name == "Party" && shelves.mixes.first?.liked == true)
+    let genres = try await api.genres()
+    let genre = try #require(genres.items.first)
+    #expect(genre.albumCount == 2 && genres.nextCursor == "next")
+    let cover = try await api.genreCover(genre.name)
+    #expect(cover?.id == "art")
+    let picks = try await api.recommended(genre.name)
+    #expect(picks.map(\.id) == ["pick"])
+    _ = try await api.genreAlbums(genre.name, cursor: "next")
+    let matches = try await api.libraryMatches("Sun")
+    #expect(matches.tracks.map(\.id) == [RoomProtocol.songID])
+    let found = try await api.collectionMatches("Sun")
+    #expect(found.tracks.map(\.id) == [RoomProtocol.songID])
+    let recent = try await api.collectionAlbums(sort: .title, cursor: "after")
+    #expect(recent.items.map(\.title) == ["Night"])
+    let likes = try await api.artistLikes(RoomProtocol.otherID)
+    #expect(likes.items.first?.liked == true && likes.nextCursor == "more")
+    let requests = RoomProtocol.requests.withLock { $0 }
+    #expect(requests[0].path.hasSuffix("/library/albums") && !requests[0].query.contains("kind="))
+    #expect(requests[1].path.hasSuffix("/library/items") && requests[1].query.contains("kind=album"))
+    #expect(requests[1].query.contains("sort=played") && requests[1].query.contains("cursor=next"))
+    #expect(requests.contains { $0.query.contains("genre=Jazz%20%26%20Blues") })
+    #expect(requests.contains { $0.path.hasSuffix("/collection/albums") && $0.query.contains("cursor=after") })
+    #expect(requests.allSatisfy { $0.method == "GET" && $0.path.hasPrefix("/api/v1/jam/library/") })
+    #expect(requests.allSatisfy { $0.guest == "participant" && $0.authorization == nil })
+  }
+
+  @Test("Track Info and Credits decode the host's display rows and optional fields without requiring a file identifier")
+  func details() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let api = JamAPI(invite(), token: "participant", session: session)
+    let song = try await api.trackDetails(RoomProtocol.songID, albumId: RoomProtocol.itemID)
+    #expect(song.credits?.first?.artist.name == "June" && song.works?.first?.movementNumber == 2)
+    #expect(song.audioSections?.first?.rows == [JamAudioRow(label: "Format", value: "FLAC")])
+    let album = try await api.album(RoomProtocol.itemID, wait: false)
+    #expect(album.formatLabel == "FLAC")
+    let artist = try await api.artist(RoomProtocol.otherID, wait: false)
+    #expect(artist.bioUrl == "https://example.org/artist")
+    #expect(RoomProtocol.requests.withLock { $0.first?.query } == "albumId=" + RoomProtocol.itemID)
+    let legacy = try JSONDecoder().decode(JamTrackDetails.self, from: Data(RoomProtocol.song.utf8))
+    #expect(legacy.credits == nil && legacy.audioSections == nil)
   }
 
   @Test("a malformed catalog identifier cannot steer a guest credential to a different endpoint")
@@ -736,6 +914,13 @@ struct JamHTTPTests {
       client.heartStore.objectWillChange.sink { heartChanges += 1 },
     ]
     defer { withExtendedLifetime(cancellables) {} }
+
+    var unchanged = try #require(client.live)
+    unchanged.queue = nil
+    unchanged.serverTime += 15_000
+    try client.accept(unchanged, received: Date())
+    #expect(abs(client.serverNow - unchanged.serverTime) < 500)
+    #expect(clientChanges == 0)
 
     let upcoming = QueueEntry(id: "upcoming", trackId: "a", durationMs: 2000)
     client.request(upcoming)

@@ -1,9 +1,10 @@
 import type { Lyrics } from '@squirmy/contracts'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { memo, Profiler, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { lineLook, resumeFollowMs } from '@/lib/lyrics'
-import { PositionClock, PositionContext } from '@/player/player-context'
+import { PlayerContext, PositionClock, PositionContext, type Player } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
 import { LyricsPane } from './Lyrics'
 
@@ -346,6 +347,45 @@ describe('lineLook', () => {
     expect(lineLook(6, false).blur).toBe(5.5)
     expect(lineLook(40, false)).toEqual({ opacity: 0.3, blur: 5.5 })
     expect(lineLook(4, true)).toEqual({ opacity: 0.62, blur: 0 })
+  })
+})
+
+describe('LyricsPane memoization and PlayerContext isolation', () => {
+  it('skips re-rendering on PlayerContext updates when lyrics are present, and falls back when lyrics are null', async () => {
+    const onSeek = vi.fn()
+    const retryLyrics = vi.fn()
+    let renders = 0
+    const IsolatedLyrics = memo(function IsolatedLyrics({ withLyrics }: { withLyrics: boolean }) {
+      return (
+        <Profiler id="lyrics" onRender={() => { renders += 1 }}>
+          <LyricsPane lyrics={withLyrics ? synced : null} onSeek={onSeek} />
+        </Profiler>
+      )
+    })
+    function Harness({ withLyrics }: { withLyrics: boolean }) {
+      const [volume, setVolume] = useState(0.5)
+      const fakePlayer = {
+        state: { volume, lyricsStatus: 'failed' as const, retryLyrics },
+        controls: { seek: onSeek },
+      } as unknown as Player
+      return (
+        <PlayerContext value={fakePlayer}>
+          <button type="button" onClick={() => setVolume(v => Number((v + 0.1).toFixed(2)))}>Bump volume</button>
+          <IsolatedLyrics withLyrics={withLyrics} />
+        </PlayerContext>
+      )
+    }
+
+    const { rerender } = render(<Harness withLyrics={true} />)
+    renders = 0
+    for (let i = 0; i < 10; i += 1) fireEvent.click(screen.getByRole('button', { name: 'Bump volume' }))
+    expect(renders).toBe(0)
+
+    // When lyrics are null and status is omitted, fallback still reads PlayerContext status and retry handler.
+    rerender(<Harness withLyrics={false} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('The lyrics did not load')
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(retryLyrics).toHaveBeenCalledOnce()
   })
 })
 

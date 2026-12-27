@@ -126,4 +126,69 @@ describe('playlistOrder', () => {
       normalizeSpy.mockRestore()
     }
   })
+
+  it('reuses cached sort orders and search text across non-ordering patches, and invalidates on metadata edits', () => {
+    const base = [
+      item('night-swimming', 'Éclair', 'Björk', 'Homogenic', '2026-01-02T00:00:00.000Z', 300_000),
+      item('static-bloom', 'Hoppípolla', 'Sigur Rós', 'Ágætis byrjun', '2026-01-03T00:00:00.000Z', 210_000),
+      item('amber', 'Café del Mar', 'Ólafur Arnalds', 'Re:member', '2026-01-01T00:00:00.000Z', 180_000),
+    ]
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize')
+    try {
+      expect(playlistOrder(base, 'bjork', 'title')).toEqual([0])
+      expect(playlistOrder(base, '', 'title')).toEqual([2, 0, 1])
+      expect(playlistOrder(base, '', 'artist')).toEqual([0, 2, 1])
+      const warmNormalizes = normalizeSpy.mock.calls.length
+
+      // Heart / rating / availability patch clones the items array and one track without changing sort/search fields.
+      const patched = [
+        { ...base[0]!, track: { ...base[0]!.track, liked: !base[0]!.track.liked, rating: 5, availability: 'remote' as const } },
+        base[1]!,
+        base[2]!,
+      ]
+      expect(playlistOrder(patched, '', 'title')).toEqual([2, 0, 1])
+      expect(playlistOrder(patched, '', 'artist')).toEqual([0, 2, 1])
+      expect(playlistOrder(patched, 'bjork', 'title')).toEqual([0])
+      expect(normalizeSpy.mock.calls.length).toBe(warmNormalizes)
+
+      // Metadata edits (title, artist, album, duration, addedAt) invalidate and re-sort cleanly.
+      const retitled = [
+        { ...patched[0]!, track: { ...patched[0]!.track, title: 'Aardvark' } },
+        patched[1]!,
+        patched[2]!,
+      ]
+      expect(playlistOrder(retitled, '', 'title')).toEqual([0, 2, 1])
+      expect(playlistOrder(retitled, 'aardvark', 'title')).toEqual([0])
+
+      const reArtist = [
+        { ...patched[0]!, track: { ...patched[0]!.track, artistCredit: 'Zed' } },
+        patched[1]!,
+        patched[2]!,
+      ]
+      expect(playlistOrder(reArtist, '', 'artist')).toEqual([2, 1, 0])
+
+      const reAlbum = [
+        { ...patched[0]!, track: { ...patched[0]!.track, album: { ...patched[0]!.track.album!, title: 'Zero' } } },
+        patched[1]!,
+        patched[2]!,
+      ]
+      expect(playlistOrder(reAlbum, '', 'album')).toEqual([1, 2, 0])
+
+      const reDuration = [
+        { ...patched[0]!, track: { ...patched[0]!.track, durationMs: 50_000 } },
+        patched[1]!,
+        patched[2]!,
+      ]
+      expect(playlistOrder(reDuration, '', 'duration')).toEqual([0, 2, 1])
+
+      const reAdded = [
+        { ...patched[0]!, addedAt: '2026-02-01T00:00:00.000Z' },
+        patched[1]!,
+        patched[2]!,
+      ]
+      expect(playlistOrder(reAdded, '', 'added')).toEqual([0, 1, 2])
+    } finally {
+      normalizeSpy.mockRestore()
+    }
+  })
 })

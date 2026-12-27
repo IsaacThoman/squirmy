@@ -9,7 +9,7 @@ import { Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Se
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { HOVER_DELAY_MS, prefetchPage, usePrefetchStartPages, type PrefetchTarget } from '@/api/prefetch'
-import { itemsOf, useDailyMixes, useLikedMixes, useLikedTracks, usePlaylists } from '@/api/queries'
+import { loadLikedTracks, useDailyMixes, useLikedMixes, useLikedSummary, usePlaylists } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
@@ -29,7 +29,7 @@ import { useAfterPaint } from '@/lib/use-after-paint'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useLibrary } from '@/player/library-context'
 import { usePlayerControls } from '@/player/player-context'
-import { usePlayCollections } from '@/player/use-play-collections'
+import { incompleteList, usePlayCollections } from '@/player/use-play-collections'
 import { useSearchChoice } from './use-search-choice'
 
 // Settings and playlist tools are separate downloads; settings waits until the page is idle.
@@ -46,20 +46,27 @@ const renderSearch = (state: SearchDialogState) => state.open && <SearchDialogHo
 const renderSettings = (state: SettingsDialogState) => <SettingsDialogMount {...state} />
 
 export function ShellPage() {
+  const api = useApi()
+  const queryClient = useQueryClient()
   const user = useCurrentUser()
   const isExternal = useIsExternal()
   const logout = useLogout()
   const controls = usePlayerControls()
-  const { playPlaylist, playLoaded } = usePlayCollections()
+  const { playPlaylist } = usePlayCollections()
   const afterPaint = useAfterPaint()
   const playlists = usePlaylists().data?.items ?? noPlaylists
   const folders = usePlaylistFolders(!isExternal && afterPaint).data
   const moveFolder = useMovePlaylistToFolder()
   const [playlistDialog, setPlaylistDialog] = useState<'folder' | 'import' | null>(null)
-  const liked = useLikedTracks()
+  const liked = useLikedSummary()
   const onPlayPlaylist = useEventCallback((playlist: PlaylistSummary) => void playPlaylist(playlist))
   const onPlayLiked = useEventCallback(() => {
-    void playLoaded(liked, 5000, tracks => controls.playTracks(tracks, 0, { type: 'liked', id: null, title: 'Liked Songs' }, { collection: true }))
+    const signal = controls.beginPlay?.()
+    void loadLikedTracks(queryClient, api, 5000, signal).then(({ items, complete }) => {
+      if (signal?.aborted) return
+      controls.playTracks(items, 0, { type: 'liked', id: null, title: 'Liked Songs' }, { collection: true })
+      if (!complete) controls.tell(incompleteList)
+    })
   })
   const onLogout = useEventCallback(logout)
   const openFolderDialog = useEventCallback(() => setPlaylistDialog('folder'))
@@ -87,7 +94,7 @@ export function ShellPage() {
       onLogout={onLogout}
       playlists={playlists}
       folders={folderProps}
-      likedCount={liked.data ? likedLabel(itemsOf(liked.data).length, liked.hasNextPage) : ''}
+      likedCount={liked ? likedLabel(liked.count, liked.hasMore) : ''}
       onPlayPlaylist={onPlayPlaylist}
       onPlayLiked={onPlayLiked}
       renderSearch={renderSearch}

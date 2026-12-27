@@ -488,12 +488,22 @@ export const SessionCommand = z.discriminatedUnion('type', [
 ])
 export type SessionCommand = z.infer<typeof SessionCommand>
 
+/** Only fixed list names and public catalog references can be echoed to the room.
+ * A distinct seed lets Continue from Here distinguish two temporary mixes. */
+export const JamListContext = z.union([
+  z.strictObject({ type: z.literal('other'), id: z.null(), title: z.literal('Songs') }),
+  z.strictObject({
+    type: z.literal('other'), title: z.literal('Similar Songs'),
+    id: z.templateLiteral([z.enum(['track', 'album', 'artist']), ':', Id]),
+  }),
+])
+
 /** A guest can change what plays, never choose an output or send an engine report. */
 const guestContext = z.object({
   type: z.enum(['album', 'artist', 'search', 'playlist', 'liked', 'mix']),
   id: Id.nullable(),
   title: z.string().max(512).nullable(),
-})
+}).or(JamListContext)
 export const JamCommand = z.discriminatedUnion('type', [
   ...remoteCommands,
   z.strictObject({ type: z.literal('play') }),

@@ -7,9 +7,12 @@ enum JamPage: Hashable, Sendable {
   case liked
   case playlist(String)
   case mix(String)
+  case similar(JamSimilarSeed)
   case album(String)
   case artist(String)
-  case releases(String, ArtistSectionKey, String)
+  case releases(String, ArtistSectionKey, String, artist: String, total: Int)
+  case genre(String)
+  case collectionAlbums
 }
 
 extension Artwork {
@@ -73,6 +76,28 @@ struct JamTabRow {
   let top: CGFloat
   let contentTop: CGFloat
   let titleWidth: CGFloat
+
+  /// As in useTabChrome, keep space for the expanded bars even while they
+  /// minimize. Changing the content height mid-fling moves the final row.
+  static func bottomInset(window: CGFloat, topTabs: Bool) -> CGFloat {
+    window + (topTabs ? 64 : 105) + endPadding
+  }
+
+  private static let endPadding: CGFloat = 16
+
+  /// The full-screen artwork uses the expanded accessory inset even if the
+  /// tab bar is minimized when the viewer opens. Omit the list's end gap.
+  static func artworkInset(page: CGFloat, content: CGFloat?) -> CGFloat {
+    guard let content else { return page }
+    return max(page, content - endPadding)
+  }
+
+  /// With the system navigation bar hidden, a regular iPad can report only
+  /// its status bar. Allow the same 44pt floating tabs and 20pt clearance
+  /// as the installed tab controller, without adding them twice.
+  static func pageTop(_ inset: CGFloat, window: CGFloat, regularPad: Bool) -> CGFloat {
+    regularPad && inset <= window ? window + 64 : inset
+  }
 
   init?(width: CGFloat, pageTop: CGFloat, windowTop: CGFloat, regularPad: Bool, accessibility: Bool) {
     let side = (width - 300) / 2
@@ -260,5 +285,57 @@ struct JamSearchLibrary {
       try await api.library(.mixes, sort: .recent, cursor: cursor)
     }
     return Self(revision: revision, items: lists.rows + mixes.rows)
+  }
+}
+
+/// Match collectionCover and AlbumMetadata.titleFitsBeside for the first
+/// frame of every album, playlist and mix, including the loading preview.
+struct JamCollectionLayout {
+  let width: CGFloat
+  let centered: Bool
+  var wide: Bool { width >= 700 && !centered }
+  var gap: CGFloat { wide ? 28 : 16 }
+  var side: CGFloat {
+    if centered { return min(238, floor(width * 0.60)) }
+    if wide { return min(360, max(240, (width * 0.25).rounded())) }
+    return min(220, max(0, floor((width - 44) * 0.46)))
+  }
+
+  func fitsBeside(_ title: String, artist: String?, explicit: Bool = false, fontScale: CGFloat) -> Bool {
+    let column = width - 44 - side - gap
+    guard !centered, column > 0 else { return false }
+    let scale = min(1.3, fontScale)
+    func lines(_ count: Int, _ points: CGFloat, _ weight: CGFloat) -> CGFloat {
+      ceil(CGFloat(count) / max(1, floor(column / (points * scale * weight))))
+    }
+    let titleLines = lines(title.utf16.count + (explicit ? 3 : 0), wide ? 34 : 24, 0.56)
+    let artistLines = min(2, lines(artist?.utf16.count ?? 0, wide ? 22 : 18, 0.52))
+    let height = titleLines * (wide ? 41 : 29) + artistLines * (wide ? 28 : 23) + (wide ? 44 : 40)
+    return titleLines <= 4 && height * scale + 8 <= side
+  }
+}
+
+/// A pushed page shares the top row with iPad's tabs if both sides fit.
+/// The list still starts at the window edge, with its first item below the
+/// buttons. The same measurements lay out the instant preview and live page.
+struct JamPageLayout: Equatable {
+  let top: CGFloat
+  let buttons: CGFloat
+  let header: CGFloat
+  let reveal: [Double]
+
+  init(width: CGFloat, pageTop: CGFloat, windowTop: CGFloat, tablet: Bool,
+       bannerHeight: CGFloat? = nil, grid: Bool = false) {
+    top = pageTop
+    let besideTabs = tablet && pageTop - windowTop >= 44 && (width - 300) / 2 >= 22 + 88
+    buttons = besideTabs ? windowTop : pageTop + 8
+    let gap: CGFloat = grid ? (besideTabs ? 12 : 52) : (besideTabs ? 0 : 44)
+    header = bannerHeight == nil ? pageTop + gap : 0
+    let from = bannerHeight.map { max(0, $0 - pageTop - 44) } ?? gap
+    reveal = [Double(from), Double(from) + (grid ? 12 : 20)]
+  }
+
+  static func banner(width: CGFloat, height: CGFloat) -> CGFloat {
+    (width >= 700 ? max(480, min(width * 0.5625, height * 0.62)) : min(width * 1.12, 480)).rounded()
   }
 }

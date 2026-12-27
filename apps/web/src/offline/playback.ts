@@ -66,6 +66,8 @@ export class OfflinePlayback {
         // its next load, since the user may remove the download or its bytes may be evicted.
         return { ...item.descriptor, url, expiresAt: new Date(0).toISOString() }
       }
+      // Cache bytes were evicted by the browser: clean up the stale metadata entry.
+      void this.store?.evictMissing(item).catch(() => {})
     }
     if (offline) throw new ApiError(404, 'offline_missing', 'This song isn’t downloaded.')
     return remote()

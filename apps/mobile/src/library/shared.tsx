@@ -290,11 +290,148 @@ export function nearEnd(event: NativeScrollEvent) {
   return nearListEnd(event.contentOffset.y, event.layoutMeasurement.height, event.contentSize.height);
 }
 
+function normalizeSearchText(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed.charCodeAt(i) > 127) {
+      return trimmed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+  }
+  return trimmed.toLowerCase();
+}
+
+let cachedQuery = '';
+let cachedTokens: readonly string[] = [];
+
+function tokenizeQuery(query: string): readonly string[] {
+  if (query === cachedQuery) return cachedTokens;
+  const cleaned = normalizeSearchText(query);
+  cachedQuery = query;
+  cachedTokens = cleaned ? cleaned.split(/\s+/) : [];
+  return cachedTokens;
+}
+
+type CachedHaystack = {
+  v0: string | null | undefined;
+  v1: string | null | undefined;
+  v2: string | null | undefined;
+  extra: readonly (string | null | undefined)[] | undefined;
+  normalized: string;
+};
+
+const haystackCache = new WeakMap<object, CachedHaystack>();
+
+function sameExtra(a: readonly (string | null | undefined)[] | undefined, b: readonly (string | null | undefined)[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function cachedHaystack(target: object, values: readonly (string | null | undefined)[]): string {
+  const v0 = values[0];
+  const v1 = values[1];
+  const v2 = values[2];
+  const extra = values.length > 3 ? values.slice(3) : undefined;
+  const known = haystackCache.get(target);
+  if (known && known.v0 === v0 && known.v1 === v1 && known.v2 === v2 && sameExtra(known.extra, extra)) {
+    return known.normalized;
+  }
+  let combined = '';
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!v) continue;
+    combined = combined ? `${combined} ${v}` : v;
+  }
+  const normalized = normalizeSearchText(combined);
+  haystackCache.set(target, { v0, v1, v2, extra, normalized });
+  return normalized;
+}
+
+function matchTokensInValues(tokens: readonly string[], values: readonly (string | null | undefined)[]): boolean {
+  const tokenCount = tokens.length;
+  if (tokenCount === 0) return true;
+  const valueCount = values.length;
+  if (valueCount === 0) return false;
+  if (tokenCount === 1) {
+    const token = tokens[0]!;
+    for (let i = 0; i < valueCount; i++) {
+      const v = values[i];
+      if (v && normalizeSearchText(v).includes(token)) return true;
+    }
+    return false;
+  }
+  // Zero-allocation fast path for the common 1–3 field case (`title`, `artist`, `album`).
+  if (valueCount <= 3) {
+    let n0: string | undefined;
+    let n1: string | undefined;
+    let n2: string | undefined;
+    for (let t = 0; t < tokenCount; t++) {
+      const token = tokens[t]!;
+      let hit = false;
+      if (n0 === undefined) n0 = values[0] ? normalizeSearchText(values[0]) : '';
+      if (n0 && n0.includes(token)) {
+        hit = true;
+      } else if (valueCount > 1) {
+        if (n1 === undefined) n1 = values[1] ? normalizeSearchText(values[1]) : '';
+        if (n1 && n1.includes(token)) {
+          hit = true;
+        } else if (valueCount > 2) {
+          if (n2 === undefined) n2 = values[2] ? normalizeSearchText(values[2]) : '';
+          if (n2 && n2.includes(token)) hit = true;
+        }
+      }
+      if (!hit) return false;
+    }
+    return true;
+  }
+  // General case: lazily normalize values at most once without joining strings.
+  const norm = new Array<string | undefined>(valueCount);
+  for (let t = 0; t < tokenCount; t++) {
+    const token = tokens[t]!;
+    let hit = false;
+    for (let i = 0; i < valueCount; i++) {
+      let text = norm[i];
+      if (text === undefined) {
+        const raw = values[i];
+        text = raw ? normalizeSearchText(raw) : '';
+        norm[i] = text;
+      }
+      if (text && text.includes(token)) { hit = true; break; }
+    }
+    if (!hit) return false;
+  }
+  return true;
+}
+
+export type CompiledMatcher = {
+  readonly tokens: readonly string[];
+  (...values: (string | null | undefined)[]): boolean;
+  /** Matches `target` using a `WeakMap`-cached normalized haystack keyed by `target` and field strings. */
+  item: <T extends object>(target: T, ...values: (string | null | undefined)[]) => boolean;
+};
+
+/**
+ * Compiles `query` once into normalized tokens for fast repeated matching across large lists,
+ * with an ASCII fast path (skipping `.normalize('NFD')`) and `WeakMap`-cached item haystacks.
+ */
+export function compileMatcher(query: string): CompiledMatcher {
+  const tokens = tokenizeQuery(query);
+  const matcher = ((...values: (string | null | undefined)[]) => matchTokensInValues(tokens, values)) as CompiledMatcher;
+  Object.defineProperty(matcher, 'tokens', { value: tokens, enumerable: true });
+  matcher.item = <T extends object>(target: T, ...values: (string | null | undefined)[]): boolean => {
+    if (tokens.length === 0) return true;
+    const haystack = cachedHaystack(target, values);
+    for (let i = 0; i < tokens.length; i++) if (!haystack.includes(tokens[i]!)) return false;
+    return true;
+  };
+  return matcher;
+}
+
 /** Case- and accent-insensitive match of every word of `query` against `values`. */
 export function matches(query: string, ...values: string[]) {
-  const normalized = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const fullText = normalized(values.join(' '));
-  return normalized(query).split(/\s+/).every(token => fullText.includes(token));
+  return matchTokensInValues(tokenizeQuery(query), values);
 }
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({

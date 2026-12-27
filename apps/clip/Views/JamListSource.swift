@@ -1,28 +1,29 @@
 import SwiftUI
 
 extension MenuEntry {
+  static var similar: Self { .action("similar", "Similar Songs", "waveform") }
   static func action(_ id: String, _ title: String, _ icon: String, subtitle: String? = nil, destructive: Bool = false) -> Self {
     Self(id: id, title: title, subtitle: subtitle, icon: icon, destructive: destructive,
          checked: nil, children: nil, inline: nil, row: nil, compact: nil, label: nil)
   }
 
-  static func group(_ id: String, _ children: [Self]) -> Self {
+  static func group(_ id: String, _ children: [Self], compactLibrary: Bool = true) -> Self {
     let symbols = children.allSatisfy { $0.icon != nil && $0.children == nil && $0.icon != "exclamationmark.circle" }
     // The remote has no Share or Download. Save and Add to Playlist
     // still form the same symbol row as the signed-in song menu.
-    let compact = id == "library" && (2...4).contains(children.count) && symbols
+    let compact = compactLibrary && id == "library" && (2...4).contains(children.count) && symbols
     let row = compact || (id == "play" && (2...3).contains(children.count) && symbols)
     return Self(id: "section:\(id)", title: "", subtitle: nil, icon: nil, destructive: nil,
                 checked: nil, children: children, inline: true, row: row, compact: compact, label: nil)
   }
 
   // Same grouping, order and playback row as src/native/menuEntries.ts.
-  static func sections(play: [Self], library: [Self], links: [Self], edit: [Self] = []) -> [Self] {
+  static func sections(play: [Self], library: [Self], links: [Self], edit: [Self] = [], compactLibrary: Bool = true) -> [Self] {
     let groups = [("play", play), ("library", library), ("goTo", links),
                   ("edit", edit.filter { $0.destructive != true }),
                   ("destructive", edit.filter { $0.destructive == true })].filter { !$0.1.isEmpty }
     if groups.count <= 1 { return groups.first?.1 ?? [] }
-    return groups.map { .group($0.0, $0.1) }
+    return groups.map { .group($0.0, $0.1, compactLibrary: compactLibrary) }
   }
 
   static var next: Self { .action("next", "Play Next", "text.line.first.and.arrowtriangle.forward") }
@@ -33,7 +34,7 @@ extension MenuEntry {
     var actions = [Self.action("play", "Play", "play.fill")]
     if row.canPromote { actions.append(.next) }
     if row.canAppend {
-      actions.append(row.list == .manual ? .action("end", "Move to End", "text.line.last.and.arrowtriangle.forward") : .last)
+      actions.append(row.list == .manual ? .action("end", "Move to end", "text.line.last.and.arrowtriangle.forward") : .last)
     }
     return actions
   }
@@ -54,6 +55,9 @@ struct JamListSource: DynamicProperty {
   @Environment(\.openJamRoute) private var route
   @Environment(\.dynamicTypeSize) var type
   @Environment(\.displayScale) var displayScale
+  /// Only opening or playing a result adds it to Search's local history.
+  /// Other actions can still dismiss the field through the list's onSelect.
+  var openedFromSearch: ((JamResult) -> Void)?
 
   func open(_ page: JamPage) {
     route(JamRoute(page: page))
@@ -183,8 +187,10 @@ struct JamSong {
       edit = group.extraActions?(index) ?? []
       if canRemove { edit.append(.action("remove", "Remove from Playlist", "minus.circle", destructive: true)) }
     }
+    if client.canSuggest && track.canSeedSimilar { links.append(.similar) }
     if album != nil { links.append(.action("album", "Go to Album", "square.stack")) }
     links += MenuEntry.artists(track.artists, excluding: currentArtist)
+    if !track.credits.isEmpty { links.append(.action("credits", "Credits", "person.2")) }
     return MenuEntry.sections(play: play, library: library, links: links, edit: edit)
   }
 
@@ -193,6 +199,7 @@ struct JamSong {
     case "play" where !track.playableInJam, "album":
       guard let album else { return }
       group.onSelect?(index)
+      if action == "play" { source.openedFromSearch?(.track(track)) }
       source.open(.album(album.id))
     case "play", "continue":
       guard action == "play" || canContinue else { return }
@@ -202,7 +209,15 @@ struct JamSong {
       } else if let currentEntry, !elsewhere {
         client.playCurrent(currentEntry, restart: true)
       } else if let command = selection.playRow(index, continuing: action == "continue") {
+        source.openedFromSearch?(.track(track))
         client.send(command, songs: selection.tracks)
+      }
+    case "credits":
+      if !track.credits.isEmpty { client.trackSheet = .credits(track) }
+    case "similar":
+      if client.canSuggest && track.canSeedSimilar {
+        group.onSelect?(index)
+        source.open(.similar(.track(track.id)))
       }
     case "resume":
       if let currentEntry { client.playCurrent(currentEntry, restart: false) }
@@ -261,20 +276,57 @@ struct JamTile {
     }
   }
 
-  var hasMenu: Bool { canPlay || !entries.isEmpty }
+  private var similarSeed: JamSimilarSeed? {
+    guard client.canSuggest, canPlay else { return nil }
+    switch item {
+    case .album(let album, _, _) where album.availability != .onDemand: return .album(album.id)
+    case .artist(let artist, _, _) where source.openedFromSearch == nil: return .artist(artist.id)
+    default: return nil
+    }
+  }
+
+  var hasMenu: Bool {
+    if source.openedFromSearch != nil, case .artist(let artist, _, _) = item {
+      return client.canEditLibrary && artist.liked != nil
+    }
+    return canPlay || !entries.isEmpty
+  }
 
   var entries: [MenuEntry] {
+    // In Search only albums offer playback. Artists have their heart and
+    // playlists and mixes open their pages, as in SearchScreen.menuFor.
+    let search = source.openedFromSearch != nil
+    let open = MenuEntry.action("searchOpen", "Open", "music.note.list")
+    if search {
+      switch item {
+      case .artist(let artist, _, _):
+        return client.canEditLibrary && artist.liked != nil ? [source.saveEntry(.artist(artist))] : []
+      case .playlist, .liked, .mix: return [open]
+      case .album: break
+      }
+    }
     var play: [MenuEntry] = [], library: [MenuEntry] = [], links: [MenuEntry] = []
     if canPlay {
       play = [.action("play", "Play", "play.fill"), .action("shuffle", "Shuffle", "shuffle"), .next, .last]
     }
     if client.canEditLibrary {
-      if let save { library.append(source.saveEntry(save)) }
-      if case .album(let album, _, _) = item, canPlay, album.trackCount <= 1_000 { library.append(.playlist) }
+      if case .album(let album, _, _) = item, canPlay, album.trackCount <= 1_000 {
+        library.append(.playlist)
+      }
+      if case .mix(let mix, _, _) = item, (1...1_000).contains(mix.trackCount) {
+        library.append(.action("playlist", "Save as Playlist", "text.badge.plus"))
+      }
+      // Collection tiles have a pin and a separate heart on their page.
+      // Search rows include the heart action directly in the menu.
+      if search, let save { library.append(source.saveEntry(save)) }
       if canPin { library.append(.action(item.pinned ? "unpin" : "pin", item.pinned ? "Unpin" : "Pin to Top", item.pinned ? "pin.slash" : "pin")) }
     }
-    if case .album(let album, _, _) = item { links = MenuEntry.artists(album.artists, excluding: excludingArtist) }
-    return MenuEntry.sections(play: play, library: library, links: links)
+    if similarSeed != nil { links.append(.similar) }
+    if case .album(let album, _, _) = item {
+      links += MenuEntry.artists(album.artists, excluding: excludingArtist)
+    }
+    let menu = MenuEntry.sections(play: play, library: library, links: links, compactLibrary: false)
+    return search && menu.isEmpty ? [open] : menu
   }
 
   func perform(_ action: String, zoom: Namespace.ID? = nil) {
@@ -282,7 +334,16 @@ struct JamTile {
     case "open":
       UISelectionFeedbackGenerator().selectionChanged()
       onSelect?()
+      source.openedFromSearch?(JamResult(opening: item))
       source.openTile(item, zoom: zoom)
+    case "searchOpen" where source.openedFromSearch != nil:
+      onSelect?()
+      source.openTile(item, zoom: nil)
+    case "similar":
+      if let similarSeed {
+        onSelect?()
+        source.open(.similar(similarSeed))
+      }
     case "like", "unlike":
       if let save { source.save(save, action: action) }
     case "pin", "unpin":
@@ -301,7 +362,13 @@ struct JamTile {
               client.notice = songs.tracks.isEmpty ? "No songs." : "Add up to 1,000 songs at a time."
               return
             }
-            client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks)
+            switch item {
+            case .album(let album, _, _):
+              client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks, album: album)
+            case .mix(let mix, _, _):
+              client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks, newName: mix.name)
+            default: break
+            }
           } else if songs.seeds.isEmpty {
             client.notice = "No playable songs."
           } else if action == "next" || action == "last" {

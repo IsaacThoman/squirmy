@@ -93,16 +93,31 @@ export const homeMostPlayedQuery = (userId: string, window: MostPlayedWindow = D
   const days = mostPlayedWindowDays(window)
   const cutoff = days === null ? sql`` : sql`and p.started_at > now() - make_interval(days => ${days})`
   return sql`
-  select p.recording_id as id,
-    (array_agg(p.album_id order by p.started_at desc))[1] as "albumId",
-    max(p.started_at) as "lastPlayed"
-  from plays p
-  join recordings r on r.id = p.recording_id
-  where p.user_id = ${userId} and ${tastePlay('p')} ${cutoff}
-    and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
-  group by p.recording_id
-  order by count(*) desc, max(p.started_at) desc
-  limit ${HOME_MIX_LIMIT}`
+  with counts as (
+    select p.recording_id as id,
+      count(*)::int as plays,
+      max(p.started_at) as "lastPlayed"
+    from plays p
+    where p.user_id = ${userId} and ${tastePlay('p')} ${cutoff}
+    group by p.recording_id
+  ),
+  top_unblocked as (
+    select c.id, c.plays, c."lastPlayed"
+    from (select id, plays, "lastPlayed" from counts order by plays desc, "lastPlayed" desc) c
+    where exists (
+      select 1 from recordings r
+      where r.id = c.id and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+    )
+    order by c.plays desc, c."lastPlayed" desc
+    limit ${HOME_MIX_LIMIT}
+  )
+  select t.id,
+    (select p.album_id from plays p
+     where p.user_id = ${userId} and p.recording_id = t.id and ${tastePlay('p')} ${cutoff}
+     order by p.started_at desc limit 1) as "albumId",
+    t."lastPlayed"
+  from top_unblocked t
+  order by t.plays desc, t."lastPlayed" desc`
 }
 
 /** Up to four distinct covers from playable, unblocked tracks in play order. */
