@@ -68,11 +68,10 @@ struct JamListSource: DynamicProperty {
     route(JamRoute(item: item, revision: client.libraryRevision, zoom: zoom))
   }
 
-  func heart(_ item: JamSave, title: String? = nil) -> HeartSpec? {
+  func heart(_ item: JamSave) -> HeartSpec? {
     guard client.live?.allowLibraryEdits != nil else { return nil }
     let liked = hearts.liked(item)
-    let verb = client.canEditLibrary ? (liked ? "Remove from" : "Save to") : (liked ? "Saved in" : "Not saved in")
-    let label = "\(verb) \(client.hostLibrary)" + (title.map { ", \($0)" } ?? "")
+    let label = item.heartLabel(liked: liked, editable: client.canEditLibrary, library: client.hostLibrary)
     return HeartSpec(icon: liked ? "heart.fill" : "heart", label: label, selected: liked,
                      tone: liked ? "liked" : nil, disabled: !client.canEditLibrary)
   }
@@ -165,7 +164,7 @@ struct JamSong {
       mark: nil, number: number.map(String.init),
       cover: number == nil ? client.artworkAPI.cover(track.album?.artwork, size: JamBrowseLayout.artworkSize(42, scale: source.displayScale)) : nil,
       state: current ? indicator : nil, unavailable: !playable,
-      heart: metadata.flatMap { source.heart(.track($0), title: $0.title) },
+      heart: metadata.flatMap { source.heart(.track($0)) },
       continueLabel: canContinue ? "Continue from here" : nil, label: label,
       editLabel: editLabel, menuLabel: "More options for \(metadata?.title ?? editLabel)",
       leading: leading, trailing: trailing, separator: nil))

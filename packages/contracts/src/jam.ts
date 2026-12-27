@@ -96,7 +96,10 @@ export const JamSearchQuery = SearchQuery.omit({ scope: true, liked: true }).ext
 export type JamSearchQuery = z.infer<typeof JamSearchQuery>
 
 /** A read-only format label, without owned versions or the host's format preferences. */
-export const JamAlbumDetail = AlbumDetail.extend({ formatLabel: z.string().optional() })
+export const JamAlbumDetail = AlbumDetail.extend({
+  formatLabel: z.string().optional(),
+  formatAccessibilityLabel: z.string().optional(),
+})
 export type JamAlbumDetail = z.infer<typeof JamAlbumDetail>
 
 /** Display-only rows for the currently playing file. No signal, device or file identifiers. */
