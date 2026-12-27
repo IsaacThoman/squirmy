@@ -865,4 +865,51 @@ describe('custom mixes engine & API', () => {
     }), MixPreview)
     expect(deepCutsRes.tracks.map((t) => t.id)).toEqual([likedAlb.tracks[1]!.recordingId])
   })
+
+  it('reproduces the exact previewed tracklist when creating a custom mix with the preview seed and pushes sonic bounds into SQL', async () => {
+    const user = await signIn({ username: 'seed-match-user', role: 'member' })
+    const calmArtist = await createArtist({ name: 'Calm Seed Artist' })
+    const loudArtist = await createArtist({ name: 'Loud Seed Artist' })
+    const calmAlb = await createAlbum({
+      artist: calmArtist,
+      title: 'Calm LP',
+      owned: true,
+      tracks: Array.from({ length: 10 }, (_, i) => ({ title: `Calm Cut ${i + 1}`, durationMs: 200_000 })),
+    })
+    const loudAlb = await createAlbum({
+      artist: loudArtist,
+      title: 'Loud LP',
+      owned: true,
+      tracks: Array.from({ length: 10 }, (_, i) => ({ title: `Loud Cut ${i + 1}`, durationMs: 200_000 })),
+    })
+    for (const track of calmAlb.tracks) {
+      await insertSonic(track.fileId!, { bpm: 92, energy: 0.25, danceability: 0.4 })
+    }
+    for (const track of loudAlb.tracks) {
+      await insertSonic(track.fileId!, { bpm: 145, energy: 0.88, danceability: 0.8 })
+    }
+
+    const config = {
+      sources: [{ kind: 'library' as const, weight: 100, scope: 'server' as const, focus: 'all' as const }],
+      filters: { energyMax: 0.4 },
+      trackCount: 10,
+      order: 'shuffle' as const,
+      maxPerArtist: 10,
+      maxPerAlbum: 10,
+    }
+
+    const preview = body(await app.inject({
+      method: 'POST', url: '/api/v1/mixes/preview', headers: user.headers, payload: config,
+    }), MixPreview)
+    expect(preview.seed).toBeDefined()
+    expect(preview.tracks).toHaveLength(10)
+    expect(preview.tracks.some((t) => calmAlb.tracks.some((c) => c.recordingId === t.id))).toBe(true)
+    expect(preview.tracks.some((t) => loudAlb.tracks.some((l) => l.recordingId === t.id))).toBe(false)
+
+    const created = body(await app.inject({
+      method: 'POST', url: '/api/v1/mixes', headers: user.headers,
+      payload: { name: 'Seeded Calm Mix', config, seed: preview.seed },
+    }), MixDetail, 201)
+    expect(created.tracks.map((t) => t.id)).toEqual(preview.tracks.map((t) => t.id))
+  })
 })

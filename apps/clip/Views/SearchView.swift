@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// A namespace belongs to a single list. Opening the same album twice in
+/// Each zoom belongs to one tile in one list. Opening the same album twice in
 /// a stack can therefore return to two different covers.
 struct JamRoute: Hashable {
   let page: JamPage
-  let zoom: Namespace.ID?
+  let zoom: JamPageZoom?
   let preview: JamBrowsePreview?
 
   init(page: JamPage) {
@@ -13,18 +13,14 @@ struct JamRoute: Hashable {
     self.preview = nil
   }
 
-  init(item: LibraryItem, revision: Int, zoom: Namespace.ID?) {
+  init(item: LibraryItem, revision: Int, zoom: JamPageZoom?) {
     self.page = item.jamPage
     self.zoom = zoom
     self.preview = JamBrowsePreview(item: item, revision: revision)
   }
 
   @MainActor @ViewBuilder func destination<Content: View>(@ViewBuilder content: (JamPage) -> Content) -> some View {
-    if let zoom {
-      content(page).navigationTransition(.zoom(sourceID: "cover", in: zoom))
-    } else {
-      content(page)
-    }
+    content(page).environment(\.jamPageZoom, zoom)
   }
 }
 

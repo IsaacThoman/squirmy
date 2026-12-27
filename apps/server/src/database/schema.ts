@@ -855,7 +855,11 @@ export const sonicAnalyses = pgTable('sonic_analyses', {
   /** Raw timbre descriptors in `VECTOR_LAYOUT` order; similarity standardizes them over the library. */
   vector: real('vector').array(),
   analyzedAt: at('analyzed_at').notNull().defaultNow(),
-})
+}, (t) => [
+  index('sonic_analyses_energy').on(t.energy).where(sql`${t.energy} is not null and ${t.version} is not null and ${t.error} is null`),
+  index('sonic_analyses_bpm').on(t.bpm).where(sql`${t.bpm} is not null and ${t.version} is not null and ${t.error} is null`),
+  index('sonic_analyses_danceability').on(t.danceability).where(sql`${t.danceability} is not null and ${t.version} is not null and ${t.error} is null`),
+])
 
 /** What other sources say about a recording's sound: Deezer's tempo, for files nothing else describes. */
 export const sonicHints = pgTable('sonic_hints', {
@@ -1301,6 +1305,8 @@ export const homePicks = pgTable('home_picks', {
   topArtistIds: uuid('top_artist_ids').array().notNull().default(sql`'{}'::uuid[]`),
   rediscover: jsonb('rediscover').$type<{ id: string; albumId: string | null }[]>().notNull().default([]),
   hourly: jsonb('hourly').$type<Record<string, number[]>>().notNull().default({}),
+  /** Ordered preset slugs materialized for today's Made for you rail (`preset_mixes`). */
+  madeForYouSlugs: text('made_for_you_slugs').array().notNull().default(sql`'{}'::text[]`),
 })
 
 /**

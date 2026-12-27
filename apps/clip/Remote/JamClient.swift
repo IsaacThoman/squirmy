@@ -203,6 +203,7 @@ final class JamClient: ObservableObject {
   @Published private(set) var libraryRevision = 0
   private var nextLibraryRead = ContinuousClock.now
   private var lastSimilar: (seed: JamSimilarSeed, detail: MixDetail)?
+  private var pressedAlbum: (id: String, request: Task<AlbumDetail?, Never>, expiry: Task<Void, Never>)?
   @Published var playlistPicker: JamPlaylistPicker?
   @Published var trackSheet: JamTrackSheet?
   @Published var notice: String?
@@ -404,6 +405,40 @@ final class JamClient: ObservableObject {
     }
   }
 
+  /// Start the guest read on touch-down, before the cell decides between
+  /// a tap and a scroll. Only the next matching open can consume it.
+  func prefetchAlbum(_ id: String) {
+    guard connected, pressedAlbum?.id != id else { return }
+    discardPressedAlbum()
+    let request = Task { [api] in try? await api.album(id, wait: false) }
+    let expiry = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { self?.discardPressedAlbum() }
+    }
+    pressedAlbum = (id, request, expiry)
+  }
+
+  private func discardPressedAlbum() {
+    pressedAlbum?.expiry.cancel()
+    pressedAlbum?.request.cancel()
+    pressedAlbum = nil
+  }
+
+  func album(_ id: String, wait: Bool) async throws -> AlbumDetail {
+    if !wait, let press = pressedAlbum, press.id == id {
+      let revision = libraryRevision
+      pressedAlbum = nil
+      press.expiry.cancel()
+      let detail = await withTaskCancellationHandler {
+        await press.request.value
+      } onCancel: { press.request.cancel() }
+      try Task.checkCancellation()
+      guard ended == nil, libraryRevision == revision else { throw CancellationError() }
+      if let detail { return detail }
+    }
+    return try await api.album(id, wait: wait)
+  }
+
   /// Opening See All uses exactly the same order and cover as the rail.
   /// Keep one result per guest and discard it when the Library changes.
   func similarMix(_ seed: JamSimilarSeed) async throws -> MixDetail {
@@ -431,6 +466,7 @@ final class JamClient: ObservableObject {
 
   private func refreshLibrary() {
     nextLibraryRead = .now.advanced(by: .milliseconds(120))
+    discardPressedAlbum()
     lastSimilar = nil
     stale = Set(trackStore.keys)
     heartStore.retain(keys: heartWrites)
@@ -703,6 +739,7 @@ final class JamClient: ObservableObject {
     pending.removeAll()
     stale.removeAll()
     trackStore.clear()
+    discardPressedAlbum()
     lastSimilar = nil
     heartStore.clear()
     heartWrites.removeAll()

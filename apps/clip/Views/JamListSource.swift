@@ -63,7 +63,7 @@ struct JamListSource: DynamicProperty {
     route(JamRoute(page: page))
   }
 
-  func openTile(_ item: LibraryItem, zoom: Namespace.ID?) {
+  func openTile(_ item: LibraryItem, zoom: JamPageZoom?) {
     route(JamRoute(item: item, revision: client.libraryRevision, zoom: zoom))
   }
 
@@ -329,10 +329,11 @@ struct JamTile {
     return search && menu.isEmpty ? [open] : menu
   }
 
-  func perform(_ action: String, zoom: Namespace.ID? = nil) {
+  func perform(_ action: String, zoom: JamPageZoom? = nil) {
     switch action {
+    case "pressIn":
+      if case .album(let album, _, _) = item { client.prefetchAlbum(album.id) }
     case "open":
-      UISelectionFeedbackGenerator().selectionChanged()
       onSelect?()
       source.openedFromSearch?(JamResult(opening: item))
       source.openTile(item, zoom: zoom)

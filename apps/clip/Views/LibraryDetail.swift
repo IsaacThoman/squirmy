@@ -59,7 +59,7 @@ struct JamListHeader: View {
       if case .playlist(let playlist, _, _) = item, let first = playlist.artworks.first {
         CoverButton(artwork: first, title: playlist.name, artworks: playlist.artworks) { art }
       } else {
-        art
+        art.background(JamArtworkSource())
       }
       VStack(alignment: centered ? .center : .leading, spacing: 0) {
         Text(item.jamTitle)

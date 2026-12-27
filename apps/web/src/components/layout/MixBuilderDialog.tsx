@@ -9,7 +9,7 @@ import { CUSTOM_MIX_MAX_SOURCES, CUSTOM_MIX_NAME_MAX_LENGTH } from '@squirmy/con
 import { CreateCustomMixRequest, type Artwork, type CustomMixConfig, type MixDetail, type MixFilters, type MixSchedule, type MixSource, type TrackSummary, type UpdateCustomMixRequest } from '@squirmy/contracts'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ChevronDown, Plus, RefreshCw } from 'lucide-react'
-import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { errorMessage, errorsFromApi } from '@/api/errors'
 import { useApi } from '@/api/services'
 import { MixCover } from '@/components/music/CollectionArt'
@@ -133,6 +133,7 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState<{ name?: string; form?: string }>({})
   const nameRef = useRef<HTMLInputElement>(null)
+  const previewSeedRef = useRef<string | undefined>(undefined)
   const moreId = useId()
 
   const problems = useMemo(() => problemsOf(draft), [draft])
@@ -203,7 +204,8 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
     }
     if (hiddenProblem(problems)) setMore(true)
     if (problems.sources || hiddenProblem(problems) || problems.days) return
-    const parsed = CreateCustomMixRequest.safeParse({ name: draft.name, description: null, config, schedule: draft.schedule })
+    const seed = previewSeedRef.current
+    const parsed = CreateCustomMixRequest.safeParse({ name: draft.name, description: null, config, schedule: draft.schedule, ...(seed ? { seed } : {}) })
     if (!parsed.success) {
       setFailure({ form: parsed.error.issues[0]?.message ?? 'Check the mix’s settings and try again.' })
       return
@@ -211,7 +213,7 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
     setPending(true)
     try {
       // An edit leaves the description as it is: this form doesn't show it.
-      if (editing) await onUpdate(editing.id, { name: parsed.data.name, config: parsed.data.config, schedule: parsed.data.schedule })
+      if (editing) await onUpdate(editing.id, { name: parsed.data.name, config: parsed.data.config, schedule: parsed.data.schedule, ...(parsed.data.seed ? { seed: parsed.data.seed } : {}) })
       else await onCreate(parsed.data)
       onDone()
     } catch (error) {
@@ -245,6 +247,7 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
           name={draft.name}
           config={ready ? config : null}
           fallbackArt={editing?.tracks ?? []}
+          onPreviewSeed={seed => { previewSeedRef.current = seed }}
           field={(
             <Field label="Name" htmlFor="mix-name" error={nameError}>
               <Input ref={nameRef} id="mix-name" value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="Weekend mornings"
@@ -380,7 +383,13 @@ function VibeChips({ settings, onToggle }: { settings: Draft['settings']; onTogg
  * beside its name, how many songs they are and how long, and the songs themselves on request.
  * `config` is null while something stops the mix from being made.
  */
-function StudioHero({ name, config, fallbackArt, field }: { name: string; config: CustomMixConfig | null; fallbackArt: TrackSummary[]; field: ReactNode }) {
+function StudioHero({ name, config, fallbackArt, onPreviewSeed, field }: {
+  name: string
+  config: CustomMixConfig | null
+  fallbackArt: TrackSummary[]
+  onPreviewSeed: (seed: string | undefined) => void
+  field: ReactNode
+}) {
   const api = useApi()
   const listId = useId()
   const [showing, setShowing] = useState(false)
@@ -394,6 +403,9 @@ function StudioHero({ name, config, fallbackArt, field }: { name: string; config
     retry: false,
   })
   const waiting = config !== null && (settled !== config || preview.isFetching)
+  useEffect(() => {
+    onPreviewSeed(config !== null && !waiting ? preview.data?.seed : undefined)
+  }, [config, onPreviewSeed, preview.data?.seed, waiting])
   const data = config ? preview.data : undefined
   const tracks = preview.data?.tracks ?? fallbackArt
   const artworks = tracks.flatMap(track => (track.album?.artwork ? [track.album.artwork] : [] as Artwork[]))

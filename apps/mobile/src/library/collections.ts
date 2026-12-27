@@ -105,7 +105,7 @@ export function mixCollection(mix: MixSummary, link: Link): Collection {
   const lazy = Boolean(mix.presetSlug) || mix.seed?.type === 'artist';
   return {
     key: mix.id, kind: 'mix', title: mix.name, subtitle: mixSubtitle(mix), href,
-    artworks: mix.artworks, special: 'mix', ...mix.custom && { custom: true }, ...mix.trackCount === 0 && !lazy && { empty: true },
+    artworks: mix.artworks, special: 'mix', preview: { kind: 'mix', summary: mix }, ...mix.custom && { custom: true }, ...mix.trackCount === 0 && !lazy && { empty: true },
   };
 }
 

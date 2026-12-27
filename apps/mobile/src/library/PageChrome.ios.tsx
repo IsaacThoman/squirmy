@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
 import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type PressableProps, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { Href } from 'expo-router';
@@ -36,7 +36,7 @@ import { chunk, gridSections, type GridEntry, type GridSection } from './rows';
 import { ZoomTarget } from './ZoomLink';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import { madeCover } from './madeArt';
-import type { Rect } from './artworkZoom';
+import { artworkTap, type Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
 import { SpreadSongs, useContentWidth } from './contentWidth';
 import { collectionCover, heroBannerHeight, heroFocus, similarSongColumns, twoColumnWidth } from './regularLayout';
@@ -207,9 +207,9 @@ function DetailPageContent({
   // The shadow needs the cover's shape and an opaque fill to be drawn efficiently. While the
   // viewer shows the artwork, the cover is hidden: the viewer's copy grew out of it.
   const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, wideCover !== null && styles.wideArt, { borderRadius: artRadius }, viewing?.hidden && styles.hidden])}>
-    <Pressable ref={coverRef} {...viewerButton}>
+    <ArtworkButton pictureRef={coverRef} {...viewerButton}>
       <CollectionCover item={item} size={artSize} radius={artRadius} name={title} />
-    </Pressable>
+    </ArtworkButton>
   </ZoomTarget>;
   const viewer = viewing && <ArtworkViewer item={item} title={title} subtitle={artist} origin={viewing.origin}
     originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(width, bannerHeight) : artSize}
@@ -301,6 +301,16 @@ const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)
 /** A wide window's banner, a strip, keeps more of the picture clear before it fades. */
 const wideBannerFade = { colors: bannerFade.colors, locations: [0, 0.64, 0.86, 1] } as const;
 
+// A Pressable the size of the whole cover can keep its press throughout
+// an interactive Back gesture. Only a tap should open the viewer.
+function ArtworkButton({ pictureRef, onPress, ...props }: PressableProps & { pictureRef: RefObject<HostInstance | null> }) {
+  const [tap] = useState(artworkTap);
+  return <Pressable {...props} ref={pictureRef}
+    onTouchStart={event => tap.begin(event.nativeEvent)}
+    onPressMove={event => tap.move(event.nativeEvent)}
+    onPress={event => { if (tap.accepts(event.nativeEvent.changedTouches?.[0])) onPress?.(event); }} />;
+}
+
 /**
  * An artist's picture across the page, under the status bar and the floating buttons, with the
  * name over its foot. Its top is tinted with `scrim`, the colour along the top of the page's
@@ -323,7 +333,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
   });
   return <View style={{ width, height }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
-    <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
+    <ArtworkButton pictureRef={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
       accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, stretch, hidden && styles.hidden]}>
       <MaskedView style={StyleSheet.absoluteFill}

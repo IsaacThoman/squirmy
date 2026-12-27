@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { clampZoom, contact, dismissesArtwork, fit, maxZoom, moveArtwork, originTransform, remainingTouches, restingArtwork, startsDismissal, viewerLayout } from './artworkZoom';
+import { artworkTap, clampZoom, contact, dismissesArtwork, fit, maxZoom, moveArtwork, originTransform, remainingTouches, restingArtwork, startsDismissal, viewerLayout } from './artworkZoom';
+
+describe('artworkTap', () => {
+  const down = { pageX: 143, pageY: 224 };
+
+  it('rejects a cancelled Back pull even when the finger returns to the cover', () => {
+    const tap = artworkTap();
+    tap.begin(down);
+    tap.move({ pageX: 143, pageY: 298 });
+    tap.move(down);
+    expect(tap.accepts(down)).toBe(false);
+    expect(tap.accepts()).toBe(true); // VoiceOver activation.
+    tap.begin(down);
+    expect(tap.accepts({ pageX: 149, pageY: 232 })).toBe(true);
+  });
+
+  it('checks the release when a fast swipe has no intermediate move event', () => {
+    const tap = artworkTap();
+    tap.begin(down);
+    expect(tap.accepts({ pageX: 162, pageY: 225 })).toBe(false);
+  });
+});
 
 describe('viewerLayout', () => {
   it('fills a phone between its sides, above the caption', () => {

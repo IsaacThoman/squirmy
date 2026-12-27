@@ -356,7 +356,7 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
+function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete = true, placeholder = false, placeholderCount, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
   item: Collection;
   title: string;
   /** iOS: who the list is of or by, under its title, as an album's artist (a mix's artists, Top Songs' artist). */
@@ -366,6 +366,9 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
   tracks: readonly TrackSummary[];
   /** Every page of the list is loaded, so its count and length are the whole list's. */
   complete?: boolean;
+  /** Header came from the tile that opened this page; show skeleton rows instead of empty state until songs arrive. */
+  placeholder?: boolean;
+  placeholderCount?: number;
   /** Loads the rest of a list shown in part before playing it; without it, `tracks` is played as it is. */
   playAll?: PlayAll;
   context: PlaybackContext;
@@ -387,6 +390,7 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
   props: PageProps;
 }) {
   const actions = usePlaybackActions();
+  const firstScreen = useFirstScreenRows();
   const playable = useAnyPlayable(tracks);
   const watchActions = useWatchActions(watch && playable ? watch : null);
   /** The whole list, loading the rest of it first when it is shown in part. */
@@ -449,6 +453,7 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
       count={onIos ? songCountSentence(tracks.length, totalDurationMs, complete) : null} /> } : undefined}>
     {/* The header counts the songs, as an album's does. */}
     {tracks.length ? null
+      : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(placeholderCount || placeholderRows, firstScreen)} /></PlaceholderRows>
       : <PageEmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
   </DetailPage>;
 }
@@ -964,7 +969,9 @@ function MixScreen({ mix, fallback, props }: { mix: ReturnType<typeof useMix>; f
         infoMenu,
         meta: mostPlayedWindow && windowLabel && offline ? [`Mix · ${windowLabel}`] : mixMeta(data),
       };
+  const placeholder = Boolean(mix.isPlaceholderData && !fallback);
   return <TrackListPage item={mixCollection(data, props.link)} title={displayTitle} {...header} tracks={data.tracks}
+    placeholder={placeholder} placeholderCount={data.trackCount || placeholderRows}
     nav={[
       ...custom || !capabilities.saveMix ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }],
       windowNav,

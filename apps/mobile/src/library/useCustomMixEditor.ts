@@ -158,7 +158,8 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
       setSaving(true);
       setFailure(null);
       try {
-        const request = toRequest(draft);
+        const previewSeed = !stale && !preview.isFetching ? preview.data?.seed : undefined;
+        const request = toRequest(draft, previewSeed);
         const result = mix ? await actions.update(mix.id, request) : await actions.create(request);
         // Saved, nothing is lost by closing.
         setChanged(false);

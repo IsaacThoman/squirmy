@@ -34,13 +34,14 @@ import { uuidArray } from '../catalog/sql.js'
 import { recordCollectionAdd } from '../sessions/collection-plays.js'
 import { sonicPoints } from '../sonic/index.js'
 import { addPlaylistItems, createPlaylist } from '../userdata/playlists.js'
-import { filterMixCandidates, type FilteredCandidate } from './custom-filter.js'
+import { filterMixCandidates, sonicBoundsOf, type FilteredCandidate } from './custom-filter.js'
 import { computeNextRunAt } from './custom-schedule.js'
 import { parseReleaseDateMs, resolveMixSource, type SourceContext } from './custom-sources.js'
 import { artistLine, mixDetailOf, seededRandom, smoothOrder, summaries, type MixTrack } from './mix-shared.js'
 import { mixDetail } from './mixes.js'
 import { deduplicateMixSources } from './preset-catalog.js'
 import { isRequester } from './ranking.js'
+import { calibratePresetSonicBounds, type SonicBounds } from './sonic.js'
 
 const PREVIEW_TRACKS = 25
 const LEADING_ARTISTS = 6
@@ -110,7 +111,28 @@ function shuffleInPlace<T>(items: T[], random: () => number): T[] {
   return items
 }
 
-type GeneratedMix = {
+export type GenerateMixOptions = {
+  cooldownTrackIds?: ReadonlySet<string>
+  seed?: string
+  /** `strict` (default): require analyzed tracks strictly inside sonic bounds. `soft`: score & guardrails for presets so on-demand tracks stay eligible. */
+  sonicMode?: 'strict' | 'soft'
+  /** Calibrate preset energy bounds against the library's own energy distribution. */
+  calibrateSonic?: boolean
+  /** Preset topic genres for soft-sonic coherence & on-demand genre discovery. */
+  topicGenres?: readonly string[]
+  /** Anchor genre/mood seeds in the user's own favorites for that genre. */
+  tasteAnchor?: boolean
+  /** Exclude short interludes (< 60s) and isolated-vocal / commentary / skit stems. */
+  excludeNonSongs?: boolean
+  /** Allow `(instrumental)` stems when `excludeNonSongs` is true. */
+  allowInstrumental?: boolean
+  /** Max ms to wait on live external enrichment (Deezer/ListenBrainz); defaults to 700ms interactive / 2500ms background. */
+  externalBudgetMs?: number
+  /** Recordings to exclude up front (e.g. when backfilling past a primary tier). */
+  excludeTrackIds?: ReadonlySet<string>
+}
+
+export type GeneratedMix = {
   artistIds: string[]
   tracks: TrackSummary[]
   storedTracks: MixTrack[]
@@ -124,12 +146,16 @@ type GeneratedMix = {
 export async function generateCustomMixTracks(
   userId: string,
   config: CustomMixConfig,
-  options: { cooldownTrackIds?: ReadonlySet<string>; seed?: string } = {},
+  options: GenerateMixOptions = {},
 ): Promise<GeneratedMix> {
-  const [requester, allowsExplicit, includesServerRow] = await Promise.all([
+  const rawBounds = sonicBoundsOf(config.filters)
+  const [requester, allowsExplicit, includesServerRow, sonicBounds] = await Promise.all([
     isRequester(userId),
     explicitAllowed(userId),
     db.execute<{ yes: boolean }>(sql`select ${collectionCounts(userId)} as yes`),
+    rawBounds && options.calibrateSonic
+      ? calibratePresetSonicBounds(rawBounds)
+      : Promise.resolve<SonicBounds | null>(rawBounds),
   ])
   const includesServer = Boolean(includesServerRow[0]?.yes)
   const ownedOnly = config.filters.availability === 'owned' || !requester
@@ -137,6 +163,7 @@ export async function generateCustomMixTracks(
   const salt = Math.floor(random() * 2 ** 32)
   const cooldown = options.cooldownTrackIds ?? new Set<string>()
   const effectiveSources = deduplicateMixSources(config.sources, includesServer)
+  const softSonic = options.sonicMode === 'soft' && sonicBounds !== null
 
   const ctx: SourceContext = {
     userId,
@@ -146,22 +173,41 @@ export async function generateCustomMixTracks(
     filters: config.filters,
     random,
     salt,
-    exclude: new Set(),
+    exclude: options.excludeTrackIds ?? new Set(),
+    sonicBounds,
+    softSonic,
+    topicGenres: options.topicGenres ?? [],
+    tasteAnchor: options.tasteAnchor === true,
+    externalBudgetMs: options.externalBudgetMs ?? 1200,
+    similarMemo: new Map(),
+    radioMemo: new Map(),
   }
 
   const perSourceRaw = await Promise.all(effectiveSources.map((source) => resolveMixSource(source, ctx)))
 
-  // Dedupe refs across all sources for one batched filter pass.
+  // Dedupe refs across all sources for one batched filter pass, preserving trusted-topic provenance.
   const refMap = new Map<string, string | null>()
+  const trustedTopicIds = new Set<string>()
   for (const list of perSourceRaw) {
     for (const candidate of list) {
+      if (options.excludeTrackIds?.has(candidate.recordingId)) continue
       if (!refMap.has(candidate.recordingId) || (!refMap.get(candidate.recordingId) && candidate.albumId)) {
         refMap.set(candidate.recordingId, candidate.albumId)
       }
+      if (candidate.trustedTopic) trustedTopicIds.add(candidate.recordingId)
     }
   }
   const allRefs = [...refMap.entries()].map(([id, albumId]) => ({ id, albumId }))
-  const surviving = await filterMixCandidates(userId, allRefs, config.filters, { requester, allowsExplicit })
+  const surviving = await filterMixCandidates(userId, allRefs, config.filters, {
+    requester,
+    allowsExplicit,
+    sonicMode: options.sonicMode ?? 'strict',
+    sonicBounds,
+    topicGenres: options.topicGenres,
+    trustedTopicIds,
+    excludeNonSongs: options.excludeNonSongs,
+    allowInstrumental: options.allowInstrumental,
+  })
 
   if (surviving.size === 0) {
     return { artistIds: [], tracks: [], storedTracks: [] }
@@ -176,9 +222,13 @@ export async function generateCustomMixTracks(
       const filtered = surviving.get(candidate.recordingId)
       if (!filtered || seenInSource.has(filtered.track.id)) continue
       seenInSource.add(filtered.track.id)
-      const entry = { item: filtered, score: candidate.score }
+      const entry = { item: filtered, score: candidate.score + filtered.scoreBonus }
       if (cooldown.has(filtered.track.id)) cooled.push(entry)
       else fresh.push(entry)
+    }
+    if (softSonic || (options.topicGenres?.length ?? 0) > 0) {
+      fresh.sort((a, b) => b.score - a.score)
+      cooled.sort((a, b) => b.score - a.score)
     }
     return { fresh, cooled }
   })
@@ -344,11 +394,13 @@ export async function listCustomMixes(userId: string): Promise<MixPage> {
 
 /** Dry-runs a custom mix recipe without persisting anything (`POST /mixes/preview`). */
 export async function previewCustomMix(userId: string, config: CustomMixConfig): Promise<MixPreview> {
-  const generated = await generateCustomMixTracks(userId, config)
+  const seed = newId()
+  const generated = await generateCustomMixTracks(userId, config, { seed, externalBudgetMs: 700 })
   return {
     trackCount: generated.tracks.length,
     durationMs: generated.tracks.reduce((sum, track) => sum + track.durationMs, 0),
     tracks: generated.tracks.slice(0, PREVIEW_TRACKS),
+    seed,
   }
 }
 
@@ -359,7 +411,10 @@ export async function createCustomMix(userId: string, body: CreateCustomMixReque
     throw conflict(`You can have at most ${CUSTOM_MIX_LIMIT.toLocaleString('en')} custom mixes`, 'too_many_mixes')
   }
 
-  const generated = await generateCustomMixTracks(userId, body.config)
+  const generated = await generateCustomMixTracks(userId, body.config, {
+    seed: body.seed,
+    externalBudgetMs: body.seed ? 700 : 1800,
+  })
   const now = new Date()
   const nextRunAt = computeNextRunAt(body.schedule, now)
   const description = body.description?.trim() ? body.description.trim() : null
@@ -410,8 +465,12 @@ export async function updateCustomMix(userId: string, id: string, body: UpdateCu
   let lastRunError = existing.lastRunError
 
   if (configChanged) {
-    const cooldown = await cooldownIdsFor(id, existing.tracks, nextConfig.cooldownRuns)
-    const generated = await generateCustomMixTracks(userId, nextConfig, { cooldownTrackIds: cooldown })
+    const cooldown = body.seed ? new Set<string>() : await cooldownIdsFor(id, existing.tracks, nextConfig.cooldownRuns)
+    const generated = await generateCustomMixTracks(userId, nextConfig, {
+      cooldownTrackIds: cooldown,
+      seed: body.seed,
+      externalBudgetMs: body.seed ? 700 : 1800,
+    })
     artistIds = generated.artistIds
     storedTracks = generated.storedTracks
     generatedAt = now

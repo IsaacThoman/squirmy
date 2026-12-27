@@ -83,9 +83,6 @@ struct JamNativeList: View {
   @Environment(\.jamArtworkPage) private var artwork
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Namespace private var zoom
-  @State private var coverFrame: CGRect?
 
   var body: some View {
     GeometryReader { area in
@@ -95,16 +92,6 @@ struct JamNativeList: View {
       Host(page: self, top: tabRoot && tabRow == nil ? area.safeAreaInsets.top : 0,
            bottom: pinned || fitsContent ? 0 : bottom)
         .environment(\.jamArtworkBottomInset, JamTabRow.artworkInset(page: area.safeAreaInsets.bottom, content: contentBottom))
-        .overlay(alignment: .topLeading) {
-          // Give NavigationStack the native cell's bounds without putting
-          // a separate SwiftUI host in every reusable collection cell.
-          if !reduceMotion, let coverFrame {
-            Color.clear.frame(width: coverFrame.width, height: coverFrame.height)
-              .matchedTransitionSource(id: "cover", in: zoom)
-              .offset(x: coverFrame.minX, y: coverFrame.minY)
-              .accessibilityHidden(true).allowsHitTesting(false)
-          }
-        }
         .ignoresSafeArea(.container, edges: pinned || fitsContent ? [] : (tabRoot ? .vertical : .bottom))
     }
   }
@@ -194,29 +181,13 @@ struct JamNativeList: View {
 
     private func perform(_ type: String, _ item: String, _ tile: String?) {
       guard let model else { return }
-      guard type == "pressIn" || type == "open", let tile, !model.reduceMotion,
-            let cover = list.zoomView(tile, in: item), cover.window != nil else {
-        model.content.perform(type, item, tile)
-        return
+      var zoom: JamPageZoom?
+      // UIKit turns its zoom into a cross-fade for Reduce Motion.
+      // Leaving it unset would give the page a full-width slide instead.
+      if type == "open", let tile {
+        zoom = JamPageZoom(list: list, item: item, tile: tile)
       }
-      let frame = cover.convert(cover.bounds, to: list)
-      guard !frame.isEmpty, list.bounds.intersects(frame) else {
-        model.content.perform(type, item, tile)
-        return
-      }
-      let prepared = model.coverFrame == frame
-      if !prepared { model.coverFrame = frame }
-      guard type == "open" else { return }
-      if prepared {
-        model.content.perform(type, item, tile, zoom: model.zoom)
-      } else {
-        // A tap on a title or a VoiceOver activation has no prior press on
-        // the artwork. Let SwiftUI place the source before pushing the page.
-        DispatchQueue.main.async { [weak self] in
-          guard let model = self?.model else { return }
-          model.content.perform(type, item, tile, zoom: model.reduceMotion ? nil : model.zoom)
-        }
-      }
+      model.content.perform(type, item, tile, zoom: zoom)
     }
 
     func setQueueSuspended(_ suspended: Bool, rowShown: Bool) {

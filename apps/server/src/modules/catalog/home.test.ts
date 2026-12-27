@@ -250,8 +250,13 @@ describe('personal home', () => {
 
     const folkTime = await homeOf(user, `tz=${encodeURIComponent(folkHour)}`)
     const made = section(folkTime, 'made-for-you', 'items')
-    expect(made.items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 2 · Folk', 'Mix 1 · Techno'])
-    expect(made.items.map((item) => item.kind === 'mix' && item.mix.seed)).toEqual([null, null])
+    const madeNames = (res: HomeSection[]) =>
+      section(res, 'made-for-you', 'items').items.flatMap((item) => (item.kind === 'mix' ? [item.mix.name] : []))
+    const folkOrder = madeNames(folkTime)
+    expect(folkOrder).toContain('Folk Mix')
+    expect(folkOrder).toContain('Techno Mix')
+    expect(folkOrder.indexOf('Folk Mix')).toBeLessThan(folkOrder.indexOf('Techno Mix'))
+    expect(made.items.every((item) => item.kind === 'mix' && item.mix.seed === null && Boolean(item.mix.presetSlug))).toBe(true)
     expect(section(folkTime, 'because-you-listened', 'artists')).toMatchObject({
       title: expect.stringMatching(/^Similar to (Folk|Techno) (One|Two)$/),
       artists: like.map((one) => ({ id: one.artist.id })),
@@ -266,10 +271,12 @@ describe('personal home', () => {
     expect(ids(folkTime).indexOf('most-played')).toBeLessThan(ids(folkTime).indexOf('made-for-you'))
 
     const technoTime = await homeOf(user, `tz=${encodeURIComponent(technoHour)}`)
-    expect(section(technoTime, 'made-for-you', 'items').items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 1 · Techno', 'Mix 2 · Folk'])
+    const technoOrder = madeNames(technoTime)
+    expect(technoOrder.indexOf('Techno Mix')).toBeLessThan(technoOrder.indexOf('Folk Mix'))
     expect(ids(technoTime).indexOf('made-for-you')).toBeLessThan(ids(technoTime).indexOf('most-played'))
-    // Without a time zone the mixes keep their slots' order.
-    expect(section(await homeOf(user), 'made-for-you', 'items').items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 1 · Techno', 'Mix 2 · Folk'])
+    // Without a time zone the mixes keep their slate order (most-played genre first).
+    const defaultOrder = madeNames(await homeOf(user))
+    expect(defaultOrder.indexOf('Techno Mix')).toBeLessThan(defaultOrder.indexOf('Folk Mix'))
   })
 
   it('excludes blocked artists and tracks from Home rails, cached picks, and new releases', async () => {

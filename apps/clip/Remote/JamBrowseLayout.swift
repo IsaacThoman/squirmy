@@ -338,4 +338,14 @@ struct JamPageLayout: Equatable {
   static func banner(width: CGFloat, height: CGFloat) -> CGFloat {
     (width >= 700 ? max(480, min(width * 0.5625, height * 0.62)) : min(width * 1.12, 480)).rounded()
   }
+
+  /// Match the phone's AppleZoomTarget. A square cover aligns directly,
+  /// while a banner aligns with the centered crop shown in its tile.
+  static func zoomAlignment(artwork: CGRect, source: CGSize) -> CGRect? {
+    guard !artwork.isEmpty, source.width > 0, source.height > 0 else { return nil }
+    let ratio = source.width / source.height
+    let width = min(artwork.width, artwork.height * ratio)
+    let height = min(artwork.height, artwork.width / ratio)
+    return CGRect(x: artwork.midX - width / 2, y: artwork.midY - height / 2, width: width, height: height)
+  }
 }
