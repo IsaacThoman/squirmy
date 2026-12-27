@@ -257,6 +257,7 @@ public struct AlbumDetail: Codable, Sendable, Hashable, Identifiable {
   @Lossy public var versions: [AlbumSummary]
   public var moreBy: MoreBy?
   public var formatLabel: String?
+  public var formatAccessibilityLabel: String?
 
   public struct MoreBy: Codable, Sendable, Hashable {
     public var artist: ArtistRef
@@ -265,7 +266,7 @@ public struct AlbumDetail: Codable, Sendable, Hashable, Identifiable {
 
   enum CodingKeys: String, CodingKey {
     case id, title, artistCredit, artists, year, type, artwork, availability, trackCount, ownedTrackCount, releaseDate, genres
-    case description, label, durationMs, discs, liked, detailPending, library, versions, moreBy, formatLabel
+    case description, label, durationMs, discs, liked, detailPending, library, versions, moreBy, formatLabel, formatAccessibilityLabel
   }
 
   public init(from decoder: Decoder) throws {
@@ -292,6 +293,7 @@ public struct AlbumDetail: Codable, Sendable, Hashable, Identifiable {
     _versions = try c.decode(Lossy<AlbumSummary>.self, forKey: .versions)
     moreBy = try? c.decodeIfPresent(MoreBy.self, forKey: .moreBy)
     formatLabel = try c.decodeIfPresent(String.self, forKey: .formatLabel)
+    formatAccessibilityLabel = try c.decodeIfPresent(String.self, forKey: .formatAccessibilityLabel)
   }
 
   /// Every song of every disc, in order.

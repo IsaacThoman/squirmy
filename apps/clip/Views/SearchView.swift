@@ -82,9 +82,11 @@ struct JamSearch: View {
   @State private var blurRequest = 0
   @State private var previous: JamSearchPreview?
   @State private var page: JamSearchPage?
+  @State private var answers = JamBrowseCache<JamQuery, JamSearchPage>()
   @State private var request: Request?
-  @State private var slow = false
+  @State private var delayed = Wait.none
   @State private var cards: [SearchCard]?
+  @State private var loadedDirectory: Directory?
   @State private var covers = [String: Artwork]()
   @State private var browseFailed = false
   @EnvironmentObject private var client: JamClient
@@ -94,7 +96,15 @@ struct JamSearch: View {
   private struct Request: Equatable {
     let query: JamQuery
     var offset = 0
+    var debounce = false
   }
+
+  private struct Selection: Equatable {
+    let text: String
+    let catalog: JamQuery?
+  }
+
+  private enum Wait { case none, first, refinement }
 
   private struct Directory: Equatable {
     let revision: Int
@@ -103,7 +113,7 @@ struct JamSearch: View {
   }
 
   private var query: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var active: Bool { query.unicodeScalars.count >= 2 }
+  private var active: Bool { JamSearchKey.active(query) }
   private var tooLong: Bool { query.utf16.count > 200 }
   private var shared: Bool { client.live?.allowLibraryEdits != nil }
   private var genres: Bool { client.api.supportsLibraryFilters }
@@ -112,7 +122,7 @@ struct JamSearch: View {
     return JamQuery(text: query, scope: kind, filter: filter)
   }
   private var searchLibrary: Bool {
-    shared && scope.usesLibrary && active && !tooLong && (scope != .catalog(.all) || !filter.collectionOnly)
+    shared && !tooLong && scope.usesLibrary(for: query) && (scope != .catalog(.all) || !filter.collectionOnly)
   }
   private var needsIndex: Bool {
     searchLibrary || (shared && !active && recents.contains(where: \.needsSummary))
@@ -127,7 +137,7 @@ struct JamSearch: View {
       VStack(spacing: 0) {
         VStack(spacing: 6) {
           if row == nil { titleRow(width: nil).frame(minHeight: 48) }
-          BrowseSearchField(placeholder: shared ? scope.placeholder : "Songs, albums, artists", text: $input,
+          BrowseSearchField(placeholder: shared || scope != .catalog(.all) ? scope.placeholder : "Songs, albums, artists", text: $input,
                             focusRequest: focusRequest, blurRequest: blurRequest, cancels: true,
                             textColor: .jamText, mutedColor: .jamMuted,
                             onFocusChange: { focused = $0 })
@@ -144,14 +154,16 @@ struct JamSearch: View {
         .presentationDetents([.medium, .large])
     }
     .task(id: shared && client.connected ? directory : nil) {
-      guard shared else { cards = []; return }
-      guard client.connected else { return }
+      guard shared else { cards = []; loadedDirectory = nil; return }
+      guard client.connected, loadedDirectory != directory else { return }
       browseFailed = false
       do {
         let updated: [SearchCard]
         if directory.genres {
           let page = try await client.api.genres()
-          updated = JamGenre.searchLanding(page.items).map { SearchCard(id: $0.name, title: $0.name, page: .genre($0.name)) }
+          updated = JamGenre.searchLanding(page.items).map {
+            SearchCard(id: $0.name, title: $0.name, page: .genre($0.name, total: $0.albumCount))
+          }
         } else {
           // Hosts predating the genre directory can still browse by artist.
           let albums = try await client.api.library(.albums, sort: .recent, cursor: nil)
@@ -160,7 +172,8 @@ struct JamSearch: View {
             return SearchCard(id: artist.id, title: artist.name, page: .artist(artist.id), art: album.artwork)
           }
         }
-        try Task.checkCancellation()
+        guard !Task.isCancelled, directory.revision == client.libraryRevision, shared else { return }
+        loadedDirectory = directory
         cards = updated
         covers = covers.filter { id, _ in updated.contains { $0.id == id } }
       } catch {
@@ -183,10 +196,19 @@ struct JamSearch: View {
         if !Task.isCancelled, revision == client.libraryRevision { index = .failed(revision: revision) }
       }
     }
-    .onChange(of: active) { if !active { previous = nil } }
-    .onChange(of: catalog) {
-      page = nil
-      request = catalog.map { Request(query: $0) }
+    .onChange(of: active && !tooLong) { if !active || tooLong { previous = nil } }
+    .onChange(of: shared) {
+      guard !shared else { return }
+      index = .pending
+      previous = nil
+      if scope == .playlists || scope == .mixes { scope = .catalog(.all) }
+    }
+    .onChange(of: Selection(text: query, catalog: catalog)) { before, next in
+      guard before.catalog != next.catalog else { return }
+      page = next.catalog.flatMap { answers.value(for: $0, revision: revision) }
+      // A scope change asks with the already-settled term. Only typing
+      // another term incurs the phone's 150ms debounce.
+      request = page == nil ? next.catalog.map { Request(query: $0, debounce: before.text != $0.text) } : nil
     }
     .task(id: request) {
       if let request { await load(request) }
@@ -196,25 +218,31 @@ struct JamSearch: View {
   /// Keep one native list throughout editing. A response changes only the
   /// rows, without rebuilding the scroll view or stealing keyboard focus.
   private func results(width: CGFloat, revision: Int) -> some View {
-    let library = index.current(at: revision)
+    let library = searchLibrary ? index.current(at: revision) : nil
     let libraryFailed = searchLibrary && index.canRetry(at: revision)
     let indexing = searchLibrary && library == nil && !libraryFailed
-    let matches = searchLibrary ? library?.matches(query, scope: scope) ?? [] : []
-    let answer = page?.query == catalog ? page : nil
-    let pending = catalog != nil && (answer == nil || request != nil)
+    let answer = page?.query == catalog ? page : catalog.flatMap { answers.value(for: $0, revision: revision) }
+    let pending = catalog != nil && (answer == nil || request?.query == catalog)
     let found = scope == .catalog(.all)
-      ? JamSearchPreview.mixed(answer?.items ?? [], collections: matches, previous: previous,
-                               query: query, revision: revision, pending: pending)
-      : (answer?.items ?? []) + matches
+      ? JamSearchPreview.mixed(answer?.items ?? [], scores: answer?.scores ?? [:], library: library, previous: previous,
+                               query: query, revision: revision, pending: pending && answer?.failure == nil)
+      : (answer?.items ?? []) + (library?.matches(query, scope: scope) ?? [])
     let waiting = active && !tooLong && found.isEmpty && (pending || indexing) && answer?.failure == nil
     let current = active && !tooLong && !waiting
-      ? JamSearchPreview(text: query, scope: scope, items: found, revision: revision) : nil
-    let kept = waiting ? previous?.rows(for: query, scope: scope, revision: revision) ?? [] : []
-    let landing = !active || (waiting && kept.isEmpty && !slow)
+      ? JamSearchPreview(text: query, scope: scope, items: found, revision: revision, filter: filter) : nil
+    let kept = waiting ? previous?.rows(for: query, scope: scope, revision: revision, filter: filter, shared: shared) ?? [] : []
+    let wait: Wait = waiting ? (kept.isEmpty ? .first : .refinement) : .none
+    let landing = !active || (wait == .first && delayed != .first)
     let recent = Array(index.visible(recents, at: revision, shared: shared).prefix(10))
     let rows = landing ? recent : (waiting ? kept : found)
-    let faded = waiting && slow && !kept.isEmpty
-    let more = pending || answer?.failure != nil ? nil : answer?.next
+    let faded = wait == .refinement && delayed == .refinement
+    let more: (() -> Void)?
+    if !pending, let answer, answer.failure == nil, let offset = answer.next {
+      more = {
+        guard catalog == answer.query, page?.next == offset, request == nil else { return }
+        request = Request(query: answer.query, offset: offset)
+      }
+    } else { more = nil }
     let retryAll = {
       if let answer, answer.failure != nil { request = Request(query: answer.query, offset: answer.offset) }
       if libraryFailed { retry += 1 }
@@ -232,8 +260,8 @@ struct JamSearch: View {
       header = AnyView(SearchNotice(title: "Search Too Long", message: "Try a shorter search."))
       footer = nil
     } else if waiting {
-      header = kept.isEmpty ? AnyView(SearchBusy()) : nil
-      footer = nil
+      header = kept.isEmpty ? AnyView(SearchBusy(first: true)) : nil
+      footer = kept.isEmpty ? nil : AnyView(SearchBusy())
     } else if rows.isEmpty {
       if answer?.failure == .catalog {
         header = AnyView(SearchNotice(title: "Couldn’t Search the Catalog", message: "Nothing on your server matches “\(query)”.",
@@ -263,34 +291,31 @@ struct JamSearch: View {
       }
     }
     return SearchRows(items: rows, query: landing ? "" : query, mixed: landing || scope == .catalog(.all),
-                      remember: remember, blur: { blurRequest += 1 },
-                      header: header, footer: footer,
-                      more: more.map { offset in { if let catalog { request = Request(query: catalog, offset: offset) } } })
+                      enabled: !faded, remember: remember, blur: { blurRequest += 1 },
+                      header: header, footer: footer, more: more)
       .opacity(faded ? 0.6 : 1)
       .accessibilityHidden(faded)
-      .allowsHitTesting(!faded)
       .modifier(RefreshSearchHearts(items: landing ? $recents : Binding(get: { page?.items ?? [] }, set: { page?.items = $0 }),
                                     originalRevision: landing ? nil : answer?.revision))
       .onChange(of: current) {
         if let current { previous = current }
-        else if !active || tooLong { previous = nil }
       }
-      .task(id: waiting) {
-        slow = false
-        guard waiting else { return }
-        // A first search keeps the landing for 400ms. The last rows remain
-        // interactive, without pulsing on each keystroke, for 300ms.
-        try? await Task.sleep(for: .milliseconds(kept.isEmpty ? 400 : 300))
-        if !Task.isCancelled { slow = true }
+      .task(id: wait) {
+        // The phone times these separately. Typing through several terms
+        // keeps the same timer, while a change of presentation starts anew.
+        delayed = .none
+        guard wait != .none else { return }
+        do { try await Task.sleep(for: .milliseconds(wait == .first ? 400 : 300)) } catch { return }
+        if !Task.isCancelled { delayed = wait }
       }
   }
 
   private func load(_ request: Request) async {
     let search = request.query
-    guard search == catalog else { return }
+    guard !Task.isCancelled, self.request == request, search == catalog else { return }
     var answer = page ?? JamSearchPage(query: search, revision: client.libraryRevision)
     do {
-      if page == nil { try await Task.sleep(for: .milliseconds(150)) }
+      if request.debounce && page == nil { try await Task.sleep(for: .milliseconds(150)) }
       let deadline = ContinuousClock.now + .seconds(120)
       var waiting = false
       repeat {
@@ -300,6 +325,9 @@ struct JamSearch: View {
         guard self.request == request, search == catalog else { return }
         answer.received(result, at: request.offset)
         page = answer
+        if result.status == .ready, answer.revision == client.libraryRevision {
+          answers.store(answer, for: search, revision: answer.revision)
+        }
         waiting = result.status == .pending
         if waiting {
           guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
@@ -307,7 +335,7 @@ struct JamSearch: View {
         }
       } while waiting
     } catch {
-      guard !Task.isCancelled, self.request == request else { return }
+      guard !Task.isCancelled, self.request == request, search == catalog else { return }
       answer.failed(at: request.offset)
       page = answer
     }
@@ -407,6 +435,7 @@ private struct SearchRows: View {
   let items: [JamResult]
   let query: String
   let mixed: Bool
+  let enabled: Bool
   let remember: (JamResult) -> Void
   let blur: () -> Void
   var header: AnyView?
@@ -418,6 +447,7 @@ private struct SearchRows: View {
 
   private func results() -> some View {
     var list = JamListContent()
+    list.rowsEnabled = enabled
     var slots = [String: AnyView]()
     list.addSection("header", slot: "header")
     slots["header"] = AnyView(VStack(spacing: 0) {
@@ -546,8 +576,11 @@ private struct SearchNotice: View {
 }
 
 private struct SearchBusy: View {
+  var first = false
+
   var body: some View {
-    ProgressView().tint(.jamMuted).accessibilityLabel("Searching").frame(maxWidth: .infinity, minHeight: 56)
+    ProgressView().tint(.jamMuted).accessibilityLabel("Searching")
+      .frame(maxWidth: .infinity).padding(.vertical, first ? 48 : 20)
   }
 }
 
@@ -557,11 +590,10 @@ private struct SearchRetry: View {
   let retry: () -> Void
 
   var body: some View {
-    HStack {
-      Text(message).font(.subheadline).foregroundStyle(Color.jamMuted)
-      Spacer(minLength: 8)
+    VStack(spacing: 2) {
+      Text(message).font(.footnote).foregroundStyle(Color.jamMuted).multilineTextAlignment(.center)
       if busy {
-        ProgressView().accessibilityLabel("Trying again")
+        ProgressView().accessibilityLabel("Trying again").frame(width: 44, height: 44)
       } else {
         BrowseButton(label: "Try again", title: "Try Again", textColor: .jamText, accentColor: .jamAccent) {
           UISelectionFeedbackGenerator().selectionChanged()
@@ -569,7 +601,7 @@ private struct SearchRetry: View {
         }
       }
     }
-    .padding(.horizontal, 22).frame(minHeight: 56)
+    .padding(.horizontal, 34).padding(.vertical, 12).frame(maxWidth: .infinity)
   }
 }
 

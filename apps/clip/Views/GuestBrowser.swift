@@ -54,6 +54,9 @@ struct MiniContent: View {
     let cover = Self.cover(compact)
     let titles = MiniTitles(live: live, strip: strip, still: stage != nil || motion.active, status: status, twoLines: twoLines)
       .dynamicTypeSize(...(compact || twoLines ? DynamicTypeSize.xLarge : .accessibility1))
+      // The opener names the current song and exposes the two skip actions.
+      // Titles staged beyond either edge must never become separate stops.
+      .accessibilityHidden(true)
     HStack(spacing: 0) {
       HStack(spacing: 0) {
         JamCover(artwork: track?.album?.artwork)
@@ -125,9 +128,9 @@ private struct MiniTitles: View {
         } else {
           ForEach(Array(zip(pages, songs)), id: \.0.id) { page, song in
             lines(song?.title, page.slot == 0 ? credit : song?.artistCredit, showsCredit: !fixed,
-                             scrolls: page.slot == 0 && !still)
+                  scrolls: page.slot == 0 && !still)
               .frame(width: width > 0 ? width : nil)
-              .modifier(JamStripPage(strip: strip, slot: page.slot, width: width))
+              .modifier(JamStripPage(strip: strip, slot: page.slot, width: width, title: true))
           }
         }
       }
@@ -185,25 +188,19 @@ struct JamHome: View {
     return Array(live.visibleLists.flatMap { $0.entries(in: queue).prefix(5) }.prefix(5))
   }
 
-  private var albums: [LibraryItem] {
-    var seen = Set<String>()
-    return ([live.state.current].compactMap { $0 } + upcoming).compactMap { entry in
-      guard let song = trackStore.summary(entry), let ref = song.album, seen.insert(ref.id).inserted else { return nil }
-      let album = AlbumSummary(id: ref.id, title: ref.title, artistCredit: song.artistCredit,
-                               artists: song.artists, artwork: ref.artwork)
-      return .album(album, playedAt: nil, pinned: false)
-    }
-  }
-
   var body: some View {
     let next = upcoming
     JamTabPage { _, _ in
       titleRow(inline: true)
     } content: { width, row in
-      list(width: width, entries: next, row: row)
-    }
-    .task(id: next.map { client.summaryRequest($0) }) {
-      for entry in next { client.request(entry) }
+      let grid = JamBrowseLayout.recent(width: width, wrap: type >= .xxxLarge)
+      let compact = JamHomeShelves.compactEntries(current: live.state.current, next: next, queue: live.queue,
+                                                  limit: grid.recentLimit)
+      let visible = next + compact.filter { !next.contains($0) }
+      list(width: width, grid: grid, compact: compact, entries: next, row: row)
+        .task(id: visible.map { client.summaryRequest($0) }) {
+          for entry in visible { client.request(entry) }
+        }
     }
     .task(id: client.connected ? [client.libraryRevision, shelfAttempt] : nil) {
       let revision = client.libraryRevision
@@ -234,47 +231,52 @@ struct JamHome: View {
     }
   }
 
-  private func list(width: CGFloat, entries: [QueueEntry], row: JamTabRow?) -> some View {
-    let grid = JamBrowseLayout.recent(width: width, wrap: type >= .xxxLarge)
+  private func list(width: CGFloat, grid: JamBrowseLayout, compact: [QueueEntry], entries: [QueueEntry],
+                    row: JamTabRow?) -> some View {
     let rail = JamTileLayout.rail(JamBrowseLayout.rail(width: width, base: 146, accessibility: type.isAccessibilitySize))
-    let shelf = Array(albums.prefix(grid.recentLimit))
+    let shared = live.allowLibraryEdits != nil
+    let shelf = JamHomeShelves.compactAlbums(compact.compactMap { trackStore.summary($0) },
+                                            recent: shared && loadedRevision == client.libraryRevision ? recent : [])
     var list = JamListContent()
     var slots = ["header": AnyView(header(row))]
     list.addSection("header", slot: "header", kind: "tiles")
     if !shelf.isEmpty {
       list.addCollections(shelf, source: source, section: "recent", layout: .grid(grid, compact: true))
     }
-    if client.connected, live.allowLibraryEdits != nil, loadedRevision == nil || shelfFailed {
+    if client.connected, shared, loadedRevision == nil || shelfFailed {
       list.addSection("shelfStatus", slot: "shelfStatus")
-      slots["shelfStatus"] = AnyView(JamPageFooter(loading: !shelfFailed, failed: shelfFailed, more: false) {
+      slots["shelfStatus"] = AnyView(JamPageFooter(loading: !shelfFailed, failed: shelfFailed) {
         shelfAttempt += 1
       })
     }
-    if live.allowLibraryEdits != nil && !mixes.isEmpty {
-      list.addTitle("Saved Mixes", section: "mixesTitle", top: shelf.isEmpty ? 0 : 26)
-      list.addCollections(mixes, source: source, section: "mixes", layout: rail, subtitle: { item in
-        if case .mix(let mix, _, _) = item, !mix.description.isEmpty { return mix.description }
-        return item.jamByline
-      })
+    if shared && !mixes.isEmpty {
+      list.addTitle("Saved Mixes", section: "mixesTitle", top: 26)
+      list.addCollections(mixes, source: source, section: "mixes", layout: rail)
     }
     if !entries.isEmpty {
-      list.addTitle("Up Next", section: "nextTitle", top: shelf.isEmpty && mixes.isEmpty ? 0 : 26, seeAll: { expand(.queue) })
+      list.addTitle("Up Next", section: "nextTitle", top: 26, seeAll: { expand(.queue) })
       let selection = JamSelection(tracks: entries.map(trackStore.preview), context: .init(type: .other, title: "Up Next"))
       list.addShortSongs(selection, source: source, width: width, slots: &slots, section: "next",
                          entryIDs: entries.map(\.id), separatorTrailing: 16)
-    } else {
+    } else if shelf.isEmpty && (!shared || (loadedRevision != nil && mixes.isEmpty && playlists.isEmpty && recent.isEmpty)) {
       list.addSection("empty", slot: "empty")
       slots["empty"] = AnyView(RemoteEmpty(title: "Listening with \(live.hostName)", symbol: "music.note",
                                            message: "Search for music to play on \(live.deviceName ?? "the host’s device").") {
-        Button("Search Music") { browse(nil) }.buttonStyle(.borderedProminent)
+        Button("Search Music") {
+          UISelectionFeedbackGenerator().selectionChanged()
+          browse(nil)
+        }.buttonStyle(.glassProminent).controlSize(.large).tint(.jamAccent)
       })
     }
-    if live.allowLibraryEdits != nil && !playlists.isEmpty {
+    if shared && !playlists.isEmpty {
       list.addTitle("Playlists", section: "playlistsTitle", top: 26)
       list.addCollections(playlists, source: source, section: "playlists", layout: rail)
     }
-    if live.supportsLibraryFilters == true && !recent.isEmpty {
-      list.addTitle("Recently Added", section: "collectionTitle", top: 26, seeAll: { open(.collectionAlbums) })
+    if shared && live.supportsLibraryFilters == true && !recent.isEmpty {
+      list.addTitle("Recently Added", section: "collectionTitle", top: 26, seeAll: {
+        UISelectionFeedbackGenerator().selectionChanged()
+        open(.collectionAlbums)
+      })
       list.addCollections(recent, source: source, section: "collection", layout: rail)
     }
     return JamNativeList(content: list, slots: slots, tabRow: row, tabRoot: true, homeRequest: homeRequest)
@@ -297,15 +299,24 @@ struct JamHome: View {
         .foregroundStyle(Color.jamText)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
-      Button(action: session) {
+      Button {
+        UISelectionFeedbackGenerator().selectionChanged()
+        session()
+      } label: {
         Text(String((client.name ?? "Guest").prefix(1)).uppercased())
           .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
           .frame(width: 36, height: 36).background(Color.jamMuted, in: Circle())
           .frame(width: 44, height: 44).contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(AccountPress())
       .accessibilityLabel("Listening with \(live.hostName). Edit name and session")
       .padding(.trailing, -4)
+    }
+  }
+
+  private struct AccountPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
     }
   }
 }

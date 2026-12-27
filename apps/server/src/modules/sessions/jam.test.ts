@@ -7,7 +7,7 @@ import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
   AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, GenreRecommendations, JamAlbumDetail, JamCommandResponse, JamJoined,
-  JamHomeShelves, JamLibraryItemPage, JamLikes, JamLink, JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot,
+  JamHomeShelves, JamLibraryItemPage, JamLikes, JamLink, JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistAddResult, JamPlaylistDetail, JamPlaylistPage, JamSnapshot,
   JamTrackDetails, LIKED_SONGS_ID, Ok,
   SearchResponse, SearchResults, TrackPage, TrackSummariesResponse, TrackSummary,
   type CommandAck, type PlaybackDescriptor, type QueueEntry, type SessionCommand,
@@ -541,7 +541,9 @@ describe('listen together', () => {
     expect(info.audioSections?.[0]?.rows.map(row => row.label)).toEqual(['Format', 'Sample rate', 'Bit depth', 'Bitrate', 'Channels'])
     expect(info.audioSections?.[0]?.rows[0]?.value).toContain('FLAC')
     const page = await get(key, '/albums/' + album.albumId + '?wait=0')
-    expect(body(page, JamAlbumDetail)).toMatchObject({ formatLabel: 'FLAC', ownedVersions: [], versionId: null })
+    expect(body(page, JamAlbumDetail)).toMatchObject({
+      formatLabel: 'FLAC', formatAccessibilityLabel: 'FLAC, lossless', ownedVersions: [], versionId: null,
+    })
     for (const value of [song.fileId!, speaker.id, host.userId, '/stream/', '01 One.flac', 'audioFormats', 'File size', '"bytes"']) {
       expect(detail.body + page.body).not.toContain(value)
     }
@@ -865,7 +867,11 @@ describe('listen together', () => {
     }
     expect(created.editable).toBe(true)
     const path = `/playlists/${created.id}`
-    body(await post(key, '/library' + path + '/items', { tracks }), Ok)
+    const added = await post(key, '/library' + path + '/items', { tracks })
+    expect(added.json()).toEqual({ ok: true, skipped: false })
+    expect(body(added, Ok)).toEqual({ ok: true })
+    const skipped = await post(key, '/library' + path + '/items', { tracks: tracks.slice(0, 1), skipDuplicates: true })
+    expect(body(skipped, JamPlaylistAddResult)).toEqual({ ok: true, skipped: true })
     const detail = await get(key, '/library' + path)
     expect(detail.body).not.toContain('addedByName')
     expect(detail.body).not.toContain(host.userId)
@@ -880,6 +886,47 @@ describe('listen together', () => {
     expect((await edit(key, 'DELETE', path)).statusCode).toBe(404)
     expect((await get(key, '/library/history')).statusCode).toBe(404)
     expect((await app.inject({ url: '/api/v1/jam/library/items', headers: account(host) })).statusCode).toBe(401)
+  })
+
+  it('reports a simultaneous playlist add only to the listener whose duplicate was skipped', async () => {
+    const { token } = await start()
+    const [one, two] = await Promise.all([join(token), join(token)])
+    const keys = [one, two].map(reply => body(reply, JamJoined).guestToken)
+    const playlist = await createPlaylist(host.userId, { name: 'Morning' })
+    const path = `/library/playlists/${playlist.id}/items`
+    const tracks = playAlbum().tracks.slice(0, 1)
+    const results = await Promise.all(keys.map(key => post(key, path, { tracks, skipDuplicates: true })))
+    expect(results.map(result => result.json())).toEqual(expect.arrayContaining([
+      { ok: true, skipped: false }, { ok: true, skipped: true },
+    ]))
+    expect((await getPlaylist(host.userId, playlist.id)).items).toHaveLength(1)
+    const again = await post(keys[0]!, path, { tracks })
+    expect(body(again, JamPlaylistAddResult)).toEqual({ ok: true, skipped: false })
+    expect((await getPlaylist(host.userId, playlist.id)).items).toHaveLength(2)
+  })
+
+  it('rejects a stale guest undo when another listener just moved the same occurrence', async () => {
+    const { token } = await start()
+    const one = body(await join(token), JamJoined).guestToken
+    const two = body(await join(token), JamJoined).guestToken
+    const playlist = await createPlaylist(host.userId, { name: 'Daybreak' })
+    const path = `/library/playlists/${playlist.id}`
+    // The same recording occurs three times. Only playlist item IDs distinguish the moves.
+    const track = playAlbum().tracks[0]!
+    body(await post(one, path + '/items', { tracks: [track, track, track] }), Ok)
+    const order = async () => body(await get(one, path), JamPlaylistDetail).items.map(item => item.itemId)
+    const [a, b, c] = await order()
+    const move = path + '/items/move'
+    body(await post(one, move, { itemId: a, toIndex: 2, anchor: { itemId: c, side: 'after' } }), Ok)
+    expect(await order()).toEqual([b, c, a])
+    const undo = { itemId: a, toIndex: 0, anchor: { itemId: b, side: 'before' }, expectedSource: { previousId: c } }
+    body(await post(two, move, { itemId: a, toIndex: 1, anchor: { itemId: b, side: 'after' } }), Ok)
+    expect(errorCode(await post(one, move, undo), 409)).toBe('playlist_changed')
+    // The previous item matches but this occurrence is no longer last.
+    expect(errorCode(await post(one, move, { ...undo, expectedSource: { previousId: b } }), 409)).toBe('playlist_changed')
+    expect(await order()).toEqual([b, a, c])
+    body(await post(one, move, { ...undo, expectedSource: { previousId: b, nextId: c } }), Ok)
+    expect(await order()).toEqual([a, b, c])
   })
 
   it('shows saved mixes with music but without recipes and excludes unsaved mixes', async () => {

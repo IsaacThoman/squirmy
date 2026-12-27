@@ -10,6 +10,117 @@ struct JamLibraryTests {
   private let track = TrackSummary(id: "t", title: "Lighthouse", artistCredit: "Maré",
                                    album: AlbumRef(id: "album", title: "Open Road"))
 
+  @Test("guest hearts name both the item and the library, with no action for a viewer")
+  func heartLabels() {
+    let song = JamSave.track(track)
+    let library = "Riley’s Library"
+    #expect(song.heartLabel(liked: false, editable: true, library: library) == "Save Lighthouse to Riley’s Library")
+    #expect(song.heartLabel(liked: true, editable: true, library: library) == "Remove Lighthouse from Riley’s Library")
+    #expect(song.heartLabel(liked: true, editable: false, library: library) == "Lighthouse, Saved in Riley’s Library")
+    #expect(JamSave.artist(artist).heartLabel(liked: false, editable: false, library: library) == "Maré, Not saved in Riley’s Library")
+  }
+
+  @Test("failed removals expire per recording, respect permissions and skip reversed taps")
+  @MainActor
+  func heartFailure() async {
+    let store = JamHeartStore()
+    let song = JamSave.track(track)
+    let otherCopy = JamSave(type: .track, id: song.id, title: song.title, liked: true)
+    let otherType = JamSave(type: .album, id: song.id, title: song.title, liked: false)
+    let library = "Riley’s Library"
+    let button = { store.button(otherCopy, editable: true, library: library) }
+    store.set(song.key, liked: false)
+    let expiry = store.refuse(song, saving: false, library: library, duration: .zero)
+    #expect(button().selected && button().failed)
+    #expect(button().label == "Couldn’t remove “Lighthouse” from Riley’s Library. Try again.")
+    #expect(!store.button(otherType, editable: true, library: library).failed)
+    #expect(!store.button(song, editable: false, library: library).failed)
+    await expiry?.value
+    #expect(!button().failed && button().selected)
+    // The second tap already put the heart back before the removal was refused.
+    store.refuse(song, saving: false, library: library)
+    #expect(!button().failed && button().selected)
+    store.set(song.key, liked: false)
+    store.refuse(song, saving: false, library: library)
+    store.clear()
+    #expect(!button().failed)
+  }
+
+  @Test("collection labels put the pin before the subtitle and omit empty parts")
+  func collectionLabels() {
+    let pinned = LibraryItem.album(album, playedAt: nil, pinned: true)
+    #expect(pinned.jamLabel(subtitle: pinned.jamByline) == "Open Road, Pinned, Maré")
+    #expect(pinned.jamLabel(subtitle: "") == "Open Road, Pinned")
+    let plain = LibraryItem.artist(artist, playedAt: nil, pinned: false)
+    #expect(plain.jamLabel(subtitle: plain.jamByline) == "Maré, Artist")
+  }
+
+  @Test("A sorted page can be revisited for 30 seconds within the same shared Library")
+  func cachedSorts() {
+    let now = ContinuousClock.now
+    var pages = JamBrowseCache<JamLibrarySort, [LibraryItem]>(lifetime: .seconds(30))
+    let rows = [LibraryItem.album(album, playedAt: nil, pinned: false)]
+    pages.store(rows, for: .artist, revision: 3, now: now)
+    #expect(pages.value(for: .artist, revision: 3, now: now + .seconds(29)) == rows)
+    #expect(pages.value(for: .title, revision: 3, now: now) == nil)
+    #expect(pages.value(for: .artist, revision: 4, now: now) == nil)
+    #expect(pages.value(for: .artist, revision: 3, now: now + .seconds(30)) == nil)
+    pages.store([], for: .title, revision: 4, now: now)
+    #expect(pages.value(for: .artist, revision: 3, now: now) == nil)
+    #expect(pages.value(for: .title, revision: 4, now: now) == [])
+  }
+
+  @Test("Windowed collection rows keep the first menu and zoom target across repeated results")
+  func collectionOrder() {
+    let first = LibraryItem.album(album, playedAt: nil, pinned: true)
+    let again = LibraryItem.album(album, playedAt: nil, pinned: false)
+    let rows = JamCollectionOrder([first, again, .artist(artist, playedAt: nil, pinned: false)], section: "library")
+    #expect(rows.keys == ["library|album:album", "library|artist:artist"])
+    #expect(rows.positions[rows.keys[0]] == 0)
+    #expect(rows.positions[rows.keys[1]] == 2)
+    #expect(rows.positions["other|album:album"] == nil)
+  }
+
+  @Test("Long lists and grids prepare only the native browse window and restart at the top after a shorter filter")
+  func collectionWindow() {
+    #expect(JamCollectionOrder.window(nil, rows: 0, columns: 1).isEmpty)
+    #expect(JamCollectionOrder.window(nil, rows: 4_000, columns: 1) == 0..<100)
+    #expect(JamCollectionOrder.window(nil, rows: 1_334, columns: 3) == 0..<34)
+    #expect(JamCollectionOrder.window([250, 274], rows: 4_000, columns: 1) == 175..<350)
+    #expect(JamCollectionOrder.window([250, 274], rows: 300, columns: 2) == 212..<300)
+    #expect(JamCollectionOrder.window([250, 274], rows: 500, columns: 5) == 225..<300)
+    #expect(JamCollectionOrder.window([250, 274], rows: 50, columns: 3) == 0..<34)
+    #expect(JamCollectionOrder.window([0, 24], rows: 9, columns: 3) == 0..<9)
+  }
+
+  @Test("Home fills remaining compact spaces from this room's newest distinct playable albums")
+  func homeAlbums() {
+    func entry(_ id: String, _ album: String, blocked: Bool = false) -> QueueEntry {
+      QueueEntry(id: id, trackId: id, albumId: album, durationMs: 120_000, blocked: blocked)
+    }
+    let now = entry("now", "current")
+    let next = [entry("two", "current"), entry("three", "next")]
+    let queue = SessionQueue(history: [entry("old", "old"), entry("four", "fourth"), entry("five", "fifth")],
+                             playedInCycle: [entry("five", "fifth"), entry("six", "blocked", blocked: true)])
+    let shown = JamHomeShelves.compactEntries(current: now, next: next, queue: queue, limit: 4)
+    #expect(shown.map(\.id) == ["now", "three", "five", "four"])
+    #expect(JamHomeShelves.compactEntries(current: now, next: next, queue: nil, limit: 8).map(\.id) == ["now", "three"])
+    #expect(JamHomeShelves.compactEntries(current: nil, next: [], queue: nil, limit: 6).isEmpty)
+    #expect(JamHomeShelves.compactEntries(current: now, next: next, queue: queue, limit: 1) == [now])
+  }
+
+  @Test("Home uses album credits and availability when a song has a different artist")
+  func homeCredits() {
+    var song = track
+    song.artistCredit = "Guest Singer"
+    var known = album
+    known.availability = .onDemand
+    known.trackCount = 12
+    let recent = LibraryItem.album(known, playedAt: nil, pinned: false)
+    #expect(JamHomeShelves.compactAlbums([song, song], recent: [recent]) == [recent])
+    #expect(JamHomeShelves.compactAlbums([song], recent: []).first?.jamByline == "Guest Singer")
+  }
+
   @Test("Only new hosts offer the mixed Library sort orders on albums and artists")
   func sorts() {
     for category in [JamLibraryCategory.albums, .artists] {
@@ -23,6 +134,20 @@ struct JamLibraryTests {
     #expect(LibraryItem.artist(artist, playedAt: nil, pinned: false).jamByline == "Artist")
   }
 
+  @Test("Playlists puts Liked Songs after the pins and keeps the last-edited order underneath")
+  func likedPlaylistPosition() {
+    let trip = PlaylistSummary(id: "p", name: "Trip")
+    let river = PlaylistSummary(id: "r", name: "River")
+    let pinned = LibraryItem.playlist(trip, playedAt: nil, pinned: true)
+    let recent = LibraryItem.playlist(river, playedAt: nil, pinned: false)
+    let liked = LibraryItem.liked(playedAt: nil, pinned: false)
+    #expect(LibraryItem.playlistRows([river, trip], first: true, pins: [pinned]) == [pinned, liked, recent])
+    #expect(LibraryItem.playlistRows([river], first: false, pins: []) == [recent])
+    #expect(LibraryItem.playlistRows([], first: true, pins: []) == [liked])
+    let pins: [LibraryItem] = [pinned, .liked(playedAt: nil, pinned: true)]
+    #expect(LibraryItem.playlistRows([trip, river], first: true, pins: pins) == pins + [recent])
+  }
+
   @Test("Find matches every word across the row, including album and accented artist names")
   func find() {
     #expect(JamLibraryQuery("   \n ").empty)
@@ -34,6 +159,26 @@ struct JamLibraryTests {
     #expect(query.collections([collection]) == [collection])
     #expect(!query.matches("Open Road"))
     #expect(JamLibraryQuery("songs liked").collections([.liked(playedAt: nil, pinned: false)]).count == 1)
+  }
+
+  @Test("Scrolling can extend a one-letter search but not a ranked answer or a playlist index")
+  func filterPaging() {
+    for category in [JamLibraryCategory.items, .albums, .artists, .tracks] {
+      #expect(JamLibraryQuery(" a ").pagesOnScroll(in: category))
+      #expect(!JamLibraryQuery("ab").pagesOnScroll(in: category))
+    }
+    for category in [JamLibraryCategory.playlists, .mixes] {
+      #expect(JamLibraryQuery("").pagesOnScroll(in: category))
+      #expect(!JamLibraryQuery("a").pagesOnScroll(in: category))
+    }
+  }
+
+  @Test("Choosing List keeps genre and discography tiles at the last chosen size")
+  func gridPreference() {
+    #expect(JamLibraryView.list.gridSize(previous: .large) == .large)
+    #expect(JamLibraryView.list.gridSize(previous: .small) == .small)
+    #expect(JamLibraryView.medium.gridSize(previous: .large) == .medium)
+    #expect(JamLibraryView.list.gridSize(previous: .list) == .medium)
   }
 
   @Test("Search joins playlists and mixes with ranked collections and songs, then scopes to the selected category")
@@ -138,5 +283,18 @@ struct JamLibraryTests {
     let all = try #require(JamPlaylistDuplicates([track, track], in: list))
     #expect(all.message == "All 2 songs are already in this playlist. Add them again?")
     #expect(all.remaining.isEmpty)
+  }
+
+  @Test("after Skip leaves one song, Add Anyway retries only that song")
+  func lastSongAddedElsewhere() throws {
+    let last = TrackSummary(id: "b", title: "First Light", artistCredit: "Maré")
+    let skipped = JamPlaylistAddResult(ok: true, skipped: true)
+    let retry = try #require(JamPlaylistDuplicates([last], after: skipped, name: "Morning"))
+    #expect(retry.title == "Already in “Morning”")
+    #expect(retry.message == "Add “First Light” again?")
+    #expect(retry.requested == [last] && retry.remaining.isEmpty)
+    #expect(JamPlaylistDuplicates([last, last], after: skipped, name: "Morning") == nil)
+    #expect(JamPlaylistDuplicates([last], after: .init(ok: true, skipped: false), name: "Morning") == nil)
+    #expect(JamPlaylistDuplicates([last], after: .init(ok: true, skipped: nil), name: "Morning") == nil)
   }
 }

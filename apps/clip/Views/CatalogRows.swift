@@ -46,13 +46,15 @@ struct JamHeart: View {
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    let liked = heartStore.liked(item)
+    let state = heartStore.button(item, editable: client.canEditLibrary, library: client.hostLibrary)
     let icon = Group {
-      if liked {
-        Image(systemName: "heart.fill")
+      if state.failed {
+        Image(systemName: state.icon).foregroundStyle(Color.jamDanger)
+      } else if state.selected {
+        Image(systemName: state.icon)
           .foregroundStyle(scheme == .dark ? Color(RGB(203, 193, 255)) : Color.jamAccent)
       } else {
-        Image(systemName: "heart")
+        Image(systemName: state.icon)
       }
     }
     .font(.system(size: size))
@@ -64,10 +66,10 @@ struct JamHeart: View {
         client.toggle(item)
       } label: { icon }
       .buttonStyle(.plain)
-      .accessibilityLabel(liked ? "Remove from \(client.hostLibrary)" : "Save to \(client.hostLibrary)")
-      .accessibilityAddTraits(liked ? .isSelected : [])
+      .accessibilityLabel(state.label)
+      .accessibilityAddTraits(state.selected ? .isSelected : [])
     } else if client.live?.allowLibraryEdits != nil {
-      icon.accessibilityLabel(liked ? "Saved in \(client.hostLibrary)" : "Not saved in \(client.hostLibrary)")
+      icon.accessibilityLabel(state.label)
     }
   }
 }
@@ -87,7 +89,10 @@ struct JamSaveActions: View {
         }
       }
       let liked = heartStore.liked(item)
-      Button { client.toggle(item) } label: {
+      Button {
+        guard client.canEditLibrary, liked == heartStore.liked(item) else { return }
+        client.toggle(item)
+      } label: {
         Label(liked ? "Remove from Library" : "Save to Library", systemImage: liked ? "heart.slash" : "heart")
         Text(client.hostLibrary)
       }
@@ -129,14 +134,10 @@ private struct ArtistLinks: View {
   @Environment(\.openJamPage) private var open
 
   var body: some View {
-    if artists.count == 1, let artist = artists.first {
-      Button { open(.artist(artist.id)) } label: { Label("Go to Artist", systemImage: "music.mic") }
-    } else if !artists.isEmpty {
-      Menu {
-        ForEach(artists) { artist in
-          Button(artist.name) { open(.artist(artist.id)) }
-        }
-      } label: { Label("Go to Artist", systemImage: "music.mic") }
+    ForEach(artists) { artist in
+      Button { open(.artist(artist.id)) } label: {
+        Label(artists.count > 1 ? "Go to \(artist.name)" : "Go to Artist", systemImage: "music.mic")
+      }
     }
   }
 }
@@ -159,8 +160,9 @@ enum CatalogCollection {
     }
   }
 
-  var isArtist: Bool {
-    if case .artist = self { return true }
+  func hasMenu(_ selection: JamSelection, canEdit: Bool) -> Bool {
+    if selection.tracks.contains(where: \.playableInJam) { return true }
+    if case .album(let album) = self { return canEdit || !album.artists.isEmpty }
     return false
   }
 
@@ -171,15 +173,15 @@ enum CatalogCollection {
     }
   }
 
-  func selection(api: JamAPI) async throws -> JamSelection {
+  @MainActor func selection(client: JamClient) async throws -> JamSelection {
     switch self {
     case .album(let summary):
-      var album = try await api.album(summary.id, wait: false)
-      if album.detailPending == true { album = try await api.album(summary.id, wait: true) }
+      var album = try await client.album(summary.id, wait: false)
+      if album.detailPending == true && album.tracks.isEmpty { album = try await client.album(summary.id, wait: true) }
       return JamSelection(tracks: album.tracks, context: .album(album.summary))
     case .artist(let summary):
-      var artist = try await api.artist(summary.id, wait: false)
-      if artist.detailPending == true { artist = try await api.artist(summary.id, wait: true) }
+      var artist = try await client.api.artist(summary.id, wait: false)
+      if artist.detailPending == true && artist.topTracks.isEmpty { artist = try await client.api.artist(summary.id, wait: true) }
       return JamSelection(tracks: artist.topTracks, context: .artist(artist.summary))
     }
   }
@@ -188,66 +190,92 @@ enum CatalogCollection {
 struct CollectionActions: View {
   let collection: CatalogCollection
   let selection: JamSelection
+  var remaining: JamSongPages?
   @EnvironmentObject private var client: JamClient
   @Environment(\.openJamPage) private var open
 
   var body: some View {
-    JamPlayActions(selection: selection)
-    if client.canSuggest && selection.tracks.contains(where: \.canSeedSimilar) {
-      Button {
-        switch collection {
-        case .album(let album): open(.similar(.album(album.id)))
-        case .artist(let artist): open(.similar(.artist(artist.id)))
-        }
-      } label: { Label("Similar Songs", systemImage: "waveform") }
-    }
-    Section {
-      if case .album(let album) = collection {
+    JamPlayActions(selection: selection, remaining: remaining)
+    if case .album(let album) = collection {
+      Section {
         JamSaveActions(item: collection.item, tracks: selection.tracks, album: album)
-      } else {
-        JamSaveActions(item: collection.item)
       }
     }
-    if case .album(let album) = collection {
-      Section { ArtistLinks(artists: album.artists) }
+    Section {
+      if client.canSuggest && selection.tracks.contains(where: \.canSeedSimilar) {
+        Button {
+          switch collection {
+          case .album(let album): open(.similar(.album(album.id)))
+          case .artist(let artist): open(.similar(.artist(artist.id)))
+          }
+        } label: { Label("Similar Songs", systemImage: "waveform") }
+      }
+      if case .album(let album) = collection { ArtistLinks(artists: album.artists) }
+    }
+  }
+}
+
+extension JamClient {
+  func enqueueWithFeedback(_ tracks: [QueueSeed], placement: EnqueuePlacement, songs: [TrackSummary]) {
+    let accepted = canEnqueue(tracks.count)
+    send(.enqueue(tracks: tracks, placement: placement), songs: songs)
+    if accepted { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+  }
+}
+
+/// Tiles and the detail page use the same four commands. Only queue additions
+/// wait for every playable song, even on a very long list.
+enum JamCollectionPlay: String {
+  case play, shuffle, next, last
+
+  var enqueue: Bool { self == .next || self == .last }
+  private var placement: EnqueuePlacement { self == .next ? .next : .last }
+
+  func request(_ id: String) -> JamListPlayback.Request {
+    enqueue ? .enqueue(id, placement) : .collection(id, shuffle: self == .shuffle)
+  }
+
+  @MainActor func perform(_ selection: JamSelection, client: JamClient) {
+    if enqueue {
+      let seeds = selection.seeds
+      guard !seeds.isEmpty else { return client.notice = "No playable songs." }
+      client.enqueueWithFeedback(seeds, placement: placement, songs: selection.tracks)
+    } else if let command = selection.play(shuffle: self == .shuffle) {
+      client.send(command, songs: selection.tracks)
+    } else {
+      client.notice = "No playable songs."
     }
   }
 }
 
 struct JamPlayActions: View {
-  var selection: JamSelection?
-  var resolve: ((JamAPI) async throws -> JamSelection)?
+  let selection: JamSelection
+  var remaining: JamSongPages?
   @EnvironmentObject private var client: JamClient
 
   var body: some View {
-    Section {
-      Button { send { $0.play() } } label: { Label("Play", systemImage: "play.fill") }
-      Button { send { $0.play(shuffle: true) } } label: { Label("Shuffle", systemImage: "shuffle") }
-      Button { send { .enqueue(tracks: $0.seeds, placement: .next) } } label: {
-        Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
-      }
-      Button { send { .enqueue(tracks: $0.seeds, placement: .last) } } label: {
-        Label("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+    if remaining != nil || selection.tracks.contains(where: \.playableInJam) {
+      Section {
+        Button { send(.play) } label: { Label("Play", systemImage: "play.fill") }
+        Button { send(.shuffle) } label: { Label("Shuffle", systemImage: "shuffle") }
+        Button { send(.next) } label: {
+          Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+        Button { send(.last) } label: {
+          Label("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+        }
       }
     }
-    .disabled(selection?.seeds.isEmpty == true)
   }
 
-  private func send(_ command: @escaping (JamSelection) -> SessionCommand?) {
-    Task {
-      do {
-        let songs: JamSelection
-        if let selection { songs = selection }
-        else if let resolve { songs = try await resolve(client.api) }
-        else { return }
-        guard !songs.seeds.isEmpty, let action = command(songs) else {
-          client.notice = "No playable songs."
-          return
-        }
-        client.send(action, songs: songs.tracks)
-      } catch {
-        client.notice = "Can’t load the songs. Try again."
-      }
+  private func send(_ action: JamCollectionPlay) {
+    if !action.enqueue { UISelectionFeedbackGenerator().selectionChanged() }
+    guard let remaining else { return action.perform(selection, client: client) }
+    let id = "\(selection.context.type.rawValue):\(selection.context.id ?? "")"
+    client.loadSelection(action.request(id), fallback: selection, load: {
+      try await remaining.load(selection, enqueue: action.enqueue, api: $0)
+    }) { songs in
+      action.perform(songs, client: client)
     }
   }
 }

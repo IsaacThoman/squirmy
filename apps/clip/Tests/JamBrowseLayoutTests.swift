@@ -5,6 +5,25 @@ import Testing
 
 @Suite("Guest and installed browse pages")
 struct JamBrowseLayoutTests {
+  @Test("an artist’s full song list stays between the artist and an album opened from a song menu")
+  func artistListRoute() throws {
+    let artist = ArtistSummary(id: "ar", name: "Maré")
+    let track = TrackSummary(id: "t", title: "Tide Charts", artistCredit: artist.name)
+    for kind in ArtistSongKind.allCases {
+      let list = JamArtistSongList(artist: artist, kind: kind, tracks: [track], nextCursor: "more", revision: 7)
+      let path: [JamPage] = [.artist(artist.id), .artistSongs(list), .album("release")]
+      #expect(path.dropLast().map(\.backTitle) == ["Artist", "Songs"])
+      #expect(list.initialLikes(at: 8) == nil)
+      if kind == .liked {
+        let first = try #require(list.initialLikes(at: 7))
+        #expect(first.items == [track])
+        #expect(first.nextCursor == "more")
+      } else {
+        #expect(list.initialLikes(at: 7) == nil)
+      }
+    }
+  }
+
   @Test("zoom aligns list and grid tiles with the live header, including scrolled and centered covers")
   func zoomAlignment() {
     let phone = CGRect(x: 22, y: 124, width: 164, height: 164)
@@ -30,12 +49,28 @@ struct JamBrowseLayoutTests {
     let title = "Similar to Where the Road Bends · 8"
     let artists = "Juno Glass, River Atlas, Mira Vale and more"
     #expect(phone.side == 164 && pad.side == 256)
+    #expect(phone.coverTop == 18 && phone.factsGap == 8 && pad.factsGap == 10)
     #expect(phone.fitsBeside("Similar to Blue Hour", artist: artists, fontScale: 1))
     #expect(!phone.fitsBeside(title, artist: artists, fontScale: 1))
     #expect(!phone.fitsBeside("Similar to Blue Hour", artist: artists, fontScale: 1.3))
     #expect(pad.fitsBeside(title, artist: artists, fontScale: 1))
     let largeType = JamCollectionLayout(width: 1024, centered: true)
     #expect(largeType.side == 238 && !largeType.fitsBeside("Jazz", artist: nil, fontScale: 1.6))
+    #expect(largeType.coverTop == 20 && largeType.factsGap == 6)
+    #expect(largeType.titleLine == 34 && largeType.artistLine == 25)
+  }
+
+  @Test("the floating Back button protects only its own part of the artist banner")
+  func backButtonFrame() {
+    let tablet = JamPageLayout(width: 1032, pageTop: 96, windowTop: 32, tablet: true, bannerHeight: 581)
+    let back = tablet.backButtonFrame(rightToLeft: false)
+    #expect(back.contains(CGPoint(x: 46, y: 51)))
+    #expect(back.contains(CGPoint(x: 56, y: 68)))
+    #expect(!back.contains(CGPoint(x: 70, y: 54)))
+    #expect(!back.contains(CGPoint(x: 44, y: 80)))
+    #expect(tablet.backButtonFrame(rightToLeft: true) == CGRect(x: 966, y: 32, width: 44, height: 44))
+    let phone = JamPageLayout(width: 402, pageTop: 62, windowTop: 62, tablet: false)
+    #expect(phone.backButtonFrame(rightToLeft: false) == CGRect(x: 22, y: 70, width: 44, height: 44))
   }
 
   @Test("the iPad tab row counts once, and compacting the mini-player cannot move the end of a page")

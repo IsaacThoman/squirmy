@@ -1,3 +1,5 @@
+import type { MovePlaylistItemRequest } from '@squirmy/contracts';
+
 /**
  * The arithmetic of dragging a row to reorder a list of equal rows, kept apart from the gestures
  * so it can be tested. Each function is a worklet: the drag runs on the UI thread.
@@ -32,8 +34,43 @@ export function edgeScrollStep(y: number, start: number, end: number, zone: numb
   return 0;
 }
 
-/** One move of a playlist's item: to `toIndex`, next to `anchor` (the server's anchor, so it lands right whatever else moved). */
-export type RestoreMove = { itemId: string; toIndex: number; anchor: { itemId: string; side: 'before' | 'after' } };
+/** Track what our own drops would have produced separately from updates arriving from other listeners. */
+export class PlaylistReorder {
+  private original: readonly string[];
+  private expected: readonly string[];
+
+  constructor(items: readonly string[]) {
+    this.original = items;
+    this.expected = items;
+  }
+
+  /** Reconcile a change made elsewhere before recording the next local drag. */
+  drop(before: readonly string[], after: readonly string[]) {
+    if (!sameOrder(this.expected, before)) {
+      this.original = sameOrder(this.original, this.expected) ? before : planRestore(this.stableItems(before), before).order;
+    }
+    this.expected = after;
+  }
+
+  restores(current: readonly string[]) {
+    if (sameOrder(this.original, this.expected)) return [];
+    return restoreMoves(sameOrder(this.expected, current) ? this.original : this.stableItems(current), current);
+  }
+
+  private stableItems(current: readonly string[]) {
+    // Like the Clip, leave other listeners' changes alone. An adjacent swap
+    // is ambiguous, so only undo among rows in order in both directions.
+    const before = inOrder(this.expected, current);
+    const after = inOrder(current, this.expected);
+    return this.original.filter(id => before.has(id) && after.has(id));
+  }
+}
+
+function sameOrder(a: readonly string[], b: readonly string[]) {
+  return a === b || (a.length === b.length && a.every((item, index) => item === b[index]));
+}
+
+export type RestoreMove = Required<MovePlaylistItemRequest>;
 
 /**
  * The fewest moves that put `current` back in `original`'s order, to be made one after the other:
@@ -43,10 +80,13 @@ export type RestoreMove = { itemId: string; toIndex: number; anchor: { itemId: s
  * removed meanwhile stay removed; items not in `original` keep their place.
  */
 export function restoreMoves(original: readonly string[], current: readonly string[]): RestoreMove[] {
-  const rank = new Map(original.map((itemId, index) => [itemId, index]));
+  return planRestore(original, current).moves;
+}
+
+function planRestore(original: readonly string[], current: readonly string[]) {
   const present = new Set(current);
   const wanted = original.filter(itemId => present.has(itemId));
-  const stays = inOrder(current.filter(itemId => rank.has(itemId)), itemId => rank.get(itemId)!);
+  const stays = inOrder(current, original);
   const order = [...current];
   const moves: RestoreMove[] = [];
   wanted.forEach((itemId, index) => {
@@ -55,18 +95,23 @@ export function restoreMoves(original: readonly string[], current: readonly stri
     const anchor: RestoreMove['anchor'] = previous === undefined
       ? { itemId: wanted.find(other => stays.has(other))!, side: 'before' }
       : { itemId: previous, side: 'after' };
-    order.splice(order.indexOf(itemId), 1);
+    const from = order.indexOf(itemId);
+    const expectedSource = { previousId: order[from - 1], nextId: order[from + 1] };
+    order.splice(from, 1);
     const toIndex = order.indexOf(anchor.itemId) + Number(anchor.side === 'after');
     order.splice(toIndex, 0, itemId);
-    moves.push({ itemId, toIndex, anchor });
+    moves.push({ itemId, toIndex, anchor, expectedSource });
     // Placed, it is in order now: the next one can go after it.
     stays.add(itemId);
   });
-  return moves;
+  return { order, moves };
 }
 
-/** The items of the longest run of `items` whose `rank`s go up (patience sorting, O(n log n)). */
-function inOrder(items: readonly string[], rank: (item: string) => number): Set<string> {
+/** The longest run of shared items in the same order (patience sorting, O(n log n)). */
+function inOrder(source: readonly string[], reference: readonly string[]): Set<string> {
+  const ranks = new Map(reference.map((item, index) => [item, index]));
+  const items = source.filter(item => ranks.has(item));
+  const rank = (item: string) => ranks.get(item)!;
   // tails[k]: the index in `items` of the smallest last rank of an increasing run of length k + 1.
   const tails: number[] = [];
   const before = new Array<number>(items.length).fill(-1);

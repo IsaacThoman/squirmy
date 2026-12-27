@@ -85,8 +85,9 @@ struct MenuEntry: Decodable {
 }
 
 final class ActionMenuProps: UIBaseViewProps {
-  /** The entries, as a JSON array of `MenuEntry`. Read only when the menu is drawn, which is when it opens. */
+  /** The entries, as a JSON array of `MenuEntry`. Decoded only while the menu is visible. */
   @Field var entries: String = "[]"
+  @Field var updatesWhileOpen: Bool = false
   /** `tap`: a menu whose label is the first child. `longPress`: a context menu on the first child. */
   @Field var trigger: String = "tap"
   /**
@@ -126,8 +127,10 @@ struct ActionMenuView: ExpoSwiftUI.View {
         #if os(iOS)
         // SwiftUI.Menu has no destructive role for a submenu. menuEntriesJson omits this
         // key on ordinary entries, so those menus stay in SwiftUI without a decode at mount.
-        if children.count == 1, props.entries.contains("\"destructive\"") {
-          MenuButton(props: props).frame(width: 44, height: 44).background { anchor.accessibilityHidden(true) }
+        // The player's menu also needs a stable button as song actions come and go.
+        if children.count == 1, props.updatesWhileOpen || props.entries.contains("\"destructive\"") {
+          MenuButton(props: props, entries: props.updatesWhileOpen ? props.entries : nil)
+            .frame(width: 44, height: 44).background { anchor.accessibilityHidden(true) }
         } else {
           SwiftUI.Menu { content(children) } label: { anchor }.menuOrder(.fixed)
         }
@@ -154,9 +157,11 @@ struct ActionMenuView: ExpoSwiftUI.View {
 /** As in the queue's ListMenus, build the system menu only when the button opens it. */
 private struct MenuButton: UIViewRepresentable {
   let props: ActionMenuProps
+  let entries: String?
 
   final class Button: UIButton {
     weak var props: ActionMenuProps?
+    var entries: String?
   }
 
   func makeUIView(context: Context) -> Button {
@@ -172,6 +177,27 @@ private struct MenuButton: UIViewRepresentable {
 
   func updateUIView(_ button: Button, context: Context) {
     button.props = props
+    let previous = button.entries
+    button.entries = entries
+    guard let previous, let entries, previous != entries else { return }
+    // A skip can change a single artist link into several named links.
+    // JS handles the latest entries, so update their visible actions too.
+    // Decode only while open. UIKit also asks once per visible submenu.
+    lazy var current = MenuEntry.decode(entries)
+    button.contextMenuInteraction?.updateVisibleMenu { menu in
+      let rows = menu.title.isEmpty ? current : Self.children(of: menu.identifier.rawValue, in: current)
+      guard let rows else { return menu }
+      return menu.replacingChildren(Self.elements(rows) { id in props.onSelect(["id": id]) })
+    }
+  }
+
+  private static func children(of id: String, in entries: [MenuEntry]) -> [MenuEntry]? {
+    for entry in entries {
+      guard let children = entry.children else { continue }
+      if entry.id == id { return children }
+      if let nested = Self.children(of: id, in: children) { return nested }
+    }
+    return nil
   }
 
   private static func elements(_ entries: [MenuEntry], select: @escaping (String) -> Void) -> [UIMenuElement] {
@@ -181,7 +207,8 @@ private struct MenuButton: UIViewRepresentable {
         var options: UIMenu.Options = []
         if entry.inline == true { options.insert(.displayInline) }
         if entry.destructive == true { options.insert(.destructive) }
-        let menu = UIMenu(title: entry.title, image: image, options: options, children: elements(children, select: select))
+        let menu = UIMenu(title: entry.title, image: image, identifier: .init(rawValue: entry.id),
+                          options: options, children: elements(children, select: select))
         menu.subtitle = entry.subtitle
         if let label = entry.label { menu.accessibilityLabel = label }
         if entry.row == true, !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {

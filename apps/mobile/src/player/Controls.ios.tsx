@@ -53,7 +53,6 @@ export function TrackMenuButton({ track }: TrackMenuButtonProps) {
   return <TrackMenu track={track} />;
 }
 
-const noEntries: [] = [];
 // The same modifiers from render to render, so a new menu (a speed or timer changed) is the one prop that changes.
 const trackMenuModifiers = [plainButton, menuIndicator('hidden'), accessibilityLabel('More options')];
 
@@ -63,7 +62,7 @@ const TrackMenu = memo(function TrackMenu({ track }: Pick<TrackMenuButtonProps, 
   const { entries, select } = useNowPlayingMenu(track);
   const label = <Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />;
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <ActionMenu trigger="tap" entries={track ? entries : noEntries} onSelect={select} anchor={label} modifiers={trackMenuModifiers} />
+    <ActionMenu trigger="tap" updatesWhileOpen entries={entries} onSelect={select} anchor={label} modifiers={trackMenuModifiers} />
   </Host>;
 });
 

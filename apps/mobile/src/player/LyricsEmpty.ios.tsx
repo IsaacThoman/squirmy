@@ -4,14 +4,13 @@ import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { TrackSummary } from '@squirmy/contracts';
 import type { ComponentProps } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import type { useLyrics } from '../data/queries';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { selectionFeedback } from './design';
 import { stateTitle } from '../library/stateTitle';
 import { lyricsEmptyState, type LyricsEmptyState } from './lyricsEmptyState';
 
-type Lyrics = ReturnType<typeof useLyrics>;
+type Lyrics = Parameters<typeof lyricsEmptyState>[0] & { refetch: () => unknown };
 type SymbolName = NonNullable<ComponentProps<typeof ContentUnavailableView>['systemImage']>;
 
 /**
@@ -30,7 +29,9 @@ export default function LyricsEmpty({ lyrics, track }: { lyrics: Lyrics; track: 
       <ActivityIndicator color={colors.muted} />
     </View>;
   }
-  if (!Platform.isTV) return <View style={styles.noLyrics}><Unavailable empty={empty} onRetry={retry} /></View>;
+  if (!Platform.isTV) return <View style={styles.noLyrics}>
+    <Unavailable empty={empty} action={empty.retry ? { label: 'Try Again', run: retry } : undefined} />
+  </View>;
   return (
     <View style={styles.noLyrics}>
       <Icon name={empty.icon} size={29} color={colors.quiet} />
@@ -44,13 +45,21 @@ export default function LyricsEmpty({ lyrics, track }: { lyrics: Lyrics; track: 
   );
 }
 
-function Unavailable({ empty, onRetry }: { empty: LyricsEmptyState; onRetry: () => void }) {
+export function NoSongLyrics({ onFindMusic }: { onFindMusic: () => void }) {
+  const styles = useStyles();
+  return <View style={styles.noLyrics}>
+    <Unavailable empty={{ icon: 'quote.bubble', title: 'Not Playing', detail: 'Choose a song to see its lyrics.' }}
+      action={{ label: 'Search Music', run: onFindMusic }} />
+  </View>;
+}
+
+function Unavailable({ empty, action }: { empty: LyricsEmptyState; action?: { label: string; run: () => void } }) {
   const colors = useColors();
   const glass = isLiquidGlassAvailable();
-  const action = empty.retry && <Button label="Try Again" onPress={onRetry}
+  const button = action && <Button label={action.label} onPress={action.run}
     modifiers={[buttonStyle(glass ? 'glass' : 'bordered'), controlSize('large'), tint(colors.text)]} />;
   return <Host matchContents={{ vertical: true }} style={unavailable.host}>
-    <ContentUnavailableView title={stateTitle(empty.title)} systemImage={empty.icon as SymbolName} description={empty.detail} actions={action || undefined} />
+    <ContentUnavailableView title={stateTitle(empty.title)} systemImage={empty.icon as SymbolName} description={empty.detail} actions={button} />
   </Host>;
 }
 

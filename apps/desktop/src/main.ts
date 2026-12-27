@@ -1298,7 +1298,7 @@ if (hasSingleInstanceLock) {
     app.setAboutPanelOptions({
       applicationName: 'Squirmy Desktop Client',
       applicationVersion: app.getVersion(),
-      copyright: 'MIT',
+      copyright: 'AGPL-3.0-only',
     })
 
     if (process.defaultApp && process.argv[1]) {

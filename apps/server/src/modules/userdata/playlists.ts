@@ -304,19 +304,34 @@ export async function deletePlaylist(userId: string, id: string): Promise<void> 
   await invalidatePlaylist(row, members)
 }
 
+type PlaylistTracks = readonly { trackId: string; albumId?: string | null }[]
+
+export async function addPlaylistItems(
+  userId: string,
+  id: string,
+  tracks: PlaylistTracks,
+  options: { skipDuplicates?: boolean } = {},
+): Promise<PlaylistDetail> {
+  await appendPlaylistItems(userId, id, tracks, options)
+  return getPlaylist(userId, id)
+}
+
 /**
+ * Count inserts under the playlist lock. A guest needs to know if another listener
+ * just added the same song, without fetching the owner's whole playlist again.
+ *
  * Appends tracks in request order. Unknown track ids fail the whole request with
  * `track_not_found`. Each item remembers the album it was added from: the one given, or
  * the album its summary would show. With `skipDuplicates`, tracks already in the
  * playlist or repeated in the request are left out. Fails with `playlist_full` when the
  * playlist would hold more than `PLAYLIST_ITEM_LIMIT`.
  */
-export async function addPlaylistItems(
+export async function appendPlaylistItems(
   userId: string,
   id: string,
-  tracks: readonly { trackId: string; albumId?: string | null }[],
+  tracks: PlaylistTracks,
   options: { skipDuplicates?: boolean } = {},
-): Promise<PlaylistDetail> {
+): Promise<number> {
   // Permission first, so a caller learns nothing about tracks from a playlist they cannot change.
   await checkItemAccess(userId, id, 'add')
   if (tracks.length > PLAYLIST_ITEM_LIMIT) throw playlistFull()
@@ -324,7 +339,7 @@ export async function addPlaylistItems(
   const unknown = tracks.filter((_, index) => !summaries[index]).map((track) => track.trackId)
   if (unknown.length > 0) throw badRequest('Some tracks do not exist', 'track_not_found', { ids: unknown })
 
-  const playlist = await db.transaction(async (tx) => {
+  const { playlist, added } = await db.transaction(async (tx) => {
     const playlist = await lockItems(tx, userId, id, 'add')
     const present = await tx.select({ recordingId: playlistItems.recordingId, position: playlistItems.position }).from(playlistItems).where(eq(playlistItems.playlistId, id))
     const seen = new Set(options.skipDuplicates ? present.map((item) => item.recordingId) : [])
@@ -339,10 +354,10 @@ export async function addPlaylistItems(
       await insertItems(tx, userId, id, start, rows.map((row) => ({ trackId: row.recordingId, albumId: row.albumId })))
       await touch(tx, id)
     }
-    return playlist
+    return { playlist, added: rows.length }
   })
   await invalidatePlaylist(playlist)
-  return getPlaylist(userId, id)
+  return added
 }
 
 async function checkItemAccess(userId: string, id: string, access: ItemAccess) {
@@ -363,14 +378,18 @@ async function setPositions(tx: Transaction, id: string, ids: readonly string[])
     where i.playlist_id = ${id} and i.id = moved.id and i.position <> moved.ordinality - 1`)
 }
 
-/** Resolves the destination against the currently locked order. */
-export async function movePlaylistItem(userId: string, id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']): Promise<PlaylistDetail> {
+/** Resolve both ends of a move against the currently locked order. */
+export async function movePlaylistItem(userId: string, id: string, move: MovePlaylistItemRequest): Promise<void> {
+  const { itemId, toIndex, anchor, expectedSource } = move
   const playlist = await db.transaction(async (tx) => {
     const playlist = await lockItems(tx, userId, id)
     const order = (await tx.select({ id: playlistItems.id }).from(playlistItems)
       .where(eq(playlistItems.playlistId, id)).orderBy(playlistItems.position, playlistItems.id)).map((item) => item.id)
     const from = order.indexOf(itemId)
     if (from < 0) throw notFound('No such playlist item', 'playlist_item_not_found')
+    if (expectedSource && (order[from - 1] !== expectedSource.previousId || order[from + 1] !== expectedSource.nextId)) {
+      throw conflict('The playlist changed before the move could be undone.', 'playlist_changed')
+    }
     order.splice(from, 1)
     const neighbor = anchor ? order.indexOf(anchor.itemId) : -1
     if (anchor && neighbor < 0) throw conflict('The destination song is gone. Try the move again.', 'playlist_changed')
@@ -382,7 +401,6 @@ export async function movePlaylistItem(userId: string, id: string, itemId: strin
     return playlist
   })
   await invalidatePlaylist(playlist)
-  return getPlaylist(userId, id)
 }
 
 /** Removes one item and closes the gap. */

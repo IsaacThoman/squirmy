@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { edgeScrollStep, heldRow, moveInTurn, restoreMoves, rowShift } from './reorder';
+import { edgeScrollStep, heldRow, moveInTurn, PlaylistReorder, restoreMoves, rowShift } from './reorder';
 
 const row = 64;
 
@@ -47,6 +47,8 @@ describe('edgeScrollStep', () => {
 describe('restoreMoves', () => {
   /** The order after the moves, each made as the server makes it: the item taken out and put next to its anchor. */
   const apply = (order: readonly string[], moves: ReturnType<typeof restoreMoves>) => moves.reduce((list, move) => {
+    const from = list.indexOf(move.itemId);
+    expect(move.expectedSource).toEqual({ previousId: list[from - 1], nextId: list[from + 1] });
     const rest = list.filter(itemId => itemId !== move.itemId);
     const to = rest.indexOf(move.anchor.itemId) + Number(move.anchor.side === 'after');
     // The guessed index is the one the server lands on.
@@ -62,7 +64,9 @@ describe('restoreMoves', () => {
 
   it('puts a dragged item back with one move', () => {
     const moves = restoreMoves(['a', 'b', 'c', 'd'], ['b', 'c', 'a', 'd']);
-    expect(moves).toEqual([{ itemId: 'a', toIndex: 0, anchor: { itemId: 'b', side: 'before' } }]);
+    expect(moves).toEqual([{
+      itemId: 'a', toIndex: 0, anchor: { itemId: 'b', side: 'before' }, expectedSource: { previousId: 'c', nextId: 'd' },
+    }]);
     expect(apply(['b', 'c', 'a', 'd'], moves)).toEqual(['a', 'b', 'c', 'd']);
   });
 
@@ -70,7 +74,9 @@ describe('restoreMoves', () => {
     const original = ids(100);
     const current = [original[99]!, ...original.slice(0, 99)];
     const moves = restoreMoves(original, current);
-    expect(moves).toEqual([{ itemId: 's100', toIndex: 99, anchor: { itemId: 's99', side: 'after' } }]);
+    expect(moves).toEqual([{
+      itemId: 's100', toIndex: 99, anchor: { itemId: 's99', side: 'after' }, expectedSource: { nextId: 's1' },
+    }]);
     expect(apply(current, moves)).toEqual(original);
   });
 
@@ -103,6 +109,27 @@ describe('restoreMoves', () => {
     const moves = restoreMoves(original, current);
     expect(moves).toHaveLength(5);
     expect(apply(current, moves)).toEqual(original);
+  });
+
+  it('makes no changes when another listener was the only person to drag', () => {
+    const draft = new PlaylistReorder([...'abcdef']);
+    expect(draft.restores([...'bcdaef'])).toEqual([]);
+  });
+
+  it('preserves a newer move of the same item, including an ambiguous adjacent swap', () => {
+    const draft = new PlaylistReorder([...'abcdef']);
+    draft.drop([...'abcdef'], [...'bcdaef']);
+    expect(draft.restores([...'bcdefa'])).toEqual([]);
+    expect(draft.restores([...'bcdeaf'])).toEqual([]);
+  });
+
+  it('keeps a remote reorder, insert and removal between local drops', () => {
+    const draft = new PlaylistReorder([...'abcdef']);
+    draft.drop([...'abcdef'], [...'bcdefa']);
+    // Another listener removed c, moved e before d and added x at the start.
+    draft.drop([...'xbedfa'], [...'fxbeda']);
+    const current = [...'fxbeda'];
+    expect(apply(current, draft.restores(current))).toEqual([...'xabedf']);
   });
 });
 

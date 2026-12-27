@@ -59,7 +59,10 @@ struct JamPaged<Item: Codable & Identifiable & Sendable, Content: View>: View wh
 
   var body: some View {
     let revision = client.libraryRevision
-    content(pages.rows, JamPageFooter(loading: loading, failed: failed, more: pages.cursor != nil) {
+    let count = requested
+    let cursor = pages.revision == revision ? pages.cursor : nil
+    content(pages.rows, JamPageFooter(loading: loading, failed: failed, cursor: cursor) {
+      guard count == requested, revision == client.libraryRevision else { return }
       if failed { attempt += 1 } else { requested += 1 }
     })
     .task(id: [revision, requested, attempt]) {
@@ -67,13 +70,13 @@ struct JamPaged<Item: Codable & Identifiable & Sendable, Content: View>: View wh
       loading = true
       failed = false
       do {
-        let result = try await pages.loaded(revision: revision, pageCount: requested) { cursor in
+        let result = try await pages.loaded(revision: revision, pageCount: count) { cursor in
           try await load(client.api, cursor)
         }
-        try Task.checkCancellation()
+        guard !Task.isCancelled, count == requested, revision == client.libraryRevision else { return }
         pages = result
       } catch {
-        if Task.isCancelled { return }
+        guard !Task.isCancelled, count == requested, revision == client.libraryRevision else { return }
         failed = true
       }
       loading = false
@@ -84,19 +87,21 @@ struct JamPaged<Item: Codable & Identifiable & Sendable, Content: View>: View wh
 struct JamPageFooter: View {
   let loading: Bool
   let failed: Bool
-  let more: Bool
+  var cursor: String?
   let action: () -> Void
+  var more: Bool { cursor != nil }
   var complete: Bool { !loading && !failed && !more }
   var loadMore: (() -> Void)? { !loading && !failed && more ? action : nil }
 
   var body: some View {
     if !complete {
-      Group {
+      VStack(spacing: 2) {
         if loading {
           ProgressView().accessibilityLabel("Loading Library")
         } else {
-          Button(failed ? "Couldn’t Load Music · Try Again" : "Show More", action: action)
-            .buttonStyle(.plain).foregroundStyle(Color.jamAccent)
+          if failed { Text("Couldn’t load music.").font(.footnote).foregroundStyle(Color.jamMuted) }
+          BrowseButton(label: failed ? "Try again" : "Load more", title: failed ? "Try Again" : "Load More",
+                       textColor: .jamText, accentColor: .jamAccent, action: action)
         }
       }
       .frame(maxWidth: .infinity, minHeight: 56)
@@ -135,10 +140,13 @@ struct JamLibrary: View {
   @Environment(\.dynamicTypeSize) private var type
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
   @AppStorage("jam.libraryView") private var view = JamLibraryView.medium
+  @AppStorage("jam.libraryGridSize") private var previousGrid = JamLibraryView.medium
   @State private var category = JamLibraryCategory.items
   @State private var order = JamLibrarySort.played
   @State private var songOrder = JamLibrarySort.recent
   @State private var searching = false
+  @State private var focusOnOpen = false
+  @State private var focusRequest = 0
   @State private var input = ""
   @State private var blurRequest = 0
   @State private var resetRequest = 0
@@ -163,6 +171,11 @@ struct JamLibrary: View {
     let attempt: Int
   }
 
+  private struct FirstPage {
+    let items: JamLibraryPages<LibraryItem>
+    let songs: JamLibraryPages<TrackSummary>
+  }
+
   // Keep the native list and its focused field mounted while the content
   // changes. Only publish a refresh after it reaches the user's current page.
   @State private var items = JamLibraryPages<LibraryItem>()
@@ -172,6 +185,8 @@ struct JamLibrary: View {
   @State private var loaded: Request?
   @State private var failed: Request?
   @State private var expired: Feed?
+  @State private var firstPages = JamBrowseCache<Feed, FirstPage>(lifetime: .seconds(30))
+  @State private var answers = JamBrowseCache<String, SearchResults>()
   @State private var result: (lookup: Lookup, matches: SearchResults)?
   @State private var failedLookup: Lookup?
   @State private var index = JamSearchIndex.pending
@@ -201,7 +216,7 @@ struct JamLibrary: View {
         let width = area.size.width
         let option = view.effective(width: width, accessibility: type.isAccessibilitySize)
         library(width: width, option: option, row: nil)
-          .jamPageChrome(grid: true, backLabel: "Back to Home") { controls(width: width, option: option, inline: true) }
+          .jamPageChrome(grid: true) { controls(width: width, option: option, inline: true) }
       }
     } else {
       libraryTab
@@ -234,41 +249,53 @@ struct JamLibrary: View {
     let lookup = lookup
     let searchingLists = !collection && lookup != nil && category == .items
     let switching = loaded?.feed != request.feed
-    let hold = switching && loaded != nil && failed != request && expired != request.feed && !searching
+    let hold = switching && (!items.rows.isEmpty || !songs.rows.isEmpty) && failed != request && expired != request.feed && !searching
     let lists = searchingLists ? index.current(at: request.revision) : nil
     let shown: JamLibraryResults
-    if let lookup, let result, result.lookup.text == lookup.text {
-      let candidates = searchingLists ? lists?.items ?? items.rows.filter(\.jamIsList) : []
+    if let lookup, let result, result.lookup.revision == lookup.revision,
+       result.lookup.text == lookup.text || failedLookup != lookup {
+      // useLibraryMatches keeps the last ranked results while the next term
+      // is debounced. Current playlist and mix names can narrow immediately.
+      let fallback = items.revision == lookup.revision ? items.rows : []
+      let candidates = searchingLists ? lists?.items ?? fallback.filter(\.jamIsList) : []
       shown = JamLibraryResults(result.matches, category: category, lists: query.collections(candidates))
     } else if switching && !hold {
       shown = JamLibraryResults()
     } else {
-      shown = JamLibraryResults(items: query.collections(items.rows, sort: request.feed.sort), songs: query.songs(songs.rows))
+      let displayed = loaded?.feed ?? request.feed
+      shown = JamLibraryResults(items: query.collections(items.rows, sort: displayed.sort), songs: query.songs(songs.rows))
     }
     let footer: JamPageFooter
     if let lookup {
       let missing = failedLookup == lookup || (searchingLists && index.canRetry(at: request.revision))
       let loading = !missing && (result?.lookup != lookup || (searchingLists && lists == nil))
-      footer = JamPageFooter(loading: loading, failed: missing, more: false) { retry += 1 }
+      footer = JamPageFooter(loading: loading, failed: missing) { retry += 1 }
     } else {
-      let more = !switching && (category == .tracks ? songs.cursor : items.cursor) != nil
-      footer = JamPageFooter(loading: loaded != request && failed != request, failed: failed == request, more: more) {
+      let cursor = switching || loaded?.revision != request.revision ? nil : (category == .tracks ? songs.cursor : items.cursor)
+      footer = JamPageFooter(loading: loaded != request && failed != request, failed: failed == request, cursor: cursor) {
         guard self.request == request else { return }
         if failed == request { attempt += 1 } else { pages += 1 }
       }
     }
 
     return content(width: width, option: option, row: row, shown: shown, footer: footer, hold: hold)
+      .onAppear {
+        // The installed Library's inline field refocuses when its screen
+        // returns, but scrolling its header back into view never summons it.
+        if searching { focusRequest += 1 }
+      }
       .task(id: request) { await load(request) }
-      .task(id: request.feed) {
+      .task(id: hold ? request.feed : nil) {
         // As in LibraryList.ios, keep the old rows through a quick change of
         // sort or category. A slow host gets a skeleton after the grace period.
-        expired = nil
         guard hold else { return }
         do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-        if loaded?.feed != request.feed { expired = request.feed }
+        if feed == request.feed && loaded?.feed != request.feed { expired = request.feed }
       }
-      .task(id: lookup) { if let lookup { await search(lookup) } }
+      .task(id: lookup) {
+        if let lookup { await search(lookup) }
+        else if self.lookup == nil { result = nil; failedLookup = nil }
+      }
       .task(id: searchingLists ? [request.revision, retry] : nil) {
         if searchingLists, lists == nil { await readLists(revision: request.revision) }
       }
@@ -280,7 +307,7 @@ struct JamLibrary: View {
   }
 
   private func load(_ request: Request) async {
-    guard loaded != request else { return }
+    guard !Task.isCancelled, self.request == request, loaded != request else { return }
     let api = client.api
     let feed = request.feed
     failed = nil
@@ -312,14 +339,21 @@ struct JamLibrary: View {
         songs = .init()
       }
       loaded = request
+      if request.pages == 1 {
+        firstPages.store(FirstPage(items: items, songs: songs), for: feed, revision: request.revision)
+      }
     } catch {
       if !Task.isCancelled, self.request == request { failed = request }
     }
   }
 
   private func search(_ lookup: Lookup) async {
-    guard result?.lookup != lookup else { return }
+    guard !Task.isCancelled, self.lookup == lookup, result?.lookup != lookup else { return }
     failedLookup = nil
+    if let cached = answers.value(for: lookup.text, revision: lookup.revision) {
+      result = (lookup, cached)
+      return
+    }
     do {
       try await Task.sleep(for: .milliseconds(150))
       let matches: SearchResults
@@ -327,6 +361,7 @@ struct JamLibrary: View {
       else { matches = try await client.api.libraryMatches(lookup.text) }
       guard !Task.isCancelled, self.lookup == lookup else { return }
       result = (lookup, matches)
+      answers.store(matches, for: lookup.text, revision: lookup.revision)
     } catch {
       if !Task.isCancelled, self.lookup == lookup { failedLookup = lookup }
     }
@@ -352,18 +387,22 @@ struct JamLibrary: View {
     let grid = JamBrowseLayout.grid(width: width, view: option, wrap: type >= .xxxLarge)
     let dismiss: (Int) -> Void = { _ in if searching { blurRequest += 1 } }
     let displayed = hold ? loaded?.feed ?? feed : feed
+    let filtered = !query.empty
+    let pageOnScroll = query.pagesOnScroll(in: category)
     if !shown.items.isEmpty {
-      let canPin = !collection && lookup == nil && (displayed.category == .items || displayed.filtered)
+      let ranked = lookup != nil
+      let canPin = !collection && !ranked && (displayed.category == .items || displayed.filtered)
       list.addCollections(shown.items, source: source, section: "library",
                           layout: option == .list ? .rows(50) : .grid(grid), canPin: canPin,
-                          onSelect: dismiss, subtitle: { lookup == nil ? $0.jamSubtitle(sort: displayed.sort) : $0.jamByline })
+                          subtitle: { ranked ? $0.jamByline : $0.jamSubtitle(sort: displayed.sort) })
     }
     if !shown.songs.isEmpty {
-      if displayed.category == .items { list.addTitle("Songs", section: "found-songs", top: shown.items.isEmpty ? 0 : 18) }
+      if displayed.category == .items { list.addTitle("Songs", section: "found-songs", top: 18) }
       let selection = shown.selection(query: query, supportsLibraryFilters: displayed.filtered)
-      list.addSongs(selection, source: source, insetTrailing: 22, onSelect: dismiss)
+      let remaining = !filtered && displayed.category == .tracks
+        ? footer.cursor.map { JamSongPages(cursor: $0, list: .library(displayed.sort)) } : nil
+      list.addSongs(selection, source: source, insetTrailing: 22, onSelect: dismiss, remaining: remaining)
     }
-    let filtered = !query.empty
     if !hold {
       if shown.empty && footer.loading && !filtered {
         let label = collection ? "Loading albums" : "Loading \(category.title.lowercased())"
@@ -375,26 +414,15 @@ struct JamLibrary: View {
       } else if shown.capped && footer.complete {
         slots["footer"] = AnyView(Text("Showing the best 50 matches. Type more to narrow them down.")
           .font(.footnote).foregroundStyle(Color.jamMuted).padding(.horizontal, 22).padding(.vertical, 16))
-      } else if footer.failed || footer.loading || ((filtered || shown.empty) && footer.more) {
+      } else if footer.failed || footer.loading || ((!pageOnScroll || shown.empty) && footer.more) {
         // A sparse page can have a cursor but no row to scroll into view.
         slots["footer"] = AnyView(footer)
       }
     }
     if slots["footer"] != nil { list.addSection("footer", slot: "footer") }
-    let collectionCount = option == .list ? shown.items.count : (shown.items.count + grid.columns - 1) / grid.columns
-    // The installed app can continue 300 songs beyond a tapped row. Fill
-    // that window as rows come into view, without blocking a tap or draining
-    // the library. One letter only narrows what's on the phone.
-    let prefetch: ([String: [Int]]) -> Void = { ranges in
-      guard !filtered, let more = footer.loadMore else { return }
-      if let last = ranges["songs"]?.last, last >= shown.songs.count - JamSelection.songWindow, !shown.songs.isEmpty {
-        more()
-      } else if let last = ranges["library"]?.last, last >= collectionCount - 6, collectionCount > 0 {
-        more()
-      }
-    }
     return JamNativeList(content: list, slots: slots, tabRow: row, tabRoot: !collection, homeRequest: retap,
-                         resetRequest: resetRequest, onRange: prefetch, onEnd: filtered ? nil : footer.loadMore)
+                         resetRequest: resetRequest, endRows: shown.songs.isEmpty ? 1 : 25,
+                         onEnd: pageOnScroll ? footer.loadMore : nil)
       .allowsHitTesting(!hold)
       .accessibilityHidden(hold)
   }
@@ -420,7 +448,16 @@ struct JamLibrary: View {
     UISelectionFeedbackGenerator().selectionChanged()
     let current = feed
     change()
-    if current != feed { pages = 1 }
+    if current != feed {
+      pages = 1
+      expired = nil
+      if let page = firstPages.value(for: feed, revision: client.libraryRevision) {
+        items = page.items
+        songs = page.songs
+        failed = nil
+        loaded = request
+      }
+    }
     resetRequest += 1
   }
 
@@ -478,8 +515,9 @@ struct JamLibrary: View {
       }
       if searching {
         BrowseSearchField(placeholder: collection ? "Find on this server" : "Find in the library",
-                          text: $input, autoFocus: true, blurRequest: blurRequest,
-                          textColor: .jamText, mutedColor: .jamMuted)
+                          text: $input, autoFocus: focusOnOpen, focusRequest: focusRequest, blurRequest: blurRequest,
+                          textColor: .jamText, mutedColor: .jamMuted,
+                          onFocusChange: { if $0 { focusOnOpen = false } })
           .padding(.top, 6)
       }
     }
@@ -507,6 +545,8 @@ struct JamLibrary: View {
                    textColor: .jamText, accentColor: .jamAccent) {
         UISelectionFeedbackGenerator().selectionChanged()
         searching.toggle()
+        // Opening search creates a new field. Refocuses use focusRequest.
+        focusOnOpen = searching
         if inline && searching { resetRequest += 1 }
         if !searching { input = "" }
       }
@@ -527,7 +567,10 @@ struct JamLibrary: View {
             Section("View As") {
               ForEach(JamLibraryView.choices(width: width), id: \.self) { value in
                 Toggle(isOn: Binding(get: { option == value }, set: { _ in
-                  choose { view = value }
+                  choose {
+                    if value == .list { previousGrid = view.gridSize(previous: previousGrid) }
+                    view = value
+                  }
                 })) { Label(value.title, systemImage: value.symbol) }
               }
             }

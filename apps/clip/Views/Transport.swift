@@ -144,11 +144,12 @@ struct JamTransport: View {
         .frame(width: 36, height: 36)
         .background(active ? muted : .clear, in: Circle())
         .frame(width: 44, height: 44).contentShape(Rectangle())
-        // The button's own release would fade the change of state.
-        .animation(nil, value: active)
     }
     .accessibilityLabel(active ? "Hide \(name)" : "Show \(name)")
     .accessibilityAddTraits(active ? .isSelected : [])
+    // As in IconButton, the new state has a fresh button. Otherwise
+    // SwiftUI carries the old press highlight into the selected circle.
+    .id(active)
   }
 }
 
@@ -294,6 +295,13 @@ private final class JamSliderControl: UIControl {
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     bar.frame.contains(point)
+  }
+
+  // The time labels share this control's clock but not its touch surface.
+  // Leave the format button between them reachable by direct exploration.
+  override var accessibilityFrame: CGRect {
+    get { UIAccessibility.convertToScreenCoordinates(bar.frame, in: self) }
+    set { super.accessibilityFrame = newValue }
   }
 
   func update(clock: PlaybackClock?, volume: Double?, highContrast: Bool, fontSize: CGFloat) {

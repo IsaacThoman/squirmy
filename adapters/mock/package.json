@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "description": "A mock acquisition provider that delivers quiet tagged tones, for tests and demos.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -9,9 +9,8 @@ extension MenuEntry {
 
   static func group(_ id: String, _ children: [Self], compactLibrary: Bool = true) -> Self {
     let symbols = children.allSatisfy { $0.icon != nil && $0.children == nil && $0.icon != "exclamationmark.circle" }
-    // The remote has no Share or Download. Save and Add to Playlist
-    // still form the same symbol row as the signed-in song menu.
-    let compact = compactLibrary && id == "library" && (2...4).contains(children.count) && symbols
+    // Keep short library sections labelled, including the host's name.
+    let compact = compactLibrary && id == "library" && (3...4).contains(children.count) && symbols
     let row = compact || (id == "play" && (2...3).contains(children.count) && symbols)
     return Self(id: "section:\(id)", title: "", subtitle: nil, icon: nil, destructive: nil,
                 checked: nil, children: children, inline: true, row: row, compact: compact, label: nil)
@@ -58,6 +57,8 @@ struct JamListSource: DynamicProperty {
   /// Only opening or playing a result adds it to Search's local history.
   /// Other actions can still dismiss the field through the list's onSelect.
   var openedFromSearch: ((JamResult) -> Void)?
+  /// Only the artist's own page omits its artist link. See All is a new page.
+  var artistPage: String?
 
   func open(_ page: JamPage) {
     route(JamRoute(page: page))
@@ -67,13 +68,11 @@ struct JamListSource: DynamicProperty {
     route(JamRoute(item: item, revision: client.libraryRevision, zoom: zoom))
   }
 
-  func heart(_ item: JamSave, title: String? = nil) -> HeartSpec? {
+  func heart(_ item: JamSave) -> HeartSpec? {
     guard client.live?.allowLibraryEdits != nil else { return nil }
-    let liked = hearts.liked(item)
-    let verb = client.canEditLibrary ? (liked ? "Remove from" : "Save to") : (liked ? "Saved in" : "Not saved in")
-    let label = "\(verb) \(client.hostLibrary)" + (title.map { ", \($0)" } ?? "")
-    return HeartSpec(icon: liked ? "heart.fill" : "heart", label: label, selected: liked,
-                     tone: liked ? "liked" : nil, disabled: !client.canEditLibrary)
+    let state = hearts.button(item, editable: client.canEditLibrary, library: client.hostLibrary)
+    return HeartSpec(icon: state.icon, label: state.label, selected: state.selected,
+                     tone: state.tone, disabled: !client.canEditLibrary)
   }
 
   func saveEntry(_ item: JamSave) -> MenuEntry {
@@ -108,6 +107,7 @@ struct JamSongSection {
   let onExtraAction: ((Int, String) -> Void)?
   let onSelect: ((Int) -> Void)?
   let queued: Bool
+  let remaining: JamSongPages?
 
   func row(_ position: Int) -> JamSong {
     JamSong(group: self, index: indices[position], number: numbers?[position], entryID: queued ? ids[position] : nil)
@@ -132,10 +132,12 @@ struct JamSong {
     entryID == nil ? track : queued.flatMap { client.summary($0.entry) }
   }
   private var elsewhere: Bool { selection.isOtherList(than: client.live?.state.context) }
-  private var canContinue: Bool { current && elsewhere && track.playableInJam && selection.tracks.count > 1 }
+  private var canContinue: Bool { current && elsewhere && track.playableInJam }
   private var canRemove: Bool { group.remove != nil && client.canEditLibrary }
-  private var album: AlbumRef? { number == nil ? track.album : nil }
-  private var currentArtist: String? { selection.context.type == .artist ? selection.context.id : nil }
+  private var album: AlbumRef? {
+    selection.context.type == .album && track.album?.id == selection.context.id ? nil : track.album
+  }
+  private var opensUnavailable: Bool { source.openedFromSearch != nil && album != nil }
 
   var item: ItemContent {
     let playable = track.playableInJam
@@ -149,7 +151,7 @@ struct JamSong {
     if number != nil, track.durationMs > 0 {
       label += ", " + Duration.milliseconds(track.durationMs).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
     }
-    if !playable { label += ", Unavailable" + (album == nil ? "" : ". Opens its album") }
+    if !playable { label += ", Unavailable" + (opensUnavailable ? ". Opens its album" : "") }
     var trailing: [String] = []
     if canRemove { trailing.append("remove") }
     let row = queued
@@ -161,8 +163,8 @@ struct JamSong {
       mark: nil, number: number.map(String.init),
       cover: number == nil ? client.artworkAPI.cover(track.album?.artwork, size: JamBrowseLayout.artworkSize(42, scale: source.displayScale)) : nil,
       state: current ? indicator : nil, unavailable: !playable,
-      heart: metadata.flatMap { source.heart(.track($0), title: $0.title) },
-      continueLabel: canContinue ? "Continue from Here" : nil, label: label,
+      heart: metadata.flatMap { source.heart(.track($0)) },
+      continueLabel: canContinue ? "Continue from here" : nil, label: label,
       editLabel: editLabel, menuLabel: "More options for \(metadata?.title ?? editLabel)",
       leading: leading, trailing: trailing, separator: nil))
   }
@@ -174,7 +176,7 @@ struct JamSong {
     } else if entryID == nil && track.playableInJam {
       if canContinue { play.append(.action("continue", "Continue from Here", "arrow.turn.down.right")) }
       if !current {
-        play.append(.action("play", "Play", "play.fill"))
+        play.append(.action("playNow", "Play", "play.fill"))
         play.append(.next)
       } else if client.live?.state.playing == false {
         play.append(.action("resume", "Play", "play.fill"))
@@ -189,15 +191,21 @@ struct JamSong {
     }
     if client.canSuggest && track.canSeedSimilar { links.append(.similar) }
     if album != nil { links.append(.action("album", "Go to Album", "square.stack")) }
-    links += MenuEntry.artists(track.artists, excluding: currentArtist)
+    links += MenuEntry.artists(track.artists, excluding: source.artistPage)
     if !track.credits.isEmpty { links.append(.action("credits", "Credits", "person.2")) }
+    if current { links.append(.action("info", "Track Info", "info.circle")) }
     return MenuEntry.sections(play: play, library: library, links: links, edit: edit)
   }
 
   func perform(_ action: String) {
     switch action {
+    case "playNow":
+      // A menu plays just this song and keeps the queue. A row tap starts its list.
+      guard entryID == nil, track.playableInJam, !current else { return }
+      group.onSelect?(index)
+      client.replay(track)
     case "play" where !track.playableInJam, "album":
-      guard let album else { return }
+      guard let album, action == "album" || opensUnavailable else { return }
       group.onSelect?(index)
       if action == "play" { source.openedFromSearch?(.track(track)) }
       source.open(.album(album.id))
@@ -208,12 +216,17 @@ struct JamSong {
         client.playQueued(entryID)
       } else if let currentEntry, !elsewhere {
         client.playCurrent(currentEntry, restart: true)
-      } else if let command = selection.playRow(index, continuing: action == "continue") {
+      } else {
+        if action == "play" && selection.context.type != .search && selection.context != .jamSongs && !selection.windowed {
+          UISelectionFeedbackGenerator().selectionChanged()
+        }
         source.openedFromSearch?(.track(track))
-        client.send(command, songs: selection.tracks)
+        client.playRow(selection, at: index, continuing: action == "continue", remaining: group.remaining)
       }
     case "credits":
       if !track.credits.isEmpty { client.trackSheet = .credits(track) }
+    case "info":
+      if current { client.trackSheet = .info }
     case "similar":
       if client.canSuggest && track.canSeedSimilar {
         group.onSelect?(index)
@@ -229,7 +242,7 @@ struct JamSong {
       }
       guard track.playableInJam, action == "last" || !current else { return }
       group.onSelect?(index)
-      client.send(.enqueue(tracks: [.init(track: track)], placement: action == "next" ? .next : .last), songs: [track])
+      client.enqueueWithFeedback([.init(track: track)], placement: action == "next" ? .next : .last, songs: [track])
     case "heart", "like", "unlike":
       if let metadata = libraryTrack { source.save(.track(metadata), action: action) }
     case "playlist":
@@ -238,7 +251,7 @@ struct JamSong {
     case "remove":
       if canRemove { group.remove?(index) }
     default:
-      if let artist = track.artists.first(where: { action == "artist:\($0.id)" && $0.id != currentArtist }) {
+      if let artist = track.artists.first(where: { action == "artist:\($0.id)" && $0.id != source.artistPage }) {
         group.onSelect?(index)
         source.open(.artist(artist.id))
       } else if client.canEditLibrary {
@@ -310,7 +323,7 @@ struct JamTile {
       play = [.action("play", "Play", "play.fill"), .action("shuffle", "Shuffle", "shuffle"), .next, .last]
     }
     if client.canEditLibrary {
-      if case .album(let album, _, _) = item, canPlay, album.trackCount <= 1_000 {
+      if case .album(let album, _, _) = item, album.trackCount <= 1_000 {
         library.append(.playlist)
       }
       if case .mix(let mix, _, _) = item, (1...1_000).contains(mix.trackCount) {
@@ -335,6 +348,7 @@ struct JamTile {
       if case .album(let album, _, _) = item { client.prefetchAlbum(album.id) }
     case "open":
       onSelect?()
+      if source.openedFromSearch != nil { UISelectionFeedbackGenerator().selectionChanged() }
       source.openedFromSearch?(JamResult(opening: item))
       source.openTile(item, zoom: zoom)
     case "searchOpen" where source.openedFromSearch != nil:
@@ -350,35 +364,28 @@ struct JamTile {
     case "pin", "unpin":
       guard canPin, client.canEditLibrary, item.pinned != (action == "pin") else { return }
       Task { _ = await client.editLibrary { try await $0.pin(item, pinned: action == "pin") } }
-    case "play", "next", "last", "shuffle", "playlist":
-      guard canPlay, action != "playlist" || client.canEditLibrary else { return }
+    case "play", "next", "last", "shuffle":
+      guard canPlay, let play = JamCollectionPlay(rawValue: action) else { return }
       onSelect?()
-      Task {
-        do {
-          let songs = try await selection()
-          guard client.connected else { return }
-          if action == "playlist" {
-            guard client.canEditLibrary else { return }
-            guard (1...1_000).contains(songs.tracks.count) else {
-              client.notice = songs.tracks.isEmpty ? "No songs." : "Add up to 1,000 songs at a time."
-              return
-            }
-            switch item {
-            case .album(let album, _, _):
-              client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks, album: album)
-            case .mix(let mix, _, _):
-              client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks, newName: mix.name)
-            default: break
-            }
-          } else if songs.seeds.isEmpty {
-            client.notice = "No playable songs."
-          } else if action == "next" || action == "last" {
-            client.send(.enqueue(tracks: songs.seeds, placement: action == "next" ? .next : .last), songs: songs.tracks)
-          } else if let command = songs.play(shuffle: action == "shuffle") {
-            client.send(command, songs: songs.tracks)
-          }
-        } catch {
-          if client.ended == nil { client.notice = "Can’t load the songs. Try again." }
+      if source.openedFromSearch != nil && !play.enqueue { UISelectionFeedbackGenerator().selectionChanged() }
+      client.loadSelection(play.request(item.id), load: { _ in try await selection(enqueue: play.enqueue) }) { songs in
+        play.perform(songs, client: client)
+      }
+    case "playlist":
+      guard client.canEditLibrary else { return }
+      onSelect?()
+      client.loadSelection(.playlist(item.id), load: { _ in try await selection() }) { songs in
+        guard client.canEditLibrary else { return }
+        guard (1...1_000).contains(songs.tracks.count) else {
+          client.notice = songs.tracks.isEmpty ? "No songs." : "Add up to 1,000 songs at a time."
+          return
+        }
+        switch item {
+        case .album(let album, _, _):
+          client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks, album: album)
+        case .mix(let mix, _, _):
+          client.playlistPicker = JamPlaylistPicker(tracks: songs.tracks, newName: mix.name)
+        default: break
         }
       }
     default:
@@ -389,17 +396,17 @@ struct JamTile {
     }
   }
 
-  private func selection() async throws -> JamSelection {
+  private func selection(enqueue: Bool = false) async throws -> JamSelection {
     switch item {
-    case .album(let album, _, _): return try await CatalogCollection.album(album).selection(api: client.api)
-    case .artist(let artist, _, _): return try await CatalogCollection.artist(artist).selection(api: client.api)
+    case .album(let album, _, _): return try await CatalogCollection.album(album).selection(client: client)
+    case .artist(let artist, _, _): return try await CatalogCollection.artist(artist).selection(client: client)
     case .playlist(let playlist, _, _):
       let detail = try await client.api.playlist(playlist.id)
       return JamSelection(tracks: detail.items?.map(\.track) ?? [], context: .playlist(playlist))
     case .mix(let mix, _, _):
       let detail = try await client.api.mix(mix.id)
       return JamSelection(tracks: detail.tracks, context: .mix(mix))
-    case .liked: return try await client.api.likedSelection()
+    case .liked: return try await client.api.likedSelection(enqueue: enqueue)
     }
   }
 }

@@ -1,4 +1,4 @@
-import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore, type ChangePlan } from '@squirmy/client-core';
+import { ApiError, cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore, type ChangePlan } from '@squirmy/client-core';
 import type {
   AlbumDetail, ArtistDetail, CreateCustomMixRequest, LikeEntityType, MixDetail, Page,
   MovePlaylistItemRequest, PlaylistDetail, PlaylistSummary, TrackSummary, UpdateCustomMixRequest, User, WantEntityType,
@@ -12,7 +12,7 @@ import { useAccountKey, useSignedInApi, useWantlistEnabled, type Api } from '../
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { libraryStoreOf } from '../library-store/registry';
 import { heartFailure } from '../library/heart';
-import { moveInTurn, restoreMoves } from '../library/reorder';
+import { moveInTurn, type PlaylistReorder } from '../library/reorder';
 import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
 import { forgetSavedPages } from './cache';
@@ -625,8 +625,9 @@ export function usePlaylistActions() {
    * overtake each other on the wire; stale responses skip overwriting the cache while another
    * mutation for the same playlist is still pending, and a refusal puts it back.
    */
-  const enqueueEdit = (change: { id: string; itemId: string; toIndex?: number; anchor?: MovePlaylistItemRequest['anchor'] }): Promise<PlaylistDetail> => {
-    const { id, itemId, toIndex, anchor } = change;
+  const enqueueEdit = (change: { id: string } & (MovePlaylistItemRequest | { itemId: string; toIndex?: never })): Promise<PlaylistDetail> => {
+    const { id, ...edit } = change;
+    const { itemId, toIndex } = edit;
     failPlaylist(id, null);
     let entry = playlistEdits.get(id);
     if (!entry) {
@@ -655,7 +656,7 @@ export function usePlaylistActions() {
       try {
         const playlist = await run(api => toIndex === undefined
           ? api.userdata.removePlaylistItem(id, itemId)
-          : api.userdata.movePlaylistItem(id, { itemId, toIndex, anchor }));
+          : api.userdata.movePlaylistItem(id, edit));
         currentEntry.pending -= 1;
         if (currentEntry.pending === 0) {
           currentEntry.snapshot = undefined;
@@ -673,7 +674,9 @@ export function usePlaylistActions() {
           currentEntry.snapshot = undefined;
           void queryClient.invalidateQueries({ queryKey: queryKeys.playlist(id) });
         }
-        failPlaylist(id, playlistEditFailure(toIndex === undefined ? 'remove' : 'move'));
+        const staleUndo = edit.toIndex !== undefined && edit.expectedSource && error instanceof ApiError
+          && (error.code === 'playlist_changed' || error.code === 'playlist_item_not_found');
+        failPlaylist(id, playlistEditFailure(staleUndo ? 'staleUndo' : toIndex === undefined ? 'remove' : 'move'));
         rejectEdit(error);
         return false;
       }
@@ -726,19 +729,19 @@ export function usePlaylistActions() {
       void enqueueEdit({ id, itemId, toIndex, anchor }).catch(() => undefined);
     },
     /**
-     * Puts the playlist back in `original`'s order (iOS reordering's ✕) with the fewest moves, once
+     * Undoes this listener's drags (iOS reordering's ✕) with the fewest moves, once
      * the moves still on their way have been answered, one move at a time. Stops at the first
      * refusal, whose message stays on the page; makes none when one of the moves it waited for was
      * refused, since the order is then not the one they left; and stops before any move once `stop`
      * says so (reordering started again).
      */
-    restoreOrder: async (id: string, original: readonly string[], stop?: () => boolean) => {
+    restoreOrder: async (id: string, draft: PlaylistReorder, stop?: () => boolean) => {
       const dragged = await playlistEdits.get(id)?.chain;
       if (dragged === false || stop?.()) return;
       const current = cached(id)?.items.map(item => item.itemId);
       if (!current) return;
       // Each restore move also queues through `enqueueEdit`, so a later ✕ waits for these too.
-      await moveInTurn(restoreMoves(original, current), move => enqueueEdit({ id, ...move }), stop);
+      await moveInTurn(draft.restores(current), move => enqueueEdit({ id, ...move }), stop);
     },
     /** Removes the item at once, with no Undo: the song can be added again from its menu. */
     removeItem: (id: string, itemId: string) => {

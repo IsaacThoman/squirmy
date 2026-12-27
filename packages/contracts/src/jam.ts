@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { AlbumDetail, AlbumSummary, ArtistSummary, LibraryItemsQuery, TrackSummary } from './catalog.js'
-import { Id, page } from './common.js'
+import { Id, Ok, page } from './common.js'
 import { SearchQuery } from './search.js'
 import { PlaybackTiming } from './playback.js'
 import { DeviceInfo, JamCommand, JamMember, SessionQueue, SessionState } from './session.js'
@@ -96,7 +96,10 @@ export const JamSearchQuery = SearchQuery.omit({ scope: true, liked: true }).ext
 export type JamSearchQuery = z.infer<typeof JamSearchQuery>
 
 /** A read-only format label, without owned versions or the host's format preferences. */
-export const JamAlbumDetail = AlbumDetail.extend({ formatLabel: z.string().optional() })
+export const JamAlbumDetail = AlbumDetail.extend({
+  formatLabel: z.string().optional(),
+  formatAccessibilityLabel: z.string().optional(),
+})
 export type JamAlbumDetail = z.infer<typeof JamAlbumDetail>
 
 /** Display-only rows for the currently playing file. No signal, device or file identifiers. */
@@ -126,6 +129,9 @@ export const JamPlaylistDetail = JamPlaylist.extend({
   items: z.array(PlaylistItem.pick({ itemId: true, track: true })),
 })
 export type JamPlaylistDetail = z.infer<typeof JamPlaylistDetail>
+/** Older hosts report success without saying whether they skipped a duplicate. */
+export const JamPlaylistAddResult = Ok.extend({ skipped: z.boolean().optional() })
+export type JamPlaylistAddResult = z.infer<typeof JamPlaylistAddResult>
 export const JamCreatePlaylistRequest = CreatePlaylistRequest.pick({ name: true }).strict()
 export type JamCreatePlaylistRequest = z.infer<typeof JamCreatePlaylistRequest>
 

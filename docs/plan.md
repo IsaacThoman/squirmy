@@ -34,7 +34,7 @@ docs/                  plan, architecture, self-hosting guide, provider protocol
 - **Server libraries:** `music-metadata` (tags), `sharp` (artwork), ffmpeg (transcoding, loudness, audio hash), `fpcalc` (fingerprints), argon2.
 - **Left out:** Redis and object storage. Jobs run on Postgres through pg-boss.
 - **Conventions:** conventional commits, semantic-release on `main`, oxlint, vitest, migrations on boot.
-- **Licence:** MIT.
+- **Licence:** AGPL-3.0-only.
 
 ## Data model
 

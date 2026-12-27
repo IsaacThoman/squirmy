@@ -136,4 +136,4 @@ Contributors: read [AGENTS.md](AGENTS.md) for the rules (Conventional Commits, b
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+AGPL-3.0-only. See [LICENSE](LICENSE).

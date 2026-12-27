@@ -5,6 +5,26 @@ import Testing
 
 @Suite("Guest lyrics interactions")
 struct JamLyricTests {
+  @Test("a hidden song prepares its place without animating the next reveal")
+  func prepare() {
+    var page = JamLyricScroll()
+    _ = page.follow(index: 1, to: 80, height: 400, shift: 0, animate: true)
+    #expect(page.follow(index: 2, to: 160, height: 400, shift: 30, animate: true, visible: false, at: 80) == .jump)
+    #expect(page.follow(index: 3, to: 240, height: 400, shift: 0, animate: true, at: 160) == .jump)
+    #expect(page.follow(index: 4, to: 320, height: 400, shift: 0, animate: true, at: 240) == .wave(80))
+  }
+
+  @Test("catch a distant seek at the current native offset and retry a clamped placement")
+  func catchScroll() {
+    var page = JamLyricScroll()
+    _ = page.follow(index: 0, to: 0, height: 400, shift: 0, animate: true)
+    #expect(page.follow(index: 12, to: 900, height: 400, shift: 0, animate: true) == .scroll)
+    _ = page.moved(to: 300, limit: 1_600, reading: false)
+    #expect(page.follow(index: 8, to: 600, height: 400, shift: 0, animate: true, at: 485) == .wave(115))
+    #expect(page.follow(index: 8, to: 600, height: 400, shift: 50, animate: true, at: 530) == .jump)
+    #expect(page.follow(index: 8, to: 600, height: 400, shift: 0, animate: true, at: 600) == .stay)
+  }
+
   @Test("returning from Queue while reading ahead lands straight on the sung line")
   func reveal() {
     var page = JamLyricScroll()

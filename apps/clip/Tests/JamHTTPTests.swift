@@ -99,7 +99,7 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
        "audioSections":[{"title":"File","rows":[{"label":"Format","value":"FLAC"}]}]}
       """#
     case "/api/v1/jam/albums/\(Self.itemID)":
-      json = #"{"id":"\#(Self.itemID)","title":"Day","formatLabel":"FLAC","discs":[]}"#
+      json = #"{"id":"\#(Self.itemID)","title":"Day","formatLabel":"FLAC","formatAccessibilityLabel":"FLAC, lossless","discs":[]}"#
     case "/api/v1/jam/artists/\(Self.otherID)":
       json = #"{"id":"\#(Self.otherID)","name":"June","bioUrl":"https://example.org/artist"}"#
     case "/api/v1/jam/library/home":
@@ -132,6 +132,8 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
       json = sent.method == "GET" ? #"{"items":[{\#(Self.playlist)}],"nextCursor":null}"# : #"{\#(Self.playlist)}"#
     case "/api/v1/jam/library/playlists/\(Self.playlistID)":
       json = #"{\#(Self.playlist),"items":[{"itemId":"\#(Self.itemID)","track":\#(Self.song)},{"itemId":"\#(Self.otherID)","track":\#(Self.song)}]}"#
+    case "/api/v1/jam/library/playlists/\(Self.playlistID)/items":
+      json = sent.json["skipDuplicates"] as? Bool == true ? #"{"ok":true,"skipped":true}"# : #"{"ok":true}"#
     case "/api/v1/jam/library/mixes":
       json = sent.query.contains("cursor=next")
         ? #"{"items":[{\#(Self.mix)},{"id":"later","name":"Evening Mix","artworks":[],"trackCount":2,"durationMs":10000,"custom":true,"liked":true}],"nextCursor":null}"#
@@ -422,6 +424,7 @@ struct JamHTTPTests {
       #expect(client.spokenConfirmation == "Moved to Next in queue")
       client.queue("suggestion", placement: .next)
       client.queue("later", placement: .last)
+      #expect(client.confirmation == nil && client.confirmationAction == nil && client.undoID != nil)
       let shown = try #require(client.live?.queue)
       #expect(shown.manual.prefix(4).map(\.id) == ["suggestion", "album", "first", "second"])
       #expect(shown.manual.count == 5 && shown.manual.last?.addedBy == "person")
@@ -460,6 +463,29 @@ struct JamHTTPTests {
       #expect(client.undoID != nil && client.undoID != removed)
       #expect(client.live?.queue?.manual.map(\.id) == ["c", "b"])
       try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count == 2 } }
+    }
+  }
+
+  @Test("Inline Undo restores the artist at once and a second tap cannot undo a newer menu-only edit")
+  func inlineUndo() async throws {
+    try await withGuest { client in
+      client.send(.clearQueue)
+      let original = try #require(client.undoID)
+      #expect(client.confirmationAction == "Undo")
+      client.undoConfirmation()
+      #expect(client.undoID == nil && client.confirmation == nil && client.spokenConfirmation == nil)
+      let track = TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
+      client.send(.enqueue(tracks: [.init(track: track)], placement: .last), songs: [track])
+      let newer = try #require(client.undoID)
+      #expect(client.confirmation == "Added to queue" && client.confirmationAction == nil && newer != original)
+      client.undoConfirmation()
+      #expect(client.undoID == newer)
+      client.send(.pause)
+      try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 4 } }
+      let commands = RoomProtocol.requests.withLock { $0 }.compactMap { $0.json["command"] as? [String: Any] }
+      #expect(commands.compactMap { $0["type"] as? String } == ["clearQueue", "undo", "enqueue", "pause"])
+      #expect(commands[1]["commandId"] as? String == original)
+      #expect(client.confirmation == "Added to queue" && client.undoID == newer)
     }
   }
 
@@ -716,6 +742,7 @@ struct JamHTTPTests {
     #expect(song.audioSections?.first?.rows == [JamAudioRow(label: "Format", value: "FLAC")])
     let album = try await api.album(RoomProtocol.itemID, wait: false)
     #expect(album.formatLabel == "FLAC")
+    #expect(album.formatAccessibilityLabel == "FLAC, lossless")
     let artist = try await api.artist(RoomProtocol.otherID, wait: false)
     #expect(artist.bioUrl == "https://example.org/artist")
     #expect(RoomProtocol.requests.withLock { $0.first?.query } == "albumId=" + RoomProtocol.itemID)
@@ -754,6 +781,39 @@ struct JamHTTPTests {
     #expect(requests.allSatisfy { $0.method == "GET" && $0.guest == "guest" && $0.authorization == nil && !$0.query.contains("q=") })
   }
 
+  @Test("The playlist tab follows edits, reading the pins once and leaving Recently Played in server order")
+  func playlistOrder() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    var api = JamAPI(invite(), token: "guest", session: session)
+    api.supportsLibraryFilters = true
+    let first = try await api.library(.playlists, sort: .recent, cursor: nil)
+    #expect(first.items.map(\.id) == ["liked", "playlist:" + RoomProtocol.playlistID])
+    #expect(first.items.first?.pinned == true)
+    #expect(first.nextCursor == nil)
+    let more = try await api.library(.playlists, sort: .recent, cursor: "later")
+    #expect(more.items.map(\.id) == ["playlist:" + RoomProtocol.playlistID])
+    _ = try await api.library(.playlists, sort: .played, cursor: nil)
+    let requests = RoomProtocol.requests.withLock { $0 }
+    #expect(requests.count == 4)
+    #expect(requests.prefix(2).contains { $0.path.hasSuffix("/library/items") && $0.query.contains("kind=playlist") })
+    #expect(requests.dropFirst(2).first?.query.contains("cursor=later") == true)
+    #expect(requests.last?.path.hasSuffix("/library/items") == true && requests.last?.query.contains("sort=played") == true)
+  }
+
+  @Test("a guest sees a duplicate skipped after the playlist was checked")
+  func skippedSong() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let api = JamAPI(invite(), token: "guest", session: session)
+    let song = TrackSummary(id: RoomProtocol.songID, title: "Lighthouse", artistCredit: "June")
+    let result = try await api.add([song], to: RoomProtocol.playlistID, skipDuplicates: true)
+    #expect(result.ok && result.skipped == true)
+    let requests = RoomProtocol.requests.withLock { $0 }
+    #expect(requests.count == 1)
+    #expect(requests.first?.json["skipDuplicates"] as? Bool == true)
+  }
+
   @Test("Library pages, pins, hearts and playlist edits use only the guest routes and preserve duplicate songs")
   func library() async throws {
     let session = RoomProtocol.session()
@@ -770,21 +830,21 @@ struct JamHTTPTests {
     let playlist = try await api.playlist(RoomProtocol.playlistID)
     let rows = try #require(playlist.items)
     var draft = JamPlaylistDraft(rows)
-    draft.move(RoomProtocol.itemID, after: RoomProtocol.otherID)
-    let move = try #require(draft.moves.first)
+    let dropped = draft.move(RoomProtocol.itemID, after: RoomProtocol.otherID)
+    let move = try #require(dropped)
     #expect(move.itemId == RoomProtocol.itemID && move.toIndex == 1)
     #expect(move.anchor.itemId == RoomProtocol.otherID && move.anchor.side == "after")
     #expect(draft.rows.first?.itemId == RoomProtocol.otherID)
     draft.move(RoomProtocol.itemID, after: nil)
-    #expect(draft.moves.isEmpty)
-    draft.move(RoomProtocol.otherID, after: nil)
-    let back = try #require(draft.moves.first)
+    #expect(draft.restores.isEmpty)
+    let reversed = draft.move(RoomProtocol.otherID, after: nil)
+    let back = try #require(reversed)
     #expect(back.anchor.itemId == RoomProtocol.itemID && back.anchor.side == "before")
     draft.move(RoomProtocol.otherID, after: nil)
     draft.move(RoomProtocol.itemID, after: RoomProtocol.itemID)
     draft.move(RoomProtocol.itemID, after: "gone")
     draft.move("gone", after: RoomProtocol.itemID)
-    #expect(draft.moves.count == 1)
+    #expect(draft.restores.count == 1)
     #expect(rows.first?.itemId == RoomProtocol.itemID)
     let tracks = try await api.songs(liked: true, cursor: nil)
     let song = try #require(tracks.items.first)
@@ -793,15 +853,18 @@ struct JamHTTPTests {
     try await api.like(.track(song), liked: true)
     try await api.pin(page.items[0], pinned: false)
     let created = try await api.createPlaylist(name: "  Party ")
-    try await api.add([song], to: created.id)
+    let legacy = try await api.add([song], to: created.id)
+    #expect(legacy.ok && legacy.skipped == nil)
     try await api.move(move, in: created.id)
+    let undo = try #require(draft.restores.first)
+    try await api.move(undo, in: created.id)
     try await api.remove(move.itemId, from: created.id)
     let requests = RoomProtocol.requests.withLock { $0 }
     #expect(requests.allSatisfy { $0.guest == "guest" && $0.path.hasPrefix("/api/v1/jam/library/") && $0.authorization == nil })
     #expect(requests.first?.query == "cursor=x%2B%26&limit=100&sort=title")
     let writes = requests.filter { $0.method != "GET" }
-    try #require(writes.count == 7)
-    #expect(writes.map(\.method) == ["DELETE", "PUT", "DELETE", "POST", "POST", "POST", "DELETE"])
+    try #require(writes.count == 8)
+    #expect(writes.map(\.method) == ["DELETE", "PUT", "DELETE", "POST", "POST", "POST", "POST", "DELETE"])
     #expect(writes[0].path.hasSuffix("/likes/track/\(song.id)") && writes[1].body.isEmpty)
     #expect(writes[2].path.hasSuffix("/pins/liked/\(likedSongsId)"))
     #expect(writes[3].json as? [String: String] == ["name": "Party"])
@@ -809,7 +872,72 @@ struct JamHTTPTests {
     #expect(writes[5].json["itemId"] as? String == move.itemId)
     #expect(writes[5].json["toIndex"] as? Int == 1)
     #expect(writes[5].json["anchor"] as? [String: String] == ["itemId": RoomProtocol.otherID, "side": "after"])
-    #expect(writes[6].path.hasSuffix("/playlists/\(created.id)/items/\(move.itemId)"))
+    #expect(writes[5].json["expectedSource"] == nil)
+    #expect(writes[6].json["itemId"] as? String == RoomProtocol.otherID)
+    #expect(writes[6].json["expectedSource"] as? [String: String] == ["nextId": RoomProtocol.itemID])
+    #expect(writes[7].path.hasSuffix("/playlists/\(created.id)/items/\(move.itemId)"))
+  }
+
+  @Test("a refused save shows one local retry on all copies and never retries by itself")
+  func heartRetry() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
+    let loop = Task { await client.follow() }
+    defer { loop.cancel() }
+    try await eventually { client.canEditLibrary }
+    let song = JamSave.track(TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", liked: false))
+    let hearts = client.heartStore
+    var spoken = [String]()
+    let listener = hearts.announcements.sink { spoken.append($0) }
+    defer { listener.cancel() }
+    let button = { hearts.button(song, editable: client.canEditLibrary, library: client.hostLibrary) }
+    RoomProtocol.reply.withLock { $0 = (13, "refused") }
+    client.toggle(song)
+    try await eventually { button().failed }
+    #expect(!button().selected && button().tone == "danger" && button().icon == "exclamationmark.circle")
+    #expect(button().label == "Couldn’t save “Sunrise” to Host’s Library. Try again.")
+    #expect(spoken == [button().label])
+    #expect(client.notice == nil && client.canEditLibrary)
+    let writes = { RoomProtocol.requests.withLock { $0.filter { $0.path.contains("/library/likes/") } } }
+    #expect(writes().count == 1)
+    let revision = client.libraryRevision
+    RoomProtocol.reply.withLock { $0 = (13, nil) }
+    client.toggle(song)
+    #expect(button().selected && !button().failed && button().icon == "heart.fill")
+    try await eventually { client.libraryRevision > revision }
+    #expect(writes().map(\.method) == ["PUT", "PUT"])
+    #expect(spoken.count == 1)
+  }
+
+  @Test("a stale undo reloads once with inline feedback but a removed guest still leaves the session")
+  func playlistConflict() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
+    let loop = Task { await client.follow() }
+    defer { loop.cancel() }
+    try await eventually { client.canEditLibrary }
+    let revision = client.libraryRevision
+    var failures: [String] = []
+    let inline: (Error) -> Void = { failures.append(($0 as? JamFailure)?.code ?? "network") }
+    let saved: Void? = await client.editLibrary(onFailure: inline) { _ in
+      throw JamFailure(code: "playlist_changed", message: "Changed")
+    }
+    #expect(saved == nil && client.libraryRevision == revision + 1)
+    #expect(client.notice == nil && client.canEditLibrary)
+    #expect(failures == ["playlist_changed"])
+    let removed: Void? = await client.editLibrary(onFailure: inline) { _ in
+      throw JamFailure(code: "jam_removed", message: "Removed")
+    }
+    #expect(removed == nil && client.ended?.code == "jam_removed")
+    #expect(failures == ["playlist_changed"])
   }
 
   @Test("a last-moment refusal rolls back the shared heart and keeps the queue and playback controls")

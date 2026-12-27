@@ -2,7 +2,7 @@ import {
   AddPlaylistItemsRequest, GenreRecommendationsQuery, Id, JamCreatePlaylistRequest, JamLibraryItemsQuery, JamLibrarySearchQuery, JamLikes, JamMix, JamPlaylist, LibraryPinKind,
   LibraryQuery, LikeEntityType, MovePlaylistItemRequest, PageQuery,
   type AlbumPage, type ArtistPage, type GenrePage, type GenreRecommendations, type JamHomeShelves, type JamLibraryItem, type JamLibraryItemPage, type JamMixDetail,
-  type JamMixPage, type JamPlaylistDetail, type JamPlaylistPage, type MixSummary, type Ok, type PlaylistSummary, type SearchResults, type TrackPage,
+  type JamMixPage, type JamPlaylistAddResult, type JamPlaylistDetail, type JamPlaylistPage, type MixSummary, type Ok, type PlaylistSummary, type SearchResults, type TrackPage,
 } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -22,7 +22,7 @@ import { empty, oncePerTitle, summaries, tooShort } from '../search/catalog.js'
 import { searchLibrary } from '../search/library.js'
 import { pinLibraryItem, unpinLibraryItem } from '../userdata/library-pins.js'
 import { likeEntity, listLikes, unlikeEntity } from '../userdata/likes.js'
-import { addPlaylistItems, createPlaylist, getPlaylist, listPlaylists, movePlaylistItem, removePlaylistItem } from '../userdata/playlists.js'
+import { appendPlaylistItems, createPlaylist, getPlaylist, listPlaylists, movePlaylistItem, removePlaylistItem } from '../userdata/playlists.js'
 import { browse, editLibrary } from './jam-access.js'
 import { libraryLikes } from './jam-catalog.js'
 import type { Guest } from './jams.js'
@@ -62,14 +62,13 @@ function playlist(guest: Guest, item: PlaylistSummary): JamPlaylist {
 
 /** A host may be a collaborator on someone else's playlist. Only the host's
  * own playlists can be changed through this room. */
-function editPlaylist(request: FastifyRequest, write: (hostId: string, id: string) => Promise<unknown>): Promise<Ok> {
+function editPlaylist<T extends Ok>(request: FastifyRequest, write: (hostId: string, id: string) => Promise<T>): Promise<T> {
   return editLibrary(request, async hostId => {
     const { id } = IdParams.parse(request.params)
     const [owned] = await db.select({ id: playlists.id }).from(playlists)
       .where(and(eq(playlists.ownerId, hostId), eq(playlists.id, id)))
     if (!owned) throw notFound('No such editable playlist.', 'playlist_not_found')
-    await write(hostId, id)
-    return { ok: true }
+    return write(hostId, id)
   })
 }
 
@@ -218,14 +217,17 @@ export async function jamLibrary(app: FastifyInstance) {
     const created = await createPlaylist(hostId, JamCreatePlaylistRequest.parse(request.body))
     return JamPlaylist.parse({ ...created, editable: true })
   }))
-  app.post('/playlists/:id/items', request => editPlaylist(request, (hostId, id) => {
+  app.post('/playlists/:id/items', request => editPlaylist<JamPlaylistAddResult>(request, async (hostId, id) => {
     const { tracks, skipDuplicates } = AddPlaylistItemsRequest.parse(request.body)
-    return addPlaylistItems(hostId, id, tracks, { skipDuplicates })
+    const added = await appendPlaylistItems(hostId, id, tracks, { skipDuplicates })
+    return { ok: true, skipped: added < tracks.length }
   }))
-  app.post('/playlists/:id/items/move', request => editPlaylist(request, (hostId, id) => {
-    const { itemId, toIndex, anchor } = MovePlaylistItemRequest.parse(request.body)
-    return movePlaylistItem(hostId, id, itemId, toIndex, anchor)
+  app.post('/playlists/:id/items/move', request => editPlaylist(request, async (hostId, id) => {
+    await movePlaylistItem(hostId, id, MovePlaylistItemRequest.parse(request.body))
+    return { ok: true }
   }))
-  app.delete('/playlists/:id/items/:itemId', request => editPlaylist(request, (hostId, id) =>
-    removePlaylistItem(hostId, id, ItemParams.parse(request.params).itemId)))
+  app.delete('/playlists/:id/items/:itemId', request => editPlaylist(request, async (hostId, id) => {
+    await removePlaylistItem(hostId, id, ItemParams.parse(request.params).itemId)
+    return { ok: true }
+  }))
 }

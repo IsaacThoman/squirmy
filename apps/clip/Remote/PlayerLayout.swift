@@ -16,6 +16,7 @@ struct JamPlayerLayout {
   let tablet: Bool
   let paneWidth: CGFloat
   let metadata: CGFloat
+  let metadataLineHeight: CGFloat
   let titleLines: Int
   let creditLines: Int
 
@@ -36,11 +37,11 @@ struct JamPlayerLayout {
     buttonsBottom = between(8, 32)
     footerTop = between(4, 12)
     titleLines = fontScale > 1.5 ? 3 : fontScale >= 1.2 ? 2 : 1
-    let lineHeight: CGFloat = large ? 34 : 25
     let scale = min(fontScale, titleLines == 3 ? 2 : 1.3)
-    let fitsThirdLine = (deckHeight ?? 0) - artworkGap >= ceil(6 * lineHeight * scale + 1) + 144
+    metadataLineHeight = (large ? 34 : 25) * scale
+    let fitsThirdLine = (deckHeight ?? 0) - artworkGap >= ceil(6 * metadataLineHeight + 1) + 144
     creditLines = tablet ? min(titleLines, 2) : titleLines == 3 && fitsThirdLine ? 3 : 2
-    metadata = ceil(lineHeight * CGFloat(titleLines + creditLines) * scale + 1)
+    metadata = ceil(metadataLineHeight * CGFloat(titleLines + creditLines) + 1)
   }
 
   func artworkSize(in area: CGSize) -> CGFloat {

@@ -100,30 +100,28 @@ private struct JamPlaylistPresenter: ViewModifier {
     failed = false
   }
 
+  // The alert owns the retry, including an already-created playlist. Do
+  // not leave a second, generic error over the page behind the alert.
+  private func creationFailed(_: Error) {
+    failed = true
+    saving = false
+  }
+
   private func create(_ picker: JamPlaylistPicker) async {
     // Retrying an unsuccessful add reuses the playlist we already created.
     if created == nil {
-      let playlist = await client.editLibrary { try await $0.createPlaylist(name: name) }
+      let playlist = await client.editLibrary(onFailure: creationFailed) { try await $0.createPlaylist(name: name) }
       guard client.canEditLibrary, !Task.isCancelled else { return }
       created = playlist
     }
-    guard let playlist = created else {
-      failed = true
-      saving = false
-      return
-    }
+    guard let playlist = created else { return }
     if picker.tracks.isEmpty {
       open(playlist)
     } else {
-      let added: Void? = await client.editLibrary {
+      let added = await client.editLibrary(onFailure: creationFailed) {
         try await $0.add(picker.tracks, to: playlist.id, skipDuplicates: true)
       }
-      guard client.canEditLibrary, !Task.isCancelled else { return }
-      if added == nil {
-        failed = true
-        saving = false
-        return
-      }
+      guard client.canEditLibrary, !Task.isCancelled, added != nil else { return }
       if picker.snapshot { client.savedPlaylist(playlist) }
     }
     reset()
@@ -138,7 +136,7 @@ private struct JamPlaylistSheet: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var type
   @State private var query = ""
-  @State private var chosen: [String] = []
+  @State private var chosen: [(id: String, name: String)] = []
   @State private var step: Step?
   @State private var duplicates: JamPlaylistDuplicates?
   @State private var asking = false
@@ -164,7 +162,7 @@ private struct JamPlaylistSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           Button {
-            guard let id = chosen.first, client.canEditLibrary, step == nil else { return }
+            guard let id = chosen.first?.id, client.canEditLibrary, step == nil else { return }
             UISelectionFeedbackGenerator().selectionChanged()
             addedAny = false
             error = nil
@@ -214,12 +212,14 @@ private struct JamPlaylistSheet: View {
           .accessibilityElement(children: .combine)
         }
       }
-      if let error { Section { Text(error).font(.footnote).foregroundStyle(.red) } }
+      if let error {
+        Section { Text(error).font(.footnote).foregroundStyle(.red).listRowBackground(Color.clear) }
+      }
       if many {
         Section {
           TextField("Find a playlist", text: $query)
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .submitLabel(.search)
+            .accessibilityLabel("Find a playlist")
+            .submitLabel(.done)
         }
       }
       Section {
@@ -253,17 +253,17 @@ private struct JamPlaylistSheet: View {
     .scrollDismissesKeyboard(.interactively)
     .disabled(!client.canEditLibrary)
     .onChange(of: owned.map(\.id)) { _, ids in
-      if footer.complete, step == nil { chosen.removeAll { !ids.contains($0) } }
+      if footer.complete, step == nil { chosen.removeAll { !ids.contains($0.id) } }
     }
   }
 
   private func row(_ playlist: JamPlaylist) -> some View {
-    let selected = chosen.contains(playlist.id)
+    let selected = chosen.contains { $0.id == playlist.id }
     return Button {
       guard step == nil else { return }
       UISelectionFeedbackGenerator().selectionChanged()
-      if selected { chosen.removeAll { $0 == playlist.id } }
-      else { chosen.append(playlist.id) }
+      if selected { chosen.removeAll { $0.id == playlist.id } }
+      else { chosen.append((playlist.id, playlist.name)) }
     } label: {
       HStack(spacing: 12) {
         JamLibraryArt(item: .playlist(playlist.summary, playedAt: nil, pinned: false), size: 40)
@@ -272,7 +272,7 @@ private struct JamPlaylistSheet: View {
           Text(plural(playlist.trackCount, "song")).font(.subheadline).foregroundStyle(Color.jamMuted)
         }
         Spacer(minLength: 8)
-        if step != nil, chosen.first == playlist.id {
+        if step != nil, chosen.first?.id == playlist.id {
           ProgressView()
         } else if selected {
           Image(systemName: "checkmark").font(.system(size: 16)).foregroundStyle(Color.jamAccent)
@@ -282,6 +282,7 @@ private struct JamPlaylistSheet: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityLabel("\(playlist.name), \(plural(playlist.trackCount, "song"))")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
@@ -298,18 +299,25 @@ private struct JamPlaylistSheet: View {
   }
 
   private func append(anyway: Bool) {
-    if let id = chosen.first { step = .append(id, anyway: anyway) }
+    if let id = chosen.first?.id { step = .append(id, anyway: anyway) }
   }
 
   private func send(_ id: String, anyway: Bool) async {
-    let tracks = anyway ? picker.tracks : duplicates?.remaining ?? picker.tracks
-    let added: Void? = await client.editLibrary { try await $0.add(tracks, to: id, skipDuplicates: !anyway) }
-    guard !Task.isCancelled, client.canEditLibrary else { return }
-    if added != nil { advance(added: true) } else { fail() }
+    let tracks = duplicates.map { anyway ? $0.requested : $0.remaining } ?? picker.tracks
+    let result = await client.editLibrary(onFailure: { _ in fail() }) {
+      try await $0.add(tracks, to: id, skipDuplicates: !anyway)
+    }
+    guard !Task.isCancelled, client.canEditLibrary, let result else { return }
+    if !anyway, let name = chosen.first?.name, let prompt = JamPlaylistDuplicates(tracks, after: result, name: name) {
+      duplicates = prompt
+      asking = true
+      return
+    }
+    advance(added: true)
   }
 
   private func fail() {
-    error = "Couldn’t add to the playlist. Try again."
+    error = chosen.first.map { "Couldn’t add to “\($0.name)”. Try again." } ?? "Couldn’t add to the playlist. Try again."
     UIAccessibility.post(notification: .announcement, argument: error)
     step = nil
   }
@@ -318,7 +326,7 @@ private struct JamPlaylistSheet: View {
     addedAny = addedAny || added
     duplicates = nil
     if !chosen.isEmpty { chosen.removeFirst() }
-    step = chosen.first.map(Step.check)
+    step = chosen.first.map { .check($0.id) }
     if step == nil && addedAny { dismiss() }
   }
 }
