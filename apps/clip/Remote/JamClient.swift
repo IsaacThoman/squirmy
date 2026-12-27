@@ -517,7 +517,8 @@ final class JamClient: ObservableObject {
 
   /// Never replay a guest edit after reconnecting. The host can switch to
   /// view only, remove a guest or end the session while the editor is open.
-  func editLibrary<Result: Sendable>(_ edit: (JamAPI) async throws -> Result) async -> Result? {
+  func editLibrary<Result: Sendable>(onFailure: ((Error) -> Void)? = nil,
+                                     _ edit: (JamAPI) async throws -> Result) async -> Result? {
     guard canEditLibrary, !Task.isCancelled else { return nil }
     let revision = libraryRevision
     do {
@@ -526,12 +527,23 @@ final class JamClient: ObservableObject {
       if libraryRevision == revision { refreshLibrary() }
       return result
     } catch {
-      if let failure = error as? JamFailure, failure.code == "library_read_only" {
-        confirmed?.allowLibraryEdits = false
-        publish()
-        playlistPicker = nil
+      if let failure = error as? JamFailure {
+        if failure.code == "library_read_only" {
+          confirmed?.allowLibraryEdits = false
+          publish()
+          playlistPicker = nil
+        } else if failure.playlistChanged {
+          // A different listener edited the list during a move. Reload
+          // their order without retrying the stale request.
+          refreshLibrary()
+        }
       }
-      if !Task.isCancelled { report(error) }
+      guard !Task.isCancelled, ended == nil else { return nil }
+      if let onFailure, canEditLibrary, (error as? JamFailure)?.terminal != true {
+        onFailure(error)
+      } else {
+        report(error)
+      }
       return nil
     }
   }

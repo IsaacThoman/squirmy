@@ -856,13 +856,15 @@ struct JamHTTPTests {
     let legacy = try await api.add([song], to: created.id)
     #expect(legacy.ok && legacy.skipped == nil)
     try await api.move(move, in: created.id)
+    let undo = try #require(draft.restores.first)
+    try await api.move(undo, in: created.id)
     try await api.remove(move.itemId, from: created.id)
     let requests = RoomProtocol.requests.withLock { $0 }
     #expect(requests.allSatisfy { $0.guest == "guest" && $0.path.hasPrefix("/api/v1/jam/library/") && $0.authorization == nil })
     #expect(requests.first?.query == "cursor=x%2B%26&limit=100&sort=title")
     let writes = requests.filter { $0.method != "GET" }
-    try #require(writes.count == 7)
-    #expect(writes.map(\.method) == ["DELETE", "PUT", "DELETE", "POST", "POST", "POST", "DELETE"])
+    try #require(writes.count == 8)
+    #expect(writes.map(\.method) == ["DELETE", "PUT", "DELETE", "POST", "POST", "POST", "POST", "DELETE"])
     #expect(writes[0].path.hasSuffix("/likes/track/\(song.id)") && writes[1].body.isEmpty)
     #expect(writes[2].path.hasSuffix("/pins/liked/\(likedSongsId)"))
     #expect(writes[3].json as? [String: String] == ["name": "Party"])
@@ -870,7 +872,37 @@ struct JamHTTPTests {
     #expect(writes[5].json["itemId"] as? String == move.itemId)
     #expect(writes[5].json["toIndex"] as? Int == 1)
     #expect(writes[5].json["anchor"] as? [String: String] == ["itemId": RoomProtocol.otherID, "side": "after"])
-    #expect(writes[6].path.hasSuffix("/playlists/\(created.id)/items/\(move.itemId)"))
+    #expect(writes[5].json["expectedSource"] == nil)
+    #expect(writes[6].json["itemId"] as? String == RoomProtocol.otherID)
+    #expect(writes[6].json["expectedSource"] as? [String: String] == ["nextId": RoomProtocol.itemID])
+    #expect(writes[7].path.hasSuffix("/playlists/\(created.id)/items/\(move.itemId)"))
+  }
+
+  @Test("a stale undo reloads once with inline feedback but a removed guest still leaves the session")
+  func playlistConflict() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
+    let loop = Task { await client.follow() }
+    defer { loop.cancel() }
+    try await eventually { client.canEditLibrary }
+    let revision = client.libraryRevision
+    var failures: [String] = []
+    let inline: (Error) -> Void = { failures.append(($0 as? JamFailure)?.code ?? "network") }
+    let saved: Void? = await client.editLibrary(onFailure: inline) { _ in
+      throw JamFailure(code: "playlist_changed", message: "Changed")
+    }
+    #expect(saved == nil && client.libraryRevision == revision + 1)
+    #expect(client.notice == nil && client.canEditLibrary)
+    #expect(failures == ["playlist_changed"])
+    let removed: Void? = await client.editLibrary(onFailure: inline) { _ in
+      throw JamFailure(code: "jam_removed", message: "Removed")
+    }
+    #expect(removed == nil && client.ended?.code == "jam_removed")
+    #expect(failures == ["playlist_changed"])
   }
 
   @Test("a last-moment refusal rolls back the shared heart and keeps the queue and playback controls")

@@ -299,6 +299,8 @@ struct JamFailure: Error, Decodable, Sendable, LocalizedError {
   let code: String
   let message: String
 
+  var playlistChanged: Bool { code == "playlist_changed" || code == "playlist_item_not_found" }
+
   var terminal: Bool {
     ["jam_not_found", "jam_ended", "jam_expired", "jam_removed", "jam_full"].contains(code)
   }

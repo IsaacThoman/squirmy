@@ -223,8 +223,7 @@ export async function jamLibrary(app: FastifyInstance) {
     return { ok: true, skipped: added < tracks.length }
   }))
   app.post('/playlists/:id/items/move', request => editPlaylist(request, async (hostId, id) => {
-    const { itemId, toIndex, anchor } = MovePlaylistItemRequest.parse(request.body)
-    await movePlaylistItem(hostId, id, itemId, toIndex, anchor)
+    await movePlaylistItem(hostId, id, MovePlaylistItemRequest.parse(request.body))
     return { ok: true }
   }))
   app.delete('/playlists/:id/items/:itemId', request => editPlaylist(request, async (hostId, id) => {

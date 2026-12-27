@@ -59,6 +59,7 @@ import { TitleMenu, type RowAction } from './BrowseControls';
 import { SongList } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
+import { PlaylistReorder } from './reorder';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { firstScreenRows } from './firstScreen';
 import { useTransitionSettled } from './useSettled';
@@ -519,8 +520,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const failure = usePlaylistFailure(id);
   const download = useDownloadActions();
   const [editing, setEditing] = useState(false);
-  // The order reordering started from, which its ✕ puts back.
-  const reorderStart = useRef<readonly string[] | null>(null);
+  const reorder = useRef<PlaylistReorder | null>(null);
   const [deleting, setDeleting] = useState(false);
   const control = useDownloadControl(playlistCollectionId(id), data?.name ?? '',
     loaded?.items.map(item => item.track), () => download.playlist(loaded!));
@@ -547,7 +547,10 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const canReorder = capabilities.playlistReorderOwnerOnly ? mine : editsItems;
   const reorderable = canReorder && tracks.length > 1;
   useEffect(() => {
-    if (editing && !reorderable) setEditing(false);
+    if (editing && !reorderable) {
+      reorder.current = null;
+      setEditing(false);
+    }
   }, [editing, reorderable]);
   // iPhone: the tab bar and mini-player step aside while reordering, so neither covers a drag handle.
   useHideTabBarWhile(editing);
@@ -582,6 +585,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
           if (from < 0 || !target || target === itemId) return;
           const next = ids.filter(entry => entry !== itemId);
           next.splice(toIndex, 0, itemId);
+          reorder.current?.drop(ids, next);
           currentIds.current = next;
           playlistHandlers.current.edits.move(id, itemId, toIndex, { itemId: target, side: from < toIndex ? 'after' : 'before' });
         },
@@ -636,17 +640,17 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       reorderable && { icon: editing ? 'checkmark' : 'arrow.up.arrow.down', role: 'reorder',
         label: editing ? 'Finish reordering' : 'Reorder songs', selected: editing, onPress: () => {
           tapFeedback();
-          reorderStart.current = editing ? null : currentIds.current;
+          reorder.current = editing ? null : new PlaylistReorder(currentIds.current);
           setEditing(!editing);
         },
-        // iOS: ✕ leaves reordering with the order it started with, once the drags have been saved.
+        // iOS: ✕ undoes our own drags once they have been saved.
         // Starting again stops the moves that put it back.
         cancel: { label: 'Cancel reordering', onPress: () => {
           tapFeedback();
-          const original = reorderStart.current;
-          reorderStart.current = null;
+          const draft = reorder.current;
+          reorder.current = null;
           setEditing(false);
-          if (original) void edits.restoreOrder(id, original, () => reorderStart.current !== null);
+          if (draft) void edits.restoreOrder(id, draft, () => reorder.current !== null);
         } } },
       // While the playlist is deleted the button waits for the server, with nothing to choose.
       deleting ? { icon: 'ellipsis', label: `Deleting ${data.name}`, busy: true, onPress: () => undefined }
