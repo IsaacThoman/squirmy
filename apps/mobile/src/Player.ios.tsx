@@ -42,6 +42,7 @@ import { StreamFormat } from './player/StreamFormat.ios';
 import NowPlayingModule, { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
 import type { LyricsHandle } from './player/LyricsPage';
 import LyricsPage, { type LyricsProps } from './player/LyricsPage.ios';
+import { NoSongLyrics } from './player/LyricsEmpty.ios';
 import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
@@ -500,27 +501,38 @@ function NowPlaying() {
     setPage(current => current === next ? 'player' : next);
   };
   const openTrackMenu = (id: string, albumId?: string | null) => router.push({ pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
+  const findMusic = useCallback(() => {
+    selectionFeedback();
+    close();
+    router.navigate('/(tabs)/(search)');
+  }, [close, router]);
   const toggleAlternate = (alternate: LyricAlternate) => setShownAlternates(current => ({ ...current, [alternate]: !current[alternate] }));
   const trackDetails = (compact: boolean) => (
     <>
-      <View style={styles.trackCopy}>
-        <TrackLinksMenu track={track} accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>
-          {!compact && lines === 1
-            ? <MarqueeTitle key={currentId} title={title} visible={artworkPage} maxFontSizeMultiplier={titleCap}
-              style={[styles.trackTitle, large && styles.largeTitle]} />
-            : <Text numberOfLines={compact ? 1 : lines} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
-              style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>}
-          {/* A status keeps two lines, its detail on the second. */}
-          {status
-            ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
-              accessibilityLabel={statusLabel}
-              style={[compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist], styles.status]}>
-              {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
-            </Text>
-            : <Text numberOfLines={compact ? 1 : artistLimit} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
-              style={compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist]}>{subtitle}</Text>}
-        </TrackLinksMenu>
-      </View>
+      {currentId === null && !status
+        ? <Pressable accessibilityRole="button" accessibilityLabel="Not Playing, Search Music" onPress={findMusic}
+          style={[styles.trackCopy, styles.emptyTrack]}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
+            style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>
+        </Pressable>
+        : <View style={styles.trackCopy}>
+          <TrackLinksMenu track={track} accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>
+            {!compact && lines === 1
+              ? <MarqueeTitle key={currentId} title={title} visible={artworkPage} maxFontSizeMultiplier={titleCap}
+                style={[styles.trackTitle, large && styles.largeTitle]} />
+              : <Text numberOfLines={compact ? 1 : lines} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
+                style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>}
+            {/* A status keeps two lines, its detail on the second. */}
+            {status
+              ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
+                accessibilityLabel={statusLabel}
+                style={[compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist], styles.status]}>
+                {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
+              </Text>
+              : <Text numberOfLines={compact ? 1 : artistLimit} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
+                style={compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist]}>{subtitle}</Text>}
+          </TrackLinksMenu>
+        </View>}
       {/* A queue edit the status line tells can be taken back from here, beside what it says. */}
       {status?.action && <Pressable accessibilityRole="button" accessibilityLabel={status.action.label} onPress={status.action.run} hitSlop={6}
         style={({ pressed }) => [styles.statusAction, pressed && { opacity: 0.5 }]}>
@@ -546,7 +558,7 @@ function NowPlaying() {
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
-    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle} onFindMusic={findMusic}
       onControlsHidden={setLyricsHideControls} expansion={lyricsExpansion}
       {...docked ? {} : { alternates: shownAlternates, onAlternates: reportAlternates }} />
   </Animated.View>;
@@ -650,7 +662,7 @@ function NowPlaying() {
  * settles open so revealing lyrics is immediate and already in position. Switching songs while
  * hidden waits past skip swipes and the panel's fade-out (`planLyricsPrepare`).
  */
-function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
+function FollowingLyrics({ onFindMusic, ...props }: Omit<LyricsProps, 'track'> & { onFindMusic: () => void }) {
   const shown = usePlayerShown();
   const settled = usePlayerSettled();
   const visible = props.selected && shown;
@@ -675,7 +687,10 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   }, [visible, plan.kind, planTarget, planDelay]);
   const showing = visible ? current : held;
   if (!showing) return null;
-  return <LyricsPage key={showing.entryId ?? 'none'} {...props} track={showing.track} />;
+  // A missing summary can still be loading. Only a missing queue entry
+  // means there's nothing to request and the spinner could never finish.
+  if (showing.entryId === null) return <NoSongLyrics onFindMusic={onFindMusic} />;
+  return <LyricsPage key={showing.entryId} {...props} track={showing.track} />;
 }
 
 /**
@@ -1093,6 +1108,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { width: '100%', maxWidth: 440, flexDirection: 'row', alignItems: 'center', gap: 5 },
   tabletMetadata: { maxWidth: undefined },
   trackCopy: { minWidth: 0, flex: 1 },
+  emptyTrack: { minHeight: 44, justifyContent: 'center' },
   // Title 3 semibold over the artist in Title 3 regular, the same size, as Apple Music sets them: the
   // weight and the vibrant secondary colour tell them apart, not a smaller artist (`metadataHeight` keeps their room).
   trackTitle: { fontSize: 20, lineHeight: 25, fontWeight: '600', color: colors.text },
