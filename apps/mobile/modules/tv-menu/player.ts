@@ -3,7 +3,7 @@ import type { NativeSyntheticEvent, ViewProps } from 'react-native';
 import type { MenuAction } from './index';
 
 export type PlayerItem = {
-  id: 'info' | 'modes' | 'heart' | 'more' | 'liquid' | 'artwork' | 'device' | 'lyrics' | 'queue';
+  id: 'info' | 'modes' | 'heart' | 'more' | 'liquid' | 'artwork' | 'guests' | 'device' | 'lyrics' | 'queue';
   label: string;
   icon?: string;
   active?: boolean;

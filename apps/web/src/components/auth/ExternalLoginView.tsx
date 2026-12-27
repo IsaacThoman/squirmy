@@ -1,4 +1,4 @@
-import { isDesktopRuntime, type DesktopSavedServer } from '@/lib/desktop'
+import type { DesktopSavedServer } from '@/lib/desktop'
 import { ApiError } from '@squirmy/client-core/api-unvalidated'
 import type { ExternalAuth, ExternalKind, startPlexLink } from '@squirmy/client-core/external'
 import { ArrowLeft, Folder, KeyRound, Library, Link2, Server } from 'lucide-react'
@@ -44,11 +44,11 @@ type ExternalLoginViewProps = {
 type PendingLibrary = { baseUrl: string; auth: ExternalAuth }
 
 /**
- * Direct browser sign-in to an external music server.
- * Tokens live in memory only, requests go directly to the user's server over CORS,
- * and servers with multiple music libraries prompt the listener to pick one.
+ * Direct desktop sign-in to an external music server.
+ * Tokens live in memory only, requests go directly to the user's server through the desktop
+ * transport, and servers with multiple music libraries prompt the listener to pick one.
  */
-export function ExternalLoginView({ connectionError, saved, version, onConnected, onBack, backLabel = 'Back to Squirmy sign in' }: ExternalLoginViewProps) {
+export function ExternalLoginView({ connectionError, saved, version, onConnected, onBack, backLabel = 'Back to server selection' }: ExternalLoginViewProps) {
   const [kind, setKind] = useState<ExternalKind>(saved && saved.kind !== 'squirmy' ? saved.kind : 'subsonic')
   const [url, setUrl] = useState(saved?.baseUrl ?? '')
   const [authMode, setAuthMode] = useState<'password' | 'apiKey'>('password')
@@ -93,7 +93,7 @@ export function ExternalLoginView({ connectionError, saved, version, onConnected
     } catch (error) {
       setErrors({ form: error instanceof ApiError && error.status
         ? errorMessage(error)
-        : isDesktopRuntime() ? 'Couldn’t reach Plex. Try again or enter a server address and token.' : 'Couldn’t reach Plex. Allow https://plex.tv in the web app’s music origins or enter a server address and token.' })
+        : 'Couldn’t reach Plex. Try again or enter a server address and token.' })
     } finally {
       setLinking(false)
     }
@@ -158,7 +158,7 @@ export function ExternalLoginView({ connectionError, saved, version, onConnected
     } catch (error) {
       if (error instanceof ApiError && error.status === 0) {
         setErrors({
-          form: isDesktopRuntime() ? 'Couldn’t reach this server. Check the address and certificate.' : 'Couldn’t reach this server. Check the address, HTTPS certificate, allowed music origins and CORS settings.',
+          form: 'Couldn’t reach this server. Check the address and certificate.',
         })
       } else {
         setErrors({ form: errorMessage(error) })
@@ -219,7 +219,7 @@ export function ExternalLoginView({ connectionError, saved, version, onConnected
   return (
     <AuthFrame
       title="Other music servers"
-      description={isDesktopRuntime() ? 'Connect directly from Squirmy Desktop Client.' : 'Connect to your music server directly from this browser.'}
+      description="Connect directly from Squirmy Desktop Client."
       version={version}
       footer={(
         <button type="button" disabled={busy} onClick={onBack} className={cn(quietLinkClass, 'inline-flex items-center gap-1')}>
@@ -264,7 +264,7 @@ export function ExternalLoginView({ connectionError, saved, version, onConnected
           label="Server address"
           htmlFor="external-url"
           error={errors.url}
-          hint={isDesktopRuntime() ? 'Your session stays in memory until you change servers or quit Squirmy.' : 'The web app must allow this origin, and the music server must allow CORS from this site.'}
+          hint="Your session stays in memory until you change servers or quit Squirmy."
         >
           <Input
             id="external-url"
@@ -316,7 +316,7 @@ export function ExternalLoginView({ connectionError, saved, version, onConnected
             label={usingApiKey ? 'API key' : 'Plex token'}
             htmlFor="external-password"
             error={errors.password}
-            hint={usingApiKey && isDesktopRuntime() ? 'Kept in memory for this session only.' : usingApiKey ? 'OpenSubsonic API key. Kept in memory for this tab only.' : 'Use this server’s X-Plex-Token. Leave blank for a server that allows access without a token.'}
+            hint={usingApiKey ? 'Kept in memory for this session only.' : 'Use this server’s X-Plex-Token. Leave blank for a server that allows access without a token.'}
           >
             <Input
               id="external-password"
@@ -351,7 +351,7 @@ export function ExternalLoginView({ connectionError, saved, version, onConnected
               label="Password"
               htmlFor="external-password"
               error={errors.password}
-              hint={isDesktopRuntime() ? 'Credentials stay in memory for this session only.' : 'Your session stays in memory in this tab and is cleared on reload.'}
+              hint="Credentials stay in memory for this session only."
             >
               <Input
                 id="external-password"

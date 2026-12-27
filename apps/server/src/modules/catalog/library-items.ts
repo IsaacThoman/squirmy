@@ -36,6 +36,12 @@ import { albumSummaries, artistSummaries } from './summaries.js'
 export { LIKED_SONGS_ID }
 
 type Kind = LibraryItem['kind']
+type ItemsQuery = LibraryItemsQuery & { kind?: Exclude<Kind, 'liked'> }
+
+/** The Playlists filter includes Liked Songs, even with no songs saved. */
+function inCategory(kind: ItemsQuery['kind'], item: Kind) {
+  return !kind || item === kind || (kind === 'playlist' && item === 'liked')
+}
 type KeyShape = Omit<SortKey, 'expression'>
 
 /** Each order's name (carried by its cursors) and key types; each branch gives its own expressions. */
@@ -160,21 +166,22 @@ function artistsByRecency(userId: string, cursor: string | undefined, limit: num
 type Collection = { kind: 'playlist' | 'liked' | 'mix'; id: string; title: string; creator: string; at: string | null }
 
 /** The playlists the user can see, their saved mixes and Liked Songs, with what each order needs. */
-async function collections(userId: string, includeCreator = true): Promise<Collection[]> {
+async function collections(userId: string, includeCreator = true, kind?: ItemsQuery['kind']): Promise<Collection[]> {
+  if (kind === 'album' || kind === 'artist') return []
   const [playlists, liked, savedMixes] = await Promise.all([
-    db.execute<{ id: string; name: string; owner: string; at: string }>(sql`
+    kind === 'mix' ? [] : db.execute<{ id: string; name: string; owner: string; at: string }>(sql`
       select p.id, p.name, coalesce(u.display_name, u.username) as owner, ${isoTime('p.created_at')} as at
       from playlists p join users u on u.id = p.owner_id
       where ${playlistVisibleTo(userId)}`),
-    db.execute<{ owner: string; at: string | null }>(sql`
+    kind === 'mix' ? [] : db.execute<{ owner: string; at: string | null }>(sql`
       select coalesce(u.display_name, u.username) as owner, (
         select (s.created_at)::text from likes s where s.user_id = u.id and s.entity_type = 'recording' order by s.created_at desc limit 1
       ) as at
       from users u where u.id = ${userId}`),
-    savedMixCollectionRows(userId, { includeDescription: includeCreator }),
+    kind === 'playlist' ? [] : savedMixCollectionRows(userId, { includeDescription: includeCreator }),
   ])
   return [
-    { kind: 'liked', id: LIKED_SONGS_ID, title: 'Liked Songs', creator: liked[0]?.owner ?? '', at: liked[0]?.at ?? null },
+    ...liked.map(row => ({ kind: 'liked' as const, id: LIKED_SONGS_ID, title: 'Liked Songs', creator: row.owner, at: row.at })),
     ...playlists.map((row) => ({ kind: 'playlist' as const, id: row.id, title: row.name, creator: row.owner, at: row.at })),
     ...savedMixes.map((row) => ({ kind: 'mix' as const, id: row.id, title: row.name, creator: row.description, at: row.savedAt })),
   ]
@@ -224,11 +231,13 @@ export function listsEntry(alias: string, userId: string, genre?: string): SQL {
 }
 
 /** What the user played from and is still in their library (or a playlist they can see), newest first. */
-function playedBranch(userId: string, cursor: string | undefined, limit: number, genre: string | undefined): SQL {
+function playedBranch(userId: string, { cursor, genre, kind }: ItemsQuery, limit: number): SQL {
   const order = ordering('played', ['p.played_at', "'-infinity'::timestamptz", 'p.entity_id'])
+  const category = kind === 'playlist' ? sql`and p.entity_type in ('playlist', 'liked')` : kind ? sql`and p.entity_type = ${kind}` : sql``
   return typed(sql`
     select p.entity_type as kind, p.entity_id as id, ${cursorKeys(order)} from collection_plays p
-    where p.user_id = ${userId} and ${leadingBound(order, cursor)} and ${listsEntry('p', userId, genre)} and ${after(order, cursor)}
+    where p.user_id = ${userId} ${category}
+      and ${leadingBound(order, cursor)} and ${listsEntry('p', userId, genre)} and ${after(order, cursor)}
     order by ${orderBy(order)} limit ${limit}`, orders.played.keys)
 }
 
@@ -256,38 +265,35 @@ export async function libraryItemsQuery(userId: string, query: LibraryItemsQuery
   return itemsQuery(userId, query, pinCount, list, shape)
 }
 
-function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: number, list: Collection[], shape: LibraryShape): SQL {
-  const { sort, genre } = query
+function itemsQuery(userId: string, query: ItemsQuery, pinCount: number, list: Collection[], shape: LibraryShape): SQL {
+  const { sort, genre, kind } = query
+  const albums = inCategory(kind, 'album')
+  const artists = !genre && inCategory(kind, 'artist')
+  const other = list.length > 0
   const limit = query.limit + 1 + pinCount
   const albumLimit = query.limit + pinCount
   const branches: SQL[] = []
   if (sort === 'played') {
     const values = query.cursor ? decode(ordering('played', []), query.cursor) : undefined
     const neverPart = values?.[0] === '-infinity'
-    if (!neverPart) branches.push(playedBranch(userId, query.cursor, limit, genre))
+    if (!neverPart) branches.push(playedBranch(userId, query, limit))
     // The never-played part is the `recent` order; a cursor inside it carries on there.
     const cursor = neverPart ? encode(ordering('recent', []), [values![1]!, values![2]!]) : undefined
     const recent = orders.recent.name
-    branches.push(typed(libraryAlbumsQuery(userId, { sort: 'recent', limit: albumLimit, cursor, genre }, 'large', { name: recent, unplayed: true }),
+    if (albums) branches.push(typed(libraryAlbumsQuery(userId, { sort: 'recent', limit: albumLimit, cursor, genre }, 'large', { name: recent, unplayed: true }),
       orders.played.keys, { kind: 'album', prefix: ["'-infinity'"] }))
-    if (!genre) {
-      branches.push(typed(artistsByRecency(userId, cursor, limit, true), orders.played.keys, { kind: 'artist', prefix: ["'-infinity'"] }))
-      branches.push(collectionsBranch(userId, list, 'played', cursor, limit))
-    }
+    if (artists) branches.push(typed(artistsByRecency(userId, cursor, limit, true), orders.played.keys, { kind: 'artist', prefix: ["'-infinity'"] }))
+    if (other) branches.push(collectionsBranch(userId, list, 'played', cursor, limit))
   } else if (sort === 'recent') {
-    branches.push(typed(libraryAlbumsQuery(userId, { sort, limit: albumLimit, cursor: query.cursor, genre }, 'large', { name: orders.recent.name }),
+    if (albums) branches.push(typed(libraryAlbumsQuery(userId, { sort, limit: albumLimit, cursor: query.cursor, genre }, 'large', { name: orders.recent.name }),
       orders.recent.keys, { kind: 'album' }))
-    if (!genre) {
-      branches.push(typed(artistsByRecency(userId, query.cursor, limit, false), orders.recent.keys, { kind: 'artist' }))
-      branches.push(collectionsBranch(userId, list, sort, query.cursor, limit))
-    }
+    if (artists) branches.push(typed(artistsByRecency(userId, query.cursor, limit, false), orders.recent.keys, { kind: 'artist' }))
+    if (other) branches.push(collectionsBranch(userId, list, sort, query.cursor, limit))
   } else {
-    branches.push(typed(libraryAlbumsQuery(userId, { sort, limit: albumLimit, cursor: query.cursor, genre }, shape, { name: orders[sort].name }),
+    if (albums) branches.push(typed(libraryAlbumsQuery(userId, { sort, limit: albumLimit, cursor: query.cursor, genre }, shape, { name: orders[sort].name }),
       orders[sort].keys, { kind: 'album' }))
-    if (!genre) {
-      branches.push(artistsByName(userId, sort, query.cursor, limit, shape))
-      branches.push(collectionsBranch(userId, list, sort, query.cursor, limit))
-    }
+    if (artists) branches.push(artistsByName(userId, sort, query.cursor, limit, shape))
+    if (other) branches.push(collectionsBranch(userId, list, sort, query.cursor, limit))
   }
   const merged = mergedOrdering(sort)
   const unpinned = pinCount === 0 ? sql`true` : sql`not exists (
@@ -413,16 +419,17 @@ export async function libraryItemOrders(userId: string) {
 }
 
 /** One page of the Library's All; the first starts with the pinned items. */
-export async function listLibraryItems(userId: string, query: LibraryItemsQuery): Promise<LibraryItemPage> {
-  const needsShape = query.sort !== 'played' && query.sort !== 'recent'
+export async function listLibraryItems(userId: string, query: ItemsQuery): Promise<LibraryItemPage> {
+  const needsShape = query.sort !== 'played' && query.sort !== 'recent' && query.kind !== 'playlist' && query.kind !== 'mix'
   const [pinned, list, shape] = await Promise.all([
     pins(userId, query.genre),
-    query.genre ? [] : collections(userId, query.sort === 'artist'),
+    query.genre ? [] : collections(userId, query.sort === 'artist', query.kind),
     needsShape ? libraryShape(userId, 'albums') : 'large' as LibraryShape,
   ])
+  if (query.kind === 'mix' && list.length === 0) return { items: [], nextCursor: null }
   const rows = await db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(itemsQuery(userId, query, pinned.length, list, shape))
   const pinnedKeys = new Set(pinned.map((pin) => `${pin.kind}:${pin.id}`))
-  const shown = [...(query.cursor ? [] : pinned.filter((pin) => pin.shows)), ...rows.slice(0, query.limit)]
+  const shown = [...(query.cursor ? [] : pinned.filter(pin => pin.shows && inCategory(query.kind, pin.kind))), ...rows.slice(0, query.limit)]
   const ids = (kind: Kind) => shown.filter((row) => row.kind === kind).map((row) => row.id)
   const [albums, artists, playlists, mixes, played] = await Promise.all([
     albumSummaries(ids('album')),

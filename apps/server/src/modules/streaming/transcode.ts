@@ -595,9 +595,10 @@ async function serveCachedSeek(
   }
   const row = await readyTranscode(file, profile)
   if (!row) return null
+  const cachedPath = path.join(cacheRoot(), row.storagePath)
   let handle: FileHandle
   try {
-    handle = await open(path.join(cacheRoot(), row.storagePath), 'r')
+    handle = await open(cachedPath, 'r')
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -609,7 +610,13 @@ async function serveCachedSeek(
   try {
     const stats = await handle.stat()
     const targetFrame = Math.round(startMs * outputRate / 1000)
-    const plan = await planCachedMp4Seek(handle, stats.size, { outputRate, targetFrame, prerollFrames, subtractPriming })
+    const plan = await planCachedMp4Seek(handle, stats.size, {
+      outputRate,
+      targetFrame,
+      prerollFrames,
+      subtractPriming,
+      cacheKey: { path: cachedPath, size: stats.size, mtimeMs: stats.mtimeMs },
+    })
     if (!plan) {
       await handle.close()
       return null

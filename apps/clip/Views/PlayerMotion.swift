@@ -22,12 +22,20 @@ struct JamMarquee: View {
 
   var body: some View {
     let line = Text(text).font(font).lineLimit(1)
+    if reduceMotion || !shown || scene != .active {
+      line.frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      marquee(line)
+    }
+  }
+
+  private func marquee(_ line: some View) -> some View {
     line.hidden()
       .frame(maxWidth: .infinity, alignment: .leading)
       .overlay {
         GeometryReader { geometry in
           let width = geometry.size.width
-          let scrolls = length > width && shown && !reduceMotion && scene == .active
+          let scrolls = length > width && width > 0
           let fade = min(width * 0.4, mini ? 7 : 16)
           HStack(spacing: 32) {
             line.fixedSize()
@@ -46,7 +54,7 @@ struct JamMarquee: View {
             if scrolls {
               LinearGradient(stops: [
                 .init(color: .clear, location: 0), .init(color: .white, location: fade / (width + fade)),
-                .init(color: .white, location: width / (width + fade)), .init(color: .clear, location: 1),
+                .init(color: .white, location: 1 - min(16, width * 0.4) / (width + fade)), .init(color: .clear, location: 1),
               ], startPoint: .leading, endPoint: .trailing)
               .padding(.leading, -fade)
             } else { Rectangle() }
@@ -123,8 +131,36 @@ struct JamMarquee: View {
   private(set) var visible: Bool
   /// The queue's own row shows the current song.
   private(set) var onQueue = false
+  private(set) var showArtworkDetails = true
+  private(set) var showCompactDetails = false
   /// The shape of the mini-player that the player grows from.
   private(set) var compact = false
+  private var waiting: String?
+  private var slow = false
+
+  /// One delay for all copies of the player. As in loading.ts, keep the song's artist during
+  /// short stalls. The spinner first appears after six seconds and the message after eight.
+  func watchLoading(_ id: String?) async {
+    waiting = nil
+    slow = false
+    guard let id else { return }
+    do {
+      try await Task.sleep(for: .seconds(6))
+      waiting = id
+      try await Task.sleep(for: .seconds(2))
+      slow = true
+    } catch {}
+  }
+
+  func loading(_ live: JamSnapshot) -> Bool {
+    waiting != nil && waiting == live.waitingForAudio
+  }
+
+  func status(_ live: JamSnapshot) -> String? {
+    if live.deviceName == nil { return "No playback device" }
+    if live.state.current?.state == .failed { return "Unavailable" }
+    return slow && loading(live) ? "Still loading…" : nil
+  }
 
   // Publishing each measurement of the accessory makes iOS 26 lay it out again without end.
   @ObservationIgnored var accessory: JamBubble?
@@ -142,6 +178,7 @@ struct JamMarquee: View {
   @ObservationIgnored private(set) var dragging = false
   @ObservationIgnored private var start = (lead: 0.0, follow: 0.0)
   @ObservationIgnored private var paneStart = 1.0
+  @ObservationIgnored private var hide: Task<Void, Never>?
 
   private static let mode = JamMotionValue.Curve.timing(duration: 0.36, ease: JamMotionValue.easeInOutCubic)
   private static let fade = JamMotionValue.Curve.timing(duration: 0.22, ease: JamMotionValue.easeOutQuad)
@@ -265,7 +302,7 @@ struct JamMarquee: View {
       active = false
     }
     publish()
-    return [lead, follow, detail, queue, pane, pause].contains(where: \.moving)
+    return lead.moving || follow.moving || detail.moving || queue.moving || pane.moving || pause.moving
   }
 
   private func present() {
@@ -313,16 +350,23 @@ struct JamMarquee: View {
     if pose != next { pose = next }
     // Views that build the player read only these, which change a few times as it opens or closes.
     update(\.onQueue, next.onQueue)
+    update(\.showArtworkDetails, next.artworkDetails > 0)
+    update(\.showCompactDetails, next.compactDetails > 0 && !next.onQueue)
     if let bubble { update(\.compact, bubble.compact) }
     update(\.covers, expanded && !dragging && lead.value > 0.985)
     update(\.settled, expanded && !dragging && lead.value >= 1 && follow.value >= 1)
     update(\.touchable, active && (expanded || lead.value > 0.25))
     if active {
+      hide?.cancel()
+      hide = nil
       update(\.visible, true)
-    } else if visible {
-      Task { [weak self] in
+    } else if visible && hide == nil {
+      hide = Task { [weak self] in
         try? await Task.sleep(for: .milliseconds(50))
-        if let self, !self.active { self.update(\.visible, false) }
+        if !Task.isCancelled, let self, !self.active {
+          self.update(\.visible, false)
+          self.hide = nil
+        }
       }
     }
   }
@@ -458,6 +502,7 @@ struct JamPan: UIGestureRecognizerRepresentable {
   func updateUIGestureRecognizer(_ pan: Recognizer, context: Context) {
     pan.limits = limits
     pan.isEnabled = enabled
+    pan.maximumNumberOfTouches = 1
   }
 
   func handleUIGestureRecognizerAction(_ pan: Recognizer, context: Context) {
@@ -535,8 +580,10 @@ extension JamPan {
       guard let release = target() else { return }
       strip.release(travel.x, velocity: velocity.x, cancelled: cancelled, release) { previous in
         // Another listener may skip while the page still slides. Never skip twice.
-        guard let live = client.live, JamSkipEntries(live).target.current == release.current else { return nil }
-        return client.skip(JamSkipEntries(live).target, previous: previous)
+        guard let live = client.live else { return nil }
+        let current = JamSkipEntries(live).target
+        guard current.current == release.current else { return nil }
+        return client.skip(current, previous: previous)
       }
     }
   }
@@ -571,17 +618,18 @@ struct JamStripPage: ViewModifier {
 }
 
 struct JamSkipPage: Identifiable {
-  let id: String
+  var id: String? { entry?.id }
   let slot: Int
-  let entry: QueueEntry
+  let entry: QueueEntry?
 }
 
 extension JamSkipEntries {
   /// Keyed by entry, so a page keeps its picture as it becomes the current one.
   func pages(_ current: QueueEntry?) -> [JamSkipPage] {
-    guard let current else { return [] }
+    // The empty player's music-note placeholder follows the same path.
+    guard let current else { return [JamSkipPage(slot: 0, entry: nil)] }
     return [(previous, -1), (current, 0), (next, 1)].compactMap { entry, slot in
-      entry.map { JamSkipPage(id: $0.id, slot: slot, entry: $0) }
+      entry.map { JamSkipPage(slot: slot, entry: $0) }
     }
   }
 }

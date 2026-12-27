@@ -100,9 +100,13 @@ All state is stored per user (your music stays in its original folders and is ne
 
 Passing `--data-dir <path>` stores logs in `<data-dir>/logs`. Inside the data directory are `config.json`, `pgdata/` (PostgreSQL cluster), `server-data/` (`secret.key`, `assets/`, caches), `backups/`, `runtime/`, and `relay-identity.pem`. Squirmy never deletes or reinitializes `pgdata/`; check **Admin → Logs** (or **Download diagnostics**) if startup fails.
 
+Keep `pg.pass` with its matching `pgdata/` directory. If Squirmy cannot read the password for an existing cluster, it stops startup. Restore the original file or correct its permissions. Generating a new password file cannot change the password inside PostgreSQL.
+
 ## Backups and moving to or from Docker
 
 Open **Admin → Backups** to create, download, delete, and restore `.tar.gz` archives containing `metadata.json`, `db.dump` (`pg_dump --format=custom --no-owner --no-privileges`), `secret.key`, `assets/`, and `adapters.json` when managed providers are configured (derived caches and music files are excluded).
+
+Backups require an available database. Before stopping the server for a restore, Squirmy checks the archive checksum, requires a database dump and verifies the files against the backup metadata. If validation fails, use another backup or transfer the archive again.
 
 ::: warning Restoring replaces your current server state
 **Restore backup** is only available on the host machine and overwrites the embedded database, `secret.key`, and `assets/`. If database restoration fails, Squirmy leaves your existing database untouched; if swapping `secret.key` fails afterward, Squirmy stays stopped rather than running with a mismatched key.

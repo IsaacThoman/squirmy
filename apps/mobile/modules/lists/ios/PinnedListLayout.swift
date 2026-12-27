@@ -30,6 +30,14 @@ protocol PinnedListLayoutSource: AnyObject {
   /** The sections in the order the collection view has them now. */
   func layoutSections() -> [LayoutSection]
   func itemHeight(_ id: String, width: CGFloat) -> CGFloat
+  /** Already-measured exact height for `id` at `width`, or nil if not yet measured. */
+  func cachedItemHeight(_ id: String, width: CGFloat) -> CGFloat?
+  /** Fast O(1) height estimate for off-screen wrapping Accessibility rows (avoids CoreText). */
+  func estimatedItemHeight(_ id: String, width: CGFloat) -> CGFloat
+  /** True when wrapping text (Accessibility sizes) makes eager measurement across thousands of rows expensive. */
+  var usesEstimatedHeights: Bool { get }
+  /** Whether the list has already completed initial placement on `home`. */
+  var hasPlaced: Bool { get }
   func headerHeight(_ id: String, width: CGFloat) -> CGFloat
   /** The height of a section's React Native slot (`SectionSpec.slot`), as React Native laid it out at the list's width. */
   func slotHeight(_ name: String) -> CGFloat
@@ -46,6 +54,8 @@ protocol PinnedListLayoutSource: AnyObject {
 
 /** Invalidation for a scroll step: only the headings and the rows whose cut changes. */
 private final class ScrollInvalidationContext: UICollectionViewLayoutInvalidationContext {}
+/** Invalidation for lazy height refinement of estimated Accessibility rows without rebuilding the whole layout. */
+private final class RefinementInvalidationContext: UICollectionViewLayoutInvalidationContext {}
 
 /**
  * A one-column list whose section headings pin as Apple Music's queue's do. A heading pins to
@@ -69,6 +79,9 @@ final class PinnedListLayout: UICollectionViewLayout {
 
   private var sections: [LayoutSection] = []
   private var itemFrames: [[CGRect]] = []
+  /** Tracks which items still hold estimated Accessibility heights and need exact measurement on reveal. */
+  private var estimatedFlags: [[Bool]] = []
+  private var estimatedCount = 0
   private var headerFrames: [CGRect?] = []
   /** Where each section's slot is laid out, by slot name (in the content, the list's whole width). */
   private(set) var slotFrames: [String: CGRect] = [:]
@@ -80,6 +93,9 @@ final class PinnedListLayout: UICollectionViewLayout {
   private var needsFullLayout = true
   /** Where `home` is laid out; nil before the first layout. */
   private(set) var homeY: CGFloat?
+
+  /** Whether any off-screen items still carry estimated heights awaiting lazy refinement. */
+  var hasEstimatedItems: Bool { estimatedCount > 0 }
 
   override class var layoutAttributesClass: AnyClass { ListLayoutAttributes.self }
   override class var invalidationContextClass: AnyClass { UICollectionViewLayoutInvalidationContext.self }
@@ -99,11 +115,14 @@ final class PinnedListLayout: UICollectionViewLayout {
     width = bounds.width
     sections = source.layoutSections()
     itemFrames = []
+    estimatedFlags = []
+    estimatedCount = 0
     headerFrames = []
     sectionEnds = []
     headerIndex = [:]
     slotFrames = [:]
     homeY = nil
+    let useEstimates = source.usesEstimatedHeights
     var y: CGFloat = 0
     for (index, section) in sections.enumerated() {
       if let slot = section.spec.slot {
@@ -125,20 +144,147 @@ final class PinnedListLayout: UICollectionViewLayout {
       }
       var frames: [CGRect] = []
       frames.reserveCapacity(section.items.count)
+      var flags: [Bool] = useEstimates ? Array(repeating: false, count: section.items.count) : []
       let itemWidth = section.spec.reorder == true ? max(0, rowWidth - Self.handleMargin) : rowWidth
-      for item in section.items {
-        let height = source.itemHeight(item, width: itemWidth)
+      for (itemIdx, item) in section.items.enumerated() {
+        let height: CGFloat
+        if useEstimates {
+          if let exact = source.cachedItemHeight(item, width: itemWidth) {
+            height = exact
+          } else {
+            height = source.estimatedItemHeight(item, width: itemWidth)
+            flags[itemIdx] = true
+            estimatedCount += 1
+          }
+        } else {
+          height = source.itemHeight(item, width: itemWidth)
+        }
         if item == source.homeId { homeY = y }
         frames.append(CGRect(x: inset, y: y, width: itemWidth, height: height))
         y += height
       }
       itemFrames.append(frames)
+      if useEstimates { estimatedFlags.append(flags) }
       sectionEnds.append(y)
     }
     contentHeight = y + source.bottomPadding
     // The list can always scroll `home` to the top, however little comes after it.
     if let homeY { contentHeight = max(contentHeight, homeY + bounds.height) }
+    // Refine exact heights around the active viewport immediately so visible rows and `homeY`
+    // are exact before UIKit reads `collectionViewContentSize` or attributes.
+    if estimatedCount > 0, bounds.height > 0 {
+      let targetTop = !source.hasPlaced ? (homeY ?? bounds.minY) : bounds.minY
+      let window = CGRect(x: 0, y: targetTop - bounds.height, width: width, height: bounds.height * 3)
+      _ = refineFrames(in: window, anchorY: targetTop, source: source, viewportHeight: bounds.height)
+    }
     source.layoutDidPrepare()
+  }
+
+  /**
+   * Measures any still-estimated Accessibility items intersecting `rect`, shifts subsequent
+   * frames/headers/homeY by the exact delta, and returns how much content above `anchorY` shifted
+   * so the list can adjust `contentOffset.y` without a visual jump.
+   */
+  @discardableResult
+  func refineVisible(in rect: CGRect, anchorY: CGFloat) -> (offsetDelta: CGFloat, contentDelta: CGFloat) {
+    guard estimatedCount > 0, let collectionView, let source else { return (0, 0) }
+    let result = refineFrames(in: rect, anchorY: anchorY, source: source, viewportHeight: collectionView.bounds.height)
+    guard result.changed else { return (0, 0) }
+    let context = RefinementInvalidationContext()
+    context.contentSizeAdjustment = CGSize(width: 0, height: result.contentDelta)
+    context.contentOffsetAdjustment = CGPoint(x: 0, y: result.offsetDelta)
+    let headers = headerFrames.indices.filter { headerFrames[$0] != nil }.map { IndexPath(item: 0, section: $0) }
+    if !headers.isEmpty { context.invalidateSupplementaryElements(ofKind: Self.headerKind, at: headers) }
+    var visiblePaths = collectionView.indexPathsForVisibleItems
+    for (section, frames) in itemFrames.enumerated() where section >= result.firstChangedSection {
+      var idx = firstIndex(in: frames, reaching: rect.minY)
+      while idx < frames.count, frames[idx].minY < rect.maxY {
+        visiblePaths.append(IndexPath(item: idx, section: section))
+        idx += 1
+      }
+    }
+    if !visiblePaths.isEmpty { context.invalidateItems(at: Array(Set(visiblePaths))) }
+    invalidateLayout(with: context)
+    return (result.offsetDelta, result.contentDelta)
+  }
+
+  private func refineFrames(in rect: CGRect, anchorY: CGFloat, source: PinnedListLayoutSource, viewportHeight: CGFloat)
+    -> (changed: Bool, offsetDelta: CGFloat, contentDelta: CGFloat, firstChangedSection: Int) {
+    guard estimatedCount > 0, estimatedFlags.count == itemFrames.count else { return (false, 0, 0, sections.count) }
+    var firstChangedSection = sections.count
+    var cumulativeDelta: CGFloat = 0
+    var aboveDelta: CGFloat = 0
+    let oldContentHeight = contentHeight
+    let homeId = source.homeId
+    for section in 0..<sections.count {
+      if cumulativeDelta != 0 {
+        if let slot = sections[section].spec.slot, var frame = slotFrames[slot] {
+          frame.origin.y += cumulativeDelta
+          slotFrames[slot] = frame
+        }
+        if var header = headerFrames[section] {
+          header.origin.y += cumulativeDelta
+          headerFrames[section] = header
+          if sections[section].spec.header == homeId { homeY = header.minY }
+        }
+      }
+      var frames = itemFrames[section]
+      guard !frames.isEmpty else {
+        sectionEnds[section] += cumulativeDelta
+        continue
+      }
+      var flags = estimatedFlags[section]
+      let items = sections[section].items
+      // Check whether this section overlaps `rect` (accounting for prior cumulative shift).
+      let shiftedMinY = frames[0].minY + cumulativeDelta
+      let shiftedMaxY = frames[frames.count - 1].maxY + cumulativeDelta
+      let overlaps = shiftedMaxY > rect.minY && shiftedMinY < rect.maxY
+      if !overlaps {
+        if cumulativeDelta != 0 {
+          for i in 0..<frames.count {
+            frames[i].origin.y += cumulativeDelta
+            if items[i] == homeId { homeY = frames[i].minY }
+          }
+          itemFrames[section] = frames
+        }
+        sectionEnds[section] += cumulativeDelta
+        continue
+      }
+      let startIdx = cumulativeDelta != 0 ? 0 : firstIndex(in: frames, reaching: rect.minY)
+      var sectionChanged = false
+      for i in startIdx..<frames.count {
+        let oldMaxY = frames[i].maxY
+        if cumulativeDelta != 0 {
+          frames[i].origin.y += cumulativeDelta
+        }
+        if items[i] == homeId { homeY = frames[i].minY }
+        let inWindow = frames[i].maxY > rect.minY && frames[i].minY < rect.maxY
+        if inWindow && flags[i] {
+          flags[i] = false
+          estimatedCount -= 1
+          let exact = source.itemHeight(items[i], width: frames[i].width)
+          let delta = exact - frames[i].height
+          if abs(delta) > 0.01 {
+            frames[i].size.height = exact
+            cumulativeDelta += delta
+            if oldMaxY <= anchorY { aboveDelta += delta }
+            if firstChangedSection == sections.count { firstChangedSection = section }
+            sectionChanged = true
+          }
+        } else if !inWindow && cumulativeDelta == 0 && frames[i].minY >= rect.maxY {
+          break
+        }
+      }
+      itemFrames[section] = frames
+      estimatedFlags[section] = flags
+      sectionEnds[section] += cumulativeDelta
+      if sectionChanged && firstChangedSection > section { firstChangedSection = section }
+    }
+    guard firstChangedSection < sections.count else { return (false, 0, 0, sections.count) }
+    var nextContentHeight = (sectionEnds.last ?? 0) + source.bottomPadding
+    if let homeY { nextContentHeight = max(nextContentHeight, homeY + viewportHeight) }
+    contentHeight = nextContentHeight
+    return (true, aboveDelta, contentHeight - oldContentHeight, firstChangedSection)
   }
 
   override var collectionViewContentSize: CGSize {
@@ -417,7 +563,8 @@ final class PinnedListLayout: UICollectionViewLayout {
   }
 
   override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
-    if !(context is ScrollInvalidationContext) || context.invalidateEverything || context.invalidateDataSourceCounts {
+    if !(context is ScrollInvalidationContext) && !(context is RefinementInvalidationContext)
+      || context.invalidateEverything || context.invalidateDataSourceCounts {
       needsFullLayout = true
     }
     super.invalidateLayout(with: context)

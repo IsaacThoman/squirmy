@@ -3,11 +3,12 @@ import { ApiError } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { DeleteAccountRequest, User } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useContext } from 'react'
 import { forgetPersistedCache, resumePersisting } from '@/api/persist'
 import { useApi } from '@/api/services'
 import { loadFailure } from '@/components/ui/load-failure'
 import type { DeleteAccountProps } from '@/components/settings/DeleteAccountDialog'
-import { useExternalActions, useIsExternal } from './external-context'
+import { ExternalSessionContext } from './external-context'
 import { setSignedInUser, setSigningOut, setSignOutPending } from './session'
 
 /**
@@ -22,8 +23,7 @@ export function useLogout(): () => void {
   const api = useApi()
   const desktop = useDesktop()
   const queryClient = useQueryClient()
-  const external = useIsExternal()
-  const { disconnect } = useExternalActions()
+  const external = useContext(ExternalSessionContext)
   const { mutate } = useMutation({
     mutationFn: async () => {
       setSigningOut(true)
@@ -48,8 +48,8 @@ export function useLogout(): () => void {
     onError: () => setSigningOut(false),
   })
   return () => {
-    if (external) {
-      void disconnect()
+    if (external?.session) {
+      void external.disconnect()
       return
     }
     mutate()

@@ -16,7 +16,7 @@ import { heldFiles, holdsCollection, saversOf } from '../catalog/availability.js
 import { lockCatalog } from '../library/cleanup.js'
 import { acoustid, musicbrainz } from '../metadata/index.js'
 import type { MbRelease, MbReleaseSummary } from '../metadata/musicbrainz.js'
-import { applyMatch, type ApplyResult } from './apply.js'
+import { applyMatch, enqueueEnrichment, type ApplyResult } from './apply.js'
 import { majority, taggedAlbumArtist } from './local.js'
 import { dateOrder, evaluate, preferredFormat, rank, textSimilarity, toCandidate, type Evaluation, type FileEvidence, type GroupEvidence } from './score.js'
 
@@ -468,7 +468,7 @@ async function matchRound(rootId: string, groupKey: string): Promise<string[] | 
       const score = unit.best?.evaluation.score ?? 0
       const plausible = unit.best && isPlausible(unit.best.evaluation)
       if (unit.best && plausible && score >= settings.matchAutoAcceptScore) {
-        applied.push(await applyMatch(tx, { ...unit.best, fileIds, locked: false, attachExtras: unit.attachExtras }))
+        applied.push(await applyMatch(tx, { ...unit.best, fileIds, locked: false, attachExtras: unit.attachExtras, deferEnrichment: true }))
       } else if (plausible && units.length === 1 && !unit.files.every((file) => file.cached)) {
         // A review belongs to a whole group, so loose tracks sharing a folder get none. A
         // group of provider deliveries gets none either: acquisition places what was asked
@@ -482,6 +482,7 @@ async function matchRound(rootId: string, groupKey: string): Promise<string[] | 
     }
     if (!reviewOpened) await closeReview(tx, rootId, groupKey, 'resolved', null)
   })
+  await enqueueEnrichment(applied)
   await announce(applied.flatMap((result) => result.albumIds), applied.flatMap((result) => result.artistIds))
   await publishProgress(rootId)
   return files.map((file) => file.id)

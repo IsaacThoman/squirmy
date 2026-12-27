@@ -23,8 +23,9 @@ export function SaveHeart({ id, liked, onToggle, title, className, ...props }: S
   const { saved, label } = librarySave({ liked })
   const failure = useLibraryFailure(id === undefined ? undefined : `save:${id}`)
   const named = title ? (saved ? `Remove ${title} from library` : `Save ${title} to library`) : label
+  const heartClass = saved ? (className ? cn('text-primary hover:text-primary', className) : 'text-primary hover:text-primary') : className
   return (
-    <IconButton label={named} onClick={onToggle} failure={failure} className={cn(saved && 'text-primary hover:text-primary', className)} {...props}>
+    <IconButton label={named} onClick={onToggle} failure={id === undefined ? undefined : failure} className={heartClass} {...props}>
       <Heart fill={saved ? 'currentColor' : 'none'} />
     </IconButton>
   )

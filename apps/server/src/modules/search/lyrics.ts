@@ -15,6 +15,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { recordingHeld } from '../catalog/availability.js'
 import { recordingIsMember } from '../catalog/library.js'
+import { uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { searchFacetConditions } from './facets.js'
 import { searchIndexValidity } from './indexes.js'
@@ -135,28 +136,66 @@ async function queryWords(query: string): Promise<QueryWord[]> {
 }
 
 type Candidate = { id: string; density: number; positions: Record<string, number[]> | null }
+type CandidateOptions = Pick<LyricOptions, 'scope' | 'facets'> & {
+  mode?: 'phrase' | 'terms'
+  limit?: number
+  excludeIds?: readonly string[]
+}
 
 /**
- * The lyrics holding every word of `query` (the GIN index), at most `candidateLimit`:
- * exact phrases first, then by cover density. Each comes with the places of the query's
- * lexemes in it, which `phraseMatch` reads.
+ * The lyrics matching `query` through the GIN index (`lyrics_search`), at most `limit`:
+ * - `'phrase'` (default, Phase 1): exact phrases (`phraseto_tsquery`) capped before scoring,
+ *   so common multi-word queries do not detoast and rank tens of thousands of scattered matches.
+ * - `'terms'` (Phase 2 fallback): lyrics holding every word (`plainto_tsquery`), excluding
+ *   Phase 1 ids, ordered by cover density.
+ * Each comes with the places of the query's lexemes in it, which `phraseMatch` reads.
  */
-export function lyricCandidates(userId: string, query: string, { scope, facets }: Pick<LyricOptions, 'scope' | 'facets'>) {
+export function lyricCandidates(userId: string, query: string, options: CandidateOptions) {
+  const { scope, facets, mode = 'phrase', limit = candidateLimit, excludeIds = [] } = options
   const terms = sql`plainto_tsquery('simple', ${query})`
   const eligible = scope === 'server' ? recordingHeld('t.id') : recordingIsMember('t.id', userId)
+  if (mode === 'phrase') {
+    // Drive from `lyrics` through a lateral PK lookup so a `limit` cannot tempt Postgres into
+    // a Merge Join over `lyrics_pkey`, `recordings_pkey` and `media_files_recording`.
+    return sql`
+      with exact as materialized (
+        select t.id, l.search_vector as document
+        from lyrics l
+        cross join lateral (
+          select t.id from recordings t
+          where t.id = l.recording_id and t.merged_into_id is null
+            and ${eligible}
+            and ${searchFacetConditions('track', 't', userId, facets)}
+          limit 1
+        ) t
+        where not l.instrumental and l.search_vector @@ phraseto_tsquery('simple', ${query})
+        limit ${limit}
+      ),
+      query_lexemes as materialized (
+        select q.lexeme from unnest(to_tsvector('simple', ${query})) q
+      )
+      select c.id, ts_rank_cd(c.document, ${terms}) as density,
+        (select jsonb_object_agg(u.lexeme, u.positions) from unnest(c.document) u
+          where u.lexeme in (select lexeme from query_lexemes)) as positions
+      from exact c
+      order by density desc, c.id`
+  }
+  const exclude = excludeIds.length > 0 ? sql`and t.id <> all(${uuidArray(excludeIds)})` : sql``
   return sql`
     with candidates as materialized (
       select t.id, l.search_vector as document
       from lyrics l join recordings t on t.id = l.recording_id
-      where not l.instrumental and t.merged_into_id is null and l.search_vector @@ ${terms} and ${eligible}
+      where not l.instrumental and t.merged_into_id is null
+        and l.search_vector @@ ${terms}
+        ${exclude}
+        and ${eligible}
         and ${searchFacetConditions('track', 't', userId, facets)}
     ),
     top as materialized (
-      select c.id, c.document, ts_rank_cd(c.document, ${terms}) as density,
-        c.document @@ phraseto_tsquery('simple', ${query}) as exact_phrase
+      select c.id, c.document, ts_rank_cd(c.document, ${terms}) as density
       from candidates c
-      order by exact_phrase desc, density desc, c.id
-      limit ${candidateLimit}
+      order by density desc, c.id
+      limit ${limit}
     ),
     query_lexemes as materialized (
       select q.lexeme from unnest(to_tsvector('simple', ${query})) q
@@ -165,7 +204,37 @@ export function lyricCandidates(userId: string, query: string, { scope, facets }
       (select jsonb_object_agg(u.lexeme, u.positions) from unnest(c.document) u
         where u.lexeme in (select lexeme from query_lexemes)) as positions
     from top c
-    order by c.exact_phrase desc, c.density desc, c.id`
+    order by c.density desc, c.id`
+}
+
+function scoreCandidates(words: readonly QueryWord[], rows: readonly Candidate[]): LyricMatch[] {
+  const scored = rows.map(({ id, density, positions }) => ({ id, density, ...phraseMatch(words, positions ?? {}) }))
+  scored.sort((a, b) => b.strength - a.strength || b.weight - a.weight || b.density - a.density || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return scored.map(({ density: _density, ...match }) => match)
+}
+
+async function resolveLyricMatches(
+  userId: string,
+  query: string,
+  words: readonly QueryWord[],
+  exact: readonly Candidate[],
+  options: LyricOptions,
+): Promise<LyricMatch[]> {
+  const exactMatches = scoreCandidates(words, exact)
+  const needed = Math.min(candidateLimit, options.offset + options.limit)
+  // Exact phrases strictly outrank non-phrases; a single-word query has identical phrase and
+  // term queries, so Phase 1 already returned every candidate up to candidateLimit.
+  if (words.length <= 1 || exactMatches.length >= needed || exactMatches.length >= candidateLimit) {
+    return exactMatches.slice(options.offset, options.offset + options.limit)
+  }
+  const fallback = await db.execute<Candidate>(lyricCandidates(userId, query, {
+    scope: options.scope,
+    facets: options.facets,
+    mode: 'terms',
+    limit: candidateLimit - exact.length,
+    excludeIds: exact.map((row) => row.id),
+  }))
+  return [...exactMatches, ...scoreCandidates(words, fallback)].slice(options.offset, options.offset + options.limit)
 }
 
 /**
@@ -174,14 +243,12 @@ export function lyricCandidates(userId: string, query: string, { scope, facets }
  */
 export async function lyricMatches(userId: string, query: string, options: LyricOptions): Promise<LyricMatch[]> {
   if (!(await searchIndexValidity(['lyrics_search'])).get('lyrics_search')) return []
-  const [words, rows] = await Promise.all([queryWords(query), db.execute<Candidate>(lyricCandidates(userId, query, options))])
-  return ranked(words, rows, options)
-}
-
-function ranked(words: readonly QueryWord[], rows: readonly Candidate[], options: Pick<LyricOptions, 'limit' | 'offset'>): LyricMatch[] {
-  const scored = rows.map(({ id, density, positions }) => ({ id, density, ...phraseMatch(words, positions ?? {}) }))
-  scored.sort((a, b) => b.strength - a.strength || b.weight - a.weight || b.density - a.density || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  return scored.slice(options.offset, options.offset + options.limit).map(({ density: _density, ...match }) => match)
+  const [words, exact] = await Promise.all([
+    queryWords(query),
+    db.execute<Candidate>(lyricCandidates(userId, query, { scope: options.scope, facets: options.facets, mode: 'phrase', limit: candidateLimit })),
+  ])
+  if (words.length === 0) return []
+  return resolveLyricMatches(userId, query, words, exact, options)
 }
 
 /**
@@ -192,9 +259,10 @@ function ranked(words: readonly QueryWord[], rows: readonly Candidate[], options
 export async function lyricSongs(userId: string, query: string, options: Omit<LyricOptions, 'offset'>): Promise<Map<string, number>> {
   if (!mayReachLyricTier(query) || !(await searchIndexValidity(['lyrics_search'])).get('lyrics_search')) return new Map()
   const words = await queryWords(query)
-  if (words.reduce((sum, word) => sum + word.weight, 0) < lyricTiers.moderate.weight) return new Map()
-  const rows = await db.execute<Candidate>(lyricCandidates(userId, query, options))
-  return new Map(ranked(words, rows, { ...options, offset: 0 }).filter((match) => lyricTier(match)).map(({ id, strength }) => [id, strength]))
+  if (words.length < lyricTiers.moderate.words || words.reduce((sum, word) => sum + word.weight, 0) < lyricTiers.moderate.weight) return new Map()
+  const exact = await db.execute<Candidate>(lyricCandidates(userId, query, { scope: options.scope, facets: options.facets, mode: 'phrase', limit: candidateLimit }))
+  const matches = await resolveLyricMatches(userId, query, words, exact, { ...options, offset: 0 })
+  return new Map(matches.filter((match) => lyricTier(match)).map(({ id, strength }) => [id, strength]))
 }
 
 /** Timestamps some lyrics keep inside their plain text: "[01:49.93]", "<00:12.40>". */

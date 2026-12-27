@@ -781,3 +781,34 @@ export function findPresetDefinition(slug: string, genreDisplayName?: string): M
   }
   return null
 }
+
+/**
+ * Deduplicates `scope: 'library'` + `scope: 'server'` sources sharing the same `focus` when the
+ * listener's library already includes server music (`collectionCounts(userId)` is true), merging
+ * their weights so presets like Deep Cuts and Unheard Library do not run the same query twice.
+ */
+export function deduplicateMixSources(sources: readonly MixSource[], includesServer: boolean): MixSource[] {
+  if (!includesServer || sources.length < 2) return [...sources]
+  const result: MixSource[] = []
+  const byFocus = new Map<string, number>()
+  for (const source of sources) {
+    if (source.kind !== 'library') {
+      result.push(source)
+      continue
+    }
+    const existingIdx = byFocus.get(source.focus)
+    if (existingIdx !== undefined) {
+      const existing = result[existingIdx] as Extract<MixSource, { kind: 'library' }>
+      result[existingIdx] = {
+        ...existing,
+        // Keep `scope: 'library'` when either source asked for it (it is a superset of `server`).
+        scope: existing.scope === 'library' || source.scope === 'library' ? 'library' : 'server',
+        weight: existing.weight + source.weight,
+      }
+      continue
+    }
+    byFocus.set(source.focus, result.length)
+    result.push(source)
+  }
+  return result
+}

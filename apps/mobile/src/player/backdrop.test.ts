@@ -203,4 +203,22 @@ describe('coverBackdrop', () => {
     const scheme = schemeFromSeed('#C0392B', true, 'content');
     expect(coverBackdrop({ thumbhash: stripedCover() }, scheme, true, { glows: false }).glow).toBeNull();
   });
+
+  it('reuses cached gradients across glow modes and shares dark art/full backdrops', () => {
+    const thumbhash = stripedCover();
+    const light = schemeFromSeed('#C0392B', false, 'content');
+    const lightFull = coverBackdrop({ thumbhash }, light, false, { glows: true });
+    const lightArt = coverBackdrop({ thumbhash }, light, false, { glows: 'art' });
+    const lightFlat = coverBackdrop({ thumbhash }, light, false, { glows: false });
+    expect(lightArt.colors).toBe(lightFull.colors);
+    expect(lightFlat.colors).toBe(lightFull.colors);
+    expect(lightFlat.glow).toBeNull();
+    expect(lightFull.glow!.bottom).toBe(lightGlowBand.bottom);
+    expect(lightArt.glow!.bottom).toBe(glowBand.bottom);
+
+    const dark = schemeFromSeed('#C0392B', true, 'content');
+    const darkFull = coverBackdrop({ thumbhash }, dark, true, { glows: true });
+    const darkArt = coverBackdrop({ thumbhash }, dark, true, { glows: 'art' });
+    expect(darkArt).toBe(darkFull);
+  });
 });

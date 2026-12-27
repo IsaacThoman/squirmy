@@ -17,7 +17,9 @@ vi.mock('../data/cache', () => ({
   cacheMaxAgeMs: 60000, stopRestoring() {}, restoreCache() {}, restorePages() {}, saveCache: () => ({ stop() {} }),
 }));
 vi.mock('@squirmy/client-core', async original => ({
-  ...await original<typeof import('@squirmy/client-core')>(), createApiClient: () => ({ auth: { login } }),
+  ...await original<typeof import('@squirmy/client-core')>(),
+  createApiClient: () => ({ auth: { login } }),
+  createUnvalidatedApiClient: () => ({ auth: { login } }),
 }));
 vi.mock('@tanstack/react-query', async original => {
   const query = await original<typeof import('@tanstack/react-query')>();

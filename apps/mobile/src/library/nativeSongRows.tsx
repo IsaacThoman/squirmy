@@ -33,7 +33,7 @@ type MenuRequest = { request: number; item: string; menu: 'row' | 'links' };
 type Selector = (id: string) => void;
 type Ranges = Readonly<Record<string, readonly [number, number]>>;
 /** A section's rows and their ids; its props (`songs`, which pages make anew on every render) are read from `songsOf` when an event comes. */
-type SectionRows = { id: string; listSection: string; noSwipes: boolean; rows: readonly SongRowItem[]; ids: readonly string[] };
+type SectionRows = { id: string; listSection: string; noSwipes: boolean; rows: readonly SongRowItem[]; ids: readonly string[]; appendedFrom: number };
 
 /**
  * Song rows for a native list (`modules/lists`, `song` rows): their ids by section, what the rows
@@ -100,11 +100,43 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   const built = useRef(new Map<string, { row: SongRowItem; key: string; item: ListItem }>());
 
   const songsById = useRef(new Map<string, SongListProps>());
-  songsById.current = new Map(sections.map(section => [section.id, section.songs]));
-  const songsOf = useCallback((section: SectionRows): SongListProps | undefined => songsById.current.get(section.id), []);
+  songsById.current.clear();
+  for (const section of sections) songsById.current.set(section.id, section.songs);
+  const songsOf = useCallback((sectionId: string): SongListProps | undefined => songsById.current.get(sectionId), []);
+  const byIdState = useRef<{ shaped: readonly SectionRows[]; map: Map<string, { sectionId: string; row: SongRowItem }> }>({
+    shaped: [], map: new Map(),
+  });
   const byId = useMemo(() => {
-    const map = new Map<string, { section: SectionRows; row: SongRowItem }>();
-    for (const section of shaped) section.rows.forEach((row, index) => map.set(section.ids[index]!, { section, row }));
+    const prev = byIdState.current;
+    const map = prev.map;
+    // Incremental append fast path: when pagination only appended rows to the same sections,
+    // insert only the newly added rows instead of rebuilding the entire 10k-entry Map.
+    const incremental = prev.shaped.length === shaped.length && shaped.every((section, index) => {
+      const before = prev.shaped[index]!;
+      return section.id === before.id && (
+        section.rows === before.rows
+        || (section.appendedFrom === before.rows.length && section.rows.length >= before.rows.length)
+      );
+    });
+    if (incremental) {
+      for (let s = 0; s < shaped.length; s++) {
+        const section = shaped[s]!;
+        const before = prev.shaped[s]!;
+        if (section.rows === before.rows) continue;
+        for (let i = before.rows.length; i < section.rows.length; i++) {
+          map.set(section.ids[i]!, { sectionId: section.id, row: section.rows[i]! });
+        }
+      }
+      prev.shaped = shaped;
+      return map;
+    }
+    map.clear();
+    for (const section of shaped) {
+      for (let index = 0; index < section.rows.length; index++) {
+        map.set(section.ids[index]!, { sectionId: section.id, row: section.rows[index]! });
+      }
+    }
+    prev.shaped = shaped;
     return map;
   }, [shaped]);
 
@@ -159,16 +191,16 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   latest.current = { byId, sections: shaped, playback, run, availability, likes, onEndReached, session };
 
   /** The options a row's actions run with: its playlist, album and artist, and whether it continues from here. */
-  const optionsOf = useCallback((section: SectionRows, row: SongRowItem, playable: boolean): TrackActionOptions => {
+  const optionsOf = useCallback((sectionId: string, row: SongRowItem, playable: boolean): TrackActionOptions => {
     const elsewhere = latest.current.session.trackId === row.track.id && isOtherContext(row.context, latest.current.session.context);
     return {
-      playlist: row.playlist && { ...row.playlist, onRemove: (itemId: string) => songsOf(section)?.playlist?.onRemove(itemId) },
+      playlist: row.playlist && { ...row.playlist, onRemove: (itemId: string) => songsOf(sectionId)?.playlist?.onRemove(itemId) },
       album: row.album, artist: row.artist, continueHere: elsewhere && playable,
     };
   }, [songsOf]);
 
-  const continueFrom = useCallback((section: SectionRows, index: number) => {
-    const songs = songsOf(section);
+  const continueFrom = useCallback((sectionId: string, index: number) => {
+    const songs = songsOf(sectionId);
     if (!songs) return;
     if (songs.onContinue) songs.onContinue(index);
     else if (songs.context) latest.current.playback.continueFrom(songs.tracks, index, songs.context);
@@ -178,18 +210,18 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   const perform = useCallback((id: string, action: TrackAction) => {
     const found = latest.current.byId.get(id);
     if (!found) return;
-    const { section, row } = found;
-    if (action.id === 'continue') return continueFrom(section, row.index);
+    const { sectionId, row } = found;
+    if (action.id === 'continue') return continueFrom(sectionId, row.index);
     const playable = !row.forceUnavailable && latest.current.availability.canPlay(row.track);
-    latest.current.run(row.track, action, optionsOf(section, row, playable));
+    latest.current.run(row.track, action, optionsOf(sectionId, row, playable));
   }, [continueFrom, optionsOf]);
 
   const onAction = useCallback((event: ListAction): boolean => {
     const found = latest.current.byId.get(event.item);
     if (!found) return songRowOfId(event.item) !== null;
-    const { section, row } = found;
+    const { sectionId, row } = found;
     const { track } = row;
-    const songs = songsOf(section);
+    const songs = songsOf(sectionId);
     if (!songs) return true;
     switch (event.type) {
       case 'play': {
@@ -208,7 +240,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
         return true;
       }
       case 'continue':
-        continueFrom(section, row.index);
+        continueFrom(sectionId, row.index);
         return true;
       case 'swipe':
         if (event.id === songSwipes.remove.id) {
@@ -257,12 +289,12 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
     if (!gone.length) return;
     for (const request of gone) void Lists?.provideMenu(request.request, '[]');
     setRequests(current => current.filter(request => !gone.includes(request)));
-  }, [byId, requests]);
+  }, [byId, requests, shaped]);
 
   const menus = requests.map(request => {
     const found = byId.get(request.item);
     return found && <SongRowMenu key={request.request} request={request} row={found.row}
-      options={playable => optionsOf(found.section, found.row, playable)}
+      options={playable => optionsOf(found.sectionId, found.row, playable)}
       perform={action => perform(request.item, action)} onAnswer={answer} />;
   });
 
@@ -272,7 +304,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
     [session.trackId, shaped]);
   const rowOf = useCallback((id: string) => {
     const found = latest.current.byId.get(id);
-    return found && { row: found.row, songs: songsOf(found.section) };
+    return found && { row: found.row, songs: songsOf(found.sectionId) };
   }, [songsOf]);
   return { ids, items, onAction, onMenuRequest, onVisibleRange, menus, rowOf, playingHere };
 }
@@ -288,7 +320,7 @@ function useSectionRows(sections: readonly NativeSongSection[], listSection: (id
     const known = cache.current.get(id);
     const noSwipes = Boolean(songs.noSwipes);
     if (known && known.inputs.length === inputs.length && known.inputs.every((value, index) => value === inputs[index])) {
-      return { id, listSection: listSection(id), noSwipes, rows: known.rows, ids: known.ids };
+      return { id, listSection: listSection(id), noSwipes, rows: known.rows, ids: known.ids, appendedFrom: known.rows.length };
     }
     // A page added at the end (the same songs, and more after them) builds only the new rows.
     const from = !songs.only && known && grewByPage(known.inputs, inputs) ? known.rows.length : 0;
@@ -301,7 +333,7 @@ function useSectionRows(sections: readonly NativeSongSection[], listSection: (id
     const rows = from ? known!.rows.concat(added) : added;
     const ids = from ? known!.ids.concat(addedIds) : addedIds;
     cache.current.set(id, { inputs, rows, ids });
-    return { id, listSection: listSection(id), noSwipes, rows, ids };
+    return { id, listSection: listSection(id), noSwipes, rows, ids, appendedFrom: from };
   });
   for (const id of cache.current.keys()) if (!sections.some(section => section.id === id)) cache.current.delete(id);
   // The same array while every section is the same, so what is built from it is kept.

@@ -4,7 +4,7 @@ import type {
   AcquireQuery, AcquireResponse, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 import {
-  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, albumSnapshot, checkIntervalMs, collectionDownload, collectionMark, concurrency, dueFetches,
+  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, albumSnapshot, checkIntervalMs, collectionDownload, collectionMark, concurrency, deepEqual, dueFetches,
   extensionFor, fetchGapMs, fetchPauseMs, isCodecStale, markKey, nextToStart, playlistSnapshot, reconcile, sizeMatches, songsId, trackDownload, unreferenced, waitReason,
   withTrack, type AcquireOutcome, type CollectionDownload, type CollectionKind, type CollectionRow, type DownloadMark, type DownloadRow,
   type NetworkKind, type TrackDownload, type WaitReason,
@@ -118,6 +118,8 @@ export type DownloadsSummary = {
 const progressIntervalMs = 250;
 const checkConcurrency = 2;
 const summaryBatch = 500;
+/** Flush buffered metadata-only file checks after this many rows (one SQLite transaction per batch). */
+const metaCheckFlushBatch = 5000;
 const farFuture = '2100-01-01T00:00:00.000Z';
 const artSuffix = '.webp';
 /** Max files deleted synchronously in one turn before yielding between chunks. */
@@ -530,7 +532,7 @@ export class DownloadManager {
   keepLyrics(trackId: string, lyrics: Lyrics | null): void {
     if (this.afterLoad(() => this.keepLyrics(trackId, lyrics))) return;
     const row = this.rows.get(trackId);
-    if (!row?.file || JSON.stringify(row.lyrics) === JSON.stringify(lyrics)) return;
+    if (!row?.file || deepEqual(row.lyrics, lyrics)) return;
     this.put([{ ...row, lyrics }]);
   }
 
@@ -562,6 +564,10 @@ export class DownloadManager {
    */
   addCollection(meta: CollectionMeta, tracks: readonly TrackSummary[]): void {
     if (!this.canDownload || this.afterLoad(() => this.addCollection(meta, tracks))) return;
+    this.applyCollection(meta, tracks, true);
+  }
+
+  private applyCollection(meta: CollectionMeta, tracks: readonly TrackSummary[], settle: boolean): void {
     const { canFetch } = this.ports.options;
     const wanted = tracks.filter(track => track.availability === 'server' || this.isDownloaded(track.id)
       || track.availability === 'remote' || (canFetch && track.availability === 'on_demand'));
@@ -574,8 +580,10 @@ export class DownloadManager {
     this.ensureRows([...new Map(wanted.map(track => [track.id, track])).values()]);
     this.putCollection(row);
     void this.fetchCollectionArt(row);
-    this.dropUnreferenced();
-    this.pump();
+    if (settle) {
+      this.dropUnreferenced();
+      this.pump();
+    }
   }
 
   /** Downloads one track on its own. */
@@ -679,8 +687,16 @@ export class DownloadManager {
     await this.ready;
     if (!this.online || this.disposed || !this.loaded) return;
     this.syncing ??= (async () => {
-      for (const collection of [...this.collections.values()]) {
-        if (collection.kind !== 'songs') await this.syncCollection(collection);
+      let syncedCollections = false;
+      try {
+        for (const collection of [...this.collections.values()]) {
+          if (collection.kind !== 'songs') {
+            syncedCollections = true;
+            await this.syncCollection(collection, false);
+          }
+        }
+      } finally {
+        if (syncedCollections && !this.disposed) this.dropUnreferenced();
       }
       await this.checkSongs();
       await this.checkDueFiles();
@@ -713,10 +729,18 @@ export class DownloadManager {
   async syncKinds(kinds: readonly CollectionKind[]): Promise<void> {
     await this.ready;
     if (!this.online || this.disposed) return;
-    for (const collection of [...this.collections.values()]) {
-      if (kinds.includes(collection.kind) && collection.kind !== 'songs') await this.syncCollection(collection);
+    let syncedCollections = false;
+    try {
+      for (const collection of [...this.collections.values()]) {
+        if (kinds.includes(collection.kind) && collection.kind !== 'songs') {
+          syncedCollections = true;
+          await this.syncCollection(collection, false);
+        }
+      }
+    } finally {
+      if (syncedCollections && !this.disposed) this.dropUnreferenced();
+      this.pump();
     }
-    this.pump();
   }
 
   // Internals
@@ -788,7 +812,11 @@ export class DownloadManager {
   }
 
   private putCollection(row: CollectionRow): void {
+    const previous = this.collections.get(row.id);
     this.collections.set(row.id, row);
+    // Syncing an unchanged collection only advances `syncedAt`, which no visible summary, mark or
+    // offline view depends on, so skip both the redundant SQLite write and subscriber fan-out.
+    if (previous && sameCollectionContent(previous, row)) return;
     this.ports.index.putCollection(row);
     this.changed();
   }
@@ -1244,7 +1272,7 @@ export class DownloadManager {
     if (current && !this.disposed && names.join() !== current.art.join()) this.putCollection({ ...current, art: names });
   }
 
-  private async syncCollection(collection: CollectionRow): Promise<void> {
+  private async syncCollection(collection: CollectionRow, settle = true): Promise<void> {
     const { kind, id } = collection;
     if (kind === 'songs' || this.disposed || !this.online || !this.collections.has(id)) return;
     const latest = () => this.disposed ? undefined : this.collections.get(id);
@@ -1263,7 +1291,7 @@ export class DownloadManager {
     const meta: Partial<CollectionRow> = album
       ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: albumSnapshot(album) }
       : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: playlistSnapshot(playlist) } : {};
-    this.addCollection({ ...current, ...meta }, at === this.blockRevision ? tracks : tracks.map(track => this.keepBlock(track, at)));
+    this.applyCollection({ ...current, ...meta }, at === this.blockRevision ? tracks : tracks.map(track => this.keepBlock(track, at)), settle);
   }
 
   /** Flags songs downloaded on their own that the server no longer has. */
@@ -1327,6 +1355,23 @@ export class DownloadManager {
     const codecs = this.ports.codecs?.();
     const due = [...this.rows.values()].filter(row => row.file && row.state === 'done' && !row.gone
       && (row.checkedAt === null || row.checkedAt === 0 || this.now - row.checkedAt >= checkIntervalMs || isCodecStale(row.descriptor, codecs)));
+    // Buffer metadata-only checkedAt/descriptor refreshes so 3,000 unchanged checks persist in
+    // one batched SQLite transaction without bumping stateVersion or recomputing collection marks.
+    const pendingMeta = new Map<string, DownloadRow>();
+    const flushMeta = () => {
+      if (!pendingMeta.size) return;
+      if (this.disposed) {
+        pendingMeta.clear();
+        return;
+      }
+      const toWrite: DownloadRow[] = [];
+      for (const [id, expected] of pendingMeta) {
+        // Only write rows that were not deleted or overwritten by a newer full put() meanwhile.
+        if (this.rows.get(id) === expected) toWrite.push(expected);
+      }
+      pendingMeta.clear();
+      if (toWrite.length) this.ports.index.putDownloads(toWrite);
+    };
     const check = async (row: DownloadRow) => {
       let descriptor: PlaybackDescriptor;
       try {
@@ -1342,15 +1387,32 @@ export class DownloadManager {
       if (!current || current.state !== 'done') return;
       const replaced = descriptor.fileId !== current.descriptor?.fileId || descriptor.profile !== current.descriptor?.profile;
       const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
-      this.put([replaced
-        ? { ...current, state: 'queued', attempts: 0, retryAt: null, checkedAt: this.now }
-        : { ...current, descriptor: kept, checkedAt: this.now }]);
+      if (replaced) {
+        pendingMeta.delete(current.trackId);
+        this.put([{ ...current, state: 'queued', attempts: 0, retryAt: null, checkedAt: this.now }]);
+        return;
+      }
+      const next: DownloadRow = { ...current, descriptor: kept, checkedAt: this.now };
+      this.rows.set(current.trackId, next);
+      pendingMeta.set(current.trackId, next);
+      if (pendingMeta.size >= metaCheckFlushBatch) flushMeta();
     };
-    for (let start = 0; start < due.length; start += checkConcurrency) {
-      if (!this.online || this.disposed) return;
-      await Promise.all(due.slice(start, start + checkConcurrency).map(check));
+    try {
+      for (let start = 0; start < due.length; start += checkConcurrency) {
+        if (!this.online || this.disposed) return;
+        await Promise.all(due.slice(start, start + checkConcurrency).map(check));
+      }
+    } finally {
+      flushMeta();
     }
   }
+}
+
+function sameCollectionContent(a: CollectionRow, b: CollectionRow): boolean {
+  return a.id === b.id && a.kind === b.kind && a.title === b.title && a.subtitle === b.subtitle
+    && a.gone === b.gone && a.addedAt === b.addedAt
+    && deepEqual(a.trackIds, b.trackIds) && deepEqual(a.art, b.art)
+    && deepEqual(a.artworks, b.artworks) && deepEqual(a.album, b.album) && deepEqual(a.playlist, b.playlist);
 }
 
 function fileBytes(row: DownloadRow | undefined): number {

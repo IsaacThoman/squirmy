@@ -1,5 +1,6 @@
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { EntityChange } from '@squirmy/contracts'
+import { QueryObserver } from '@tanstack/react-query'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
@@ -80,5 +81,93 @@ describe('realtime changes', () => {
     expect(invalidate).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(BATCH_MS))
     expect(invalidate.mock.calls).toEqual([[{ queryKey: queryKeys.library() }], [{ queryKey: queryKeys.home() }]])
+  })
+
+  it('trims multi-page infinite queries to page 1 on invalidation and reconnect, and skips immutable lyrics and setup-status', async () => {
+    const { services, socket, api } = fakeServices()
+    // 50 items per page so the virtualized list does not immediately trigger onEndReached for page 2.
+    const likedPages = Array.from({ length: 10 }, (_, page) => ({
+      items: Array.from({ length: 50 }, (_, row) => ({
+        ...demo,
+        id: `00000000-0000-4000-8000-${String(page * 50 + row).padStart(12, '0')}`,
+      })),
+      nextCursor: page < 9 ? `cursor-${page + 1}` : null,
+    }))
+    let pageCalls = 0
+    api.userdata.likes.mockImplementation((async (_type?: string, { cursor }: { cursor?: string } = {}) => {
+      pageCalls++
+      const idx = cursor ? Number(cursor.split('-')[1]) : 0
+      return likedPages[idx]!
+    }) as never)
+    const { queryClient } = renderWithApp(<AppRoutes />, '/liked', services)
+    await waitFor(() => expect(pageCalls).toBeGreaterThanOrEqual(1))
+
+    // Seed 10 pages into `likes/track` plus cached `lyrics` (staleTime: Infinity) and `setup-status`.
+    queryClient.setQueryData([...queryKeys.likes(), 'track'], {
+      pages: likedPages,
+      pageParams: likedPages.map((_, i) => (i === 0 ? undefined : `cursor-${i}`)),
+    })
+    const lyricsFetcher = vi.fn(async () => ({ trackId: demo.id, source: 'lrclib', pending: false, instrumental: false, plain: 'la', synced: null, lines: [] }))
+    const setupFetcher = vi.fn(async () => ({ needsSetup: false }))
+    const lyricsObs = new QueryObserver(queryClient, { queryKey: queryKeys.lyrics(demo.id), queryFn: lyricsFetcher, staleTime: Infinity })
+    const unsubLyrics = lyricsObs.subscribe(() => {})
+    await lyricsObs.refetch()
+    const setupObs = new QueryObserver(queryClient, { queryKey: ['setup-status'], queryFn: setupFetcher })
+    const unsubSetup = setupObs.subscribe(() => {})
+    await setupObs.refetch()
+    lyricsFetcher.mockClear()
+    setupFetcher.mockClear()
+
+    // 1) Heart click invalidation trims 10 pages -> 1 page refetch instead of walking all 10 pages.
+    pageCalls = 0
+    act(() => socket.serverEmit('invalidate', { keys: [queryKeys.likes()] }))
+    await waitFor(() => expect(pageCalls).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(pageCalls).toBe(1)
+
+    // 2) Reconnect trims 10 pages -> 1 page and never refetches lyrics or setup-status.
+    queryClient.setQueryData([...queryKeys.likes(), 'track'], {
+      pages: likedPages,
+      pageParams: likedPages.map((_, i) => (i === 0 ? undefined : `cursor-${i}`)),
+    })
+    pageCalls = 0
+    act(() => {
+      socket.connected = false
+      socket.serverEmit('disconnect', 'transport close')
+      socket.connect()
+    })
+    await waitFor(() => expect(pageCalls).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(pageCalls).toBe(1)
+    expect(lyricsFetcher).not.toHaveBeenCalled()
+    expect(setupFetcher).not.toHaveBeenCalled()
+    unsubLyrics()
+    unsubSetup()
+  })
+
+  it('skips invalidating sync-covered catalog queries on reconnect when server seq has not advanced', async () => {
+    const { services, socket, api } = fakeServices()
+    const syncChanges = vi.fn(async ({ since }: { since: string }) => ({
+      seq: since, resync: false, library: null, liked: null,
+      albums: [], artists: [], playlists: [], mixes: [], tracks: [], likes: [],
+      removedAlbums: [], removedArtists: [], removedPlaylists: [], removedMixes: [],
+    }))
+    ;(api as unknown as { sync: { changes: typeof syncChanges } }).sync = { changes: syncChanges }
+    renderWithApp(<AppRoutes />, '/liked', services)
+    await waitFor(() => expect(api.userdata.likes).toHaveBeenCalled())
+
+    act(() => socket.serverEmit('changes', { changes: [], seq: '100' }))
+    api.userdata.likes.mockClear()
+    api.userdata.playlists.mockClear()
+
+    act(() => {
+      socket.connected = false
+      socket.serverEmit('disconnect', 'transport close')
+      socket.connect()
+    })
+    await waitFor(() => expect(syncChanges).toHaveBeenCalledWith({ since: '100' }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(api.userdata.likes).not.toHaveBeenCalled()
+    expect(api.userdata.playlists).not.toHaveBeenCalled()
   })
 })

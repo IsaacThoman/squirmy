@@ -1,7 +1,7 @@
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  queueDropTarget, queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queueMoveNotice, queuePosition, queueStep,
+  queueDropTarget, QueueItemCache, queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queueMoveNotice, queueNear, queuePosition, queueStep,
   shownUpcomingParts, type QueueListInput,
 } from './queueList';
 
@@ -390,5 +390,90 @@ describe('queue row swipes', () => {
       trailing: ['remove'],
     });
     expect(items['m:m2']).toMatchObject({ trailing: ['remove'] });
+  });
+});
+
+describe('queue windowing and item cache', () => {
+  it('windows built items around visible ranges while keeping all section ids, headers, nowPlaying and toggles', () => {
+    const history = Array.from({ length: 200 }, (_, i) => entry(`h${i}`));
+    const manual = Array.from({ length: 10 }, (_, i) => entry(`m${i}`));
+    const upNext = Array.from({ length: 500 }, (_, i) => entry(`q${i}`));
+    const autoplayQueue = Array.from({ length: 20 }, (_, i) => entry(`a${i}`));
+    const trackMap = new Map([...history, ...manual, ...upNext, ...autoplayQueue].map(e => [e.trackId, track(e.trackId)]));
+    const counts = { history: history.length, previous: 0, manual: manual.length, upNext: upNext.length, autoplay: autoplayQueue.length };
+    const cache = new QueueItemCache();
+
+    // Initial open (ranges === null): ±75 rows around home (index 200).
+    const initial = queueListSnapshot(input({
+      queue: { history, playedInCycle: [], manual, queue: upNext, autoplayQueue },
+      track: candidate => trackMap.get(candidate.trackId),
+      near: queueNear(counts, null),
+      cache,
+    }));
+    expect(initial.snapshot.sections.find(s => s.id === 'upNext')!.items).toHaveLength(500);
+    expect(initial.items.now).toBeDefined();
+    expect(initial.items.toggles).toBeDefined();
+    expect(initial.items['heading:history']).toBeDefined();
+    expect(initial.items['heading:manual']).toBeDefined();
+    expect(initial.items['heading:upNext']).toBeDefined();
+    expect(initial.items['heading:autoplay']).toBeDefined();
+    // Near home: tail of history, all of manual, head of upNext; far rows omitted.
+    expect(initial.items['h:h199']).toBeDefined();
+    expect(initial.items['h:h0']).toBeUndefined();
+    expect(initial.items['m:m0']).toBeDefined();
+    expect(initial.items['q:q0']).toBeDefined();
+    expect(initial.items['q:q400']).toBeUndefined();
+
+    // Scroll deep into upNext: only rows around [300, 324] ±75 are materialized.
+    const scrolled = queueListSnapshot(input({
+      queue: { history, playedInCycle: [], manual, queue: upNext, autoplayQueue },
+      track: candidate => trackMap.get(candidate.trackId),
+      near: queueNear(counts, { upNext: [300, 324] }),
+      cache,
+    }));
+    expect(scrolled.items['q:q300']).toBeDefined();
+    expect(scrolled.items['q:q225']).toBeDefined();
+    expect(scrolled.items['q:q399']).toBeDefined();
+    expect(scrolled.items['q:q0']).toBeUndefined();
+    expect(scrolled.items['h:h199']).toBeUndefined();
+    expect(scrolled.items['heading:upNext']).toBeDefined();
+  });
+
+  it('reuses unchanged ListItem and id-array references when hearting one track or advancing the queue', () => {
+    const queue = {
+      history: [entry('h1'), entry('h2')],
+      playedInCycle: [] as QueueEntry[],
+      manual: [entry('m1'), entry('m2')],
+      queue: [entry('q1'), entry('q2'), entry('q3'), entry('q4')],
+      autoplayQueue: [entry('a1')],
+    };
+    const tracks = new Map(['h1', 'h2', 'm1', 'm2', 'q1', 'q2', 'q3', 'q4', 'a1'].map(id => [id, track(id)]));
+    const cache = new QueueItemCache();
+    let likedId = '';
+    const build = (q: typeof queue) => queueListSnapshot(input({
+      queue: q,
+      track: candidate => tracks.get(candidate.trackId),
+      heart: song => ({ icon: song.id === likedId ? 'heart.fill' : 'heart', label: song.title, selected: song.id === likedId }),
+      cache,
+    }));
+
+    const first = build(queue);
+    likedId = 'q2';
+    const hearted = build(queue);
+
+    // Every section id array and every other row/heading/toggles keeps exact object identity.
+    expect(hearted.snapshot.sections.find(s => s.id === 'upNext')!.items)
+      .toBe(first.snapshot.sections.find(s => s.id === 'upNext')!.items);
+    expect(hearted.items['q:q2']).not.toBe(first.items['q:q2']);
+    expect(hearted.items['q:q1']).toBe(first.items['q:q1']);
+    expect(hearted.items['q:q3']).toBe(first.items['q:q3']);
+    expect(hearted.items['m:m1']).toBe(first.items['m:m1']);
+    expect(hearted.items.toggles).toBe(first.items.toggles);
+    expect(hearted.items['heading:upNext']).toBe(first.items['heading:upNext']);
+
+    // Popping q1 from upNext: middle/last rows whose movement flags didn't change keep exact identity!
+    const advanced = build({ ...queue, queue: queue.queue.slice(1) });
+    expect(advanced.items['q:q3']).toBe(hearted.items['q:q3']);
+    expect(advanced.items['q:q4']).toBe(hearted.items['q:q4']);
   });
 });

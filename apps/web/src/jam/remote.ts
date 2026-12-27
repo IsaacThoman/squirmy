@@ -414,7 +414,8 @@ export class JamRemote {
       const tracks = playable.slice(start, start + COMMAND_TRACK_LIMIT)
       this.tracks.prime(tracks)
       this.send({
-        type: 'playTracks', tracks: tracks.map(track => seedOf(track)), context: { ...context, title: context.title?.slice(0, 512) ?? null },
+        type: 'playTracks', tracks: tracks.map(track => seedOf(track)),
+        context: context.type === 'other' ? context : { ...context, title: context.title?.slice(0, 512) ?? null },
         startIndex: song ? index - start : undefined,
         startedFrom: song ? 'song' : 'collection', shuffle, seed: randomSeed(),
       })

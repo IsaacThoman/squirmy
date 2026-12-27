@@ -16,7 +16,7 @@ function isArtistSummary(value: object, id: string): value is ArtistSummary {
  * an artist the server has not filled in yet takes seconds.
  */
 export function findArtistSummary(cached: readonly unknown[], id: string): ArtistSummary | undefined {
-  return findCached(cached, (value): value is ArtistSummary => isArtistSummary(value, id));
+  return findCached(cached, (value): value is ArtistSummary => isArtistSummary(value, id), id);
 }
 
 /** An artist page to show while the real one loads: the summary, with nothing under it yet. */

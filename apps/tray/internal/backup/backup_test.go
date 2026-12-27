@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPGToolConnectionKeepsPasswordOutOfArgs(t *testing.T) {
@@ -162,4 +163,87 @@ func TestRestoreRejectsPathTraversal(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unsafe path") {
 		t.Fatalf("expected unsafe path error, got %v", err)
 	}
+}
+
+func TestRestoreRejectsIncompleteArchiveBeforeStopping(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadata string
+		files          []string
+	}{
+		{"missing dump", `{"formatVersion":1,"includesDb":true,"includesSecret":true,"assetCount":1}`, []string{"secret.key", "assets/art"}},
+		{"files only", `{"formatVersion":1,"includesDb":false,"includesSecret":true}`, []string{"secret.key"}},
+		{"missing key", `{"formatVersion":1,"includesDb":true,"includesSecret":true}`, []string{"db.dump"}},
+		{"missing art", `{"formatVersion":1,"assetCount":2}`, []string{"db.dump", "assets/a/art"}},
+		{"unexpected key", `{"formatVersion":1,"includesSecret":false}`, []string{"db.dump", "secret.key"}},
+		{"duplicate key", `{"formatVersion":1}`, []string{"db.dump", "secret.key", "./secret.key"}},
+		{"missing providers", `{"formatVersion":1,"includesAdapters":true}`, []string{"db.dump"}},
+		{"bad checksum", `{"formatVersion":1}`, []string{"db.dump", "secret.key"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := testArchive(t, tc.metadata, tc.files...)
+			if tc.name == "bad checksum" {
+				archive[len(archive)-8] ^= 1
+			}
+			data := t.TempDir()
+			seedDataDir(t, data, "live-key", "old.jpg")
+			_, err := Restore(context.Background(), bytes.NewReader(archive), Options{
+				ServerDataDir: data,
+				StopServer:    func(context.Context) error { t.Fatal("stopped server"); return nil },
+				RestoreDB:     func(context.Context, string) error { t.Fatal("replaced database"); return nil },
+			})
+			if err == nil {
+				t.Fatal("accepted incomplete archive")
+			}
+			assertDataDir(t, data, "live-key", "old.jpg")
+		})
+	}
+}
+
+func testArchive(t *testing.T, metadata string, files ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, name := range append([]string{"metadata.json"}, files...) {
+		content := "archived"
+		if name == "metadata.json" {
+			content = metadata
+		}
+		if err := addBytesToTar(tw, name, []byte(content), 0o600, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestDockerArchiveWithMinimalMetadata(t *testing.T) {
+	archive := testArchive(t, `{"formatVersion":1}`, "db.dump", "secret.key", "assets/ab/cover.jpg")
+	stage, meta, err := StageRestore(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(stage)
+	if !meta.IncludesDB || !meta.IncludesSecret || meta.AssetCount != 1 {
+		t.Fatalf("wrong inferred contents: %+v", meta)
+	}
+}
+
+func TestUnavailableDatabase(t *testing.T) {
+	data := t.TempDir()
+	seedDataDir(t, data, "live-key", "old.jpg")
+	opts := Options{ServerDataDir: data}
+	if _, err := WriteArchive(context.Background(), &bytes.Buffer{}, opts); err == nil {
+		t.Error("created backup without a database")
+	}
+	archive := testArchive(t, `{"formatVersion":1}`, "db.dump", "secret.key")
+	if _, err := Restore(context.Background(), bytes.NewReader(archive), opts); err == nil {
+		t.Error("restored files without a database")
+	}
+	assertDataDir(t, data, "live-key", "old.jpg")
 }

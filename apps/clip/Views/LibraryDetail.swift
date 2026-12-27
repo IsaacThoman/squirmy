@@ -12,17 +12,10 @@ struct JamLikedSongs: View {
       }
       .background { JamBackdrop(artwork: .jamLikedBackdrop) }
       .environment(\.jamArtworkPage, true)
-      .toolbar(.visible, for: .navigationBar)
-      .toolbarBackground(.hidden, for: .navigationBar)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
+      .jamPageChrome {
         if !songs.isEmpty {
-          ToolbarItem(placement: .navigationBarTrailing) {
-            Menu {
-              JamPlayActions(selection: footer.complete ? selection : nil, resolve: { try await $0.likedSelection() })
-            } label: { Image(systemName: "ellipsis") }
-            .menuOrder(.fixed)
-            .accessibilityLabel("Liked Songs Options")
+          JamPageMenu(label: "Liked Songs Options") {
+            JamPlayActions(selection: footer.complete ? selection : nil, resolve: { try await $0.likedSelection() })
           }
         }
       }
@@ -39,7 +32,7 @@ struct JamLikedSongs: View {
       "footer": footer.complete
         ? AnyView(JamListFooter(count: selection.tracks.count, durationMs: selection.tracks.reduce(0) { $0 + $1.durationMs },
                                 empty: "No Liked Songs Yet", message: message))
-        : AnyView(footer)
+        : (selection.tracks.isEmpty && footer.loading ? AnyView(JamSkeletonRows()) : AnyView(footer))
     ], onEnd: footer.loadMore)
   }
 }
@@ -49,39 +42,47 @@ struct JamListHeader: View {
   let item: LibraryItem
   let width: CGFloat
   var byline: String?
+  var info: String?
   @Environment(\.dynamicTypeSize) private var type
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+  @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 1
   private var ink = CatalogInk()
 
   var body: some View {
     let centered = type.isAccessibilitySize
-    let wide = width >= 700 && !centered
-    let layout = centered ? AnyLayout(VStackLayout(spacing: 21)) : AnyLayout(HStackLayout(spacing: wide ? 28 : 16))
-    let art = JamLibraryArt(item: item, size: jamCollectionCoverSide(width, centered: centered))
+    let layout = JamCollectionLayout(width: width, centered: centered)
+    let scale = min(1.3, fontScale)
+    let wide = layout.wide
+    let artists = byline ?? mixArtists
+    let art = JamLibraryArt(item: item, size: layout.side)
       .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
-    layout {
+    layout.header(item.jamTitle, artist: artists, scale: scale) {
       if case .playlist(let playlist, _, _) = item, let first = playlist.artworks.first {
         CoverButton(artwork: first, title: playlist.name, artworks: playlist.artworks) { art }
       } else {
         art
       }
-      VStack(alignment: centered ? .center : .leading, spacing: 8) {
+      VStack(alignment: centered ? .center : .leading, spacing: 0) {
         Text(item.jamTitle)
           .font(.system(size: (wide ? 34 : (centered ? 28 : 24)) * scale, weight: .bold))
           .tracking(-0.4).foregroundStyle(ink.text)
           .accessibilityAddTraits(.isHeader)
-        if let byline {
-          Text(byline).font(wide ? .title2 : .body).foregroundStyle(ink.text)
+        if let artists {
+          Text(artists)
+            .font(.system(size: (wide ? 22 : (centered ? 20 : 18)) * scale))
+            .lineLimit(2).foregroundStyle(ink.text).padding(.top, 3)
         }
-        Text(item.jamByline)
+        Text(info ?? (mixArtists == nil ? item.jamByline : "Mix"))
           .font(wide ? .subheadline.weight(.semibold) : .footnote.weight(.semibold))
-          .foregroundStyle(ink.muted)
+          .foregroundStyle(ink.muted).padding(.top, 8)
       }
       .fixedSize(horizontal: false, vertical: true)
       .multilineTextAlignment(centered ? .center : .leading)
     }
-    .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
-    .padding(.horizontal, 22).padding(.top, centered ? 6 : 8).padding(.bottom, 22)
+  }
+
+  private var mixArtists: String? {
+    guard case .mix(let mix, _, _) = item, !mix.description.isEmpty else { return nil }
+    return mix.description
   }
 }
 
@@ -113,35 +114,49 @@ private struct JamLibraryDetail<Value, Content: View>: View {
   @EnvironmentObject private var client: JamClient
   @Environment(\.dismiss) private var dismiss
   @State private var value: Value?
+  @State private var loadedRevision: Int?
   @State private var failed = false
   @State private var attempt = 0
 
   var body: some View {
     Group {
-      if failed {
-        RemoteEmpty(title: "Can’t Load Music", symbol: "music.note.list",
-                    message: "This collection may have changed.") {
-          Button("Try Again") { attempt += 1 }
-        }
-      } else if let value {
+      if let value {
         GeometryReader { content(value, $0.size.width) }
           .environment(\.jamArtworkPage, true)
-      } else if let item = preview?.summary(at: client.libraryRevision) {
-        GeometryReader { JamCollectionPreview(item: item, bounds: $0.size) }
-          .environment(\.jamArtworkPage, true)
-          .background { JamBackdrop(artwork: item.previewArtwork) }
-      } else { ProgressView() }
+          .safeAreaInset(edge: .bottom, spacing: 0) {
+            if failed {
+              Button("Couldn’t Refresh · Try Again") { attempt += 1 }.padding()
+                .buttonStyle(.glass)
+            }
+          }
+      } else {
+        Group {
+          if failed {
+            RemoteEmpty(title: "Can’t Load Music", symbol: "music.note.list",
+                        message: "This collection may have changed.") {
+              Button("Try Again") { attempt += 1 }
+            }
+          } else if let item = preview?.summary(at: client.libraryRevision) {
+            GeometryReader { JamCollectionPreview(item: item, bounds: $0.size) }
+              .environment(\.jamArtworkPage, true)
+              .background { JamBackdrop(artwork: item.previewArtwork) }
+          } else {
+            JamSkeletonRows().padding(.top, 180)
+          }
+        }
+        .jamPageChrome {}
+      }
     }
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar(.visible, for: .navigationBar)
-    .toolbarBackground(.hidden, for: .navigationBar)
-    .tint(.primary)
     .task(id: [client.libraryRevision, attempt]) {
+      let revision = client.libraryRevision
+      guard loadedRevision != revision || failed else { return }
       failed = false
       do {
+        if value != nil { try await client.waitForLibraryEdits(revision) }
         let next = try await load(client.api)
         try Task.checkCancellation()
         value = next
+        loadedRevision = revision
       } catch let failure as JamFailure where failure.code == "mix_not_found" || failure.code == "playlist_not_found" {
         // Someone removed the collection while this page was open. Its songs
         // are no longer part of the shared Library and a retry won't help.
@@ -154,29 +169,52 @@ private struct JamLibraryDetail<Value, Content: View>: View {
 }
 
 struct JamMixPage: View {
-  let id: String
+  enum Origin {
+    case saved(String)
+    case similar(JamSimilarSeed)
+  }
+  let origin: Origin
   var preview: JamBrowsePreview?
   private var source = JamListSource()
+  @EnvironmentObject private var client: JamClient
 
   var body: some View {
-    JamLibraryDetail(load: { try await $0.mix(id) }, preview: preview) { detail, width in
+    JamLibraryDetail(load: load, preview: preview) { detail, width in
       let mix = detail.summary
-      let selection = JamSelection(tracks: detail.tracks, context: .mix(mix))
+      let context: PlaybackContext = switch origin {
+      case .saved: .mix(mix)
+      case .similar(let seed): seed.context
+      }
+      let selection = JamSelection(tracks: detail.tracks, context: context)
       JamNativeList(content: songs(selection), slots: [
-        "header": AnyView(JamListHeader(item: .mix(mix, playedAt: nil, pinned: false), width: width)),
+        "header": AnyView(JamListHeader(item: .mix(mix, playedAt: nil, pinned: false), width: width,
+                                        info: saved ? "Mix" : "Mix · Updated today")),
         "footer": AnyView(JamListFooter(count: detail.tracks.count, durationMs: mix.durationMs))
       ])
       .background { JamBackdrop(artwork: mix.artworks.first ?? .jamEmptyBackdrop) }
-      .toolbar {
-        if !mix.custom {
-          ToolbarItem(placement: .navigationBarTrailing) { JamHeart(item: .mix(mix)) }
-        }
-        ToolbarItem(placement: .navigationBarTrailing) {
-          Menu { JamPlayActions(selection: selection) } label: { Image(systemName: "ellipsis") }
-            .menuOrder(.fixed)
-            .accessibilityLabel("Mix Options")
+      .jamPageChrome {
+        if saved && !mix.custom { JamHeart(item: .mix(mix), size: 19) }
+        JamPageMenu(label: "Mix Options") {
+          JamPlayActions(selection: selection)
+          if client.canEditLibrary, (1...1_000).contains(detail.tracks.count) {
+            Button {
+              client.playlistPicker = JamPlaylistPicker(tracks: detail.tracks, newName: mix.name)
+            } label: { Label("Save as Playlist", systemImage: "text.badge.plus") }
+          }
         }
       }
+    }
+  }
+
+  private var saved: Bool {
+    if case .saved = origin { return true }
+    return false
+  }
+
+  private func load(_ api: JamAPI) async throws -> MixDetail {
+    switch origin {
+    case .saved(let id): try await api.mix(id)
+    case .similar(let seed): try await client.similarMix(seed)
     }
   }
 
@@ -225,7 +263,6 @@ private struct JamPlaylistRows: View {
       draft?.move(move.item, after: move.after)
     })
     .background { JamBackdrop(artwork: summary.artworks.first ?? .jamEmptyBackdrop) }
-    .navigationBarBackButtonHidden(editing)
     .toolbar(editing ? .hidden : .automatic, for: .tabBar)
     .preference(key: JamHideAccessory.self, value: editing)
     .onChange(of: editable) { if !editable { draft = nil } }
@@ -234,27 +271,19 @@ private struct JamPlaylistRows: View {
       draft = nil
       client.notice = "The playlist changed. Try reordering it again."
     }
-    .toolbar {
+    .jamPageChrome(cancel: editing ? { draft = nil } : nil, disabled: writing) {
       if editing {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel", systemImage: "xmark") { draft = nil }.labelStyle(.iconOnly).disabled(writing)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done", systemImage: "checkmark", action: save)
-            .labelStyle(.iconOnly).buttonStyle(.borderedProminent).tint(.jamAccent).disabled(writing)
-        }
+        Button("Done", systemImage: "checkmark", action: save)
+          .labelStyle(.iconOnly).buttonStyle(.glassProminent).buttonBorderShape(.circle)
+          .controlSize(.large).tint(.jamAccent).disabled(writing)
       } else {
-        ToolbarItem(placement: .navigationBarTrailing) {
-          Menu {
-            JamPlayActions(selection: selection)
-            if editable && rows.count > 1 {
-              Button { draft = JamPlaylistDraft(rows) } label: { Label("Reorder Songs", systemImage: "arrow.up.arrow.down") }
-            }
-          } label: { Image(systemName: "ellipsis") }
-          .menuOrder(.fixed)
-          .accessibilityLabel("Playlist Options")
-          .disabled(writing)
+        JamPageMenu(label: "Playlist Options") {
+          JamPlayActions(selection: selection)
+          if editable && rows.count > 1 {
+            Button { draft = JamPlaylistDraft(rows) } label: { Label("Reorder Songs", systemImage: "arrow.up.arrow.down") }
+          }
         }
+        .disabled(writing)
       }
     }
   }

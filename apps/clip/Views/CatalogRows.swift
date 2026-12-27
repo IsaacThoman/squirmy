@@ -75,13 +75,14 @@ struct JamHeart: View {
 struct JamSaveActions: View {
   let item: JamSave
   var tracks: [TrackSummary] = []
+  var album: AlbumSummary?
   @EnvironmentObject private var client: JamClient
   @EnvironmentObject private var heartStore: JamHeartStore
 
   var body: some View {
     if client.canEditLibrary {
       if !tracks.isEmpty, tracks.count <= 1_000 {
-        Button { client.playlistPicker = JamPlaylistPicker(tracks: tracks) } label: {
+        Button { client.playlistPicker = JamPlaylistPicker(tracks: tracks, album: album) } label: {
           Label("Add to Playlist", systemImage: "text.badge.plus")
         }
       }
@@ -105,15 +106,21 @@ extension View {
 struct CatalogTitle: View {
   let title: String
   let explicit: Bool
+  let size: CGFloat
+  private var ink = CatalogInk()
 
   var body: some View {
-    if explicit {
-      Text("\(title)\u{00A0}\(Image(systemName: "e.square.fill"))")
-        .imageScale(.small)
-        .accessibilityLabel("\(title), Explicit")
-    } else {
-      Text(title)
+    Group {
+      if explicit {
+        let mark = Text(Image(systemName: "e.square.fill"))
+          .font(.system(size: (size * 0.68).rounded(), weight: .bold))
+          .foregroundColor(ink.muted).baselineOffset(size * 0.1)
+        Text("\(title)\u{00A0}\(mark)").accessibilityLabel("\(title), Explicit")
+      } else {
+        Text(title)
+      }
     }
+    .font(.system(size: size, weight: .bold))
   }
 }
 
@@ -181,10 +188,26 @@ enum CatalogCollection {
 struct CollectionActions: View {
   let collection: CatalogCollection
   let selection: JamSelection
+  @EnvironmentObject private var client: JamClient
+  @Environment(\.openJamPage) private var open
 
   var body: some View {
     JamPlayActions(selection: selection)
-    Section { JamSaveActions(item: collection.item, tracks: collection.isArtist ? [] : selection.tracks) }
+    if client.canSuggest && selection.tracks.contains(where: \.canSeedSimilar) {
+      Button {
+        switch collection {
+        case .album(let album): open(.similar(.album(album.id)))
+        case .artist(let artist): open(.similar(.artist(artist.id)))
+        }
+      } label: { Label("Similar Songs", systemImage: "waveform") }
+    }
+    Section {
+      if case .album(let album) = collection {
+        JamSaveActions(item: collection.item, tracks: selection.tracks, album: album)
+      } else {
+        JamSaveActions(item: collection.item)
+      }
+    }
     if case .album(let album) = collection {
       Section { ArtistLinks(artists: album.artists) }
     }

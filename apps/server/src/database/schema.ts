@@ -341,6 +341,8 @@ export const artists = pgTable('artists', {
   index('artists_name_key_prefix').on(sql`${t.nameKey} collate "C"`),
   index('artists_name_sort').on(sql`regexp_replace(${t.nameKey}, '^(the|a|an) ', '')`, t.id),
   index('artists_merged_into').on(t.mergedIntoId).where(sql`${t.mergedIntoId} is not null`),
+  index('artists_genres_lower_gin').using('gin', sql`lower_text_array(${t.genres})`),
+  index('artists_image_asset').on(t.imageAssetId).where(sql`${t.imageAssetId} is not null`),
 ])
 
 /**
@@ -413,7 +415,6 @@ export const albums = pgTable('albums', {
   updatedAt: updatedAt(),
 }, (t) => [
   uniqueIndex('albums_mbid').on(t.mbid),
-  index('albums_title_key_trgm').using('gin', t.titleKey.op('gin_trgm_ops')),
   index('albums_match_key').on(t.matchKey),
   // Search (modules/search): fuzzy "artist title" queries, and title prefixes in byte order.
   index('albums_match_key_trgm').using('gin', t.matchKey.op('gin_trgm_ops')),
@@ -433,6 +434,9 @@ export const albums = pgTable('albums', {
   index('albums_merged_into').on(t.mergedIntoId).where(sql`${t.mergedIntoId} is not null`),
   // Home's new-release feed (modules/enrichment/releases.ts): recent dated albums, newest first.
   index('albums_new_releases').on(t.releaseDate.desc().nullsFirst(), t.id).where(sql`${t.mergedIntoId} is null and length(${t.releaseDate}) >= 7`),
+  index('albums_genres_lower_gin').using('gin', sql`lower_text_array(${t.genres})`),
+  index('albums_unenriched').on(t.id).where(sql`${t.enrichedAt} is null and ${t.mergedIntoId} is null`),
+  index('albums_artwork_asset').on(t.artworkAssetId).where(sql`${t.artworkAssetId} is not null`),
 ])
 
 export const albumArtists = pgTable('album_artists', {
@@ -498,7 +502,6 @@ export const recordings = pgTable('recordings', {
   updatedAt: updatedAt(),
 }, (t) => [
   uniqueIndex('recordings_mbid').on(t.mbid),
-  index('recordings_title_key_trgm').using('gin', t.titleKey.op('gin_trgm_ops')),
   index('recordings_match_key').on(t.matchKey),
   index('recordings_match_key_trgm').using('gin', t.matchKey.op('gin_trgm_ops')),
   index('recordings_match_key_unicode').using('gin', sql`search_unicode_bigrams(${t.matchKey})`),
@@ -754,6 +757,17 @@ export const mediaFiles = pgTable('media_files', {
   index('media_files_embedded_art').on(t.embeddedArtAssetId).where(sql`${t.embeddedArtAssetId} is not null`),
   index('media_files_loudness_due').on(t.addedAt)
     .where(sql`(${t.loudnessLufs} is null or ${t.decodedFrames} is null or ${t.decodedRate} is null) and ${t.probeError} is null and ${t.missingSince} is null and ${t.probeStage} >= 1`),
+  index('media_files_health_issues').on(t.id)
+    .where(sql`${t.missingSince} is null and not ${t.cached} and ${t.healthStatus} <> 'healthy'`),
+  index('media_files_probe_unfinished').on(t.rootId, t.probeStage, t.id)
+    .where(sql`${t.probeStage} < 2 and ${t.probeError} is null and ${t.missingSince} is null`),
+  index('media_files_missing_purge').on(t.missingSince)
+    .where(sql`${t.missingSince} is not null and not ${t.remote}`),
+  index('media_files_low_quality').on(t.id)
+    .where(sql`${t.missingSince} is null and not ${t.cached} and not ${t.lossless} and ${t.bitrate} > 0 and ${t.bitrate} < 192000`),
+  // Migration 0070 adds INCLUDE (size) so cachedBytes sums read this index alone.
+  index('media_files_cached_evict').on(t.addedAt, t.id)
+    .where(sql`${t.cached} and ${t.missingSince} is null`),
   check('media_files_remote_not_present', sql`${t.source} not like 'holding:%' or ${t.missingSince} is not null`),
 ])
 
@@ -1082,6 +1096,8 @@ export const shares = pgTable('shares', {
   uniqueIndex('shares_token_hash').on(t.tokenHash),
   index('shares_user').on(t.userId, t.createdAt),
   index('shares_created').on(t.createdAt),
+  index('shares_recording').on(t.recordingId).where(sql`${t.recordingId} is not null`),
+  index('shares_album').on(t.albumId).where(sql`${t.albumId} is not null`),
   check('shares_target', sql`case ${t.kind} when 'album' then ${t.albumId} is not null and ${t.playlistId} is null and ${t.recordingId} is null
     when 'playlist' then ${t.playlistId} is not null and ${t.albumId} is null and ${t.recordingId} is null
     when 'track' then ${t.recordingId} is not null and ${t.playlistId} is null
@@ -1115,6 +1131,7 @@ export const plays = pgTable('plays', {
   index('plays_user_recording').on(t.userId, t.recordingId, t.startedAt.desc()).where(sql`not skipped`),
   // Most played and the daily picks read months of a user's completed taste plays: from the index alone.
   index('plays_user_completed').on(t.userId, t.startedAt, t.recordingId, t.albumId).where(sql`completed and not skipped and not exclude_from_taste`),
+  index('plays_started_at_unskipped').on(t.startedAt).where(sql`not ${t.skipped}`),
 ])
 
 export const historyImports = pgTable('history_imports', {
@@ -1180,6 +1197,7 @@ export const artistSongMixes = pgTable('artist_song_mixes', {
   kind: text('kind').$type<ArtistSongsQuery['kind']>().notNull(),
 }, t => [
   uniqueIndex('artist_song_mixes_user_artist_kind').on(t.userId, t.artistId, t.kind),
+  index('artist_song_mixes_artist').on(t.artistId),
 ])
 
 /**
@@ -1203,6 +1221,7 @@ export const similarMixes = pgTable('similar_mixes', {
 }, (t) => [
   uniqueIndex('similar_mixes_user_seed').on(t.userId, t.seedType, t.seedId),
   index('similar_mixes_opened_at').on(t.openedAt),
+  index('similar_mixes_seed').on(t.seedType, t.seedId),
 ])
 
 /**
@@ -1562,6 +1581,7 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
   uniqueIndex('acquisition_jobs_idempotency').on(t.idempotencyKey),
   index('acquisition_jobs_recording').on(t.recordingId),
   index('acquisition_jobs_status').on(t.status),
+  index('acquisition_jobs_failed_completed').on(t.completedAt).where(sql`${t.status} in ('failed', 'rejected')`),
 ])
 
 /**
@@ -1577,6 +1597,7 @@ export const acquisitionOffers = pgTable('acquisition_offers', {
 }, (t) => [
   primaryKey({ columns: [t.providerId, t.recordingId] }),
   index('acquisition_offers_recording').on(t.recordingId),
+  index('acquisition_offers_resolved').on(t.resolvedAt),
 ])
 
 /** Negative cache: things a provider could not supply, so they go back to gray. */
@@ -1737,7 +1758,10 @@ export const scrobbleHearts = pgTable('scrobble_hearts', {
   remoteAt: at('remote_at'),
   exportedHeartAt: at('exported_heart_at'),
   exportedAt: at('exported_at'),
-}, (t) => [primaryKey({ columns: [t.userId, t.connection, t.recordingId] })])
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.connection, t.recordingId] }),
+  index('scrobble_hearts_recording').on(t.recordingId),
+])
 
 export const webhooks = pgTable('webhooks', {
   id: id(),

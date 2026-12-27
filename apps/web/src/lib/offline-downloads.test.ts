@@ -292,4 +292,295 @@ describe('offline downloads', () => {
     expect(saved.lyrics).toBeNull()
     expect(responses.get(saved.cacheKey)?.headers.get('content-type')).toBe('audio/flac')
   })
+
+  it('commits tracks incrementally, separates lyrics for lazy loading, and emits delta track changes', async () => {
+    vi.stubGlobal('Blob', Blob)
+    const tracksMap: Record<string, import('./offline-downloads').OfflineTrack> = {}
+    const groupsMap: Record<string, import('./offline-downloads').DownloadGroup> = {}
+    const lyricsMap = new Map<string, import('@squirmy/contracts').Lyrics>()
+    const responses = new Map<string, Response>()
+    let revision = 0
+    const writeSpy = vi.fn(async () => {})
+    const putTrackSpy = vi.fn(async (key: string, item: import('./offline-downloads').OfflineTrack, lyrics?: import('@squirmy/contracts').Lyrics | null) => {
+      tracksMap[key] = item
+      if (lyrics) lyricsMap.set(key, lyrics)
+      else lyricsMap.delete(key)
+      return ++revision
+    })
+    const commitBatchSpy = vi.fn(async (ops: import('./offline-downloads').DownloadBatch) => {
+      if (ops.clearAll) {
+        for (const k of Object.keys(tracksMap)) delete tracksMap[k]
+        for (const k of Object.keys(groupsMap)) delete groupsMap[k]
+        lyricsMap.clear()
+      } else {
+        for (const [k, g] of ops.putGroups ?? []) groupsMap[k] = g
+        for (const k of ops.deleteGroups ?? []) delete groupsMap[k]
+        for (const [k, t, l] of ops.putTracks ?? []) {
+          tracksMap[k] = t
+          if (l) lyricsMap.set(k, l)
+        }
+        for (const k of ops.deleteTracks ?? []) {
+          delete tracksMap[k]
+          lyricsMap.delete(k)
+        }
+      }
+      return ++revision
+    })
+    const readLyricsSpy = vi.fn(async (key: string) => lyricsMap.get(key) ?? null)
+    const readSpy = vi.fn(async () => ({ tracks: { ...tracksMap }, groups: { ...groupsMap } }))
+    const readRevisionSpy = vi.fn(async () => revision)
+    const storage: DownloadStorage = {
+      read: readSpy,
+      write: writeSpy,
+      putTrack: putTrackSpy,
+      deleteTracks: async keys => commitBatchSpy({ deleteTracks: keys }),
+      commitBatch: commitBatchSpy,
+      readLyrics: readLyricsSpy,
+      readRevision: readRevisionSpy,
+      openCache: async () => ({
+        match: async key => responses.get(String(key))?.clone(),
+        put: async (key, value) => { responses.set(String(key), value) },
+        delete: async key => responses.delete(String(key)),
+        keys: async () => [...responses.keys()].map(key => new Request(new URL(key, 'https://squirmy.test'))),
+      }),
+    }
+
+    const store = new OfflineDownloadStore('alice', storage)
+    const changed: string[][] = []
+    store.onTracksChanged(ids => changed.push([...ids]))
+    const api = {
+      streaming: { playback: vi.fn(async () => descriptor) },
+      catalog: { lyrics: vi.fn(async () => lyricsFor(song.id)) },
+    } as unknown as ApiClient
+    const customFetch = vi.fn(async () => new Response('music', { headers: { 'content-type': 'audio/flac' } }))
+
+    await store.download(collection, () => [song, nextSong], api, { codecs: 'flac' }, new AbortController().signal, customFetch)
+
+    expect(writeSpy).not.toHaveBeenCalled()
+    expect(putTrackSpy).toHaveBeenCalledTimes(2)
+    expect(changed.flat()).toEqual(expect.arrayContaining([song.id, nextSong.id]))
+    const savedSong = downloadedTrack(store.getIndex(), song.id, album.id)!
+    // Lyrics are excluded from the inline track index and loaded lazily on demand.
+    expect(savedSong.lyrics).toBeNull()
+    expect(savedSong.hasStoredLyrics).toBe(true)
+
+    // Restoring into a fresh store loads tracks without reading the lyrics store.
+    const restored = new OfflineDownloadStore('alice', storage)
+    await restored.load()
+    expect(readLyricsSpy).not.toHaveBeenCalled()
+    const restoredSong = downloadedTrack(restored.getIndex(), song.id, album.id)!
+    expect(restoredSong.lyrics).toBeNull()
+    expect(await restored.lyrics(restoredSong)).toEqual(lyricsFor(song.id))
+    expect(readLyricsSpy).toHaveBeenCalledOnce()
+    // Subsequent peek is synchronous from memory cache.
+    expect(restored.peekLyrics(restoredSong)).toEqual(lyricsFor(song.id))
+
+    // Focus sync without BroadcastChannel checks only the revision integer (no full read!).
+    vi.stubGlobal('BroadcastChannel', undefined)
+    readSpy.mockClear()
+    await restored.syncOnFocus()
+    expect(readRevisionSpy).toHaveBeenCalled()
+    expect(readSpy).not.toHaveBeenCalled()
+
+    // Once another tab increments revision, syncOnFocus refreshes cleanly.
+    await store.removeTrack(nextSong)
+    readSpy.mockClear()
+    await restored.syncOnFocus()
+    expect(readSpy).toHaveBeenCalledOnce()
+    expect(downloadedTrack(restored.getIndex(), nextSong.id)).toBeUndefined()
+  })
+
+  it('fetches lyrics in parallel with audio and downloads distinct tracks concurrently up to 3', async () => {
+    vi.stubGlobal('Blob', Blob)
+    const { storage } = memory()
+    const store = new OfflineDownloadStore('alice', storage)
+    const t3 = track('amber')
+    const t4 = track('soft-signal')
+    let activeFetches = 0
+    let maxActiveFetches = 0
+    let audioFinished = 0
+    let lyricsStartedBeforeAudioDone = 0
+    const api = {
+      streaming: {
+        playback: vi.fn(async (id: string) => ({ ...descriptor, trackId: id, url: `/stream/${id}` })),
+      },
+      catalog: {
+        lyrics: vi.fn(async (id: string) => {
+          if (audioFinished === 0) lyricsStartedBeforeAudioDone++
+          await new Promise(resolve => setTimeout(resolve, 10))
+          return lyricsFor(id)
+        }),
+      },
+    } as unknown as ApiClient
+    const customFetch = vi.fn(async () => {
+      activeFetches++
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches)
+      await new Promise(resolve => setTimeout(resolve, 25))
+      activeFetches--
+      audioFinished++
+      return new Response('music', { headers: { 'content-type': 'audio/flac' } })
+    })
+
+    const batchTracks = [song, nextSong, t3, t4].map(item => ({ ...item, hasLyrics: true }))
+    await store.download(collection, () => batchTracks, api, { codecs: 'flac' }, new AbortController().signal, customFetch)
+    expect(maxActiveFetches).toBe(3)
+    expect(lyricsStartedBeforeAudioDone).toBeGreaterThanOrEqual(3)
+    expect(Object.keys(store.getIndex().tracks)).toHaveLength(4)
+  })
+
+  it('keeps window.focus a 0-read no-op with BroadcastChannel and refreshes after peer broadcasts', async () => {
+    const channels = new Map<string, Set<{ onmessage: ((ev: { data: unknown }) => void) | null }>>()
+    class FakeBroadcastChannel {
+      onmessage: ((ev: { data: unknown }) => void) | null = null
+      private readonly name: string
+      constructor(name: string) {
+        this.name = name
+        let set = channels.get(name)
+        if (!set) { set = new Set(); channels.set(name, set) }
+        set.add(this)
+      }
+      postMessage(data: unknown) {
+        for (const peer of channels.get(this.name) ?? []) {
+          if (peer !== this) peer.onmessage?.({ data })
+        }
+      }
+      close() {
+        channels.get(this.name)?.delete(this)
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('Blob', Blob)
+    const { storage } = memory()
+    const readSpy = vi.spyOn(storage, 'read')
+    const tabA = new OfflineDownloadStore('alice', storage)
+    const tabB = new OfflineDownloadStore('alice', storage)
+    const stopA = tabA.startWatching()
+    const stopB = tabB.startWatching()
+    try {
+      await tabA.load()
+      await tabB.load()
+      readSpy.mockClear()
+
+      // Unchanged focus does zero IndexedDB reads.
+      await tabA.syncOnFocus()
+      expect(readSpy).not.toHaveBeenCalled()
+
+      // Hidden tab A marks dirty on broadcast from tab B, then refreshes on focus.
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      const api = { streaming: { playback: async () => descriptor }, catalog: { lyrics: async () => null } } as unknown as ApiClient
+      await tabB.download(single, () => [song], api, {}, new AbortController().signal, async () => new Response('music', { headers: { 'content-type': 'audio/flac' } }))
+      readSpy.mockClear()
+      await tabA.syncOnFocus()
+      expect(readSpy).toHaveBeenCalledOnce()
+      expect(downloadedTrack(tabA.getIndex(), song.id)).toBeDefined()
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      stopA()
+      stopB()
+    }
+  })
+
+  it('evicts stale metadata when playback encounters a cache miss', async () => {
+    const { store, download, responses } = setup()
+    await download(single)
+    responses.clear()
+    const remote = vi.fn(async () => descriptor)
+    const resolver = new OfflinePlayback(store)
+    await expect(resolver.resolve(request, remote, false)).resolves.toEqual(descriptor)
+    await vi.waitFor(() => expect(downloadedTrack(store.getIndex(), song.id)).toBeUndefined())
+    resolver.dispose()
+  })
+
+  it('migrates v1 inline track lyrics into the separate lyrics objectStore on upgrade while preserving downloads', async () => {
+    vi.resetModules()
+    const songKey = offlineTrackKey(song.id, album.id)
+    const storedLyrics = lyricsFor(song.id)
+    const v1Track = { track: song, descriptor: { ...descriptor, url: '' }, lyrics: storedLyrics, bytes: 5, cacheKey: '/.squirmy-offline-audio/alice/v1' }
+    const stores = new Map<string, Map<string, { key: unknown; value: unknown }>>([
+      ['tracks', new Map([[JSON.stringify(['alice', songKey]), { key: ['alice', songKey], value: { key: songKey, value: v1Track } }]])],
+      ['groups', new Map([[JSON.stringify(['alice', downloadKey(single)]), { key: ['alice', downloadKey(single)], value: { key: downloadKey(single), value: { target: single, keys: [songKey] } } }]])],
+    ])
+    class FakeRange {
+      readonly lower: unknown[]
+      readonly upper: unknown[]
+      constructor(lower: unknown[], upper: unknown[]) {
+        this.lower = lower
+        this.upper = upper
+      }
+      static bound(lower: unknown[], upper: unknown[]) { return new FakeRange(lower, upper) }
+    }
+    const inRange = (k: unknown, r?: FakeRange) => !r || (Array.isArray(k) && k[0] === r.lower[0])
+    const makeStore = (name: string) => {
+      const map = stores.get(name)!
+      const req = <T,>(result: T) => {
+        const r = { result, onsuccess: undefined as (() => void) | undefined }
+        queueMicrotask(() => r.onsuccess?.())
+        return r
+      }
+      return {
+        get: (key: unknown) => req(structuredClone(map.get(JSON.stringify(key))?.value)),
+        getAll: (range?: FakeRange) => req([...map.values()].filter(e => inRange(e.key, range)).map(e => structuredClone(e.value))),
+        put: (value: unknown, key: unknown) => { map.set(JSON.stringify(key), { key: structuredClone(key), value: structuredClone(value) }); return req(key) },
+        delete: (key: unknown) => { map.delete(JSON.stringify(key)); return req(undefined) },
+        openCursor: () => {
+          const entries = [...map.entries()]
+          let idx = 0
+          const r = { result: null as unknown, onsuccess: undefined as (() => void) | undefined }
+          const step = () => {
+            if (idx >= entries.length) { r.result = null; r.onsuccess?.(); return }
+            const [ks, entry] = entries[idx]!
+            r.result = {
+              key: entry.key,
+              value: structuredClone(entry.value),
+              update: (val: unknown) => { map.set(ks, { key: entry.key, value: structuredClone(val) }) },
+              continue: () => { idx++; queueMicrotask(step) },
+            }
+            r.onsuccess?.()
+          }
+          queueMicrotask(step)
+          return r
+        },
+      }
+    }
+    let dbVersion = 1
+    const db = {
+      objectStoreNames: { contains: (name: string) => stores.has(name) },
+      createObjectStore: (name: string) => { if (!stores.has(name)) stores.set(name, new Map()); return makeStore(name) },
+      transaction: () => {
+        const tx = { objectStore: (name: string) => makeStore(name), oncomplete: undefined as (() => void) | undefined }
+        setTimeout(() => tx.oncomplete?.())
+        return tx
+      },
+    }
+    vi.stubGlobal('IDBKeyRange', FakeRange)
+    vi.stubGlobal('indexedDB', {
+      open: (_name: string, version: number) => {
+        const r: {
+          result?: typeof db
+          transaction?: { objectStore: (name: string) => ReturnType<typeof makeStore> }
+          onupgradeneeded?: (e: { oldVersion: number; newVersion: number }) => void
+          onsuccess?: () => void
+        } = {}
+        setTimeout(() => {
+          r.result = db
+          if (version > dbVersion) {
+            const oldVersion = dbVersion
+            dbVersion = version
+            r.transaction = { objectStore: (name: string) => makeStore(name) }
+            r.onupgradeneeded?.({ oldVersion, newVersion: version })
+          }
+          setTimeout(() => r.onsuccess?.())
+        })
+        return r
+      },
+    })
+    const mod = await import('./offline-downloads')
+    const store = new mod.OfflineDownloadStore('alice', mod.browserDownloadStorage('alice'))
+    await store.load()
+    const migrated = mod.downloadedTrack(store.getIndex(), song.id, album.id)!
+    expect(migrated.track.id).toBe(song.id)
+    expect(migrated.lyrics).toBeNull()
+    expect(migrated.hasStoredLyrics).toBe(true)
+    expect(await store.lyrics(migrated)).toEqual(storedLyrics)
+  })
 })

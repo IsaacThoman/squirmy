@@ -1,8 +1,8 @@
 import { playedCollection, type ChangePlan, type OptimisticCollectionPlay, type PlayedCollection } from '@squirmy/client-core';
-import type { AlbumDetail, HomeItem, MixDetail, PlaylistDetail, SyncChanges, SyncRows, SyncSnapshotPage, SyncTracks } from '@squirmy/contracts';
+import type { AlbumDetail, HomeItem, MixDetail, PlaylistDetail, SyncAlbum, SyncChanges, SyncMix, SyncPlaylist, SyncRows, SyncSnapshotPage, SyncTracks } from '@squirmy/contracts';
 import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT } from '@squirmy/contracts/runtime';
 import type { LibraryStorage } from './database';
-import { LibraryIndex, type Dirty } from './model';
+import { LibraryIndex, type Dirty, type MissingKeyScope } from './model';
 
 /** The sync routes the store calls (client-core's `api.sync`). */
 export type SyncApi = {
@@ -65,6 +65,8 @@ export class LibraryStore {
   private likesResyncAt = 0;
   /** Rows and keys the server did not answer when asked: not asked for again until a snapshot. */
   private unanswered = new Set<string>();
+  /** True after a snapshot or interrupted hydration so the next catchUp runs a full missing scan. */
+  private needsFullHydrate = false;
   /** Newest values per field received before all copies of a recording are in memory. */
   private readonly openingPatches: ChangePlan['patches'] = new Map();
   private stopped = false;
@@ -279,6 +281,7 @@ export class LibraryStore {
     } while (cursor);
     next.loaded = true;
     this.replaceIndex(next);
+    this.needsFullHydrate = true;
     // Changes made while the pages were read. Another resync then waits for the next pull.
     const current = await this.catchUp(false);
     if (this.stopped || next !== this.index) return false;
@@ -307,6 +310,7 @@ export class LibraryStore {
       await this.queueWrite(() => this.storage.save(index, index.takeDirty()));
       await new Promise<void>(resolve => setTimeout(resolve, 0));
     } while (cursor);
+    this.needsFullHydrate = true;
     const current = await this.catchUp(false);
     if (this.stopped || index !== this.index) return false;
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: index.tracks.size };
@@ -338,16 +342,18 @@ export class LibraryStore {
     const changes = await this.api.changes({ since: index.seq!, ...index.library ? { library: index.library.hash } : {} });
     if (this.stopped || index !== this.index) return false;
     if (changes.resync) return resync ? this.snapshot() : false;
-    const removes = changes.removedAlbums.length + changes.removedArtists.length + changes.removedPlaylists.length + changes.removedMixes.length > 0 || changes.library !== null;
-    index.applyChanges(changes);
+    const mayHaveUnlisted = index.applyChanges(changes);
     if (resync && changes.liked && !likesMatch(index, changes.liked) && this.now() - this.likesResyncAt >= this.timings.likesResyncMs) {
       // Likes changed in a way the log did not name (a merge, an import): only a snapshot says
       // which. Once in a while: should the two counts disagree for good, not on every pull.
       this.likesResyncAt = this.now();
       return this.snapshot();
     }
-    const filled = await this.fillMissing(index);
+    const fullCheck = this.needsFullHydrate;
+    this.needsFullHydrate = true;
+    const filled = await this.fillMissing(index, fullCheck ? undefined : changes);
     if (this.stopped || index !== this.index) return false;
+    this.needsFullHydrate = false;
     if (confirmed.length) {
       for (const play of confirmed) this.localPlays.delete(play);
       this.applyLocalPlays();
@@ -356,7 +362,7 @@ export class LibraryStore {
       for (const token of confirmedPins) this.localPins.delete(token);
       this.applyLocalPins();
     }
-    if (removes) index.dropUnlisted();
+    if (mayHaveUnlisted) index.dropUnlisted();
     this.lastSync = { kind: 'changes', ms: this.now() - started, pages: 1, tracks: changes.tracks.length + filled.tracks };
     index.changed();
     this.scheduleSave();
@@ -376,11 +382,16 @@ export class LibraryStore {
    * as all four; the server answers the one it is. What the server does not answer is not asked
    * for again until the next snapshot.
    */
-  private async fillMissing(index: LibraryIndex): Promise<{ tracks: number; albums: string[]; playlists: string[]; mixes: string[] }> {
-    const ids = index.missingRows().filter(id => !this.unanswered.has(id));
+  private async fillMissing(index: LibraryIndex, changes?: SyncChanges): Promise<{ tracks: number; albums: string[]; playlists: string[]; mixes: string[] }> {
+    const ids = changes
+      ? (changes.library ? index.missingRows(changes.library).filter(id => !this.unanswered.has(id)) : [])
+      : index.missingRows().filter(id => !this.unanswered.has(id));
     const albums: string[] = [];
     const playlists: string[] = [];
     const mixes: string[] = [];
+    let addedAlbums: SyncAlbum[] | undefined;
+    let addedPlaylists: SyncPlaylist[] | undefined;
+    let addedMixes: SyncMix[] | undefined;
     for (let start = 0; start < ids.length; start += SYNC_ROWS_LIMIT) {
       const slice = ids.slice(start, start + SYNC_ROWS_LIMIT);
       const rows = await this.api.rows({ albums: slice, artists: slice, playlists: slice, mixes: slice });
@@ -389,19 +400,31 @@ export class LibraryStore {
       for (const album of rows.albums) {
         index.putAlbum(album);
         albums.push(album.id);
+        if (changes) (addedAlbums ??= []).push(album);
       }
       for (const artist of rows.artists) index.putArtist(artist);
       for (const playlist of rows.playlists) {
         index.putPlaylist(playlist);
         playlists.push(playlist.id);
+        if (changes) (addedPlaylists ??= []).push(playlist);
       }
       for (const mix of rows.mixes) {
         index.putMix(mix);
         mixes.push(mix.id);
+        if (changes) (addedMixes ??= []).push(mix);
       }
       for (const id of slice) if (!index.albums.has(id) && !index.artists.has(id) && !index.playlists.has(id) && !index.mixes.has(id)) this.unanswered.add(id);
     }
-    const keys = index.missingKeys().filter(key => !this.unanswered.has(key));
+    let scope: MissingKeyScope | undefined;
+    if (changes) {
+      scope = {
+        albums: addedAlbums ? [...changes.albums, ...addedAlbums] : changes.albums,
+        playlists: addedPlaylists ? [...changes.playlists, ...addedPlaylists] : changes.playlists,
+        mixes: addedMixes ? [...changes.mixes, ...addedMixes] : changes.mixes,
+        likes: changes.likes,
+      };
+    }
+    const keys = index.missingKeys(scope).filter(key => !this.unanswered.has(key));
     let fetched = 0;
     for (let start = 0; start < keys.length; start += SYNC_TRACKS_LIMIT) {
       const slice = keys.slice(start, start + SYNC_TRACKS_LIMIT);
@@ -551,7 +574,7 @@ export class LibraryStore {
   }
 }
 
-const isEmpty = (dirty: Dirty) => !dirty.state
+const isEmpty = (dirty: Dirty) => !dirty.meta && !dirty.library
   && dirty.albums.size + dirty.artists.size + dirty.playlists.size + dirty.mixes.size + dirty.tracks.size + dirty.likes.size === 0;
 
 function likesMatch(index: LibraryIndex, liked: NonNullable<SyncChanges['liked']>): boolean {

@@ -1,8 +1,8 @@
-import { argbFromHex, Hct } from '@material/material-color-utilities';
+import { argbFromHex, Hct, QuantizerWu } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { contrast } from './contrast';
-import { cachedPageMesh, clearOfOlive, coverSwatches, darkMeshTones, meshAccents, pageGround, pageMesh, readableUnder, salience, secondGlow, seedColor, tileColor } from './coverPalette';
+import { cachedPageMesh, clearOfOlive, coverPixels, coverSwatches, darkMeshTones, decodeCover, meshAccents, pageGround, pageMesh, quantizeWu, readableUnder, salience, secondGlow, seedColor, tileColor } from './coverPalette';
 import { artworkSeed, schemeFromSeed } from './scheme';
 
 type Paint = (x: number, y: number) => [number, number, number];
@@ -278,5 +278,35 @@ describe('cover colours', () => {
       expect(mesh.uri).toMatch(/^data:image\/png;base64,/);
       expect(cachedPageMesh(demoCovers.afterglowDrive, scheme, dark)).toBe(mesh);
     }
+  });
+
+  it('matches @material/material-color-utilities QuantizerWu bit-for-bit across 50 generated covers, demo covers, and edge cases', () => {
+    const generated: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      const r1 = (i * 53 + 40) % 256, g1 = (i * 97 + 80) % 256, b1 = (i * 149 + 30) % 256;
+      const r2 = (i * 131 + 180) % 256, g2 = (i * 71 + 20) % 256, b2 = (i * 37 + 160) % 256;
+      generated.push(cover((x, y) => {
+        const t = (x + y) / 2;
+        return [Math.round(r1 + (r2 - r1) * t), Math.round(g1 + (g2 - g1) * t), Math.round(b1 + (b2 - b1) * t)];
+      }));
+    }
+    const allHashes = [...generated, ...Object.values(demoCovers), grey, blackWithLime, paleFruit, sepia];
+    let mismatches = 0;
+    for (const thumbhash of allHashes) {
+      const pixels = coverPixels(decodeCover(thumbhash)!);
+      const expected = new QuantizerWu().quantize([...pixels], 12);
+      const actual = quantizeWu(pixels, 12);
+      if (expected.length !== actual.length || expected.some((v, idx) => v !== actual[idx])) mismatches++;
+    }
+    expect(mismatches).toBe(0);
+
+    // Edge cases: empty, translucent-only, mixed alpha, single color, maxColors = 1 and 24.
+    expect(quantizeWu([], 12)).toEqual([]);
+    expect(quantizeWu([0x80112233, 0x00AABBCC], 12)).toEqual([]);
+    const mixedAlpha = [0x80112233, 0xFF102030, 0xFF102031, 0xFFE05020, 0xFEFFFFFF];
+    expect(quantizeWu(mixedAlpha, 12)).toEqual(new QuantizerWu().quantize([...mixedAlpha], 12));
+    const sample = coverPixels(decodeCover(demoCovers.afterglowDrive)!);
+    expect(quantizeWu(sample, 1)).toEqual(new QuantizerWu().quantize([...sample], 1));
+    expect(quantizeWu(sample, 24)).toEqual(new QuantizerWu().quantize([...sample], 24));
   });
 });

@@ -47,6 +47,28 @@ describe('serialize', () => {
 
   it('drops characters XML cannot carry', () => {
     expect(serialize('xml', { a: { b: 'bell\u0007tab\t' } }).body).toContain('<a b="belltab\t"/>')
+    expect(serialize('xml', { a: { b: 'nonchar\ufffe\uffffok' } }).body).toContain('<a b="noncharok"/>')
+  })
+
+  it('escapes cueLine whitespace, preserves multibyte UTF-8, and handles large buffers with XML/JSON parity', () => {
+    const complex = {
+      status: 'ok',
+      version: '1.16.1',
+      cueLine: { value: "a\tb\nc\rd & 'quote'", start: 0 },
+      unicode: { title: '日本語 — Café 🎵 <tag>', zero: 0, empty: '', flag: false, dropped: null, undef: undefined },
+      nested: { items: [{ id: '1', nil: null, ok: true }, { id: '2', arr: ['x', 2, false] }] },
+      bulk: Array.from({ length: 400 }, (_, i) => ({ id: `tr-${i}`, title: `Track ${i} — Café 🎶 & <Live>`, duration: i })),
+    }
+    const xml = serialize('xml', complex).body
+    expect(xml).toContain('<cueLine value="a&#9;b&#10;c&#13;d &amp; &apos;quote&apos;" start="0"/>')
+    expect(xml).toContain('<unicode title="日本語 — Café 🎵 &lt;tag&gt;" zero="0" empty="" flag="false"/>')
+    expect(xml).toContain('<bulk id="tr-399" title="Track 399 — Café 🎶 &amp; &lt;Live&gt;" duration="399"/>')
+
+    const parsed = JSON.parse(serialize('json', complex).body)['subsonic-response']
+    expect(parsed.unicode).toEqual({ title: '日本語 — Café 🎵 <tag>', zero: 0, empty: '', flag: false })
+    expect(parsed.nested).toEqual({ items: [{ id: '1', ok: true }, { id: '2', arr: ['x', 2, false] }] })
+    expect(parsed.bulk).toHaveLength(400)
+    expect(parsed.bulk[399]).toEqual({ id: 'tr-399', title: 'Track 399 — Café 🎶 & <Live>', duration: 399 })
   })
 })
 

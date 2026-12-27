@@ -10,6 +10,7 @@ import { matchKey } from '../../../lib/text.js'
 import { ensureAlbumDetail, ensureArtistDetail } from '../../enrichment/detail.js'
 import { queueAlbumResolve } from '../../acquisition/coverage.js'
 import { onDemandPolicy } from '../on-demand.js'
+import { collectionFile } from '../../catalog/availability.js'
 import { recordingNotBlocked } from '../../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../../catalog/explicit.js'
 import { albumTrackList, discography } from '../../catalog/pages.js'
@@ -25,7 +26,7 @@ import { artistId, expectId, trackId, type IdKind } from '../ids.js'
 import { sonicNeighbours } from '../../sonic/index.js'
 import { ErrorCode, SubsonicError, notFound, type Context, type Handler, type Payload } from '../protocol.js'
 import { songs } from '../songs.js'
-import { libraryAlbum, libraryAlbumIds, libraryFile, libraryRecording, presentFiles, servableArt } from '../sql.js'
+import { libraryAlbum, libraryFile, libraryRecording, presentFiles, servableArt } from '../sql.js'
 
 const tables: Partial<Record<IdKind, MergeableTable>> = { artist: 'artists', album: 'albums', track: 'recordings' }
 const nouns: Partial<Record<IdKind, string>> = { artist: 'Artist', album: 'Album', track: 'Song' }
@@ -310,14 +311,48 @@ export async function similarSongs({ user, params }: Context): Promise<Payload[]
 
 /** Genres of library albums. A song counts once per album it is on. */
 async function getGenres({ user }: Context): Promise<Payload> {
-  const rows = await db.execute<{ value: string; songCount: number; albumCount: number }>(sql`
-    with owned as (
-      select f.album_id, count(distinct f.recording_id)::int as songs from media_files f
-      where f.album_id in (${libraryAlbumIds(user.id)}) and ${libraryFile('f', user.id)} group by f.album_id
-    )
-    select mode() within group (order by genre) as value, sum(owned.songs)::int as "songCount", count(*)::int as "albumCount"
-    from owned join albums a on a.id = owned.album_id cross join unnest(a.genres) as genre
-    group by lower(genre) order by lower(genre)`)
+  const [pref] = await db.execute<{ includesServer: boolean }>(sql`
+    select (settings @> '{"libraryIncludesServerMusic": true}'::jsonb) as "includesServer"
+    from users where id = ${user.id}`)
+  const includesServer = pref?.includesServer ?? false
+  const rows = includesServer
+    ? await db.execute<{ value: string; songCount: number; albumCount: number }>(sql`
+        with saved_albums as materialized (
+          select entity_id as album_id from likes where user_id = ${user.id} and entity_type = 'album'
+        ),
+        saved_tracks as materialized (
+          select entity_id as recording_id from likes where user_id = ${user.id} and entity_type = 'recording'
+        ),
+        pairs as (
+          select f.album_id, f.recording_id,
+            bool_or(${collectionFile('f')} or sa.album_id is not null) as in_library_album
+          from media_files f
+          left join saved_albums sa on sa.album_id = f.album_id
+          left join saved_tracks st on st.recording_id = f.recording_id
+          where f.album_id is not null and ${presentFiles('f')}
+            and (${collectionFile('f')} or sa.album_id is not null or st.recording_id is not null)
+          group by f.album_id, f.recording_id
+        ),
+        owned as (
+          select album_id, count(recording_id)::int as songs
+          from pairs
+          group by album_id
+          having bool_or(in_library_album)
+        )
+        select mode() within group (order by genre) as value, sum(owned.songs)::int as "songCount", count(*)::int as "albumCount"
+        from owned join albums a on a.id = owned.album_id cross join unnest(a.genres) as genre
+        group by lower(genre) order by lower(genre)`)
+    : await db.execute<{ value: string; songCount: number; albumCount: number }>(sql`
+        with owned as (
+          select f.album_id, count(distinct f.recording_id)::int as songs
+          from likes saved
+          join media_files f on f.album_id = saved.entity_id
+          where saved.user_id = ${user.id} and saved.entity_type = 'album' and ${presentFiles('f')}
+          group by f.album_id
+        )
+        select mode() within group (order by genre) as value, sum(owned.songs)::int as "songCount", count(*)::int as "albumCount"
+        from owned join albums a on a.id = owned.album_id cross join unnest(a.genres) as genre
+        group by lower(genre) order by lower(genre)`)
   return { genres: { genre: rows } }
 }
 

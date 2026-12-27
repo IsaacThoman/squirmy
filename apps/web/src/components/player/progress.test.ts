@@ -1,6 +1,6 @@
 import { formatDuration, formatRemaining } from '@/lib/format'
 import { describe, expect, it } from 'vitest'
-import { progressPosition, seekBarPosition } from './progress'
+import { progressPercent, progressPosition, seekBarPosition } from './progress'
 
 describe('progressPosition', () => {
   it('holds the bar between steps of a 3000th of the track', () => {
@@ -45,5 +45,15 @@ describe('seekBarPosition', () => {
     // One second of 60 Hz frames at the start of a 4 minute track.
     for (let frame = 0; frame < 60; frame += 1) shown.add(seekBarPosition(30_000 + frame * (1000 / 60), 240_000))
     expect(shown.size).toBeLessThanOrEqual(14)
+  })
+})
+
+describe('progressPercent', () => {
+  it('computes clamped track percentages and handles zero duration', () => {
+    expect(progressPercent(0, 0)).toBe(0)
+    expect(progressPercent(5000, 0)).toBe(0)
+    expect(progressPercent(-100, 1000)).toBe(0)
+    expect(progressPercent(250, 1000)).toBe(25)
+    expect(progressPercent(1500, 1000)).toBe(100)
   })
 })

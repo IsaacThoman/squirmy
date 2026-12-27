@@ -6,6 +6,15 @@ import Testing
 
 @Suite("Guest player controls")
 struct GuestPlayerTests {
+  @Test("the queue attributes other participants by id, including a guest who shares my name")
+  func attribution() {
+    let members = [JamGuest(userId: "host", name: "Riley"), JamGuest(userId: "me", name: "Sky"),
+                   JamGuest(userId: "other", name: "Sky")]
+    let labels = jamQueueLabels(members, excluding: "me")
+    #expect(labels == ["host": "Added by Riley", "other": "Added by Sky"])
+    #expect(jamQueueLabels(Array(members.prefix(2)), excluding: "me")["other"] == nil)
+  }
+
   @Test("a slider waits for a sideways drag, and leaves a downward one to the player")
   func activation() {
     #expect(JamPanLimits.slider.takes(CGSize(width: 8, height: 5)) == nil)
@@ -37,6 +46,20 @@ struct GuestPlayerTests {
     #expect(drag.reachedEnd && drag.point.fraction == 0 && drag.point.stretch > 0)
     drag.move(-90)
     #expect(drag.reachedEnd && drag.point.fraction == 1 && drag.point.stretch < 0)
+  }
+
+  @Test("a touch or cancelled scrub never sends a seek or volume change")
+  func releaseScrub() {
+    var drag = JamSliderDrag(fraction: 0.25, maximum: 60_000, width: 100, rtl: false)
+    #expect(drag.release() == nil)
+    drag.move(0)
+    #expect(drag.release() == nil)
+    drag.move(50)
+    #expect(drag.release(cancelled: true) == nil)
+    #expect(drag.release() == 45_000)
+    // The finger can return to its starting point after previewing another volume.
+    drag.move(0)
+    #expect(drag.release() == 15_000)
   }
 
   @Test("songs behind the current one show once, the latest 30 of this list apart from older history")

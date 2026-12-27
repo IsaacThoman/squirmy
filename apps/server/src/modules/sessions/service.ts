@@ -1706,7 +1706,8 @@ export function applySignal(userId: string, deviceId: string | null, raw: unknow
     if (!record || !session || session.activeDeviceId !== deviceId || session.current?.id !== parsed.data.entryId) return
     const signal: SignalPath = { ...parsed.data, deviceId }
     record.signal = signal
-    if (session.jam && signal.timing) remotes.changed(record)
+    // A speaker can report the delivered format without a beat grid.
+    if (session.jam) remotes.changed(record)
     io?.to(sessionRoom(record)).emit('session:signal', signal)
   }).catch(report)
 }

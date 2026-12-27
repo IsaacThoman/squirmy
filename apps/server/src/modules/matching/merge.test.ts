@@ -9,7 +9,7 @@ import { encrypt, hashToken } from '../../lib/crypto.js'
 import { newId, newPublicId } from '../../lib/ids.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
-import { mergeAlbum, mergeArtist, mergeRecording, resolveMerged } from './merge.js'
+import { mergeAlbum, mergeArtist, mergeArtists, mergeRecording, mergeRecordings, resolveMerged } from './merge.js'
 
 const older = new Date('2024-01-01T00:00:00Z')
 const newer = new Date('2025-01-01T00:00:00Z')
@@ -294,5 +294,62 @@ describe('merges', () => {
     expect(live.map(row => row.id).sort()).toEqual([oldTop, newLiked].sort())
     expect(live.every(row => row.artistId === intoArtist.id)).toBe(true)
     expect(await db.select().from(similarMixes).where(eq(similarMixes.id, artistMixId))).toMatchObject([{ seedId: intoArtist.id }])
+  })
+
+  it('batch-merges recordings and artists including colliding user rows and multi-loser targets', async () => {
+    const a1 = await createArtist({ name: 'Batch A1' })
+    const a2 = await createArtist({ name: 'Batch A2' })
+    const aWin1 = await createArtist({ name: 'Batch A1', mbid: newId() })
+    const aWin2 = await createArtist({ name: 'Batch A2', mbid: newId() })
+    await db.insert(likes).values([
+      { userId: first.id, entityType: 'artist', entityId: a1.id, createdAt: older },
+      { userId: first.id, entityType: 'artist', entityId: aWin1.id, createdAt: newer },
+      { userId: second.id, entityType: 'artist', entityId: a2.id, createdAt: older },
+    ])
+
+    await mergeArtists([
+      { fromId: a1.id, intoId: aWin1.id },
+      { fromId: a2.id, intoId: aWin2.id },
+    ])
+    expect(await resolveMerged(db, artists, a1.id)).toBe(aWin1.id)
+    expect(await resolveMerged(db, artists, a2.id)).toBe(aWin2.id)
+    expect(await db.select().from(likes).where(and(eq(likes.userId, first.id), eq(likes.entityType, 'artist'), eq(likes.entityId, aWin1.id))))
+      .toMatchObject([{ createdAt: older }])
+    expect(await db.select().from(likes).where(and(eq(likes.userId, second.id), eq(likes.entityType, 'artist'), eq(likes.entityId, aWin2.id))))
+      .toHaveLength(1)
+
+    // Two distinct local recordings merging into the same winning recording (multi-round partition)
+    // plus a separate pair in the same batch.
+    const local1 = await createAlbum({ title: 'Batch L1', owned: true, tracks: [{ title: 'T1' }, { title: 'T2' }] })
+    const local2 = await createAlbum({ title: 'Batch L2', owned: true, tracks: [{ title: 'T1 alt' }] })
+    const targetAlb = await createAlbum({ title: 'Batch Target', mbid: newId(), tracks: [{ title: 'T1', mbid: newId() }, { title: 'T2', mbid: newId() }] })
+    const from1 = local1.tracks[0]!.recordingId
+    const from2 = local2.tracks[0]!.recordingId
+    const from3 = local1.tracks[1]!.recordingId
+    const win1 = targetAlb.tracks[0]!.recordingId
+    const win2 = targetAlb.tracks[1]!.recordingId
+    await db.update(recordings).set({ isrcs: ['US0000000001'] }).where(eq(recordings.id, from1))
+    await db.update(recordings).set({ isrcs: ['US0000000002'] }).where(eq(recordings.id, from2))
+    await db.insert(likes).values([
+      { userId: first.id, entityType: 'recording', entityId: from1, createdAt: newer },
+      { userId: first.id, entityType: 'recording', entityId: from2, createdAt: older },
+      { userId: second.id, entityType: 'recording', entityId: from3, createdAt: older },
+    ])
+
+    await mergeRecordings([
+      { fromId: from1, intoId: win1 },
+      { fromId: from2, intoId: win1 },
+      { fromId: from3, intoId: win2 },
+    ])
+
+    expect(await resolveMerged(db, recordings, from1)).toBe(win1)
+    expect(await resolveMerged(db, recordings, from2)).toBe(win1)
+    expect(await resolveMerged(db, recordings, from3)).toBe(win2)
+    const [winner1] = await db.select().from(recordings).where(eq(recordings.id, win1))
+    expect(winner1!.isrcs.sort()).toEqual(['US0000000001', 'US0000000002'])
+    expect(await db.select().from(likes).where(and(eq(likes.userId, first.id), eq(likes.entityType, 'recording'), eq(likes.entityId, win1))))
+      .toMatchObject([{ createdAt: older }])
+    expect(await db.select().from(likes).where(and(eq(likes.userId, second.id), eq(likes.entityType, 'recording'), eq(likes.entityId, win2))))
+      .toHaveLength(1)
   })
 })

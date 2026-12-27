@@ -5,7 +5,7 @@ import { desktopOs } from '@/lib/desktop'
 import { useQuery } from '@tanstack/react-query'
 import type { MixSummary, PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
 import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Pencil, PictureInPicture2, Play, Plus, Search, Server, Settings, ShieldCheck, Upload, type LucideIcon } from 'lucide-react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { useCustomMixes, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -14,15 +14,17 @@ import { useExternalSession } from '@/auth/external'
 import { externalServerLabel } from '@/auth/external-url'
 import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { Equalizer } from '@/components/music/Equalizer'
+import { useVirtualRows } from '@/components/music/use-virtual-rows'
 import { Kbd, Spinner } from '@/components/ui/feedback'
-import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import { AnchoredMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { canUploadMusic } from '@/lib/catalog'
 import { draggedMusic, endTrackDrag, startCollectionDrag, type CollectionDrag, type MusicDrag } from '@/lib/drag'
 import { modKey } from '@/lib/platform'
 import { useOfflineDownloads } from '@/offline/context'
 import { useAfterPaint } from '@/lib/use-after-paint'
+import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
-import { FAILURE_MS, useLibrary } from '@/player/library-context'
+import { FAILURE_MS, useLibrary, useLibraryCommands } from '@/player/library-context'
 import { usePlayer } from '@/player/player-context'
 import { useDroppedMusic } from '@/player/use-dropped-music'
 import { usePlayCollections } from '@/player/use-play-collections'
@@ -93,29 +95,40 @@ type SidebarProps = {
 /** The collection playing now, if the sidebar lists it, and whether playback is running. */
 type PlayingCollection = { type: 'playlist' | 'liked' | 'mix'; id: string | null; running: boolean }
 
+/** Above this row count, the sidebar playlist list virtualizes inside the sidebar scroller. */
+const VIRTUALIZE_SIDEBAR_AT = 50
+
+type SidebarRowEntry =
+  | { kind: 'liked'; key: string }
+  | { kind: 'mix'; key: string; mix: MixSummary }
+  | { kind: 'folder'; key: string; folder: PlaylistFolder }
+  | { kind: 'playlist'; key: string; playlist: PlaylistSummary; nested: boolean }
+
 /**
  * Navigation, the user's playlists and the account menu. On a desktop it folds to a rail of icons
  * and is as wide as the user drags it; on a phone it is a drawer. Songs dragged onto a playlist
  * are added to it.
  */
 export function Sidebar(props: SidebarProps) {
-  // The session changes many times while something plays; the sidebar only shows which of its
-  // collections plays, so it renders again only when that changes.
+  // The session and library context change often; the sidebar only needs which collection plays
+  // and whether the wantlist nav item is enabled, so `SidebarView` skips unrelated updates.
   const { state } = usePlayer()
+  const { wantlistEnabled } = useLibrary()
   const context = state.current ? state.context : null
   const type = context?.type === 'playlist' || context?.type === 'liked' || context?.type === 'mix' ? context.type : null
   const id = context?.id ?? null
   const playing = useMemo(() => (type ? { type, id, running: state.playing } : null), [type, id, state.playing])
-  return <SidebarView {...props} playing={playing} />
+  return <SidebarView {...props} playing={playing} wantlistEnabled={wantlistEnabled} />
 }
 
 const SidebarView = memo(function SidebarView({
-  user, playlists, folders, likedCount, collapsed, mobile, mobileOpen, transitions = true, onToggle, onNavigate, onOpenSettings, onPlayPlaylist, onPlayLiked, onLogout, onToggleMini, playing,
-}: SidebarProps & { playing: PlayingCollection | null }) {
-  const library = useLibrary()
+  user, playlists, folders, likedCount, collapsed, mobile, mobileOpen, transitions = true, onToggle, onNavigate, onOpenSettings, onPlayPlaylist, onPlayLiked, onLogout, onToggleMini, playing, wantlistEnabled,
+}: SidebarProps & { playing: PlayingCollection | null; wantlistEnabled: boolean }) {
+  const library = useLibraryCommands()
   const external = useExternalSession()
   const navigate = useNavigate()
   const downloads = useOfflineDownloads()
+  const scrollRef = useRef<HTMLDivElement>(null)
   // The user's own mixes, made from the same + as playlists, are listed with them after Liked Songs.
   const mixes = useCustomMixes(!external).data?.items
   const { playMix } = usePlayCollections()
@@ -133,9 +146,9 @@ const SidebarView = memo(function SidebarView({
     return { byFolder, root }
   }, [folderItems, playlists])
   const own = useMemo(() => new Set(playlists.filter(playlist => playlist.ownerId === user.id).map(playlist => playlist.id)), [playlists, user.id])
-  const canMove = (id: string) => own.has(id)
+  const canMove = useCallback((id: string) => own.has(id), [own])
   const name = user.displayName ?? user.username
-  const runningIn = (type: PlayingCollection['type'], id: string | null) => (playing?.type === type && playing.id === id ? playing.running : null)
+  const runningIn = useCallback((type: PlayingCollection['type'], id: string | null) => (playing?.type === type && playing.id === id ? playing.running : null), [playing])
   // Songs dropped on Liked Songs are saved to the library; the row says when they all are.
   const likeTracks = useCallback(async (tracks: TrackSummary[]) => {
     const saving = tracks.filter(track => !track.liked)
@@ -151,6 +164,43 @@ const SidebarView = memo(function SidebarView({
     ] : []),
   ], [external, folders, library])
   const likedEntries = useMemo<MenuEntry[]>(() => [{ label: 'Play', icon: <Play />, onSelect: onPlayLiked }], [onPlayLiked])
+  const toggleFolder = useCallback((folderId: string) => {
+    setClosed(previous => {
+      const next = new Set(previous)
+      if (!next.delete(folderId)) next.add(folderId)
+      return next
+    })
+  }, [])
+  const moveIntoFolder = useCallback(async (id: string, folderId: string | null) => {
+    if (!folders) return
+    await folders.onMove(id, folderId)
+    if (folderId) setClosed(previous => new Set([...previous].filter(value => value !== folderId)))
+  }, [folders])
+
+  const flatEntries = useMemo<SidebarRowEntry[] | null>(() => {
+    const folderRows = collapsed ? 0 : (folderItems?.reduce((sum, folder) => sum + 1 + (closed.has(folder.id) ? 0 : (grouped.byFolder.get(folder.id)?.length ?? 0)), 0) ?? 0)
+    const rootList = collapsed ? playlists : grouped.root
+    const total = 1 + (mixes?.length ?? 0) + folderRows + rootList.length
+    if (total <= VIRTUALIZE_SIDEBAR_AT) return null
+    const entries: SidebarRowEntry[] = [{ kind: 'liked', key: 'liked' }]
+    if (mixes) {
+      for (const mix of mixes) entries.push({ kind: 'mix', key: `mix:${mix.id}`, mix })
+    }
+    if (!collapsed && folderItems) {
+      for (const folder of folderItems) {
+        entries.push({ kind: 'folder', key: `folder:${folder.id}`, folder })
+        if (!closed.has(folder.id)) {
+          for (const playlist of grouped.byFolder.get(folder.id) ?? []) {
+            entries.push({ kind: 'playlist', key: `pl:${playlist.id}`, playlist, nested: true })
+          }
+        }
+      }
+    }
+    for (const playlist of rootList) {
+      entries.push({ kind: 'playlist', key: `pl:${playlist.id}`, playlist, nested: false })
+    }
+    return entries
+  }, [collapsed, folderItems, closed, grouped, mixes, playlists])
 
   // Labels fade out a little before the sidebar finishes folding, and in after it opens.
   const contentTransition = !transitions
@@ -229,18 +279,18 @@ const SidebarView = memo(function SidebarView({
   )
 
   const identity = (
-      <div className={slot ? 'flex h-[38px] items-center gap-1 px-2 [&_a]:h-8 [&_button]:h-8' : 'flex items-center gap-1 p-2'}>
+      <div className={cn('flex items-center gap-1 px-2', slot ? 'h-[38px]' : 'py-2')}>
         {collapsed ? (
           <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Open sidebar" className={cn(logoControl, 'group/logo')}>
-            <LogoMark size={slot ? 22 : 30} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
+            <LogoMark size={30} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
             <PanelLeftOpen aria-hidden className={cn('hidden size-4 group-hover/logo:block', desktop && 'group-focus-visible/logo:block')} />
           </button>
         ) : (
           <Link to="/" onClick={onNavigate} aria-label="Squirmy home" className={logoControl}>
-            <LogoMark size={slot ? 22 : 30} />
+            <LogoMark size={30} />
           </Link>
         )}
-        <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', slot && 'text-[13px]', textTransition)}>Squirmy</span>
+        <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', textTransition)}>Squirmy</span>
         {!collapsed && (
           <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Close sidebar" className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', !mobile && transitions && 'transition-opacity delay-100 duration-150 starting:opacity-0 motion-reduce:transition-none')}>
             <PanelLeftClose aria-hidden className="size-4" />
@@ -265,13 +315,13 @@ const SidebarView = memo(function SidebarView({
 
       {/* The navigation and the playlists share one scroll position; the header and the account stay put. */}
       {/* Folded, a scrollbar would take a third of the rail; the wheel, a swipe and Tab still scroll it. */}
-      <div className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', collapsed && 'scrollbar-none')}>
+      <div ref={scrollRef} className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', collapsed && 'scrollbar-none')}>
         <nav aria-label="Main" className="space-y-0.5 px-2">
           {navItem('/', 'Home', House, { end: true })}
           {navItem('/search', 'Search', Search, { hint: mobile ? undefined : <Kbd>{modKey}K</Kbd> })}
           {navItem('/library', 'Library', Library)}
           {downloads && navItem('/downloads', 'Downloads', Download)}
-          {library.wantlistEnabled && navItem('/wantlist', 'Wantlist', Bookmark)}
+          {wantlistEnabled && navItem('/wantlist', 'Wantlist', Bookmark)}
           {!external && canUploadMusic(user) && navItem('/imports', 'Add music', Upload)}
         </nav>
         {!external && !collapsed && (!mobile || mobileOpen) && <ListeningNow user={user} />}
@@ -303,38 +353,53 @@ const SidebarView = memo(function SidebarView({
               )}
             </div>
           </div>
-          <ul role="list" aria-label="Playlists" className="space-y-0.5">
-            <li>
-              <LikedRow detail={likedCount} playing={runningIn('liked', null)} entries={likedEntries} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onDropTracks={likeTracks} />
-            </li>
-            {mixes?.map(mix => (
-              <li key={mix.id}>
-                <MixItem mix={mix} playing={runningIn('mix', mix.id)} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onPlay={onPlayMix} onEdit={library.editMix} />
+          {flatEntries ? (
+            <VirtualSidebarList
+              entries={flatEntries}
+              scrollRef={scrollRef}
+              likedCount={likedCount}
+              likedEntries={likedEntries}
+              collapsed={collapsed}
+              labelClass={textTransition}
+              closed={closed}
+              canMove={canMove}
+              runningIn={runningIn}
+              onNavigate={onNavigate}
+              onPlayPlaylist={onPlayPlaylist}
+              onPlayMix={onPlayMix}
+              onEditMix={library.editMix}
+              onDropLiked={likeTracks}
+              onDropPlaylist={addToPlaylist}
+              onToggleFolder={toggleFolder}
+              onMoveIntoFolder={moveIntoFolder}
+            />
+          ) : (
+            <ul role="list" aria-label="Playlists" className="space-y-0.5">
+              <li>
+                <LikedRow detail={likedCount} playing={runningIn('liked', null)} entries={likedEntries} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onDropTracks={likeTracks} />
               </li>
-            ))}
-            {!collapsed && folders?.items.map(folder => (
-              <li key={folder.id}>
-                <FolderTarget folderId={folder.id} canMove={canMove} onMove={async (id, folderId) => {
-                  await folders.onMove(id, folderId)
-                  setClosed(previous => new Set([...previous].filter(value => value !== folder.id)))
-                }} aria-expanded={!closed.has(folder.id)}
-                  className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-sidebar-foreground/85 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
-                  onClick={() => setClosed(previous => {
-                    const next = new Set(previous)
-                    if (!next.delete(folder.id)) next.add(folder.id)
-                    return next
-                  })}>
-                  <Folder className="size-5 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-                  <ChevronDown className={cn('size-3.5 shrink-0', closed.has(folder.id) && '-rotate-90')} aria-hidden />
-                </FolderTarget>
-                {!closed.has(folder.id) && <ul className="ml-3 border-l border-sidebar-border pl-1">
-                  {grouped.byFolder.get(folder.id)?.map(playlistRow)}
-                </ul>}
-              </li>
-            ))}
-            {(collapsed ? playlists : grouped.root).map(playlistRow)}
-          </ul>
+              {mixes?.map(mix => (
+                <li key={mix.id}>
+                  <MixItem mix={mix} playing={runningIn('mix', mix.id)} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onPlay={onPlayMix} onEdit={library.editMix} />
+                </li>
+              ))}
+              {!collapsed && folders?.items.map(folder => (
+                <li key={folder.id}>
+                  <FolderTarget folderId={folder.id} canMove={canMove} onMove={moveIntoFolder} aria-expanded={!closed.has(folder.id)}
+                    className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-sidebar-foreground/85 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+                    onClick={() => toggleFolder(folder.id)}>
+                    <Folder className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                    <ChevronDown className={cn('size-3.5 shrink-0', closed.has(folder.id) && '-rotate-90')} aria-hidden />
+                  </FolderTarget>
+                  {!closed.has(folder.id) && <ul className="ml-3 border-l border-sidebar-border pl-1">
+                    {grouped.byFolder.get(folder.id)?.map(playlistRow)}
+                  </ul>}
+                </li>
+              ))}
+              {(collapsed ? playlists : grouped.root).map(playlistRow)}
+            </ul>
+          )}
         </div>
       </div>
 
@@ -370,10 +435,137 @@ function initial(name: string): string {
   return (first ?? '?').toUpperCase()
 }
 
-type LikedRowProps = Pick<PlaylistRowProps, 'detail' | 'playing' | 'entries' | 'collapsed' | 'labelClass' | 'onNavigate' | 'onDropTracks'>
+type VirtualSidebarListProps = {
+  entries: SidebarRowEntry[]
+  scrollRef: RefObject<HTMLDivElement | null>
+  likedCount: string
+  likedEntries: MenuEntry[]
+  collapsed: boolean
+  labelClass: string
+  closed: Set<string>
+  canMove: (id: string) => boolean
+  runningIn: (type: PlayingCollection['type'], id: string | null) => boolean | null
+  onNavigate: () => void
+  onPlayPlaylist: (playlist: PlaylistSummary) => void
+  onPlayMix: (mix: MixSummary) => void
+  onEditMix: (mix: MixSummary) => Promise<unknown>
+  onDropLiked: (tracks: TrackSummary[]) => Promise<unknown>
+  onDropPlaylist: (playlist: PlaylistSummary, tracks: TrackSummary[]) => Promise<unknown>
+  onToggleFolder: (folderId: string) => void
+  onMoveIntoFolder: (id: string, folderId: string | null) => Promise<unknown>
+}
 
-const LikedRow = memo(function LikedRow({ detail, playing, entries, collapsed, labelClass, onNavigate, onDropTracks }: LikedRowProps) {
-  return <PlaylistRow to="/liked" title="Liked Songs" detail={detail} art={<LikedCover className="size-6 rounded-cover-sm" />} playing={playing} entries={entries} collapsed={collapsed} labelClass={labelClass} onNavigate={onNavigate} onDropTracks={onDropTracks} />
+function VirtualSidebarList({
+  entries, scrollRef, likedCount, likedEntries, collapsed, labelClass, closed, canMove, runningIn,
+  onNavigate, onPlayPlaylist, onPlayMix, onEditMix, onDropLiked, onDropPlaylist, onToggleFolder, onMoveIntoFolder,
+}: VirtualSidebarListProps) {
+  const list = useRef<HTMLUListElement>(null)
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => { setScroller(scrollRef.current) }, [scrollRef])
+  const coarse = useMediaQuery('(pointer: coarse)')
+  const rowHeight = coarse ? 46 : collapsed ? 34 : 38
+  const [focused, setFocused] = useState<number>()
+  const [dragged, setDragged] = useState<number>()
+  const [menuRow, setMenuRow] = useState<number>()
+  const getItemKey = useCallback((index: number) => entries[index]!.key, [entries])
+  const virtualizer = useVirtualRows({
+    list,
+    scroller,
+    count: entries.length,
+    rowHeight,
+    focused,
+    pinned: dragged ?? menuRow,
+    getItemKey,
+    overscan: 6,
+  })
+  const items = virtualizer.getVirtualItems()
+  return (
+    <ul
+      ref={list}
+      role="list"
+      aria-label="Playlists"
+      className="relative"
+      style={{ height: virtualizer.getTotalSize() }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
+      }}
+    >
+      {items.map(item => {
+        const entry = entries[item.index]!
+        const y = item.start - virtualizer.options.scrollMargin
+        const style: CSSProperties = { position: 'absolute', insetInline: 0, top: 0, transform: `translateY(${y}px)` }
+        return (
+          <li
+            key={item.key}
+            style={style}
+            aria-posinset={item.index + 1}
+            aria-setsize={entries.length}
+            onFocus={() => setFocused(item.index)}
+            className={entry.kind === 'playlist' && entry.nested ? 'pl-3' : undefined}
+          >
+            {entry.kind === 'liked' ? (
+              <LikedRow
+                detail={likedCount}
+                playing={runningIn('liked', null)}
+                entries={likedEntries}
+                collapsed={collapsed}
+                labelClass={labelClass}
+                onNavigate={onNavigate}
+                onDropTracks={onDropLiked}
+                onMenuOpenChange={open => setMenuRow(open ? item.index : undefined)}
+              />
+            ) : entry.kind === 'mix' ? (
+              <MixItem
+                mix={entry.mix}
+                playing={runningIn('mix', entry.mix.id)}
+                collapsed={collapsed}
+                labelClass={labelClass}
+                onNavigate={onNavigate}
+                onPlay={onPlayMix}
+                onEdit={onEditMix}
+                onMenuOpenChange={open => setMenuRow(open ? item.index : undefined)}
+                onDragStateChange={active => setDragged(active ? item.index : undefined)}
+              />
+            ) : entry.kind === 'folder' ? (
+              <FolderTarget
+                folderId={entry.folder.id}
+                canMove={canMove}
+                onMove={onMoveIntoFolder}
+                aria-expanded={!closed.has(entry.folder.id)}
+                className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-sidebar-foreground/85 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+                onClick={() => onToggleFolder(entry.folder.id)}
+              >
+                <Folder className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{entry.folder.name}</span>
+                <ChevronDown className={cn('size-3.5 shrink-0', closed.has(entry.folder.id) && '-rotate-90')} aria-hidden />
+              </FolderTarget>
+            ) : (
+              <div className={entry.nested ? 'border-l border-sidebar-border pl-1' : undefined}>
+                <PlaylistItem
+                  playlist={entry.playlist}
+                  playing={runningIn('playlist', entry.playlist.id)}
+                  owned={canMove(entry.playlist.id)}
+                  collapsed={collapsed}
+                  labelClass={labelClass}
+                  onNavigate={onNavigate}
+                  onPlay={onPlayPlaylist}
+                  onDropTracks={onDropPlaylist}
+                  onMenuOpenChange={open => setMenuRow(open ? item.index : undefined)}
+                  onDragStateChange={active => setDragged(active ? item.index : undefined)}
+                />
+              </div>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+type LikedRowProps = Pick<PlaylistRowProps, 'detail' | 'playing' | 'entries' | 'collapsed' | 'labelClass' | 'onNavigate' | 'onDropTracks' | 'onMenuOpenChange'>
+
+const LikedRow = memo(function LikedRow({ detail, playing, entries, collapsed, labelClass, onNavigate, onDropTracks, onMenuOpenChange }: LikedRowProps) {
+  return <PlaylistRow to="/liked" title="Liked Songs" detail={detail} art={<LikedCover className="size-6 rounded-cover-sm" />} playing={playing} entries={entries} collapsed={collapsed} labelClass={labelClass} onNavigate={onNavigate} onDropTracks={onDropTracks} onMenuOpenChange={onMenuOpenChange} />
 })
 
 type PlaylistItemProps = {
@@ -386,10 +578,12 @@ type PlaylistItemProps = {
   onNavigate: () => void
   onPlay: (playlist: PlaylistSummary) => void
   onDropTracks: (playlist: PlaylistSummary, tracks: TrackSummary[]) => Promise<unknown>
+  onMenuOpenChange?: (open: boolean) => void
+  onDragStateChange?: (active: boolean) => void
 }
 
 /** Memoized with stable props, so a long list of playlists renders again only where something changed. */
-const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, collapsed, labelClass, onNavigate, onPlay, onDropTracks }: PlaylistItemProps) {
+const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, collapsed, labelClass, onNavigate, onPlay, onDropTracks, onMenuOpenChange, onDragStateChange }: PlaylistItemProps) {
   const entries = useMemo<MenuEntry[]>(() => [{ label: 'Play', icon: <Play />, onSelect: () => onPlay(playlist), disabled: playlist.trackCount === 0 }], [playlist, onPlay])
   return (
     <PlaylistRow
@@ -403,6 +597,8 @@ const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, coll
       onNavigate={onNavigate}
       drag={owned ? { kind: 'playlist', id: playlist.id, title: playlist.name } : undefined}
       onDropTracks={owned || playlist.collaboratorRole ? tracks => onDropTracks(playlist, tracks) : undefined}
+      onMenuOpenChange={onMenuOpenChange}
+      onDragStateChange={onDragStateChange}
     />
   )
 })
@@ -415,10 +611,12 @@ type MixItemProps = {
   onNavigate: () => void
   onPlay: (mix: MixSummary) => void
   onEdit: (mix: MixSummary) => Promise<unknown>
+  onMenuOpenChange?: (open: boolean) => void
+  onDragStateChange?: (active: boolean) => void
 }
 
 /** One of the user's custom mixes. Songs are not dropped on it: it picks its own. */
-const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onNavigate, onPlay, onEdit }: MixItemProps) {
+const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onNavigate, onPlay, onEdit, onMenuOpenChange, onDragStateChange }: MixItemProps) {
   const entries = useMemo<MenuEntry[]>(() => [
     { label: 'Play', icon: <Play />, onSelect: () => onPlay(mix), disabled: mix.trackCount === 0 },
     { label: 'Edit mix…', icon: <Pencil />, onSelect: async () => { await onEdit(mix); return false } },
@@ -434,6 +632,8 @@ const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onN
       labelClass={labelClass}
       onNavigate={onNavigate}
       drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
+      onMenuOpenChange={onMenuOpenChange}
+      onDragStateChange={onDragStateChange}
     />
   )
 })
@@ -454,6 +654,8 @@ type PlaylistRowProps = {
   /** Resolves once the songs are in, or rejects: the row says which in place of its count. */
   onDropTracks?: (tracks: TrackSummary[]) => Promise<unknown>
   drag?: CollectionDrag
+  onMenuOpenChange?: (open: boolean) => void
+  onDragStateChange?: (active: boolean) => void
 }
 
 /** How long a row says songs dropped on it went in. A failure stays as long as the heart's does. */
@@ -462,11 +664,39 @@ const DROPPED_MS = 2500
 /** What songs dropped on a row came to: still going in, in, or refused and why. */
 type Dropped = { state: 'pending' | 'done' } | { state: 'failed'; message: string }
 
-function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labelClass, onNavigate, onDropTracks, drag }: PlaylistRowProps) {
+type RowMenuOpening = {
+  anchor: { getBoundingClientRect: () => DOMRect }
+  keyboard: boolean
+  opener: HTMLElement | null
+}
+
+function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labelClass, onNavigate, onDropTracks, drag, onMenuOpenChange, onDragStateChange }: PlaylistRowProps) {
   const [over, setOver] = useState(false)
   const [dropped, setDropped] = useState<Dropped | null>(null)
+  const [opening, setOpening] = useState<RowMenuOpening | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuId = useId()
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
+  const pressTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const clearPress = () => clearTimeout(pressTimer.current)
+  useEffect(() => () => {
+    clearTimeout(timer.current)
+    clearTimeout(pressTimer.current)
+  }, [])
+  useLayoutEffect(() => {
+    if (!opening || !onMenuOpenChange) return
+    onMenuOpenChange(true)
+    return () => onMenuOpenChange(false)
+  }, [opening, onMenuOpenChange])
+  const showMenu = (x: number, y: number, keyboard: boolean) => {
+    const active = document.activeElement
+    setOpening({
+      anchor: { getBoundingClientRect: () => new DOMRect(x, y, 0, 0) },
+      keyboard,
+      opener: active instanceof HTMLElement && active !== document.body ? active : null,
+    })
+    setMenuOpen(true)
+  }
   const songsOf = useDroppedMusic()
   // Songs, or an album or playlist card, whose songs load first.
   const drop = (music: MusicDrag) => {
@@ -492,8 +722,14 @@ function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labe
       to={to}
       onClick={onNavigate}
       draggable={Boolean(drag)}
-      onDragStart={drag && (event => startCollectionDrag(event, drag))}
-      onDragEnd={drag && endTrackDrag}
+      onDragStart={drag && (event => {
+        onDragStateChange?.(true)
+        startCollectionDrag(event, drag)
+      })}
+      onDragEnd={drag && (() => {
+        onDragStateChange?.(false)
+        endTrackDrag()
+      })}
       onDragOver={event => {
         if (!accepts(event)) return
         event.preventDefault()
@@ -534,15 +770,55 @@ function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labe
     </NavLink>
   )
   return (
-    <ContextMenu entries={entries}>
-      <div>
-        {link}
-        {/* Read out apart from the link, whose name stays the playlist's. */}
-        <span role="status" className="sr-only">
-          {dropped?.state === 'done' && `${to === '/liked' ? 'Saved to' : 'Added to'} ${title}`}
-          {dropped?.state === 'failed' && `${to === '/liked' ? 'Couldn’t save to' : 'Couldn’t add to'} ${title}. ${dropped.message}`}
-        </span>
-      </div>
-    </ContextMenu>
+    <div
+      data-state={menuOpen ? 'open' : undefined}
+      onContextMenu={event => {
+        if (!event.currentTarget.contains(event.target as Node) || event.defaultPrevented) return
+        clearPress()
+        event.preventDefault()
+        showMenu(event.clientX, event.clientY, false)
+      }}
+      onKeyDown={event => {
+        if (!event.currentTarget.contains(event.target as Node) || event.defaultPrevented) return
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+        event.preventDefault()
+        const rect = (event.target as HTMLElement).getBoundingClientRect()
+        showMenu(rect.left, rect.bottom, true)
+      }}
+      onPointerDown={event => {
+        clearPress()
+        if (!event.currentTarget.contains(event.target as Node) || event.defaultPrevented) return
+        if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+        const { clientX, clientY } = event
+        pressTimer.current = setTimeout(() => showMenu(clientX, clientY, false), 700)
+      }}
+      onPointerUp={clearPress}
+      onPointerMove={clearPress}
+      onPointerCancel={clearPress}
+    >
+      {link}
+      {/* Read out apart from the link, whose name stays the playlist's. */}
+      <span role="status" className="sr-only">
+        {dropped?.state === 'done' && `${to === '/liked' ? 'Saved to' : 'Added to'} ${title}`}
+        {dropped?.state === 'failed' && `${to === '/liked' ? 'Couldn’t save to' : 'Couldn’t add to'} ${title}. ${dropped.message}`}
+      </span>
+      {opening && (
+        <AnchoredMenu
+          id={menuId}
+          opener={opening.opener}
+          entries={entries}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          anchor={opening.anchor}
+          context
+          keyboard={opening.keyboard}
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            opening.opener?.focus({ preventScroll: true })
+            setOpening(null)
+          }}
+        />
+      )}
+    </div>
   )
 }

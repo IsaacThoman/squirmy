@@ -1,6 +1,6 @@
 import type { AlbumDetail, MixDetail, PlaylistDetail } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, type PropsWithChildren } from 'react';
 import { useAccount, type Api } from '../account/AccountProvider';
 import { accountKey } from '../account/accounts';
@@ -9,7 +9,7 @@ import { libraryStorage } from './database';
 import { LibraryStoreContext } from './hooks';
 import { forgetSavedPageKeys } from '../data/cache';
 import { attachLibraryStore } from './registry';
-import { LibraryStore } from './store';
+import { LibraryStore, type Pulled } from './store';
 
 
 /**
@@ -81,10 +81,61 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   // are not saved apart in the persisted cache, where an older copy would be read before them;
   // a library album's saved page stays for its other versions and More by, the only parts of
   // it read back once the store has the album (`restorePages`).
-  useEffect(() => store?.onPulled(({ albums, playlists, mixes, askedAt }) => {
-    const index = store.index;
-    // Check that the query is actually cached before composing: a full snapshot names every
-    // album, playlist and mix in the library, most of which are not open in React Query.
+  useEffect(() => store?.onPulled(pulled => syncPulledQueries(queryClient, store, pulled)), [queryClient, store]);
+
+  useEffect(() => {
+    if (!store) return;
+    const stopInvalidations = onInvalidate((keys, { seq }) => {
+      if (seq !== undefined) store.behind(seq);
+      // The server could not log the change; it still said the library moved, so ask.
+      else if (keys.some(key => syncedRoots.has(String(key[0])))) store.requestPull();
+    });
+    const stopChanges = onChanges((_plan, { seq }) => store.behind(seq));
+    return () => {
+      stopInvalidations();
+      stopChanges();
+    };
+  }, [onChanges, onInvalidate, store]);
+
+  return <LibraryStoreContext.Provider value={store}>{children}</LibraryStoreContext.Provider>;
+}
+
+/**
+ * Updates cached album, playlist and mix queries from a completed store pull. When a large pull
+ * (such as an initial snapshot) names more entities than React Query currently holds, walks the
+ * open query cache instead of hashing thousands of uncached query keys.
+ */
+export function syncPulledQueries(queryClient: QueryClient, store: LibraryStore, { albums, playlists, mixes, askedAt }: Pulled): void {
+  const index = store.index;
+  const totalIds = albums.length + playlists.length + mixes.length;
+  const openQueries = totalIds > 0 ? queryClient.getQueryCache().getAll() : [];
+
+  if (totalIds > openQueries.length) {
+    let albumSet: Set<string> | undefined;
+    let playlistSet: Set<string> | undefined;
+    let mixSet: Set<string> | undefined;
+    for (const query of openQueries) {
+      if (query.state.data === undefined || query.state.dataUpdatedAt > askedAt) continue;
+      const key = query.queryKey;
+      const [root, second, third] = key;
+      if (key.length === 2 && root === 'album' && typeof second === 'string' && albums.length > 0) {
+        albumSet ??= new Set(albums);
+        if (!albumSet.has(second)) continue;
+        const album = index.album(second);
+        if (album) queryClient.setQueryData<AlbumDetail>(key, current => current && { ...album, versions: current.versions, moreBy: current.moreBy });
+      } else if (key.length === 2 && root === 'playlists' && typeof second === 'string' && playlists.length > 0) {
+        playlistSet ??= new Set(playlists);
+        if (!playlistSet.has(second)) continue;
+        const playlist = index.playlist(second);
+        if (playlist) queryClient.setQueryData<PlaylistDetail>(key, current => current && playlist);
+      } else if (key.length === 3 && root === 'home' && second === 'mix' && typeof third === 'string' && mixes.length > 0) {
+        mixSet ??= new Set(mixes);
+        if (!mixSet.has(third)) continue;
+        const mix = index.mix(third);
+        if (mix) queryClient.setQueryData<MixDetail>(key, current => current && mix);
+      }
+    }
+  } else {
     const cachedUntouched = (key: readonly unknown[]) => {
       const state = queryClient.getQueryState(key);
       return state?.data !== undefined && state.dataUpdatedAt <= askedAt;
@@ -109,33 +160,18 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
       const mix = index.mix(id);
       if (mix) queryClient.setQueryData<MixDetail>(key, current => current && mix);
     }
-    if (playlists.length || mixes.length) {
-      const covered: (readonly unknown[])[] = [];
-      for (const id of playlists) {
-        const key = queryKeys.playlist(id);
-        if (store.covers(key)) covered.push(key);
-      }
-      for (const id of mixes) {
-        const key = queryKeys.mix(id);
-        if (store.covers(key)) covered.push(key);
-      }
-      if (covered.length) forgetSavedPageKeys(covered);
+  }
+
+  if (playlists.length || mixes.length) {
+    const covered: (readonly unknown[])[] = [];
+    for (const id of playlists) {
+      const key = queryKeys.playlist(id);
+      if (store.covers(key)) covered.push(key);
     }
-  }), [queryClient, store]);
-
-  useEffect(() => {
-    if (!store) return;
-    const stopInvalidations = onInvalidate((keys, { seq }) => {
-      if (seq !== undefined) store.behind(seq);
-      // The server could not log the change; it still said the library moved, so ask.
-      else if (keys.some(key => syncedRoots.has(String(key[0])))) store.requestPull();
-    });
-    const stopChanges = onChanges((_plan, { seq }) => store.behind(seq));
-    return () => {
-      stopInvalidations();
-      stopChanges();
-    };
-  }, [onChanges, onInvalidate, store]);
-
-  return <LibraryStoreContext.Provider value={store}>{children}</LibraryStoreContext.Provider>;
+    for (const id of mixes) {
+      const key = queryKeys.mix(id);
+      if (store.covers(key)) covered.push(key);
+    }
+    if (covered.length) forgetSavedPageKeys(covered);
+  }
 }

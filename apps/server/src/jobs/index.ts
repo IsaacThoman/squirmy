@@ -142,11 +142,11 @@ export async function schedule(name: string, cron: string) {
 export async function getQueueStats(): Promise<JobQueueStats[]> {
   const rows = await db.execute<JobQueueStats>(sql`
     select q.name,
-      count(j.id) filter (where j.state in ('created', 'retry'))::int as queued,
-      count(j.id) filter (where j.state = 'active')::int as active,
-      count(j.id) filter (where j.state = 'failed')::int as failed
+      count(j.state) filter (where j.state in ('created', 'retry'))::int as queued,
+      count(j.state) filter (where j.state = 'active')::int as active,
+      count(j.state) filter (where j.state = 'failed')::int as failed
     from pgboss.queue q
-    left join pgboss.job j on j.name = q.name
+    left join pgboss.job j on j.name = q.name and j.state in ('created', 'retry', 'active', 'failed')
     group by q.name
     order by q.name`)
   return [...rows]

@@ -213,15 +213,14 @@ function NowPlaying() {
   // Sheets opened from Now Playing (a song's details, its credits) take its colours.
   useShowPlayerScheme(artwork, usePlayerShown());
   const { dark } = useM3Scheme();
-  const backdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark), [artwork, pageColors, dark]);
-  // The queue sits on a quieter field, faded to as it opens, so its covers carry the colour: no
-  // glows (its pinned heading takes the gradient's colour), and in dark less chroma. The lyrics
-  // fade into the gradient's colour under the transport, so light's glow behind it gives way there.
+  // Compute only the backdrop needed for the active page so switching tracks on Lyrics or Queue
+  // never builds a second unused glow bitmap. The queue sits on a quieter field (no glows, and in
+  // dark less chroma); lyrics fade into the gradient under the transport (`glows: 'art'`).
   const shownBackdrop = useMemo(() => {
     if (page === 'queue') return coverBackdrop(artwork, pageColors, dark, { chroma: dark ? queueChroma : 1, glows: false });
     if (page === 'lyrics') return coverBackdrop(artwork, pageColors, dark, { glows: 'art' });
-    return backdrop;
-  }, [artwork, backdrop, dark, page, pageColors]);
+    return coverBackdrop(artwork, pageColors, dark);
+  }, [artwork, dark, page, pageColors]);
   const detail = useSharedValue(0);
   // Where the title and artist sit on the page (with the artwork, and compact with the lyrics or
   // queue), for the one title and artist that fly between the mini-player and the page.
@@ -505,13 +504,19 @@ function NowPlaying() {
   // Under the transport, the lyrics fade into the page's colour while it shows, so no line runs
   // under the buttons; the lyrics themselves always reach the bottom of the screen, and take it
   // when the transport fades away (nothing is laid out again as it does).
+  // `wash` only reads the gradient stops (never the glow bitmap), and in light mode or on the
+  // player/lyrics pages `shownBackdrop` already carries the full-chroma gradient.
+  const washBackdrop = useMemo(
+    () => (!docked && page === 'queue' && dark ? coverBackdrop(artwork, pageColors, dark, { glows: false }) : shownBackdrop),
+    [artwork, dark, docked, page, pageColors, shownBackdrop],
+  );
   const washStyle = useAnimatedStyle(() => ({ opacity: transportShown.value }));
   const washHeight = transportHeight + bottom + washFade;
   const washTop = (height - washHeight) / height;
   const wash = [
-    withAlpha(backdropColorAt(backdrop, washTop), 0),
-    backdropColorAt(backdrop, washTop + washFade / height),
-    backdropColorAt(backdrop, 1),
+    withAlpha(backdropColorAt(washBackdrop, washTop), 0),
+    backdropColorAt(washBackdrop, washTop + washFade / height),
+    backdropColorAt(washBackdrop, 1),
   ] as const;
 
   // Where the title rests changes with these, without its own layout changing.

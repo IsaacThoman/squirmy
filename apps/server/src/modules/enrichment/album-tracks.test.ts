@@ -179,6 +179,106 @@ describe('one row per song on an album', () => {
     const [row] = await db.select({ into: recordings.mergedIntoId }).from(recordings).where(eq(recordings.id, stray.ids[0]!))
     expect(row!.into).toBe(canonical[0])
   })
+
+  it('detects twins from loose files, ISRC matches and position/duration matches while ignoring non-twins', async () => {
+    const artistId = await artistStub({ name: 'Twin Edge Artist' })
+    const root = await createLibraryRoot()
+
+    // Case 1: loose media_file (no release_tracks row) matching canonical track by ISRC, album has null canonical_release_id.
+    const looseAlbumId = newId()
+    const looseRelId = newId()
+    const looseCanonRecId = newId()
+    const looseStrayRecId = newId()
+    await db.insert(albums).values({
+      id: looseAlbumId, title: 'Loose Twin', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+      titleKey: 'loose twin', matchKey: creditKey('Twin Edge Artist', 'Loose Twin'), detailLevel: 2,
+    })
+    await db.insert(releases).values({ id: looseRelId, albumId: looseAlbumId, title: 'Loose Twin', trackCount: 1, detailLevel: 2 })
+    await db.insert(recordings).values([
+      {
+        id: looseCanonRecId, mbid: newId(), title: 'Original Name', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 200_000, isrcs: ['USXXX9900001'], titleKey: 'original name', matchKey: creditKey('Twin Edge Artist', 'Original Name'),
+      },
+      {
+        id: looseStrayRecId, title: 'Different Title', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 205_000, isrcs: ['USXXX9900001'], titleKey: 'different title', matchKey: creditKey('Twin Edge Artist', 'Different Title'),
+      },
+    ])
+    await db.insert(releaseTracks).values({ id: newId(), releaseId: looseRelId, disc: 1, position: 1, recordingId: looseCanonRecId, title: 'Original Name', durationMs: 200_000 })
+    await db.insert(mediaFiles).values({
+      id: newId(), rootId: root.id, relPath: 'Loose/01.flac', size: 1, mtime: new Date(), container: 'flac', codec: 'flac',
+      durationMs: 205_000, recordingId: looseStrayRecId, albumId: looseAlbumId, probeStage: 2,
+    })
+
+    // Case 2: non-canonical release matching only by disc + position + duration within 2s.
+    const posAlbumId = newId()
+    const posCanonRelId = newId()
+    const posAltRelId = newId()
+    const posCanonRecId = newId()
+    const posStrayRecId = newId()
+    await db.insert(albums).values({
+      id: posAlbumId, title: 'Pos Twin', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+      titleKey: 'pos twin', matchKey: creditKey('Twin Edge Artist', 'Pos Twin'), canonicalReleaseId: posCanonRelId, detailLevel: 2,
+    })
+    await db.insert(releases).values([
+      { id: posCanonRelId, albumId: posAlbumId, title: 'Pos Twin', trackCount: 1, detailLevel: 2 },
+      { id: posAltRelId, albumId: posAlbumId, title: 'Pos Twin Alt', trackCount: 1, detailLevel: 1 },
+    ])
+    await db.insert(recordings).values([
+      {
+        id: posCanonRecId, mbid: newId(), title: 'Track One', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 180_000, titleKey: 'track one', matchKey: creditKey('Twin Edge Artist', 'Track One'),
+      },
+      {
+        id: posStrayRecId, title: 'Completely Other', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 181_500, titleKey: 'completely other', matchKey: creditKey('Twin Edge Artist', 'Completely Other'),
+      },
+    ])
+    await db.insert(releaseTracks).values([
+      { id: newId(), releaseId: posCanonRelId, disc: 1, position: 1, recordingId: posCanonRecId, title: 'Track One', durationMs: 180_000 },
+      { id: newId(), releaseId: posAltRelId, disc: 1, position: 1, recordingId: posStrayRecId, title: 'Completely Other', durationMs: 181_500 },
+    ])
+
+    // Case 3: genuinely different song (different title, no shared ISRC, duration diff > 2s) and MBID-bearing track are not twins.
+    const cleanAlbumId = newId()
+    const cleanCanonRelId = newId()
+    const cleanAltRelId = newId()
+    const cleanCanonRecId = newId()
+    const cleanOtherRecId = newId()
+    const cleanMbidRecId = newId()
+    await db.insert(albums).values({
+      id: cleanAlbumId, title: 'No Twin', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+      titleKey: 'no twin', matchKey: creditKey('Twin Edge Artist', 'No Twin'), canonicalReleaseId: cleanCanonRelId, detailLevel: 2,
+    })
+    await db.insert(releases).values([
+      { id: cleanCanonRelId, albumId: cleanAlbumId, title: 'No Twin', trackCount: 1, detailLevel: 2 },
+      { id: cleanAltRelId, albumId: cleanAlbumId, title: 'No Twin Alt', trackCount: 2, detailLevel: 1 },
+    ])
+    await db.insert(recordings).values([
+      {
+        id: cleanCanonRecId, mbid: newId(), title: 'Alpha', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 180_000, titleKey: 'alpha', matchKey: creditKey('Twin Edge Artist', 'Alpha'),
+      },
+      {
+        id: cleanOtherRecId, title: 'Beta', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 240_000, titleKey: 'beta', matchKey: creditKey('Twin Edge Artist', 'Beta'),
+      },
+      {
+        id: cleanMbidRecId, mbid: newId(), title: 'Alpha', artistCredit: 'Twin Edge Artist', primaryArtistId: artistId,
+        durationMs: 180_000, titleKey: 'alpha', matchKey: creditKey('Twin Edge Artist', 'Alpha'),
+      },
+    ])
+    await db.insert(releaseTracks).values([
+      { id: newId(), releaseId: cleanCanonRelId, disc: 1, position: 1, recordingId: cleanCanonRecId, title: 'Alpha', durationMs: 180_000 },
+      { id: newId(), releaseId: cleanAltRelId, disc: 1, position: 1, recordingId: cleanOtherRecId, title: 'Beta', durationMs: 240_000 },
+      { id: newId(), releaseId: cleanAltRelId, disc: 1, position: 2, recordingId: cleanMbidRecId, title: 'Alpha', durationMs: 180_000 },
+    ])
+
+    const found = await albumsWithTwins()
+    expect(found).toContain(looseAlbumId)
+    expect(found).toContain(posAlbumId)
+    expect(found).not.toContain(cleanAlbumId)
+  })
 })
 
 const redBottomsMbid = 'eabbb286-caa7-4665-85f7-92745600a461'

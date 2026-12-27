@@ -1,5 +1,5 @@
 import { ApiError, startPlexLink, type PlexServerChoice } from '@squirmy/client-core';
-import { DEFAULT_PENDING_MESSAGE } from '@squirmy/contracts';
+import { DEFAULT_PENDING_MESSAGE } from '@squirmy/contracts/runtime';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { createContext, useContext, useCallback, useEffect, useRef, useState } from 'react';

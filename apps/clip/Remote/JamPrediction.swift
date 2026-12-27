@@ -55,10 +55,12 @@ struct JamPrediction {
       let id = participant.map { Self.scoped(pending.id, participant: $0) } ?? pending.id
       let next = reduceSession(Session(state: live.state, queue: live.queue ?? SessionQueue()),
                                SessionInput(predicted, now: pending.now, commandId: id))
+      if live.state.current?.id != next.state.current?.id { live.streamFormat = nil }
       live.state = next.state
       live.queue = next.queue
       switch live.state.context?.type {
       case nil, .album, .artist: break
+      case .other where live.state.context?.isJamList == true: break
       default: live.state.context = nil // Others are the host's own. See the server's snapshot.
       }
     }

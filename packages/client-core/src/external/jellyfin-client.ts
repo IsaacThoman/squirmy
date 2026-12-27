@@ -13,7 +13,6 @@ export function queryString(query: Query) {
 }
 
 const text = z.string().nullish()
-const numeric = z.number().nullish()
 const bool = z.boolean().nullish()
 const user = z.object({
   Id: z.string().min(1), Name: z.string(), ServerId: text,
@@ -27,21 +26,155 @@ const connection = z.object({ Authenticated: z.boolean() })
 
 // Jellyfin uses nullable, case-sensitive fields. Strip server filesystem paths, media URLs and
 // the rest of the raw item before it reaches any client state.
-const ref = z.object({ Id: z.string().min(1), Name: z.string() })
-export const jellyfinItem = ref.extend({
-  Type: z.string(), Album: text, AlbumId: text, AlbumArtist: text, Artists: z.array(z.string()).nullish(),
-  AlbumArtists: z.array(ref).nullish(), ArtistItems: z.array(ref).nullish(),
-  ImageTags: z.object({ Primary: text }).nullish(), AlbumPrimaryImageTag: text,
-  ProviderIds: z.record(z.string(), text).nullish(),
-  Genres: z.array(z.string()).nullish(), Studios: z.array(z.object({ Name: text })).nullish(),
-  ChildCount: numeric, AlbumCount: numeric, Overview: text, PremiereDate: text, ProductionYear: numeric, SortName: text,
-  RunTimeTicks: numeric, IndexNumber: numeric, ParentIndexNumber: numeric, HasLyrics: bool, OfficialRating: text,
-  DateCreated: text, DateLastMediaAdded: text, PlaylistItemId: text, CanDelete: bool, CanEditItems: bool, CanManageAccess: bool, CanDownload: bool, PlayAccess: text,
-  NormalizationGain: numeric, AlbumNormalizationGain: numeric,
-  UserData: z.object({ IsFavorite: bool, LastPlayedDate: text, PlayCount: numeric }).nullish(),
-})
-export type JellyfinItem = z.infer<typeof jellyfinItem>
-export const itemResult = z.object({ Items: z.array(jellyfinItem), TotalRecordCount: numeric })
+type Obj = Record<string, unknown>
+type JellyfinRef = { Id: string; Name: string }
+
+export type JellyfinItem = {
+  Id: string; Name: string; Type: string
+  Album?: string | null; AlbumId?: string | null; AlbumArtist?: string | null
+  Artists?: string[] | null; AlbumArtists?: JellyfinRef[] | null; ArtistItems?: JellyfinRef[] | null
+  ImageTags?: { Primary?: string | null } | null; AlbumPrimaryImageTag?: string | null
+  ProviderIds?: Record<string, string | null | undefined> | null
+  Genres?: string[] | null; Studios?: { Name?: string | null }[] | null
+  ChildCount?: number | null; AlbumCount?: number | null; Overview?: string | null
+  PremiereDate?: string | null; ProductionYear?: number | null; SortName?: string | null
+  RunTimeTicks?: number | null; IndexNumber?: number | null; ParentIndexNumber?: number | null
+  HasLyrics?: boolean | null; OfficialRating?: string | null
+  DateCreated?: string | null; DateLastMediaAdded?: string | null; PlaylistItemId?: string | null
+  CanDelete?: boolean | null; CanEditItems?: boolean | null; CanManageAccess?: boolean | null
+  CanDownload?: boolean | null; PlayAccess?: string | null
+  NormalizationGain?: number | null; AlbumNormalizationGain?: number | null
+  UserData?: { IsFavorite?: boolean | null; LastPlayedDate?: string | null; PlayCount?: number | null } | null
+}
+
+export type JellyfinItemResult = { Items: JellyfinItem[]; TotalRecordCount?: number | null }
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+const fail = (): never => { throw new TypeError('Invalid Jellyfin response') }
+
+function nullishString(v: unknown): string | null | undefined {
+  if (v === undefined || v === null || typeof v === 'string') return v
+  return fail()
+}
+
+function nullishNumber(v: unknown): number | null | undefined {
+  if (v === undefined || v === null) return v
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  return fail()
+}
+
+function nullishBool(v: unknown): boolean | null | undefined {
+  if (v === undefined || v === null || typeof v === 'boolean') return v
+  return fail()
+}
+
+function nullishStrings(v: unknown): string[] | null | undefined {
+  if (v === undefined || v === null) return v
+  if (!Array.isArray(v)) return fail()
+  const out = new Array<string>(v.length)
+  for (let i = 0; i < v.length; i += 1) {
+    const item = v[i]
+    if (typeof item !== 'string') return fail()
+    out[i] = item
+  }
+  return out
+}
+
+function nullishRefs(v: unknown): JellyfinRef[] | null | undefined {
+  if (v === undefined || v === null) return v
+  if (!Array.isArray(v)) return fail()
+  const out = new Array<JellyfinRef>(v.length)
+  for (let i = 0; i < v.length; i += 1) {
+    const item = v[i]
+    if (!isObj(item) || typeof item.Id !== 'string' || item.Id.length === 0 || typeof item.Name !== 'string') return fail()
+    out[i] = { Id: item.Id, Name: item.Name }
+  }
+  return out
+}
+
+function nullishImageTags(v: unknown): { Primary?: string | null } | null | undefined {
+  if (v === undefined || v === null) return v
+  if (!isObj(v)) return fail()
+  return { Primary: nullishString(v.Primary) }
+}
+
+function nullishProviderIds(v: unknown): Record<string, string | null | undefined> | null | undefined {
+  if (v === undefined || v === null) return v
+  if (!isObj(v)) return fail()
+  const out: Record<string, string | null | undefined> = {}
+  for (const key in v) {
+    if (Object.prototype.hasOwnProperty.call(v, key)) out[key] = nullishString(v[key])
+  }
+  return out
+}
+
+function nullishStudios(v: unknown): { Name?: string | null }[] | null | undefined {
+  if (v === undefined || v === null) return v
+  if (!Array.isArray(v)) return fail()
+  const out = new Array<{ Name?: string | null }>(v.length)
+  for (let i = 0; i < v.length; i += 1) {
+    const item = v[i]
+    if (!isObj(item)) return fail()
+    out[i] = { Name: nullishString(item.Name) }
+  }
+  return out
+}
+
+function nullishUserData(v: unknown): JellyfinItem['UserData'] {
+  if (v === undefined || v === null) return v
+  if (!isObj(v)) return fail()
+  return {
+    IsFavorite: nullishBool(v.IsFavorite),
+    LastPlayedDate: nullishString(v.LastPlayedDate),
+    PlayCount: nullishNumber(v.PlayCount),
+  }
+}
+
+export function parseJellyfinItem(raw: unknown): JellyfinItem {
+  if (!isObj(raw)) return fail()
+  if (typeof raw.Id !== 'string' || raw.Id.length === 0 || typeof raw.Name !== 'string' || typeof raw.Type !== 'string') return fail()
+  return {
+    Id: raw.Id, Name: raw.Name, Type: raw.Type,
+    Album: nullishString(raw.Album), AlbumId: nullishString(raw.AlbumId), AlbumArtist: nullishString(raw.AlbumArtist),
+    Artists: nullishStrings(raw.Artists), AlbumArtists: nullishRefs(raw.AlbumArtists), ArtistItems: nullishRefs(raw.ArtistItems),
+    ImageTags: nullishImageTags(raw.ImageTags), AlbumPrimaryImageTag: nullishString(raw.AlbumPrimaryImageTag),
+    ProviderIds: nullishProviderIds(raw.ProviderIds),
+    Genres: nullishStrings(raw.Genres), Studios: nullishStudios(raw.Studios),
+    ChildCount: nullishNumber(raw.ChildCount), AlbumCount: nullishNumber(raw.AlbumCount),
+    Overview: nullishString(raw.Overview), PremiereDate: nullishString(raw.PremiereDate),
+    ProductionYear: nullishNumber(raw.ProductionYear), SortName: nullishString(raw.SortName),
+    RunTimeTicks: nullishNumber(raw.RunTimeTicks), IndexNumber: nullishNumber(raw.IndexNumber),
+    ParentIndexNumber: nullishNumber(raw.ParentIndexNumber), HasLyrics: nullishBool(raw.HasLyrics),
+    OfficialRating: nullishString(raw.OfficialRating), DateCreated: nullishString(raw.DateCreated),
+    DateLastMediaAdded: nullishString(raw.DateLastMediaAdded), PlaylistItemId: nullishString(raw.PlaylistItemId),
+    CanDelete: nullishBool(raw.CanDelete), CanEditItems: nullishBool(raw.CanEditItems),
+    CanManageAccess: nullishBool(raw.CanManageAccess), CanDownload: nullishBool(raw.CanDownload),
+    PlayAccess: nullishString(raw.PlayAccess), NormalizationGain: nullishNumber(raw.NormalizationGain),
+    AlbumNormalizationGain: nullishNumber(raw.AlbumNormalizationGain), UserData: nullishUserData(raw.UserData),
+  }
+}
+
+function parseJellyfinItemLoose(raw: unknown): JellyfinItem & Record<string, unknown> {
+  const parsed = parseJellyfinItem(raw)
+  return { ...(raw as Obj), ...parsed }
+}
+
+export function parseJellyfinItemResult(raw: unknown): JellyfinItemResult {
+  if (!isObj(raw) || !Array.isArray(raw.Items)) return fail()
+  const src = raw.Items
+  const Items = new Array<JellyfinItem>(src.length)
+  for (let i = 0; i < src.length; i += 1) Items[i] = parseJellyfinItem(src[i])
+  return { Items, TotalRecordCount: nullishNumber(raw.TotalRecordCount) }
+}
+
+export const jellyfinItem = {
+  parse: parseJellyfinItem,
+  loose: () => ({ parse: parseJellyfinItemLoose }),
+}
+
+export const itemResult = {
+  parse: parseJellyfinItemResult,
+}
 const fields = 'Genres,ChildCount,ProviderIds,PlayAccess,DateCreated,CanDelete'
 export const ticksMs = (ticks?: number | null) => Math.max(0, Math.round((ticks ?? 0) / 10_000))
 
@@ -54,7 +187,7 @@ function client(input: Connection & { token?: string; onUnauthorized?: () => voi
   const baseUrl = input.baseUrl.replace(/\/+$/, '')
   const authorized = input.token ? ', Token="' + encodeURIComponent(input.token) + '"' : ''
   const authorization = 'MediaBrowser Client="Squirmy", Device="Squirmy", DeviceId="' + encodeURIComponent(input.deviceId) + '", Version="1.0"' + authorized
-  return async function request<T>(path: string, schema: z.ZodType<T>, options: Request = {}): Promise<T> {
+  return async function request<T>(path: string, schema: { parse(data: unknown): T }, options: Request = {}): Promise<T> {
     const { method = 'GET', query = {}, body, signal } = options
     let response: Awaited<ReturnType<FetchLike>>, raw: string
     try {

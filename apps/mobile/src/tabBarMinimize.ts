@@ -5,15 +5,16 @@ import { usesNativeTabs } from './tabChrome';
 
 /**
  * Whether the iPhone's tab bar shrinks as a page scrolls down, as Apple Music's does, and grows
- * back as it scrolls up (the mini-player moves in beside it meanwhile). On by default; off keeps
- * a tab bar that doesn't move. Kept on this device only: it is about the phone in hand.
+ * back as it scrolls up (the mini-player moves in beside it meanwhile). Off by default, keeping a
+ * tab bar that doesn't move until turned on. Kept on this device only: it is about the phone in
+ * hand.
  */
 const item = accountItem<boolean>('tabBarMinimizes', 'device');
 const listeners = new Set<() => void>();
 let minimizes: boolean | null = null;
 
 function current(): boolean {
-  minimizes ??= item.read() ?? true;
+  minimizes ??= item.read() ?? false;
   return minimizes;
 }
 

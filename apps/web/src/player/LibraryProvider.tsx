@@ -6,7 +6,7 @@ import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-q
 import { lazy, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
 import { applyChanges, queryMayContainEntities } from '@/realtime/apply-changes'
-import { failedStep } from '@/api/errors'
+import { ActionError, failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
 import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -70,7 +70,11 @@ function* answersForEntity(client: QueryClient, entity: ChangedEntity): Iterable
 
 const wantedId = (target: WantTarget) => (target.type === 'album' ? target.album.id : target.track.id)
 const wantedTitle = (target: WantTarget) => (target.type === 'album' ? target.album.title : target.track.title)
-const playlistTracks = (tracks: TrackSummary[]) => tracks.slice(0, 1000).map(track => ({ trackId: track.id, albumId: track.album?.id ?? null }))
+function playlistTracks(tracks: TrackSummary[]) {
+  if (tracks.length > 1000) throw new ActionError('Add up to 1,000 songs at a time. Select fewer songs and try again.')
+  return tracks.map(track => ({ trackId: track.id, albumId: track.album?.id ?? null }))
+}
+
 /** A promise whose rejection nobody has to handle: fire-and-forget callers leave failures to the control. */
 const handled = <T,>(promise: Promise<T>): Promise<T> => {
   promise.catch(() => {})
@@ -208,6 +212,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const made = useRef<{ playlist: PlaylistSummary; request: CreatePlaylistRequest } | null>(null)
   const create = useMutation({
     mutationFn: async ({ request, tracks }: { request: CreatePlaylistRequest; tracks: TrackSummary[] }) => {
+      const items = playlistTracks(tracks)
       const retry = made.current !== null
       let playlist = made.current?.playlist ?? await api.userdata.createPlaylist(request)
       if (made.current && otherDetails(made.current.request, request)) playlist = await api.userdata.updatePlaylist(playlist.id, request)
@@ -215,7 +220,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       if (!tracks.length) return playlist
       try {
         // A retry leaves out songs that went in on a try whose answer never came back.
-        await api.userdata.addPlaylistItems(playlist.id, { tracks: playlistTracks(tracks), skipDuplicates: retry || undefined })
+        await api.userdata.addPlaylistItems(playlist.id, { tracks: items, skipDuplicates: retry || undefined })
       } catch (error) {
         void Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),

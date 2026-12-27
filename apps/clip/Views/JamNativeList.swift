@@ -3,6 +3,7 @@ import SwiftUI
 extension EnvironmentValues {
   /// The window's safe inset before iPad's tabs take up the top of a page.
   @Entry var jamWindowTop: CGFloat = 0
+  @Entry var jamContentBottom: CGFloat? = nil
 }
 
 /// Keep the iPad title and actions fixed on either side of the tabs, with
@@ -17,10 +18,12 @@ struct JamTabPage<Title: View, Content: View>: View {
   var body: some View {
     GeometryReader { area in
       let width = area.size.width
-      let row = JamTabRow(width: width, pageTop: area.safeAreaInsets.top, windowTop: windowTop,
-                          regularPad: size == .regular && UIDevice.current.userInterfaceIdiom == .pad,
-                          accessibility: type.isAccessibilitySize)
+      let regular = size == .regular && UIDevice.current.userInterfaceIdiom == .pad
+      let top = JamTabRow.pageTop(area.safeAreaInsets.top, window: windowTop, regularPad: regular)
+      let row = JamTabRow(width: width, pageTop: top, windowTop: windowTop,
+                          regularPad: regular, accessibility: type.isAccessibilitySize)
       content(width, row)
+        .padding(.top, row == nil ? max(0, top - area.safeAreaInsets.top) : 0)
         .overlay(alignment: .top) {
           if let row {
             title(width, row.titleWidth)
@@ -34,30 +37,13 @@ struct JamTabPage<Title: View, Content: View>: View {
   }
 }
 
-/// The list drives the fade through its native overlay slot, without
-/// publishing every change in scroll position to SwiftUI.
-private struct JamTabEdge: View {
-  let row: JamTabRow
-  @Environment(\.accessibilityReduceTransparency) private var reduce
-
-  var body: some View {
-    let solid = row.contentTop - 12
-    let text = min(row.top + 44, solid)
-    ZStack(alignment: .top) {
-      if !reduce {
-        Rectangle().fill(.ultraThinMaterial)
-          .frame(height: solid)
-          .mask(fade(start: 0.68))
-      }
-      Color(uiColor: .systemBackground)
-        .frame(height: solid + 14)
-        .mask(fade(start: text / (solid + 14)))
-    }
-    .accessibilityHidden(true)
-  }
-
-  private func fade(start: CGFloat) -> LinearGradient {
-    LinearGradient(colors: [.white, .clear], startPoint: UnitPoint(x: 0.5, y: start), endPoint: .bottom)
+/// Observe the overscroll only in the artist image. The rows, slots and
+/// enclosing page don't need to update as the finger moves.
+@MainActor @Observable final class JamBannerPull {
+  private(set) var distance: CGFloat = 0
+  func update(_ offset: CGFloat) {
+    let next = max(0, -offset)
+    if next != distance { distance = next }
   }
 }
 
@@ -66,14 +52,22 @@ private struct JamTabEdge: View {
 struct JamNativeList: View {
   var content: JamListContent
   var slots: [String: AnyView] = [:]
+  var banner: JamBannerPull?
   var tabRow: JamTabRow?
+  var tabRoot = false
+  var edgeReveal: [Double]?
   var pinned = false
+  /// Keep the offscreen queue's native scroll position without diffing an invisible list.
+  var suspended = false
   var fitsContent = false
   var theme: ListTheme?
   var textStep = 0
   var headerMode = "clip"
   var editing = false
   var homeRequest = 0
+  /// Replacing the current sort or filter starts at once at the first row.
+  /// A tap on the selected tab still scrolls there with an animation.
+  var resetRequest = 0
   /// Off while the player's own cover is still on its way to the current song's row.
   var nowPlayingRowShown = true
   /// Takes a way to read how far the list has scrolled from its home, even while it coasts.
@@ -83,6 +77,8 @@ struct JamNativeList: View {
   var onRest: ((Double) -> Void)?
   var onEnd: (() -> Void)?
   @EnvironmentObject private var client: JamClient
+  @Environment(\.jamPageLayout) private var layout
+  @Environment(\.jamContentBottom) private var contentBottom
   @Environment(\.jamPlayerCovering) private var covered
   @Environment(\.jamArtworkPage) private var artwork
   @Environment(\.colorScheme) private var scheme
@@ -95,8 +91,10 @@ struct JamNativeList: View {
     GeometryReader { area in
       // Let artwork scroll behind the glass, with enough inset to bring
       // the final row above it. The queue already sits inside its pane.
-      Host(page: self, bottom: pinned || fitsContent ? 0 : area.safeAreaInsets.bottom)
-        .environment(\.jamArtworkBottomInset, area.safeAreaInsets.bottom)
+      let bottom = max(area.safeAreaInsets.bottom, contentBottom ?? area.safeAreaInsets.bottom + 24)
+      Host(page: self, top: tabRoot && tabRow == nil ? area.safeAreaInsets.top : 0,
+           bottom: pinned || fitsContent ? 0 : bottom)
+        .environment(\.jamArtworkBottomInset, JamTabRow.artworkInset(page: area.safeAreaInsets.bottom, content: contentBottom))
         .overlay(alignment: .topLeading) {
           // Give NavigationStack the native cell's bounds without putting
           // a separate SwiftUI host in every reusable collection cell.
@@ -107,20 +105,40 @@ struct JamNativeList: View {
               .accessibilityHidden(true).allowsHitTesting(false)
           }
         }
-        .ignoresSafeArea(.container, edges: pinned || fitsContent ? [] : .bottom)
+        .ignoresSafeArea(.container, edges: pinned || fitsContent ? [] : (tabRoot ? .vertical : .bottom))
     }
   }
 
   private struct Host: UIViewControllerRepresentable {
     var page: JamNativeList
+    let top: CGFloat
     let bottom: CGFloat
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
+      if page.pinned {
+        controller.setQueueSuspended(page.suspended, rowShown: page.nowPlayingRowShown)
+        if page.suspended { return }
+      }
       var next = page
-      next.content.bottomPadding += bottom
-      if let row = next.tabRow { next.slots["tabEdge"] = AnyView(JamTabEdge(row: row)) }
+      if !page.pinned && !page.fitsContent { next.content.bottomPadding = bottom }
+      if !page.pinned && !page.fitsContent {
+        let inset = page.layout?.header ?? top
+        if inset > 0, let header = next.slots["header"] {
+          next.slots["header"] = AnyView(header.padding(.top, inset))
+        }
+        if let row = next.tabRow {
+          next.slots["edge"] = AnyView(JamScrollEdge(solid: row.contentTop - 12, text: row.top + 44))
+          next.edgeReveal = [12, 24]
+        } else if let layout = page.layout, layout.top > 0 {
+          next.slots["edge"] = AnyView(JamScrollEdge(solid: layout.top))
+          next.edgeReveal = layout.reveal
+        } else if top > 0 {
+          next.slots["edge"] = AnyView(JamScrollEdge(solid: top))
+          next.edgeReveal = [12, 24]
+        }
+      }
       let palette = next.theme ?? .jam(dark: next.pinned || next.scheme == .dark, artwork: next.pinned || next.artwork,
                                        high: next.contrast == .increased)
       controller.update(next, environment: context.environment, palette: palette)
@@ -133,6 +151,7 @@ struct JamNativeList: View {
 
   @MainActor final class Controller: UIViewController {
     private let id = UUID().uuidString
+    private var bannerObservation: NSKeyValueObservation?
     private let list = ListView()
     private var model: JamNativeList?
     private var hosts: [String: (slot: ListSlotView, host: UIHostingController<AnyView>)] = [:]
@@ -142,6 +161,8 @@ struct JamNativeList: View {
     private var requestedPage = false
     private var sent = Set<String>()
     private var reconcile: Task<Void, Never>?
+    private weak var scrollPage: UIViewController?
+    private weak var scrollTab: UIViewController?
 
     override func loadView() {
       view = list
@@ -198,10 +219,26 @@ struct JamNativeList: View {
       }
     }
 
+    func setQueueSuspended(_ suspended: Bool, rowShown: Bool) {
+      // The flying artwork still takes over the current row as the player leaves.
+      list.nowPlayingRowShown = rowShown
+      guard model?.suspended != suspended else { return }
+      model?.suspended = suspended
+      list.accessibilityElementsHidden = suspended
+      list.scrollEnabled = !suspended
+    }
+
     func update(_ next: JamNativeList, environment: EnvironmentValues, palette: ListTheme) {
       loadViewIfNeeded()
       let previous = model
       model = next
+      if previous?.banner !== next.banner {
+        bannerObservation = next.banner.map { banner in
+          list.nativeScrollView.observe(\.contentOffset, options: [.initial, .new]) { [weak banner] scroll, _ in
+            MainActor.assumeIsolated { banner?.update(scroll.contentOffset.y + scroll.adjustedContentInset.top) }
+          }
+        }
+      }
       list.layoutMode = next.pinned ? "pinned" : "list"
       if list.fitsContent != next.fitsContent {
         list.scrollEnabled = !next.fitsContent
@@ -211,6 +248,7 @@ struct JamNativeList: View {
       list.theme = palette
       list.textStep = next.textStep
       list.covered = next.covered
+      if !next.pinned { list.accessibilityElementsHidden = next.covered }
       list.nowPlayingRowShown = next.nowPlayingRowShown
       if previous == nil { next.onShift?({ [id] in ListRegistry.shared.shift(id).map { CGFloat($0) } }) }
       list.editing = next.editing
@@ -226,6 +264,8 @@ struct JamNativeList: View {
       }
       if next.pinned {
         list.homeRequest = next.homeRequest
+      } else if let previous, previous.resetRequest != next.resetRequest {
+        list.scrollToTop(animated: false)
       } else if let previous, previous.homeRequest != next.homeRequest {
         list.scrollToTop(animated: !UIAccessibility.isReduceMotionEnabled)
       }
@@ -260,6 +300,7 @@ struct JamNativeList: View {
       DispatchQueue.main.async { [weak self] in
         guard let self, let model = self.model else { return }
         self.reporting = false
+        guard !model.suspended else { return }
         if self.refreshWindow && model.content.hasWindowedRows { self.updateItems(model.content) }
         model.onRange?(self.ranges)
         guard !self.requestedPage, let onEnd = model.onEnd,
@@ -282,13 +323,14 @@ struct JamNativeList: View {
             self?.resize(name, to: size)
           })
         if let existing = hosts[name] {
+          if name == "edge" { existing.slot.reveal = next.edgeReveal }
           existing.host.rootView = root
         } else {
           let slot = ListSlotView()
           slot.name = name
-          if name == "tabEdge" {
+          if name == "edge" {
             slot.overlay = true
-            slot.reveal = [12, 24]
+            slot.reveal = next.edgeReveal
             slot.isUserInteractionEnabled = false
           }
           let host = UIHostingController(rootView: root)
@@ -307,6 +349,39 @@ struct JamNativeList: View {
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
       measureSlots()
+    }
+
+    // A page can replace its preview with a native list after the push has
+    // started. Give UIKit the vertical collection explicitly so a horizontal
+    // shelf or the previous screen cannot drive the tab bar instead.
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      guard let model, !model.pinned, !model.fitsContent else { return }
+      var page: UIViewController?
+      var ancestor = parent
+      while let current = ancestor {
+        if let stack = current.parent as? UINavigationController {
+          guard stack.topViewController === current else { return }
+          page = current
+        }
+        if let tabs = current.parent as? UITabBarController {
+          guard tabs.selectedViewController === current else { return }
+          scrollPage = page
+          scrollTab = current
+          page?.setContentScrollView(list.nativeScrollView, for: .bottom)
+          current.setContentScrollView(list.nativeScrollView, for: .bottom)
+          return
+        }
+        ancestor = current.parent
+      }
+    }
+
+    private func releaseScrollView() {
+      for owner in [scrollPage, scrollTab] where owner?.contentScrollView(for: .bottom) === list.nativeScrollView {
+        owner?.setContentScrollView(nil, for: .bottom)
+      }
+      scrollPage = nil
+      scrollTab = nil
     }
 
     private func measureSlots() {
@@ -338,7 +413,9 @@ struct JamNativeList: View {
     }
 
     func dismantle() {
+      releaseScrollView()
       reconcile?.cancel()
+      bannerObservation = nil
       model = nil
       for name in hosts.keys { removeSlot(name) }
       list.listId = nil

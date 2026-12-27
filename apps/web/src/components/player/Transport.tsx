@@ -1,15 +1,15 @@
 import type { RepeatMode } from '@squirmy/contracts'
 import { Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { Slider } from '@/components/ui/slider'
 import { formatDuration, formatPlaybackPosition, formatRemaining } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { rememberVolume, toggleMute } from './mute'
-import { usePosition, type Player } from '@/player/player-context'
+import { PlaybackVisibilityContext, PositionContext, type Player } from '@/player/player-context'
 import { useLoadingSpinner } from '@/player/use-still-loading'
-import { seekBarPosition } from './progress'
+import { progressPercent, progressPosition, seekBarPosition } from './progress'
 
 /** Desktop-sized buttons grow to a 44px target where the pointer is a finger (a tablet). */
 export const touchTarget = 'pointer-coarse:size-11'
@@ -96,28 +96,127 @@ type SeekBarProps = {
   className?: string
 }
 
-/** Elapsed time, the seek slider and the time left. Reads the clock itself so only it re-renders. */
-export function SeekBar({ durationMs, onSeek, disabled, stacked, center, className }: SeekBarProps) {
-  const position = usePosition(positionMs => seekBarPosition(positionMs, durationMs))
+/** Elapsed time, the seek slider and the time left. Drives playback progress via DOM refs so continuous playback causes zero React renders. */
+export const SeekBar = memo(function SeekBar({ durationMs, onSeek, disabled, stacked, center, className }: SeekBarProps) {
+  const clock = useContext(PositionContext)
+  const visible = useContext(PlaybackVisibilityContext)
   const [draft, setDraft] = useState<number | null>(null)
-  const shown = Math.min(draft ?? position, durationMs)
+  const sliderBoxRef = useRef<HTMLDivElement>(null)
+  const elapsedRef = useRef<HTMLSpanElement>(null)
+  const leftRef = useRef<HTMLSpanElement>(null)
+
+  const shown = Math.min(draft ?? seekBarPosition(clock.get(), durationMs), durationMs)
   const elapsed = formatDuration(shown)
   // Nothing loaded shows as 0:00 at both ends, not as "−0:00" left.
   const left = durationMs ? formatRemaining(shown, durationMs) : formatDuration(0)
+
+  useLayoutEffect(() => {
+    if (draft !== null) return
+    const root = sliderBoxRef.current?.firstElementChild as HTMLElement | null
+    const range = root?.firstElementChild?.firstElementChild as HTMLElement | null
+    const thumb = root?.querySelector<HTMLElement>('[role="slider"]') ?? null
+    const wrapper = thumb?.parentElement ?? null
+    const rtl = root ? getComputedStyle(root).direction === 'rtl' : false
+    const thumbWidth = thumb?.offsetWidth ?? 0
+    let lastBar: number | null = null
+    let lastElapsed: string | null = null
+    let lastLeft: string | null = null
+    const paint = () => {
+      const raw = Math.min(Math.max(0, clock.get()), durationMs)
+      const barPos = progressPosition(raw, durationMs)
+
+      if (barPos !== lastBar) {
+        lastBar = barPos
+        const percent = progressPercent(barPos, durationMs)
+        if (range) {
+          if (rtl) range.style.left = `${100 - percent}%`
+          else range.style.right = `${100 - percent}%`
+        }
+        if (wrapper) {
+          const offset = thumbWidth ? (thumbWidth / 2) * (1 - percent / 50) : 0
+          if (rtl) wrapper.style.right = `calc(${percent}% + ${offset}px)`
+          else wrapper.style.left = `calc(${percent}% + ${offset}px)`
+        }
+      }
+
+      const nextElapsed = formatDuration(raw)
+      const nextLeft = durationMs ? formatRemaining(raw, durationMs) : formatDuration(0)
+      if (nextElapsed !== lastElapsed || nextLeft !== lastLeft) {
+        if (nextElapsed !== lastElapsed) {
+          lastElapsed = nextElapsed
+          if (elapsedRef.current) elapsedRef.current.textContent = nextElapsed
+        }
+        if (nextLeft !== lastLeft) {
+          lastLeft = nextLeft
+          if (leftRef.current) leftRef.current.textContent = nextLeft
+        }
+        if (thumb) {
+          thumb.setAttribute('aria-valuenow', String(Math.min(Math.round(seekBarPosition(raw, durationMs)), durationMs)))
+          thumb.setAttribute('aria-valuetext', formatPlaybackPosition(raw, durationMs))
+        }
+      }
+    }
+    paint()
+    if (visible) return clock.subscribe(paint)
+  }, [clock, durationMs, draft, visible])
+
+  // Because React's `value` prop does not re-render on every clock tick, step keyboard seeks from
+  // the live clock position so Arrow/Page/Home/End always act relative to what is playing now.
+  const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (disabled || draft !== null) return
+    const root = sliderBoxRef.current?.firstElementChild as HTMLElement | null
+    const rtl = root ? getComputedStyle(root).direction === 'rtl' : false
+    const step = event.shiftKey ? 10_000 : 1000
+    const current = Math.min(Math.max(0, clock.get()), durationMs)
+    let next: number | null = null
+    switch (event.key) {
+      case 'ArrowRight':
+        next = rtl ? Math.max(0, Math.round(current) - step) : Math.min(durationMs, Math.round(current) + step)
+        break
+      case 'ArrowLeft':
+        next = rtl ? Math.min(durationMs, Math.round(current) + step) : Math.max(0, Math.round(current) - step)
+        break
+      case 'ArrowUp':
+        next = Math.min(durationMs, Math.round(current) + step)
+        break
+      case 'ArrowDown':
+        next = Math.max(0, Math.round(current) - step)
+        break
+      case 'PageUp':
+        next = Math.min(durationMs, Math.round(current) + 10_000)
+        break
+      case 'PageDown':
+        next = Math.max(0, Math.round(current) - 10_000)
+        break
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = durationMs
+        break
+    }
+    if (next === null) return
+    event.preventDefault()
+    event.stopPropagation()
+    onSeek(next)
+  }
+
   const slider = (
-    <Slider
-      label="Seek"
-      value={shown}
-      max={Math.max(durationMs, 1)}
-      step={1000}
-      disabled={disabled}
-      valueText={formatPlaybackPosition(shown, durationMs)}
-      onValueChange={setDraft}
-      onValueCommit={value => {
-        onSeek(value)
-        setDraft(null)
-      }}
-    />
+    <div ref={sliderBoxRef} onKeyDownCapture={onKeyDownCapture} className="min-w-0 flex-1">
+      <Slider
+        label="Seek"
+        value={shown}
+        max={Math.max(durationMs, 1)}
+        step={1000}
+        disabled={disabled}
+        valueText={formatPlaybackPosition(shown, durationMs)}
+        onValueChange={setDraft}
+        onValueCommit={value => {
+          onSeek(value)
+          setDraft(null)
+        }}
+      />
+    </div>
   )
   if (stacked) {
     return (
@@ -125,39 +224,73 @@ export function SeekBar({ durationMs, onSeek, disabled, stacked, center, classNa
         {slider}
         {/* As tall as the pill (18 px) and a little more, so it sits on the times' line without spilling toward the slider or the buttons. */}
         <div className="relative mt-1.5 pointer-coarse:mt-3 flex h-5 items-center justify-between text-xs tabular text-muted-foreground">
-          <span aria-hidden>{elapsed}</span>
+          <span ref={elapsedRef} aria-hidden>{elapsed}</span>
           {center && <div className="absolute inset-y-0 left-1/2 flex -translate-x-1/2 items-center">{center}</div>}
-          <span aria-hidden>{left}</span>
+          <span ref={leftRef} aria-hidden>{left}</span>
         </div>
       </div>
     )
   }
   return (
     <div className={cn('flex w-full items-center gap-2 text-xs tabular text-muted-foreground', className)}>
-      <span aria-hidden className="min-w-9 shrink-0 text-right">{elapsed}</span>
+      <span ref={elapsedRef} aria-hidden className="min-w-9 shrink-0 text-right">{elapsed}</span>
       {slider}
-      <span aria-hidden className="min-w-9 shrink-0">{left}</span>
+      <span ref={leftRef} aria-hidden className="min-w-9 shrink-0">{left}</span>
     </div>
   )
-}
+})
 
 
 /** A mute toggle and a volume slider for `deviceId`'s volume. */
 export function VolumeControl({ volume, onChange, deviceId, label = 'Volume', fill, className }: { volume: number; onChange: (volume: number) => void; deviceId: string; label?: string; fill?: boolean; className?: string }) {
+  const [draft, setDraft] = useState<{ pct: number; baseVolume: number; deviceId: string } | null>(null)
+  const dragging = useRef(false)
+  const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(settleTimer.current), [])
   useEffect(() => {
     if (volume > 0) rememberVolume(deviceId, volume)
   }, [deviceId, volume])
-  const Icon = volume === 0 ? VolumeX : volume < 0.34 ? Volume : volume < 0.67 ? Volume1 : Volume2
+  const activeDraft = draft && draft.deviceId === deviceId && draft.baseVolume === volume ? draft.pct : null
+  const shownPct = activeDraft ?? Math.round(volume * 100)
+  const shownVolume = activeDraft !== null ? activeDraft / 100 : volume
+  const Icon = shownVolume === 0 ? VolumeX : shownVolume < 0.34 ? Volume : shownVolume < 0.67 ? Volume1 : Volume2
   return (
-    <div className={cn('flex items-center gap-1 pointer-coarse:gap-2', className)}>
+    <div
+      className={cn('flex items-center gap-1 pointer-coarse:gap-2', className)}
+      onPointerDownCapture={() => { dragging.current = true }}
+    >
       <IconButton
-        label={volume === 0 ? 'Unmute' : 'Mute'}
+        label={shownVolume === 0 ? 'Unmute' : 'Mute'}
         size="sm"
-        onClick={() => toggleMute(volume, deviceId, onChange)}
+        onClick={() => {
+          dragging.current = false
+          clearTimeout(settleTimer.current)
+          setDraft(null)
+          toggleMute(volume, deviceId, onChange)
+        }}
       >
         <Icon />
       </IconButton>
-      <Slider label={label} value={Math.round(volume * 100)} max={100} step={5} valueText={`${Math.round(volume * 100)}%`} onValueChange={value => onChange(value / 100)} className={fill ? 'flex-1' : 'w-20'} />
+      <Slider
+        label={label}
+        value={shownPct}
+        max={100}
+        step={5}
+        valueText={`${shownPct}%`}
+        onValueChange={value => {
+          if (dragging.current) {
+            clearTimeout(settleTimer.current)
+            setDraft({ pct: value, baseVolume: volume, deviceId })
+          }
+          onChange(value / 100)
+        }}
+        onValueCommit={() => {
+          dragging.current = false
+          clearTimeout(settleTimer.current)
+          settleTimer.current = setTimeout(() => setDraft(null), 150)
+        }}
+        className={fill ? 'flex-1' : 'w-20'}
+      />
     </div>
   )
 }

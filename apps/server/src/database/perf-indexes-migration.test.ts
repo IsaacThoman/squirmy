@@ -55,3 +55,51 @@ describe('migration 0063_perf_indexes', () => {
     expect(album).toMatchObject({ title: 'Existing Album', releaseDate: '2026-08-05' })
   })
 })
+
+describe('migration 0070_perf_indexes_3', () => {
+  useTestDatabase()
+
+  it('creates lower_text_array and new indexes, drops dead trigram indexes, and replays idempotently', async () => {
+    const file = await readFile(new URL('../../drizzle/0070_perf_indexes_3.sql', import.meta.url), 'utf8')
+    const statements = file.split('--> statement-breakpoint')
+    const created = [...file.matchAll(/CREATE INDEX IF NOT EXISTS "([^"]+)"/g)].map((match) => match[1]!)
+    const dropped = [...file.matchAll(/DROP INDEX IF EXISTS "([^"]+)"/g)].map((match) => match[1]!)
+    expect(created).toHaveLength(18)
+    expect(dropped).toEqual(['albums_title_key_trgm', 'recordings_title_key_trgm'])
+
+    const definitions = (names: string[]) => db.execute<{ name: string; definition: string }>(sql`
+      select indexname as name, indexdef as definition from pg_indexes
+      where schemaname = 'public' and indexname in ${names}
+      order by indexname`)
+
+    const before = await definitions(created)
+    expect(before).toHaveLength(created.length)
+    expect(before.find((row) => row.name === 'media_files_cached_evict')?.definition).toContain('INCLUDE (size)')
+    expect(await definitions(dropped)).toEqual([])
+
+    const [fn] = await db.execute<{
+      lowered: string[]
+      empty: string[]
+      nullResult: string[] | null
+      volatile: string
+    }>(sql`
+      select lower_text_array(array['Rock', 'KrautRock', 'JAZZ']) as lowered,
+        lower_text_array('{}'::text[]) as empty,
+        lower_text_array(null::text[]) as "nullResult",
+        (select provolatile from pg_proc where proname = 'lower_text_array' limit 1) as volatile`)
+    expect(fn).toEqual({
+      lowered: ['rock', 'krautrock', 'jazz'],
+      empty: [],
+      nullResult: null,
+      volatile: 'i',
+    })
+
+    for (let round = 0; round < 2; round++) {
+      await db.transaction(async (tx) => {
+        for (const statement of statements) await tx.execute(sql.raw(statement))
+      })
+    }
+    expect(await definitions(created)).toEqual(before)
+    expect(await definitions(dropped)).toEqual([])
+  })
+})

@@ -7,7 +7,12 @@ import { restoreIds, savedIds, type SavedIds } from '@/auth/external-ids'
 
 export const OFFLINE_AUDIO_CACHE = 'squirmy-offline-audio-v1'
 export const OFFLINE_META_DATABASE = 'squirmy-offline-meta-v1'
-const STORES = ['tracks', 'groups'] as const
+const DB_VERSION = 2
+const INDEX_STORES = ['tracks', 'groups'] as const
+const READ_STORES = ['tracks', 'groups', 'meta'] as const
+const ALL_STORES = ['tracks', 'groups', 'lyrics', 'meta'] as const
+const DOWNLOAD_CONCURRENCY = 3
+const LYRICS_CACHE_LIMIT = 32
 
 export type DownloadTarget =
   | { kind: 'track'; summary: TrackSummary }
@@ -18,6 +23,8 @@ export type OfflineTrack = {
   track: TrackSummary
   descriptor: PlaybackDescriptor
   lyrics: Lyrics | null
+  /** Whether lyrics are kept in the separate `lyrics` objectStore; undefined for legacy/in-memory stores. */
+  hasStoredLyrics?: boolean
   bytes: number
   cacheKey: string
   remoteIds?: SavedIds
@@ -32,32 +39,69 @@ const keyOf = (track: TrackSummary) => offlineTrackKey(track.id, track.album?.id
 export const downloadKey = (target: DownloadTarget) =>
   target.kind === 'track' ? 'track:' + keyOf(target.summary) : target.kind + ':' + target.summary.id
 
-// A download index replaces its track map on changes. Album-free lookups can reuse one
-// index per map while album-specific lookups continue to require that exact copy.
-const tracksById = new WeakMap<DownloadIndex['tracks'], Map<string, OfflineTrack>>()
+// Fast O(1) album-free lookup: store-owned indexes attach their incrementally maintained copy map;
+// ad-hoc DownloadIndex objects (e.g. test fixtures) fall back to a WeakMap built once per track map.
+const storeTracksById = new WeakMap<DownloadIndex, Map<string, Map<string, OfflineTrack>>>()
+const fallbackTracksById = new WeakMap<DownloadIndex['tracks'], Map<string, OfflineTrack>>()
 
 export function downloadedTrack(index: DownloadIndex, id: string, albumId?: string | null): OfflineTrack | undefined {
   const { tracks } = index
   const exact = tracks[offlineTrackKey(id, albumId)]
   if (exact || albumId != null) return exact
-  let byId = tracksById.get(tracks)
+  const maintained = storeTracksById.get(index)
+  if (maintained) return maintained.get(id)?.values().next().value
+  let byId = fallbackTracksById.get(tracks)
   if (!byId) {
     byId = new Map()
     for (const item of Object.values(tracks)) {
       if (!byId.has(item.track.id)) byId.set(item.track.id, item)
     }
-    tracksById.set(tracks, byId)
+    fallbackTracksById.set(tracks, byId)
   }
   return byId.get(id)
+}
+
+function pathnameOf(url: string): string {
+  const scheme = url.indexOf('://')
+  if (scheme !== -1) {
+    const slash = url.indexOf('/', scheme + 3)
+    if (slash === -1) return '/'
+    const query = url.indexOf('?', slash)
+    const hash = url.indexOf('#', slash)
+    const end = query === -1 ? hash : hash === -1 ? query : Math.min(query, hash)
+    return end === -1 ? url.slice(slash) : url.slice(slash, end)
+  }
+  return new URL(url).pathname
 }
 
 let database: Promise<IDBDatabase> | undefined
 
 function openDatabase() {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(OFFLINE_META_DATABASE, 1)
-    request.onupgradeneeded = () => {
-      for (const store of STORES) request.result.createObjectStore(store)
+    const request = indexedDB.open(OFFLINE_META_DATABASE, DB_VERSION)
+    request.onupgradeneeded = event => {
+      const db = request.result
+      for (const store of ALL_STORES) {
+        if (!db.objectStoreNames.contains(store)) db.createObjectStore(store)
+      }
+      // Migrate v1 -> v2: move inline track lyrics out of `tracks` into the dedicated `lyrics` store
+      // so opening the index never deserializes megabytes of lyrics for unplayed songs.
+      if (event.oldVersion > 0 && event.oldVersion < 2 && request.transaction) {
+        const tracksStore = request.transaction.objectStore('tracks')
+        const lyricsStore = request.transaction.objectStore('lyrics')
+        const cursorReq = tracksStore.openCursor()
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result
+          if (!cursor) return
+          const saved = cursor.value as Saved<OfflineTrack> | undefined
+          if (saved?.value) {
+            const { lyrics, ...rest } = saved.value
+            if (lyrics) lyricsStore.put({ key: saved.key, value: lyrics }, cursor.key)
+            cursor.update({ key: saved.key, value: { ...rest, lyrics: null, hasStoredLyrics: Boolean(lyrics) } })
+          }
+          cursor.continue()
+        }
+      }
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
@@ -70,27 +114,46 @@ function openDatabase() {
 }
 
 async function transaction<T>(
+  stores: readonly (typeof ALL_STORES)[number][],
   mode: IDBTransactionMode,
   run: (tx: IDBTransaction) => () => T,
 ): Promise<T> {
   const db = await openDatabase()
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES, mode)
+    const tx = db.transaction([...stores], mode)
     const result = run(tx)
     tx.oncomplete = () => resolve(result())
+    tx.onerror = () => reject(tx.error)
     tx.onabort = () => reject(tx.error)
   })
 }
 
 // Account keys start with the user ID. An array sorts after every string in IndexedDB.
 const accountRange = (userId: string) => IDBKeyRange.bound([userId], [userId, []], false, true)
+const revisionKey = (userId: string): [string, string] => [userId, 'revision']
 
 type Saved<T> = { key: string; value: T }
+
+export type DownloadBatch = {
+  putTracks?: readonly [string, OfflineTrack, Lyrics | null | undefined][]
+  deleteTracks?: readonly string[]
+  putGroups?: readonly [string, DownloadGroup][]
+  deleteGroups?: readonly string[]
+  clearAll?: boolean
+}
 
 export type DownloadStorage = {
   read: () => Promise<DownloadIndex>
   write: (index: DownloadIndex, previous: DownloadIndex) => Promise<unknown>
   openCache: () => Promise<Pick<Cache, 'match' | 'put' | 'delete' | 'keys'>>
+  /** Incremental operations: write only changed records without scanning the full index. */
+  putTrack?: (key: string, item: OfflineTrack, lyrics?: Lyrics | null) => Promise<number | void>
+  deleteTracks?: (keys: readonly string[]) => Promise<number | void>
+  putCollection?: (key: string, group: DownloadGroup) => Promise<number | void>
+  commitBatch?: (ops: DownloadBatch) => Promise<number | void>
+  readLyrics?: (key: string) => Promise<Lyrics | null>
+  readRevision?: () => Promise<number>
+  readWithRevision?: () => Promise<{ index: DownloadIndex; revision: number }>
 }
 
 export function offlineAccount(userId: string) {
@@ -98,9 +161,27 @@ export function offlineAccount(userId: string) {
   return server ? encodeURIComponent(server) + ':' + userId : userId
 }
 
+function stripInlineLyrics(item: OfflineTrack, lyrics?: Lyrics | null): OfflineTrack {
+  const hasLyrics = lyrics !== undefined ? Boolean(lyrics) : (item.hasStoredLyrics ?? Boolean(item.lyrics))
+  if (item.lyrics === null && item.hasStoredLyrics === hasLyrics) return item
+  return { ...item, lyrics: null, hasStoredLyrics: hasLyrics }
+}
+
+function bumpRevision(tx: IDBTransaction, userId: string): () => number {
+  const meta = tx.objectStore('meta')
+  const key = revisionKey(userId)
+  let next = 1
+  const req = meta.get(key) as IDBRequest<number | undefined>
+  req.onsuccess = () => {
+    next = (typeof req.result === 'number' ? req.result : 0) + 1
+    meta.put(next, key)
+  }
+  return () => next
+}
+
 export function browserDownloadStorage(userId: string): DownloadStorage {
   return {
-    read: () => transaction('readonly', tx => {
+    read: () => transaction(INDEX_STORES, 'readonly', tx => {
       const range = accountRange(userId)
       const tracks = tx.objectStore('tracks').getAll(range) as IDBRequest<Saved<OfflineTrack>[]>
       const groups = tx.objectStore('groups').getAll(range) as IDBRequest<Saved<DownloadGroup>[]>
@@ -109,18 +190,106 @@ export function browserDownloadStorage(userId: string): DownloadStorage {
         groups: Object.fromEntries(groups.result.map(({ key, value }) => [key, value])),
       })
     }),
-    // A long playlist commits one completed song at a time without rewriting the others' lyrics and metadata.
-    write: (index, previous) => transaction('readwrite', tx => {
-      for (const name of STORES) {
-        const store = tx.objectStore(name)
-        for (const [key, value] of Object.entries(index[name])) {
-          if (value !== previous[name][key]) store.put({ key, value }, [userId, key])
+    putTrack: (key, item, lyrics) => transaction(['tracks', 'lyrics', 'meta'], 'readwrite', tx => {
+      const storedLyrics = lyrics !== undefined ? lyrics : item.lyrics
+      tx.objectStore('tracks').put({ key, value: stripInlineLyrics(item, storedLyrics) }, [userId, key])
+      const lyricsStore = tx.objectStore('lyrics')
+      if (storedLyrics) lyricsStore.put({ key, value: storedLyrics }, [userId, key])
+      else lyricsStore.delete([userId, key])
+      return bumpRevision(tx, userId)
+    }),
+    deleteTracks: keys => transaction(['tracks', 'lyrics', 'meta'], 'readwrite', tx => {
+      const tracksStore = tx.objectStore('tracks')
+      const lyricsStore = tx.objectStore('lyrics')
+      for (const key of keys) {
+        tracksStore.delete([userId, key])
+        lyricsStore.delete([userId, key])
+      }
+      return bumpRevision(tx, userId)
+    }),
+    putCollection: (key, group) => transaction(['groups', 'meta'], 'readwrite', tx => {
+      tx.objectStore('groups').put({ key, value: group }, [userId, key])
+      return bumpRevision(tx, userId)
+    }),
+    commitBatch: ops => transaction(ALL_STORES, 'readwrite', tx => {
+      const tracksStore = tx.objectStore('tracks')
+      const groupsStore = tx.objectStore('groups')
+      const lyricsStore = tx.objectStore('lyrics')
+      if (ops.clearAll) {
+        const range = accountRange(userId)
+        tracksStore.delete(range)
+        groupsStore.delete(range)
+        lyricsStore.delete(range)
+      } else {
+        if (ops.putTracks) {
+          for (const [key, item, lyrics] of ops.putTracks) {
+            const storedLyrics = lyrics !== undefined ? lyrics : item.lyrics
+            tracksStore.put({ key, value: stripInlineLyrics(item, storedLyrics) }, [userId, key])
+            if (storedLyrics) lyricsStore.put({ key, value: storedLyrics }, [userId, key])
+            else if (lyrics !== undefined) lyricsStore.delete([userId, key])
+          }
         }
-        for (const key of Object.keys(previous[name])) {
-          if (!index[name][key]) store.delete([userId, key])
+        if (ops.deleteTracks) {
+          for (const key of ops.deleteTracks) {
+            tracksStore.delete([userId, key])
+            lyricsStore.delete([userId, key])
+          }
+        }
+        if (ops.putGroups) {
+          for (const [key, group] of ops.putGroups) groupsStore.put({ key, value: group }, [userId, key])
+        }
+        if (ops.deleteGroups) {
+          for (const key of ops.deleteGroups) groupsStore.delete([userId, key])
         }
       }
-      return () => undefined
+      return bumpRevision(tx, userId)
+    }),
+    readLyrics: key => transaction(['lyrics'], 'readonly', tx => {
+      const req = tx.objectStore('lyrics').get([userId, key]) as IDBRequest<Saved<Lyrics> | undefined>
+      return () => req.result?.value ?? null
+    }),
+    readRevision: () => transaction(['meta'], 'readonly', tx => {
+      const req = tx.objectStore('meta').get(revisionKey(userId)) as IDBRequest<number | undefined>
+      return () => (typeof req.result === 'number' ? req.result : 0)
+    }),
+    readWithRevision: () => transaction(READ_STORES, 'readonly', tx => {
+      const range = accountRange(userId)
+      const tracks = tx.objectStore('tracks').getAll(range) as IDBRequest<Saved<OfflineTrack>[]>
+      const groups = tx.objectStore('groups').getAll(range) as IDBRequest<Saved<DownloadGroup>[]>
+      const rev = tx.objectStore('meta').get(revisionKey(userId)) as IDBRequest<number | undefined>
+      return () => ({
+        index: {
+          tracks: Object.fromEntries(tracks.result.map(({ key, value }) => [key, value])),
+          groups: Object.fromEntries(groups.result.map(({ key, value }) => [key, value])),
+        },
+        revision: typeof rev.result === 'number' ? rev.result : 0,
+      })
+    }),
+    // Fallback full diff for external callers using `write` directly.
+    write: (index, previous) => transaction(ALL_STORES, 'readwrite', tx => {
+      const tracksStore = tx.objectStore('tracks')
+      const lyricsStore = tx.objectStore('lyrics')
+      for (const [key, value] of Object.entries(index.tracks)) {
+        if (value !== previous.tracks[key]) {
+          const storedLyrics = value.lyrics
+          tracksStore.put({ key, value: stripInlineLyrics(value, storedLyrics) }, [userId, key])
+          if (storedLyrics) lyricsStore.put({ key, value: storedLyrics }, [userId, key])
+        }
+      }
+      for (const key of Object.keys(previous.tracks)) {
+        if (!index.tracks[key]) {
+          tracksStore.delete([userId, key])
+          lyricsStore.delete([userId, key])
+        }
+      }
+      const groupsStore = tx.objectStore('groups')
+      for (const [key, value] of Object.entries(index.groups)) {
+        if (value !== previous.groups[key]) groupsStore.put({ key, value }, [userId, key])
+      }
+      for (const key of Object.keys(previous.groups)) {
+        if (!index.groups[key]) groupsStore.delete([userId, key])
+      }
+      return bumpRevision(tx, userId)
     }),
     openCache: () => caches.open(OFFLINE_AUDIO_CACHE),
   }
@@ -128,7 +297,7 @@ export function browserDownloadStorage(userId: string): DownloadStorage {
 
 export async function hasOfflineAudio(userId: string): Promise<boolean> {
   if (!offlineStorageAvailable()) return false
-  return transaction('readonly', tx => {
+  return transaction(['tracks'], 'readonly', tx => {
     const count = tx.objectStore('tracks').count(accountRange(offlineAccount(userId)))
     return () => count.result > 0
   })
@@ -140,21 +309,34 @@ export function offlineStorageAvailable() {
 
 export type DownloadProgress = { key: string; title: string; done: number; total: number }
 
+type ChannelMessage = { type: 'changed'; revision: number }
+
 export class OfflineDownloadStore {
-  private index = emptyDownloads
+  private tracks: Record<string, OfflineTrack> = {}
+  private groups: Record<string, DownloadGroup> = {}
+  private index: DownloadIndex = emptyDownloads
+  private readonly byTrackId = new Map<string, Map<string, OfflineTrack>>()
+  private readonly lyricsCache = new Map<string, Lyrics | null>()
   private progress: DownloadProgress | null = null
   private readonly listeners = new Set<() => void>()
+  private readonly trackChangeListeners = new Set<(trackIds: readonly string[]) => void>()
   private tail: Promise<unknown> = Promise.resolve()
   private readonly prefix: string
   private readonly account: string
+  private readonly channelName: string
   private readonly storage: DownloadStorage
   private readonly external?: ExternalStorage
+  private knownRevision = -1
+  private remoteDirty = false
+  private channel: BroadcastChannel | null = null
+  private watchCount = 0
 
   constructor(account: string, storage = browserDownloadStorage(account), external?: ExternalStorage) {
     this.account = account
     this.storage = storage
     this.external = external
     this.prefix = '/.squirmy-offline-audio/' + encodeURIComponent(account) + '/'
+    this.channelName = OFFLINE_META_DATABASE + ':' + account
   }
 
   getIndex = () => this.index
@@ -164,8 +346,104 @@ export class OfflineDownloadStore {
     return () => { this.listeners.delete(callback) }
   }
 
+  /** Subscribes to incremental track IDs whose local copy was added, replaced or removed. */
+  onTracksChanged = (callback: (trackIds: readonly string[]) => void) => {
+    this.trackChangeListeners.add(callback)
+    return () => { this.trackChangeListeners.delete(callback) }
+  }
+
   private publish() {
     for (const notify of this.listeners) notify()
+  }
+
+  private emitTrackChanges(trackIds: readonly string[]) {
+    if (trackIds.length === 0) return
+    for (const listener of this.trackChangeListeners) listener(trackIds)
+  }
+
+  private setSnapshot(tracks: Record<string, OfflineTrack>, groups: Record<string, DownloadGroup>) {
+    this.tracks = tracks
+    this.groups = groups
+    this.index = { tracks, groups }
+    storeTracksById.set(this.index, this.byTrackId)
+    this.publish()
+  }
+
+  private indexAdd(trackKey: string, item: OfflineTrack) {
+    let copies = this.byTrackId.get(item.track.id)
+    if (!copies) {
+      copies = new Map()
+      this.byTrackId.set(item.track.id, copies)
+    }
+    copies.set(trackKey, item)
+  }
+
+  private indexDelete(trackKey: string, item: OfflineTrack) {
+    const copies = this.byTrackId.get(item.track.id)
+    if (!copies) return
+    copies.delete(trackKey)
+    if (copies.size === 0) this.byTrackId.delete(item.track.id)
+  }
+
+  private rebuildByTrackId(tracks: Record<string, OfflineTrack>) {
+    this.byTrackId.clear()
+    for (const [trackKey, item] of Object.entries(tracks)) this.indexAdd(trackKey, item)
+  }
+
+  private rememberLyrics(trackKey: string, lyrics: Lyrics | null) {
+    this.lyricsCache.delete(trackKey)
+    this.lyricsCache.set(trackKey, lyrics)
+    if (this.lyricsCache.size > LYRICS_CACHE_LIMIT) {
+      const oldest = this.lyricsCache.keys().next().value
+      if (oldest !== undefined) this.lyricsCache.delete(oldest)
+    }
+  }
+
+  private notifyPeers(revision?: number | void) {
+    if (typeof revision === 'number') this.knownRevision = revision
+    else if (this.knownRevision >= 0) this.knownRevision += 1
+    if (typeof BroadcastChannel === 'undefined') return
+    const message: ChannelMessage = { type: 'changed', revision: this.knownRevision }
+    if (this.channel) {
+      try { this.channel.postMessage(message) } catch { /* channel closed */ }
+      return
+    }
+    try {
+      const transient = new BroadcastChannel(this.channelName)
+      transient.postMessage(message)
+      transient.close()
+    } catch {
+      // BroadcastChannel unavailable in this environment.
+    }
+  }
+
+  /** Listens for offline storage writes from other tabs so `syncOnFocus` can be a 0 ms no-op. */
+  startWatching(): () => void {
+    this.watchCount += 1
+    if (!this.channel && typeof BroadcastChannel !== 'undefined') {
+      try {
+        const channel = new BroadcastChannel(this.channelName)
+        channel.onmessage = (event: MessageEvent<ChannelMessage>) => {
+          if (event.data?.type !== 'changed') return
+          if (typeof event.data.revision === 'number' && event.data.revision > 0 && event.data.revision <= this.knownRevision) return
+          this.remoteDirty = true
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            this.remoteDirty = false
+            void this.refresh().catch(() => {})
+          }
+        }
+        this.channel = channel
+      } catch {
+        this.channel = null
+      }
+    }
+    return () => {
+      this.watchCount = Math.max(0, this.watchCount - 1)
+      if (this.watchCount === 0 && this.channel) {
+        this.channel.close()
+        this.channel = null
+      }
+    }
   }
 
   /** Serialize index and audio changes, across tabs when Web Locks is available. */
@@ -176,49 +454,190 @@ export class OfflineDownloadStore {
     return result
   }
 
-  private async read() {
-    const index = await this.storage.read()
+  private async read(): Promise<{ index: DownloadIndex; revision: number }> {
+    const { index, revision } = this.storage.readWithRevision
+      ? await this.storage.readWithRevision()
+      : {
+          index: await this.storage.read(),
+          revision: this.storage.readRevision ? await this.storage.readRevision() : -1,
+        }
     // Hydrate before publishing, so covers, actions and play reports work on the
     // very first render even if the user hasn't browsed this album in this tab.
     if (this.external) {
       for (const item of Object.values(index.groups)) restoreIds(this.external, item.remoteIds)
       for (const item of Object.values(index.tracks)) restoreIds(this.external, item.remoteIds)
     }
-    return index
+    return { index, revision }
+  }
+
+  private diffChangedTrackIds(previous: Record<string, OfflineTrack>, next: Record<string, OfflineTrack>): string[] {
+    const changed = new Set<string>()
+    for (const [key, item] of Object.entries(previous)) {
+      if (item.cacheKey !== next[key]?.cacheKey) changed.add(item.track.id)
+    }
+    for (const [key, item] of Object.entries(next)) {
+      if (item.cacheKey !== previous[key]?.cacheKey) changed.add(item.track.id)
+    }
+    return [...changed]
+  }
+
+  private applyRead(index: DownloadIndex, revision: number) {
+    const previous = this.tracks
+    const changedIds = this.trackChangeListeners.size > 0 ? this.diffChangedTrackIds(previous, index.tracks) : []
+    this.knownRevision = revision
+    this.remoteDirty = false
+    this.lyricsCache.clear()
+    this.rebuildByTrackId(index.tracks)
+    this.setSnapshot(index.tracks, index.groups)
+    this.emitTrackChanges(changedIds)
   }
 
   refresh = async () => {
-    this.index = await this.read()
-    this.publish()
+    const { index, revision } = await this.read()
+    this.applyRead(index, revision)
   }
 
-  private async save(index: DownloadIndex) {
-    await this.storage.write(index, this.index)
-    this.index = index
-    this.publish()
+  /** Loads the saved index from IndexedDB without enumerating Cache Storage keys. */
+  load() {
+    return this.run(async () => {
+      const { index, revision } = await this.read()
+      this.applyRead(index, revision)
+    })
   }
 
-  /** Reconcile evicted bytes and clean up bytes left by an interrupted write or removal. */
+  /**
+   * Checks whether another tab modified downloads since this tab last read them.
+   * With BroadcastChannel active this is a synchronous 0 ms no-op when nothing changed;
+   * without it, falls back to reading a single integer revision key from IndexedDB.
+   */
+  syncOnFocus(): Promise<void> {
+    if (this.channel) {
+      if (!this.remoteDirty) return Promise.resolve()
+      this.remoteDirty = false
+      return this.refresh()
+    }
+    if (this.storage.readRevision) {
+      return this.storage.readRevision().then(revision => {
+        if (revision === this.knownRevision) return
+        return this.refresh()
+      })
+    }
+    return this.refresh()
+  }
+
+  private async saveFull(index: DownloadIndex, changedIds: readonly string[] = []) {
+    const rev = await this.storage.write(index, this.index)
+    this.rebuildByTrackId(index.tracks)
+    this.setSnapshot(index.tracks, index.groups)
+    this.emitTrackChanges(changedIds)
+    this.notifyPeers(typeof rev === 'number' ? rev : undefined)
+  }
+
+  private async reconcileCurrent() {
+    const cache = await this.storage.openCache()
+    const tracked = new Set<string>()
+    for (const track of Object.values(this.tracks)) tracked.add(track.cacheKey)
+    const cacheKeys = new Set<string>()
+    for (const request of await cache.keys()) cacheKeys.add(pathnameOf(request.url))
+
+    const evictedKeys: string[] = []
+    const evictedTrackIds: string[] = []
+    for (const [key, track] of Object.entries(this.tracks)) {
+      if (!cacheKeys.has(track.cacheKey)) {
+        evictedKeys.push(key)
+        evictedTrackIds.push(track.track.id)
+      }
+    }
+
+    if (evictedKeys.length > 0) {
+      if (this.storage.deleteTracks) {
+        const rev = await this.storage.deleteTracks(evictedKeys)
+        for (const key of evictedKeys) {
+          const item = this.tracks[key]
+          if (item) this.indexDelete(key, item)
+          delete this.tracks[key]
+          this.lyricsCache.delete(key)
+        }
+        this.setSnapshot(this.tracks, this.groups)
+        this.emitTrackChanges(evictedTrackIds)
+        this.notifyPeers(rev)
+      } else {
+        const nextTracks = { ...this.tracks }
+        for (const key of evictedKeys) {
+          delete nextTracks[key]
+          this.lyricsCache.delete(key)
+        }
+        await this.saveFull({ tracks: nextTracks, groups: this.groups }, evictedTrackIds)
+      }
+    }
+
+    const orphans: string[] = []
+    for (const key of cacheKeys) {
+      if (key.startsWith(this.prefix) && !tracked.has(key)) orphans.push(key)
+    }
+    if (orphans.length > 0) await Promise.all(orphans.map(key => cache.delete(key)))
+  }
+
+  /** Reconcile evicted audio bytes and clean up bytes left by an interrupted write or removal. */
+  reconcile() {
+    return this.run(() => this.reconcileCurrent())
+  }
+
+  /** Removes one track whose audio bytes were evicted from Cache Storage on playback. */
+  evictMissing(item: OfflineTrack) {
+    return this.run(async () => {
+      const key = keyOf(item.track)
+      const current = this.tracks[key]
+      if (!current || current.cacheKey !== item.cacheKey) return
+      if (this.storage.deleteTracks) {
+        const rev = await this.storage.deleteTracks([key])
+        this.indexDelete(key, current)
+        delete this.tracks[key]
+        this.lyricsCache.delete(key)
+        this.setSnapshot(this.tracks, this.groups)
+        this.emitTrackChanges([current.track.id])
+        this.notifyPeers(rev)
+      } else {
+        const nextTracks = { ...this.tracks }
+        delete nextTracks[key]
+        this.lyricsCache.delete(key)
+        await this.saveFull({ tracks: nextTracks, groups: this.groups }, [current.track.id])
+      }
+    })
+  }
+
+  /** Loads the index and reconciles evicted audio bytes in one serialized step. */
   initialize() {
     return this.run(async () => {
-      const index = await this.read()
-      this.index = index
-      const cache = await this.storage.openCache()
-      const tracked = new Set(Object.values(index.tracks).map(track => track.cacheKey))
-      const keys = new Set((await cache.keys()).map(request => new URL(request.url).pathname))
-      const tracks = Object.fromEntries(Object.entries(index.tracks).filter(([, track]) => keys.has(track.cacheKey)))
-      if (Object.keys(tracks).length !== Object.keys(index.tracks).length) await this.save({ ...index, tracks })
-      else {
-        this.index = index
-        this.publish()
-      }
-      await Promise.all([...keys].filter(key => key.startsWith(this.prefix) && !tracked.has(key)).map(key => cache.delete(key)))
+      const { index, revision } = await this.read()
+      this.applyRead(index, revision)
+      await this.reconcileCurrent()
     })
   }
 
   async audio(item: OfflineTrack): Promise<Blob | undefined> {
     const response = await (await this.storage.openCache()).match(item.cacheKey)
     return response?.blob()
+  }
+
+  /** Returns cached or inline lyrics synchronously when already available, or undefined if IDB read is needed. */
+  peekLyrics(item: OfflineTrack): Lyrics | null | undefined {
+    if (item.lyrics) return item.lyrics
+    if (item.hasStoredLyrics === false) return null
+    const key = keyOf(item.track)
+    if (this.lyricsCache.has(key)) return this.lyricsCache.get(key)
+    if (!this.storage.readLyrics) return item.lyrics
+    return undefined
+  }
+
+  /** Lazily reads a downloaded track's lyrics from the separate `lyrics` IndexedDB store. */
+  async lyrics(item: OfflineTrack): Promise<Lyrics | null> {
+    const cached = this.peekLyrics(item)
+    if (cached !== undefined) return cached
+    const key = keyOf(item.track)
+    const loaded = (await this.storage.readLyrics?.(key)) ?? null
+    this.rememberLyrics(key, loaded)
+    return loaded
   }
 
   download(
@@ -246,75 +665,170 @@ export class OfflineDownloadStore {
         const summary = target.kind === 'album' ? { ...target, summary: AlbumSummary.parse(target.summary) }
           : target.kind === 'playlist' ? { ...target, summary: PlaylistSummary.parse(target.summary) }
             : { ...target, summary: TrackSummary.parse(target.summary) }
-        const group = {
+        const group: DownloadGroup = {
           target: summary, keys: candidates.map(keyOf),
           ...(this.external && target.kind !== 'track' && { remoteIds: savedIds(this.external, summary.summary) }),
         }
         // Refresh the metadata of older downloads without fetching their audio again.
-        const tracks = this.external ? { ...this.index.tracks } : this.index.tracks
+        const repairedTracks: [string, OfflineTrack, Lyrics | null | undefined][] = []
         if (this.external) {
           for (const [trackKey] of unique) {
-            const saved = tracks[trackKey]
+            const saved = this.tracks[trackKey]
             if (saved && !saved.remoteIds?.[saved.track.id]) {
-              tracks[trackKey] = { ...saved, remoteIds: savedIds(this.external, saved.track) }
+              repairedTracks.push([trackKey, { ...saved, remoteIds: savedIds(this.external, saved.track) }, undefined])
             }
           }
         }
         // Keep the ordered snapshot (including repeated playlist songs). Successful files are
         // committed individually, so interruption or a full disk leaves what finished playable.
-        await this.prune({ ...this.index.groups, [key]: group }, tracks, cache)
+        await this.upsertGroupAndPrune(key, group, repairedTracks, cache)
+
         let done = 0
         let failed = 0
+        let fatalError: unknown = null
         this.progress = { key, title, done, total: unique.length }
         this.publish()
-        for (const [trackKey, track] of unique) {
-          signal.throwIfAborted()
-          const existing = this.index.tracks[trackKey]
-          if (existing && await cache.match(existing.cacheKey)) done++
-          else {
+
+        const batchController = new AbortController()
+        const onAbort = () => batchController.abort(signal.reason)
+        if (signal.aborted) batchController.abort(signal.reason)
+        else signal.addEventListener('abort', onAbort, { once: true })
+
+        // Keep same-recording alternates serialized so first-copy preference is deterministic,
+        // while downloading distinct tracks with bounded concurrency in O(1) queue dequeue.
+        let cursor = 0
+        const deferred: [string, TrackSummary][] = []
+        const inFlightIds = new Set<string>()
+        const waiters: (() => void)[] = []
+        let legacyCommitTail: Promise<unknown> = Promise.resolve()
+        const wakeWaiters = () => {
+          while (waiters.length > 0) waiters.shift()!()
+        }
+        const nextTask = async (): Promise<[string, TrackSummary] | null> => {
+          while (cursor < unique.length || deferred.length > 0) {
+            if (batchController.signal.aborted || fatalError) return null
+            for (let i = 0; i < deferred.length; i++) {
+              if (!inFlightIds.has(deferred[i]![1].id)) {
+                const task = deferred.splice(i, 1)[0]!
+                inFlightIds.add(task[1].id)
+                return task
+              }
+            }
+            while (cursor < unique.length) {
+              const candidate = unique[cursor++]!
+              if (!inFlightIds.has(candidate[1].id)) {
+                inFlightIds.add(candidate[1].id)
+                return candidate
+              }
+              deferred.push(candidate)
+            }
+            if (deferred.length === 0) return null
+            await new Promise<void>(resolve => { waiters.push(resolve) })
+          }
+          return null
+        }
+
+        const commitTrack = async (trackKey: string, item: OfflineTrack, lyrics: Lyrics | null) => {
+          if (this.storage.putTrack) {
+            const storedItem = this.storage.readLyrics ? stripInlineLyrics(item, lyrics) : item
+            const rev = await this.storage.putTrack(trackKey, storedItem, lyrics)
+            this.tracks[trackKey] = storedItem
+            this.indexAdd(trackKey, storedItem)
+            if (this.storage.readLyrics) this.rememberLyrics(trackKey, lyrics)
+            this.setSnapshot(this.tracks, this.groups)
+            this.emitTrackChanges([storedItem.track.id])
+            this.notifyPeers(rev)
+            return
+          }
+          const runCommit = async () => {
+            const nextTracks = { ...this.tracks, [trackKey]: item }
+            await this.saveFull({ tracks: nextTracks, groups: this.groups }, [item.track.id])
+          }
+          const committed = legacyCommitTail.then(runCommit)
+          legacyCommitTail = committed.catch(() => {})
+          await committed
+        }
+
+        const worker = async () => {
+          while (true) {
+            const task = await nextTask()
+            if (!task) return
+            const [trackKey, track] = task
             try {
-              const descriptor = await api.streaming.playback(track.id, {
-                ...query, albumId: track.album?.id, download: true, intent: 'download',
-              })
-              const response = await fetchImpl(streamUrl(runtimeTransportUrl(), descriptor), { signal })
-              if (response.status !== 200) throw new Error('Expected a complete audio response')
-              const blob = await response.blob()
-              const mime = blob.type.split(';')[0]!.trim().toLowerCase()
-              const validAudio = mime.startsWith('audio/') || mime === 'application/ogg'
-                || ((mime === '' || mime === 'application/octet-stream') && descriptor.mime.startsWith('audio/'))
-              if (!blob.size || !validAudio || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
-                throw new Error('Incomplete audio download')
-              }
-              const contentType = mime.startsWith('audio/') || mime === 'application/ogg' ? blob.type : descriptor.mime
-              // Lyrics still being looked up are kept as none: the copy is taken now.
-              const fetched = track.hasLyrics === false ? null : await api.catalog.lyrics(track.id).catch(() => null)
-              const lyrics = fetched && !fetched.pending && (fetched.instrumental || Boolean(fetched.plain) || fetched.lines.length > 0) ? fetched : null
-              signal.throwIfAborted()
-              const cacheKey = this.prefix + crypto.randomUUID()
-              await cache.put(cacheKey, new Response(blob, contentType ? { headers: { 'content-type': contentType } } : undefined))
-              try {
-                const parsed = TrackSummary.parse(track)
-                const item = {
-                  track: parsed, descriptor: { ...descriptor, url: '' }, bytes: blob.size, lyrics, cacheKey,
-                  ...(this.external && { remoteIds: savedIds(this.external, parsed) }),
+              batchController.signal.throwIfAborted()
+              const existing = this.tracks[trackKey]
+              if (existing && await cache.match(existing.cacheKey)) {
+                done++
+              } else {
+                try {
+                  // Fetch lyrics in parallel with playback descriptor + audio bytes to eliminate a serial RTT per track.
+                  const lyricsPromise = track.hasLyrics === false || !api.catalog?.lyrics
+                    ? Promise.resolve(null)
+                    : api.catalog.lyrics(track.id).catch(() => null)
+                  const descriptor = await api.streaming.playback(track.id, {
+                    ...query, albumId: track.album?.id, download: true, intent: 'download',
+                  })
+                  batchController.signal.throwIfAborted()
+                  const response = await fetchImpl(streamUrl(runtimeTransportUrl(), descriptor), { signal: batchController.signal })
+                  if (response.status !== 200) throw new Error('Expected a complete audio response')
+                  const blob = await response.blob()
+                  const mime = blob.type.split(';')[0]!.trim().toLowerCase()
+                  const validAudio = mime.startsWith('audio/') || mime === 'application/ogg'
+                    || ((mime === '' || mime === 'application/octet-stream') && descriptor.mime.startsWith('audio/'))
+                  if (!blob.size || !validAudio || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
+                    throw new Error('Incomplete audio download')
+                  }
+                  const contentType = mime.startsWith('audio/') || mime === 'application/ogg' ? blob.type : descriptor.mime
+                  // Lyrics still being looked up are kept as none: the copy is taken now.
+                  const fetched = await lyricsPromise
+                  const lyrics = fetched && !fetched.pending && (fetched.instrumental || Boolean(fetched.plain) || fetched.lines.length > 0) ? fetched : null
+                  batchController.signal.throwIfAborted()
+                  const cacheKey = this.prefix + crypto.randomUUID()
+                  await cache.put(cacheKey, new Response(blob, contentType ? { headers: { 'content-type': contentType } } : undefined))
+                  try {
+                    const parsed = TrackSummary.parse(track)
+                    const item: OfflineTrack = {
+                      track: parsed, descriptor: { ...descriptor, url: '' }, bytes: blob.size, lyrics, cacheKey,
+                      ...(this.external && { remoteIds: savedIds(this.external, parsed) }),
+                    }
+                    await commitTrack(trackKey, item, lyrics)
+                  } catch (error) {
+                    await cache.delete(cacheKey).catch(() => {})
+                    throw error
+                  }
+                  done++
+                } catch (error) {
+                  if (signal.aborted) {
+                    fatalError ??= error
+                    return
+                  }
+                  if (batchController.signal.aborted) return
+                  if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+                    fatalError = new ActionError('Offline storage is full. Remove a download and try again.')
+                    batchController.abort(fatalError)
+                    return
+                  }
+                  failed++
                 }
-                await this.save({ ...this.index, tracks: { ...this.index.tracks, [trackKey]: item } })
-              } catch (error) {
-                await cache.delete(cacheKey).catch(() => {})
-                throw error
               }
-              done++
-            } catch (error) {
-              if (signal.aborted) throw error
-              if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-                throw new ActionError('Offline storage is full. Remove a download and try again.')
-              }
-              failed++
+              this.progress = { key, title, done, total: unique.length }
+              this.publish()
+            } finally {
+              inFlightIds.delete(track.id)
+              wakeWaiters()
             }
           }
-          this.progress = { key, title, done, total: unique.length }
-          this.publish()
         }
+
+        try {
+          const workerCount = Math.min(DOWNLOAD_CONCURRENCY, unique.length)
+          await Promise.all(Array.from({ length: workerCount }, () => worker()))
+        } finally {
+          signal.removeEventListener('abort', onAbort)
+        }
+
+        if (fatalError) throw fatalError
+        signal.throwIfAborted()
         if (failed) throw new ActionError(failed === 1 ? 'One song couldn’t be downloaded. Try again.' : `${failed} songs couldn’t be downloaded. Try again.`)
       } finally {
         this.progress = null
@@ -327,14 +841,32 @@ export class OfflineDownloadStore {
     return this.run(async () => {
       await this.refresh()
       const key = keyOf(track)
-      const item = this.index.tracks[key]
-      const group = downloadKey({ kind: 'track', summary: track })
-      if (!item && !this.index.groups[group]) return
-      const groups = { ...this.index.groups }
-      const tracks = { ...this.index.tracks }
-      delete groups[group]
-      delete tracks[key]
-      await this.save({ tracks, groups })
+      const item = this.tracks[key]
+      const groupKey = downloadKey({ kind: 'track', summary: track })
+      const hasGroup = Boolean(this.groups[groupKey])
+      if (!item && !hasGroup) return
+      if (this.storage.commitBatch) {
+        const rev = await this.storage.commitBatch({
+          deleteTracks: item ? [key] : undefined,
+          deleteGroups: hasGroup ? [groupKey] : undefined,
+        })
+        if (hasGroup) delete this.groups[groupKey]
+        if (item) {
+          this.indexDelete(key, item)
+          delete this.tracks[key]
+          this.lyricsCache.delete(key)
+        }
+        this.setSnapshot(this.tracks, this.groups)
+        if (item) this.emitTrackChanges([item.track.id])
+        this.notifyPeers(rev)
+      } else {
+        const groups = { ...this.groups }
+        const tracks = { ...this.tracks }
+        delete groups[groupKey]
+        delete tracks[key]
+        this.lyricsCache.delete(key)
+        await this.saveFull({ tracks, groups }, item ? [item.track.id] : [])
+      }
       if (item) await (await this.storage.openCache()).delete(item.cacheKey)
     })
   }
@@ -342,16 +874,118 @@ export class OfflineDownloadStore {
   remove(key?: string) {
     return this.run(async () => {
       await this.refresh()
-      const groups = { ...this.index.groups }
-      if (key) delete groups[key]
-      await this.prune(key ? groups : {}, this.index.tracks, await this.storage.openCache())
+      const cache = await this.storage.openCache()
+      if (!key) {
+        const removed = Object.values(this.tracks)
+        const removedIds = removed.map(t => t.track.id)
+        if (this.storage.commitBatch) {
+          const rev = await this.storage.commitBatch({ clearAll: true })
+          this.byTrackId.clear()
+          this.lyricsCache.clear()
+          this.setSnapshot({}, {})
+          this.emitTrackChanges(removedIds)
+          this.notifyPeers(rev)
+        } else {
+          this.lyricsCache.clear()
+          await this.saveFull(emptyDownloads, removedIds)
+        }
+        await Promise.all(removed.map(track => cache.delete(track.cacheKey)))
+        return
+      }
+      await this.deleteGroupAndPrune(key, cache)
     })
   }
 
-  private async prune(groups: DownloadIndex['groups'], tracks: DownloadIndex['tracks'], cache: Awaited<ReturnType<DownloadStorage['openCache']>>) {
-    const used = new Set(Object.values(groups).flatMap(group => group.keys))
-    const entries = Object.entries(tracks)
-    await this.save({ groups, tracks: Object.fromEntries(entries.filter(([key]) => used.has(key))) })
-    await Promise.all(entries.filter(([key]) => !used.has(key)).map(([, track]) => cache.delete(track.cacheKey)))
+  private async upsertGroupAndPrune(
+    groupKey: string,
+    group: DownloadGroup,
+    repairedTracks: readonly [string, OfflineTrack, Lyrics | null | undefined][],
+    cache: Awaited<ReturnType<DownloadStorage['openCache']>>,
+  ) {
+    const nextGroups = { ...this.groups, [groupKey]: group }
+    const used = new Set<string>()
+    for (const g of Object.values(nextGroups)) {
+      for (const k of g.keys) used.add(k)
+    }
+    const removedEntries: [string, OfflineTrack][] = []
+    for (const [k, item] of Object.entries(this.tracks)) {
+      if (!used.has(k)) removedEntries.push([k, item])
+    }
+    const keptRepairs = repairedTracks.filter(([k]) => used.has(k))
+    const removedIds = removedEntries.map(([, item]) => item.track.id)
+
+    if (this.storage.commitBatch) {
+      const rev = await this.storage.commitBatch({
+        putGroups: [[groupKey, group]],
+        putTracks: keptRepairs.length > 0 ? keptRepairs : undefined,
+        deleteTracks: removedEntries.length > 0 ? removedEntries.map(([k]) => k) : undefined,
+      })
+      this.groups[groupKey] = group
+      for (const [k, item] of keptRepairs) {
+        const stored = this.storage.readLyrics ? stripInlineLyrics(item) : item
+        this.tracks[k] = stored
+        this.indexAdd(k, stored)
+      }
+      for (const [k, item] of removedEntries) {
+        this.indexDelete(k, item)
+        delete this.tracks[k]
+        this.lyricsCache.delete(k)
+      }
+      this.setSnapshot(this.tracks, this.groups)
+      this.emitTrackChanges(removedIds)
+      this.notifyPeers(rev)
+    } else {
+      const nextTracks: Record<string, OfflineTrack> = {}
+      for (const [k, item] of Object.entries(this.tracks)) {
+        if (used.has(k)) nextTracks[k] = item
+        else this.lyricsCache.delete(k)
+      }
+      for (const [k, item] of keptRepairs) nextTracks[k] = item
+      await this.saveFull({ groups: nextGroups, tracks: nextTracks }, removedIds)
+    }
+    if (removedEntries.length > 0) {
+      await Promise.all(removedEntries.map(([, track]) => cache.delete(track.cacheKey)))
+    }
+  }
+
+  private async deleteGroupAndPrune(groupKey: string, cache: Awaited<ReturnType<DownloadStorage['openCache']>>) {
+    if (!this.groups[groupKey]) return
+    const nextGroups = { ...this.groups }
+    delete nextGroups[groupKey]
+    const used = new Set<string>()
+    for (const g of Object.values(nextGroups)) {
+      for (const k of g.keys) used.add(k)
+    }
+    const removedEntries: [string, OfflineTrack][] = []
+    for (const [k, item] of Object.entries(this.tracks)) {
+      if (!used.has(k)) removedEntries.push([k, item])
+    }
+    const removedIds = removedEntries.map(([, item]) => item.track.id)
+
+    if (this.storage.commitBatch) {
+      const rev = await this.storage.commitBatch({
+        deleteGroups: [groupKey],
+        deleteTracks: removedEntries.length > 0 ? removedEntries.map(([k]) => k) : undefined,
+      })
+      delete this.groups[groupKey]
+      for (const [k, item] of removedEntries) {
+        this.indexDelete(k, item)
+        delete this.tracks[k]
+        this.lyricsCache.delete(k)
+      }
+      this.setSnapshot(this.tracks, this.groups)
+      this.emitTrackChanges(removedIds)
+      this.notifyPeers(rev)
+    } else {
+      const nextTracks: Record<string, OfflineTrack> = {}
+      for (const [k, item] of Object.entries(this.tracks)) {
+        if (used.has(k)) nextTracks[k] = item
+        else this.lyricsCache.delete(k)
+      }
+      await this.saveFull({ groups: nextGroups, tracks: nextTracks }, removedIds)
+    }
+    if (removedEntries.length > 0) {
+      await Promise.all(removedEntries.map(([, track]) => cache.delete(track.cacheKey)))
+    }
   }
 }

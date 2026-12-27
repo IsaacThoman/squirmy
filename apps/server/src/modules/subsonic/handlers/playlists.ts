@@ -22,7 +22,7 @@ import {
 import { playlistVisibleTo } from '../../userdata/playlist-access.js'
 import { coverArtId, expectId, playlistId } from '../ids.js'
 import { invalidParameter, missingParameter, notAuthorized, notFound, type Context, type Handler, type Payload } from '../protocol.js'
-import { fileForSong, songs } from '../songs.js'
+import { fileForSong, fileOrderForSong, songsWithDuration } from '../songs.js'
 import { presentFiles, seconds, servableArt } from '../sql.js'
 
 type PlaylistRow = {
@@ -41,29 +41,55 @@ type PlaylistRow = {
 }
 
 /** Visible playlists, or all of `ownerId`'s (for admins), newest change first. */
-async function playlistRows(userId: string, filter: { ids?: string[]; ownerId?: string }): Promise<PlaylistRow[]> {
+async function playlistRows(userId: string, filter: { ids?: string[]; ownerId?: string; skipStats?: boolean }): Promise<PlaylistRow[]> {
+  if (filter.skipStats) {
+    return db.execute<PlaylistRow>(sql`
+      select p.id, p.name, p.description, p.owner_id as "ownerId", u.username as owner, p.is_public as "isPublic",
+        ${isoTime('p.created_at')} as created, ${isoTime('p.updated_at')} as changed,
+        0::int as "songCount", 0::int8 as "durationMs", coalesce(${servableArt('p.artwork_asset_id')}, cover.id) as "artworkId",
+        (select case when c.can_edit then 'edit' else 'add' end from playlist_collaborators c
+         where c.playlist_id = p.id and c.user_id = ${userId}) as "collaboratorRole"
+      from playlists p
+      join users u on u.id = p.owner_id
+      left join lateral (
+        select ${servableArt('a.artwork_asset_id')} as id from playlist_items i join albums a on a.id = i.album_id
+        where p.artwork_asset_id is null and i.playlist_id = p.id and ${servableArt('a.artwork_asset_id')} is not null order by i.position limit 1
+      ) cover on true
+      where ${filter.ownerId ? sql`p.owner_id = ${filter.ownerId}` : playlistVisibleTo(userId)}
+        ${filter.ids ? sql`and p.id = any(${uuidArray(filter.ids)})` : sql``}
+      order by p.updated_at desc, p.id desc`)
+  }
   return db.execute<PlaylistRow>(sql`
-    select p.id, p.name, p.description, p.owner_id as "ownerId", u.username as owner, p.is_public as "isPublic",
-      ${isoTime('p.created_at')} as created, ${isoTime('p.updated_at')} as changed,
-      stats."songCount", stats."durationMs", coalesce(${servableArt('p.artwork_asset_id')}, cover.id) as "artworkId",
-      (select case when c.can_edit then 'edit' else 'add' end from playlist_collaborators c
-       where c.playlist_id = p.id and c.user_id = ${userId}) as "collaboratorRole"
-    from playlists p
-    join users u on u.id = p.owner_id
-    cross join lateral (
-      select count(*)::int as "songCount", coalesce(sum(r.duration_ms), 0)::int8 as "durationMs"
-      from playlist_items i join recordings r on r.id = i.recording_id
-      where i.playlist_id = p.id
-        and exists (select 1 from media_files f where f.recording_id = i.recording_id and ${presentFiles('f')})
+    with visible as materialized (
+      select p.id, p.name, p.description, p.owner_id as "ownerId", u.username as owner, p.is_public as "isPublic",
+        ${isoTime('p.created_at')} as created, ${isoTime('p.updated_at')} as changed,
+        p.updated_at, p.artwork_asset_id
+      from playlists p
+      join users u on u.id = p.owner_id
+      where ${filter.ownerId ? sql`p.owner_id = ${filter.ownerId}` : playlistVisibleTo(userId)}
+        ${filter.ids ? sql`and p.id = any(${uuidArray(filter.ids)})` : sql``}
+    ),
+    stats as (
+      select i.playlist_id, count(*)::int as "songCount", coalesce(sum(r.duration_ms), 0)::int8 as "durationMs"
+      from playlist_items i
+      join visible v on v.id = i.playlist_id
+      join recordings r on r.id = i.recording_id
+      where exists (select 1 from media_files f where f.recording_id = i.recording_id and ${presentFiles('f')})
         and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
-    ) stats
+      group by i.playlist_id
+    )
+    select v.id, v.name, v.description, v."ownerId", v.owner, v."isPublic", v.created, v.changed,
+      coalesce(s."songCount", 0)::int as "songCount", coalesce(s."durationMs", 0)::int8 as "durationMs",
+      coalesce(${servableArt('v.artwork_asset_id')}, cover.id) as "artworkId",
+      (select case when c.can_edit then 'edit' else 'add' end from playlist_collaborators c
+       where c.playlist_id = v.id and c.user_id = ${userId}) as "collaboratorRole"
+    from visible v
+    left join stats s on s.playlist_id = v.id
     left join lateral (
       select ${servableArt('a.artwork_asset_id')} as id from playlist_items i join albums a on a.id = i.album_id
-      where i.playlist_id = p.id and ${servableArt('a.artwork_asset_id')} is not null order by i.position limit 1
+      where v.artwork_asset_id is null and i.playlist_id = v.id and ${servableArt('a.artwork_asset_id')} is not null order by i.position limit 1
     ) cover on true
-    where ${filter.ownerId ? sql`p.owner_id = ${filter.ownerId}` : playlistVisibleTo(userId)}
-      ${filter.ids ? sql`and p.id = any(${uuidArray(filter.ids)})` : sql``}
-    order by p.updated_at desc, p.id desc`)
+    order by v.updated_at desc, v.id desc`)
 }
 
 function toPlaylist(row: PlaylistRow, userId: string): Payload {
@@ -83,55 +109,112 @@ function toPlaylist(row: PlaylistRow, userId: string): Payload {
 }
 
 /** Every item in order, with whether the server can play it (what Subsonic clients see). */
-async function playlistItems(ids: string[], user: SubsonicUser, includeOnDemand: boolean) {
+async function playlistItems(ids: string[], user: SubsonicUser, includeOnDemand: boolean, preloadedAllowed?: boolean) {
   const items = await db.execute<{ playlistId: string; itemId: string; recordingId: string; albumId: string | null }>(sql`
     select playlist_id as "playlistId", id as "itemId", recording_id as "recordingId", album_id as "albumId"
     from playlist_items where playlist_id = any(${uuidArray(ids)}) order by playlist_id, position, id`)
   if (!items.length) return []
-  const [resolved, albums, allowed] = await Promise.all([
+  const [resolved, albums, allowed, hasPicks] = await Promise.all([
     resolveMerged('recordings', items.map((item) => item.recordingId)),
     resolveMerged('albums', items.flatMap((item) => item.albumId ? [item.albumId] : [])),
-    explicitAllowed(user.id),
+    preloadedAllowed !== undefined ? Promise.resolve(preloadedAllowed) : explicitAllowed(user.id),
+    db.execute<{ any: boolean }>(sql`select exists (select 1 from version_picks where user_id = ${user.id}) as any`).then(([row]) => Boolean(row?.any)),
   ])
+  const pairKey = (recording: string, album: string | null) => `${recording}|${album ?? ''}`
+  const resolvedPairs = new Map<string, { recording: string; album: string | null }>()
+  for (const item of items) {
+    const recording = resolved.get(item.recordingId)
+    if (!recording) continue
+    const album = item.albumId ? albums.get(item.albumId) ?? null : null
+    const key = pairKey(recording, album)
+    if (!resolvedPairs.has(key)) resolvedPairs.set(key, { recording, album })
+  }
+  const pairs = [...resolvedPairs.values()]
+  if (!pairs.length) return items.map((item) => ({ ...item, durationMs: 0, visible: false }))
+  const recordingIds = [...new Set(pairs.map((pair) => pair.recording))]
+  const recordingIdArray = uuidArray(recordingIds)
   // The advisory and duration follow the same preferred file as the displayed song.
-  // Keeping the item id here preserves duplicate slots when an index is removed.
-  const [slots, blocked] = await Promise.all([
-    db.execute<{ item: string; recording: string; owned: boolean; durationMs: number; explicit: boolean }>(sql`
-      select slot.item, r.id as recording, f.id is not null as owned,
+  // Deduplicating `(recording, album)` pairs avoids re-evaluating shared tracks across playlists.
+  const bulk = pairs.length >= 200
+  const slotsQuery = bulk
+    ? sql`
+      with req as materialized (
+        select recording, album, idx from unnest(${uuidArray(pairs.map((pair) => pair.recording))},
+          ${uuidArray(pairs.map((pair) => pair.album))}) with ordinality as t(recording, album, idx)
+      ),
+      held_files as materialized (
+        select id, recording_id, album_id, duration_ms, tags, lossless, bitrate, added_at, missing_since, source, release_id, codec, channels, sample_rate, bit_depth
+        from media_files candidate
+        where candidate.recording_id = any(${recordingIdArray})
+          and (${presentFiles('candidate')} or candidate.remote)
+      ),
+      best_file as (
+        select distinct on (req.idx) req.idx as req_idx, candidate.id, candidate.album_id, candidate.duration_ms, candidate.tags
+        from req
+        join held_files candidate on candidate.recording_id = req.recording and ${presentFiles('candidate')}
+        order by req.idx, ${fileOrderForSong(user.id, sql`req.recording`, sql`req.album`, hasPicks)}
+      )
+      ${allowed ? sql`` : sql`, explicit_files as (select distinct recording_id from held_files where tags ? 'explicit')`}
+      select req.recording, req.album, f.id is not null as owned,
+        coalesce(nullif(f.duration_ms, 0), r.duration_ms, 0) as "durationMs",
+        ${allowed ? sql`false` : sql`coalesce(
+          (f.tags ->> 'explicit')::boolean,
+          case when ef.recording_id is not null then ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)} else r.explicit end,
+          false
+        )`} as explicit
+      from req
+      join recordings r on r.id = req.recording
+      left join best_file f on f.req_idx = req.idx
+      ${allowed ? sql`` : sql`left join explicit_files ef on ef.recording_id = r.id`}
+      where r.id = any(${recordingIdArray})`
+    : sql`
+      select req.recording, req.album, f.id is not null as owned,
         coalesce(nullif(f.duration_ms, 0), r.duration_ms, 0) as "durationMs",
         ${allowed ? sql`false` : sql`coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)}, false)`} as explicit
-      from unnest(${uuidArray(items.map((item) => item.itemId))},
-        ${uuidArray(items.map((item) => resolved.get(item.recordingId) ?? null))},
-        ${uuidArray(items.map((item) => albums.get(item.albumId ?? '') ?? null))}) as slot(item, recording, album)
-      join recordings r on r.id = slot.recording
-      left join lateral (${fileForSong(user.id, sql`r.id`, sql`slot.album`)}) f on true`),
-    blockedRecordingsFor(user.id, [...resolved.values()]),
+      from unnest(${uuidArray(pairs.map((pair) => pair.recording))},
+        ${uuidArray(pairs.map((pair) => pair.album))}) as req(recording, album)
+      join recordings r on r.id = req.recording
+      left join lateral (${fileForSong(user.id, sql`r.id`, sql`req.album`, hasPicks)}) f on true
+      where r.id = any(${recordingIdArray})`
+  const [slots, blocked] = await Promise.all([
+    db.execute<{ recording: string; album: string | null; owned: boolean; durationMs: number; explicit: boolean }>(slotsQuery),
+    blockedRecordingsFor(user.id, recordingIds),
   ])
   const covered = includeOnDemand
     ? await onDemandRecordings(slots.filter((slot) => !slot.owned && !slot.explicit && !blocked.has(slot.recording)).map((slot) => slot.recording))
     : new Set<string>()
-  const byItem = new Map(slots.map((slot) => [slot.item, slot]))
+  const byPair = new Map(slots.map((slot) => [pairKey(slot.recording, slot.album), slot]))
   return items.map((item) => {
-    const slot = byItem.get(item.itemId)
+    const recording = resolved.get(item.recordingId)
+    const album = item.albumId ? albums.get(item.albumId) ?? null : null
+    const slot = recording ? byPair.get(pairKey(recording, album)) : undefined
     const visible = !!slot && !slot.explicit && !blocked.has(slot.recording) && (slot.owned || covered.has(slot.recording))
     return { ...item, durationMs: visible ? slot.durationMs : 0, visible }
   })
 }
 
 async function readPlaylist(userId: string, value: string): Promise<PlaylistRow> {
-  const [row] = await playlistRows(userId, { ids: [expectId(value, 'playlist').id] })
+  const [row] = await playlistRows(userId, { ids: [expectId(value, 'playlist').id], skipStats: true })
   if (!row) throw notFound('Playlist')
   return row
 }
 
 async function playlistWithSongs(user: SubsonicUser, id: string): Promise<Payload> {
   const userId = user.id
-  const [row] = await playlistRows(userId, { ids: [id] })
+  const [[row], includeOnDemand, rawItems] = await Promise.all([
+    playlistRows(userId, { ids: [id], skipStats: true }),
+    onDemandPolicy(user).then(Boolean),
+    db.execute<{ recordingId: string; albumId: string | null }>(sql`
+      select recording_id as "recordingId", album_id as "albumId"
+      from playlist_items where playlist_id = ${id} order by position, id`),
+  ])
   if (!row) throw notFound('Playlist')
-  const includeOnDemand = !!await onDemandPolicy(user)
-  const items = (await playlistItems([id], user, includeOnDemand)).filter((item) => item.visible)
-  const entry = await songs(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })), includeOnDemand)
-  return { ...toPlaylist(row, userId), songCount: entry.length, duration: seconds(items.reduce((sum, item) => sum + item.durationMs, 0)), entry }
+  const { entries: entry, durationMs } = await songsWithDuration(
+    userId,
+    rawItems.map((item) => ({ id: item.recordingId, albumId: item.albumId })),
+    includeOnDemand,
+  )
+  return { ...toPlaylist(row, userId), songCount: entry.length, duration: seconds(durationMs), entry }
 }
 
 /**
@@ -241,11 +324,15 @@ export const playlistEndpoints: Record<string, Handler> = {
       if (!owner) throw notFound('User')
       ownerId = owner.id
     }
-    const rows = await playlistRows(user.id, { ownerId })
-    const includeOnDemand = rows.length > 0 && !!await onDemandPolicy(user)
-    if (rows.length && (includeOnDemand || !await explicitAllowed(user.id))) {
+    const [includeOnDemand, allowed] = await Promise.all([
+      onDemandPolicy(user).then(Boolean),
+      explicitAllowed(user.id),
+    ])
+    const recompute = includeOnDemand || !allowed
+    const rows = await playlistRows(user.id, { ownerId, skipStats: recompute })
+    if (rows.length && recompute) {
       const byId = new Map(rows.map((row) => [row.id, row]))
-      const items = await playlistItems([...byId.keys()], user, includeOnDemand)
+      const items = await playlistItems([...byId.keys()], user, includeOnDemand, allowed)
       for (const row of rows) {
         row.songCount = 0
         row.durationMs = 0
