@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
@@ -13,7 +13,7 @@ import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
 import type { LibraryGroup, LibraryListProps } from './LibraryList';
 import { useNativeSongRows } from './nativeSongRows';
-import { gutter, songListInset } from './shared';
+import { gutter, songListInset, type Collection } from './shared';
 import { songSwipes } from './songListItems';
 
 export type { LibraryGroup, LibraryListHandle, LibraryListProps } from './LibraryList';
@@ -47,26 +47,31 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   const rows = useNativeSongRows(useMemo(() => hasSongs ? [{ id: ids.songs, songs }] : [], [hasSongs, songs]),
     { onEndReached: items.length ? undefined : onEndReached });
 
+  const [ranges, setRanges] = useState<VisibleRanges>({});
   const groups: readonly LibraryGroup[] = useMemo(() => anyGroups ?? [{ id: 'all', items }], [anyGroups, items]);
   const itemCache = useRef<BrowseItemCache | null>(null);
   itemCache.current ??= new BrowseItemCache();
   // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
+  // Only rows near the visible range (~100 tiles/rows) are materialized into `ListItem` payloads.
   const collections = useMemo(() => {
     const cache = itemCache.current!;
     cache.begin();
     const built = groups.map(group => {
+      const sectionId = `${mode === 'grid' ? 'grid' : 'rows'}:${group.id}`;
       const section = mode === 'grid'
-        ? cache.gridSection(`grid:${group.id}`, group.items.map(item =>
-          cache.tile(`grid:${group.id}`, item, { size: tileSize, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true })),
-          { columns, size: tileSize, inset: gutter, gap })
-        : cache.rowsSection(`rows:${group.id}`, group.items.map(item =>
-          cache.tile(`rows:${group.id}`, item, { size: rowCover, radius: radii.rowCover, source, mark: markOf(item), viewerId, menu: true, plain: true })),
-          { size: rowCover, inset: gutter, trailing: gutter });
+        ? cache.windowedGridSection(sectionId, group.items, {
+          columns, size: tileSize, inset: gutter, gap, range: ranges[sectionId],
+          tile: item => cache.tile(sectionId, item, { size: tileSize, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true }),
+        })
+        : cache.windowedRowsSection(sectionId, group.items, {
+          size: rowCover, inset: gutter, trailing: gutter, range: ranges[sectionId],
+          tile: item => cache.tile(sectionId, item, { size: rowCover, radius: radii.rowCover, source, mark: markOf(item), viewerId, menu: true, plain: true }),
+        });
       return { group, section };
     });
     cache.finish();
     return built;
-  }, [columns, gap, groups, markOf, mode, source, tileSize, viewerId]);
+  }, [columns, gap, groups, markOf, mode, ranges, source, tileSize, viewerId]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, browseItems } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -92,7 +97,40 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   const data = useMemo(() => ({ ...browseItems, ...rows.items }), [browseItems, rows.items]);
   useListData(listId, snapshot, data);
 
-  const byKey = useMemo(() => new Map(groups.flatMap(group => group.items.map(item => [item.key, item] as const))), [groups]);
+  const byKeyRef = useRef<{ groups: readonly LibraryGroup[]; counts: number[]; map: Map<string, Collection> }>({
+    groups: [], counts: [], map: new Map(),
+  });
+  const byKey = useMemo(() => {
+    const prev = byKeyRef.current;
+    const map = prev.map;
+    // Incremental append fast path when the same group structure only grew at the tail.
+    const sameStructure = prev.groups.length === groups.length
+      && groups.every((group, index) => group.id === prev.groups[index]!.id && group.items.length >= prev.counts[index]!
+        && (prev.counts[index]! === 0 || group.items[0] === prev.groups[index]!.items[0]));
+    if (sameStructure) {
+      for (let g = 0; g < groups.length; g++) {
+        const list = groups[g]!.items;
+        const from = list === prev.groups[g]!.items ? list.length : prev.counts[g]!;
+        for (let i = from; i < list.length; i++) {
+          const item = list[i]!;
+          map.set(item.key, item);
+        }
+      }
+      prev.groups = groups;
+      prev.counts = groups.map(group => group.items.length);
+      return map;
+    }
+    map.clear();
+    for (const group of groups) {
+      for (let i = 0; i < group.items.length; i++) {
+        const item = group.items[i]!;
+        map.set(item.key, item);
+      }
+    }
+    prev.groups = groups;
+    prev.counts = groups.map(group => group.items.length);
+    return map;
+  }, [groups]);
   const find = useCallback((key: string): BrowseTarget | undefined => {
     const collection = byKey.get(key);
     return collection && { collection };
@@ -117,10 +155,11 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   // taken with the rows as they still are, are looked at again.
   const endKey = `${collectionSection.id}:${collectionSection.items.length}`;
   const lastRanges = useRef({ ranges: {} as VisibleRanges, endKey: '' });
-  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
-    lastRanges.current = { ranges, endKey };
-    onSongVisibleRange(ranges);
-    loadNearEnd(ranges);
+  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges: next } }) => {
+    lastRanges.current = { ranges: next, endKey };
+    setRanges(current => sameVisibleRanges(current, next) ? current : next);
+    onSongVisibleRange(next);
+    loadNearEnd(next);
   }, [endKey, loadNearEnd, onSongVisibleRange]);
   useEffect(() => {
     if (lastRanges.current.endKey === endKey) loadNearEnd(lastRanges.current.ranges);
@@ -141,6 +180,11 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
 }
 
 type VisibleRanges = Record<string, [number, number]>;
+
+function sameVisibleRanges(a: VisibleRanges, b: VisibleRanges): boolean {
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every(key => a[key]?.[0] === b[key]![0] && a[key]?.[1] === b[key]![1]);
+}
 
 const noop = () => undefined;
 

@@ -1,29 +1,25 @@
 import type { TrackSummary } from '@squirmy/contracts';
-import { memo, useCallback, useLayoutEffect, useRef } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
-  measure, scrollTo, useAnimatedStyle, useFrameCallback, useSharedValue, withSpring, type AnimatedRef, type SharedValue,
+  measure, scrollTo, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useFrameCallback, useSharedValue, withSpring,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { appBar, elevation, haptics, motion, shape, type as typeScale, useM3Colors, withAlpha } from '../material';
 import { Cover, Icon } from '../ui';
 import { edgeScrollStep, heldRow, rowShift } from './reorder';
-import type { SongRowItem } from './rows';
 import type { SongListProps } from './SongList';
 
 /**
- * A playlist while it is reordered (Android): every song as a row with a remove button and a
- * drag handle at its end. Pressing the handle lifts the row (elevation level 3, 3% larger, on
- * `surfaceContainerHigh`, with Android's drag haptic); it follows the finger on the UI
- * thread while the others make room on a spring, and the list scrolls by itself while the row
- * is held near its top or bottom edge. Letting go moves the item (`playlist.onMove`); the
- * server's answer (or a refusal, put back by the store and said under the header) redraws it.
- * TalkBack moves a row with the handle's increment and decrement actions instead.
- *
- * The rows are all drawn, not virtualized, so a lifted row can travel anywhere: edit mode is
- * entered on purpose and rows here are light (no hearts, no menus).
+ * A playlist while it is reordered (Android): a virtualized `Animated.FlatList` with a single
+ * shared drag state across all visible rows (mirroring Android `QueuePage.tsx`). Pressing a row's
+ * handle lifts it (elevation level 3, 3% larger, on `surfaceContainerHigh`, with Android's drag
+ * haptic); it follows the finger on the UI thread while neighbouring rows make room on a spring,
+ * and the list auto-scrolls while the row is held near its top or bottom edge. Letting go moves
+ * the item (`playlist.onMove`); TalkBack moves a row via the handle's increment/decrement actions.
  */
 
 const rowHeight = 64;
@@ -32,6 +28,42 @@ const liftScale = 1.03;
 /** How close to an edge, in dp, a held row starts the list scrolling, and how fast at the edge. */
 const edgeZone = 96;
 const edgeSpeed = 14;
+/** Virtualized rendering window while reordering. */
+const reorderInitialBatch = 14;
+const reorderBatch = 12;
+const reorderWindow = 9;
+
+type ReorderItem = { track: TrackSummary; itemId: string; index: number };
+
+const reorderKey = (item: ReorderItem) => item.itemId;
+const reorderItemLayout = (_data: ArrayLike<ReorderItem> | null | undefined, index: number) => ({
+  length: rowHeight,
+  offset: rowHeight * index,
+  index,
+});
+
+type ReorderMotion = {
+  scrollGesture: NativeGesture;
+  from: SharedValue<number>;
+  destination: SharedValue<number>;
+  offset: SharedValue<number>;
+  translation: SharedValue<number>;
+  finger: SharedValue<number>;
+  dragScroll: SharedValue<number>;
+  dragVersion: SharedValue<number>;
+  currentVersion: SharedValue<number>;
+  lastIndex: SharedValue<number>;
+};
+
+type ReorderHandlers = {
+  onLift: (itemId: string) => void;
+  onDropStart: () => void;
+  onCommit: (itemId: string, index: number) => void;
+  onRemove: (itemId: string) => void;
+};
+
+const ReorderMotionContext = createContext<ReorderMotion | null>(null);
+const ReorderHandlersContext = createContext<ReorderHandlers | null>(null);
 
 /** How tall a list's content is, which a held row needs to know how far it can scroll the list: pass `onContentSizeChange` to the list. */
 export function useListContentHeight() {
@@ -43,38 +75,56 @@ export function useListContentHeight() {
 }
 
 /**
- * The rows of a playlist being reordered, drawn inside the page's own list (as its footer, with
- * no other rows) so the header stays mounted, hidden, and comes back as it was.
+ * The rows of a playlist being reordered, rendered in a virtualized `Animated.FlatList` so huge
+ * playlists mount only the visible screen's rows and gesture recognizers instead of thousands.
  */
-export function ReorderRows({ songs, list, scrollOffset, content, bottomInset }: {
-  songs: SongListProps; list: AnimatedRef<Animated.FlatList<SongRowItem>>; scrollOffset: SharedValue<number>; content: SharedValue<number>;
+export function ReorderRows({ songs, header, footer, scrollOffset, bottomInset }: {
+  songs: SongListProps;
+  header?: ReactElement;
+  footer?: ReactElement | false;
+  scrollOffset: SharedValue<number>;
   /** What covers the list's bottom (the mini-player and navigation bar); the page's top app bar covers its top. */
   bottomInset: number;
 }) {
   const coveredTop = useSafeAreaInsets().top + appBar.small;
   const playlist = songs.playlist!;
   const { itemIds } = playlist;
-  const from = useSharedValue(-1);
-  const destination = useSharedValue(-1);
-  const offset = useSharedValue(0);
-  // Where the finger is in the window, and how far the list has scrolled under the held row.
-  const finger = useSharedValue(0);
-  const dragScroll = useSharedValue(0);
-  // Which order of the rows a drag belongs to. A drag stays in force (held, settling, then waiting
-  // for its move to come back) until the order changes; rows drawn in a newer order ignore it, so
-  // they never take an old drag's shift for a frame, and the same order arriving again from the
-  // server doesn't cancel a drag in progress.
+  const list = useAnimatedRef<Animated.FlatList<ReorderItem>>();
+  const { content, onContentSizeChange } = useListContentHeight();
+  const scrollGesture = useNativeGesture();
+
   const version = useOrderVersion(itemIds);
-  const dragVersion = useSharedValue(-1);
-  const currentVersion = useSharedValue(version);
+  const motionState: ReorderMotion = {
+    scrollGesture,
+    from: useSharedValue(-1),
+    destination: useSharedValue(-1),
+    offset: useSharedValue(0),
+    translation: useSharedValue(0),
+    finger: useSharedValue(Number.NaN),
+    dragScroll: useSharedValue(0),
+    dragVersion: useSharedValue(-1),
+    currentVersion: useSharedValue(version),
+    lastIndex: useSharedValue(itemIds.length - 1),
+  };
+  const motionRef = useRef(motionState);
+  const m = motionRef.current;
+  const { from, destination, offset, translation, finger, dragScroll, dragVersion, currentVersion, lastIndex } = m;
+
   useLayoutEffect(() => {
     currentVersion.value = version;
-  }, [currentVersion, version]);
-  const latest = useRef(playlist);
-  latest.current = playlist;
+    lastIndex.value = itemIds.length - 1;
+  }, [currentVersion, itemIds.length, lastIndex, version]);
 
-  // While a row is held near an edge, scroll towards it; the row keeps under the finger.
-  useFrameCallback(() => {
+  useEffect(() => {
+    scrollOffset.value = 0;
+  }, [scrollOffset]);
+
+  const [liftedId, setLiftedId] = useState<string | null>(null);
+  const latest = useRef({ playlist, version });
+  latest.current = { playlist, version };
+
+  // Active only while a row is held: scrolls near the edges and keeps the held row under the finger.
+  const autoScroll = useFrameCallback(() => {
     if (from.value < 0 || dragVersion.value !== currentVersion.value) return;
     const box = measure(list);
     if (!box) return;
@@ -89,59 +139,145 @@ export function ReorderRows({ songs, list, scrollOffset, content, bottomInset }:
     dragScroll.value += next - scrollOffset.value;
     scrollOffset.value = next;
     scrollTo(list, 0, next, false);
-  });
+    const held = heldRow(from.value, translation.value + dragScroll.value, lastIndex.value, rowHeight);
+    offset.value = held.offset;
+    if (held.destination !== destination.value) {
+      destination.value = held.destination;
+      scheduleOnRN(haptics.segmentTick);
+    }
+  }, false);
+
+  const autoScrollRef = useRef(autoScroll);
+  autoScrollRef.current = autoScroll;
 
   const release = useCallback(() => {
+    autoScrollRef.current.setActive(false);
     from.value = -1;
     destination.value = -1;
     offset.value = 0;
-  }, [destination, from, offset]);
-  const commit = useCallback((itemId: string, index: number) => {
-    const current = latest.current.itemIds.indexOf(itemId);
-    if (current < 0 || current === index) {
-      release();
-      return;
-    }
-    haptics.gestureEnd();
-    latest.current.onMove(itemId, index);
-    // The move redraws the rows in their new order; should it not (nothing changed after all),
-    // the rows go back to their places rather than staying held.
-    const moved = currentVersion.value;
-    setTimeout(() => {
-      if (currentVersion.value === moved && dragVersion.value === moved) release();
-    }, 2000);
-  }, [currentVersion, dragVersion, release]);
-  const remove = useCallback((itemId: string) => {
-    haptics.confirm();
-    latest.current.onRemove(itemId);
-  }, []);
+    translation.value = 0;
+    finger.value = Number.NaN;
+    setLiftedId(null);
+  }, [destination, finger, from, offset, translation]);
 
-  return <View>
-    {songs.tracks.map((track, index) => <EditRow key={itemIds[index]} track={track} itemId={itemIds[index]!} index={index}
-      lastIndex={itemIds.length - 1} version={version} dragVersion={dragVersion} from={from} destination={destination} offset={offset}
-      finger={finger} dragScroll={dragScroll} onCommit={commit} onRemove={remove} />)}
-  </View>;
+  // Clear lifted cell z-index once the reordered order lands.
+  useLayoutEffect(() => {
+    if (liftedId !== null && dragVersion.value !== version) {
+      setLiftedId(null);
+    }
+  }, [dragVersion, liftedId, version]);
+
+  const handlers = useMemo<ReorderHandlers>(() => ({
+    onLift: itemId => {
+      haptics.dragStart();
+      setLiftedId(itemId);
+      autoScrollRef.current.setActive(true);
+    },
+    onDropStart: () => {
+      autoScrollRef.current.setActive(false);
+    },
+    onCommit: (itemId, index) => {
+      const current = latest.current.playlist.itemIds.indexOf(itemId);
+      if (current < 0 || current === index) {
+        release();
+        return;
+      }
+      haptics.gestureEnd();
+      latest.current.playlist.onMove(itemId, index);
+      // The move redraws the rows in their new order; should it not (nothing changed after all),
+      // the rows go back to their places rather than staying held.
+      const moved = currentVersion.value;
+      setTimeout(() => {
+        if (currentVersion.value === moved && dragVersion.value === moved) release();
+      }, 2000);
+    },
+    onRemove: itemId => {
+      haptics.confirm();
+      latest.current.playlist.onRemove(itemId);
+    },
+  }), [currentVersion, dragVersion, release]);
+
+  const onScroll = useAnimatedScrollHandler(event => {
+    scrollOffset.value = event.contentOffset.y;
+  });
+
+  const rows = useMemo<ReorderItem[]>(() => {
+    const out = new Array<ReorderItem>(songs.tracks.length);
+    for (let index = 0; index < songs.tracks.length; index++) {
+      out[index] = { track: songs.tracks[index]!, itemId: itemIds[index]!, index };
+    }
+    return out;
+  }, [itemIds, songs.tracks]);
+
+  const count = itemIds.length;
+  const renderItem = useCallback(({ item }: { item: ReorderItem }) => (
+    <EditRow track={item.track} itemId={item.itemId} index={item.index} lastIndex={count - 1} version={version} />
+  ), [count, version]);
+
+  // Keep the dragged cell elevated above sibling virtualized cell wrappers.
+  const cellStyle = useCallback(({ item }: { item: ReorderItem }) => (
+    item.itemId === liftedId ? styles.liftedCell : undefined
+  ), [liftedId]);
+
+  return (
+    <ReorderMotionContext.Provider value={m}>
+      <ReorderHandlersContext.Provider value={handlers}>
+        <GestureDetector gesture={scrollGesture}>
+          <Animated.FlatList
+            ref={list}
+            data={rows}
+            renderItem={renderItem}
+            keyExtractor={reorderKey}
+            getItemLayout={reorderItemLayout}
+            extraData={liftedId}
+            CellRendererComponentStyle={cellStyle}
+            strictMode
+            initialNumToRender={reorderInitialBatch}
+            maxToRenderPerBatch={reorderBatch}
+            windowSize={reorderWindow}
+            removeClippedSubviews={false}
+            onContentSizeChange={onContentSizeChange}
+            onScroll={onScroll}
+            scrollEventThrottle={16}
+            ListHeaderComponent={header}
+            ListFooterComponent={footer || undefined}
+            contentInsetAdjustmentBehavior="never"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ paddingBottom: bottomInset }}
+          />
+        </GestureDetector>
+      </ReorderHandlersContext.Provider>
+    </ReorderMotionContext.Provider>
+  );
 }
 
-/** A number that changes whenever the rows' order does (and only then). */
+/** A number that changes whenever the rows' order does (and only then), without allocating a joined string. */
 function useOrderVersion(itemIds: readonly string[]) {
-  const last = useRef({ key: '', version: 0 });
-  const key = itemIds.join('\n');
-  if (key !== last.current.key) last.current = { key, version: last.current.version + 1 };
+  const last = useRef<{ ids: readonly string[]; version: number }>({ ids: [], version: 0 });
+  const prev = last.current.ids;
+  let same = prev === itemIds;
+  if (!same && prev.length === itemIds.length) {
+    same = true;
+    for (let i = 0; i < prev.length; i++) {
+      if (prev[i] !== itemIds[i]) { same = false; break; }
+    }
+  }
+  if (!same) last.current = { ids: itemIds, version: last.current.version + 1 };
   return last.current.version;
 }
 
-const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version, dragVersion, from, destination, offset, finger, dragScroll, onCommit, onRemove }: {
-  track: TrackSummary; itemId: string; index: number; lastIndex: number; version: number; dragVersion: SharedValue<number>;
-  from: SharedValue<number>; destination: SharedValue<number>; offset: SharedValue<number>;
-  finger: SharedValue<number>; dragScroll: SharedValue<number>;
-  onCommit: (itemId: string, index: number) => void; onRemove: (itemId: string) => void;
+const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version }: {
+  track: TrackSummary; itemId: string; index: number; lastIndex: number; version: number;
 }) {
   const colors = useM3Colors();
+  const m = useContext(ReorderMotionContext)!;
+  const { onLift, onDropStart, onCommit, onRemove } = useContext(ReorderHandlersContext)!;
+  const { from, destination, offset, translation, finger, dragScroll, dragVersion } = m;
   const drag = usePanGesture({
     enabled: lastIndex > 0,
     activeOffsetY: [-2, 2],
     failOffsetX: [-24, 24],
+    block: m.scrollGesture,
     onActivate: event => {
       // One row at a time: another stays put until the last drop has landed.
       if (from.value >= 0 && dragVersion.value === version) return;
@@ -149,13 +285,15 @@ const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version
       from.value = index;
       destination.value = index;
       offset.value = 0;
+      translation.value = 0;
       dragScroll.value = 0;
       finger.value = event.absoluteY;
-      scheduleOnRN(haptics.dragStart);
+      scheduleOnRN(onLift, itemId);
     },
     onUpdate: event => {
       if (from.value !== index || dragVersion.value !== version) return;
       finger.value = event.absoluteY;
+      translation.value = event.translationY;
       const moved = event.translationY + dragScroll.value;
       const held = heldRow(index, moved, lastIndex, rowHeight);
       offset.value = held.offset;
@@ -168,6 +306,7 @@ const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version
       if (from.value !== index || dragVersion.value !== version) return;
       // Let go: the list stops scrolling while the row settles.
       finger.value = Number.NaN;
+      scheduleOnRN(onDropStart);
       const next = event.canceled ? index : destination.value;
       destination.value = next;
       offset.value = withSpring((next - index) * rowHeight, motion.spatial.default, finished => {
@@ -219,6 +358,7 @@ const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version
 
 const styles = StyleSheet.create({
   row: { height: rowHeight, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4, gap: 16, borderRadius: shape.medium },
+  liftedCell: { zIndex: 2, elevation: elevation.level3 },
   remove: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1 },
   title: { ...typeScale.bodyLargeEmphasized },

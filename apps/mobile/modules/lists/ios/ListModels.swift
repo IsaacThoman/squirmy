@@ -18,6 +18,31 @@ struct ListSnapshot: Decodable, Equatable {
   let swipes: [String: SwipeSpec]?
   /** Which edges run their first action on a full swipe: `leading`, `trailing`. */
   let fullSwipe: [String]?
+  /**
+   * Transient delta metadata set by `resolved(after:)` when every section omitted `items` and only
+   * supplied `append`: maps each section id to how many items were appended at its tail so
+   * `ListView.apply(snapshot:)` can append incrementally without rebuilding the whole snapshot.
+   */
+  var incrementalAppends: [String: Int]? = nil
+
+  private enum CodingKeys: String, CodingKey {
+    case sections, home, snapsToHome, bottomPadding, swipes, fullSwipe
+  }
+
+  static func == (lhs: ListSnapshot, rhs: ListSnapshot) -> Bool {
+    lhs.sections == rhs.sections
+      && lhs.home == rhs.home
+      && lhs.snapsToHome == rhs.snapsToHome
+      && lhs.bottomPadding == rhs.bottomPadding
+      && lhs.swipes == rhs.swipes
+      && lhs.fullSwipe == rhs.fullSwipe
+  }
+}
+
+struct SpliceSpec: Decodable, Equatable {
+  let at: Int
+  let delete: Int
+  let insert: [String]?
 }
 
 struct SectionSpec: Decodable, Equatable {
@@ -26,13 +51,15 @@ struct SectionSpec: Decodable, Equatable {
   let header: String?
   /**
    * The section's row ids. JavaScript leaves them out when they are the ones it sent last, and
-   * sends only the ids a page added at the end (`appended`): a long list's thousands of ids go
-   * out once. `ListRegistry` fills them in from the snapshot before (`ListSnapshot.resolved`).
+   * sends only `append`, `dropFirst`, or `splice` deltas when a section changed incrementally.
+   * `ListRegistry` fills them in from the snapshot before (`ListSnapshot.resolved`).
    */
   var items: [String]
-  /** Whether `items` came; without it, the ids are the last snapshot's, and `appended` after them. */
+  /** Whether `items` came; without it, the ids are derived from the last snapshot plus any delta. */
   var sentItems = true
   var appended: [String]?
+  var dropFirst: Int? = nil
+  var splice: SpliceSpec? = nil
   /** How far the section's rows and heading stand in from the list's edges. */
   let inset: Double?
   /** How far they stand in from the trailing edge, where it differs (rows that end on the page's gutter). */
@@ -58,11 +85,27 @@ struct SectionSpec: Decodable, Equatable {
    * them (the queue's Next in queue, Next from and Autoplay). Without one, a row stays in its section.
    */
   var moveGroup: String? = nil
+
+  /** Whether two section specs agree on every layout/behavior field other than `items`. */
+  func sameMetadata(as other: SectionSpec) -> Bool {
+    id == other.id
+      && header == other.header
+      && inset == other.inset
+      && insetTrailing == other.insetTrailing
+      && separatorTrailing == other.separatorTrailing
+      && reorder == other.reorder
+      && clip == other.clip
+      && pin == other.pin
+      && kind == other.kind
+      && headerKind == other.headerKind
+      && slot == other.slot
+      && moveGroup == other.moveGroup
+  }
 }
 
 extension SectionSpec {
   private enum CodingKeys: String, CodingKey {
-    case id, header, items, append, inset, insetTrailing, separatorTrailing, reorder, clip, pin, kind, headerKind, slot, moveGroup
+    case id, header, items, append, dropFirst, splice, inset, insetTrailing, separatorTrailing, reorder, clip, pin, kind, headerKind, slot, moveGroup
   }
 
   init(from decoder: Decoder) throws {
@@ -74,6 +117,8 @@ extension SectionSpec {
       items: items ?? [],
       sentItems: items != nil,
       appended: try container.decodeIfPresent([String].self, forKey: .append),
+      dropFirst: try container.decodeIfPresent(Int.self, forKey: .dropFirst),
+      splice: try container.decodeIfPresent(SpliceSpec.self, forKey: .splice),
       inset: try container.decodeIfPresent(Double.self, forKey: .inset),
       insetTrailing: try container.decodeIfPresent(Double.self, forKey: .insetTrailing),
       separatorTrailing: try container.decodeIfPresent(Double.self, forKey: .separatorTrailing),
@@ -88,19 +133,44 @@ extension SectionSpec {
 }
 
 extension ListSnapshot {
-  /** The snapshot with every section's ids filled in: those left out are `previous`'s, with what was appended after them. */
+  /** The snapshot with every section's ids filled in from `previous` plus any `dropFirst`, `splice`, or `append` deltas. */
   func resolved(after previous: ListSnapshot?) -> ListSnapshot {
     guard sections.contains(where: { !$0.sentItems }) else { return self }
     let before = Dictionary((previous?.sections ?? []).map { ($0.id, $0.items) }, uniquingKeysWith: { first, _ in first })
     var copy = self
+    var allAppendOnly = previous != nil
+    var appends: [String: Int] = [:]
     copy.sections = sections.map { section in
-      guard !section.sentItems else { return section }
+      guard !section.sentItems else {
+        allAppendOnly = false
+        return section
+      }
       var filled = section
-      filled.items = (before[section.id] ?? []) + (section.appended ?? [])
+      var resolved = before[section.id] ?? []
+      if let drop = section.dropFirst, drop > 0 {
+        allAppendOnly = false
+        resolved = drop >= resolved.count ? [] : Array(resolved.dropFirst(drop))
+      }
+      if let splice = section.splice {
+        allAppendOnly = false
+        let start = max(0, min(splice.at, resolved.count))
+        let end = max(start, min(start + max(0, splice.delete), resolved.count))
+        resolved.replaceSubrange(start..<end, with: splice.insert ?? [])
+      }
+      if let appended = section.appended, !appended.isEmpty {
+        resolved.append(contentsOf: appended)
+        appends[section.id] = appended.count
+      } else {
+        appends[section.id] = 0
+      }
+      filled.items = resolved
       filled.sentItems = true
       filled.appended = nil
+      filled.dropFirst = nil
+      filled.splice = nil
       return filled
     }
+    copy.incrementalAppends = allAppendOnly ? appends : nil
     return copy
   }
 }

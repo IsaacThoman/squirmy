@@ -32,7 +32,7 @@ import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import {
-  isUpcoming, queueAcross, queueDropTarget, queueHistoryPrompt, queueItemEntry, queueListSnapshot, queueMoveNotice, queuePartEntries, queuePosition, queueStep,
+  isUpcoming, queueAcross, queueDropTarget, queueHistoryPrompt, QueueItemCache, queueItemEntry, queueListSnapshot, queueMoveNotice, queueNear, queuePartEntries, queuePosition, queueStep,
   upcomingLists, type QueuePart, type QueueSwipe, type QueueTarget,
 } from './queueList';
 import type { QueueProps } from './QueuePage';
@@ -90,7 +90,9 @@ export default function QueuePage({ listId = 'queue', selected = true, nowPlayin
   const { runQueued, run } = useQueueHandlers(queue.manual.length);
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
+  const [ranges, setRanges] = useState<Ranges | null>(null);
   const rangesRef = useRef<Ranges | null>(null);
+  const [itemCache] = useState(() => new QueueItemCache());
   const [requests, setRequests] = useState<MenuRequest[]>([]);
   const [homeRequest, setHomeRequest] = useState(0);
   const selectors = useRef(new Map<string, Selector>());
@@ -102,11 +104,6 @@ export default function QueuePage({ listId = 'queue', selected = true, nowPlayin
     if (!active && lastBuilt.current) return lastBuilt.current;
     void summaries;
     const behind = queueBehind(queue.history, queue.playedInCycle);
-    const ranges = rangesRef.current;
-    const near = (part: QueuePart, index: number, count: number) => {
-      const range = ranges?.[part] ?? (part === 'history' || part === 'previous' ? [count - firstRows, count - 1] : [0, firstRows - 1]);
-      return index >= range[0] - firstRows && index <= range[1] + firstRows;
-    };
     const counts = {
       history: behind.history.length,
       previous: behind.previous.length,
@@ -114,10 +111,14 @@ export default function QueuePage({ listId = 'queue', selected = true, nowPlayin
       upNext: queue.queue.length,
       autoplay: queue.autoplayQueue.length,
     };
+    const near = queueNear(counts, ranges);
+    const fetchNear = queueNear(counts, ranges, firstRows);
     const built = queueListSnapshot({
       queue, modes, nowPlaying: nowItem,
-      // Only rows near the view load their songs; the others show what is already at hand.
-      track: (entry, part, index) => near(part, index, counts[part])
+      near,
+      cache: itemCache,
+      // Only rows immediately around the viewport trigger network fetches; the wider ±75 window reads cached summaries.
+      track: (entry, part, index) => fetchNear(part, index, counts[part])
         ? store.get(entry.trackId, entry.albumId) : store.peek(entry.trackId, entry.albumId),
       canPlay: availability.canPlay,
       offline: availability.offline,
@@ -128,7 +129,7 @@ export default function QueuePage({ listId = 'queue', selected = true, nowPlayin
     });
     lastBuilt.current = built;
     return built;
-  }, [active, artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
+  }, [active, artworkSource, availability, itemCache, jam, likeFailures, likes, modes, nowItem, queue, ranges, store, summaries, userId]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.
@@ -316,10 +317,11 @@ export default function QueuePage({ listId = 'queue', selected = true, nowPlayin
     for (const item of selectors.current.keys()) if (!(item in items)) selectors.current.delete(item);
   }, [items]);
 
-  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
-    if (sameRanges(rangesRef.current, ranges)) return;
-    rangesRef.current = ranges;
-    // Trigger summary fetches for rows entering the window without rebuilding the snapshot;
+  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges: next } }) => {
+    if (sameRanges(rangesRef.current, next)) return;
+    rangesRef.current = next;
+    setRanges(next);
+    // Trigger summary fetches for rows entering the window immediately;
     // arriving summaries bump `useSummariesVersion` on their own.
     const current = latest.current.queue;
     const behind = queueBehind(current.history, current.playedInCycle);
@@ -331,7 +333,7 @@ export default function QueuePage({ listId = 'queue', selected = true, nowPlayin
       ['autoplay', current.autoplayQueue],
     ];
     for (const [part, entries] of parts) {
-      const range = ranges[part];
+      const range = next[part];
       if (!range || !entries.length) continue;
       const from = Math.max(0, range[0] - firstRows);
       const to = Math.min(entries.length - 1, range[1] + firstRows);

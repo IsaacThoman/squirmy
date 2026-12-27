@@ -197,6 +197,23 @@ function sameCoverArt(a: CoverArt, b: CoverArt): boolean {
   return ac.every((cover, index) => sameListCover(cover, bc[index]!));
 }
 
+/** Rows either side of the visible range whose browse items are built and sent natively. */
+export const browseRowsAhead = 75;
+/** Initial browse window size before the native list reports its first visible range (~100 rows/tiles). */
+const initialBrowseRows = 100;
+
+/** The inclusive `[from, to]` index range of browse rows near `range` (`from > to` when empty). */
+export function nearBrowseRows(
+  range: readonly [number, number] | undefined,
+  count: number,
+  ahead = browseRowsAhead,
+  initial = initialBrowseRows,
+): readonly [number, number] {
+  if (count <= 0) return [0, -1];
+  if (!range) return [0, Math.min(count - 1, Math.max(1, initial) - 1)];
+  return [Math.max(0, range[0] - ahead), Math.min(count - 1, range[1] + ahead)];
+}
+
 /**
  * Reuses built `TileSpec` and `ListItem` objects across pagination and single-item updates
  * (such as one album's download mark advancing or another cover finishing caching), so
@@ -210,13 +227,19 @@ export class BrowseItemCache {
   private readonly rows = new Map<string, {
     tiles: readonly TileSpec[]; size: number; compact?: boolean; top?: number; gap?: number; item: ListItem;
   }>();
+  private readonly gridIds = new Map<string, { count: number; ids: string[] }>();
+  private readonly rowOrder = new Map<string, {
+    source: readonly Collection[]; unique: Collection[]; ids: string[]; seenKeys: Set<string>;
+  }>();
   private readonly seenTiles = new Set<string>();
   private readonly seenRows = new Set<string>();
+  private readonly seenSections = new Set<string>();
 
   /** Starts a build pass; `finish()` drops entries not used in this pass. */
   begin(): void {
     this.seenTiles.clear();
     this.seenRows.clear();
+    this.seenSections.clear();
   }
 
   tile(
@@ -246,6 +269,125 @@ export class BrowseItemCache {
       mark: options.mark, viewerId: options.viewerId, menu: options.menu, plain, tile,
     });
     return tile;
+  }
+
+  /**
+   * Like `gridSection`, but builds `TileSpec` and `ListItem` payloads only for rows near `range`
+   * (~100 tiles initially, ±ahead rows around `range` while scrolling), while still keeping all row
+   * ids in the section snapshot (reusing/appending the id array across pages).
+   */
+  windowedGridSection(
+    id: string,
+    collections: readonly Collection[],
+    options: GridOptions & { range?: readonly [number, number]; ahead?: number; tile: (item: Collection) => TileSpec },
+  ): Built {
+    this.seenSections.add(id);
+    const { columns, size, inset, compact, top, gap, range, ahead, tile } = options;
+    const rowCount = Math.ceil(collections.length / columns);
+    const cachedIds = this.gridIds.get(id);
+    let ids: string[];
+    if (cachedIds && cachedIds.count === rowCount) {
+      ids = cachedIds.ids;
+    } else if (cachedIds && cachedIds.count < rowCount) {
+      ids = cachedIds.ids.slice();
+      for (let r = cachedIds.count; r < rowCount; r++) ids.push(`${id}:${r}`);
+      this.gridIds.set(id, { count: rowCount, ids });
+    } else {
+      ids = new Array<string>(rowCount);
+      for (let r = 0; r < rowCount; r++) ids[r] = `${id}:${r}`;
+      this.gridIds.set(id, { count: rowCount, ids });
+    }
+    const items: Record<string, ListItem> = {};
+    const initialRows = Math.ceil(initialBrowseRows / Math.max(1, columns));
+    const rowAhead = ahead ?? Math.max(25, Math.ceil(browseRowsAhead / Math.max(1, columns)));
+    const [fromRow, toRow] = nearBrowseRows(range, rowCount, rowAhead, initialRows);
+    for (let r = fromRow; r <= toRow; r++) {
+      const row = ids[r]!;
+      this.seenRows.add(row);
+      const start = r * columns;
+      const end = Math.min(collections.length, start + columns);
+      const slice: TileSpec[] = [];
+      for (let i = start; i < end; i++) slice.push(tile(collections[i]!));
+      const rowTop = top && r === 0 ? top : undefined;
+      const known = this.rows.get(row);
+      if (known && known.size === size && known.compact === compact && known.top === rowTop && known.gap === gap
+        && known.tiles.length === slice.length && known.tiles.every((t, i) => t === slice[i])) {
+        items[row] = known.item;
+      } else {
+        const built: ListItem = { kind: 'tiles', browse: { tiles: slice, size, ...compact ? { compact } : {}, ...rowTop ? { top: rowTop } : {}, ...gap !== undefined ? { gap } : {} } };
+        this.rows.set(row, { tiles: slice, size, compact, top: rowTop, gap, item: built });
+        items[row] = built;
+      }
+    }
+    return { sections: [{ id, kind: 'tiles', items: ids, inset }], items };
+  }
+
+  /**
+   * Like `rowsSection`, but builds `TileSpec` and `ListItem` payloads only for rows near `range`
+   * (~100 rows initially, ±ahead rows around `range` while scrolling) and maintains deduplicated
+   * row ids incrementally across pagination.
+   */
+  windowedRowsSection(
+    id: string,
+    collections: readonly Collection[],
+    options: { size: number; inset: number; trailing?: number; range?: readonly [number, number]; ahead?: number; tile: (item: Collection) => TileSpec },
+  ): Built {
+    this.seenSections.add(id);
+    const { size, inset, trailing, range, ahead, tile } = options;
+    const prev = this.rowOrder.get(id);
+    let unique: Collection[];
+    let ids: string[];
+    if (prev && prev.source === collections) {
+      unique = prev.unique;
+      ids = prev.ids;
+    } else if (prev && collections.length >= prev.source.length && prefixMatches(collections, prev.source)) {
+      if (collections.length === prev.source.length) {
+        prev.source = collections;
+        unique = prev.unique;
+        ids = prev.ids;
+      } else {
+        unique = prev.unique.slice();
+        ids = prev.ids.slice();
+        const seenKeys = prev.seenKeys;
+        for (let i = prev.source.length; i < collections.length; i++) {
+          const col = collections[i]!;
+          if (seenKeys.has(col.key)) continue;
+          seenKeys.add(col.key);
+          unique.push(col);
+          ids.push(`${id}:${col.key}`);
+        }
+        this.rowOrder.set(id, { source: collections, unique, ids, seenKeys });
+      }
+    } else {
+      unique = [];
+      ids = [];
+      const seenKeys = new Set<string>();
+      for (let i = 0; i < collections.length; i++) {
+        const col = collections[i]!;
+        if (seenKeys.has(col.key)) continue;
+        seenKeys.add(col.key);
+        unique.push(col);
+        ids.push(`${id}:${col.key}`);
+      }
+      this.rowOrder.set(id, { source: collections, unique, ids, seenKeys });
+    }
+    const items: Record<string, ListItem> = {};
+    const [from, to] = nearBrowseRows(range, unique.length, ahead ?? browseRowsAhead, initialBrowseRows);
+    for (let index = from; index <= to; index++) {
+      const col = unique[index]!;
+      const item = ids[index]!;
+      this.seenRows.add(item);
+      const spec = tile(col);
+      const known = this.rows.get(item);
+      if (known && known.size === size && known.tiles.length === 1 && known.tiles[0] === spec) {
+        items[item] = known.item;
+      } else {
+        const built: ListItem = { kind: 'collection', browse: { row: spec, size } };
+        this.rows.set(item, { tiles: [spec], size, item: built });
+        items[item] = built;
+      }
+    }
+    return { sections: [{ id, kind: 'collection', items: ids, inset, ...trailingInset(inset, trailing) }], items };
   }
 
   gridSection(id: string, tiles: readonly TileSpec[], options: GridOptions): Built {
@@ -306,5 +448,12 @@ export class BrowseItemCache {
   finish(): void {
     for (const key of this.tiles.keys()) if (!this.seenTiles.has(key)) this.tiles.delete(key);
     for (const key of this.rows.keys()) if (!this.seenRows.has(key)) this.rows.delete(key);
+    for (const key of this.gridIds.keys()) if (!this.seenSections.has(key)) this.gridIds.delete(key);
+    for (const key of this.rowOrder.keys()) if (!this.seenSections.has(key)) this.rowOrder.delete(key);
   }
+}
+
+function prefixMatches<T>(next: readonly T[], before: readonly T[]): boolean {
+  for (let i = 0; i < before.length; i++) if (next[i] !== before[i]) return false;
+  return true;
 }

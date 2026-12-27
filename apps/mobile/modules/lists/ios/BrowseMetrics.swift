@@ -72,10 +72,19 @@ enum BrowseMetrics {
     return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
   }
 
+  /** Fast single-line upper-bound guard: avoids CoreText measurement when text is guaranteed to fit on one line. */
+  private static func fitsSingleLine(_ text: String, font: UIFont, width: CGFloat, extraWidth: CGFloat = 0) -> Bool {
+    guard !text.contains("\n") else { return false }
+    // ASCII glyphs stay within 0.65× pointSize; non-ASCII (e.g. CJK/emoji) can reach ~1.1× pointSize.
+    let charBound: CGFloat = text.utf8.count == text.utf16.count ? 0.65 : 1.1
+    return CGFloat(text.utf16.count) * font.pointSize * charBound + extraWidth < width
+  }
+
   /** The height of up to `lines` lines of `text` in `width`, as SwiftUI's `Text` with `lineLimit(lines)`. */
   static func textHeight(_ text: String, font: UIFont, width: CGFloat, lines: Int, spacing: CGFloat = 0) -> CGFloat {
     // A single-line cap always resolves to one line height; skip NSAttributedString and CoreText measurement.
     guard lines > 1, !text.isEmpty, width > 0 else { return pixels(font.lineHeight) }
+    if fitsSingleLine(text, font: font, width: width) { return pixels(font.lineHeight) }
     return textHeight(NSAttributedString(string: text, attributes: [.font: font]), font: font, width: width, lines: lines, spacing: spacing)
   }
 
@@ -91,6 +100,8 @@ enum BrowseMetrics {
   static func titleHeight(_ text: String, mark: Bool = false, width: CGFloat, lines: Int, category: UIContentSizeCategory) -> CGFloat {
     let font = titleFont(category)
     guard lines > 1, !text.isEmpty, width > 0 else { return pixels(font.lineHeight) }
+    let markRoom: CGFloat = mark ? font.pointSize * 1.6 : 0
+    if fitsSingleLine(text, font: font, width: width, extraWidth: markRoom) { return pixels(font.lineHeight) }
     return textHeight(MarkBitmaps.measuring(text, mark: mark, font: font), font: font, width: width, lines: lines,
                       spacing: lineSpacing(.subheadline, category, font: font))
   }
@@ -192,8 +203,15 @@ enum BrowseMetrics {
     let subtitleWidth = width - pinWidth(row.pinned)
     if size == SongRowLayout.cover {
       let font = SongRowLayout.titleFont(category)
-      let title = textHeight(MarkBitmaps.measuring(row.title, mark: row.mark != nil, font: font),
-                             font: font, width: width, lines: rowTitleLines(category))
+      let markRoom: CGFloat = row.mark != nil ? font.pointSize * 1.6 : 0
+      let lines = rowTitleLines(category)
+      let title: CGFloat
+      if lines <= 1 || row.title.isEmpty || width <= 0 || fitsSingleLine(row.title, font: font, width: width, extraWidth: markRoom) {
+        title = pixels(font.lineHeight)
+      } else {
+        title = textHeight(MarkBitmaps.measuring(row.title, mark: row.mark != nil, font: font),
+                           font: font, width: width, lines: lines)
+      }
       let subtitle = hasSubtitle ? textHeight(row.subtitle, font: SongRowLayout.detailFont(category),
                                                width: subtitleWidth, lines: rowSubtitleLines(category)) : 0
       return (title, hasSubtitle ? SongRowLayout.lineGap : 0, subtitle)
@@ -209,6 +227,16 @@ enum BrowseMetrics {
     let height = max(size, text.title + text.spacing + text.subtitle) + rowPadding * 2
     // The song list draws its separator over the last point of the row, inside its padding.
     return pixels(max(height, row.menu == true ? 44 : 0)) + (size == SongRowLayout.cover ? 0 : hairline)
+  }
+
+  /** Fast O(1) single-line collection row height estimate used for compositional layout sizing and unpopulated windowed rows. */
+  static func defaultCollectionRowHeight(size: CGFloat, category: UIContentSizeCategory) -> CGFloat {
+    let songSized = size == SongRowLayout.cover
+    let title = pixels((songSized ? SongRowLayout.titleFont(category) : titleFont(category)).lineHeight)
+    let subtitle = pixels((songSized ? SongRowLayout.detailFont(category) : subtitleFont(category)).lineHeight)
+    let spacing = songSized ? SongRowLayout.lineGap : rowTitleSpacing
+    let height = max(size, title + spacing + subtitle) + rowPadding * 2
+    return pixels(max(height, 44)) + (songSized ? 0 : hairline)
   }
 
   // MARK: Section titles (`SectionTitle`)

@@ -11,6 +11,21 @@ export type LibraryRow =
   | { kind: 'row'; key: string; item: Collection }
   | { kind: 'heading'; key: string; title: string };
 
+export type LibraryRowsInput = {
+  mode: 'grid' | 'list';
+  items: readonly Collection[];
+  groups?: readonly LibraryGroup[];
+  songs: readonly SongRowItem[];
+  columns: number;
+  showSongHeading?: boolean;
+};
+
+/** Previous input and rows kept for incremental pagination appends in `nextLibraryRows`. */
+export type LibraryRowsState = {
+  input: LibraryRowsInput;
+  rows: readonly LibraryRow[];
+};
+
 /**
  * Show collections in the selected layout, with matching songs under their own heading.
  *
@@ -19,10 +34,7 @@ export type LibraryRow =
  * tile would be thrown away and drawn again from nothing each time. Kept by place, the rows
  * on screen stay and show their new tiles (`CollectionGridRow` keys its tiles by column too).
  */
-export function libraryRows({ mode, items, groups, songs, columns, showSongHeading = true }: {
-  mode: 'grid' | 'list'; items: readonly Collection[]; groups?: readonly LibraryGroup[];
-  songs: readonly SongRowItem[]; columns: number; showSongHeading?: boolean;
-}): LibraryRow[] {
+export function libraryRows({ mode, items, groups, songs, columns, showSongHeading = true }: LibraryRowsInput): LibraryRow[] {
   const songRows = songs.map((song): LibraryRow => ({ kind: 'song', key: song.key, song }));
   const collections = (list: readonly Collection[], prefix = '') => mode === 'grid'
     ? chunk(list, columns).map((row, index): LibraryRow => ({ kind: 'tiles', key: `tiles:${prefix}${index}`, items: row }))
@@ -37,6 +49,64 @@ export function libraryRows({ mode, items, groups, songs, columns, showSongHeadi
     ...(showSongHeading && songRows.length ? [{ kind: 'heading' as const, key: 'heading:songs', title: 'Songs' }] : []),
     ...songRows,
   ];
+}
+
+function prefixEquals<T>(next: readonly T[], prev: readonly T[]): boolean {
+  if (next.length < prev.length) return false;
+  for (let i = 0; i < prev.length; i++) if (next[i] !== prev[i]) return false;
+  return true;
+}
+
+/**
+ * Computes the next `LibraryRow[]` with O(page) incremental append fast paths for paginating
+ * songs or ungrouped collections, falling back to `reuseRows(previous.rows, libraryRows(input))`
+ * on sorts, filters, layout switches, or grouped changes.
+ */
+export function nextLibraryRows(previous: LibraryRowsState | null, input: LibraryRowsInput): LibraryRowsState {
+  const showSongHeading = input.showSongHeading ?? true;
+  if (previous) {
+    const prev = previous.input;
+    const prevShowHeading = prev.showSongHeading ?? true;
+    const sameLayout = prev.mode === input.mode && prev.columns === input.columns && prevShowHeading === showSongHeading;
+    if (sameLayout && prev.items === input.items && prev.groups === input.groups) {
+      if (prev.songs === input.songs) return previous;
+      if (prev.songs.length > 0 && input.songs.length > prev.songs.length && prefixEquals(input.songs, prev.songs)) {
+        const added = new Array<LibraryRow>(input.songs.length - prev.songs.length);
+        for (let i = prev.songs.length; i < input.songs.length; i++) {
+          const song = input.songs[i]!;
+          added[i - prev.songs.length] = { kind: 'song', key: song.key, song };
+        }
+        return { input, rows: previous.rows.concat(added) };
+      }
+    }
+    if (
+      sameLayout
+      && !prev.groups && !input.groups
+      && prev.songs.length === 0 && input.songs.length === 0
+      && prev.items.length > 0 && input.items.length > prev.items.length
+      && prefixEquals(input.items, prev.items)
+    ) {
+      if (input.mode === 'list') {
+        const added = new Array<LibraryRow>(input.items.length - prev.items.length);
+        for (let i = prev.items.length; i < input.items.length; i++) {
+          const item = input.items[i]!;
+          added[i - prev.items.length] = { kind: 'row', key: item.key, item };
+        }
+        return { input, rows: previous.rows.concat(added) };
+      }
+      // Grid mode: reuse every complete row before the previous tail, rebuilding at most the partial last row.
+      const fullRows = Math.floor(prev.items.length / input.columns);
+      const keep = fullRows === previous.rows.length ? previous.rows : previous.rows.slice(0, fullRows);
+      const tail: LibraryRow[] = [];
+      for (let start = fullRows * input.columns, rowIndex = fullRows; start < input.items.length; start += input.columns, rowIndex++) {
+        tail.push({ kind: 'tiles', key: `tiles:${rowIndex}`, items: input.items.slice(start, start + input.columns) });
+      }
+      return { input, rows: keep.concat(tail) };
+    }
+  }
+  const built = libraryRows(input);
+  const rows = previous ? reuseRows(previous.rows, built) : built;
+  return { input, rows };
 }
 
 /** Whether two rows show the same thing. */
@@ -61,9 +131,27 @@ function sameLibraryRow(a: LibraryRow, b: LibraryRow): boolean {
  */
 export function reuseRows(previous: readonly LibraryRow[], rows: readonly LibraryRow[]): LibraryRow[] {
   if (!previous.length) return [...rows];
-  const byKey = new Map(previous.map(row => [row.key, row]));
-  return rows.map(row => {
+  // Fast path: when rows only appended at the end (or stayed identical in place), skip building a Map.
+  if (rows.length >= previous.length) {
+    let prefixAllSame = true;
+    for (let i = 0; i < previous.length; i++) {
+      if (!sameLibraryRow(previous[i]!, rows[i]!)) { prefixAllSame = false; break; }
+    }
+    if (prefixAllSame) {
+      if (rows.length === previous.length) return previous as LibraryRow[];
+      return previous.concat(rows.slice(previous.length));
+    }
+  }
+  const byKey = new Map<string, LibraryRow>();
+  for (let i = 0; i < previous.length; i++) {
+    const row = previous[i]!;
+    byKey.set(row.key, row);
+  }
+  const out = new Array<LibraryRow>(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
     const earlier = byKey.get(row.key);
-    return earlier && sameLibraryRow(earlier, row) ? earlier : row;
-  });
+    out[i] = earlier && sameLibraryRow(earlier, row) ? earlier : row;
+  }
+  return out;
 }

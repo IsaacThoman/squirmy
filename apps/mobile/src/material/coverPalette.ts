@@ -1,4 +1,4 @@
-import { argbFromHex, hexFromArgb, Hct, QuantizerWu } from '@material/material-color-utilities';
+import { argbFromHex, hexFromArgb, Hct } from '@material/material-color-utilities';
 import { rgbaToDataURL, thumbHashToRGBA } from 'thumbhash';
 import { contrast, contrastRatio, hexLuminance, rgbLuminance } from './contrast';
 
@@ -92,6 +92,260 @@ export function salience(swatch: Pick<Swatch, 'chroma' | 'tone' | 'share' | 'foc
   return area * colour * light;
 }
 
+const WU_SIDE = 33;
+const WU_TOTAL = WU_SIDE * WU_SIDE * WU_SIDE;
+const wuWeights = new Int32Array(WU_TOTAL);
+const wuMomentsR = new Int32Array(WU_TOTAL);
+const wuMomentsG = new Int32Array(WU_TOTAL);
+const wuMomentsB = new Int32Array(WU_TOTAL);
+const wuMoments = new Float64Array(WU_TOTAL);
+const wuArea = new Int32Array(WU_SIDE);
+const wuAreaR = new Int32Array(WU_SIDE);
+const wuAreaG = new Int32Array(WU_SIDE);
+const wuAreaB = new Int32Array(WU_SIDE);
+const wuArea2 = new Float64Array(WU_SIDE);
+
+let wuCubeCap = 16;
+let wuR0 = new Int32Array(wuCubeCap);
+let wuR1 = new Int32Array(wuCubeCap);
+let wuG0 = new Int32Array(wuCubeCap);
+let wuG1 = new Int32Array(wuCubeCap);
+let wuB0 = new Int32Array(wuCubeCap);
+let wuB1 = new Int32Array(wuCubeCap);
+let wuVol = new Int32Array(wuCubeCap);
+let wuVolVar = new Float64Array(wuCubeCap);
+
+function ensureWuCubes(count: number): void {
+  if (count <= wuCubeCap) return;
+  wuCubeCap = count;
+  wuR0 = new Int32Array(count);
+  wuR1 = new Int32Array(count);
+  wuG0 = new Int32Array(count);
+  wuG1 = new Int32Array(count);
+  wuB0 = new Int32Array(count);
+  wuB1 = new Int32Array(count);
+  wuVol = new Int32Array(count);
+  wuVolVar = new Float64Array(count);
+}
+
+function wuIndex(r: number, g: number, b: number): number {
+  return (r << 10) + (r << 6) + r + (g << 5) + g + b;
+}
+
+function wuVolume(cube: number, moment: Int32Array | Float64Array): number {
+  const r0 = wuR0[cube]!, r1 = wuR1[cube]!, g0 = wuG0[cube]!, g1 = wuG1[cube]!, b0 = wuB0[cube]!, b1 = wuB1[cube]!;
+  return moment[wuIndex(r1, g1, b1)]! - moment[wuIndex(r1, g1, b0)]! - moment[wuIndex(r1, g0, b1)]! + moment[wuIndex(r1, g0, b0)]!
+    - moment[wuIndex(r0, g1, b1)]! + moment[wuIndex(r0, g1, b0)]! + moment[wuIndex(r0, g0, b1)]! - moment[wuIndex(r0, g0, b0)]!;
+}
+
+function wuBottom(cube: number, dir: number, moment: Int32Array): number {
+  const r0 = wuR0[cube]!, r1 = wuR1[cube]!, g0 = wuG0[cube]!, g1 = wuG1[cube]!, b0 = wuB0[cube]!, b1 = wuB1[cube]!;
+  if (dir === 0) return -moment[wuIndex(r0, g1, b1)]! + moment[wuIndex(r0, g1, b0)]! + moment[wuIndex(r0, g0, b1)]! - moment[wuIndex(r0, g0, b0)]!;
+  if (dir === 1) return -moment[wuIndex(r1, g0, b1)]! + moment[wuIndex(r1, g0, b0)]! + moment[wuIndex(r0, g0, b1)]! - moment[wuIndex(r0, g0, b0)]!;
+  return -moment[wuIndex(r1, g1, b0)]! + moment[wuIndex(r1, g0, b0)]! + moment[wuIndex(r0, g1, b0)]! - moment[wuIndex(r0, g0, b0)]!;
+}
+
+function wuTop(cube: number, dir: number, pos: number, moment: Int32Array): number {
+  const r0 = wuR0[cube]!, r1 = wuR1[cube]!, g0 = wuG0[cube]!, g1 = wuG1[cube]!, b0 = wuB0[cube]!, b1 = wuB1[cube]!;
+  if (dir === 0) return moment[wuIndex(pos, g1, b1)]! - moment[wuIndex(pos, g1, b0)]! - moment[wuIndex(pos, g0, b1)]! + moment[wuIndex(pos, g0, b0)]!;
+  if (dir === 1) return moment[wuIndex(r1, pos, b1)]! - moment[wuIndex(r1, pos, b0)]! - moment[wuIndex(r0, pos, b1)]! + moment[wuIndex(r0, pos, b0)]!;
+  return moment[wuIndex(r1, g1, pos)]! - moment[wuIndex(r1, g0, pos)]! - moment[wuIndex(r0, g1, pos)]! + moment[wuIndex(r0, g0, pos)]!;
+}
+
+function wuMaximize(cube: number, dir: number, first: number, last: number, wholeR: number, wholeG: number, wholeB: number, wholeW: number): { max: number; cut: number } {
+  const bR = wuBottom(cube, dir, wuMomentsR);
+  const bG = wuBottom(cube, dir, wuMomentsG);
+  const bB = wuBottom(cube, dir, wuMomentsB);
+  const bW = wuBottom(cube, dir, wuWeights);
+  let max = 0.0;
+  let cut = -1;
+  for (let i = first; i < last; i++) {
+    const hR = bR + wuTop(cube, dir, i, wuMomentsR);
+    const hG = bG + wuTop(cube, dir, i, wuMomentsG);
+    const hB = bB + wuTop(cube, dir, i, wuMomentsB);
+    const hW = bW + wuTop(cube, dir, i, wuWeights);
+    if (hW === 0) continue;
+    let temp = (hR * hR + hG * hG + hB * hB) / hW;
+    const rR = wholeR - hR, rG = wholeG - hG, rB = wholeB - hB, rW = wholeW - hW;
+    if (rW === 0) continue;
+    temp += (rR * rR + rG * rG + rB * rB) / rW;
+    if (temp > max) {
+      max = temp;
+      cut = i;
+    }
+  }
+  return { max, cut };
+}
+
+function wuVariance(cube: number): number {
+  const dr = wuVolume(cube, wuMomentsR);
+  const dg = wuVolume(cube, wuMomentsG);
+  const db = wuVolume(cube, wuMomentsB);
+  const xx = wuVolume(cube, wuMoments);
+  return xx - (dr * dr + dg * dg + db * db) / wuVolume(cube, wuWeights);
+}
+
+function wuCut(one: number, two: number): boolean {
+  const wR = wuVolume(one, wuMomentsR);
+  const wG = wuVolume(one, wuMomentsG);
+  const wB = wuVolume(one, wuMomentsB);
+  const wW = wuVolume(one, wuWeights);
+  const mR = wuMaximize(one, 0, wuR0[one]! + 1, wuR1[one]!, wR, wG, wB, wW);
+  const mG = wuMaximize(one, 1, wuG0[one]! + 1, wuG1[one]!, wR, wG, wB, wW);
+  const mB = wuMaximize(one, 2, wuB0[one]! + 1, wuB1[one]!, wR, wG, wB, wW);
+  let dir = 0;
+  if (mR.max >= mG.max && mR.max >= mB.max) {
+    if (mR.cut < 0) return false;
+    dir = 0;
+  } else if (mG.max >= mR.max && mG.max >= mB.max) {
+    dir = 1;
+  } else {
+    dir = 2;
+  }
+  wuR1[two] = wuR1[one]!;
+  wuG1[two] = wuG1[one]!;
+  wuB1[two] = wuB1[one]!;
+  if (dir === 0) {
+    wuR1[one] = mR.cut;
+    wuR0[two] = mR.cut;
+    wuG0[two] = wuG0[one]!;
+    wuB0[two] = wuB0[one]!;
+  } else if (dir === 1) {
+    wuG1[one] = mG.cut;
+    wuR0[two] = wuR0[one]!;
+    wuG0[two] = mG.cut;
+    wuB0[two] = wuB0[one]!;
+  } else {
+    wuB1[one] = mB.cut;
+    wuR0[two] = wuR0[one]!;
+    wuG0[two] = wuG0[one]!;
+    wuB0[two] = mB.cut;
+  }
+  wuVol[one] = (wuR1[one]! - wuR0[one]!) * (wuG1[one]! - wuG0[one]!) * (wuB1[one]! - wuB0[one]!);
+  wuVol[two] = (wuR1[two]! - wuR0[two]!) * (wuG1[two]! - wuG0[two]!) * (wuB1[two]! - wuB0[two]!);
+  return true;
+}
+
+/**
+ * Bit-exact Wu color quantizer matching `@material/material-color-utilities`'s `QuantizerWu`,
+ * using reused module-scoped typed arrays and clearing/integrating only the occupied RGB bounding box.
+ */
+export function quantizeWu(pixels: readonly number[], maxColors: number): number[] {
+  if (pixels.length === 0 || maxColors <= 0) return [];
+  let minR = 32, maxR = 0, minG = 32, maxG = 0, minB = 32, maxB = 0;
+  for (let i = 0; i < pixels.length; i++) {
+    const p = pixels[i]!;
+    if (((p >>> 24) & 255) < 255) continue;
+    const iR = ((p >> 19) & 31) + 1;
+    const iG = ((p >> 11) & 31) + 1;
+    const iB = ((p >> 3) & 31) + 1;
+    if (iR < minR) minR = iR;
+    if (iR > maxR) maxR = iR;
+    if (iG < minG) minG = iG;
+    if (iG > maxG) maxG = iG;
+    if (iB < minB) minB = iB;
+    if (iB > maxB) maxB = iB;
+  }
+  if (maxR < minR) return [];
+  const rStart = minR - 1, gStart = minG - 1, bStart = minB - 1;
+  for (let r = rStart; r <= maxR; r++) {
+    const rOff = (r << 10) + (r << 6) + r;
+    for (let g = gStart; g <= maxG; g++) {
+      const rgOff = rOff + (g << 5) + g;
+      const start = rgOff + bStart;
+      const end = rgOff + maxB + 1;
+      wuWeights.fill(0, start, end);
+      wuMomentsR.fill(0, start, end);
+      wuMomentsG.fill(0, start, end);
+      wuMomentsB.fill(0, start, end);
+      wuMoments.fill(0, start, end);
+    }
+  }
+  for (let i = 0; i < pixels.length; i++) {
+    const p = pixels[i]!;
+    if (((p >>> 24) & 255) < 255) continue;
+    const red = (p >> 16) & 255, green = (p >> 8) & 255, blue = p & 255;
+    const idx = wuIndex((red >> 3) + 1, (green >> 3) + 1, (blue >> 3) + 1);
+    wuWeights[idx]! += 1;
+    wuMomentsR[idx]! += red;
+    wuMomentsG[idx]! += green;
+    wuMomentsB[idx]! += blue;
+    wuMoments[idx]! += red * red + green * green + blue * blue;
+  }
+  for (let r = minR; r <= maxR; r++) {
+    wuArea.fill(0, minB, maxB + 1);
+    wuAreaR.fill(0, minB, maxB + 1);
+    wuAreaG.fill(0, minB, maxB + 1);
+    wuAreaB.fill(0, minB, maxB + 1);
+    wuArea2.fill(0, minB, maxB + 1);
+    const rOff = (r << 10) + (r << 6) + r;
+    const prevROff = ((r - 1) << 10) + ((r - 1) << 6) + (r - 1);
+    for (let g = minG; g <= maxG; g++) {
+      let line = 0, lineR = 0, lineG = 0, lineB = 0, line2 = 0.0;
+      const gOff = (g << 5) + g;
+      const rgOff = rOff + gOff;
+      const prevRgOff = prevROff + gOff;
+      for (let b = minB; b <= maxB; b++) {
+        const idx = rgOff + b;
+        line += wuWeights[idx]!;
+        lineR += wuMomentsR[idx]!;
+        lineG += wuMomentsG[idx]!;
+        lineB += wuMomentsB[idx]!;
+        line2 += wuMoments[idx]!;
+        const ab = (wuArea[b]! += line);
+        const ar = (wuAreaR[b]! += lineR);
+        const ag = (wuAreaG[b]! += lineG);
+        const abl = (wuAreaB[b]! += lineB);
+        const a2 = (wuArea2[b]! += line2);
+        const prevIdx = prevRgOff + b;
+        wuWeights[idx] = wuWeights[prevIdx]! + ab;
+        wuMomentsR[idx] = wuMomentsR[prevIdx]! + ar;
+        wuMomentsG[idx] = wuMomentsG[prevIdx]! + ag;
+        wuMomentsB[idx] = wuMomentsB[prevIdx]! + abl;
+        wuMoments[idx] = wuMoments[prevIdx]! + a2;
+      }
+    }
+  }
+  ensureWuCubes(maxColors);
+  wuR0[0] = rStart; wuG0[0] = gStart; wuB0[0] = bStart;
+  wuR1[0] = maxR; wuG1[0] = maxG; wuB1[0] = maxB;
+  wuVolVar.fill(0, 0, maxColors);
+  let generated = maxColors;
+  let next = 0;
+  for (let i = 1; i < maxColors; i++) {
+    if (wuCut(next, i)) {
+      wuVolVar[next] = wuVol[next]! > 1 ? wuVariance(next) : 0.0;
+      wuVolVar[i] = wuVol[i]! > 1 ? wuVariance(i) : 0.0;
+    } else {
+      wuVolVar[next] = 0.0;
+      i--;
+    }
+    next = 0;
+    let temp = wuVolVar[0]!;
+    for (let j = 1; j <= i; j++) {
+      if (wuVolVar[j]! > temp) {
+        temp = wuVolVar[j]!;
+        next = j;
+      }
+    }
+    if (temp <= 0.0) {
+      generated = i + 1;
+      break;
+    }
+  }
+  const colors: number[] = [];
+  for (let i = 0; i < generated; i++) {
+    const w = wuVolume(i, wuWeights);
+    if (w > 0) {
+      const r = Math.round(wuVolume(i, wuMomentsR) / w);
+      const g = Math.round(wuVolume(i, wuMomentsG) / w);
+      const b = Math.round(wuVolume(i, wuMomentsB) / w);
+      colors.push((255 << 24) | ((r & 255) << 16) | ((g & 255) << 8) | (b & 255));
+    }
+  }
+  return colors;
+}
+
 /**
  * The colours of `pixels`, the most salient first: quantized to a dozen clusters, clusters of
  * one hue merged (a sky's two blues are one colour), greys last. Each keeps its largest
@@ -102,36 +356,59 @@ export function salience(swatch: Pick<Swatch, 'chroma' | 'tone' | 'share' | 'foc
 export function swatchesOf(pixels: readonly number[], width = 0): Swatch[] {
   if (pixels.length === 0) return [];
   const rows = width > 0 ? Math.ceil(pixels.length / width) : 0;
-  const weight = (index: number) => {
-    if (!rows) return 1;
-    const u = ((index % width) + 0.5) / width - 0.5;
-    const v = (Math.floor(index / width) + 0.5) / rows - 0.5;
-    return Math.exp(-(u * u + v * v) / (2 * focusSpread * focusSpread));
-  };
   // Wu's quantizer, which is deterministic (Celebi's refinement starts from random clusters, so a
   // cover's colours could change from one launch to the next); each pixel counts for its nearest.
-  const centres = new QuantizerWu().quantize([...pixels], 12);
-  const counts = new Map<number, { count: number; focus: number }>();
+  const centres = quantizeWu(pixels, 12);
+  if (centres.length === 0) return [];
+  const invTwoSpreadSq = 1 / (2 * focusSpread * focusSpread);
+  const countArr = new Int32Array(centres.length);
+  const focusArr = new Float64Array(centres.length);
+  const cR = new Int32Array(centres.length);
+  const cG = new Int32Array(centres.length);
+  const cB = new Int32Array(centres.length);
+  for (let c = 0; c < centres.length; c++) {
+    const centre = centres[c]!;
+    cR[c] = (centre >> 16) & 255;
+    cG[c] = (centre >> 8) & 255;
+    cB[c] = centre & 255;
+  }
   let totalFocus = 0;
-  pixels.forEach((pixel, index) => {
-    let best = centres[0]!, bestDistance = Infinity;
-    for (const centre of centres) {
-      const distance = ((pixel >> 16 & 255) - (centre >> 16 & 255)) ** 2 + ((pixel >> 8 & 255) - (centre >> 8 & 255)) ** 2 + ((pixel & 255) - (centre & 255)) ** 2;
-      if (distance < bestDistance) { best = centre; bestDistance = distance; }
+  for (let index = 0; index < pixels.length; index++) {
+    const pixel = pixels[index]!;
+    const pR = (pixel >> 16) & 255;
+    const pG = (pixel >> 8) & 255;
+    const pB = pixel & 255;
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let c = 0; c < centres.length; c++) {
+      const dr = pR - cR[c]!;
+      const dg = pG - cG[c]!;
+      const db = pB - cB[c]!;
+      const distance = dr * dr + dg * dg + db * db;
+      if (distance < bestDistance) {
+        best = c;
+        bestDistance = distance;
+      }
     }
-    const at = counts.get(best) ?? { count: 0, focus: 0 };
-    const focus = weight(index);
-    at.count += 1;
-    at.focus += focus;
+    let focus = 1;
+    if (rows) {
+      const u = ((index % width) + 0.5) / width - 0.5;
+      const v = (Math.floor(index / width) + 0.5) / rows - 0.5;
+      focus = Math.exp(-(u * u + v * v) * invTwoSpreadSq);
+    }
+    countArr[best]! += 1;
+    focusArr[best]! += focus;
     totalFocus += focus;
-    counts.set(best, at);
-  });
-  const clusters = [...counts.entries()]
-    .map(([argb, { count, focus }]) => {
-      const hct = Hct.fromInt(argb);
-      return { argb, hue: hct.hue, chroma: hct.chroma, tone: hct.tone, share: count / pixels.length, focus: focus / totalFocus };
-    })
-    .sort((a, b) => b.share - a.share);
+  }
+  const clusters: Swatch[] = [];
+  for (let c = 0; c < centres.length; c++) {
+    const count = countArr[c]!;
+    if (count === 0) continue;
+    const argb = centres[c]!;
+    const hct = Hct.fromInt(argb);
+    clusters.push({ argb, hue: hct.hue, chroma: hct.chroma, tone: hct.tone, share: count / pixels.length, focus: focusArr[c]! / totalFocus });
+  }
+  clusters.sort((a, b) => b.share - a.share);
   const merged: Swatch[] = [];
   for (const cluster of clusters) {
     const into = cluster.chroma >= greyChroma

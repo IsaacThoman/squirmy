@@ -44,6 +44,8 @@ const stops = {
 } as const;
 
 const made = new Map<string, Backdrop>();
+const gradientCache = new Map<string, Pick<Backdrop, 'colors' | 'locations'>>();
+const bandCache = new Map<string, Swatch[] | null>();
 
 /**
  * The queue's backdrop in dark: the page's, at this share of its chroma. A list of covers on a
@@ -60,21 +62,32 @@ export type BackdropGlows = boolean | 'art';
 
 export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undefined, colors: M3Colors, dark: boolean,
   { chroma: share = 1, glows = true }: { chroma?: number; glows?: BackdropGlows } = {}): Backdrop {
-  const key = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}|${share}|${glows}`;
+  const glowKind = !glows ? 'none' : glows === true && !dark ? 'full' : 'art';
+  const gradientKey = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}|${share}`;
+  const key = `${gradientKey}|${glowKind}`;
   const cached = made.get(key);
   if (cached) return cached;
-  // Without a cover, the scheme's primary family (its tertiary is another hue).
-  const fallback = [colors.primaryContainer, colors.primaryContainer, colors.secondaryContainer, dark ? colors.surfaceContainer : colors.primaryContainer]
-    .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
-  const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? (dark ? oneColour(artwork.thumbhash) : null) ?? bands(artwork.thumbhash, dark) : null) ?? fallback;
-  const stop = dark ? stops.dark : stops.light;
-  const readable = readableUnder(colors);
-  const picked = sources.map((source, index) => {
-    const chroma = source.chroma >= 6 ? Math.max(source.chroma * stop.lift[index]!, stop.floor[index]!) : source.chroma;
-    return pageColor({ hue: source.hue, chroma: chroma * share }, stop.tones[index]!, dark, readable, 1, stop.cap[index]! * share);
-  }) as Backdrop['colors'];
-  const gradient = { colors: picked, locations };
-  const backdrop = { ...gradient, glow: glows ? backdropGlows(gradient, dark, readable, glows === true && !dark) : null };
+  let gradient = gradientCache.get(gradientKey);
+  let readable: ReturnType<typeof readableUnder> | undefined;
+  if (!gradient) {
+    const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? (dark ? oneColour(artwork.thumbhash) : null) ?? bands(artwork.thumbhash, dark) : null)
+      // Without a cover, the scheme's primary family (its tertiary is another hue).
+      ?? [colors.primaryContainer, colors.primaryContainer, colors.secondaryContainer, dark ? colors.surfaceContainer : colors.primaryContainer]
+        .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
+    const stop = dark ? stops.dark : stops.light;
+    readable = readableUnder(colors);
+    const picked = sources.map((source, index) => {
+      const chroma = source.chroma >= 6 ? Math.max(source.chroma * stop.lift[index]!, stop.floor[index]!) : source.chroma;
+      return pageColor({ hue: source.hue, chroma: chroma * share }, stop.tones[index]!, dark, readable!, 1, stop.cap[index]! * share);
+    }) as Backdrop['colors'];
+    gradient = { colors: picked, locations };
+    if (gradientCache.size >= 64) gradientCache.delete(gradientCache.keys().next().value!);
+    gradientCache.set(gradientKey, gradient);
+  }
+  const backdrop: Backdrop = {
+    ...gradient,
+    glow: glowKind === 'none' ? null : backdropGlows(gradient, dark, readable ?? readableUnder(colors), glowKind === 'full'),
+  };
   if (made.size >= 64) made.delete(made.keys().next().value!);
   made.set(key, backdrop);
   return backdrop;
@@ -208,18 +221,25 @@ const dullWarm = ({ hue, chroma }: Swatch) => (hue >= 345 || hue <= 105) && chro
  * cover's own colour is not one (it would be brown).
  */
 function bands(thumbhash: string, dark: boolean): Swatch[] | null {
+  const key = `${thumbhash}|${dark ? 'd' : 'l'}`;
+  if (bandCache.has(key)) return bandCache.get(key)!;
   const image = decodeCover(thumbhash);
   const cover = coverSwatches(thumbhash)[0];
-  if (!image || !cover) return null;
-  const edges = [0, 0.3, 0.55, 0.8, 1];
-  // A grey cover has no hue to keep to: its bands keep their own greys.
-  const colourful = cover.chroma >= 6;
-  return edges.slice(0, -1).map((from, band) => {
-    const own = swatchesOf(coverPixels(image, from, edges[band + 1]), image.w)[0];
-    if (!own || salience(own) <= 0.02) return cover;
-    if (colourful && hueDistance(own.hue, cover.hue) > hueFamily) return cover;
-    return dark && dullWarm(own) && !dullWarm(cover) && colourful ? cover : own;
-  });
+  let result: Swatch[] | null = null;
+  if (image && cover) {
+    const edges = [0, 0.3, 0.55, 0.8, 1];
+    // A grey cover has no hue to keep to: its bands keep their own greys.
+    const colourful = cover.chroma >= 6;
+    result = edges.slice(0, -1).map((from, band) => {
+      const own = swatchesOf(coverPixels(image, from, edges[band + 1]), image.w)[0];
+      if (!own || salience(own) <= 0.02) return cover;
+      if (colourful && hueDistance(own.hue, cover.hue) > hueFamily) return cover;
+      return dark && dullWarm(own) && !dullWarm(cover) && colourful ? cover : own;
+    });
+  }
+  if (bandCache.size >= 128) bandCache.delete(bandCache.keys().next().value!);
+  bandCache.set(key, result);
+  return result;
 }
 /**
  * A tonal container on the backdrop where it is `color`: the same hue a few tones lighter in

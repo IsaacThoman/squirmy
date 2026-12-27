@@ -7,14 +7,14 @@ import { useArtworkSources } from '../data/artwork';
 import { useRealtime } from '../data/realtime';
 import { isAccessibilitySize } from '../fontScale';
 import { usePlaybackActions } from '../playback';
-import Animated, { useAnimatedRef, useAnimatedScrollHandler, useSharedValue, type AnimatedRef, type SharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedRef, useAnimatedScrollHandler, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { nearListEnd, playSongRow, songRows, type SongRowHandlers, type SongRowItem } from './rows';
 import { gutter, SectionHeader } from '../material';
 import { CollectionRail, type Collection } from './shared';
 import type { SongListProps } from './SongList';
 import { rowCoverSize, rowHeight, SongRow, songRowHeight } from './songListRows';
-import { ReorderRows, useListContentHeight } from './ReorderRows';
+import { ReorderRows } from './ReorderRows';
 import { useTrackActionRunner } from './trackActions';
 
 /** A section of a page's songs: its rows, and what is drawn above them (a disc's heading). */
@@ -161,13 +161,18 @@ function LongSongList({ sections, header, footer, onEndReached, scrollOffset, bo
   const { offline } = useRealtime();
   const handlersFor = useSectionHandlers(sections, usePlaybackActions());
   const { run } = useTrackActionRunner();
-  const { entries, hasHeadings, uniformHeight } = useMemo(() => flattenSections(sections), [sections]);
+  const editingSection = sections.find(section => section.songs.playlist?.editing);
+  const editing = Boolean(editingSection);
+  const { entries, hasHeadings, uniformHeight } = useMemo(
+    () => (editing ? emptyFlattened : flattenSections(sections)),
+    [editing, sections],
+  );
   const prefetchTracks = useMemo(() => {
-    if (sections.length === 0) return noTracks;
+    if (editing || sections.length === 0) return noTracks;
     if (sections.length === 1) return sections[0]!.songs.numbered ? noTracks : sections[0]!.songs.tracks;
     if (sections.every(section => section.songs.numbered)) return noTracks;
     return sections.flatMap(section => section.songs.numbered ? [] : section.songs.tracks);
-  }, [sections]);
+  }, [editing, sections]);
   const prefetch = useCoverPrefetch(prefetchTracks);
   // Which stretch of rows the screen has reached, from the scroll offset on the UI thread: JavaScript
   // hears of it once per `prefetchStep` rows, not per scroll event.
@@ -210,9 +215,6 @@ function LongSongList({ sections, header, footer, onEndReached, scrollOffset, bo
   }, [accessible, hasHeadings, offsets, twoLineHeight]);
 
   const list = useAnimatedRef<Animated.FlatList<SongListEntry>>();
-  const { content, onContentSizeChange } = useListContentHeight();
-  const editingSection = sections.find(section => section.songs.playlist?.editing);
-  const editing = Boolean(editingSection);
   // Going in or out of reordering the page above the rows comes or goes, so the place in the list
   // would no longer match the bar: both start again from the top.
   const wasEditing = useRef(editing);
@@ -231,22 +233,22 @@ function LongSongList({ sections, header, footer, onEndReached, scrollOffset, bo
       scheduleOnRN(prefetchFrom, stretch);
     }
   });
-  // A playlist being reordered draws every row at once, with a handle to drag and a button to
-  // remove, as the footer of this same list: the header stays mounted (hidden meanwhile).
-  const tail = editingSection
-    ? <><ReorderRows songs={editingSection.songs} list={list as unknown as AnimatedRef<Animated.FlatList<SongRowItem>>} scrollOffset={scrollOffset} content={content} bottomInset={bottomInset} />{footer || null}</>
-    : footer || undefined;
+  // While reordering, render a dedicated virtualized FlatList (`ReorderRows`) so huge playlists
+  // never mount all rows inside `ListFooterComponent`.
+  if (editingSection) {
+    return <ReorderRows songs={editingSection.songs} header={header} footer={footer} scrollOffset={scrollOffset} bottomInset={bottomInset} />;
+  }
   // The native stack finds its content scroll view through the page's first child.
-  // While reordering, the list doesn't claim the touch as it scrolls under a held row (React Native's
-  // responder would, and that cancels the row's drag).
-  return <Animated.FlatList ref={list} disableScrollViewPanResponder={editing} onContentSizeChange={onContentSizeChange} data={editing ? noEntries : entries} renderItem={renderItem}
-    keyExtractor={entryKey} getItemLayout={getItemLayout} strictMode ListHeaderComponent={header} ListFooterComponent={tail}
+  return <Animated.FlatList ref={list} data={entries} renderItem={renderItem}
+    keyExtractor={entryKey} getItemLayout={getItemLayout} strictMode ListHeaderComponent={header} ListFooterComponent={footer || undefined}
     initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
     contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
     contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false} />;
 }
 
-const noEntries: SongListEntry[] = [];
+const emptyFlattened: { entries: SongListEntry[]; hasHeadings: boolean; uniformHeight: boolean } = {
+  entries: [], hasHeadings: false, uniformHeight: true,
+};
 const noTracks: readonly TrackSummary[] = [];
 
 /** Rows below the screen whose covers are fetched ahead of a fling, and how many rows the screen moves before the next batch. */
