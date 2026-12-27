@@ -158,6 +158,11 @@ struct JamPlayerStage: Equatable {
 
   var docked: Bool { pane > 0 }
 
+  /// The next cover begins at the pane's leading edge when the queue or lyrics are docked.
+  func stripWidth(paneOpen: Bool) -> CGFloat {
+    docked && paneOpen ? leading + width - pane : window.width
+  }
+
   func size(pane progress: CGFloat) -> CGFloat {
     artwork + (besidePane - artwork) * (docked ? progress : 0)
   }

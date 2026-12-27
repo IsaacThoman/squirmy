@@ -5,6 +5,74 @@ import Testing
 
 @Suite("Guest and installed browse pages")
 struct JamBrowseLayoutTests {
+  @Test("albums, playlists and mixes use the full row for long titles on a phone")
+  func collectionMetadata() {
+    let phone = JamCollectionLayout(width: 402, centered: false)
+    let pad = JamCollectionLayout(width: 1024, centered: false)
+    let title = "Similar to Where the Road Bends · 8"
+    let artists = "Juno Glass, River Atlas, Mira Vale and more"
+    #expect(phone.side == 164 && pad.side == 256)
+    #expect(phone.fitsBeside("Similar to Blue Hour", artist: artists, fontScale: 1))
+    #expect(!phone.fitsBeside(title, artist: artists, fontScale: 1))
+    #expect(!phone.fitsBeside("Similar to Blue Hour", artist: artists, fontScale: 1.3))
+    #expect(pad.fitsBeside(title, artist: artists, fontScale: 1))
+    let largeType = JamCollectionLayout(width: 1024, centered: true)
+    #expect(largeType.side == 238 && !largeType.fitsBeside("Jazz", artist: nil, fontScale: 1.6))
+  }
+
+  @Test("the iPad tab row counts once, and compacting the mini-player cannot move the end of a page")
+  func pageInsets() {
+    #expect(JamTabRow.pageTop(32, window: 32, regularPad: true) == 96)
+    #expect(JamTabRow.pageTop(96, window: 32, regularPad: true) == 96)
+    #expect(JamTabRow.pageTop(62, window: 62, regularPad: false) == 62)
+    #expect(JamTabRow.bottomInset(window: 34, topTabs: false) == 155)
+    #expect(JamTabRow.bottomInset(window: 20, topTabs: true) == 100)
+    #expect(JamTabRow.artworkInset(page: 83, content: 155) == 139)
+    #expect(JamTabRow.artworkInset(page: 139, content: 155) == 139)
+    #expect(JamTabRow.artworkInset(page: 84, content: nil) == 84)
+    let phone = JamPageLayout(width: 402, pageTop: 62, windowTop: 62, tablet: false)
+    #expect(phone.buttons == 70 && phone.header == 106)
+    #expect(phone.reveal == [44, 64])
+    let tablet = JamPageLayout(width: 1032, pageTop: 96, windowTop: 32, tablet: true)
+    #expect(tablet.buttons == 32 && tablet.header == 96)
+    let small = JamPageLayout(width: 500, pageTop: 96, windowTop: 32, tablet: true)
+    #expect(small.buttons == 104 && small.header == 140)
+    let hero = JamPageLayout.banner(width: 402, height: 874)
+    #expect(hero == 450)
+    let artist = JamPageLayout(width: 402, pageTop: 62, windowTop: 62, tablet: false, bannerHeight: hero)
+    #expect(artist.header == 0 && artist.reveal == [344, 364])
+    #expect(JamPageLayout.banner(width: 1032, height: 1376) == 581)
+  }
+
+  @Test("an artist's shared plays group editions, skip failed rows and keep the most recent cover")
+  func sharedPlays() throws {
+    let room = try JSONDecoder().decode(JamSnapshot.self, from: Data(#"""
+    {
+      "version":1,"queueVersion":1,"serverTime":100,"hostName":"Host","members":[],"volume":0.4,
+      "state":{"playing":false,"current":{"id":"now","trackId":"next","durationMs":5000,"state":"ready"}},
+      "queue":{"manual":[],"queue":[],"autoplayQueue":[],"history":[
+        {"id":"a1","trackId":"a","albumId":"first","durationMs":100,"state":"ready"},
+        {"id":"b","trackId":"b","durationMs":100,"state":"ready"},
+        {"id":"c","trackId":"c","durationMs":100,"state":"ready"}
+      ],"playedInCycle":[
+        {"id":"c","trackId":"c","durationMs":100,"state":"ready"},
+        {"id":"a2","trackId":"a","albumId":"last","durationMs":100,"state":"ready"},
+        {"id":"no","trackId":"missing","durationMs":100,"state":"failed"}
+      ]}
+    }
+    """#.utf8))
+    #expect(room.mostListened.map(\.id) == ["a", "c", "b"])
+    #expect(room.mostListened.first?.albumId == "last")
+  }
+
+  @Test("a biography can open only an HTTPS web page")
+  func biography() {
+    #expect(JamBrowseLink.source("https://example.org/about")?.host() == "example.org")
+    for link in ["file:///music", "squirmy://player", "https://name:password@example.org", "http://example.org", "https://"] {
+      #expect(JamBrowseLink.source(link) == nil)
+    }
+  }
+
   @Test("reordering previews the first four album covers and preserves a custom cover")
   func playlistMosaic() throws {
     let rows = try ["a", "b", "b", "c", "d", "e"].enumerated().map { index, album in

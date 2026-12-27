@@ -81,6 +81,17 @@ struct PlayerFlightTests {
     return pose
   }
 
+  @Test("a swipe moves one screen, or just to the edge of the docked pane")
+  func coverStrip() {
+    #expect(stage.stripWidth(paneOpen: true) == 402)
+    let layout = JamPlayerLayout(width: 1180, height: 820, tablet: true, fontScale: 1, deckHeight: 460)
+    let landscape = JamPlayerStage(window: CGSize(width: 1200, height: 820), top: 24, leading: 8,
+                                   width: 1180, deck: 460, layout: layout, corner: 0)
+    #expect(landscape.docked)
+    #expect(landscape.stripWidth(paneOpen: false) == 1200)
+    #expect(landscape.stripWidth(paneOpen: true) == 1188 - layout.paneWidth)
+  }
+
   @Test("collapsed, the panel, cover and mini-player line up exactly, and nothing covers its glass")
   func collapsed() {
     let rest = pose(0.008, 0.025)

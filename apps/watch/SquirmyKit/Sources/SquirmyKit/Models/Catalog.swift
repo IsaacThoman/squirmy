@@ -144,6 +144,12 @@ public struct AlbumSummary: Codable, Sendable, Hashable, Identifiable {
   }
 }
 
+public struct TrackCredit: Codable, Sendable, Hashable {
+  public var artist: ArtistRef
+  public var role: String
+  public var instrument: String?
+}
+
 /// A recording. `album` is the album it is shown in, which decides the artwork and the file played.
 public struct TrackSummary: Codable, Sendable, Hashable, Identifiable {
   public var id: String
@@ -159,6 +165,7 @@ public struct TrackSummary: Codable, Sendable, Hashable, Identifiable {
   /// The heart.
   public var liked: Bool
   public var explicit: Bool?
+  @Lossy public var credits: [TrackCredit] = []
   public var hasLyrics: Bool?
   public var inLibrary: Bool
   public var rating: Int?
@@ -188,7 +195,7 @@ public struct TrackSummary: Codable, Sendable, Hashable, Identifiable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case id, title, artistCredit, artists, durationMs, album, disc, position, availability, liked, explicit, hasLyrics, inLibrary, rating, blocked
+    case id, title, artistCredit, artists, durationMs, album, disc, position, availability, liked, explicit, credits, hasLyrics, inLibrary, rating, blocked
   }
 
   public init(from decoder: Decoder) throws {
@@ -204,6 +211,7 @@ public struct TrackSummary: Codable, Sendable, Hashable, Identifiable {
     availability = try c.decodeIfPresent(TrackAvailability.self, forKey: .availability) ?? .server
     liked = try c.decodeIfPresent(Bool.self, forKey: .liked) ?? false
     explicit = try c.decodeIfPresent(Bool.self, forKey: .explicit)
+    _credits = try c.decode(Lossy<TrackCredit>.self, forKey: .credits)
     hasLyrics = try c.decodeIfPresent(Bool.self, forKey: .hasLyrics)
     inLibrary = try c.decodeIfPresent(Bool.self, forKey: .inLibrary) ?? false
     rating = try c.decodeIfPresent(Int.self, forKey: .rating)
@@ -248,6 +256,7 @@ public struct AlbumDetail: Codable, Sendable, Hashable, Identifiable {
   public var library: AlbumLibrary?
   @Lossy public var versions: [AlbumSummary]
   public var moreBy: MoreBy?
+  public var formatLabel: String?
 
   public struct MoreBy: Codable, Sendable, Hashable {
     public var artist: ArtistRef
@@ -256,7 +265,7 @@ public struct AlbumDetail: Codable, Sendable, Hashable, Identifiable {
 
   enum CodingKeys: String, CodingKey {
     case id, title, artistCredit, artists, year, type, artwork, availability, trackCount, ownedTrackCount, releaseDate, genres
-    case description, label, durationMs, discs, liked, detailPending, library, versions, moreBy
+    case description, label, durationMs, discs, liked, detailPending, library, versions, moreBy, formatLabel
   }
 
   public init(from decoder: Decoder) throws {
@@ -282,6 +291,7 @@ public struct AlbumDetail: Codable, Sendable, Hashable, Identifiable {
     library = try c.decodeIfPresent(AlbumLibrary.self, forKey: .library)
     _versions = try c.decode(Lossy<AlbumSummary>.self, forKey: .versions)
     moreBy = try? c.decodeIfPresent(MoreBy.self, forKey: .moreBy)
+    formatLabel = try c.decodeIfPresent(String.self, forKey: .formatLabel)
   }
 
   /// Every song of every disc, in order.
@@ -316,6 +326,7 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
   public var blocked: Bool
   public var disambiguation: String?
   public var bio: String?
+  public var bioUrl: String?
   @Lossy public var genres: [String]
   public var liked: Bool
   @Lossy public var topTracks: [TrackSummary]
@@ -326,7 +337,7 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
   public var detailPending: Bool?
 
   enum CodingKeys: String, CodingKey {
-    case id, name, image, inLibrary, blocked, disambiguation, bio, genres, liked, topTracks, sections, releaseCount, ownedReleaseCount, similar, detailPending
+    case id, name, image, inLibrary, blocked, disambiguation, bio, bioUrl, genres, liked, topTracks, sections, releaseCount, ownedReleaseCount, similar, detailPending
   }
 
   public init(from decoder: Decoder) throws {
@@ -338,6 +349,7 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
     blocked = try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
     disambiguation = try c.decodeIfPresent(String.self, forKey: .disambiguation)
     bio = try c.decodeIfPresent(String.self, forKey: .bio)
+    bioUrl = try c.decodeIfPresent(String.self, forKey: .bioUrl)
     _genres = try c.decode(Lossy<String>.self, forKey: .genres)
     liked = try c.decodeIfPresent(Bool.self, forKey: .liked) ?? false
     _topTracks = try c.decode(Lossy<TrackSummary>.self, forKey: .topTracks)
