@@ -436,8 +436,9 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
   const api = useSignedInApi();
   // A library artist's header is on the device; the rest of its page is the server's.
   const stored = useStoredArtist(id);
-  // As for albums: the header draws at once from the tile or row that opened the page.
-  const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id), data => findArtistSummary(data, id) ?? stored);
+  // As for albums: the header draws at once from the tile or row that opened the page,
+  // checking the O(1) library store before walking cached queries.
+  const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id) ?? stored, data => findArtistSummary(data, id));
   const [placeholder] = useState(() => initial.summary && artistPlaceholder(initial.summary));
   const active = Boolean(api) && enabled;
   useScreenQueries(...active ? [queryKeys.artist(id)] : []);

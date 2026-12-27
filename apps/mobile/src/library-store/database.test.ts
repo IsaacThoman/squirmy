@@ -51,7 +51,7 @@ type FakeSqlite = {
   execAsync: (sql: string) => Promise<void>;
   getFirstAsync: <T>(sql: string, ...params: unknown[]) => Promise<T | null>;
   getAllAsync: <T>(sql: string, ...params: unknown[]) => Promise<T[]>;
-  runAsync: (sql: string, params?: unknown[]) => Promise<void>;
+  runAsync: (sql: string, params?: unknown[]) => Promise<{ changes: number; lastInsertRowId: number }>;
   withExclusiveTransactionAsync: (fn: (txn: FakeSqlite) => Promise<void>) => Promise<void>;
 };
 
@@ -125,6 +125,13 @@ function createFakeSqlite(initialVersion = 2): FakeSqlite {
     async runAsync(sql: string, params: unknown[] = []) {
       onRun?.(sql, params);
       statements.push({ sql, params: [...params] });
+      if (sql.startsWith('UPDATE sync_state SET')) {
+        const [seq, snapshotCursor, syncedAt, account] = params as [string | null, string | null, number, string];
+        const existing = state.sync_state.get(account);
+        if (!existing) return { changes: 0, lastInsertRowId: 0 };
+        state.sync_state.set(account, { ...existing, seq, snapshot_cursor: snapshotCursor, synced_at: syncedAt });
+        return { changes: 1, lastInsertRowId: 0 };
+      }
       if (sql.startsWith('DELETE FROM')) {
         const match = sql.match(/^DELETE FROM (\w+) WHERE account = \?(?: AND (\w+) IN \((.*)\))?$/);
         if (!match) throw new Error(`Unexpected DELETE SQL: ${sql}`);
@@ -137,7 +144,7 @@ function createFakeSqlite(initialVersion = 2): FakeSqlite {
           const inner = (state[table] as Map<string, Map<string, unknown>>).get(account);
           if (inner) for (let i = 1; i < params.length; i++) inner.delete(params[i] as string);
         }
-        return;
+        return { changes: 1, lastInsertRowId: 0 };
       }
       if (sql.startsWith('INSERT OR REPLACE INTO')) {
         const match = sql.match(/^INSERT OR REPLACE INTO (\w+) \(([^)]+)\) VALUES (.+)$/);
@@ -170,7 +177,7 @@ function createFakeSqlite(initialVersion = 2): FakeSqlite {
             tableMap(table, account).set(params[i + 1] as string, params[i + 2] as string);
           }
         }
-        return;
+        return { changes: rowGroups.length, lastInsertRowId: 0 };
       }
       throw new Error(`Unexpected SQL: ${sql}`);
     },
@@ -240,7 +247,8 @@ describe('libraryStorage', () => {
 
     await storage.replace(source);
     // replace took dirty before writing.
-    expect(source.dirty.state).toBe(false);
+    expect(source.dirty.meta).toBe(false);
+    expect(source.dirty.library).toBe(false);
     expect(source.dirty.tracks.size).toBe(0);
 
     const loaded = new LibraryIndex();
@@ -261,7 +269,8 @@ describe('libraryStorage', () => {
     expect(loaded.mix(mx.id)?.tracks.map(t => t.id)).toEqual([t2.id]);
     expect(loaded.likedTracks()?.map(t => t.id)).toEqual([t3.id]);
     expect(loaded.artistSummary(ar.id)?.name).toBe(ar.name);
-    expect(loaded.dirty.state).toBe(false);
+    expect(loaded.dirty.meta).toBe(false);
+    expect(loaded.dirty.library).toBe(false);
     expect(loaded.dirty.tracks.size).toBe(0);
     expect(loaded.dirty.albums.size).toBe(0);
   });
@@ -316,7 +325,7 @@ describe('libraryStorage', () => {
     index.putTrack(extra);
     index.setSeq('12');
     fakeDb.setOnRun(sql => {
-      if (sql.startsWith('INSERT OR REPLACE INTO sync_state')) throw new Error('disk full');
+      if (sql.startsWith('UPDATE sync_state')) throw new Error('disk full');
     });
     await expect(storage.save(index, index.takeDirty())).rejects.toThrow('disk full');
     fakeDb.setOnRun(null);
@@ -713,5 +722,43 @@ describe('libraryStorage', () => {
     await storage.replace(source);
     expect(yields).toBeGreaterThanOrEqual(3);
     expect(fakeDb.state.tracks.get('acct:yield-write')?.size).toBe(120);
+  });
+
+  it('updates only sync_state metadata when library did not change, falling back to INSERT when row is absent', async () => {
+    const { libraryStorage } = await importDatabase();
+    const storage = libraryStorage('acct:meta-only');
+    const index = new LibraryIndex();
+    const lib = library([LIKED_SONGS_ID]);
+    index.setLibrary(lib);
+    index.setSeq('10');
+    await storage.save(index, index.takeDirty());
+
+    // Only seq/snapshotCursor changed -> UPDATE sync_state without re-serializing library.
+    fakeDb.statements.length = 0;
+    index.setSeq('11');
+    index.snapshotCursor = 'cursor-2';
+    await storage.save(index, index.takeDirty());
+    expect(fakeDb.statements.map(s => s.sql)).toEqual([
+      'UPDATE sync_state SET seq = ?, snapshot_cursor = ?, synced_at = ? WHERE account = ?',
+    ]);
+    const loaded = new LibraryIndex();
+    await storage.load(loaded, () => false);
+    expect(loaded.seq).toBe('11');
+    expect(loaded.snapshotCursor).toBe('cursor-2');
+    expect(loaded.library).toEqual(lib);
+
+    // If sync_state row is missing (0 rows updated), falls back to INSERT OR REPLACE.
+    fakeDb.state.sync_state.delete('acct:meta-only');
+    fakeDb.statements.length = 0;
+    index.setSeq('12');
+    await storage.save(index, index.takeDirty());
+    expect(fakeDb.statements.map(s => s.sql)).toEqual([
+      'UPDATE sync_state SET seq = ?, snapshot_cursor = ?, synced_at = ? WHERE account = ?',
+      'INSERT OR REPLACE INTO sync_state (account, seq, library, snapshot_cursor, synced_at) VALUES (?, ?, ?, ?, ?)',
+    ]);
+    const reloaded = new LibraryIndex();
+    await storage.load(reloaded, () => false);
+    expect(reloaded.seq).toBe('12');
+    expect(reloaded.library).toEqual(lib);
   });
 });

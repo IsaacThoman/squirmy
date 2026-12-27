@@ -3,7 +3,8 @@ import {
   accessibilityLabel, autocorrectionDisabled, disabled, keyboardType, lineLimit, monospacedDigit, multilineTextAlignment, textInputAutocapitalization, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { automaticParametricPreamp, formatEqualizerApo } from '@squirmy/client-core';
-import { MAX_PARAMETRIC_FILTERS, type ParametricFilter } from '@squirmy/contracts';
+import type { ParametricFilter } from '@squirmy/contracts';
+import { MAX_PARAMETRIC_FILTERS } from '@squirmy/contracts/runtime';
 import * as Clipboard from 'expo-clipboard';
 import { Fragment, useState } from 'react';
 import { useWindowDimensions } from 'react-native';

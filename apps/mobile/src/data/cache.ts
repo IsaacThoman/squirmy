@@ -190,19 +190,29 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   /** `withPages` false leaves the saved pages: their index is not read yet. */
   const write = (withPages = true) => {
     const timestamp = Date.now();
+    const account = withPages && saved?.buster === buster ? saved : null;
     // A page the library store keeps is saved there, and read from there first. A library
     // album's is saved here too, for its other versions and More by, which the store does not
     // keep. A page holding only the store's copy (no time: the server has not answered) is not.
     const store = libraryStoreOf(queryClient);
-    const saving = (query: Query) => shouldDehydrateQuery(query) && query.state.dataUpdatedAt > 0
-      && !(query.queryKey[0] !== 'album' && store?.covers(query.queryKey));
+    const saving = (query: Query) => {
+      if (!shouldDehydrateQuery(query) || query.state.dataUpdatedAt <= 0) return false;
+      if (query.queryKey[0] !== 'album' && store?.covers(query.queryKey)) return false;
+      if (isDetailKey(query.queryKey)) {
+        // Detail pages are only persisted when `account` is ready, and unchanged pages already
+        // in `account.index` with the same `dataUpdatedAt` stay kept from the index without
+        // re-dehydrating or copying their JSON strings.
+        if (!account) return false;
+        if (account.written.get(query.queryHash) === query.state.dataUpdatedAt && account.index.has(query.queryHash)) return false;
+      }
+      return true;
+    };
     const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
     const listsPayload = lists.join('\n');
     const listsChanged = listsPayload !== lastListsWrite?.payload || timestamp - lastListsWrite.timestamp >= cacheMaxAgeMs;
     const writingLists = listsChanged ? { payload: listsPayload, timestamp } : undefined;
     const encodedLists = writingLists ? encodeSaved({ buster, timestamp }, lists) : undefined;
     if (writingLists) lastListsWrite = writingLists;
-    const account = withPages && saved?.buster === buster ? saved : null;
     const plan = account ? planPageWrite(account, pages, emptiedPages(queryClient), timestamp) : null;
     if (!encodedLists && !plan) return Promise.resolve();
     return enqueueWrite(async () => {

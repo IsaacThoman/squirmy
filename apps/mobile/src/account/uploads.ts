@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { queryKeys } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useAccount, useSignedInApi } from './AccountProvider';
 
 export function useUploads(enabled = true) {

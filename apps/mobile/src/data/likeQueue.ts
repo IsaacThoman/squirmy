@@ -33,6 +33,9 @@ export function likeRetryDelay(failedTries: number): number | null {
 }
 
 const sameTarget = (a: QueuedLike, b: QueuedLike) => a.type === b.type && a.id === b.id;
+const targetKey = (like: QueuedLike) => `${like.type}:${like.id}`;
+/** Distinct heart targets sent in flight at once after the first request confirms reachability. */
+const flushConcurrency = 6;
 
 /**
  * Likes and unlikes waiting for the server, kept in storage so they survive a relaunch.
@@ -92,18 +95,71 @@ export class LikeQueue {
   }
 
   private async run(): Promise<FlushResult> {
-    const result: FlushResult = { applied: [], refused: [] };
-    for (const like of [...this.items]) {
+    const snapshot = [...this.items];
+    if (!snapshot.length) return { applied: [], refused: [] };
+    const outcomes = new Array<'applied' | 'refused' | 'unsent' | undefined>(snapshot.length);
+    let dirty = false;
+    let stopped = false;
+
+    const sendOne = async (index: number): Promise<boolean> => {
+      const like = snapshot[index]!;
       try {
         await this.send(like);
-        result.applied.push(like);
+        outcomes[index] = 'applied';
       } catch (error) {
-        if (isUnsent(error)) break;
-        result.refused.push(like);
+        if (isUnsent(error)) {
+          outcomes[index] = 'unsent';
+          stopped = true;
+          return false;
+        }
+        outcomes[index] = 'refused';
       }
       // A newer change to the same item, made while this one was sent, stays queued.
       this.items = this.items.filter(item => item !== like);
-      this.storage.save(this.items);
+      dirty = true;
+      return true;
+    };
+
+    try {
+      // Probe the first queued item sequentially so an unreachable server stops after one
+      // request rather than firing a concurrent burst.
+      if (!await sendOne(0)) return { applied: [], refused: [] };
+
+      const remaining = snapshot.length - 1;
+      if (remaining > 0) {
+        // Items added through `add()` always have distinct targets; keep per-target order even
+        // if persisted storage somehow contained duplicates.
+        let hasDuplicateTargets = false;
+        const seen = new Set<string>();
+        for (const item of snapshot) {
+          const key = targetKey(item);
+          if (seen.has(key)) {
+            hasDuplicateTargets = true;
+            break;
+          }
+          seen.add(key);
+        }
+        const workers = hasDuplicateTargets ? 1 : Math.min(flushConcurrency, remaining);
+        let next = 1;
+        const worker = async () => {
+          while (!stopped) {
+            const index = next;
+            if (index >= snapshot.length) return;
+            next += 1;
+            await sendOne(index);
+          }
+        };
+        await Promise.all(Array.from({ length: workers }, worker));
+      }
+    } finally {
+      // Coalesce disk persistence to one write per flush instead of once per heart.
+      if (dirty) this.storage.save(this.items);
+    }
+
+    const result: FlushResult = { applied: [], refused: [] };
+    for (let i = 0; i < snapshot.length; i++) {
+      if (outcomes[i] === 'applied') result.applied.push(snapshot[i]!);
+      else if (outcomes[i] === 'refused') result.refused.push(snapshot[i]!);
     }
     return result;
   }

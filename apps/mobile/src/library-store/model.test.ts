@@ -131,7 +131,8 @@ describe('LibraryIndex', () => {
     expect(index.likedTracks()!.map(song => song.id)).toEqual([id('t3')]);
     const dirty = index.takeDirty();
     expect([...dirty.albums].sort()).toEqual([id('al1'), id('al2')].sort());
-    expect(dirty.state).toBe(true);
+    expect(dirty.meta).toBe(true);
+    expect(dirty.library).toBe(true);
     // Songs only the dropped album listed go too.
     index.dropUnlisted();
     expect(index.tracks.has(syncTrackKey(track('t2', 'al1')))).toBe(false);
@@ -353,5 +354,46 @@ describe('LibraryIndex', () => {
     expect(sortSpy).not.toHaveBeenCalled();
     sortSpy.mockRestore();
     readTrack.mockRestore();
+  });
+
+  it('tracks single and multi-album keys per recording across patch and dropUnlisted', () => {
+    const index = new LibraryIndex();
+    const copyA = track('shared', 'al1');
+    const copyB = track('shared', 'al2');
+    const solo = track('solo', 'al1');
+    const al1 = album('al1', [copyA, solo]);
+    const al2 = album('al2', [copyB]);
+    index.putTrack(copyA);
+    index.putTrack(solo);
+    index.putAlbum(al1);
+    expect(index.recording(copyA.id)?.album?.id).toBe(id('al1'));
+
+    // Adding a second album copy promotes keysOf to a Set and patches both rows.
+    index.putTrack(copyB);
+    index.putAlbum(al2);
+    expect(index.patch(planChanges([{ kind: 'patch', entity: 'track', id: copyA.id, fields: { rating: 4, liked: true } }]))).toBe(true);
+    expect(index.tracks.get(syncTrackKey(copyA))?.rating).toBe(4);
+    expect(index.tracks.get(syncTrackKey(copyB))?.rating).toBe(4);
+    expect(index.likes.has(copyA.id)).toBe(true);
+
+    // Dropping album 2 demotes keysOf back to a single string and keeps copyA patchable.
+    index.albums.delete(al2.id);
+    index.dropUnlisted();
+    expect(index.tracks.has(syncTrackKey(copyB))).toBe(false);
+    expect(index.recording(copyA.id)?.album?.id).toBe(id('al1'));
+    expect(index.patch(planChanges([{ kind: 'patch', entity: 'track', id: copyA.id, fields: { rating: 5 } }]))).toBe(true);
+    expect(index.tracks.get(syncTrackKey(copyA))?.rating).toBe(5);
+  });
+
+  it('supports scoped missingRows and missingKeys checks for incremental deltas', () => {
+    const { index } = filled();
+    const extraTrack = track('t9', null);
+    const newPlaylist = playlist('pl2', [extraTrack]);
+    index.putPlaylist(newPlaylist);
+
+    expect(index.missingRows({ hash: 'h2', order: { played: [id('al1'), id('missing-row'), LIKED_SONGS_ID] } })).toEqual([id('missing-row')]);
+    expect(index.missingRows({ hash: 'h2', order: { played: [id('al1'), LIKED_SONGS_ID] } })).toEqual([]);
+    expect(index.missingKeys({ playlists: [], albums: [], mixes: [], likes: [] })).toEqual([]);
+    expect(index.missingKeys({ playlists: [newPlaylist] })).toEqual([syncTrackKey(extraTrack)]);
   });
 });

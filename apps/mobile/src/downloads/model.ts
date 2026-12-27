@@ -199,6 +199,32 @@ export function dueFetches(rows: Iterable<DownloadRow>, now: number): DownloadRo
     .sort((a, b) => a.addedAt - b.addedAt);
 }
 
+/** Structural JSON-equivalent equality without allocating serialized strings. */
+export function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  let leftCount = 0;
+  for (const key in left) {
+    const value = left[key];
+    if (value === undefined) continue;
+    leftCount += 1;
+    if (!deepEqual(value, right[key])) return false;
+  }
+  let rightCount = 0;
+  for (const key in right) {
+    if (right[key] !== undefined) rightCount += 1;
+  }
+  return leftCount === rightCount;
+}
+
 /**
  * A row after the server described its track again. A song the server is getting is queued
  * once it has it, and given up on when no one can have it; one given up on is queued once
@@ -209,7 +235,7 @@ export function withTrack(row: DownloadRow, track: TrackSummary, canFetch: boole
   const gone = track.availability === 'none';
   // Lyrics the server has gained or lost are asked for again.
   const lyrics = track.hasLyrics === row.track.hasLyrics ? {} : { lyrics: undefined };
-  const next = gone !== row.gone || JSON.stringify(row.track) !== JSON.stringify(track) ? { ...row, track, gone, ...lyrics } : row;
+  const next = gone !== row.gone || !deepEqual(row.track, track) ? { ...row, track, gone, ...lyrics } : row;
   if (row.file) return next;
   const state = stateFor(row.state, track.availability, canFetch);
   if (state === row.state) return next;

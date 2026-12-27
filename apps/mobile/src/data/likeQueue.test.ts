@@ -124,4 +124,27 @@ describe('LikeQueue', () => {
     queue.add(like);
     expect((await queue.flush()).refused).toEqual([like]);
   });
+
+  it('drains distinct targets with bounded concurrency and coalesces storage saves to one write per flush', async () => {
+    let saved: QueuedLike[] = Array.from({ length: 15 }, (_, i) => ({ type: 'track', id: `t${i}`, liked: true }));
+    const storage = {
+      load: () => [...saved],
+      save: vi.fn((likes: readonly QueuedLike[]) => { saved = [...likes]; }),
+    };
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const queue = new LikeQueue(storage, async () => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      inFlight -= 1;
+    });
+
+    const result = await queue.flush();
+    expect(result.applied.map(like => like.id)).toEqual(Array.from({ length: 15 }, (_, i) => `t${i}`));
+    expect(result.refused).toEqual([]);
+    expect(peakInFlight).toBe(6);
+    expect(storage.save).toHaveBeenCalledTimes(1);
+    expect(saved).toEqual([]);
+  });
 });
