@@ -1,47 +1,30 @@
-import { Alert } from 'react-native';
-import { useRef } from 'react';
-import { usePlaybackState } from '../../playback';
-import { jamFailure } from '../../player/jam';
-import { playbackStatus } from '../../player/usePlaybackStatus';
-import type { PlayerView } from './model';
+import type { JamInfo } from '@squirmy/contracts';
+import { useSyncExternalStore } from 'react';
+import { accountItem } from '../../data/accountStorage';
 
-export type GuestSession = {
-  hosting: boolean;
-  /** The session whose code is in the corner: a new link comes with a new id. */
-  code: string | undefined;
-  start: () => void;
-  toggleCode: () => void;
-  end: () => void;
-};
+const item = accountItem<number | null>('tvGuestCode', 'device');
+const listeners = new Set<() => void>();
+let shownFor: number | null | undefined;
+
+function current() {
+  return shownFor === undefined ? shownFor = item.read() : shownFor;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 
 /**
- * Listen Together from Now Playing. Starting a session puts its QR code in the corner. This Apple
- * TV remembers whether to show the code, so the next session's appears too. Null where a session
- * can't run: an older server, offline, or while this Apple TV plays separately.
+ * Whether this Apple TV keeps the session's QR code on Now Playing. The host turns it on for one
+ * session at a time. The start time names the session, as a new link changes its id.
  */
-export function useGuestCode(view: PlayerView, setView: (view: PlayerView) => void): GuestSession | null {
-  const { jam, canJam, detached, actions } = usePlaybackState();
-  const busy = useRef(false);
-  const run = async (action: 'start' | 'end') => {
-    if (busy.current) return false;
-    busy.current = true;
-    const result = await actions.jam({ action });
-    busy.current = false;
-    if (!result.ok) playbackStatus.report({ message: jamFailure(result.error) });
-    return result.ok;
+export function useGuestCode(jam: JamInfo | undefined) {
+  const saved = useSyncExternalStore(subscribe, current);
+  const setShown = (shown: boolean) => {
+    shownFor = shown && jam ? jam.startedAt : null;
+    item.write(shownFor);
+    for (const listener of listeners) listener();
   };
-  const latest = useRef(view);
-  latest.current = view;
-  const showCode = (code: boolean) => setView({ ...latest.current, code });
-  if (!canJam || detached) return null;
-  return {
-    hosting: Boolean(jam),
-    code: view.code ? jam?.id : undefined,
-    start: () => void run('start').then(started => { if (started) showCode(true); }),
-    toggleCode: () => showCode(!view.code),
-    end: () => Alert.alert('End this session?', 'Guests will disconnect and the link will stop working. Your playback and queue stay as they are.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'End session', style: 'destructive', onPress: () => void run('end') },
-    ]),
-  };
+  return [jam !== undefined && saved === jam.startedAt, setShown] as const;
 }

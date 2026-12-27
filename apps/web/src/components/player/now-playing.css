@@ -484,23 +484,45 @@
     max-width: 100%;
   }
 
-  /* The guests' code stays in its corner as the controls come and go. The controls, queue and
-     lyrics make room for it, so nothing covers it and nothing moves when they fade. */
+  /* The guests' code stands in the bottom-left corner. As the controls appear it moves up out of
+     their way, to the line of the cover, and nothing else gives way for it but a cover beside a pane. */
   [data-lean-back][data-guest-code] {
     --code-size: clamp(8rem, min(22vh, 16vw), 30rem);
     --code-caption: calc(var(--code-size) * 0.29);
-    --code-edge: 5vh;
-    --code-width: calc(var(--code-size) + var(--code-edge) + 2.5vw);
-    --code-height: calc(var(--code-size) + var(--code-caption) + var(--code-edge));
-    /* How far it stands above the end of the stage, over the seek bar and transport. */
-    --code-rise: calc(var(--code-height) - 9rem * var(--tv-zoom) - 1rem);
+    --code-left: 5vh;
+    --code-bottom: 5vh;
+    --code-gap: 2.5vw;
+    /* The stage between the toolbar and the seek bar, and the cover that fills it. */
+    --code-controls: calc(9rem * var(--tv-zoom));
+    --code-stage: calc(100vh - 3.5rem * var(--tv-zoom) - var(--code-controls));
+    --code-label: clamp(5rem, 11vh, 14rem);
+    --code-cover: min(60vh, var(--code-stage) - var(--code-label));
+    --code-lift: calc(var(--code-controls) + (var(--code-stage) - var(--code-cover) + var(--code-label)) / 2 - var(--code-caption) - var(--code-bottom));
+  }
+
+  [data-lean-back][data-guest-code][data-idle] {
+    --code-lift: 0px;
+  }
+
+  [data-lean-back][data-guest-code][data-no-cover]:not([data-idle]) {
+    --code-lift: calc(14rem * var(--tv-zoom) - var(--code-bottom));
+  }
+
+  [data-lean-back][data-guest-code][data-compact-cover] {
+    --code-left: 5vw;
+    --code-lift: calc(14rem * var(--tv-zoom) - var(--code-bottom));
+  }
+
+  [data-lean-back][data-guest-code][data-compact-cover][data-idle] {
+    --code-lift: calc((var(--compact-height) + 1.5rem) * var(--tv-zoom));
   }
 
   .now-playing-code {
     position: absolute;
-    right: var(--code-edge);
-    bottom: var(--code-edge);
+    left: var(--code-left);
+    bottom: var(--code-bottom);
     width: var(--code-size);
+    translate: 0 calc(-1 * var(--code-lift));
   }
 
   .now-playing-code svg {
@@ -524,44 +546,19 @@
     letter-spacing: -0.02em;
   }
 
-  [data-lean-back][data-guest-code] .now-playing-controls {
-    max-width: min(86vw, 70rem, calc((100vw - 2 * var(--code-width)) / var(--tv-zoom)));
-  }
-
-  [data-lean-back][data-guest-code][data-compact-cover] .now-playing-controls {
-    width: auto;
-    max-width: none;
-    margin-inline: calc(5vw / var(--tv-zoom)) calc(var(--code-width) / var(--tv-zoom));
-  }
-
-  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'][data-pane='queue'] .now-playing-details {
-    margin-bottom: calc(var(--code-rise) + 1.5rem);
+  /* With a pane open the cover stands on the code's side: fit it between the two. */
+  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true']:not([data-pane='art']) .now-playing-art {
+    padding-inline-start: calc(var(--code-left) + var(--code-size) + var(--code-gap) - 5vw);
   }
 
   [data-lean-back][data-guest-code] .now-playing-stage[data-centered='false'] .now-playing-details {
-    max-width: min(82vh, calc(100vw - 2 * var(--code-width)));
-  }
-
-  /* Only the mask ends sooner for synced lyrics: a shorter pane would move the sung line off the cover's center. */
-  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'] .now-playing-lyrics {
-    --code-overlap: max(0px, var(--code-rise) + 1.5rem - var(--caption-height));
-  }
-
-  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'] .now-playing-lyrics:not(:has(.lyrics-follow)) {
-    bottom: var(--code-overlap);
-  }
-
-  [data-lean-back][data-guest-code] .now-playing-stage[data-centered='true'][data-pane='lyrics'] .lyrics-follow {
-    mask-size: 100% calc(100% - 80vh - var(--code-overlap));
-  }
-
-  [data-lean-back][data-guest-code][data-idle] .now-playing-stage[data-centered='true'][data-pane='lyrics'] .lyrics-follow {
-    mask-size: 100% calc(100vh - var(--code-height));
+    max-width: min(82vh, calc(100vw - 2 * (var(--code-left) + var(--code-size) + var(--code-gap))));
   }
 
   @media (prefers-reduced-motion: no-preference) {
     .now-playing-code {
       animation: now-playing-code 350ms ease;
+      transition: translate 350ms ease;
     }
   }
 }

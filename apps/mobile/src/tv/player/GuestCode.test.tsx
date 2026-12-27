@@ -2,20 +2,21 @@
 import { guestCodeColors, guestCodeShape } from '@squirmy/client-core/guest-code';
 import type { JamInfo, JamLink } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GuestCode } from './GuestCode';
-import type { PlayerView } from './model';
+import { ListenTogetherScreen } from './ListenTogether';
 import { useGuestCode } from './useGuestCode';
 
 const url = 'https://music.example/jam/token';
 const id = '01900000-0000-7000-8000-0000000000a3';
 const mocks = vi.hoisted(() => ({
-  playback: { jam: undefined as JamInfo | undefined, canJam: true, detached: false, actions: { jam: vi.fn() } },
+  playback: { jam: undefined as JamInfo | undefined, canJam: true, detached: false, connection: 'online', actions: { jam: vi.fn() } },
   jamLink: vi.fn<() => Promise<Pick<JamLink, 'url'>>>(),
   alert: vi.fn<(title: string, message: string, buttons: { text: string; onPress?: () => void }[]) => void>(),
-  report: vi.fn(),
+  back: vi.fn(),
+  saved: null as unknown,
 }));
 vi.mock('react-native', () => {
   const Plain = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
@@ -33,19 +34,34 @@ vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('../../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../../account/AccountProvider', () => ({ useSignedInApi: () => ({ sessions: { jamLink: mocks.jamLink } }) }));
 vi.mock('../../playback', () => ({ usePlaybackState: () => mocks.playback, usePlaybackActions: () => mocks.playback.actions }));
-vi.mock('../../player/usePlaybackStatus', () => ({ playbackStatus: { report: mocks.report } }));
-vi.mock('../theme', () => ({ tv: { gutter: 80, radius: 12 }, type: {} }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ back: mocks.back, canGoBack: () => true }) }));
+vi.mock('../../data/accountStorage', () => ({ accountItem: () => ({ read: () => mocks.saved, write: (value: unknown) => { mocks.saved = value; } }) }));
+vi.mock('./SidePanel', () => ({
+  panel: {},
+  SidePanel: ({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) => <section aria-label={title}>{subtitle}{children}</section>,
+  PanelRow: ({ title, value, disabled, onPress }: { title: string; value?: string; disabled?: boolean; onPress: () => void }) =>
+    <button type="button" disabled={disabled} onClick={onPress}>{[title, value].filter(Boolean).join(', ')}</button>,
+}));
+vi.mock('../theme', () => ({ colors: {}, tv: { gutter: 80, radius: 12 }, type: {} }));
 
 const session = { id, hostUserId: 'host', startedAt: 1, members: [], allowLibraryEdits: true } as JamInfo;
 beforeEach(() => {
-  Object.assign(mocks.playback, { jam: undefined, canJam: true, detached: false });
+  Object.assign(mocks.playback, { jam: undefined, canJam: true, detached: false, connection: 'online' });
   mocks.playback.actions.jam.mockResolvedValue({ ok: true });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
 
-function mount() {
-  render(<QueryClientProvider client={new QueryClient()}><GuestCode id={id} artwork={{ id: 'cover', color: '#cc3344', version: 1 } as never} /></QueryClientProvider>);
+function wrap(children: ReactNode) {
+  return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
 }
+function mount() {
+  render(wrap(<GuestCode id={id} artwork={{ id: 'cover', color: '#cc3344', version: 1 } as never} top={0} offset={0 as never} />));
+}
+function Corner() {
+  return <output>{useGuestCode(mocks.playback.jam)[0] ? 'shown' : 'hidden'}</output>;
+}
+const corner = () => screen.getByRole('status').textContent;
+const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
 it('draws the link in the playing cover’s colour, with its words underneath', async () => {
   mocks.jamLink.mockResolvedValue({ url });
@@ -69,42 +85,51 @@ it('says so when the link doesn’t load, and asks again by itself', async () =>
   expect(screen.queryByText('Couldn’t load the QR code.')).toBeNull();
 });
 
-it('shows the code once a session starts, and keeps the rest of the view', async () => {
-  const setView = vi.fn();
-  const view: PlayerView = { panel: 'queue', artwork: 'compact' };
-  const { result, rerender } = renderHook(props => useGuestCode(props, setView), { initialProps: view });
-  expect(result.current).toMatchObject({ hosting: false, code: undefined });
-  await act(async () => result.current!.start());
-  expect(mocks.playback.actions.jam).toHaveBeenCalledWith({ action: 'start' });
-  expect(setView).toHaveBeenCalledWith({ ...view, code: true });
+it('starts a session from its panel and leaves the code off Now Playing until asked', async () => {
+  mocks.jamLink.mockResolvedValue({ url });
+  const screens = () => wrap(<><ListenTogetherScreen /><Corner /></>);
+  const { rerender } = render(screens());
+  press('Start listening together');
+  expect(mocks.playback.actions.jam).toHaveBeenCalledExactlyOnceWith({ action: 'start' });
+  await act(async () => {});
 
   mocks.playback.jam = session;
-  rerender({ ...view, code: true });
-  expect(result.current).toMatchObject({ hosting: true, code: id });
-  result.current!.toggleCode();
-  expect(setView).toHaveBeenLastCalledWith({ ...view, code: false });
+  rerender(screens());
+  expect(await screen.findByAltText('QR code to join as a guest')).toBeTruthy();
+  expect(corner()).toBe('hidden');
+  press('Show QR code on Now Playing, Off');
+  expect(corner()).toBe('shown');
+
+  // A new link keeps it up. Another session starts without it.
+  mocks.playback.jam = { ...session, id: '01900000-0000-7000-8000-0000000000a4' };
+  rerender(screens());
+  expect(corner()).toBe('shown');
+  mocks.playback.jam = { ...session, startedAt: 2 };
+  rerender(screens());
+  expect(corner()).toBe('hidden');
 });
 
-it('explains a refused start and asks before ending', async () => {
-  const setView = vi.fn();
-  mocks.playback.actions.jam.mockResolvedValue({ ok: false, error: 'offline' });
-  const { result, rerender } = renderHook(() => useGuestCode({ panel: 'none' }, setView));
-  await act(async () => result.current!.start());
-  expect(mocks.report).toHaveBeenCalledWith({ message: 'Can’t do that while offline.' });
-  expect(setView).not.toHaveBeenCalled();
+it('explains a refused start', async () => {
+  mocks.playback.actions.jam.mockResolvedValue({ ok: false, error: 'timeout' });
+  render(wrap(<ListenTogetherScreen />));
+  press('Start listening together');
+  expect(await screen.findByText('The server didn’t answer. Try again.')).toBeTruthy();
+});
 
+it('asks before ending, then closes', async () => {
+  mocks.jamLink.mockResolvedValue({ url });
   mocks.playback.jam = session;
-  mocks.playback.actions.jam.mockClear();
-  rerender();
-  result.current!.end();
+  render(wrap(<ListenTogetherScreen />));
+  press('End session');
   expect(mocks.playback.actions.jam).not.toHaveBeenCalled();
   await act(async () => mocks.alert.mock.calls[0]![2].find(button => button.text === 'End session')!.onPress!());
   expect(mocks.playback.actions.jam).toHaveBeenCalledWith({ action: 'end' });
+  expect(mocks.back).toHaveBeenCalledOnce();
 });
 
-it('is not offered where a session can’t run', () => {
-  mocks.playback.canJam = false;
-  expect(renderHook(() => useGuestCode({ panel: 'none' }, vi.fn())).result.current).toBeNull();
-  Object.assign(mocks.playback, { canJam: true, detached: true, jam: session });
-  expect(renderHook(() => useGuestCode({ panel: 'none', code: true }, vi.fn())).result.current).toBeNull();
+it('can’t start while this Apple TV plays separately', () => {
+  mocks.playback.detached = true;
+  render(wrap(<ListenTogetherScreen />));
+  expect(screen.getByRole('button', { name: 'Start listening together' })).toHaveProperty('disabled', true);
+  expect(screen.getByText('This device plays separately. Rejoin your other devices first.')).toBeTruthy();
 });

@@ -12,6 +12,7 @@ type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLim
   | 'backdropStyle'
   | 'visualizer'
   | 'tvNowPlayingView'
+  | 'tvGuestCode'
   | 'tvIdleReturn'
   | 'audioFormatsCache'
   | 'audioFormatsDownloads';

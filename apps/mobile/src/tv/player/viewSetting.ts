@@ -21,7 +21,6 @@ export function readView(value: unknown): PlayerView {
   return {
     panel: panel === 'queue' ? 'queue' : panel === 'lyrics' || panel === 'both' ? 'lyrics' : 'none',
     artwork: artwork === 'center' || artwork === 'hidden' || artwork === 'compact' ? artwork : undefined,
-    ...'code' in value && value.code === true && { code: true },
   };
 }
 

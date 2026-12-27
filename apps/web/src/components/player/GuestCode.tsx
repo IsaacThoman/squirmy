@@ -1,22 +1,8 @@
 import { guestCodeColors, guestCodeShape } from '@squirmy/client-core/guest-code'
 import type { Artwork } from '@squirmy/contracts'
-import { QrCode } from 'lucide-react'
 import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
-import { IconButton } from '@/components/ui/icon-button'
 import { useJamLink } from './listen-together'
-import type { useGuestCode } from './use-guest-code'
-
-/** Full screen's button for the code in its corner. Without a session to join, it starts one. */
-export function GuestCodeButton({ code }: { code: ReturnType<typeof useGuestCode> }) {
-  if (!code.available) return null
-  const label = !code.hosting ? 'Listen together' : code.jam ? 'Hide guest QR code' : 'Show guest QR code'
-  return (
-    <IconButton label={label} pressed={Boolean(code.jam)} onClick={code.toggle} className="text-foreground pointer-coarse:size-11">
-      <QrCode />
-    </IconButton>
-  )
-}
 
 /**
  * The code guests scan from across the room, set as a small cover: the big cover's corner and

@@ -20,7 +20,7 @@ import { Menu } from '../Menu';
 import { useTrackMenu } from '../menus';
 import { Ambience } from './Ambience';
 import { QueuePane } from './QueuePane';
-import { GuestCode, guestCodeTop, guestCodeWidth } from './GuestCode';
+import { GuestCode, guestCodeHeight, guestCodeSize } from './GuestCode';
 import { ink } from './ink';
 import { Controls } from './Controls';
 import { Lyrics } from './Lyrics';
@@ -45,20 +45,19 @@ const compactTop = 806 - compactSize;
 const compactIdleTop = 1080 - 60 - compactSize;
 const coverMiddle = coverTop + coverSize / 2;
 const paneWidth = 830;
-const queueTop = 88;
-const queueHeight = 702;
 const columnCenter = tv.gutter + paneWidth / 2;
 
 function Playing() {
   const focused = useIsFocused();
-  const { session, track, actions, output, remote, detached, signal } = usePlaybackState();
+  const { session, track, actions, output, remote, detached, signal, jam, canJam } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
   const display = useNowPlayingView();
   const { view, setView, backdrop, mode, presetId, autoCycle, cycleSeconds } = display;
   const visual = backdrop && !!nativeVisualizer();
   const { panel, artwork, lyrics, queue } = displayView(view, visual);
-  const guests = useGuestCode(view, setView);
-  const code = guests?.code;
+  const canHost = canJam && !detached;
+  const [showCode] = useGuestCode(jam);
+  const codeId = showCode && canHost ? jam?.id : undefined;
   const centered = artwork === 'center';
   const compact = artwork === 'compact';
   const sidebar = useSidebarChrome();
@@ -103,13 +102,16 @@ function Playing() {
   const split = centered && panel !== 'none';
   const showCaption = compact || (!centered && panel === 'none');
   const lyricTop = idle ? 0 : 104;
-  const albumLeft = (split ? columnCenter : 960) - coverSize / 2;
+  // Beside a panel the cover stands on the code's side, so it makes room there.
+  const albumLeft = split && codeId ? tv.gutter + guestCodeSize + 60 : (split ? columnCenter : 960) - coverSize / 2;
   const albumOffset = useArtworkOffset(albumLeft, centered && !shift.reduceMotion);
   const captionTop = compact && idle ? compactIdleTop : compactTop;
   const captionOffset = useArtworkOffset(captionTop, compact && !shift.reduceMotion);
-  // A panel in the right column ends above the guests' code; one in the middle clears its side.
-  const columnBottom = code === undefined ? 1080 : guestCodeTop - 24;
-  const lyricBottom = Math.min(compact ? captionTop - 12 : idle ? 1080 : 782, centered ? columnBottom : 1080);
+  // The code sits in the corner. The controls send it up beside the cover, or above the small caption.
+  const captionShown = showCaption && (compact || !visual || !idle);
+  const codeTop = captionShown ? captionTop - 32 - guestCodeHeight : idle ? 1080 - 60 - guestCodeHeight : coverTop + coverSize - guestCodeSize;
+  const codeOffset = useArtworkOffset(codeTop, codeId !== undefined && !shift.reduceMotion);
+  const lyricBottom = compact ? captionTop - 12 : idle ? 1080 : 782;
   const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
   return <View style={styles.screen}>
     {visible && visual
@@ -140,19 +142,19 @@ function Playing() {
         {lyrics && <View style={[styles.lyrics, { top: lyricTop }, centered ? styles.right : styles.soloLyrics]}>
           <Lyrics track={track} live={visible} idle={idle} controls={controls} awake={awake} onExitToControls={exitLyrics} height={lyricBottom - lyricTop} middle={lyricCenter - lyricTop} />
         </View>}
-        {queue && <View style={[styles.queue, centered || compact ? [styles.right, { height: Math.min(queueHeight, columnBottom - queueTop) }] : styles.soloQueue]}>
+        {queue && <View style={[styles.queue, centered || compact ? styles.right : styles.soloQueue]}>
           <QueuePane awake={awake} idle={chrome !== 'shown'} live={visible} />
         </View>}
       </View>
-      {code !== undefined && <GuestCode key={code} id={code} artwork={track?.album?.artwork} />}
+      {codeId && <GuestCode key={codeId} id={codeId} artwork={track?.album?.artwork} top={codeTop} offset={codeOffset} />}
     </Animated.View>
     {milkdrop && <PresetCaption key={presetId} id={presetId} reduceMotion={shift.reduceMotion} />}
     <SidebarPill fixed hidden={chrome !== 'shown'} />
-    <View style={[styles.controls, code !== undefined && styles.controlsBesideCode]}>
+    <View style={styles.controls}>
       <Animated.View style={[styles.buttons, { opacity: controls }]}>
         <Controls track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay}
           heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} live={visible}
-          artwork={artwork} visualizer={display} guests={guests} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
+          artwork={artwork} visualizer={display} hosting={canHost ? Boolean(jam) : undefined} queue={queue} lyrics={lyrics} outputIcon={output.icon} elsewhere={elsewhere || detached}
           onPanel={pressed => setView(togglePanel(view, pressed))}
           onArtwork={art => setView({ ...view, artwork: art })} />
       </Animated.View>
@@ -301,12 +303,11 @@ const styles = StyleSheet.create({
   smallTitle: { fontSize: 34 },
   smallArtist: { fontSize: 26 },
   lyrics: { position: 'absolute', width: paneWidth },
-  queue: { position: 'absolute', width: paneWidth, top: queueTop, height: queueHeight },
+  queue: { position: 'absolute', width: paneWidth, top: 88, height: 702 },
   right: { right: tv.gutter },
   soloLyrics: { left: 400, width: 1120 },
   soloQueue: { left: (1920 - paneWidth) / 2 },
   controls: { position: 'absolute', left: 0, right: 0, top: 806, height: 236, justifyContent: 'center' },
-  controlsBesideCode: { right: guestCodeWidth + 60 - tv.gutter },
   buttons: { ...StyleSheet.absoluteFill },
   statusLine: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   statusText: { ...type.callout, flexShrink: 1, fontSize: 27, color: ink.muted, textAlign: 'center' },

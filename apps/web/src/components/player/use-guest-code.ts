@@ -1,34 +1,43 @@
-import { useState } from 'react'
-import { useMediaQuery } from '@/lib/use-media-query'
-import type { Player } from '@/player/player-context'
-import { jamError } from './listen-together'
-import { useVisualizerPreference } from './use-visualizer-preference'
+import type { JamInfo } from '@squirmy/contracts'
+import { useSyncExternalStore } from 'react'
+
+const KEY = 'squirmy.guestCode'
+const listeners = new Set<() => void>()
+// Still works in a private window that refuses storage.
+let unsaved: string | null = null
+
+function read() {
+  try {
+    return localStorage.getItem(KEY)
+  } catch {
+    return unsaved
+  }
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  window.addEventListener('storage', listener)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener('storage', listener)
+  }
+}
 
 /**
- * The guests' QR code in the corner of full screen. This browser remembers the choice, so the
- * screen in the living room shows the next session's code too. `jam` is the session whose code is up.
+ * Whether this browser keeps the session's QR code in the corner of full screen. The host turns
+ * it on for one session at a time. The start time names the session, as a new link changes its id.
  */
-export function useGuestCode({ state, controls }: Player, tv: boolean) {
-  const [wanted, setWanted] = useVisualizerPreference('guestCode')
-  // The code stands beside the controls, where a portrait screen has no room.
-  const fits = useMediaQuery('(orientation: landscape)') && tv
-  const [starting, setStarting] = useState(false)
-  const available = fits && Boolean(state.canJam) && !state.detached
-  const hosting = Boolean(state.jam)
-  const start = async () => {
-    if (starting) return
-    setStarting(true)
-    const result = await controls.jam({ action: 'start' })
-    setStarting(false)
-    if (result.ok) setWanted('on')
-    else controls.tell({ message: jamError(result), tone: 'error' })
+export function useGuestCode(jam: JamInfo | undefined) {
+  const shownFor = useSyncExternalStore(subscribe, read, () => null)
+  const setShown = (shown: boolean) => {
+    unsaved = shown && jam ? String(jam.startedAt) : null
+    try {
+      if (unsaved === null) localStorage.removeItem(KEY)
+      else localStorage.setItem(KEY, unsaved)
+    } catch {
+      // Kept in memory above.
+    }
+    for (const listener of listeners) listener()
   }
-  return {
-    available, hosting,
-    jam: available && wanted ? state.jam : undefined,
-    toggle: () => {
-      if (hosting) setWanted(wanted ? null : 'on')
-      else void start()
-    },
-  }
+  return [jam !== undefined && shownFor === String(jam.startedAt), setShown] as const
 }

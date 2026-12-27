@@ -13,7 +13,6 @@ import { useMediaQuery } from '@/lib/use-media-query'
 type PreferenceSetting =
   | 'backdrop'
   | 'artwork'
-  | 'guestCode'
   | 'mode'
   | 'milkdrop.preset'
   | 'milkdrop.autoCycle'
@@ -23,7 +22,7 @@ type PreferenceSetting =
   | 'milkdrop.liked'
 
 /** A display choice belongs to this browser, even when it is controlling another player. */
-export function useVisualizerPreference(setting: PreferenceSetting) {
+function useVisualizerPreference(setting: PreferenceSetting) {
   const key = 'squirmy.visualizer.' + setting
   const [value, setValue] = useState(() => {
     try {

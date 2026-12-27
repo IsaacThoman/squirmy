@@ -40,8 +40,6 @@ it('checks stored artwork and pane choices independently', () => {
   expect(readView({ panel: 'both', artwork: 'compact' })).toEqual({ panel: 'lyrics', artwork: 'compact' });
   expect(readView({ panel: 'grid', artwork: 'hidden' })).toEqual({ panel: 'none', artwork: 'hidden' });
   expect(readView({ panel: 'queue', artwork: 3 })).toEqual({ panel: 'queue', artwork: undefined });
-  expect(readView({ panel: 'none', code: true }).code).toBe(true);
-  expect(readView({ panel: 'none', code: 'yes' }).code).toBeUndefined();
 });
 
 it('migrates an old Liquid view only once, so turning it off survives the next visit', () => {
