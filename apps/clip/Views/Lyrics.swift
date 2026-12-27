@@ -111,6 +111,7 @@ struct JamLyrics: View {
   let entry: QueueEntry
   let running: Bool
   let shown: Bool
+  let visible: Bool
   let docked: Bool
   @Binding var options: JamLyricOptions
   let interaction: Int
@@ -130,13 +131,17 @@ struct JamLyrics: View {
                       interaction: interaction, hidingControls: $hidingControls, expanded: expanded,
                       coverMiddle: coverMiddle, windowHeight: windowHeight)
           .overlay(alignment: .topTrailing) {
-            if docked && !options.available.isEmpty {
+            if docked && visible && !options.available.isEmpty {
               JamLyricMenu(options: $options)
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .circle)
                 .padding(.trailing, 24)
             }
           }
+      } else if !visible {
+        // Prepare real lines in advance, but keep the native spinner, empty
+        // state and retry button out of the queue's accessibility tree.
+        Color.clear
       } else if current, let failure = source.failure {
         let server = failure as? JamFailure
         let missing = server?.code == "track_not_found"
@@ -409,6 +414,7 @@ private struct JamLyricLines: View {
         .padding(.bottom, 20 + max(windowHeight * 0.6, middle == nil ? 0 : area.size.height))
         .background(JamLyricViewport(ride: ride))
       }
+      .accessibilityHidden(!shown)
       .scrollPosition($position)
       .onChange(of: goal) {
         guard let goal else { return }

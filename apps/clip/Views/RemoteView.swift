@@ -135,22 +135,6 @@ struct RemoteEmpty<Actions: View>: View {
 
 private enum RemoteTab: String { case home, library, search }
 
-private extension JamPage {
-  /// Mirror useBrowseBackLabel. Two copies of an album can have different
-  /// origins, even within the same tab.
-  var backTitle: String {
-    switch self {
-    case .album: "Album"
-    case .artist: "Artist"
-    case .liked, .playlist: "Playlist"
-    case .mix, .similar: "Songs"
-    case .genre: "Genre"
-    case .releases: "Releases"
-    case .collectionAlbums: "On this server"
-    }
-  }
-}
-
 struct JamHideAccessory: PreferenceKey {
   static let defaultValue = false
   static func reduce(value: inout Bool, nextValue: () -> Bool) {
@@ -296,6 +280,7 @@ private struct JamShell: View {
           switch page {
           case .album(let id): JamAlbum(id: id, preview: route.preview)
           case .artist(let id): JamArtist(id: id, preview: route.preview)
+          case .artistSongs(let list): ArtistSongs(list: list)
           case .liked: JamLikedSongs()
           case .playlist(let id): JamPlaylistPage(id: id, preview: route.preview)
           case .mix(let id): JamMixPage(origin: .saved(id), preview: route.preview)

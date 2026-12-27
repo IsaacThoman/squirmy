@@ -147,6 +147,12 @@ final class ListCollectionView: UICollectionView {
 final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, PinnedListLayoutSource,
   ListCellDelegate, ListHeaderDelegate, ListSlotOwner {
   #if SQUIRMY_GUEST_UI
+  // On iPad the system can retarget a tap on the floating Back button
+  // to the artist image beneath it. Keep that spot out of the scroll view.
+  var backButtonFrame: CGRect = .null
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    !backButtonFrame.contains(point) && super.point(inside: point, with: event)
+  }
   var nativeScrollView: UIScrollView { collectionView }
   var onAction: ([String: Any]) -> Void = { _ in }
   var onMove: ([String: Any]) -> Void = { _ in }

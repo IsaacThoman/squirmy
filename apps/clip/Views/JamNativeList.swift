@@ -214,6 +214,8 @@ struct JamNativeList: View {
           }
         }
       }
+      list.backButtonFrame = next.pinned || next.fitsContent ? .null
+        : next.layout?.backButtonFrame(rightToLeft: environment.layoutDirection == .rightToLeft) ?? .null
       list.layoutMode = next.pinned ? "pinned" : "list"
       if list.fitsContent != next.fitsContent {
         list.scrollEnabled = !next.fitsContent
