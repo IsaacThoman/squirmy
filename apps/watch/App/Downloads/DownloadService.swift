@@ -47,7 +47,7 @@ final class DownloadService {
   @ObservationIgnored private var tracks: TrackStore?
   @ObservationIgnored private let settings: WatchSettings
   @ObservationIgnored private let network: NetworkMonitor
-  @ObservationIgnored private var transfers: [String: Transfer] = [:]
+  @ObservationIgnored private var transfers: [String: DownloadManifest.Transfer] = [:]
   @ObservationIgnored private var resolving: [String: UUID] = [:]
   @ObservationIgnored private var revisions = DownloadRevisions()
   /// Requested collections whose song lists are being read, and when a failed read is due again.
@@ -90,21 +90,6 @@ final class DownloadService {
 
   static let sessionIdentifier = "com.isaacthoman.squirmy.watch.downloads"
   private let concurrent = 2
-
-  /// A song being fetched: what the server said of it, for the saved file.
-  private struct Transfer: Codable, Sendable {
-    var ref: TrackRef
-    var descriptor: PlaybackDescriptor
-    var taskId: Int
-    /// Fresh URLs asked for after expired ones, so an always-refused URL does not loop.
-    var renewals: Int
-    var allowsCellular: Bool?
-  }
-
-  private struct Manifest: Codable, Sendable {
-    var index: OfflineIndex
-    var transfers: [String: Transfer]
-  }
 
   init(settings: WatchSettings, network: NetworkMonitor) {
     self.settings = settings
@@ -161,7 +146,7 @@ final class DownloadService {
 
   private func loadIndex(folder: URL, coverFolder: URL, revision: UInt64) async throws {
     guard revisions.account == revision else { return }
-    let restored = try await disk { try Self.restore(from: folder) }.value
+    let restored = try await disk { try DownloadManifest.restore(from: folder, unlink: Self.unlink) }.value
     await artworkSetup?.value
     let coverBytes = try await ArtworkLoader.shared.keptSize(in: coverFolder)
     try Task.checkCancellation()
@@ -759,7 +744,7 @@ final class DownloadService {
     let task = session.downloadTask(with: request)
     task.taskDescription = ref.key
     if let bytes = descriptor.bytes { task.countOfBytesClientExpectsToReceive = Int64(bytes) }
-    transfers[ref.key] = Transfer(ref: ref, descriptor: descriptor, taskId: task.taskIdentifier, renewals: renewals, allowsCellular: settings.downloadOnCellular)
+    transfers[ref.key] = DownloadManifest.Transfer(ref: ref, descriptor: descriptor, taskId: task.taskIdentifier, renewals: renewals, allowsCellular: settings.downloadOnCellular)
     index.started(ref, expected: descriptor.bytes.map(Int64.init))
     // This is a suspended task. A failed commit must never let it start without a binding.
     guard let commit = writeManifest() else { task.cancel(); return }
@@ -836,7 +821,7 @@ final class DownloadService {
     return ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError
   }
 
-  private func failed(_ transfer: Transfer, status: Int?, error: Error?) {
+  private func failed(_ transfer: DownloadManifest.Transfer, status: Int?, error: Error?) {
     if let error, Self.outOfSpace(error) { return waitForSpace(transfer.ref, bytes: Int64(transfer.descriptor.bytes ?? 0)) }
     // An expired or refused signed URL: ask for a fresh one, a few times.
     if let status, [401, 403, 404, 410].contains(status), transfer.renewals < 2, let cache {
@@ -948,47 +933,6 @@ final class DownloadService {
     _ = disk { for url in urls { Self.unlink(url) } }
   }
 
-  private nonisolated static func restore(from folder: URL) throws -> (manifest: Manifest, trackIdsByName: [String: String]) {
-    func read<T: Decodable>(_ name: String, ifCorrupt empty: T) throws -> T? {
-      let url = folder.appendingPathComponent(name)
-      do { return try JSONDecoder().decode(T.self, from: Data(contentsOf: url)) }
-      catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return nil }
-      catch is DecodingError {
-        let stem = url.deletingPathExtension()
-        var backup = stem.appendingPathExtension("corrupt.json")
-        if FileManager.default.fileExists(atPath: backup.path) {
-          backup = stem.appendingPathExtension("corrupt-\(UUID().uuidString).json")
-        }
-        try FileManager.default.moveItem(at: url, to: backup)
-        downloadLog.error("Saved malformed download metadata as \(backup.lastPathComponent, privacy: .public)")
-        return empty
-      }
-    }
-    var manifest: Manifest
-    if let saved = try read("manifest.json", ifCorrupt: Manifest(index: .init(), transfers: [:])) {
-      manifest = saved
-      // The migrated manifest is readable. Retire the legacy files once at launch.
-      unlink(folder.appendingPathComponent("index.json"))
-      unlink(folder.appendingPathComponent("transfers.json"))
-    } else {
-      manifest = try Manifest(index: read("index.json", ifCorrupt: OfflineIndex()) ?? .init(),
-                              transfers: read("transfers.json", ifCorrupt: [String: Transfer]()) ?? [:])
-    }
-    func contents(_ directory: String) throws -> [URL] {
-      do {
-        return try FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent(directory), includingPropertiesForKeys: [.fileSizeKey])
-      } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return [] }
-    }
-    let songs = try contents("files")
-    manifest.index.requeueMissingFiles(present: Set(songs.map(\.lastPathComponent)))
-    let names = Dictionary(manifest.index.files.values.map { ($0.fileName, $0.ref.trackId) }, uniquingKeysWith: { first, _ in first })
-    for file in songs where names[file.lastPathComponent] == nil { unlink(file) }
-    manifest.index.requeueAll()
-    manifest.transfers = manifest.transfers.filter { manifest.index.pending[$0.key] != nil }
-    for transfer in manifest.transfers.values { manifest.index.started(transfer.ref, expected: transfer.descriptor.bytes.map(Int64.init)) }
-    return (manifest, names)
-  }
-
   private func changed(immediate: Bool = false) {
     if immediate { writeManifest() } else { save() }
     onChange?()
@@ -1006,7 +950,7 @@ final class DownloadService {
   private func writeManifest() -> Task<Void, Error>? {
     guard restoreTask == nil, let folder = accountFolder else { return nil }
     saveTask?.cancel()
-    let snapshot = Manifest(index: index, transfers: transfers)
+    let snapshot = DownloadManifest(index: index, transfers: transfers)
     let generation = revisions.account
     latestWrite &+= 1
     let write = latestWrite

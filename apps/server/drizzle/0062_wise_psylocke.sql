@@ -41,7 +41,16 @@ DO $$ BEGIN
 		SELECT 1 FROM information_schema.columns
 		WHERE table_schema = 'public' AND table_name = 'playlists' AND column_name = 'rules'
 	) THEN
-		DELETE FROM "playlists" WHERE "rules" IS NOT NULL;
+		-- Keep playlist IDs and dependent rows. The old rules were evaluated on
+		-- demand and cannot be reconstructed from stored playlist items.
+		IF EXISTS (SELECT 1 FROM "playlists" WHERE "rules" IS NOT NULL) THEN
+			CREATE TABLE "legacy_smart_playlist_rules" (
+				"playlist_id" uuid PRIMARY KEY REFERENCES "playlists"("id") ON DELETE CASCADE,
+				"rules" jsonb NOT NULL
+			);
+			INSERT INTO "legacy_smart_playlist_rules" ("playlist_id", "rules")
+				SELECT "id", "rules" FROM "playlists" WHERE "rules" IS NOT NULL;
+		END IF;
 		ALTER TABLE "playlists" DROP COLUMN "rules";
 	END IF;
 END $$;

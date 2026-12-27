@@ -1,9 +1,11 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { extractArchive, inspectArchive, type ArchiveLimits } from './archive.js'
 import { checkRelativePath, fileKind } from './paths.js'
+import { TooLargeError, writeLimited } from './staging.js'
 import { writeZip } from '../../test/zip.js'
 
 const limits: ArchiveLimits = { maxEntries: 100, maxEntryBytes: 1024 * 1024, maxTotalBytes: 4 * 1024 * 1024 }
@@ -56,6 +58,24 @@ describe('zip archives', () => {
     expect(result).toEqual({ ok: true, extracted: 2, duplicates: 0 })
     expect(await tree(path.join(dir, 'out-album'))).toEqual(['01 One.flac', 'cover.jpg'])
     expect(await readFile(path.join(dir, 'out-album/01 One.flac'), 'utf8')).toBe('one')
+  })
+
+  it('keeps the first file when another zip entry claims the same path', async () => {
+    const archive = await zip('duplicate.zip', [
+      { name: 'Album/song.flac', data: Buffer.from('first') },
+      { name: 'Album/song.flac', data: Buffer.from('second') },
+    ])
+    const plan = await inspectArchive(archive, limits)
+    if (!plan.ok) throw new Error(plan.reason)
+    const destination = path.join(dir, 'out-duplicate')
+    expect(await extractArchive(archive, plan, destination)).toEqual({ ok: true, extracted: 1, duplicates: 1 })
+    expect(await readFile(path.join(destination, 'song.flac'), 'utf8')).toBe('first')
+  })
+
+  it('removes a partial output when the input exceeds its limit', async () => {
+    const target = path.join(dir, 'partial.flac')
+    await expect(writeLimited(Readable.from([Buffer.from('too much')]), target, 1)).rejects.toBeInstanceOf(TooLargeError)
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('names loose entries after the archive', async () => {
