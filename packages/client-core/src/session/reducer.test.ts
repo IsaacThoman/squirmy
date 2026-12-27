@@ -1582,3 +1582,53 @@ describe('applyUndo(clearQueue)', () => {
     expect(applyUndo(allHeld, step, 2600, 'undo-2')).toBe('nothing_to_undo')
   })
 })
+
+describe('setShuffle(false) O(N) order restoration', () => {
+  it('restores original playOrder with unranked entries, unplayable history, and fromManual states', () => {
+    let session = run(createInitialSession(), {
+      type: 'playTracks',
+      tracks: seeds(...Array.from({ length: 10 }, (_, i) => i + 1)),
+      seed: 123,
+      shuffle: true,
+    })
+    const originalOrder = [...session.playOrder]
+    // Advance a few tracks so playedInCycle holds ranked entries, plus inject an unranked entry and a failed entry.
+    session = run(session, { type: 'next' })
+    session = run(session, { type: 'next' })
+    const failedEntry = { ...session.playedInCycle[0]!, state: 'failed' as const }
+    const unrankedBehind = { id: 'unranked.behind', trackId: track(99), albumId: null, durationMs: 1000, state: 'ready' as const }
+    const unrankedQueue = { id: 'unranked.queue', trackId: track(98), albumId: null, durationMs: 1000, state: 'ready' as const }
+    const augmented: Session = {
+      ...session,
+      playedInCycle: [unrankedBehind, failedEntry, ...session.playedInCycle.slice(1)],
+      queue: [...session.queue, unrankedQueue],
+    }
+
+    const unshuffled = run(augmented, { type: 'setShuffle', value: false, seed: 1 })
+    expect(unshuffled.shuffle).toBe(false)
+    expect(unshuffled.playOrder).toEqual([])
+    // Unranked/failed entries from playedInCycle stay at the front of playedInCycle.
+    expect(unshuffled.playedInCycle[0]).toBe(unrankedBehind)
+    expect(unshuffled.playedInCycle[1]).toBe(failedEntry)
+    // Unranked queue entry stays at the tail of queue.
+    expect(unshuffled.queue.at(-1)).toBe(unrankedQueue)
+    // All ranked entries across playedInCycle + current + queue follow original playOrder.
+    const currentIndex = originalOrder.indexOf(augmented.current!.id)
+    const rankedBefore = unshuffled.playedInCycle.slice(2)
+    for (let i = 1; i < rankedBefore.length; i += 1) {
+      expect(originalOrder.indexOf(rankedBefore[i - 1]!.id)).toBeLessThan(originalOrder.indexOf(rankedBefore[i]!.id))
+    }
+    for (const entry of rankedBefore) expect(originalOrder.indexOf(entry.id)).toBeLessThan(currentIndex)
+    // Total count of ranked entries before + current + after matches all playable ranked entries.
+    expect(rankedBefore.length + 1 + (unshuffled.queue.length - 1)).toBe(9)
+
+    // When current is fromManual, only queue is sorted back to playOrder.
+    const fromManual: Session = { ...augmented, fromManual: true }
+    const unshuffledManual = run(fromManual, { type: 'setShuffle', value: false, seed: 1 })
+    expect(unshuffledManual.queue.at(-1)).toBe(unrankedQueue)
+    const rankedQueue = unshuffledManual.queue.slice(0, -1)
+    for (let i = 1; i < rankedQueue.length; i += 1) {
+      expect(originalOrder.indexOf(rankedQueue[i - 1]!.id)).toBeLessThan(originalOrder.indexOf(rankedQueue[i]!.id))
+    }
+  })
+})

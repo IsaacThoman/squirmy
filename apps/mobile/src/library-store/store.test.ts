@@ -420,4 +420,42 @@ describe('LibraryStore', () => {
     ]);
     store.stop();
   });
+
+  it('skips dropUnlisted and full scans on pure play-order and heart deltas, and recovers after interrupted hydration', async () => {
+    const missingTrack = track('t8', null);
+    const { api } = fakeApi([firstPage, secondPage], [
+      changes({ seq: '10' }),
+      // 1-play delta: reorders played without dropping any entity.
+      changes({ seq: '11', library: { hash: 'h-played', order: { played: [id('pl1'), id('al1'), LIKED_SONGS_ID] } } }),
+      // 1-heart delta: library is null, new like comes with its track.
+      changes({ seq: '12', tracks: [one], likes: [{ id: one.id, key: syncTrackKey(one), likedAt: '2026-12-01T00:00:00.000Z' }] }),
+      // Playlist updated with an unhydrated track; first api.tracks call fails, next pull recovers via full check.
+      changes({ seq: '13', playlists: [playlist('pl1', [two, missingTrack])] }),
+      changes({ seq: '13' }),
+    ]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+
+    const dropSpy = vi.spyOn(store.index, 'dropUnlisted');
+    const missingRowsSpy = vi.spyOn(store.index, 'missingRows');
+
+    // Play reorder: zero rows dropped -> dropUnlisted skipped.
+    await store.pull();
+    expect(dropSpy).not.toHaveBeenCalled();
+
+    // Heart delta: library === null -> missingRows and dropUnlisted both skipped.
+    missingRowsSpy.mockClear();
+    await store.pull();
+    expect(missingRowsSpy).not.toHaveBeenCalled();
+    expect(dropSpy).not.toHaveBeenCalled();
+
+    // Interrupted track hydration retries and recovers the missing track on the next pull.
+    vi.mocked(api.tracks).mockRejectedValueOnce(new Error('network blip'));
+    await store.pull();
+    expect(store.index.playlist(id('pl1'))).toBeUndefined();
+    await store.pull();
+    expect(store.index.playlist(id('pl1'))?.items.map(item => item.track.id)).toEqual([two.id, missingTrack.id]);
+    store.stop();
+  });
 });

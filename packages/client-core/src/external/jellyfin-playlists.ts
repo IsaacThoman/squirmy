@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { CreatePlaylistRequest, PageQuery, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts'
 import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { collectionArt } from './helpers.js'
+import { localId } from './identity.js'
 import { itemResult, jellyfinItem, ticksMs, type JellyfinClient, type JellyfinItem } from './jellyfin-client.js'
 
 const created = z.object({ Id: z.string() })
@@ -51,22 +52,32 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return { result: summary(item), ids: data?.ItemIds }
   }
 
-  const playlist = async (playlistId: string): Promise<PlaylistDetail> => {
+  async function readPlaylist(playlistId: string): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
     const [{ result }, data] = await Promise.all([
       metadata(playlistId),
       request(path(playlistId) + '/Items', itemResult, { query: { userId, fields: 'DateCreated,PlayAccess,ProviderIds', enableUserData: true } }),
     ])
     // On Jellyfin 12 the PlaylistItemId can be the song ID, including for duplicates.
+    // Compute ephemeral entry IDs locally without persisting them to account storage;
+    // Emby's move/delete endpoints resolve slot IDs from the in-memory map for this read.
     const occurrences = new Map<string, number>()
+    const slots = new Map<string, string>()
     const items = data.Items.map(row => {
       const key = row.PlaylistItemId || (emby ? '' : row.Id)
       const count = occurrences.get(key) ?? 0
       occurrences.set(key, count + 1)
-      return { itemId: id('playlist-entry', JSON.stringify([playlistId, key, count])), track: client.track(row), addedAt: row.DateCreated ?? result.updatedAt }
+      const itemId = localId(localUserId, 'playlist-entry', JSON.stringify([playlistId, key, count]))
+      if (emby && key && count === 0) slots.set(itemId, key)
+      return { itemId, track: client.track(row), addedAt: row.DateCreated ?? result.updatedAt }
     })
     const artworks = result.artworks.length ? result.artworks : collectionArt(items)
-    return { ...result, items, artworks, trackCount: items.length, durationMs: items.reduce((sum, i) => sum + i.track.durationMs, 0) }
+    const detail: PlaylistDetail = {
+      ...result, items, artworks, trackCount: items.length, durationMs: items.reduce((sum, i) => sum + i.track.durationMs, 0),
+    }
+    return { detail, slots }
   }
+
+  const playlist = async (playlistId: string): Promise<PlaylistDetail> => (await readPlaylist(playlistId)).detail
 
   function requireAccess(result: PlaylistSummary, ownerOnly = false) {
     if (result.ownerId !== localUserId && (ownerOnly || !result.collaboratorRole)) {
@@ -77,15 +88,15 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   // UpdatePlaylist accepts the ordered IDs. Avoid MoveItem or RemoveItem, which cannot
   // select a specific duplicate on servers that identify entries by song. Refuse to
   // overwrite hidden or concurrently changed rows.
-  async function changeOrder(current: PlaylistDetail, items: PlaylistDetail['items'], moved?: string) {
+  async function changeOrder(current: PlaylistDetail, items: PlaylistDetail['items'], slots: Map<string, string>, moved?: string) {
     requireAccess(current)
     if (emby) {
       // Emby gives duplicate songs distinct playlist entry IDs. Its move and
       // delete endpoints take those IDs, never the ID of the song itself.
       const entry = (itemId: string) => {
-        const [list, key, occurrence] = JSON.parse(remote(itemId))
-        if (list !== current.id || !key || occurrence !== 0) throw stale()
-        return key as string
+        const key = slots.get(itemId)
+        if (!key) throw stale()
+        return key
       }
       const url = path(current.id) + '/Items'
       if (moved) {
@@ -144,12 +155,12 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   }
 
   async function removePlaylistItems(playlistId: string, itemIds: string[]) {
-    const current = await playlist(playlistId)
+    const { detail: current, slots } = await readPlaylist(playlistId)
     if (!itemIds.length) return current
     const selected = new Set(itemIds)
     const items = current.items.filter(i => !selected.has(i.itemId))
     if (current.items.length - items.length !== selected.size) throw stale()
-    return changeOrder(current, items)
+    return changeOrder(current, items, slots)
   }
 
   const operations: Partial<ApiClient['userdata']> = {
@@ -173,7 +184,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
       return playlist(playlistId)
     },
     async movePlaylistItem(playlistId, { itemId, toIndex, anchor }) {
-      const current = await playlist(playlistId)
+      const { detail: current, slots } = await readPlaylist(playlistId)
       const item = current.items.find(i => i.itemId === itemId)
       if (!item) throw stale()
       const items = current.items.filter(i => i.itemId !== itemId)
@@ -184,15 +195,15 @@ export function jellyfinPlaylists(client: JellyfinClient) {
         index = at + Number(anchor.side === 'after')
       }
       items.splice(index, 0, item)
-      return changeOrder(current, items, itemId)
+      return changeOrder(current, items, slots, itemId)
     },
     removePlaylistItem: (playlistId, itemId) => removePlaylistItems(playlistId, [itemId]),
     async dedupePlaylist(playlistId) {
-      const current = await playlist(playlistId)
+      const { detail: current, slots } = await readPlaylist(playlistId)
       const seen = new Set<string>()
       const items = current.items.filter(({ track }) => !seen.has(track.id) && seen.add(track.id))
       const removed = current.items.length - items.length
-      return { removed, playlist: removed ? await changeOrder(current, items) : current }
+      return { removed, playlist: removed ? await changeOrder(current, items, slots) : current }
     },
   }
   return { operations, playlists, createPlaylist, removePlaylistItems }

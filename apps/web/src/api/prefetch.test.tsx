@@ -20,6 +20,9 @@ describe('cached summaries', () => {
     client.setQueryData(queryKeys.home(), { sections: [{ kind: 'tracks', id: 'on-repeat', title: 'On repeat', tracks: [track('amber')] }] })
     expect(cachedAlbumSummary(client, track('amber').album!.id)).toBeUndefined()
     expect(cachedAlbumSummary(client, 'missing')).toBeUndefined()
+    // Admin queries are skipped even when they contain an album summary shape.
+    client.setQueryData(queryKeys.adminUsers(), { albums: [summary(album('glass-city'))] })
+    expect(cachedAlbumSummary(client, album('glass-city').id)).toBeUndefined()
   })
 })
 

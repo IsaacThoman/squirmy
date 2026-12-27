@@ -1,5 +1,6 @@
 import { ApiError } from '@squirmy/client-core';
-import { queryKeys, type HomeResponse, type TrackSummary } from '@squirmy/contracts';
+import type { HomeResponse, TrackSummary } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Linking from 'expo-linking';
 import { router, useRootNavigationState } from 'expo-router';
@@ -399,16 +400,22 @@ function Surfaces({
     if (!native.hasWidgets || state.status === 'restoring') return;
     const send = (next: DownloadActivity) => {
       const previous = activity.current;
-      if (previous !== undefined && JSON.stringify(next?.state ?? null) === JSON.stringify(previous?.state ?? null)) return;
+      if (previous !== undefined && sameActivityState(next?.state ?? null, previous?.state ?? null)) return;
       activity.current = next;
       native.setDownloadActivity(next?.state ?? null).catch(() => undefined);
     };
     if (!downloads) return send(null);
-    const update = () => send(nextDownloadActivity(activity.current ?? null, downloads.summary().collections.map(row => ({
-      id: row.id, title: row.title, download: downloads.collection(row.id),
-    }))));
+    const update = () => {
+      const summary = downloads.summary();
+      // Live Activity only activates for active downloads; skip iterating every collection when idle.
+      if (summary.pending === 0 && (!activity.current || activity.current.state.finished)) return send(null);
+      send(nextDownloadActivity(activity.current ?? null, summary.collections.map(row => ({
+        id: row.id, title: row.title, download: downloads.collection(row.id),
+      }))));
+    };
     update();
-    return downloads.subscribe(update);
+    // Live Activity shows song counts, not byte-level progress, so skip 4 Hz progress ticks.
+    return downloads.subscribeState?.(update) ?? downloads.subscribe(update);
   }, [downloads, native, state.status]);
 
   // Links from the widgets and the Live Activity, followed once the app is signed in and its
@@ -628,6 +635,15 @@ function intentDeps(
     prime: list => tracks.prime(list),
     actions,
   };
+}
+
+function sameActivityState(
+  a: NonNullable<DownloadActivity>['state'] | null,
+  b: NonNullable<DownloadActivity>['state'] | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.title === b.title && a.detail === b.detail && a.done === b.done && a.total === b.total && a.finished === b.finished;
 }
 
 /** What Siri says when a request fails. */

@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders, albums, assets, detachedSessions, devices, externalIds, likes, playbackSessions, playlistItems, playlists, releases, shares, wants } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders, albums, assets, detachedSessions, devices, externalIds, likes, mediaFiles, playbackSessions, playlistItems, playlists, releases, shares, wants } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { createFile, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -156,5 +156,45 @@ describe('search.cleanup', () => {
     await db.delete(shares).where(sql`${shares.id} = any(${`{${albumShareId},${trackShareId}}`}::uuid[])`)
     await db.delete(detachedSessions).where(eq(detachedSessions.userId, user.id))
     expect(await cleanupStubs()).toMatchObject({ recordings: 2, albums: 2 })
+  })
+
+  it('keeps stub albums referenced by media_files via either album_id or release_id', async () => {
+    const stored = await materialize('deezer', {
+      artists: [],
+      albums: [album('direct-file-album'), album('release-file-album'), album('empty-release-album')],
+      tracks: [],
+    })
+    const [directAlbumId, releaseAlbumId, emptyReleaseAlbumId] = stored.albums as [string, string, string]
+    await db.execute(sql`update albums set created_at = now() - interval '${sql.raw(String(stubMaxAgeDays + 1))} days'`)
+
+    const root = await createLibraryRoot()
+    const releaseWithFileId = newId()
+    const emptyReleaseId = newId()
+    await db.insert(releases).values([
+      { id: releaseWithFileId, albumId: releaseAlbumId, mbid: null, title: 'Local Release With File' },
+      { id: emptyReleaseId, albumId: emptyReleaseAlbumId, mbid: null, title: 'Empty Local Release' },
+    ])
+    const directFileId = newId()
+    const releaseFileId = newId()
+    await db.insert(mediaFiles).values([
+      {
+        id: directFileId, rootId: root.id, relPath: 'cleanup/direct.flac', size: 100, mtime: new Date(),
+        container: 'flac', codec: 'flac', albumId: directAlbumId, releaseId: null, recordingId: null,
+      },
+      // Link only via release_id (album_id left null) to cover the second anti-join branch.
+      {
+        id: releaseFileId, rootId: root.id, relPath: 'cleanup/release.flac', size: 100, mtime: new Date(),
+        container: 'flac', codec: 'flac', albumId: null, releaseId: releaseWithFileId, recordingId: null,
+      },
+    ])
+
+    expect(await cleanupStubs()).toMatchObject({ albums: 1 })
+    expect((await db.execute(sql`select id from albums where id = ${directAlbumId}`)).length).toBe(1)
+    expect((await db.execute(sql`select id from albums where id = ${releaseAlbumId}`)).length).toBe(1)
+    expect((await db.execute(sql`select id from albums where id = ${emptyReleaseAlbumId}`)).length).toBe(0)
+
+    await db.execute(sql`delete from media_files where id = any(${`{${directFileId},${releaseFileId}}`}::uuid[])`)
+    expect(await cleanupStubs()).toMatchObject({ albums: 2 })
+    expect((await db.execute(sql`select id from albums where id = any(${`{${directAlbumId},${releaseAlbumId}}`}::uuid[])`)).length).toBe(0)
   })
 })

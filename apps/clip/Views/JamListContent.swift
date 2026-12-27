@@ -187,7 +187,10 @@ struct JamListContent {
       var label = [item.jamTitle, detail].filter { !$0.isEmpty }.joined(separator: ", ")
       if item.pinned { label += ", Pinned" }
       let art = item.coverArt(api: source.client.artworkAPI, side: side, scale: source.displayScale)
-      specs.append(TileSpec(id: id, title: item.jamTitle, subtitle: detail, cover: art,
+      // As in native/browseList.plainTile, a circle already denotes an artist.
+      // Keep the kind for pinned items, mixed search rows and VoiceOver.
+      let plain = art.round == true && !item.pinned && detail == "Artist" && source.openedFromSearch == nil
+      specs.append(TileSpec(id: id, title: item.jamTitle, subtitle: plain ? "" : detail, cover: art,
                             dim: item.jamDim, pinned: item.pinned, menu: tile.hasMenu, zoom: true,
                             label: label, menuLabel: "More options for \(item.jamTitle)"))
     }

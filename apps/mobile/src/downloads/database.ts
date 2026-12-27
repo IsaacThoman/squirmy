@@ -114,6 +114,14 @@ async function namesOfAsync(downloads: readonly FileColumns[], collections: read
 
 const allDownloadFiles = 'SELECT file, art FROM downloads';
 const allCollectionArt = 'SELECT art FROM download_collections';
+const putDownloadPrefix = 'INSERT OR REPLACE INTO downloads (account, track_id, album_id, state, quality, file, art, bytes, added_at, done_at, data) VALUES ';
+const putDownloadPlaceholder = '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+/** Rows written per multi-row INSERT/DELETE statement (well under SQLite's parameter limit). */
+const putChunk = 100;
+const removeChunk = 200;
+/** Cap serialized JSON per SQL statement so rows with embedded lyrics stay bounded in memory. */
+const maxWriteBatchChars = 512 * 1024;
+type SqlParam = string | number | null;
 
 /**
  * The index of `account` (a server and user). Reads and writes run asynchronously off the
@@ -146,19 +154,46 @@ export function downloadIndex(account: string): DownloadIndex {
       if (!rows.length) return;
       const batch = [...rows];
       enqueueWrite(db => db.withExclusiveTransactionAsync(async txn => {
+        let params: SqlParam[] = [];
+        let count = 0;
+        let chars = 0;
+        let fullSql: string | undefined;
+        const flush = async () => {
+          if (count === 0) return;
+          const sql = count === putChunk
+            ? (fullSql ??= putDownloadPrefix + Array.from({ length: putChunk }, () => putDownloadPlaceholder).join(', '))
+            : putDownloadPrefix + Array.from({ length: count }, () => putDownloadPlaceholder).join(', ');
+          const values = params;
+          params = [];
+          count = 0;
+          chars = 0;
+          await txn.runAsync(sql, values);
+        };
         for (const row of batch) {
-          await txn.runAsync(`INSERT OR REPLACE INTO downloads (account, track_id, album_id, state, quality, file, art, bytes, added_at, done_at, data)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [account, row.trackId, row.albumId, row.state, row.quality, row.file, row.art, row.bytes, row.addedAt, row.doneAt, JSON.stringify(row)]);
+          const json = JSON.stringify(row);
+          params.push(account, row.trackId, row.albumId, row.state, row.quality, row.file, row.art, row.bytes, row.addedAt, row.doneAt, json);
+          count += 1;
+          chars += json.length;
+          if (count === putChunk || chars >= maxWriteBatchChars) await flush();
         }
+        await flush();
       }));
     },
     removeDownloads: trackIds => {
       if (!trackIds.length) return;
       const batch = [...trackIds];
       enqueueWrite(db => db.withExclusiveTransactionAsync(async txn => {
-        for (const trackId of batch) {
-          await txn.runAsync('DELETE FROM downloads WHERE account = ? AND track_id = ?', [account, trackId]);
+        let fullSql: string | undefined;
+        for (let start = 0; start < batch.length; start += removeChunk) {
+          const end = Math.min(start + removeChunk, batch.length);
+          const count = end - start;
+          const sql = count === removeChunk
+            ? (fullSql ??= `DELETE FROM downloads WHERE account = ? AND track_id IN (${Array.from({ length: removeChunk }, () => '?').join(', ')})`)
+            : `DELETE FROM downloads WHERE account = ? AND track_id IN (${Array.from({ length: count }, () => '?').join(', ')})`;
+          const params: string[] = new Array(count + 1);
+          params[0] = account;
+          for (let i = 0; i < count; i++) params[i + 1] = batch[start + i]!;
+          await txn.runAsync(sql, params);
         }
       }));
     },

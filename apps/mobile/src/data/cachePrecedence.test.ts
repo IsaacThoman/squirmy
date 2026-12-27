@@ -155,4 +155,35 @@ describe('the persisted page cache and the library store', () => {
       saver.stop();
     }
   });
+
+  it('skips re-serializing unchanged detail pages already persisted in the index', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    await restorePages(client, buster);
+    const first = album('first', 'Unchanged Album Sentinel');
+    const second = album('second', 'Changed Album');
+    client.setQueryData(queryKeys.album('first'), first);
+    client.setQueryData(queryKeys.album('second'), second);
+    saveCache(client, buster).flush();
+    await vi.waitFor(() => expect(pageKeys()).toHaveLength(2));
+
+    // Only `second` changes on a subsequent save; `first` must not be re-stringified or rewritten.
+    write.mockClear();
+    const realStringify = JSON.stringify;
+    let firstSerializations = 0;
+    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((value, replacer, space) => {
+      if (value === first) firstSerializations += 1;
+      return realStringify(value, replacer as never, space as never);
+    });
+    try {
+      client.setQueryData(queryKeys.album('second'), album('second', 'Changed Album v2'));
+      saveCache(client, buster).flush();
+      await vi.waitFor(() => expect(write).toHaveBeenCalled());
+      expect(firstSerializations).toBe(0);
+      expect(pageKeys()).toHaveLength(2);
+      expect(kept.get(`squirmy.query-cache.v4.page:${buster}:${hashOf(queryKeys.album('first'))}`)).toContain('Unchanged Album Sentinel');
+      expect(kept.get(`squirmy.query-cache.v4.page:${buster}:${hashOf(queryKeys.album('second'))}`)).toContain('Changed Album v2');
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
 });

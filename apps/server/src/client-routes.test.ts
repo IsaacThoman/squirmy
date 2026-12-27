@@ -26,6 +26,8 @@ const notForClients = new Set([
   'GET /jam/search', 'GET /jam/albums/:', 'GET /jam/artists/:', 'GET /jam/artists/:/releases',
   'GET /jam/tracks/:', 'GET /jam/tracks/:/lyrics', 'POST /jam/tracks/summaries',
   'GET /jam/library/items', 'GET /jam/library/albums', 'GET /jam/library/artists', 'GET /jam/library/tracks',
+  'GET /jam/library/home', 'GET /jam/library/search', 'GET /jam/library/collection/albums', 'GET /jam/library/collection/search',
+  'GET /jam/library/genres', 'GET /jam/library/genres/recommended', 'GET /jam/library/artists/:/liked', 'GET /jam/library/similar/:/:',
   'GET /jam/library/liked', 'GET /jam/library/mixes', 'GET /jam/library/mixes/:',
   'GET /jam/library/playlists', 'GET /jam/library/playlists/:', 'POST /jam/library/playlists',
   'POST /jam/library/playlists/:/items', 'POST /jam/library/playlists/:/items/move', 'DELETE /jam/library/playlists/:/items/:',

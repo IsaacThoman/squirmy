@@ -384,7 +384,7 @@ export function SettingsDialog({
                     />
                     <Row label="Server address" description={external.baseUrl} />
                     <Separator />
-                    <Row label={isDesktop ? 'Sign out of this computer' : 'Sign out of this browser'} description={isDesktop ? 'Your session stays in memory until you change servers, sign out or quit Squirmy.' : 'Your session stays in memory in this tab and ends when you sign out or reload.'}>
+                    <Row label="Sign out of this computer" description="Your session stays in memory until you change servers, sign out or quit Squirmy.">
                       <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
                     </Row>
                   </>

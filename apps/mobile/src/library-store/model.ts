@@ -19,10 +19,24 @@ export type Dirty = {
   mixes: Set<string>;
   tracks: Set<string>;
   likes: Set<string>;
-  state: boolean;
+  /** `seq`, `snapshotCursor` or `syncedAt` changed. */
+  meta: boolean;
+  /** The serialized `library` blob (pins, orders, playedAt) changed. */
+  library: boolean;
 };
 
-const emptyDirty = (): Dirty => ({ albums: new Set(), artists: new Set(), playlists: new Set(), mixes: new Set(), tracks: new Set(), likes: new Set(), state: false });
+/** Newly added or updated entities whose track keys need checking for missing track rows. */
+export type MissingKeyScope = {
+  albums?: readonly SyncAlbum[];
+  playlists?: readonly SyncPlaylist[];
+  mixes?: readonly SyncMix[];
+  likes?: readonly { key: string; likedAt: string | null }[];
+};
+
+const emptyDirty = (): Dirty => ({
+  albums: new Set(), artists: new Set(), playlists: new Set(), mixes: new Set(), tracks: new Set(), likes: new Set(),
+  meta: false, library: false,
+});
 
 /** Likes newest first, as the server lists Liked Songs. */
 const newestFirst = (a: SyncLike, b: SyncLike) => (a.likedAt < b.likedAt ? 1 : a.likedAt > b.likedAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -90,8 +104,8 @@ export class LibraryIndex {
   readonly items = new Map<string, SyncPlaylist['items']>();
   /** Track rows by `syncTrackKey`. */
   readonly tracks = new Map<string, TrackSummary>();
-  /** Row keys of each recording: a song shows on its album and in Liked Songs under different albums. */
-  private readonly keysOf = new Map<string, Set<string>>();
+  /** Row keys of each recording: a string for the common single-album case, promoted to a Set only when shared across albums. */
+  private readonly keysOf = new Map<string, string | Set<string>>();
   /** Liked songs by recording id. */
   readonly likes = new Map<string, SyncLike>();
   /** Everything the store holds has been read: pages may be composed from it. */
@@ -183,12 +197,15 @@ export class LibraryIndex {
 
   restoreDirty(dirty: Dirty): void {
     for (const table of ['albums', 'artists', 'playlists', 'mixes', 'tracks', 'likes'] as const) for (const id of dirty[table]) this.dirty[table].add(id);
-    this.dirty.state ||= dirty.state;
+    this.dirty.meta ||= dirty.meta;
+    this.dirty.library ||= dirty.library;
   }
 
   /** A synced copy of the recording under any album, for fields shared by all its rows. */
   recording(id: string): TrackSummary | undefined {
-    const key = this.keysOf.get(id)?.values().next().value;
+    const keys = this.keysOf.get(id);
+    if (keys === undefined) return undefined;
+    const key = typeof keys === 'string' ? keys : keys.values().next().value;
     return key === undefined ? undefined : this.tracks.get(key);
   }
 
@@ -211,9 +228,14 @@ export class LibraryIndex {
     const artists = this.sharedArtists(track.artists);
     const row = album === track.album && artists === track.artists ? track : { ...track, album, artists };
     this.tracks.set(key, row);
-    let keys = this.keysOf.get(track.id);
-    if (!keys) this.keysOf.set(track.id, keys = new Set());
-    keys.add(key);
+    const prevKeys = this.keysOf.get(track.id);
+    if (prevKeys === undefined) {
+      this.keysOf.set(track.id, key);
+    } else if (typeof prevKeys === 'string') {
+      if (prevKeys !== key) this.keysOf.set(track.id, new Set([prevKeys, key]));
+    } else {
+      prevKeys.add(key);
+    }
     this.touchTrack(track.id, key);
     if (markDirty) this.dirty.tracks.add(key);
   }
@@ -299,12 +321,13 @@ export class LibraryIndex {
   setLibrary(library: SyncLibrary): void {
     this.library = library;
     this.libraryVersion += 1;
-    this.dirty.state = true;
+    this.dirty.library = true;
+    this.dirty.meta = true;
   }
 
   setSeq(seq: string): void {
     this.seq = seq;
-    this.dirty.state = true;
+    this.dirty.meta = true;
   }
 
   /** One page of a snapshot, into an index being filled for it. */
@@ -313,6 +336,7 @@ export class LibraryIndex {
     if (page.library) {
       this.library = page.library;
       this.libraryVersion += 1;
+      this.dirty.library = true;
     }
     for (const track of page.tracks) this.putTrack(track);
     for (const album of page.albums) this.putAlbum(album);
@@ -320,38 +344,59 @@ export class LibraryIndex {
     for (const playlist of page.playlists) this.putPlaylist(playlist);
     for (const mix of page.mixes) this.putMix(mix);
     for (const like of page.likes) this.putLike(like);
-    this.dirty.state = true;
+    this.dirty.meta = true;
   }
 
   /**
    * The server's answer to `GET /sync/changes`. Track rows first, so pages composed from the
    * albums, playlists and mixes here find them. The Library's order, when it came, says what is in
-   * the library: rows it no longer lists are dropped.
+   * the library: rows it no longer lists are dropped. Returns whether any change could have left
+   * track rows unreferenced (so `dropUnlisted` is skipped when nothing left or shrank).
    */
-  applyChanges(changes: SyncChanges): void {
+  applyChanges(changes: SyncChanges): boolean {
+    let mayHaveUnlistedTracks = false;
     for (const track of changes.tracks) this.putTrack(track);
-    for (const album of changes.albums) this.putAlbum(album);
+    for (const album of changes.albums) {
+      const prev = this.albums.get(album.id);
+      if (prev && !same(prev.discs, album.discs)) mayHaveUnlistedTracks = true;
+      this.putAlbum(album);
+    }
     for (const artist of changes.artists) this.putArtist(artist);
-    for (const playlist of changes.playlists) this.putPlaylist(playlist);
-    for (const mix of changes.mixes) this.putMix(mix);
-    for (const id of changes.removedAlbums) this.dropRow('albums', id);
+    for (const playlist of changes.playlists) {
+      const prevItems = this.items.get(playlist.id);
+      if (prevItems && !same(prevItems, playlist.items)) mayHaveUnlistedTracks = true;
+      this.putPlaylist(playlist);
+    }
+    for (const mix of changes.mixes) {
+      const prev = this.mixes.get(mix.id);
+      if (prev && !same(prev.tracks, mix.tracks)) mayHaveUnlistedTracks = true;
+      this.putMix(mix);
+    }
+    for (const id of changes.removedAlbums) if (this.dropRow('albums', id)) mayHaveUnlistedTracks = true;
     for (const id of changes.removedArtists) this.dropRow('artists', id);
-    for (const id of changes.removedPlaylists) this.dropRow('playlists', id);
-    for (const id of changes.removedMixes) this.dropRow('mixes', id);
+    for (const id of changes.removedPlaylists) if (this.dropRow('playlists', id)) mayHaveUnlistedTracks = true;
+    for (const id of changes.removedMixes) if (this.dropRow('mixes', id)) mayHaveUnlistedTracks = true;
     for (const like of changes.likes) {
-      if (like.likedAt) this.putLike({ id: like.id, key: like.key, likedAt: like.likedAt });
-      else this.dropLike(like.id);
+      if (like.likedAt) {
+        const prev = this.likes.get(like.id);
+        if (prev && prev.key !== like.key) mayHaveUnlistedTracks = true;
+        this.putLike({ id: like.id, key: like.key, likedAt: like.likedAt });
+      } else {
+        if (this.likes.has(like.id)) mayHaveUnlistedTracks = true;
+        this.dropLike(like.id);
+      }
     }
     if (changes.library && this.library) {
       const library = mergeLibrary(this.library, changes.library);
       this.setLibrary(library);
-      this.keepListed(library);
+      if (this.keepListed(library)) mayHaveUnlistedTracks = true;
     }
     this.setSeq(changes.seq);
+    return mayHaveUnlistedTracks;
   }
 
-  private dropRow(table: 'albums' | 'artists' | 'playlists' | 'mixes', id: string): void {
-    if (!this[table].delete(id)) return;
+  private dropRow(table: 'albums' | 'artists' | 'playlists' | 'mixes', id: string): boolean {
+    if (!this[table].delete(id)) return false;
     if (table === 'playlists') {
       this.items.delete(id);
       this.playlistsVersion += 1;
@@ -360,32 +405,83 @@ export class LibraryIndex {
     }
     this.rowsVersion += 1;
     this.dirty[table].add(id);
+    return true;
   }
 
-  /** Drops albums, artists, playlists and mixes the Library no longer lists. */
-  private keepListed(library: SyncLibrary): void {
-    const listed = new Set([...library.pins, ...Object.values(library.order).flat()]);
+  /** Drops albums, artists, playlists and mixes the Library no longer lists; returns true if any row was dropped. */
+  private keepListed(library: SyncLibrary): boolean {
+    const orders = Object.values(library.order).filter((ids): ids is string[] => Array.isArray(ids) && ids.length > 0);
+    // All sort orders carry the same unpinned library items; check pins + the first order first
+    // and only union the remaining orders if any held entity appears missing.
+    const listed = new Set<string>(library.pins);
+    const firstOrder = orders[0];
+    if (firstOrder) for (let i = 0; i < firstOrder.length; i++) listed.add(firstOrder[i]!);
+    let missing: { table: 'albums' | 'artists' | 'playlists' | 'mixes'; id: string }[] | null = null;
     for (const table of ['albums', 'artists', 'playlists', 'mixes'] as const) {
-      for (const id of this[table].keys()) if (!listed.has(id)) this.dropRow(table, id);
+      for (const id of this[table].keys()) {
+        if (!listed.has(id)) (missing ??= []).push({ table, id });
+      }
     }
+    if (!missing) return false;
+    for (let o = 1; o < orders.length; o++) {
+      const arr = orders[o]!;
+      for (let i = 0; i < arr.length; i++) listed.add(arr[i]!);
+    }
+    let dropped = false;
+    for (const { table, id } of missing) {
+      if (!listed.has(id) && this.dropRow(table, id)) dropped = true;
+    }
+    return dropped;
   }
 
-  /** Albums, artists, playlists and mixes the Library's order lists that the index holds no row of. */
-  missingRows(): string[] {
+  /**
+   * Albums, artists, playlists and mixes the Library's order lists that the index holds no row of.
+   * When `change` is supplied, scans only the pins/orders carried by that delta.
+   */
+  missingRows(change?: SyncLibraryChange): string[] {
     if (!this.library) return [];
-    const ids = new Set([...this.library.pins, ...Object.values(this.library.order).flat()]);
-    ids.delete(LIKED_SONGS_ID);
-    return [...ids].filter(id => !this.albums.has(id) && !this.artists.has(id) && !this.playlists.has(id) && !this.mixes.has(id));
+    let missing: Set<string> | null = null;
+    const scan = (ids: readonly string[] | undefined) => {
+      if (!ids) return;
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i]!;
+        if (id !== LIKED_SONGS_ID && !this.albums.has(id) && !this.artists.has(id) && !this.playlists.has(id) && !this.mixes.has(id)) {
+          (missing ??= new Set()).add(id);
+        }
+      }
+    };
+    if (change) {
+      scan(change.pins);
+      if (change.order) for (const ids of Object.values(change.order)) scan(ids);
+    } else {
+      scan(this.library.pins);
+      for (const ids of Object.values(this.library.order)) scan(ids);
+    }
+    return missing ? [...missing] : [];
   }
 
-  /** Track rows a playlist, album, mix or like lists that the index does not hold, to ask the server for. */
-  missingKeys(): string[] {
-    const missing = new Set<string>();
-    for (const items of this.items.values()) for (const item of items) if (!this.tracks.has(item.key)) missing.add(item.key);
-    for (const album of this.albums.values()) for (const disc of album.discs) for (const track of disc.tracks) if (!this.tracks.has(track.key)) missing.add(track.key);
-    for (const mix of this.mixes.values()) for (const key of mix.tracks) if (!this.tracks.has(key)) missing.add(key);
-    for (const like of this.likes.values()) if (!this.tracks.has(like.key)) missing.add(like.key);
-    return [...missing];
+  /**
+   * Track rows a playlist, album, mix or like lists that the index does not hold, to ask the
+   * server for. When `scope` is supplied, inspects only the touched entities instead of scanning
+   * every track reference in the entire library.
+   */
+  missingKeys(scope?: MissingKeyScope): string[] {
+    let missing: Set<string> | null = null;
+    const check = (key: string) => {
+      if (!this.tracks.has(key)) (missing ??= new Set()).add(key);
+    };
+    if (scope) {
+      if (scope.playlists) for (const playlist of scope.playlists) for (const item of playlist.items) check(item.key);
+      if (scope.albums) for (const album of scope.albums) for (const disc of album.discs) for (const track of disc.tracks) check(track.key);
+      if (scope.mixes) for (const mix of scope.mixes) for (const key of mix.tracks) check(key);
+      if (scope.likes) for (const like of scope.likes) if (like.likedAt) check(like.key);
+      return missing ? [...missing] : [];
+    }
+    for (const items of this.items.values()) for (const item of items) check(item.key);
+    for (const album of this.albums.values()) for (const disc of album.discs) for (const track of disc.tracks) check(track.key);
+    for (const mix of this.mixes.values()) for (const key of mix.tracks) check(key);
+    for (const like of this.likes.values()) check(like.key);
+    return missing ? [...missing] : [];
   }
 
   /** Track rows no album, playlist, mix or like lists any more, so they are not kept for nothing. */
@@ -400,8 +496,13 @@ export class LibraryIndex {
       if (listed.has(key)) continue;
       this.tracks.delete(key);
       const keys = this.keysOf.get(track.id);
-      keys?.delete(key);
-      if (keys?.size === 0) this.keysOf.delete(track.id);
+      if (typeof keys === 'string') {
+        if (keys === key) this.keysOf.delete(track.id);
+      } else if (keys) {
+        keys.delete(key);
+        if (keys.size === 0) this.keysOf.delete(track.id);
+        else if (keys.size === 1) this.keysOf.set(track.id, keys.values().next().value!);
+      }
       this.dirty.tracks.add(key);
       dropped = true;
     }
@@ -458,15 +559,26 @@ export class LibraryIndex {
     let changed = false;
     for (const [id, fields] of plan.patches) {
       const keys = this.keysOf.get(id);
-      if (keys) {
-        for (const key of keys) {
-          const track = this.tracks.get(key)!;
+      if (keys !== undefined) {
+        if (typeof keys === 'string') {
+          const track = this.tracks.get(keys)!;
           const next = withFields(track, fields);
           if (next !== track) {
-            this.tracks.set(key, next);
-            this.dirty.tracks.add(key);
-            this.touchTrack(id, key);
+            this.tracks.set(keys, next);
+            this.dirty.tracks.add(keys);
+            this.touchTrack(id, keys);
             changed = true;
+          }
+        } else {
+          for (const key of keys) {
+            const track = this.tracks.get(key)!;
+            const next = withFields(track, fields);
+            if (next !== track) {
+              this.tracks.set(key, next);
+              this.dirty.tracks.add(key);
+              this.touchTrack(id, key);
+              changed = true;
+            }
           }
         }
         if (typeof fields.liked === 'boolean') {
@@ -474,7 +586,7 @@ export class LibraryIndex {
             this.dropLike(id);
             changed = true;
           } else if (fields.liked && !this.likes.has(id)) {
-            const key = [...keys][0]!;
+            const key = typeof keys === 'string' ? keys : keys.values().next().value!;
             this.putLike({ id, key, likedAt: new Date().toISOString() });
             changed = true;
           }

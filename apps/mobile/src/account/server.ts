@@ -1,4 +1,4 @@
-import { ApiError, createApiClient, type ExternalAccount, type ExternalKind, type FetchLike } from '@squirmy/client-core';
+import { ApiError, createUnvalidatedApiClient, type ExternalAccount, type ExternalKind, type FetchLike } from '@squirmy/client-core';
 import type { NewAccounts, SetupStatus } from '@squirmy/contracts';
 import { displayAddress, parseServerAddress } from './address';
 
@@ -121,6 +121,21 @@ export function reachedRoot(requested: string, responseUrl: string | undefined):
 
 type Probe = { server: Server } | { error: ConnectError };
 
+function isSetupStatus(value: unknown): value is SetupStatus {
+  if (!value || typeof value !== 'object') return false;
+  const status = value as Record<string, unknown>;
+  return typeof status.needsSetup === 'boolean'
+    && typeof status.version === 'string'
+    && typeof status.serverName === 'string'
+    && (status.newAccounts === 'approval' || status.newAccounts === 'open' || status.newAccounts === 'off')
+    && typeof status.pendingMessage === 'string'
+    && typeof status.wantlistEnabled === 'boolean'
+    && typeof status.sharingEnabled === 'boolean'
+    && typeof status.passkeysAvailable === 'boolean'
+    && (status.ssoName === null || typeof status.ssoName === 'string')
+    && typeof status.passwordLoginEnabled === 'boolean';
+}
+
 async function probe(url: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Probe> {
   let responseUrl: string | undefined;
   // The platform's response carries the address it finally came from; the client does not pass it on.
@@ -131,7 +146,8 @@ async function probe(url: string, fetchImpl: FetchLike, signal: AbortSignal): Pr
   };
   try {
     // The probe uses the response shape to decide whether this address runs Squirmy.
-    const status = await createApiClient({ baseUrl: url, fetch: tracked, client: clientName, validate: true }).auth.setupStatus();
+    const status = await createUnvalidatedApiClient({ baseUrl: url, fetch: tracked, client: clientName }).auth.setupStatus();
+    if (!isSetupStatus(status)) throw new Error('Invalid setup status');
     const root = reachedRoot(url, responseUrl);
     if (status.needsSetup) {
       return { error: new ConnectError('needsSetup', `${status.serverName} isn’t set up yet. Create the first account in a browser, then come back.`, root, status.version) };

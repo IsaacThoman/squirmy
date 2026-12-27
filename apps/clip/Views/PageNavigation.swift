@@ -1,0 +1,199 @@
+import SwiftUI
+
+/// The signed-in stack adds two gestures on ordinary pushes. A zoomed
+/// destination already has UIKit's interactive zoom dismissal.
+struct JamPageNavigation: UIViewControllerRepresentable {
+  let enabled: Bool
+
+  func makeUIViewController(context: Context) -> Controller { Controller() }
+  func updateUIViewController(_ controller: Controller, context: Context) {
+    controller.pan.isEnabled = enabled
+  }
+  static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
+    controller.uninstall()
+  }
+
+  final class Controller: UIViewController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
+    fileprivate lazy var pan: UIPanGestureRecognizer = {
+      let gesture = UIPanGestureRecognizer(target: self, action: #selector(handle))
+      gesture.maximumNumberOfTouches = 1
+      gesture.delegate = self
+      return gesture
+    }()
+    private weak var page: UIViewController?
+    private weak var previousDelegate: UINavigationControllerDelegate?
+    private var interaction: UIPercentDrivenInteractiveTransition?
+    private var direction: JamBackGesture?
+    private var sign: CGFloat = 1
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      guard let stack = navigationController, let top = stack.topViewController,
+            top.preferredTransition == nil, stack.viewControllers.count > 1 else { return }
+      var owner = parent
+      while let current = owner, current !== top { owner = current.parent }
+      guard owner === top else { return }
+      page = top
+      if pan.view !== top.view { top.view.addGestureRecognizer(pan) }
+    }
+
+    func uninstall() {
+      cancel()
+      pan.view?.removeGestureRecognizer(pan)
+      page = nil
+    }
+
+    private func cancel() {
+      interaction?.cancel()
+      interaction = nil
+      direction = nil
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard let page, let stack = page.navigationController, let view = page.viewIfLoaded,
+            stack.topViewController === page, stack.viewControllers.count > 1, stack.transitionCoordinator == nil,
+            page.preferredTransition == nil, page.presentedViewController == nil, interaction == nil else { return false }
+      sign = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+      let movement = pan.translation(in: view)
+      let touch = pan.location(in: view)
+      let start = CGPoint(x: touch.x - movement.x, y: touch.y - movement.y)
+      guard let axis = JamBackGesture.begin(translation: reading(movement), velocity: reading(pan.velocity(in: view)),
+                                           fromEdge: sign < 0 ? view.bounds.width - start.x : start.x) else { return false }
+      var hit = view.hitTest(start, with: nil)
+      while let current = hit, current !== view {
+        if current is UITextField || current is UISlider { return false }
+        if axis == .across, let song = current as? SongRowCell, song.squirmyHasLeadingSwipe { return false }
+        if let cell = current as? UICollectionViewCell, cell.configurationState.isSwiped { return false }
+        if axis == .down, let list = current as? UICollectionView, list.visibleCells.contains(where: { $0.configurationState.isSwiped }) {
+          return false
+        }
+        if let scroll = current as? UIScrollView, scroll.isScrollEnabled {
+          let inset = scroll.adjustedContentInset
+          let right = scroll.contentSize.width + inset.right - scroll.bounds.width
+          let offset = CGPoint(x: sign < 0 ? right - scroll.contentOffset.x : scroll.contentOffset.x + inset.left,
+                               y: scroll.contentOffset.y + inset.top)
+          let vertical = scroll.alwaysBounceVertical || scroll.contentSize.height + inset.top + inset.bottom > scroll.bounds.height + 0.5
+          if !axis.allowsScroll(offset: offset, horizontal: right + inset.left > 0.5, vertical: vertical,
+                                bouncing: scroll.isDecelerating, refreshable: scroll.refreshControl != nil) { return false }
+        }
+        hit = current.superview
+      }
+      direction = axis
+      return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+      if let scroll = other.view as? UIScrollView, scroll.panGestureRecognizer === other { return true }
+      return other === page?.navigationController?.interactiveContentPopGestureRecognizer
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+      // Touching the header can close a swiped cell before the finger has
+      // moved far enough to start Back. Let the list finish that dismissal
+      // and still arbitrate the pan at its original location.
+      pan.state == .possible && other.state == .ended && other.view is UICollectionView
+        && !(other is UIPanGestureRecognizer)
+    }
+
+    private func reading(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x * sign, y: point.y) }
+
+    @objc private func handle() {
+      guard let page, let direction, let surface = pan.view?.window else { cancel(); return }
+      // Measure in the stationary window while the page moves with the finger.
+      let movement = reading(pan.translation(in: surface))
+      let size = page.view.bounds.size
+      switch pan.state {
+      case .began:
+        guard let stack = page.navigationController, stack.topViewController === page,
+              stack.transitionCoordinator == nil else { return }
+        interaction = UIPercentDrivenInteractiveTransition()
+        // UIKit obtains both animators synchronously during pop. Leave the
+        // stack's delegate in charge of every subsequent navigation event.
+        let original = stack.delegate
+        previousDelegate = original
+        stack.delegate = self
+        defer {
+          if stack.delegate === self { stack.delegate = original }
+          previousDelegate = nil
+        }
+        if stack.popViewController(animated: true) == nil { interaction = nil }
+      case .changed:
+        interaction?.update(direction.progress(movement, size: size))
+      case .ended, .cancelled, .failed:
+        let finish = pan.state == .ended && direction.finishes(movement, velocity: reading(pan.velocity(in: surface)), size: size)
+        interaction?.completionCurve = .easeOut
+        if finish { interaction?.finish() } else { interaction?.cancel() }
+        interaction = nil
+        self.direction = nil
+      default: break
+      }
+    }
+
+    func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
+      previousDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              animationControllerFor operation: UINavigationController.Operation,
+                              from: UIViewController, to: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+      guard operation == .pop, from === page, let direction else { return nil }
+      return JamPagePop(direction: direction, sign: sign)
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              interactionControllerFor animationController: UIViewControllerAnimatedTransitioning)
+      -> UIViewControllerInteractiveTransitioning? {
+      animationController is JamPagePop ? interaction : nil
+    }
+  }
+}
+
+private final class JamPagePop: NSObject, UIViewControllerAnimatedTransitioning {
+  let direction: JamBackGesture
+  let sign: CGFloat
+  init(direction: JamBackGesture, sign: CGFloat) { self.direction = direction; self.sign = sign }
+
+  func transitionDuration(using context: UIViewControllerContextTransitioning?) -> TimeInterval {
+    UIAccessibility.isReduceMotionEnabled ? 0.18 : 0.35
+  }
+
+  func animateTransition(using context: UIViewControllerContextTransitioning) {
+    guard let from = context.view(forKey: .from), let to = context.view(forKey: .to) else {
+      context.completeTransition(false)
+      return
+    }
+    let container = context.containerView
+    let radius = from.layer.cornerRadius
+    let curve = from.layer.cornerCurve
+    let clips = from.clipsToBounds
+    let down = direction == .down
+    let width = sign * container.bounds.width
+    container.insertSubview(to, belowSubview: from)
+    let shade = UIView(frame: container.bounds)
+    shade.backgroundColor = .black
+    shade.alpha = 0.1
+    container.insertSubview(shade, belowSubview: from)
+    if down {
+      from.layer.cornerRadius = 34
+      from.layer.cornerCurve = .continuous
+      from.clipsToBounds = true
+    } else if !UIAccessibility.isReduceMotionEnabled {
+      to.transform = CGAffineTransform(translationX: -width * 0.3, y: 0)
+    }
+    UIView.animate(withDuration: transitionDuration(using: context), delay: 0, options: [.curveLinear, .allowUserInteraction]) {
+      from.transform = CGAffineTransform(translationX: down ? 0 : width, y: down ? container.bounds.height : 0)
+      to.transform = .identity
+      shade.alpha = 0
+    } completion: { _ in
+      shade.removeFromSuperview()
+      from.transform = .identity
+      to.transform = .identity
+      from.layer.cornerRadius = radius
+      from.layer.cornerCurve = curve
+      from.clipsToBounds = clips
+      context.completeTransition(!context.transitionWasCancelled)
+    }
+  }
+}

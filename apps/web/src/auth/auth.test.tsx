@@ -401,7 +401,7 @@ describe('realtime', () => {
     expect(screen.getByText('Reconnecting to the server…')).toBeInTheDocument()
     act(() => socket.connect())
     expect(screen.queryByText('Reconnecting to the server…')).not.toBeInTheDocument()
-    expect(invalidate).toHaveBeenLastCalledWith()
+    expect(invalidate).toHaveBeenLastCalledWith({ predicate: expect.any(Function) })
     vi.useRealTimers()
   })
 })

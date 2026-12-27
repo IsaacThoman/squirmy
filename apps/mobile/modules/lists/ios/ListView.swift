@@ -1213,7 +1213,11 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     }
     guard force || ranges != lastRanges else { return }
     lastRanges = ranges
+    // Guest lists already have the item models. Let the visible cells
+    // request their covers, so offscreen tiles can't delay them on a fling.
+    #if !SQUIRMY_GUEST_UI
     if isListMode { preloadCovers(near) }
+    #endif
     onVisibleRange(["ranges": ranges])
   }
 

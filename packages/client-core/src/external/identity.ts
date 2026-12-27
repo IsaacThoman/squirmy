@@ -4,7 +4,7 @@ import type { User } from '@squirmy/contracts'
 import { ApiError } from '../api/unvalidated.js'
 import type { ExternalAccount } from './types.js'
 
-const ID_CACHE_LIMIT = 4096
+const ID_CACHE_LIMIT = 32768
 
 /** Values stored by the platform, scoped to this account and retained alongside its queue. */
 export type ExternalStorage = {
@@ -29,16 +29,17 @@ export function externalUser(baseUrl: string, account: ExternalAccount): User {
   }
 }
 
-function lruSet(map: Map<string, string>, key: string, value: string) {
+function lruSet(map: Map<string, string>, key: string, value: string, limit: number) {
   if (map.has(key)) {
     map.delete(key)
-  } else if (map.size >= ID_CACHE_LIMIT) {
+  } else if (map.size >= limit) {
     map.delete(map.keys().next().value!)
   }
   map.set(key, value)
 }
 
-export function externalIds(userId: string, storage: ExternalStorage) {
+export function externalIds(userId: string, storage: ExternalStorage, cacheLimit = ID_CACHE_LIMIT) {
+  const limit = Math.max(1, cacheLimit)
   const known = new Map<string, string>()
   const byRemote = new Map<string, string>()
 
@@ -47,8 +48,8 @@ export function externalIds(userId: string, storage: ExternalStorage) {
       const lookup = kind + ':' + remoteId
       const previous = byRemote.get(lookup)
       if (previous !== undefined) {
-        lruSet(byRemote, lookup, previous)
-        lruSet(known, previous, remoteId)
+        lruSet(byRemote, lookup, previous, limit)
+        lruSet(known, previous, remoteId, limit)
         return previous
       }
       const key = localId(userId, kind, remoteId)
@@ -56,19 +57,19 @@ export function externalIds(userId: string, storage: ExternalStorage) {
       if (known.get(key) !== remoteId && storage.get(storageKey) !== remoteId) {
         storage.set(storageKey, remoteId)
       }
-      lruSet(known, key, remoteId)
-      lruSet(byRemote, lookup, key)
+      lruSet(known, key, remoteId, limit)
+      lruSet(byRemote, lookup, key, limit)
       return key
     },
     remote(id: string): string {
       const cached = known.get(id)
       if (cached !== undefined) {
-        lruSet(known, id, cached)
+        lruSet(known, id, cached, limit)
         return cached
       }
       const value = storage.get('id.' + id)
       if (value === null) throw new ApiError(404, 'unknown_id', 'Open the item again to refresh it.')
-      lruSet(known, id, value)
+      lruSet(known, id, value, limit)
       return value
     },
   }

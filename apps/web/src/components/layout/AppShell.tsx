@@ -165,6 +165,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const desktop = useDesktop()
   const macWindow = desktopOs() === 'darwin' && !desktop?.fullscreen
   const besideLights = macWindow && !mobile && !collapsed
+  const windowsPane = desktopOs() === 'win32' && !desktop?.fullscreen && !mobile
   const setChrome = desktop?.setChrome
   useLayoutEffect(() => {
     setChrome?.(previous => ({
@@ -439,12 +440,14 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
           <div
             className={cn(
               'flex min-w-0 flex-1 flex-col',
-              besideLights && '-mt-(--desktop-top)',
+              (besideLights || windowsPane) && '-mt-(--desktop-top)',
               macWindow && transitions && !tracking && 'transition-[margin-top] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none',
             )}
-            data-titlebar-header={besideLights ? (nowPlaying.open || desktop?.chrome?.modalOpen ? 'idle' : 'drag') : undefined}
+            data-titlebar-header={besideLights ? (nowPlaying.open || desktop?.chrome?.modalOpen ? 'idle' : 'drag') : windowsPane ? 'idle' : undefined}
             inert={drawerShown}
           >
+            {/* The strip to drag the window by. Before the page, so that its buttons and links there stay clickable. */}
+            {windowsPane && <div aria-hidden className="desktop-drag pointer-events-none absolute inset-x-0 top-0 h-(--desktop-top)" />}
             <div className="relative flex min-h-0 flex-1">
               {/*
                 * A page with no header bar (an album, an artist, a playlist) has the drawer button

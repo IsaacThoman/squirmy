@@ -1,7 +1,9 @@
 import { plural } from '@squirmy/client-core';
-import type { JamInfo, JamRequest } from '@squirmy/contracts';
+import { queryKeys, type JamInfo, type JamRequest } from '@squirmy/contracts';
+import { useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
+import { useSignedInApi } from '../account/AccountProvider';
 import { announce } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 
@@ -9,6 +11,12 @@ export { jamDescription, jamLibraryLabel, jamLibraryNote } from '@squirmy/client
 
 export function guestCount(jam: JamInfo): string {
   return jam.members.length === 1 ? 'Waiting for guests' : plural(jam.members.length - 1, 'guest');
+}
+
+/** The host's secret link, kept only while something shows it. A new link comes with a new session id, and so a new query. */
+export function useJamLink(id: string) {
+  const api = useSignedInApi();
+  return useQuery({ queryKey: queryKeys.jamLink(id), queryFn: () => api!.sessions.jamLink(), enabled: Boolean(api), retry: false, gcTime: 0 });
 }
 
 export function jamFailure(error: string): string {

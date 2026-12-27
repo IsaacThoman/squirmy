@@ -1,7 +1,8 @@
+import { fileSection, signalSections } from '@squirmy/client-core'
 import {
   ArtistReleasesQuery, DetailQuery, Id, JamCommandRequest, JamJoinRequest, JamNameRequest, JamSearchQuery, JamSessionQuery, TrackQuery, TrackSummariesRequest,
   parseUserSettings,
-  type JamCommandResponse, type JamLink, type Ok, type SearchResponse, type TrackSummariesResponse,
+  type JamCommandResponse, type JamLink, type JamTrackDetails, type Ok, type SearchResponse, type TrackSummariesResponse,
 } from '@squirmy/contracts'
 import { and, eq, isNull } from 'drizzle-orm'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -19,6 +20,7 @@ import { albumDetail, artistDetail, artistReleases, trackDetail, trackLyrics } f
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { searchMusic } from '../search/routes.js'
 import { openVisualizerEnvelope } from '../sonic/index.js'
+import { codecFamily } from '../streaming/profiles.js'
 import { selectFile } from '../streaming/select.js'
 import { browse, remote } from './jam-access.js'
 import { jamLibrary } from './jam-library.js'
@@ -26,6 +28,15 @@ import { guestVisualizer, guestVisualizerSync } from './visualizer.js'
 import { guestCommand, remotes } from './service.js'
 
 const IdParams = z.object({ id: Id })
+
+/** Resolve an unloaded speaker's current recording using the host's selection. */
+async function currentFile(userId: string, current: { trackId: string; albumId: string | null }) {
+  const [host] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
+  const selection = await selectFile(current.trackId, {
+    albumId: current.albumId ?? undefined, quality: 'original', userId, userSettings: parseUserSettings(host?.settings),
+  })
+  return selection?.file ?? null
+}
 
 /** A phone scanning a desktop's localhost URL would try to connect to itself. */
 function linkFor(request: FastifyRequest, token: string): JamLink {
@@ -99,16 +110,7 @@ export async function jamRoutes(app: FastifyInstance) {
           .where(and(eq(mediaFiles.id, playingFileId), eq(mediaFiles.recordingId, current.trackId), isNull(mediaFiles.missingSince)))
         file = direct ?? null
       }
-      if (!file) {
-        const [host] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
-        const selection = await selectFile(current.trackId, {
-          albumId: current.albumId ?? undefined,
-          quality: 'original',
-          userId,
-          userSettings: parseUserSettings(host?.settings),
-        })
-        file = selection?.file ?? null
-      }
+      if (!file) file = await currentFile(userId, current)
       if (!file) throw notFound('No visualizer data available for this track', 'not_available')
       const result = await openVisualizerEnvelope(file)
       reply.type('application/octet-stream').header('x-content-type-options', 'nosniff')
@@ -167,9 +169,24 @@ async function guestCatalog(app: FastifyInstance) {
     const page = await artistReleases(IdParams.parse(request.params).id, ArtistReleasesQuery.parse(request.query))
     return { ...page, items: page.items.map((await show.cards(page.items)).album) }
   }))
-  app.get('/tracks/:id', async request => browse(request, async (hostId, show) => {
+  app.get('/tracks/:id', (request): Promise<JamTrackDetails> => browse(request, async (hostId, show, guest) => {
     const track = await trackDetail(hostId, IdParams.parse(request.params).id, TrackQuery.parse(request.query).albumId)
-    return (await show.tracks([track]))(track)
+    const presented = (await show.tracks([track]))(track)
+    const { session: { current, activeDeviceId }, signal } = guest.record
+    // Only the active speaker can describe the current file. Keep paths, ids,
+    // file size, local copies and device preferences out of the guest response.
+    if (current?.trackId !== track.id || current.state !== 'ready' || current.blocked || presented.availability === 'none') return presented
+    if (signal?.entryId === current.id && signal.deviceId === activeDeviceId && signal.trackId === track.id) {
+      const file = fileSection({ ...signal.source, bytes: null })
+      const playback = signalSections(signal).find(section => section.title === 'Playback')
+      const rows = playback?.rows.filter(row => row.label === 'Stream' || row.label === 'Sample rate') ?? []
+      return { ...presented, audioSections: rows.length ? [file, { title: 'Playback', rows }] : [file] }
+    }
+    const file = await currentFile(hostId, current)
+    if (!file || guest.record.session.current?.id !== current.id) return presented
+    const { lossless, bitrate, sampleRate, bitDepth, channels } = file
+    const format = fileSection({ codec: codecFamily(file), lossless, bitrate, sampleRate, bitDepth, channels, bytes: null, versionId: null })
+    return { ...presented, audioSections: [format] }
   }))
   app.get('/tracks/:id/lyrics', async request => browse(request, async () =>
     trackLyrics(IdParams.parse(request.params).id, { waitMs: DetailQuery.parse(request.query).wait })))

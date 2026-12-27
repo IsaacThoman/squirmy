@@ -229,18 +229,18 @@ const SidebarView = memo(function SidebarView({
   )
 
   const identity = (
-      <div className={slot ? 'flex h-[38px] items-center gap-1 px-2 [&_a]:h-8 [&_button]:h-8' : 'flex items-center gap-1 p-2'}>
+      <div className={cn('flex items-center gap-1 px-2', slot ? 'h-[38px]' : 'py-2')}>
         {collapsed ? (
           <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Open sidebar" className={cn(logoControl, 'group/logo')}>
-            <LogoMark size={slot ? 22 : 30} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
+            <LogoMark size={30} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
             <PanelLeftOpen aria-hidden className={cn('hidden size-4 group-hover/logo:block', desktop && 'group-focus-visible/logo:block')} />
           </button>
         ) : (
           <Link to="/" onClick={onNavigate} aria-label="Squirmy home" className={logoControl}>
-            <LogoMark size={slot ? 22 : 30} />
+            <LogoMark size={30} />
           </Link>
         )}
-        <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', slot && 'text-[13px]', textTransition)}>Squirmy</span>
+        <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', textTransition)}>Squirmy</span>
         {!collapsed && (
           <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Close sidebar" className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring', !mobile && transitions && 'transition-opacity delay-100 duration-150 starting:opacity-0 motion-reduce:transition-none')}>
             <PanelLeftClose aria-hidden className="size-4" />

@@ -1,7 +1,6 @@
-import { Copy, Menu, Minus, Square, X } from 'lucide-react'
+import { Copy, Minus, Square, X } from 'lucide-react'
 import { useCallback, useEffect } from 'react'
 import { LogoMark } from '@/components/layout/Logo'
-import { IconButton } from '@/components/ui/icon-button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useDesktop, type DesktopChromeState } from '@/desktop/context'
 import { desktopBridge, desktopOs } from '@/lib/desktop'
@@ -31,7 +30,7 @@ function DesktopSidebarCap({ chrome }: { chrome: DesktopChromeState }) {
   )
 }
 
-function DesktopWindowControls({ maximized, artwork }: { maximized: boolean; artwork: boolean }) {
+function DesktopWindowControls({ maximized }: { maximized: boolean }) {
   const controls = desktopBridge()!.windowControls
   const buttons = [
     { label: 'Minimize', icon: Minus, size: 16, run: controls.minimize },
@@ -41,15 +40,6 @@ function DesktopWindowControls({ maximized, artwork }: { maximized: boolean; art
   return (
     <div className="desktop-no-drag pointer-events-auto absolute inset-y-0 right-0 flex items-center" data-desktop-captions=""
       onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}>
-      {artwork && <div data-caption-underlay="" className="pointer-events-none absolute inset-y-0 -left-8 right-0" />}
-      <IconButton label="Menu" aria-haspopup="menu" size="sm" className="desktop-no-drag text-foreground/90 hover:bg-foreground/10 pointer-coarse:w-11"
-        onClick={event => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          void controls.showAppMenu({ x: Math.round(rect.left), y: Math.round(rect.bottom) })
-        }}>
-        <Menu aria-hidden />
-      </IconButton>
-      <span aria-hidden className="relative ml-2 h-4 w-px bg-foreground/15" />
       {buttons.map(({ label, icon: Icon, size, run }) => (
         <Tooltip key={label} label={label} side="bottom">
           <button type="button" aria-label={label} onClick={() => void run()} className={cn(
@@ -87,21 +77,25 @@ export function DesktopTitleBar() {
   const playing = chrome?.nowPlayingArtwork
   const cap = playing ? undefined : chrome
   const besideLights = desktopOs() === 'darwin' && cap && !cap.mobile && !cap.collapsed
+  // The page and Now Playing reach the top of a wide window and bring their own place to drag it by.
+  const underPage = besideLights || (windows && chrome && !chrome.mobile)
   const interactive = cap && !cap.mobile && !coarse && !cap.modalOpen
   const artwork = playing ?? chrome?.onArtwork
-  const protectIdentity = artwork && (!cap || (cap.mobile && !cap.drawerOpen))
+  // Behind a dialog the name stands in for the sidebar's own, so it keeps that size and place.
+  // A window with no sidebar in the title bar gets the small one, and Now Playing none.
+  const standsIn = cap && !cap.mobile && !coarse
   return (
     <div data-desktop-titlebar="" aria-live="off" data-on-artwork={artwork ? '' : undefined} style={artwork}
       className={cn('pointer-events-none fixed inset-x-0 top-0 z-[70] h-(--desktop-top) text-foreground', windows && 'overflow-hidden')}>
       {cap && <DesktopSidebarCap chrome={cap} />}
-      {!besideLights && <div data-desktop-drag="" className="desktop-drag pointer-events-auto absolute inset-y-0 right-(--desktop-right) left-(--desktop-left)" />}
+      {!underPage && <div data-desktop-drag="" className="desktop-drag pointer-events-auto absolute inset-y-0 right-(--desktop-right) left-(--desktop-left)" />}
       {windows && (interactive
         ? <div ref={slot} data-desktop-identity="" style={{ width: cap.collapsed ? 52 : cap.sidebarWidth }}
             className={cn('absolute inset-y-0 left-0 overflow-hidden text-sidebar-foreground [&_a]:pointer-events-auto [&_button]:pointer-events-auto', cap.transitions && 'transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]')} />
-        : <div className={cn('absolute inset-y-0 left-0 flex items-center gap-2 pl-3 text-xs font-medium', protectIdentity && 'pr-11 [background:linear-gradient(to_left,transparent,var(--background)_32px)]', cap && (!cap.mobile || cap.drawerOpen) && 'text-sidebar-foreground')}>
-            <LogoMark size={16} />{(!cap?.collapsed || cap.mobile) && 'Squirmy'}
+        : !playing && <div className={cn('absolute inset-y-0 left-0 flex items-center', standsIn ? 'gap-[7px] pl-[11px] text-sm font-semibold' : 'gap-2 pl-3 text-xs font-medium', cap && (!cap.mobile || cap.drawerOpen) && 'text-sidebar-foreground')}>
+            <LogoMark size={standsIn ? 30 : 16} />{(!cap?.collapsed || cap.mobile) && 'Squirmy'}
           </div>)}
-      {windows && <DesktopWindowControls maximized={!!maximized} artwork={!!artwork} />}
+      {windows && <DesktopWindowControls maximized={!!maximized} />}
     </div>
   )
 }

@@ -9,7 +9,10 @@ import { pageOf, searchResults } from './helpers.js'
 import { optional, read, subsonicApi } from './subsonic-api.js'
 import { subsonicLibrary } from './subsonic-library.js'
 import { lyrics } from './subsonic-lyrics.js'
-import { albumSchema, artistSchema, durationMs, genres, list, metadata, releaseDate, songSchema } from './subsonic-metadata.js'
+import {
+  albumDetailParser, artistDetailParser, artistInfoParser, byKindParser,
+  durationMs, genres, list, metadata, releaseDate, songListParser,
+} from './subsonic-metadata.js'
 import { reporter, streaming } from './subsonic-playback.js'
 import { subsonicPlaylists } from './subsonic-playlists.js'
 import { subsonicRadio } from './subsonic-radio.js'
@@ -19,10 +22,10 @@ export { loginSubsonic } from './subsonic-api.js'
 
 type Likes = { artist: ArtistSummary; album: AlbumSummary; track: TrackSummary; mix: MixSummary }
 type Favorites = { [K in keyof Likes]: (query: Partial<PageQuery>) => Page<Likes[K]> }
-const byKind = z.object({ song: list(songSchema), album: list(albumSchema), artist: list(artistSchema) })
-const tracks = z.object({ song: list(songSchema) })
-const artistDetail = artistSchema.extend({ album: list(albumSchema) })
-const artistInfo = z.object({ biography: z.string().nullish(), similarArtist: list(artistSchema) })
+const byKind = byKindParser
+const tracks = songListParser
+const artistDetail = artistDetailParser
+const artistInfo = artistInfoParser
 const albumInfo = z.object({ notes: z.string().nullish() })
 const genreList = z.object({ genre: list(z.object({ value: z.string(), albumCount: z.number().nullish() })) })
 const sectionTitles = {
@@ -51,7 +54,7 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
   async function getAlbum(albumId: string, options?: CallOptions): Promise<AlbumDetail> {
     const params = { id: remote(albumId) }
     const [data, info] = await Promise.all([call('getAlbum', params, options), call('getAlbumInfo2', params, options).catch(optional)])
-    const album = read(albumSchema.extend({ song: list(songSchema) }), data.album)
+    const album = read(albumDetailParser, data.album)
     const summary = meta.album(album)
     summary.artwork ??= meta.art(album.discTitles.find(disc => disc.coverArt)?.coverArt ?? album.song.find(song => song.coverArt)?.coverArt)
     const labels = new Map(album.discTitles.map(value => [value.disc, value]))
@@ -149,7 +152,8 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
       if (latest.items.length) sections.push({ id: 'recently-added', kind: 'albums', title: 'Recently added', albums: latest.items.map(meta.album) })
       if (frequent?.items.length) sections.push({ id: 'frequent', kind: 'albums', title: 'Most played', albums: frequent.items.map(meta.album) })
       if (lists?.length) sections.push({ id: 'playlists', kind: 'playlists', title: 'Your playlists', playlists: lists.slice(0, 16) })
-      const songs = tracks.safeParse(random?.randomSongs).data?.song
+      const songsResult = tracks.safeParse(random?.randomSongs)
+      const songs = songsResult.success ? songsResult.data.song : undefined
       if (songs?.length) sections.push({ id: 'random', kind: 'tracks', title: 'From your library', tracks: songs.map(s => meta.track(s)) })
       return { sections }
     },
@@ -165,7 +169,8 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
         artist, call('getArtistInfo2', { id, count: 12, includeNotPresent: false }, opts).catch(optional),
         artist.then(value => meta.artistSongs(value, 12, opts)),
       ])
-      const info = artistInfo.safeParse(extra?.artistInfo2).data
+      const infoResult = artistInfo.safeParse(extra?.artistInfo2)
+      const info = infoResult.success ? infoResult.data : undefined
       const releases = sections(value.album.map(meta.album))
       return {
         ...meta.artist(value), sortName: value.sortName ?? null, disambiguation: null, liked: !!value.starred,

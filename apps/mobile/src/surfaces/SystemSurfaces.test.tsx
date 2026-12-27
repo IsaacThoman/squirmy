@@ -11,9 +11,10 @@ import type { CollectionDownload } from '../downloads/model';
 import { inspectRootNav, SystemSurfaces } from './SystemSurfaces';
 
 type FakeDownloads = {
-  summary: () => { collections: { id: string; title: string }[] };
+  summary: () => { collections: { id: string; title: string }[]; pending?: number };
   collection: (id: string) => CollectionDownload | undefined;
   subscribe: (listener: () => void) => () => void;
+  subscribeState?: (listener: () => void) => () => void;
 };
 
 const fake = vi.hoisted(() => ({
@@ -755,4 +756,37 @@ it('inspects nested __root navigation trees for open modals and active Home page
     activeTab: '(library)',
     homeTop: { page: 'artist', id: 'r9' },
   });
+});
+
+it('subscribes Live Activity to subscribeState and skips inspecting collections when idle', async () => {
+  fake.native.hasWidgets = true;
+  fake.accountStatus = 'signedIn';
+  const progressSub = vi.fn(() => () => undefined);
+  const stateListeners = new Set<() => void>();
+  const stateSub = vi.fn((listener: () => void) => {
+    stateListeners.add(listener);
+    return () => { stateListeners.delete(listener); };
+  });
+  const collection = vi.fn<FakeDownloads['collection']>(() => undefined);
+  fake.downloads = {
+    summary: () => ({ collections: [{ id: 'album:1', title: 'One' }, { id: 'album:2', title: 'Two' }], pending: 0 }),
+    collection,
+    subscribe: progressSub,
+    subscribeState: stateSub,
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    // Uses subscribeState (never 4 Hz progress ticks) and never scans collections while pending === 0.
+    expect(stateSub).toHaveBeenCalled();
+    expect(progressSub).not.toHaveBeenCalled();
+    expect(collection).not.toHaveBeenCalled();
+    // Subsequent idle state ticks also skip scanning collections.
+    await act(async () => { for (const listener of stateListeners) listener(); });
+    expect(collection).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
 });

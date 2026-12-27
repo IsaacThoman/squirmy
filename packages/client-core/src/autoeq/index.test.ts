@@ -41,4 +41,15 @@ describe('AutoEq catalog', () => {
     expect(suggestAutoEqForOutput('MacBook Pro Speakers').matches).toEqual([])
     expect(suggestAutoEqForOutput('Headphones').matches).toEqual([])
   })
+
+  it('prunes broad single-character queries accurately with deterministic locale tie-breaking', () => {
+    const top50 = searchAutoEq('a', { limit: 50 })
+    const top10 = searchAutoEq('a', { limit: 10 })
+    expect(top50).toHaveLength(50)
+    expect(top10).toEqual(top50.slice(0, 10))
+    // Source-only queries (matching searchAll rather than searchName) still return ranked hits.
+    const bySource = searchAutoEq('oratory1990', { limit: 20 })
+    expect(bySource).toHaveLength(20)
+    expect(bySource.every(entry => entry.source === 'oratory1990')).toBe(true)
+  })
 })

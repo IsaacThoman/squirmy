@@ -207,10 +207,12 @@ describe('Emby playlist operations', () => {
   })
 
   it('edits duplicate entries by their unique slot and sends one batch removal', async () => {
-    const { userdata, listId, calls, removePlaylistItems } = setup()
+    const { userdata, listId, calls, removePlaylistItems, db } = setup()
     const list = PlaylistDetail.parse(await userdata.playlist!(listId))
     const ids = list.items.map(i => i.itemId)
     expect(new Set(ids).size).toBe(3)
+    // Emby keeps slot IDs in memory per playlist read instead of writing them to persistent storage.
+    for (const itemId of ids) expect(db.has('id.' + itemId)).toBe(false)
     await userdata.movePlaylistItem!(listId, { itemId: ids[2]!, toIndex: 0 })
     await removePlaylistItems!(listId, [ids[1]!, ids[2]!])
     const mutations = calls.filter(c => c.init.method !== 'GET')
