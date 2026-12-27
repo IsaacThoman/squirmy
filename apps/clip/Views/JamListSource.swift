@@ -70,10 +70,9 @@ struct JamListSource: DynamicProperty {
 
   func heart(_ item: JamSave) -> HeartSpec? {
     guard client.live?.allowLibraryEdits != nil else { return nil }
-    let liked = hearts.liked(item)
-    let label = item.heartLabel(liked: liked, editable: client.canEditLibrary, library: client.hostLibrary)
-    return HeartSpec(icon: liked ? "heart.fill" : "heart", label: label, selected: liked,
-                     tone: liked ? "liked" : nil, disabled: !client.canEditLibrary)
+    let state = hearts.button(item, editable: client.canEditLibrary, library: client.hostLibrary)
+    return HeartSpec(icon: state.icon, label: state.label, selected: state.selected,
+                     tone: state.tone, disabled: !client.canEditLibrary)
   }
 
   func saveEntry(_ item: JamSave) -> MenuEntry {

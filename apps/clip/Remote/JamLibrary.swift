@@ -23,6 +23,11 @@ struct JamSave: Sendable, Hashable {
     return title.isEmpty ? state : "\(title), \(state)"
   }
 
+  func heartFailure(saving: Bool, library: String) -> String {
+    let object = title.isEmpty ? "that" : "“\(title)”"
+    return saving ? "Couldn’t save \(object) to \(library). Try again." : "Couldn’t remove \(object) from \(library). Try again."
+  }
+
   static func track(_ track: TrackSummary) -> Self {
     Self(type: .track, id: track.id, title: track.title, liked: track.liked)
   }

@@ -167,6 +167,7 @@ struct JamCover: View {
 
 extension Color {
   static let jamText = jamColor(light: 0x211B2D, dark: 0xF5F2FF)
+  static let jamDanger = jamColor(light: 0xC42B2B, dark: 0xFF8F87)
   static let jamMuted = jamColor(light: 0x625A70, dark: 0xA9A2B4, high: (0x433C4F, 0xD2CCDC))
 
   private static func jamColor(light: Int, dark: Int, high: (light: Int, dark: Int)? = nil) -> Color {

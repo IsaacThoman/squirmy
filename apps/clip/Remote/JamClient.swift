@@ -139,6 +139,54 @@ final class JamTrackStore: ObservableObject {
 @MainActor
 final class JamHeartStore: ObservableObject {
   @Published private(set) var hearts: [String: Bool] = [:]
+  @Published private var failures: [String: (saving: Bool, expiry: Task<Void, Never>)] = [:]
+  let announcements = PassthroughSubject<String, Never>()
+
+  struct Button {
+    let selected: Bool
+    let label: String
+    let failed: Bool
+    var icon: String { failed ? "exclamationmark.circle" : selected ? "heart.fill" : "heart" }
+    var tone: String? { failed ? "danger" : selected ? "liked" : nil }
+  }
+
+  func button(_ item: JamSave, editable: Bool, library: String) -> Button {
+    let selected = liked(item)
+    if editable, let saving = failures[item.key]?.saving, saving != selected {
+      return Button(selected: selected, label: item.heartFailure(saving: saving, library: library), failed: true)
+    }
+    return Button(selected: selected, label: item.heartLabel(liked: selected, editable: editable, library: library), failed: false)
+  }
+
+  /// A failure follows the recording across the row, mini-player and Now Playing.
+  /// Only the latest intent can fail. A second tap may already have reversed it.
+  @discardableResult
+  func refuse(_ item: JamSave, saving: Bool, library: String, duration: Duration = .seconds(8)) -> Task<Void, Never>? {
+    let key = item.key
+    guard hearts[key] == saving else { return nil }
+    set(key, liked: !saving)
+    dismissFailure(key)
+    let expiry = Task { [weak self] in
+      do { try await Task.sleep(for: duration) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.failures[key] = nil
+    }
+    failures[key] = (saving, expiry)
+    announcements.send(item.heartFailure(saving: saving, library: library))
+    return expiry
+  }
+
+  func dismissFailure(_ key: String) {
+    guard let failure = failures[key] else { return }
+    failure.expiry.cancel()
+    failures[key] = nil
+  }
+
+  func dismissFailures() {
+    guard !failures.isEmpty else { return }
+    for failure in failures.values { failure.expiry.cancel() }
+    failures.removeAll()
+  }
 
   func liked(_ item: JamSave) -> Bool { hearts[item.key] ?? item.liked }
 
@@ -158,6 +206,7 @@ final class JamHeartStore: ObservableObject {
   }
 
   func clear() {
+    dismissFailures()
     if !hearts.isEmpty { hearts.removeAll() }
   }
 }
@@ -494,6 +543,7 @@ final class JamClient: ObservableObject {
   func toggle(_ item: JamSave) {
     guard canEditLibrary else { return }
     let previous = liked(item)
+    heartStore.dismissFailure(item.key)
     heartStore.set(item.key, liked: !previous)
     guard heartWrites.insert(item.key).inserted else { return }
     Task { [weak self] in
@@ -505,7 +555,9 @@ final class JamClient: ObservableObject {
       }
       // A second tap may arrive before the first reaches the host.
       while let desired = self.heartStore.value(for: item.key), desired != saved {
-        let success: Void? = await self.editLibrary { try await $0.like(item, liked: desired) }
+        let success: Void? = await self.editLibrary(onFailure: { _ in
+          self.heartStore.refuse(item, saving: desired, library: self.hostLibrary)
+        }) { try await $0.like(item, liked: desired) }
         if success == nil {
           if self.ended == nil { self.heartStore.set(item.key, liked: saved) }
           return
@@ -776,6 +828,7 @@ final class JamClient: ObservableObject {
 
   private func publish() {
     live = confirmed.map { JamPrediction($0, pending: edits, participant: participant).live }
+    if live?.allowLibraryEdits != true { heartStore.dismissFailures() }
     syncCurrentSummary()
   }
 

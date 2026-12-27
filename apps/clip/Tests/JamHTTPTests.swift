@@ -878,6 +878,41 @@ struct JamHTTPTests {
     #expect(writes[7].path.hasSuffix("/playlists/\(created.id)/items/\(move.itemId)"))
   }
 
+  @Test("a refused save shows one local retry on all copies and never retries by itself")
+  func heartRetry() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
+    let loop = Task { await client.follow() }
+    defer { loop.cancel() }
+    try await eventually { client.canEditLibrary }
+    let song = JamSave.track(TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", liked: false))
+    let hearts = client.heartStore
+    var spoken = [String]()
+    let listener = hearts.announcements.sink { spoken.append($0) }
+    defer { listener.cancel() }
+    let button = { hearts.button(song, editable: client.canEditLibrary, library: client.hostLibrary) }
+    RoomProtocol.reply.withLock { $0 = (13, "refused") }
+    client.toggle(song)
+    try await eventually { button().failed }
+    #expect(!button().selected && button().tone == "danger" && button().icon == "exclamationmark.circle")
+    #expect(button().label == "Couldn’t save “Sunrise” to Host’s Library. Try again.")
+    #expect(spoken == [button().label])
+    #expect(client.notice == nil && client.canEditLibrary)
+    let writes = { RoomProtocol.requests.withLock { $0.filter { $0.path.contains("/library/likes/") } } }
+    #expect(writes().count == 1)
+    let revision = client.libraryRevision
+    RoomProtocol.reply.withLock { $0 = (13, nil) }
+    client.toggle(song)
+    #expect(button().selected && !button().failed && button().icon == "heart.fill")
+    try await eventually { client.libraryRevision > revision }
+    #expect(writes().map(\.method) == ["PUT", "PUT"])
+    #expect(spoken.count == 1)
+  }
+
   @Test("a stale undo reloads once with inline feedback but a removed guest still leaves the session")
   func playlistConflict() async throws {
     let session = RoomProtocol.session()
