@@ -2,7 +2,7 @@ import { ApiError } from '@squirmy/client-core'
 import type { PlaybackContext, PlaylistSummary, User } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState, type ComponentProps, type ReactNode } from 'react'
+import { Profiler, useState, type ComponentProps, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { album, mixes, playlistSummaries, track } from '@/fixtures/catalog'
@@ -484,5 +484,116 @@ describe('Sidebar', () => {
     await waitFor(() => expect(library.addToPlaylist).toHaveBeenCalled())
     expect(target.textContent).not.toContain('Added')
     expect(screen.queryByText(`Added to ${afterDark.name}`)).toBeNull()
+  })
+
+  it('skips re-rendering playlist items on unrelated LibraryContext updates', () => {
+    const commands: LibraryActions = {
+      wantlistEnabled: false,
+      isWanted: () => false,
+      cachePinsEnabled: false,
+      isCachePinned: () => false,
+      setCachePinned: vi.fn(async () => {}),
+      setSaved: vi.fn(async () => {}),
+      setWanted: vi.fn(async () => {}),
+      playlists: playlistSummaries,
+      ownPlaylists: playlistSummaries,
+      addToPlaylist: vi.fn(async () => true),
+      newPlaylist: vi.fn(),
+      sharingEnabled: false,
+      share: vi.fn(),
+      canDownloadFiles: false,
+      downloadTrackFile: vi.fn(async () => {}),
+      newMix: vi.fn(),
+      editMix: vi.fn(async () => {}),
+      deleteMix: vi.fn(),
+      showRatings: false,
+      setRating: vi.fn(async () => {}),
+      canBlock: true,
+      setArtistBlocked: vi.fn(async () => {}),
+      setTrackBlocked: vi.fn(async () => {}),
+    }
+    const noop = () => {}
+    let innerRenders = 0
+    function Harness() {
+      const [tick, setTick] = useState(0)
+      const actions = { ...commands, isWanted: () => tick > 999 }
+      return (
+        <LibraryCommandsContext value={commands}>
+          <LibraryContext value={actions}>
+            <button type="button" onClick={() => setTick(n => n + 1)}>Bump library</button>
+            <Profiler id="sidebar" onRender={(_id, phase) => { if (phase === 'update') innerRenders += 1 }}>
+              <Sidebar
+                user={currentUser}
+                playlists={playlists}
+                likedCount="24 songs"
+                collapsed={false}
+                mobile={false}
+                mobileOpen={false}
+                onToggle={noop}
+                onNavigate={noop}
+                onOpenSettings={noop}
+                onPlayPlaylist={noop}
+                onPlayLiked={noop}
+                onLogout={noop}
+              />
+            </Profiler>
+          </LibraryContext>
+        </LibraryCommandsContext>
+      )
+    }
+    renderWithApp(<Harness />)
+    // Initial render complete; an unrelated LibraryContext update should not re-render SidebarView's playlist list.
+    const listBefore = screen.getByRole('list', { name: 'Playlists' })
+    const itemBefore = playlistLink('After Dark')
+    innerRenders = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Bump library' }))
+    expect(screen.getByRole('list', { name: 'Playlists' })).toBe(listBefore)
+    expect(playlistLink('After Dark')).toBe(itemBefore)
+    // Outer Sidebar wrapper runs once to read `wantlistEnabled`, and memoized `SidebarView` bails out.
+    expect(innerRenders).toBeLessThanOrEqual(1)
+  })
+
+  it('virtualizes large playlist lists while preserving folders, context menus, and drag-and-drop', async () => {
+    const folderId = 'folder-favorites'
+    const many: PlaylistSummary[] = Array.from({ length: 120 }, (_, i) => ({
+      ...afterDark,
+      id: `00000000-0000-4000-8400-${String(i).padStart(12, '0')}`,
+      name: `Playlist ${i + 1}`,
+      ownerId: currentUser.id,
+      folderId: i < 2 ? folderId : null,
+    }))
+    const onMove = vi.fn(async () => {})
+    const { onPlayPlaylist, library } = renderSidebar({
+      playlists: many,
+      folders: { items: [{ id: folderId, name: 'Favorites' }], onMove, onCreate: vi.fn(), onImport: vi.fn() },
+    })
+
+    const list = screen.getByRole('list', { name: 'Playlists' })
+    const renderedRows = within(list).getAllByRole('listitem')
+    expect(renderedRows.length).toBeLessThan(many.length)
+    expect(renderedRows[0]).toHaveAttribute('aria-setsize', String(many.length + 2))
+
+    // Folder row toggles its nested playlists cleanly.
+    const folderButton = within(list).getByRole('button', { name: 'Favorites' })
+    expect(folderButton).toHaveAttribute('aria-expanded', 'true')
+    expect(playlistLink('Playlist 1')).toBeInTheDocument()
+    await userEvent.click(folderButton)
+    expect(folderButton).toHaveAttribute('aria-expanded', 'false')
+    expect(within(list).queryByRole('link', { name: 'Playlist 1' })).toBeNull()
+    await userEvent.click(folderButton)
+    expect(playlistLink('Playlist 1')).toBeInTheDocument()
+
+    // Lazy context menu opens on right-click and triggers Play.
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.contextMenu(playlistLink('Playlist 1'))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
+    expect(onPlayPlaylist).toHaveBeenCalledWith(many[0])
+
+    // Dragging tracks onto a virtualized playlist row still adds them.
+    const { transfer, tracks } = dragTracks('amber')
+    const rowLink = playlistLink('Playlist 3')
+    fireEvent.dragOver(rowLink, { dataTransfer: transfer })
+    fireEvent.drop(rowLink, { dataTransfer: transfer })
+    expect(library.addToPlaylist).toHaveBeenCalledWith(many[2], tracks)
   })
 })

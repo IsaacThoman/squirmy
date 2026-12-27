@@ -523,6 +523,112 @@ describe('MseEngine', () => {
     engine.stop()
     expect(interrupted).toEqual(['e1'])
   })
+
+  it('revokes every MediaSource object URL on rapid skips before sourceopen without double-revoking', () => {
+    const created: string[] = []
+    const revoked: string[] = []
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    URL.createObjectURL = () => {
+      const url = `blob:mse-test-${created.length + 1}`
+      created.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url: string) => { revoked.push(url) }
+
+    class PendingMediaSource extends EventTarget {
+      readyState: ReadyState = 'closed'
+      duration = Number.NaN
+      addSourceBuffer() { throw new Error('unused') }
+    }
+
+    const skipEngine = new MseEngine({
+      createAudio: () => document.createElement('audio'),
+      createContext: () => context as unknown as AudioContext,
+      createMediaSource: () => new PendingMediaSource() as unknown as MediaSource,
+      fetch: () => new Promise(() => {}),
+      types: new Map([['flac', 'audio/mp4; codecs="flac"']]),
+      limiter: false,
+    })
+
+    try {
+      for (let i = 0; i < 100; i += 1) {
+        skipEngine.load({ entryId: `skip-${i}`, url: `/skip/${i}`, startMs: 0, autoplay: false, gain: 1, media: media(2000) })
+      }
+      skipEngine.dispose()
+      expect(created).toHaveLength(100)
+      expect(revoked).toHaveLength(100)
+      expect(new Set(revoked)).toEqual(new Set(created))
+
+      // When sourceopen DOES fire before close, the URL is revoked exactly once.
+      created.length = 0
+      revoked.length = 0
+      const ms = new PendingMediaSource()
+      const openedEngine = new MseEngine({
+        createAudio: () => document.createElement('audio'),
+        createContext: () => context as unknown as AudioContext,
+        createMediaSource: () => ms as unknown as MediaSource,
+        fetch: () => new Promise(() => {}),
+        types: new Map([['flac', 'audio/mp4; codecs="flac"']]),
+        limiter: false,
+      })
+      openedEngine.load({ entryId: 'open-1', url: '/open/1', startMs: 0, autoplay: false, gain: 1, media: media(2000) })
+      ms.dispatchEvent(new Event('sourceopen'))
+      expect(revoked).toHaveLength(1)
+      openedEngine.dispose()
+      expect(revoked).toHaveLength(1)
+    } finally {
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+    }
+  })
+
+  it('cancels the HTTP reader and clears buffered chunks when a download paused at MAX_QUEUED_BYTES is aborted', async () => {
+    let readerCancelled = false
+    class ClosedMediaSource extends EventTarget {
+      readyState: ReadyState = 'closed'
+      duration = Number.NaN
+      addSourceBuffer() { throw new Error('unused') }
+    }
+    const streamEngine = new MseEngine({
+      createAudio: () => document.createElement('audio'),
+      createContext: () => context as unknown as AudioContext,
+      createMediaSource: () => new ClosedMediaSource() as unknown as MediaSource,
+      createObjectUrl: () => 'mse:abort-queue-test',
+      types: new Map([['flac', 'audio/mp4; codecs="flac"']]),
+      limiter: false,
+      fetch: (_input, init) => {
+        const signal = init?.signal
+        const chunk = new Uint8Array(1024 * 1024)
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (signal?.aborted) {
+              controller.error(new DOMException('Aborted', 'AbortError'))
+              return
+            }
+            controller.enqueue(chunk)
+          },
+          cancel() { readerCancelled = true },
+        })
+        return Promise.resolve({ ok: true, status: 200, headers: new Headers(), body } as unknown as Response)
+      },
+    })
+
+    streamEngine.load({ entryId: 'big-1', url: '/big', startMs: 0, autoplay: false, gain: 1, media: media(300_000) })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const fill = (streamEngine as unknown as { current: { fill: { chunks: Uint8Array[]; bytes: number; drained: (() => void) | null } } }).current.fill
+    expect(fill.bytes).toBeGreaterThanOrEqual(8 * 1024 * 1024)
+    expect(fill.drained).not.toBeNull()
+
+    streamEngine.stop()
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    expect(readerCancelled).toBe(true)
+    expect(fill.bytes).toBe(0)
+    expect(fill.chunks).toHaveLength(0)
+    expect(fill.drained).toBeNull()
+    streamEngine.dispose()
+  })
 })
 
 describe('which browsers get MseEngine', () => {

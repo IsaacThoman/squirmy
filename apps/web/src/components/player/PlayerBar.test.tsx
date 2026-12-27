@@ -1,14 +1,14 @@
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect, useState } from 'react'
+import { Profiler, useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import { devices, thisDeviceId } from '@/fixtures/server'
-import type { Player, PlayerControls, PlayerState } from '@/player/player-context'
+import { PlaybackVisibilityContext, PositionClock, PositionContext, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
 import { LOADING_SPINNER_DELAY_MS, STILL_LOADING_MS } from '@/player/use-still-loading'
 import { renderWithApp } from '@/test/render'
 import { MiniPlayer, PlayerBar } from './PlayerBar'
-import { VolumeControl } from './Transport'
+import { SeekBar, VolumeControl } from './Transport'
 
 const song = track('night-swimming-demo')
 
@@ -312,5 +312,70 @@ describe('PlayerBar while another device holds the session', () => {
     expect(screen.getByText(song.artistCredit)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Devices' })).toHaveClass('text-primary')
     expect(screen.queryByText('Reconnecting to Desk Mac…')).toBeNull()
+  })
+})
+
+describe('SeekBar clock updates', () => {
+  it('updates time labels, slider progress, and keyboard seeks without React re-renders during playback', () => {
+    let nowMs = 0
+    const clock = new PositionClock(() => nowMs)
+    const onSeek = vi.fn()
+    let renders = 0
+    renderWithApp(
+      <PositionContext value={clock}>
+        <Profiler id="seekbar" onRender={() => { renders += 1 }}>
+          <SeekBar durationMs={60_000} onSeek={onSeek} />
+        </Profiler>
+      </PositionContext>,
+    )
+    renders = 0
+    for (let frame = 1; frame <= 300; frame += 1) {
+      nowMs = Math.round(frame * (1000 / 60))
+      act(() => clock.sync())
+    }
+    // 5 seconds at 60fps causes zero React re-renders.
+    expect(renders).toBe(0)
+    const slider = screen.getByRole('slider', { name: 'Seek' })
+    expect(slider).toHaveAttribute('aria-valuenow', '5000')
+    expect(slider).toHaveAttribute('aria-valuetext', '5 seconds elapsed, 55 seconds remaining')
+    expect(screen.getByText('0:05')).toBeInTheDocument()
+    expect(screen.getByText('−0:55')).toBeInTheDocument()
+
+    // Keyboard seek steps from the live clock position even with zero React renders.
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    expect(onSeek).toHaveBeenLastCalledWith(6000)
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' })
+    expect(onSeek).toHaveBeenLastCalledWith(4000)
+    fireEvent.keyDown(slider, { key: 'End' })
+    expect(onSeek).toHaveBeenLastCalledWith(60_000)
+    fireEvent.keyDown(slider, { key: 'Home' })
+    expect(onSeek).toHaveBeenLastCalledWith(0)
+  })
+
+  it('pauses clock subscriptions while hidden behind an overlay and catches up when visible again', () => {
+    let nowMs = 0
+    const clock = new PositionClock(() => nowMs)
+    function Harness() {
+      const [visible, setVisible] = useState(false)
+      return (
+        <PositionContext value={clock}>
+          <button type="button" onClick={() => setVisible(v => !v)}>Toggle visibility</button>
+          <PlaybackVisibilityContext value={visible}>
+            <SeekBar durationMs={120_000} onSeek={vi.fn()} />
+          </PlaybackVisibilityContext>
+        </PositionContext>
+      )
+    }
+    renderWithApp(<Harness />)
+    expect(screen.getByText('0:00')).toBeInTheDocument()
+
+    nowMs = 30_000
+    act(() => clock.sync())
+    // While hidden, DOM text is not mutated.
+    expect(screen.getByText('0:00')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle visibility' }))
+    expect(screen.getByText('0:30')).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Seek' })).toHaveAttribute('aria-valuenow', '30000')
   })
 })
