@@ -11,7 +11,7 @@ import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, mediaFiles, recordings, shares, users } from '../../database/schema.js'
+import { albums, mediaFiles, playlistItems, recordings, shares, users } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { hashToken } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
@@ -40,6 +40,7 @@ describe('share links', () => {
   useTestDatabase()
   let app: FastifyInstance
   let root: string
+  let rootId: string
   let admin: { authorization: string }
   let member: Awaited<ReturnType<typeof signIn>>
   let other: Awaited<ReturnType<typeof signIn>>
@@ -73,7 +74,7 @@ describe('share links', () => {
     other = await signIn({ username: 'lune' })
 
     root = await mkdtemp(path.join(tmpdir(), 'squirmy-share-'))
-    const rootId = (await createLibraryRoot({ path: root })).id
+    rootId = (await createLibraryRoot({ path: root })).id
     // Long enough that a 30 second preview is a cut; very quiet, as every fixture.
     const relPath = 'Mira Vale/Blue Hour/01 Night.flac'
     const file = await makeTone(root, { path: relPath, durationSec: 34, tags: { title: 'Night Swimming', artist: 'Mira Vale' } })
@@ -394,5 +395,82 @@ describe('share links', () => {
     expect((await anon(byStale.url)).statusCode).toBe(200)
     const byCurrent = await playback(tokenOf(albumLink), album.tracks[0]!.recordingId)
     expect((await anon(byCurrent.url)).statusCode).toBe(200)
+  })
+
+  it('resolves multi-hop merged recordings, fallback albums, and explicit rules on shared playlists', async () => {
+    const hop1Album = await createAlbum({ title: 'Hop 1 Album' })
+    const hop2Album = await createAlbum({ title: 'Hop 2 Album' })
+    const hop1Track = hop1Album.tracks[0]!.recordingId
+    const hop2Track = hop2Album.tracks[0]!.recordingId
+    const canonicalTrack = album.tracks[0]!.recordingId
+
+    // Two-hop merge chain: hop1Track -> hop2Track -> canonicalTrack, plus merged album.
+    await db.update(recordings).set({ mergedIntoId: hop2Track }).where(eq(recordings.id, hop1Track))
+    await db.update(recordings).set({ mergedIntoId: canonicalTrack }).where(eq(recordings.id, hop2Track))
+    await db.update(albums).set({ mergedIntoId: album.albumId }).where(eq(albums.id, hop1Album.albumId))
+
+    const explicitAlbum = await createAlbum({
+      title: 'Explicit Playlist Album',
+      owned: [0, 1],
+      rootId,
+      tracks: [
+        { title: 'Catalog Explicit', explicit: true },
+        { title: 'File Tagged Explicit' },
+        { title: 'Unowned On Playlist' },
+      ],
+    })
+    const [fileBefore] = await db.select({ tags: mediaFiles.tags }).from(mediaFiles).where(eq(mediaFiles.id, explicitAlbum.tracks[1]!.fileId!))
+    await db.update(mediaFiles).set({ tags: { ...fileBefore!.tags!, explicit: true } }).where(eq(mediaFiles.id, explicitAlbum.tracks[1]!.fileId!))
+
+    const playlist = (await call({ method: 'POST', url: '/api/v1/playlists', headers: member.headers, payload: { name: 'Merged & Explicit' } })).json()
+    // Insert rows directly to include a 2-hop stale recording id, a null album_id fallback, explicit items, and an unowned item.
+    await db.insert(playlistItems).values([
+      { id: newId(), playlistId: playlist.id, position: 0, recordingId: hop1Track, albumId: hop1Album.albumId, addedBy: member.id },
+      { id: newId(), playlistId: playlist.id, position: 1, recordingId: elsewhere.tracks[0]!.recordingId, albumId: null, addedBy: member.id },
+      { id: newId(), playlistId: playlist.id, position: 2, recordingId: explicitAlbum.tracks[0]!.recordingId, albumId: explicitAlbum.albumId, addedBy: member.id },
+      { id: newId(), playlistId: playlist.id, position: 3, recordingId: explicitAlbum.tracks[1]!.recordingId, albumId: explicitAlbum.albumId, addedBy: member.id },
+      { id: newId(), playlistId: playlist.id, position: 4, recordingId: explicitAlbum.tracks[2]!.recordingId, albumId: explicitAlbum.albumId, addedBy: member.id },
+    ])
+
+    const link = await create({ kind: 'playlist', id: playlist.id })
+    const token = tokenOf(link)
+
+    try {
+      const allowedPage = await page(token)
+      expect(allowedPage.tracks.map((track) => ({ id: track.id, albumTitle: track.albumTitle, explicit: track.explicit, available: track.available }))).toEqual([
+        { id: canonicalTrack, albumTitle: 'Blue Hour', explicit: null, available: true },
+        { id: elsewhere.tracks[0]!.recordingId, albumTitle: 'Elsewhere', explicit: null, available: true },
+        { id: explicitAlbum.tracks[0]!.recordingId, albumTitle: 'Explicit Playlist Album', explicit: true, available: true },
+        { id: explicitAlbum.tracks[1]!.recordingId, albumTitle: 'Explicit Playlist Album', explicit: true, available: true },
+        { id: explicitAlbum.tracks[2]!.recordingId, albumTitle: 'Explicit Playlist Album', explicit: null, available: false },
+      ])
+
+      // Playback and ranged streaming succeed via hop1, hop2, or canonical recording id.
+      for (const id of [hop1Track, hop2Track, canonicalTrack]) {
+        const song = await playback(token, id)
+        const ranged = await anon(song.url, { headers: { range: 'bytes=0-1' } })
+        expect(ranged.statusCode).toBe(206)
+      }
+
+      // A recording outside the playlist is still refused.
+      expect(errorCode(await anon(`/api/v1/share/${token}/tracks/${album.tracks[1]!.recordingId}/playback`), 404)).toBe('not_available')
+
+      // Restricting explicit content for the creator grays both catalog-explicit and file-tagged-explicit songs and stops their stream URLs.
+      const expStream = await playback(token, explicitAlbum.tracks[1]!.recordingId)
+      await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, member.id))
+      const restrictedPage = await page(token)
+      expect(restrictedPage.tracks.map((track) => ({ id: track.id, explicit: track.explicit, available: track.available }))).toEqual([
+        { id: canonicalTrack, explicit: null, available: true },
+        { id: elsewhere.tracks[0]!.recordingId, explicit: null, available: true },
+        { id: explicitAlbum.tracks[0]!.recordingId, explicit: true, available: false },
+        { id: explicitAlbum.tracks[1]!.recordingId, explicit: true, available: false },
+        { id: explicitAlbum.tracks[2]!.recordingId, explicit: null, available: false },
+      ])
+      expect(errorCode(await anon(`/api/v1/share/${token}/tracks/${explicitAlbum.tracks[0]!.recordingId}/playback`), 404)).toBe('not_available')
+      expect(errorCode(await anon(`/api/v1/share/${token}/tracks/${explicitAlbum.tracks[1]!.recordingId}/playback`), 404)).toBe('not_available')
+      expect(errorCode(await anon(expStream.url), 404)).toBe('not_available')
+    } finally {
+      await db.update(users).set({ explicitRestricted: false }).where(eq(users.id, member.id))
+    }
   })
 })
