@@ -54,20 +54,26 @@ export async function rediscoverTracks(userId: string): Promise<{ id: string; al
 }
 
 export const rediscoverQuery = (userId: string) => sql`
-    select p.recording_id as id, (array_agg(p.album_id order by p.started_at desc))[1] as "albumId"
+  with played as materialized (
+    select p.recording_id as id, (array_agg(p.album_id order by p.started_at desc))[1] as "albumId",
+      count(*) as plays, max(p.started_at) as last_played
     from plays p
-    join recordings r on r.id = p.recording_id
     where p.user_id = ${userId} and ${tastePlay('p')}
       and p.started_at >= now() - make_interval(months => ${REDISCOVER_FROM_MONTHS})
       and p.started_at < now() - make_interval(months => ${REDISCOVER_TO_MONTHS})
-      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
     group by p.recording_id
-    having count(*) >= ${REDISCOVER_MIN_PLAYS} and not exists (
+    having count(*) >= ${REDISCOVER_MIN_PLAYS}
+  )
+  select p.id, p."albumId"
+  from played p
+  join recordings r on r.id = p.id
+  where ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+    and not exists (
       select 1 from plays recent
-      where recent.user_id = ${userId} and recent.recording_id = p.recording_id and not recent.skipped and not recent.exclude_from_taste
+      where recent.user_id = ${userId} and recent.recording_id = p.id and not recent.skipped and not recent.exclude_from_taste
         and recent.started_at > now() - make_interval(days => ${REDISCOVER_QUIET_DAYS})
     )
-    order by count(*) desc, max(p.started_at) desc, p.recording_id limit ${REDISCOVER_KEPT}`
+  order by p.plays desc, p.last_played desc, p.id limit ${REDISCOVER_KEPT}`
 
 /** The artists of the user's most completed plays over the last 30 days, most first. */
 export const topArtistsQuery = (userId: string) => sql`
@@ -79,9 +85,20 @@ export const topArtistsQuery = (userId: string) => sql`
 
 /** The user's completed plays of the last 90 days by artist and UTC hour. */
 export const hourlyQuery = (userId: string) => sql`
-  select ${playArtist('r')} as id, extract(hour from p.started_at at time zone 'UTC')::int as hour, count(*)::int as plays
-  from plays p join recordings r on r.id = p.recording_id
-  where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${HOURLY_DAYS})
+  with by_recording as materialized (
+    select p.recording_id, extract(hour from p.started_at at time zone 'UTC')::int as hour, count(*)::int as plays
+    from plays p
+    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${HOURLY_DAYS})
+    group by p.recording_id, 2
+  ),
+  artists_by_recording as materialized (
+    select r.id as recording_id, ${playArtist('r')} as artist_id
+    from (select distinct recording_id from by_recording) u
+    join recordings r on r.id = u.recording_id
+  )
+  select a.artist_id as id, b.hour, sum(b.plays)::int as plays
+  from by_recording b
+  join artists_by_recording a on a.recording_id = b.recording_id
   group by 1, 2`
 
 /** Plays per UTC hour (24 numbers) of the user's most played artists. */

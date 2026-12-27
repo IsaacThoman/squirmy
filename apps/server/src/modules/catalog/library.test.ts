@@ -7,8 +7,10 @@ import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { albums, mediaFiles } from '../../database/schema.js'
 import { body, errorCode, signIn } from '../../test/api.js'
+import { createFile } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
-import { createAlbum, createArtist } from '../../test/factories.js'
+import { createAlbum, createArtist, createLibraryRoot } from '../../test/factories.js'
+import { libraryAlbumsQuery, libraryTracksQuery } from './library.js'
 
 type AnyPage = z.ZodObject<{ items: z.ZodArray<z.ZodType>; nextCursor: z.ZodNullable<z.ZodString> }>
 
@@ -173,6 +175,36 @@ describe('library lists', () => {
     expect(byYear.map((track) => [track.id, track.album?.id])).toEqual(albumOrder.flatMap((album) =>
       album.tracks.filter((track) => track.fileId).map((track) => [track.recordingId, album.albumId])))
     expect(await walk('/api/v1/library/tracks?sort=year&genre=rock', TrackPage, 2)).toEqual(byYear.filter((track) => [zedSame!.albumId, beta!.albumId].includes(track.album!.id)))
+  })
+
+  it('keeps genre-shape results identical to large-shape results across sorts, ties and multi-album tracks', async () => {
+    const user = await signIn({ settings: { libraryIncludesServerMusic: true } })
+    const artist = await createArtist({ name: 'Neu' })
+    const kraut = await createAlbum({ artist, title: 'Hallogallo', year: 1972, owned: true, tracks: [{ title: 'Motorik' }, { title: 'Weissensee' }] })
+    const comp = await createAlbum({ artist, title: 'Later Comp', year: 2024, owned: false, tracks: [{ title: 'Motorik' }] })
+    await db.update(albums).set({ genres: ['KrautRock'] }).where(eq(albums.id, kraut.albumId))
+    await db.update(albums).set({ genres: ['Compilation'] }).where(eq(albums.id, comp.albumId))
+    const root = await createLibraryRoot()
+    // Newer collection file of the same recording on a different-genre album.
+    await createFile({
+      rootId: root.id, recordingId: kraut.tracks[0]!.recordingId, albumId: comp.albumId, relPath: 'Comp/01 Motorik.flac',
+      addedAt: new Date('2026-06-01T00:00:00Z'),
+    })
+    for (const member of [user.id, null] as const) {
+      for (const sort of ['recent', 'title', 'artist', 'year'] as const) {
+        const albumGenre = await db.execute<{ id: string }>(libraryAlbumsQuery(member, { sort, genre: 'krautrock', limit: 50 }, 'genre'))
+        const albumLarge = await db.execute<{ id: string }>(libraryAlbumsQuery(member, { sort, genre: 'krautrock', limit: 50 }, 'large'))
+        expect(albumGenre.map((r) => r.id), `albums ${sort} ${member}`).toEqual(albumLarge.map((r) => r.id))
+
+        const trackGenre = await db.execute<{ id: string; albumId: string | null }>(libraryTracksQuery(member, { sort, genre: 'krautrock', limit: 50 }, 'genre'))
+        const trackLarge = await db.execute<{ id: string; albumId: string | null }>(libraryTracksQuery(member, { sort, genre: 'krautrock', limit: 50 }, 'large'))
+        expect(trackGenre.map((r) => [r.id, r.albumId]), `tracks ${sort} ${member}`).toEqual(trackLarge.map((r) => [r.id, r.albumId]))
+      }
+    }
+    // Missing genre returns empty pages cleanly.
+    expect(await walk('/api/v1/library/albums?genre=NoSuchGenre&sort=title', AlbumPage, 10)).toEqual([])
+    expect(await walk('/api/v1/library/tracks?genre=NoSuchGenre&sort=recent', TrackPage, 10)).toEqual([])
+    await db.update(mediaFiles).set({ missingSince: new Date() }).where(inArray(mediaFiles.albumId, [kraut.albumId, comp.albumId]))
   })
 
   it('rejects cursors that are malformed or belong to another list', async () => {

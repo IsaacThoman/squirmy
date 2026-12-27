@@ -1,16 +1,18 @@
 import { posix } from 'node:path'
 import { PLAYLIST_ITEM_LIMIT, PLAYLIST_NAME_MAX_LENGTH, PlaylistFolderRequest, type PlaylistExportFormat, type PlaylistImportResult } from '@squirmy/contracts'
 import { parse } from 'csv-parse/sync'
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import type { FastifyRequest } from 'fastify'
 import { SaxesParser } from 'saxes'
 import { db } from '../../database/client.js'
-import { AppError, badRequest } from '../../lib/errors.js'
+import { AppError, badRequest, notFound } from '../../lib/errors.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { uuidArray } from '../catalog/sql.js'
+import { albumForTrackWhen } from '../catalog/summaries.js'
 import { pickedBy } from '../catalog/versions.js'
 import { textArray } from '../search/keys.js'
-import { createPlaylist, getPlaylist, playlistFull } from './playlists.js'
+import { playlistVisibleTo } from './playlist-access.js'
+import { createPlaylist, playlistFull } from './playlists.js'
 
 export async function readPlaylistFile(request: FastifyRequest, limit: number) {
   if (!request.isMultipart()) throw badRequest('Choose one file', 'invalid_playlist_upload')
@@ -159,15 +161,48 @@ async function matchEntries(entries: Entry[]) {
   const paths = [...new Set(entries.flatMap(pathsFor))]
   const relative = paths.filter((path) => !path.startsWith('/'))
   const absolute = paths.filter((path) => path.startsWith('/'))
-  const pathRows = paths.length ? await db.execute<Candidate>(sql`
-    select r.id as "trackId", f.album_id as "albumId", r.match_key as key, f.rel_path as "relPath",
-      rtrim(root.path, '/') || '/' || f.rel_path as absolute, a.title_key as "albumKey", true as owned
-    from media_files f join library_roots root on root.id = f.root_id join recordings r on r.id = f.recording_id
-    left join albums a on a.id = f.album_id
-    where not f.cached and f.missing_since is null and r.merged_into_id is null and
-      (f.rel_path in (select unnest(${textArray(relative)}))
-       or rtrim(root.path, '/') || '/' || f.rel_path in (select unnest(${textArray(absolute)})))
-    order by r.id, f.id`) : []
+  let pathRows: Candidate[] = []
+  if (paths.length) {
+    // Strip matching root prefixes into (root_id, rel_path) pairs so lookups hit media_files_path.
+    const roots = await db.execute<{ id: string; path: string }>(sql`select id, path from library_roots`)
+    const absRootIds: string[] = []
+    const absRelPaths: string[] = []
+    if (absolute.length && roots.length) {
+      const prefixes = roots.map((root) => ({ id: root.id, prefix: `${root.path.replace(/\/+$/, '')}/` }))
+      const seen = new Set<string>()
+      for (const abs of absolute) {
+        for (const { id, prefix } of prefixes) {
+          if (!abs.startsWith(prefix)) continue
+          const rel = abs.slice(prefix.length)
+          const pairKey = `${id}\0${rel}`
+          if (seen.has(pairKey)) continue
+          seen.add(pairKey)
+          absRootIds.push(id)
+          absRelPaths.push(rel)
+        }
+      }
+    }
+    const branches: SQL[] = []
+    if (absRootIds.length) {
+      branches.push(sql`select q.root_id, q.rel_path from unnest(${uuidArray(absRootIds)}, ${textArray(absRelPaths)}) as q(root_id, rel_path)`)
+    }
+    if (relative.length) {
+      branches.push(sql`select root.id as root_id, rel.path as rel_path from library_roots root cross join unnest(${textArray(relative)}) as rel(path)`)
+    }
+    if (branches.length) {
+      pathRows = await db.execute<Candidate>(sql`
+        with wanted(root_id, rel_path) as (${sql.join(branches, sql` union `)})
+        select r.id as "trackId", f.album_id as "albumId", r.match_key as key, f.rel_path as "relPath",
+          rtrim(root.path, '/') || '/' || f.rel_path as absolute, a.title_key as "albumKey", true as owned
+        from wanted q
+        join media_files f on f.root_id = q.root_id and f.rel_path = q.rel_path
+        join library_roots root on root.id = f.root_id
+        join recordings r on r.id = f.recording_id
+        left join albums a on a.id = f.album_id
+        where not f.cached and f.missing_since is null and r.merged_into_id is null
+        order by r.id, f.id`)
+    }
+  }
   const nameRows = keys.length ? await db.execute<Candidate>(sql`
     select r.id as "trackId", coalesce(placement.album_id, r.album_hint_id) as "albumId",
       r.match_key as key, a.title_key as "albumKey", coalesce(placement.owned, false) as owned
@@ -248,24 +283,57 @@ const xml = (text: string) => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uf
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 
 export async function exportPlaylist(userId: string, id: string, format: PlaylistExportFormat): Promise<string> {
-  const playlist = await getPlaylist(userId, id)
-  const refs = playlist.items.map(({ track }) => ({ id: track.id, albumId: track.album?.id ?? null }))
-  // The file the player picks (streaming/select.ts) less the device's part: the user's picks, then the album, then quality.
-  const files = refs.length ? await db.execute<{ index: number; path: string }>(sql`
-    select wanted.ordinality::int - 1 as index, best.rel_path as path
-    from unnest(${uuidArray(refs.map((ref) => ref.id))}, ${uuidArray(refs.map((ref) => ref.albumId))})
-      with ordinality as wanted(id, album_id, ordinality)
+  const [[playlist], [picksRow]] = await Promise.all([
+    db.execute<{ name: string; description: string | null }>(sql`
+      select p.name, p.description from playlists p
+      where p.id = ${id} and ${playlistVisibleTo(userId)}`),
+    db.execute<{ has: boolean }>(sql`
+      select exists (select 1 from version_picks where user_id = ${userId}) as has`),
+  ])
+  if (!playlist) throw notFound('No such playlist', 'playlist_not_found')
+  const hasPicks = Boolean(picksRow?.has)
+  const albumIdExpr = sql`coalesce(a_merged.id, a_raw.id, a_chosen.id)`
+  const canonicalExpr = sql`coalesce(a_merged.canonical_release_id, a_raw.canonical_release_id, a_chosen.canonical_release_id)`
+  const fileOrder = hasPicks
+    ? sql`${pickedBy(userId, 'recording', 'f', sql`r.id`)} desc, (f.album_id = ${albumIdExpr}) is true desc,
+        ${pickedBy(userId, 'album', 'f')} desc, f.lossless desc, f.bitrate desc nulls last, f.added_at desc, f.id`
+    : sql`(f.album_id = ${albumIdExpr}) is true desc, f.lossless desc, f.bitrate desc nulls last, f.added_at desc, f.id`
+  // Slim direct read instead of full getPlaylist() summary hydration; file selection mirrors
+  // streaming/select.ts less the device's part: the user's picks, then the album, then quality.
+  const tracks = await db.execute<{
+    id: string; artist: string; title: string; album: string | null; durationMs: number; path: string | null
+  }>(sql`
+    select r.id, r.artist_credit as artist, r.title,
+      coalesce(a_merged.title, a_raw.title, a_chosen.title) as album,
+      coalesce(r.duration_ms, (
+        select rt.duration_ms from release_tracks rt join releases rl on rl.id = rt.release_id
+        where r.duration_ms is null and rt.recording_id = r.id and rl.album_id = ${albumIdExpr}
+        order by (rl.id = ${canonicalExpr}) is true desc, rt.id limit 1
+      ), 0)::int as "durationMs",
+      best.rel_path as path
+    from playlist_items i
+    join recordings r_raw on r_raw.id = i.recording_id
+    left join recordings r_merged on r_merged.id = r_raw.merged_into_id
     cross join lateral (
-      select f.rel_path from media_files f where f.recording_id = wanted.id and f.missing_since is null and not f.cached
-      order by ${pickedBy(userId, 'recording', 'f', sql`wanted.id`)} desc, (f.album_id = wanted.album_id) is true desc,
-        ${pickedBy(userId, 'album', 'f')} desc, f.lossless desc, f.bitrate desc nulls last, f.added_at desc, f.id limit 1
-    ) best`) : []
-  const paths = new Map(files.map((row) => [row.index, row.path]))
-  const tracks = playlist.items.map(({ track }, index) => ({
-    id: track.id, artist: track.artistCredit, title: track.title, album: track.album?.title ?? null,
-    durationMs: track.durationMs, path: paths.get(index) ?? null,
-  }))
-  if (format === 'json') return JSON.stringify({ name: playlist.name, description: playlist.description, tracks }, null, 2) + '\n'
+      select coalesce(r_merged.id, r_raw.id) as id,
+        coalesce(r_merged.title, r_raw.title) as title,
+        coalesce(r_merged.artist_credit, r_raw.artist_credit) as artist_credit,
+        coalesce(r_merged.primary_artist_id, r_raw.primary_artist_id) as primary_artist_id,
+        coalesce(r_merged.duration_ms, r_raw.duration_ms) as duration_ms,
+        coalesce(r_merged.album_hint_id, r_raw.album_hint_id) as album_hint_id
+    ) r
+    left join albums a_raw on a_raw.id = i.album_id
+    left join albums a_merged on a_merged.id = a_raw.merged_into_id
+    left join lateral (${albumForTrackWhen(sql`coalesce(a_merged.id, a_raw.id) is null`)}) chosen on true
+    left join albums a_chosen on a_chosen.id = chosen.album_id
+    left join lateral (
+      select f.rel_path from media_files f
+      where f.recording_id = r.id and f.missing_since is null and not f.cached
+      order by ${fileOrder} limit 1
+    ) best on true
+    where i.playlist_id = ${id}
+    order by i.position, i.id`)
+  if (format === 'json') return JSON.stringify({ name: playlist.name, description: playlist.description, tracks: [...tracks] }, null, 2) + '\n'
   if (format === 'm3u8') {
     const lines = tracks.flatMap((track) => {
       const label = oneLine(`${track.artist} - ${track.title}`)

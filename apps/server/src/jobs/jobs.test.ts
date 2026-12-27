@@ -161,6 +161,22 @@ describe('jobs', () => {
     expect(values).not.toContain('dropped')
   })
 
+  it('ignores completed and cancelled jobs in getQueueStats while keeping empty queues', async () => {
+    await enqueue('test.record', { value: 'done-stats' })
+    await drainJobs()
+    await db.execute(sql`
+      insert into pgboss.job (id, name, state, data)
+      values
+        (gen_random_uuid(), 'test.record', 'completed', '{}'::jsonb),
+        (gen_random_uuid(), 'test.record', 'cancelled', '{}'::jsonb),
+        (gen_random_uuid(), 'test.record', 'failed', '{}'::jsonb)`)
+    const stats = await getQueueStats()
+    const record = stats.find((queue) => queue.name === 'test.record')
+    expect(record).toMatchObject({ name: 'test.record', active: 0 })
+    expect(record!.failed).toBeGreaterThanOrEqual(1)
+    expect(stats.find((queue) => queue.name === 'test.stately')).toEqual({ name: 'test.stately', queued: 0, active: 0, failed: 0 })
+  })
+
   it('aborts active job signals immediately when stopping', async () => {
     await enqueue('test.abortable', { value: 'wait' })
     await expect.poll(() => release, { timeout: 5000 }).toBeDefined()
