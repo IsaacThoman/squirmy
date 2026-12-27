@@ -102,6 +102,11 @@ struct JamLyricMenu: View {
   }
 }
 
+extension Animation {
+  /// Easing.out(Easing.cubic) in Player.ios.tsx, once the transport has faded.
+  static let jamLyricReach = Animation.timingCurve(1.0 / 3, 1, 2.0 / 3, 1, duration: 0.26)
+}
+
 struct JamLyrics: View {
   let entry: QueueEntry
   let running: Bool
@@ -110,6 +115,7 @@ struct JamLyrics: View {
   @Binding var options: JamLyricOptions
   let interaction: Int
   @Binding var hidingControls: Bool
+  let expanded: Bool
   var coverMiddle: CGFloat? = nil
   let windowHeight: CGFloat
 
@@ -121,7 +127,8 @@ struct JamLyrics: View {
     Group {
       if let lyrics, lyrics.jamTimed || !lyrics.jamPlainLines.isEmpty {
         JamLyricLines(lyrics: lyrics, entry: entry, running: running, shown: shown, docked: docked, options: options,
-                      interaction: interaction, hidingControls: $hidingControls, coverMiddle: coverMiddle, windowHeight: windowHeight)
+                      interaction: interaction, hidingControls: $hidingControls, expanded: expanded,
+                      coverMiddle: coverMiddle, windowHeight: windowHeight)
           .overlay(alignment: .topTrailing) {
             if docked && !options.available.isEmpty {
               JamLyricMenu(options: $options)
@@ -186,7 +193,6 @@ private struct JamLyricClock: Equatable {
 @MainActor @Observable private final class JamLyricRide: JamFrames {
   @ObservationIgnored var scroll = JamLyricScroll()
   @ObservationIgnored private var value = JamMotionValue(0)
-  @ObservationIgnored private var started: Double?
   private(set) var shift: CGFloat = 0
 
   func stop() {
@@ -198,15 +204,12 @@ private struct JamLyricClock: Equatable {
     shift = distance
     value.set(distance)
     value.animate(to: 0, JamLyricScroll.wave)
-    started = nil
     run()
   }
 
-  override func frame(_ now: Double) -> Bool {
+  override func frame(_ now: Double, interval: Double) -> Bool {
     guard value.moving else { return false }
-    if let started, now - started >= 0.9 { stop(); return false }
-    if started == nil { started = now }
-    value.step(to: now)
+    value.step(to: now, frame: interval)
     shift = value.value
     return value.moving
   }
@@ -249,6 +252,7 @@ private struct JamLyricLines: View {
   let options: JamLyricOptions
   let interaction: Int
   @Binding var hidingControls: Bool
+  let expanded: Bool
   let coverMiddle: CGFloat?
   let windowHeight: CGFloat
 
@@ -381,9 +385,8 @@ private struct JamLyricLines: View {
           LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
           Color.black
           LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-            .frame(height: hidingControls ? 0 : 28)
-            .animation(hidingControls && !reduceMotion ? .timingCurve(0.215, 0.61, 0.355, 1, duration: 0.26).delay(0.25) : nil,
-                       value: hidingControls)
+            .frame(height: expanded ? 0 : 28)
+            .animation(expanded && !reduceMotion ? .jamLyricReach : nil, value: expanded)
         }
       }
       // Prepare the hidden song a few rows at a time, without delaying a reveal.

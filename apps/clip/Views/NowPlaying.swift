@@ -19,9 +19,8 @@ struct JamNowPlaying: View {
   private var fontScale: CGFloat { LyricBreaks.fontScale(for: UIContentSizeCategory(textSize)) }
   @State private var strip = JamStrip()
   @State private var stillStrip = JamStrip()
-  @State private var seen = Set<JamPlayerPage>()
+  @State private var preparedLyrics = false
   @State private var hidingControls = false
-  @State private var lyricReach: CGFloat = 0
   @State private var interaction = 0
   @State private var lyricOptions = JamLyricOptions()
 
@@ -93,22 +92,14 @@ struct JamNowPlaying: View {
     }
     .onChange(of: stage.stripWidth(paneOpen: page != .cover), initial: true) { _, width in strip.width = width }
     .onChange(of: page, initial: true) { before, now in
-      seen.insert(now)
+      if now == .lyrics { preparedLyrics = true }
       motion.show(now, docked: frame.docked, animated: before != now)
-    }
-    .task(id: page) {
-      // Switching back to Queue starts at the current song. Release its
-      // offscreen native cells after the fade so VoiceOver can't reach them.
-      // A collapse leaves the selected page and its scroll position intact.
-      guard page != .queue, seen.contains(.queue) else { return }
-      do { try await Task.sleep(for: .seconds(JamPlayerPage.crossfade)) } catch { return }
-      seen.remove(.queue)
     }
     .onChange(of: frame.docked) { motion.show(page, docked: frame.docked, animated: false) }
     .onChange(of: live.state.playing, initial: true) { before, now in motion.play(now, animated: before != now) }
     .onChange(of: motion.settled, initial: true) {
       // Behind the cover from now on, so that they show at once and already in place.
-      if motion.settled { seen.insert(.lyrics) }
+      if motion.settled { preparedLyrics = true }
     }
     .onChange(of: live.state.current?.id) {
       strip.songChanged()
@@ -171,17 +162,21 @@ struct JamNowPlaying: View {
       ZStack(alignment: .topLeading) {
         VStack(spacing: 0) {
           deck(frame).frame(maxWidth: .infinity).frame(height: stage.deck).zIndex(hidden ? 1 : 0)
-          JamTransport(live: live, layout: frame.layout, page: page, show: toggle, session: session,
-                       busy: motion.loading(live),
-                       tabletWidth: frame.layout.tablet && stage.width >= 540 ? max(348, shownArtwork(frame) + 48) : nil,
-                       ticking: motion.active, onTouch: touched)
-            .gesture(JamPan.dismiss(motion))
-            .opacity(hidden ? 0 : 1)
-            .animation(reduceMotion ? nil : .timingCurve(0.45, 0, 0.55, 1, duration: 0.25), value: hidden)
-            .allowsHitTesting(!hidden)
-            .accessibilityElement(children: hidden ? .ignore : .contain)
-            .accessibilityHidden(hidden)
-            .posed(motion) { $0.offset(y: -stage.lift(pane: $1.pane) * (1 - $1.detail)) }
+          // A transparent native slider can still take accessibility focus.
+          // Keep its space, but retire the controls and clock after the fade.
+          if hidden && !motion.transportVisible {
+            Color.clear.frame(height: frame.transport).allowsHitTesting(false)
+          } else {
+            JamTransport(live: live, layout: frame.layout, page: page, show: toggle, session: session,
+                         busy: motion.loading(live),
+                         tabletWidth: frame.layout.tablet && stage.width >= 540 ? max(348, shownArtwork(frame) + 48) : nil,
+                         ticking: motion.active, onTouch: touched)
+              .gesture(JamPan.dismiss(motion))
+              .allowsHitTesting(!hidden)
+              .accessibilityElement(children: hidden ? .ignore : .contain)
+              .accessibilityHidden(hidden)
+              .posed(motion) { $0.offset(y: -stage.lift(pane: $1.pane) * (1 - $1.detail)).opacity($1.transportOpacity) }
+          }
         }
         .posed(motion) { $0.frame(width: stage.width - stage.pane * $1.pane) }
         if docked { sidePane(frame) }
@@ -191,12 +186,10 @@ struct JamNowPlaying: View {
     .padding(.leading, insets.leading)
     .padding(.top, insets.top)
     .frame(width: window.width, height: window.height, alignment: .topLeading)
-    .onChange(of: hidden) {
-      let reach = hidden ? frame.transport + frame.bottom : 0
-      // Coming back, the controls need their place at once. Going, the lines wait until they have left.
-      withAnimation(hidden && !reduceMotion ? .timingCurve(0.215, 0.61, 0.355, 1, duration: 0.26).delay(0.25) : nil) { lyricReach = reach }
-    }
+    .onChange(of: hidden, initial: true) { motion.showTransport(!hidden) }
   }
+
+  private var lyricsExpanded: Bool { page == .lyrics && hidingControls && !voiceOver && !motion.transportVisible }
 
   private func shownArtwork(_ frame: Frame) -> CGFloat {
     frame.docked && page != .cover ? frame.stage.besidePane : frame.stage.artwork
@@ -244,7 +237,9 @@ struct JamNowPlaying: View {
             }
             .accessibilityElement(children: page == .lyrics ? .contain : .ignore)
             .accessibilityHidden(page != .lyrics)
-            panel(.lyrics) { lyrics(frame) }.padding(.bottom, -lyricReach)
+            panel(.lyrics) { lyrics(frame) }
+              .padding(.bottom, lyricsExpanded ? -(frame.transport + frame.bottom) : 0)
+              .animation(lyricsExpanded && !reduceMotion ? .jamLyricReach : nil, value: lyricsExpanded)
           }
           panel(.queue) { queue(frame) }
         }
@@ -281,10 +276,11 @@ struct JamNowPlaying: View {
   /// Keep the previous page through the crossfade and the lyrics ready for a switch back.
   @ViewBuilder private func panel(_ target: JamPlayerPage, @ViewBuilder _ content: () -> some View) -> some View {
     let shown = page == target
-    ZStack { if shown || seen.contains(target) { content() } }
+    // Retire the native list on the last rendered frame of its fade. A rapid
+    // reversal keeps the same list, and collapsing keeps its scroll position.
+    ZStack { if shown || (target == .queue ? motion.queueVisible : preparedLyrics) { content() } }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .opacity(shown ? 1 : 0)
-      .animation(reduceMotion ? nil : .timingCurve(0.45, 0, 0.55, 1, duration: JamPlayerPage.crossfade), value: shown)
+      .posed(motion) { $0.opacity(target == .queue ? $1.queueOpacity : $1.lyricsOpacity) }
       .allowsHitTesting(shown)
       .accessibilityElement(children: shown ? .contain : .ignore)
       .accessibilityHidden(!shown)
@@ -299,7 +295,7 @@ struct JamNowPlaying: View {
     if let entry = live.state.current {
       let stage = frame.stage
       JamLyrics(entry: entry, running: playing, shown: page == .lyrics && motion.active, docked: frame.docked,
-                options: $lyricOptions, interaction: interaction, hidingControls: $hidingControls,
+                options: $lyricOptions, interaction: interaction, hidingControls: $hidingControls, expanded: !frame.docked && lyricsExpanded,
                 coverMiddle: frame.docked ? stage.lift(pane: 1) + stage.besidePane / 2 : nil,
                 windowHeight: stage.window.height)
         .id(entry.id)

@@ -11,6 +11,15 @@ struct JamSimilarLayout {
   let columns: [[Int]]
   let columnWidth: CGFloat
 
+  /// PageChrome.ios.tsx uses snapToInterval. Snap UIKit's projected landing
+  /// in the direction of the flick, even when it crosses several columns.
+  func snap(_ projected: CGFloat, velocity: CGFloat, maximum: CGFloat) -> CGFloat {
+    let interval = columnWidth + Self.gap
+    let index = projected / interval
+    let page = velocity > 0 ? ceil(index) : velocity < 0 ? floor(index) : index.rounded()
+    return max(0, min(maximum, page * interval))
+  }
+
   init(tracks: [TrackSummary], albumID: String, width: CGFloat) {
     let rows = 4
     let shown = Array(tracks.indices.lazy.filter { tracks[$0].album?.id != albumID }.prefix(rows * 4))

@@ -109,10 +109,16 @@ struct JamLyricScroll {
     case stay, jump, scroll, wave(CGFloat)
   }
 
-  static let wave: JamMotionValue.Curve = {
+  // Like springRemaining in lyrics.ts, follow the song's clock even if the
+  // display misses a frame. The next line can take over this offset mid-wave.
+  private static let waveDuration = 0.9
+  static let wave = JamMotionValue.Curve.timing(duration: waveDuration) { progress in
+    let time = progress * waveDuration
     let rate = 2 * Double.pi / 0.5
-    return .spring(stiffness: rate * rate, damping: 2 * 0.82 * rate, clamped: false)
-  }()
+    let decay = rate * 0.82
+    let ring = (rate * rate - decay * decay).squareRoot()
+    return 1 - exp(-decay * time) * (cos(ring * time) + decay / ring * sin(ring * time))
+  }
 
   private var offset: CGFloat = 0
   private var run: CGFloat = 0

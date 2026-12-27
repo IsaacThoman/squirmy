@@ -22,7 +22,7 @@ struct JamPageNavigation: UIViewControllerRepresentable {
     }()
     private weak var page: UIViewController?
     private weak var previousDelegate: UINavigationControllerDelegate?
-    private var interaction: UIPercentDrivenInteractiveTransition?
+    private var interaction: JamPagePop?
     private var direction: JamBackGesture?
     private var sign: CGFloat = 1
 
@@ -108,7 +108,7 @@ struct JamPageNavigation: UIViewControllerRepresentable {
       case .began:
         guard let stack = page.navigationController, stack.topViewController === page,
               stack.transitionCoordinator == nil else { return }
-        interaction = UIPercentDrivenInteractiveTransition()
+        interaction = JamPagePop(direction: direction, sign: sign)
         // UIKit obtains both animators synchronously during pop. Leave the
         // stack's delegate in charge of every subsequent navigation event.
         let original = stack.delegate
@@ -123,7 +123,6 @@ struct JamPageNavigation: UIViewControllerRepresentable {
         interaction?.update(direction.progress(movement, size: size))
       case .ended, .cancelled, .failed:
         let finish = pan.state == .ended && direction.finishes(movement, velocity: reading(pan.velocity(in: surface)), size: size)
-        interaction?.completionCurve = .easeOut
         if finish { interaction?.finish() } else { interaction?.cancel() }
         interaction = nil
         self.direction = nil
@@ -138,25 +137,55 @@ struct JamPageNavigation: UIViewControllerRepresentable {
     func navigationController(_ navigationController: UINavigationController,
                               animationControllerFor operation: UINavigationController.Operation,
                               from: UIViewController, to: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-      guard operation == .pop, from === page, let direction else { return nil }
-      return JamPagePop(direction: direction, sign: sign)
+      operation == .pop && from === page ? interaction : nil
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               interactionControllerFor animationController: UIViewControllerAnimatedTransitioning)
       -> UIViewControllerInteractiveTransitioning? {
-      animationController is JamPagePop ? interaction : nil
+      animationController as? JamPagePop
     }
   }
 }
 
-private final class JamPagePop: NSObject, UIViewControllerAnimatedTransitioning {
+/// Like RNSPercentDrivenInteractiveTransition, scrub a linear property animator
+/// directly under the finger, then give the remaining travel to UIKit's spring.
+private final class JamPagePop: UIPercentDrivenInteractiveTransition, UIViewControllerAnimatedTransitioning {
   let direction: JamBackGesture
   let sign: CGFloat
+  private var animator: UIViewPropertyAnimator?
   init(direction: JamBackGesture, sign: CGFloat) { self.direction = direction; self.sign = sign }
 
   func transitionDuration(using context: UIViewControllerContextTransitioning?) -> TimeInterval {
-    UIAccessibility.isReduceMotionEnabled ? 0.18 : 0.35
+    UIAccessibility.isReduceMotionEnabled ? 0.18 : 0.5
+  }
+
+  override func update(_ percentComplete: CGFloat) {
+    animator?.fractionComplete = percentComplete
+    super.update(percentComplete)
+  }
+
+  override func finish() {
+    settle(reversed: false)
+    super.finish()
+  }
+
+  override func cancel() {
+    settle(reversed: true)
+    super.cancel()
+  }
+
+  private func settle(reversed: Bool) {
+    guard let animator else { return }
+    self.animator = nil
+    animator.pauseAnimation()
+    animator.isReversed = reversed
+    // RNSScreenStackAnimator uses this damping ratio to approximate UIKit's
+    // default navigation spring while respecting the transition duration.
+    let timing: UITimingCurveProvider = UIAccessibility.isReduceMotionEnabled
+      ? UICubicTimingParameters(animationCurve: .easeOut)
+      : UISpringTimingParameters(dampingRatio: 4.56)
+    animator.continueAnimation(withTimingParameters: timing, durationFactor: 1 - animator.fractionComplete)
   }
 
   func animateTransition(using context: UIViewControllerContextTransitioning) {
@@ -182,11 +211,12 @@ private final class JamPagePop: NSObject, UIViewControllerAnimatedTransitioning 
     } else if !UIAccessibility.isReduceMotionEnabled {
       to.transform = CGAffineTransform(translationX: -width * 0.3, y: 0)
     }
-    UIView.animate(withDuration: transitionDuration(using: context), delay: 0, options: [.curveLinear, .allowUserInteraction]) {
+    let animator = UIViewPropertyAnimator(duration: transitionDuration(using: context), curve: .linear) {
       from.transform = CGAffineTransform(translationX: down ? 0 : width, y: down ? container.bounds.height : 0)
       to.transform = .identity
       shade.alpha = 0
-    } completion: { _ in
+    }
+    animator.addCompletion { _ in
       shade.removeFromSuperview()
       from.transform = .identity
       to.transform = .identity
@@ -195,5 +225,7 @@ private final class JamPagePop: NSObject, UIViewControllerAnimatedTransitioning 
       from.clipsToBounds = clips
       context.completeTransition(!context.transitionWasCancelled)
     }
+    animator.isUserInteractionEnabled = true
+    self.animator = animator
   }
 }
