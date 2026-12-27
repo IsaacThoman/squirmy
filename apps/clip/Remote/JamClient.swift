@@ -526,10 +526,16 @@ final class JamClient: ObservableObject {
       if libraryRevision == revision { refreshLibrary() }
       return result
     } catch {
-      if let failure = error as? JamFailure, failure.code == "library_read_only" {
-        confirmed?.allowLibraryEdits = false
-        publish()
-        playlistPicker = nil
+      if let failure = error as? JamFailure {
+        if failure.code == "library_read_only" {
+          confirmed?.allowLibraryEdits = false
+          publish()
+          playlistPicker = nil
+        } else if failure.code == "playlist_changed" || failure.code == "playlist_item_not_found" {
+          // A different listener edited the list during a move. Reload
+          // their order without retrying the stale request.
+          refreshLibrary()
+        }
       }
       if !Task.isCancelled { report(error) }
       return nil

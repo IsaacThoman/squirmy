@@ -268,6 +268,8 @@ export const MovePlaylistItemRequest = z.object({
   itemId: Id, toIndex: z.number().int().min(0),
   /** The item at the destination when the drag began. Keeps the intended neighbor after other edits. */
   anchor: z.object({ itemId: Id, side: z.enum(['before', 'after']) }).optional(),
+  /** Undo only. Check both neighbors of this occurrence before moving it. An absent neighbor means the start or end. */
+  expectedSource: z.object({ previousId: Id.optional(), nextId: Id.optional() }).strict().optional(),
 })
 export type MovePlaylistItemRequest = z.infer<typeof MovePlaylistItemRequest>
 

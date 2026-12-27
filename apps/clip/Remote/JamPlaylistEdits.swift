@@ -10,9 +10,22 @@ struct JamPlaylistMove: Encodable, Sendable, Equatable {
     let side: String
   }
 
+  /// An undo is valid only while this copy is still between the same neighbors.
+  /// Inserts elsewhere can shift the index without changing that relationship.
+  struct Source: Encodable, Sendable, Equatable {
+    let previousId: String?
+    let nextId: String?
+
+    init<Row>(_ rows: [Row], at index: Int, id: KeyPath<Row, String>) {
+      previousId = index > 0 ? rows[index - 1][keyPath: id] : nil
+      nextId = index + 1 < rows.count ? rows[index + 1][keyPath: id] : nil
+    }
+  }
+
   let itemId: String
   let toIndex: Int
   let anchor: Anchor
+  var expectedSource: Source?
 
   // Resolve the same two playlist item IDs as the server, even if an
   // intervening insert or removal has changed both indices.
@@ -20,6 +33,7 @@ struct JamPlaylistMove: Encodable, Sendable, Equatable {
   func apply(to rows: inout [PlaylistItem]) -> Bool {
     guard let from = rows.firstIndex(where: { $0.itemId == itemId }),
           let neighbor = rows.firstIndex(where: { $0.itemId == anchor.itemId }), from != neighbor else { return false }
+    if let expectedSource, Source(rows, at: from, id: \.itemId) != expectedSource { return false }
     let to = neighbor - (from < neighbor ? 1 : 0) + (anchor.side == "after" ? 1 : 0)
     if from != to { rows.insert(rows.remove(at: from), at: to) }
     return true
@@ -107,11 +121,12 @@ struct JamPlaylistDraft {
     for (index, item) in wanted.enumerated() where !stays.contains(item) {
       let anchor = JamPlaylistMove.Anchor(itemId: index == 0 ? first : wanted[index - 1], side: index == 0 ? "before" : "after")
       guard let from = order.firstIndex(of: item) else { continue }
+      let source = JamPlaylistMove.Source(order, at: from, id: \.self)
       order.remove(at: from)
       guard let neighbor = order.firstIndex(of: anchor.itemId) else { return [] }
       let to = neighbor + (index == 0 ? 0 : 1)
       order.insert(item, at: to)
-      moves.append(JamPlaylistMove(itemId: item, toIndex: to, anchor: anchor))
+      moves.append(JamPlaylistMove(itemId: item, toIndex: to, anchor: anchor, expectedSource: source))
     }
     return moves
   }

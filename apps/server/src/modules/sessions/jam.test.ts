@@ -903,6 +903,30 @@ describe('listen together', () => {
     expect((await getPlaylist(host.userId, playlist.id)).items).toHaveLength(2)
   })
 
+  it('rejects a stale guest undo when another listener just moved the same occurrence', async () => {
+    const { token } = await start()
+    const one = body(await join(token), JamJoined).guestToken
+    const two = body(await join(token), JamJoined).guestToken
+    const playlist = await createPlaylist(host.userId, { name: 'Daybreak' })
+    const path = `/library/playlists/${playlist.id}`
+    // The same recording occurs three times. Only playlist item IDs distinguish the moves.
+    const track = playAlbum().tracks[0]!
+    body(await post(one, path + '/items', { tracks: [track, track, track] }), Ok)
+    const order = async () => body(await get(one, path), JamPlaylistDetail).items.map(item => item.itemId)
+    const [a, b, c] = await order()
+    const move = path + '/items/move'
+    body(await post(one, move, { itemId: a, toIndex: 2, anchor: { itemId: c, side: 'after' } }), Ok)
+    expect(await order()).toEqual([b, c, a])
+    const undo = { itemId: a, toIndex: 0, anchor: { itemId: b, side: 'before' }, expectedSource: { previousId: c } }
+    body(await post(two, move, { itemId: a, toIndex: 1, anchor: { itemId: b, side: 'after' } }), Ok)
+    expect(errorCode(await post(one, move, undo), 409)).toBe('playlist_changed')
+    // The previous item matches but this occurrence is no longer last.
+    expect(errorCode(await post(one, move, { ...undo, expectedSource: { previousId: b } }), 409)).toBe('playlist_changed')
+    expect(await order()).toEqual([b, a, c])
+    body(await post(one, move, { ...undo, expectedSource: { previousId: b, nextId: c } }), Ok)
+    expect(await order()).toEqual([a, b, c])
+  })
+
   it('shows saved mixes with music but without recipes and excludes unsaved mixes', async () => {
     const { token } = await start()
     const { guestToken: key } = body(await join(token), JamJoined)

@@ -119,7 +119,10 @@ export async function userdataRoutes(app: FastifyInstance) {
   })
   app.post('/playlists/:id/items/move', async (request): Promise<PlaylistDetail> => {
     const body = MovePlaylistItemRequest.parse(request.body)
-    return movePlaylistItem(requireUser(request).id, IdParams.parse(request.params).id, body.itemId, body.toIndex, body.anchor)
+    const userId = requireUser(request).id
+    const { id } = IdParams.parse(request.params)
+    await movePlaylistItem(userId, id, body)
+    return getPlaylist(userId, id)
   })
   app.delete('/playlists/:id/items/:itemId', async (request): Promise<PlaylistDetail> => {
     const { id, itemId } = ItemParams.parse(request.params)

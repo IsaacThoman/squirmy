@@ -155,6 +155,36 @@ struct JamPlaylistEditsTests {
     #expect(room.writes.count == 1)
   }
 
+  @Test("a second listener moves the same item after the undo read but before its write")
+  func movedDuringUndo() async throws {
+    let room = try Room(items("abcde"))
+    let edits = JamPlaylistEdits()
+    edits.begin(room.rows, revision: 0)
+    edits.drop("a", after: "e", host: room.host)
+    await edits.worker?.value
+    let newer = try items("bacde")
+    room.onWrite = { if $0 == 2 { room.rows = newer } }
+    edits.cancel(host: room.host)
+    await edits.worker?.value
+    room.onWrite = nil
+    #expect(room.rows == newer)
+    #expect(room.writes.count == 2)
+    #expect(room.writes.first?.expectedSource == nil)
+    let source = try #require(room.writes.last?.expectedSource)
+    #expect(source.previousId == "e" && source.nextId == nil)
+    edits.refresh(newer, revision: 2)
+    #expect(!edits.editing && edits.draft == nil)
+  }
+
+  @Test("an insert elsewhere does not block Cancel or move another copy of a song")
+  func insertedDuringUndo() throws {
+    let move = try #require(JamPlaylistDraft.restoreMoves(original: ["a", "b", "c", "d"],
+                                                         current: ["b", "c", "d", "a"]).first)
+    var rows = try items("xbcda")
+    #expect(move.apply(to: &rows))
+    #expect(rows.map(\.itemId) == ["x", "a", "b", "c", "d"])
+  }
+
   @Test("An intervening reorder between restore requests invalidates the old restore plan")
   func changedDuringRestore() async throws {
     let room = try Room(items("abcdef"))

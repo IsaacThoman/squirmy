@@ -378,14 +378,18 @@ async function setPositions(tx: Transaction, id: string, ids: readonly string[])
     where i.playlist_id = ${id} and i.id = moved.id and i.position <> moved.ordinality - 1`)
 }
 
-/** Resolves the destination against the currently locked order. */
-export async function movePlaylistItem(userId: string, id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']): Promise<PlaylistDetail> {
+/** Resolve both ends of a move against the currently locked order. */
+export async function movePlaylistItem(userId: string, id: string, move: MovePlaylistItemRequest): Promise<void> {
+  const { itemId, toIndex, anchor, expectedSource } = move
   const playlist = await db.transaction(async (tx) => {
     const playlist = await lockItems(tx, userId, id)
     const order = (await tx.select({ id: playlistItems.id }).from(playlistItems)
       .where(eq(playlistItems.playlistId, id)).orderBy(playlistItems.position, playlistItems.id)).map((item) => item.id)
     const from = order.indexOf(itemId)
     if (from < 0) throw notFound('No such playlist item', 'playlist_item_not_found')
+    if (expectedSource && (order[from - 1] !== expectedSource.previousId || order[from + 1] !== expectedSource.nextId)) {
+      throw conflict('The playlist changed before the move could be undone.', 'playlist_changed')
+    }
     order.splice(from, 1)
     const neighbor = anchor ? order.indexOf(anchor.itemId) : -1
     if (anchor && neighbor < 0) throw conflict('The destination song is gone. Try the move again.', 'playlist_changed')
@@ -397,7 +401,6 @@ export async function movePlaylistItem(userId: string, id: string, itemId: strin
     return playlist
   })
   await invalidatePlaylist(playlist)
-  return getPlaylist(userId, id)
 }
 
 /** Removes one item and closes the gap. */
