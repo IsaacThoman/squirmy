@@ -14,7 +14,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { listMixes, saveMixes } from '../radio/index.js'
 import { recordCollectionPlay } from '../sessions/collection-plays.js'
-import { byTimeOfDay, daypartFit, daypartHours, fitOf } from './home.js'
+import { byTimeOfDay, daypartFit, daypartHours, fitOf, mixDaypartFit } from './home.js'
 import { homePicksDue } from './home-picks.js'
 import { catalogModule } from './index.js'
 
@@ -86,6 +86,16 @@ describe('time of day', () => {
     const shares: Record<string, number> = { a: 0.1, b: 0.05, c: 0.6, d: 0.2 }
     expect(byTimeOfDay(['a', 'b', 'c', 'd'], (item) => shares[item]!)).toEqual(['c', 'd', 'a', 'b'])
     expect(byTimeOfDay(['a', 'b'], () => 0)).toEqual(['a', 'b'])
+  })
+
+  it('uses preset daypart hints only when none of a mix’s artists have listening data', () => {
+    const fit = new Map([['morning', 1], ['night', 0]])
+    expect(mixDaypartFit(fit, 'morning', ['night'], ['morning'])).toBe(0)
+    expect(mixDaypartFit(fit, 'morning', ['morning'], ['night'])).toBe(1)
+    expect(mixDaypartFit(fit, 'morning', ['unknown'], ['morning'])).toBe(0.6)
+    expect(mixDaypartFit(fit, 'morning', ['unknown'], ['night'])).toBe(0.15)
+    expect(mixDaypartFit(null, 'morning', ['night'], ['morning'])).toBe(0.6)
+    expect(mixDaypartFit(null, null, ['unknown'], ['morning'])).toBe(0)
   })
 })
 
@@ -221,14 +231,15 @@ describe('personal home', () => {
     const like = [await shelf('Like One', 'folk'), await shelf('Like Two', 'folk'), await shelf('Like Three', 'folk')]
     similar.artists = [...like.map((one, index) => ({ artistId: one.artist.id, name: one.artist.name, score: 1 - index / 10 })), { artistId: newId(), name: 'Gone', score: 0.1 }]
     const u = user.id
-    // Folk an hour before this time of day, techno an hour after it. Where it is 11:00 now,
-    // folk is the morning's listening (10:00) and techno the afternoon's (12:00); where it is
-    // 05:00, folk is the night's (04:00) and techno the morning's (06:00). Techno is played more.
-    const folkHour = zoneAt(11)
-    const technoHour = zoneAt(5)
+    // Folk three hours before this time of day, techno three hours after it. Where it is 09:00 now,
+    // folk is the morning's listening (06:00) and techno the afternoon's (12:00); where it is
+    // 06:00, folk is the night's (03:00) and techno the morning's (09:00). Both stay clear of
+    // daypart edges even if the clock ticks past an hour boundary mid-test. Techno is played more.
+    const folkHour = zoneAt(9)
+    const technoHour = zoneAt(6)
     for (let day = 1; day <= 6; day++) {
-      for (const one of folk) await play({ userId: u, ...one.tracks[day % 6]!, at: day * DAY + HOUR })
-      for (const one of techno) for (const track of one.tracks.slice(0, 2)) await play({ userId: u, ...track, at: day * DAY - HOUR })
+      for (const one of folk) await play({ userId: u, ...one.tracks[day % 6]!, at: day * DAY + 3 * HOUR })
+      for (const one of techno) for (const track of one.tracks.slice(0, 2)) await play({ userId: u, ...track, at: day * DAY - 3 * HOUR })
     }
     // Played a lot eight months ago and not since: rediscovered. Played since, or too long ago: not.
     const forgotten = await shelf('Forgotten', 'jazz')
@@ -265,17 +276,22 @@ describe('personal home', () => {
     expect(section(folkTime, 'top-artists', 'artists').artists.map((artist) => artist.name)).toHaveLength(5)
     expect(section(folkTime, 'rediscover', 'tracks').tracks.map((track) => track.id)).toEqual([forgotten.tracks[0]!.recordingId])
     // Rails go by how well they fit this part of the day; Jump back in stays on top. Most played
-    // is mostly folk, so it leads where folk is this hour's music and follows the mixes where
-    // techno is.
+    // is mostly folk (12 folk vs 4 techno tracks) while Your top artists is split evenly (2 each),
+    // so Most played rises ahead of Your top artists where folk is this hour's music and falls
+    // back behind Your top artists (and Made for you) where techno is.
     expect(ids(folkTime)[0]).toBe('jump-back-in')
-    expect(ids(folkTime).indexOf('most-played')).toBeLessThan(ids(folkTime).indexOf('made-for-you'))
+    expect(ids(folkTime).indexOf('most-played')).toBeLessThan(ids(folkTime).indexOf('top-artists'))
 
     const technoTime = await homeOf(user, `tz=${encodeURIComponent(technoHour)}`)
     const technoOrder = madeNames(technoTime)
     expect(technoOrder.indexOf('Techno Mix')).toBeLessThan(technoOrder.indexOf('Folk Mix'))
+    expect(ids(technoTime)[0]).toBe('jump-back-in')
+    expect(ids(technoTime).indexOf('top-artists')).toBeLessThan(ids(technoTime).indexOf('most-played'))
     expect(ids(technoTime).indexOf('made-for-you')).toBeLessThan(ids(technoTime).indexOf('most-played'))
-    // Without a time zone the mixes keep their slate order (most-played genre first).
-    const defaultOrder = madeNames(await homeOf(user))
+    // Without a time zone rails and mixes keep their default order (most-played genre first).
+    const defaultHome = await homeOf(user)
+    expect(ids(defaultHome).indexOf('top-artists')).toBeLessThan(ids(defaultHome).indexOf('most-played'))
+    const defaultOrder = madeNames(defaultHome)
     expect(defaultOrder.indexOf('Techno Mix')).toBeLessThan(defaultOrder.indexOf('Folk Mix'))
   })
 
