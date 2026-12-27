@@ -4,7 +4,6 @@ import { restoreBeforeRender, startPersisting } from '@/api/persist'
 import { homeQuery } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import { createServices, ServicesContext } from '@/api/services'
-import { ExternalSessionProvider } from '@/auth/external'
 import { meQuery, setupStatusQuery } from '@/auth/session'
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -28,11 +27,9 @@ export async function createSignedInApp() {
       <ErrorBoundary className="min-h-dvh justify-center">
         <ServicesContext value={services}>
           <QueryClientProvider client={queryClient}>
-            <ExternalSessionProvider>
-              <EngineProvider>
-                <AppRoutes />
-              </EngineProvider>
-            </ExternalSessionProvider>
+            <EngineProvider>
+              <AppRoutes />
+            </EngineProvider>
           </QueryClientProvider>
         </ServicesContext>
       </ErrorBoundary>

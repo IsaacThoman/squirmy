@@ -1,6 +1,6 @@
 import { useDesktop } from '@/desktop/context'
 import { ShieldOff } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, type ReactNode } from 'react'
 import { Link, Navigate, Outlet, useLocation, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { SplashView, UnreachableView } from '@/components/auth/AuthShell'
@@ -13,10 +13,8 @@ import { LibraryProvider } from '@/player/LibraryProvider'
 import { OnDemandProvider } from '@/player/OnDemandProvider'
 import { PlayerProvider } from '@/player/PlayerProvider'
 import { RealtimeProvider } from '@/realtime/RealtimeProvider'
-import { useExternalActions, useExternalSession, useIsExternal } from './external'
+import { useExternalSession, useIsExternal } from './external'
 import { CurrentUserContext, safeNext, useCurrentUser, useMe, useSetupStatus } from './session'
-
-const ExternalLoginView = lazy(() => import('@/components/auth/ExternalLoginView').then(module => ({ default: module.ExternalLoginView })))
 
 const SQUIRMY_ONLY_PREFIXES = ['/admin', '/imports', '/uploads', '/pair', '/jam', '/wantlist', '/mix']
 
@@ -33,30 +31,13 @@ export function Bootstrap() {
   const active = desktop?.active
   useEffect(() => { if (status.data && active) sync?.(active, status.data) }, [sync, active, status.data])
   const me = useMe()
-  const { connect } = useExternalActions()
-  const [externalMode, setExternalMode] = useState(false)
   if (status.data === undefined || me.data === undefined) {
     const error = status.error ?? me.error
     if (!error) return <SplashView />
-    if (externalMode) {
-      return (
-        <Suspense fallback={<SplashView />}>
-          <ExternalLoginView
-            onConnected={(baseUrl, auth) => {
-              setExternalMode(false)
-              void connect(baseUrl, auth)
-            }}
-            onBack={() => setExternalMode(false)}
-            backLabel="Back"
-          />
-        </Suspense>
-      )
-    }
     return (
       <UnreachableView
         message={errorMessage(error)}
         onRetry={() => { void status.refetch(); void me.refetch() }}
-        onExternal={desktop ? undefined : () => setExternalMode(true)}
       />
     )
   }

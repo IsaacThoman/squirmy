@@ -40,7 +40,7 @@ export function PlexLinkView({ version, link, onConnected, onBack }: PlexLinkPro
         const allowed = servers.filter(server => normalizeExternalUrl(server.url, 'plex').ok)
         setChoices(allowed)
         if (!allowed.length) setError(servers.length
-          ? 'No compatible server addresses. A secure web app needs a secure Plex server address.'
+          ? 'No compatible server addresses.'
           : 'This Plex account has no available media servers.')
       } catch (cause) {
         if (!signal.aborted) setError(cause instanceof ApiError && cause.status
@@ -81,7 +81,7 @@ export function PlexLinkView({ version, link, onConnected, onBack }: PlexLinkPro
       connection.current = null
       setError(cause instanceof ApiError && cause.status
         ? errorMessage(cause)
-        : 'Couldn’t reach this address. Try another connection or check the allowed music origins and CORS settings.')
+        : 'Couldn’t reach this address. Try another connection.')
       setSelected(null)
     }
   }
@@ -89,7 +89,7 @@ export function PlexLinkView({ version, link, onConnected, onBack }: PlexLinkPro
   return (
     <AuthFrame
       title={choices ? 'Choose a Plex server' : 'Link with Plex'}
-      description={isDesktopRuntime() ? (choices ? 'Choose the address to use.' : 'Enter this code at plex.tv/link, then return to Squirmy.') : choices ? 'Choose the address this browser should use.' : 'Enter this code at plex.tv/link, then return to this tab.'}
+      description={choices ? 'Choose the address to use.' : 'Enter this code at plex.tv/link, then return to Squirmy.'}
       version={version}
       footer={<Button variant="link" onClick={selected ? cancelConnection : onBack}><ArrowLeft />{selected ? 'Cancel connection' : 'Back'}</Button>}
     >
