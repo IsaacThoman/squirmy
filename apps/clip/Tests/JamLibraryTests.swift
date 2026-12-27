@@ -10,6 +10,25 @@ struct JamLibraryTests {
   private let track = TrackSummary(id: "t", title: "Lighthouse", artistCredit: "Maré",
                                    album: AlbumRef(id: "album", title: "Open Road"))
 
+  @Test("guest hearts name both the item and the library, with no action for a viewer")
+  func heartLabels() {
+    let song = JamSave.track(track)
+    let library = "Riley’s Library"
+    #expect(song.heartLabel(liked: false, editable: true, library: library) == "Save Lighthouse to Riley’s Library")
+    #expect(song.heartLabel(liked: true, editable: true, library: library) == "Remove Lighthouse from Riley’s Library")
+    #expect(song.heartLabel(liked: true, editable: false, library: library) == "Lighthouse, Saved in Riley’s Library")
+    #expect(JamSave.artist(artist).heartLabel(liked: false, editable: false, library: library) == "Maré, Not saved in Riley’s Library")
+  }
+
+  @Test("collection labels put the pin before the subtitle and omit empty parts")
+  func collectionLabels() {
+    let pinned = LibraryItem.album(album, playedAt: nil, pinned: true)
+    #expect(pinned.jamLabel(subtitle: pinned.jamByline) == "Open Road, Pinned, Maré")
+    #expect(pinned.jamLabel(subtitle: "") == "Open Road, Pinned")
+    let plain = LibraryItem.artist(artist, playedAt: nil, pinned: false)
+    #expect(plain.jamLabel(subtitle: plain.jamByline) == "Maré, Artist")
+  }
+
   @Test("A sorted page can be revisited for 30 seconds within the same shared Library")
   func cachedSorts() {
     let now = ContinuousClock.now

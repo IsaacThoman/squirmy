@@ -267,8 +267,7 @@ struct JamListContent {
       guard let tile = tile(key) else { return nil }
       let item = tile.item
       let detail = subtitle(item)
-      var label = [item.jamTitle, detail].filter { !$0.isEmpty }.joined(separator: ", ")
-      if item.pinned { label += ", Pinned" }
+      let label = item.jamLabel(subtitle: detail)
       let art = item.coverArt(api: source.client.artworkAPI, side: side, scale: source.displayScale)
       // As in native/browseList.plainTile, a circle already denotes an artist.
       // Keep the kind for pinned items, mixed search rows and VoiceOver.
