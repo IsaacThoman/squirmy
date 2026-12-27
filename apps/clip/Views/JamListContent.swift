@@ -46,9 +46,9 @@ struct JamListContent {
     tiles[item]?.entries ?? song(item)?.entries ?? menu(item, name)
   }
 
-  func perform(_ type: String, _ item: String, _ id: String?, zoom: Namespace.ID? = nil) {
+  func perform(_ type: String, _ item: String, _ id: String?, zoom: JamPageZoom? = nil) {
     switch type {
-    case "pressIn": return
+    case "pressIn": if let id { tiles[id]?.perform("pressIn") }
     case "open": if let id { tiles[id]?.perform("open", zoom: zoom) }
     case "action":
       if let title = titles[item] { title() } else { action(type, item, id) }

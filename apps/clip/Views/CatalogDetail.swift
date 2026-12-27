@@ -36,7 +36,7 @@ struct JamCollectionPreview: View {
 }
 
 private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
-  let load: (JamAPI, Bool) async throws -> Item
+  let load: @MainActor (JamClient, Bool) async throws -> Item
   let pending: KeyPath<Item, Bool?>
   var preview: JamBrowsePreview?
   var banner = false
@@ -97,7 +97,7 @@ private struct JamDetail<Item: Decodable & Sendable, Content: View>: View {
       do {
         if value != nil && loadedRevision != revision { try await client.waitForLibraryEdits(revision) }
         repeat {
-          let result = try await load(client.api, value?[keyPath: pending] == true)
+          let result = try await load(client, value?[keyPath: pending] == true)
           try Task.checkCancellation()
           value = result
           loadedRevision = revision
@@ -400,7 +400,7 @@ struct JamArtist: View {
   var body: some View {
     let query = Query(kind: kind, revision: client.libraryRevision,
                       room: kind == .played ? client.live?.mostListened ?? [] : [], retry: retry)
-    JamDetail(load: { try await $0.artist(id, wait: $1) }, pending: \ArtistDetail.detailPending, preview: preview, banner: true,
+    JamDetail(load: { try await $0.api.artist(id, wait: $1) }, pending: \ArtistDetail.detailPending, preview: preview, banner: true,
               collection: { .artist($0.summary) },
               selection: { JamSelection(tracks: tracks($0) ?? [], context: .artist($0.summary)) }) { artist, bounds, selection in
       artistList(artist, bounds: bounds, selection: selection)
@@ -467,6 +467,7 @@ struct JamArtist: View {
       .navigationDestination(isPresented: $allSongs) {
         ArtistSongs(artist: artist.summary, kind: kind, selection: selection,
                     first: liked, revision: loaded?.revision)
+          .environment(\.jamPageZoom, nil)
       }
   }
 

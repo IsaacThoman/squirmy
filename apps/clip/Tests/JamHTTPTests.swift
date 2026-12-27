@@ -295,6 +295,34 @@ struct JamHTTPTests {
     try await check(client)
   }
 
+  @Test("an album opens on the touch-down read once, without skipping pending detail or a later refresh")
+  func albumPress() async throws {
+    try await withGuest { client in
+      let id = RoomProtocol.itemID
+      func requests() -> [Request] {
+        RoomProtocol.requests.withLock { $0.filter { $0.path == "/api/v1/jam/albums/\(id)" } }
+      }
+      client.prefetchAlbum(id)
+      client.prefetchAlbum(id)
+      try await eventually { requests().count == 1 }
+      let album = try await client.album(id, wait: false)
+      #expect(album.title == "Day")
+      #expect(requests().map(\.query) == [""])
+      _ = try await client.album(id, wait: true)
+      _ = try await client.album(id, wait: false)
+      #expect(requests().map(\.query) == ["", "wait=15000", ""])
+
+      client.prefetchAlbum(id)
+      try await eventually { requests().count == 4 }
+      var changed = try #require(client.live)
+      changed.libraryVersion = 9
+      try client.accept(changed, received: Date())
+      _ = try await client.album(id, wait: false)
+      #expect(requests().count == 5)
+      #expect(requests().allSatisfy { $0.method == "GET" && $0.guest == "participant-key" && $0.authorization == nil })
+    }
+  }
+
   @Test("Similar Songs shares one preview with See All, using guest requests and the current library")
   func suggestions() async throws {
     try await withGuest { client in

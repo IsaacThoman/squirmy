@@ -1,5 +1,45 @@
 import SwiftUI
 
+extension EnvironmentValues {
+  @Entry var jamPageZoom: JamPageZoom? = nil
+}
+
+/// Resolve the actual cell again on return. The row can move or be reused
+/// while the detail page is open. Neither end should keep a view alive.
+@MainActor final class JamPageZoom: Hashable {
+  nonisolated static func == (lhs: JamPageZoom, rhs: JamPageZoom) -> Bool { lhs === rhs }
+  nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
+  private weak var list: ListView?
+  private let item: String
+  private let tile: String
+  weak var target: UIView?
+
+  init?(list: ListView, item: String, tile: String) {
+    self.list = list
+    self.item = item
+    self.tile = tile
+    guard source?.window != nil else { return nil }
+  }
+
+  private var source: UIView? {
+    guard let list, let view = list.zoomView(tile, in: item),
+          !view.bounds.isEmpty, list.bounds.intersects(view.convert(view.bounds, to: list)) else { return nil }
+    return view
+  }
+
+  func transition() -> UIViewController.Transition {
+    let options = UIViewController.Transition.ZoomOptions()
+    options.alignmentRectProvider = { [self] context in
+      guard let target, let page = context.zoomedViewController.viewIfLoaded,
+            target.isDescendant(of: page) else { return nil }
+      return JamPageLayout.zoomAlignment(artwork: target.convert(target.bounds, to: page),
+                                         source: context.sourceView.bounds.size)
+    }
+    return .zoom(options: options) { [self] _ in source }
+  }
+}
+
 /// The signed-in stack adds two gestures on ordinary pushes. A zoomed
 /// destination already has UIKit's interactive zoom dismissal.
 struct JamPageNavigation: UIViewControllerRepresentable {
@@ -7,6 +47,7 @@ struct JamPageNavigation: UIViewControllerRepresentable {
 
   func makeUIViewController(context: Context) -> Controller { Controller() }
   func updateUIViewController(_ controller: Controller, context: Context) {
+    controller.zoom = context.environment.jamPageZoom
     controller.pan.isEnabled = enabled
   }
   static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
@@ -25,6 +66,15 @@ struct JamPageNavigation: UIViewControllerRepresentable {
     private var interaction: JamPagePop?
     private var direction: JamBackGesture?
     private var sign: CGFloat = 1
+    fileprivate var zoom: JamPageZoom?
+
+    // NavigationStack has already picked an animator by didMove or
+    // viewWillAppear. Configure the destination as the child is attached.
+    override func willMove(toParent parent: UIViewController?) {
+      super.willMove(toParent: parent)
+      guard let zoom, let parent else { return }
+      parent.preferredTransition = zoom.transition()
+    }
 
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
@@ -33,6 +83,12 @@ struct JamPageNavigation: UIViewControllerRepresentable {
       var owner = parent
       while let current = owner, current !== top { owner = current.parent }
       guard owner === top else { return }
+      // SwiftUI can reset preferredTransition when a nested page pops.
+      // Restore this page's own tile before another Back gesture begins.
+      if let zoom {
+        top.preferredTransition = zoom.transition()
+        return
+      }
       page = top
       if pan.view !== top.view { top.view.addGestureRecognizer(pan) }
     }

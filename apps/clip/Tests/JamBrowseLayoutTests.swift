@@ -5,6 +5,24 @@ import Testing
 
 @Suite("Guest and installed browse pages")
 struct JamBrowseLayoutTests {
+  @Test("zoom aligns list and grid tiles with the live header, including scrolled and centered covers")
+  func zoomAlignment() {
+    let phone = CGRect(x: 22, y: 124, width: 164, height: 164)
+    let centered = CGRect(x: 82, y: 118, width: 238, height: 238)
+    for side: CGFloat in [50, 111, 173] {
+      let tile = CGSize(width: side, height: side)
+      for cover in [phone, centered, phone.offsetBy(dx: 0, dy: -680)] {
+        #expect(JamPageLayout.zoomAlignment(artwork: cover, source: tile) == cover)
+      }
+      let banner = CGRect(x: 0, y: 0, width: 402, height: 450)
+      #expect(JamPageLayout.zoomAlignment(artwork: banner, source: tile) == CGRect(x: 0, y: 24, width: 402, height: 402))
+      let wide = CGRect(x: 0, y: 0, width: 1032, height: 581)
+      #expect(JamPageLayout.zoomAlignment(artwork: wide, source: tile) == CGRect(x: 225.5, y: 0, width: 581, height: 581))
+      #expect(JamPageLayout.zoomAlignment(artwork: .zero, source: tile) == nil)
+    }
+    #expect(JamPageLayout.zoomAlignment(artwork: phone, source: .zero) == nil)
+  }
+
   @Test("albums, playlists and mixes use the full row for long titles on a phone")
   func collectionMetadata() {
     let phone = JamCollectionLayout(width: 402, centered: false)
