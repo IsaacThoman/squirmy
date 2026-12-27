@@ -13,8 +13,19 @@ function createFakeDb() {
   const run = (sql: string, params: unknown[]) => {
     calls.push(sql.trim().split(/\s+/).slice(0, 4).join(' '));
     if (sql.includes('INSERT OR REPLACE INTO downloads')) {
-      const [account, trackId, , , , file, art, bytes, , , data] = params as [string, string, unknown, unknown, unknown, string | null, string | null, number | null, unknown, unknown, string];
-      state.downloads.set(`${account}:${trackId}`, { account, track_id: trackId, file, art, bytes, data });
+      const cols = 11;
+      for (let i = 0; i < params.length; i += cols) {
+        const account = params[i] as string;
+        const trackId = params[i + 1] as string;
+        const file = params[i + 5] as string | null;
+        const art = params[i + 6] as string | null;
+        const bytes = params[i + 7] as number | null;
+        const data = params[i + 10] as string;
+        state.downloads.set(`${account}:${trackId}`, { account, track_id: trackId, file, art, bytes, data });
+      }
+    } else if (sql.includes('DELETE FROM downloads WHERE account = ? AND track_id IN')) {
+      const account = params[0] as string;
+      for (let i = 1; i < params.length; i++) state.downloads.delete(`${account}:${params[i] as string}`);
     } else if (sql.includes('DELETE FROM downloads WHERE account = ? AND track_id = ?')) {
       const [account, trackId] = params as [string, string];
       state.downloads.delete(`${account}:${trackId}`);
@@ -130,5 +141,26 @@ describe('downloadIndex async I/O and time-sliced load', () => {
     const loaded = await idx.load();
     expect(loaded.downloads).toHaveLength(24);
     expect(yields).toBeGreaterThanOrEqual(2);
+  });
+
+  it('batches putDownloads and removeDownloads into multi-row SQL statements', async () => {
+    vi.resetModules();
+    const { downloadIndex } = await import('./database');
+    const idx = downloadIndex('acct-batch');
+    const rows = Array.from({ length: 250 }, (_, i) => downloadRow(i + 1));
+
+    fakeDb.calls.length = 0;
+    idx.putDownloads(rows);
+    const loaded = await idx.load();
+    expect(loaded.downloads).toHaveLength(250);
+    // 250 rows in chunks of 100 -> 3 multi-row INSERT statements instead of 250.
+    expect(fakeDb.calls.filter(c => c.startsWith('INSERT OR REPLACE INTO'))).toHaveLength(3);
+
+    fakeDb.calls.length = 0;
+    idx.removeDownloads(rows.map(r => r.trackId));
+    const afterRemove = await idx.load();
+    expect(afterRemove.downloads).toHaveLength(0);
+    // 250 deletes in chunks of 200 -> 2 IN (...) DELETE statements instead of 250.
+    expect(fakeDb.calls.filter(c => c.startsWith('DELETE FROM downloads WHERE'))).toHaveLength(2);
   });
 });

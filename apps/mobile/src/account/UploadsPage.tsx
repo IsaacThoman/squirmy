@@ -1,7 +1,8 @@
 import { Button, ContentUnavailableView, HStack, List, ProgressView, Section, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import { accessibilityLabel, disabled, font, foregroundStyle, lineLimit, listRowBackground } from '@expo/ui/swift-ui/modifiers';
 import { formatBytes, formatDuration, plural } from '@squirmy/client-core';
-import { queryKeys, type UploadAlbum, type UploadFile } from '@squirmy/contracts';
+import type { UploadAlbum, UploadFile } from '@squirmy/contracts';
+import { queryKeys } from '@squirmy/contracts/runtime';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { isNotFound, loadFailure } from '../data/errors';

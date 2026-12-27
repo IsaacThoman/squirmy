@@ -76,7 +76,8 @@ type WriteTargets = {
   mixes: Iterable<string>;
   tracks: Iterable<string>;
   likes: Iterable<string>;
-  state: boolean;
+  meta: boolean;
+  library: boolean;
 };
 
 // A later sync can update the index between SQL batches. Checkpoint only the
@@ -337,9 +338,17 @@ export function libraryStorage(account: string): LibraryStorage {
       params.push(account, id, like.key, like.likedAt);
       return 0;
     }, budget);
-    if (dirty.state) {
+    if (dirty.library) {
       await db.runAsync('INSERT OR REPLACE INTO sync_state (account, seq, library, snapshot_cursor, synced_at) VALUES (?, ?, ?, ?, ?)',
         [account, state.seq, state.library ? JSON.stringify(state.library) : null, state.snapshotCursor, Date.now()]);
+    } else if (dirty.meta) {
+      const updatedAt = Date.now();
+      const result = await db.runAsync('UPDATE sync_state SET seq = ?, snapshot_cursor = ?, synced_at = ? WHERE account = ?',
+        [state.seq, state.snapshotCursor, updatedAt, account]);
+      if (!result?.changes) {
+        await db.runAsync('INSERT OR REPLACE INTO sync_state (account, seq, library, snapshot_cursor, synced_at) VALUES (?, ?, ?, ?, ?)',
+          [account, state.seq, state.library ? JSON.stringify(state.library) : null, state.snapshotCursor, updatedAt]);
+      }
     }
   };
 
@@ -359,7 +368,7 @@ export function libraryStorage(account: string): LibraryStorage {
         for (const table of ['albums', 'artists', 'playlists', 'mixes', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
         await write(txn, index, {
           albums: index.albums.keys(), artists: index.artists.keys(), playlists: index.playlists.keys(),
-          mixes: index.mixes.keys(), tracks: index.tracks.keys(), likes: index.likes.keys(), state: true,
+          mixes: index.mixes.keys(), tracks: index.tracks.keys(), likes: index.likes.keys(), meta: true, library: true,
         }, state);
       });
     },

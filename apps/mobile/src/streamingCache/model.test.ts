@@ -2,7 +2,7 @@ import { createInitialSession, reduceSession, type Session } from '@squirmy/clie
 import type { QueueSeed, SessionCommand, StreamQuality } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  cacheNote, clearCacheMessage, estimateBytes, evictions, inUse, limitOptions, defaultLimitBytes, minFreeBytes, outlookOf, pick, plan, policyFor, reconcile,
+  cacheNote, clearCacheMessage, estimateBytes, evictions, evictionsAcross, inUse, limitOptions, defaultLimitBytes, minFreeBytes, outlookOf, pick, plan, policyFor, reconcile,
   sameOutlook, type CacheRow, type Near, type Outlook, type PlanInput,
 } from './model';
 
@@ -93,6 +93,16 @@ describe('streaming cache rules', () => {
   it('never evicts a track that is kept, even when that leaves it over the limit', () => {
     const rows = [row(1, { playedAt: 100 }), row(2, { playedAt: 200 }), row(3, { playedAt: 300 })];
     expect(evictions(rows, 1000, new Set([id(1), id(2)])).map(item => numberOf(item.trackId))).toEqual([3]);
+  });
+
+  it('early-exits evictionsAcross when own and foreign rows are already within the limit', () => {
+    const own = [row(1, { bytes: 1000, playedAt: 100 }), row(2, { bytes: 1500, playedAt: 200 })];
+    const foreign = [{ account: 'other', trackId: id(3), quality: 'original' as const, file: 'f3.flac', art: null, bytes: 500, addedAt: 50, playedAt: 50 }];
+    expect(evictionsAcross(own, foreign, 3000, new Set())).toEqual({ own: [], foreign: [] });
+    // Over limit evicts oldest across both accounts.
+    const over = evictionsAcross(own, foreign, 2000, new Set());
+    expect(over.foreign.map(item => numberOf(item.trackId))).toEqual([3]);
+    expect(over.own.map(item => numberOf(item.trackId))).toEqual([1]);
   });
 
   it('forgets rows whose file the system removed or cut short, and files no row names', () => {

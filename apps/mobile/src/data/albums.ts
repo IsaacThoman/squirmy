@@ -1,3 +1,4 @@
+import { entityIds } from '@squirmy/client-core';
 import type { AlbumDetail, AlbumSummary, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts';
 
 /** How deep `findAlbumSummary` looks into a cached answer. */
@@ -29,22 +30,31 @@ function isAlbumSummary(value: object, id: string): value is AlbumSummary {
  * album loads; the first answer for an album the server has not filled in yet takes seconds.
  */
 export function findAlbumSummary(cached: readonly unknown[], id: string): AlbumSummary | undefined {
-  return findCached(cached, (value): value is AlbumSummary => isAlbumSummary(value, id));
+  return findCached(cached, (value): value is AlbumSummary => isAlbumSummary(value, id), id);
 }
 
 /** The first object in cached answers that `matches`, looking `maxDepth` levels deep. */
-export function findCached<T>(cached: readonly unknown[], matches: (value: object) => value is T & object): T | undefined {
+export function findCached<T>(cached: readonly unknown[], matches: (value: object) => value is T & object, id?: string): T | undefined {
   const visit = (value: unknown, depth: number): T | undefined => {
     if (depth > maxDepth || value === null || typeof value !== 'object') return undefined;
-    const children = Array.isArray(value) ? value : matches(value) ? null : Object.values(value);
-    if (!children) return value as T;
-    for (const child of children) {
-      const found = visit(child, depth + 1);
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const found = visit(value[i], depth + 1);
+        if (found) return found;
+      }
+      return undefined;
+    }
+    if (matches(value)) return value as T;
+    const record = value as Record<string, unknown>;
+    for (const key in record) {
+      const found = visit(record[key], depth + 1);
       if (found) return found;
     }
     return undefined;
   };
-  for (const value of cached) {
+  for (let i = 0; i < cached.length; i++) {
+    const value = cached[i];
+    if (id !== undefined && !entityIds(value).has(id)) continue;
     const found = visit(value, 0);
     if (found) return found;
   }
