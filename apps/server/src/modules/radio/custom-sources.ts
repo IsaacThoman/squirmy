@@ -38,6 +38,8 @@ export type SourceContext = {
   requester: boolean
   /** True when `filters.availability === 'owned'` or the user is not a requester. */
   ownedOnly: boolean
+  /** True when `libraryIncludesServerMusic` is enabled for `userId` (`collectionCounts`). */
+  includesServer: boolean
   filters: MixFilters
   random: () => number
   salt: number
@@ -58,15 +60,217 @@ function hasPresentFile(recordingExpr: string): SQL {
 /** Album id for `recordings r`, using the shared standard-album selection rule. */
 const bestAlbumOf = () => sql`(${albumForTrackNoContext})`
 
-function genreArrayMatch(genres: readonly string[], albumAlias: string, artistAlias: string): SQL {
+function genrePatternsArray(genres: readonly string[]): SQL | null {
   const cleaned = genres.map(genreKey).filter(Boolean)
-  if (cleaned.length === 0) return sql`false`
+  if (cleaned.length === 0) return null
   const patterns = cleaned.map((g) => `%${g.replace(/[%_\\]/g, '\\$&')}%`)
-  const patArray = sql`${`{${patterns.map((p) => JSON.stringify(p)).join(',')}}`}::text[]`
-  return sql`(
-    exists (select 1 from unnest(coalesce(${sql.raw(albumAlias)}.genres, '{}')) g(v), unnest(${patArray}) p(pat) where lower(g.v) like p.pat escape '\\')
-    or exists (select 1 from unnest(coalesce(${sql.raw(artistAlias)}.genres, '{}')) g(v), unnest(${patArray}) p(pat) where lower(g.v) like p.pat escape '\\')
-  )`
+  return sql`${`{${patterns.map((p) => JSON.stringify(p)).join(',')}}`}::text[]`
+}
+
+function genreColMatch(col: SQL, patArray: SQL): SQL {
+  return sql`(cardinality(${col}) > 0 and lower(array_to_string(${col}, E'\\x1f')) like any(${patArray}))`
+}
+
+function uuidToBigInt(uuid: string): bigint {
+  return BigInt(`0x${uuid.replaceAll('-', '')}`)
+}
+
+function bigIntToUuid(value: bigint): string {
+  const hex = value.toString(16).padStart(32, '0')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+/**
+ * Generates four deterministic jittered quartile UUID pivots within `[minId, maxId]`, working
+ * equally well across UUIDv4 and time-ordered UUIDv7 distributions.
+ */
+function samplePivots(minId: string, maxId: string, random: () => number): [string, string, string, string] {
+  const lo = uuidToBigInt(minId)
+  const hi = uuidToBigInt(maxId)
+  const span = hi - lo
+  const pick = (slot: number) => {
+    if (span <= 0n) return minId
+    const frac = (slot + random()) / 4
+    const scaled = BigInt(Math.floor(frac * 0x1_0000_0000))
+    return bigIntToUuid(lo + (span * scaled) / 0x1_0000_0000n)
+  }
+  return [pick(0), pick(1), pick(2), pick(3)]
+}
+
+/**
+ * Bounded index-backed sample of recordings in a user's personal saves (`likes`). Uses LATERAL
+ * probes on `media_files_album` over sampled liked albums so Postgres never falls back to a full
+ * Seq Scan on `media_files` when a user has hundreds of liked albums.
+ */
+function personalLibraryIds(
+  userId: string,
+  ownedOnly: boolean,
+  salt: number,
+  limits: { recordings?: number; albums?: number; perAlbum?: number } = {},
+): SQL {
+  const recLimit = limits.recordings ?? 400
+  const albumLimit = limits.albums ?? 45
+  const perAlbum = limits.perAlbum ?? 15
+  return sql`
+    (select saved.entity_id as id from likes saved
+     where saved.user_id = ${userId} and saved.entity_type = 'recording'
+     order by ${shuffle('saved.entity_id', salt)} limit ${recLimit})
+    union
+    (select f.recording_id as id from (
+       select saved.entity_id from likes saved
+       where saved.user_id = ${userId} and saved.entity_type = 'album'
+       order by ${shuffle('saved.entity_id', salt)} limit ${albumLimit}
+     ) saved
+     cross join lateral (
+       select present.recording_id from media_files present
+       where present.album_id = saved.entity_id and (present.missing_since is null or present.remote)
+         and present.recording_id is not null
+       order by ${shuffle('present.recording_id', salt)} limit ${perAlbum}
+     ) f)
+    ${ownedOnly ? sql`` : sql`
+    union
+    (select track.recording_id as id from (
+       select saved.entity_id from likes saved
+       where saved.user_id = ${userId} and saved.entity_type = 'album'
+       order by ${shuffle('saved.entity_id', salt)} limit ${albumLimit}
+     ) saved
+     join albums al on al.id = saved.entity_id
+     cross join lateral (
+       select rt.recording_id from release_tracks rt
+       where rt.release_id = ${canonicalRelease('al')}
+       order by ${shuffle('rt.recording_id', salt)} limit ${perAlbum}
+     ) track)`}
+  `
+}
+
+/** Index-backed recording lookup by artist list, resolving `bestAlbumOf()` only after `limit`. */
+async function tracksByArtists(
+  artistIds: readonly string[],
+  ctx: SourceContext,
+  limit: number,
+  orderByPopularity: boolean,
+): Promise<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }[]> {
+  if (artistIds.length === 0) return []
+  const idArray = uuidArray(artistIds)
+  const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  const orderInner = orderByPopularity ? sql`r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}` : shuffle('r.id', ctx.salt)
+  const orderOuter = orderByPopularity ? sql`p.popularity desc nulls last, ${shuffle('p.id', ctx.salt)}` : shuffle('p.id', ctx.salt)
+  return db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
+    with by_artist as (
+      select r.id from recordings r where r.primary_artist_id = any(${idArray}) and r.merged_into_id is null
+      union
+      select ra.recording_id as id from recording_artists ra where ra.artist_id = any(${idArray})
+    ),
+    picked as (
+      select r.id, r.primary_artist_id as "artistId", r.popularity
+      from by_artist b
+      join recordings r on r.id = b.id and r.merged_into_id is null
+      where true ${ownCond}
+      order by ${orderInner}
+      limit ${limit}
+    )
+    select p.id, ${bestAlbumOf()} as "albumId", p."artistId", p.popularity
+    from picked p
+    join recordings r on r.id = p.id
+    order by ${orderOuter}`)
+}
+
+/**
+ * Finds candidate tracks matching `genres` by filtering the small `albums` and `artists` tables
+ * first, pulling bounded tracks per album/artist via LATERAL index probes (preventing full
+ * Seq Scans on `recordings`), and resolving `bestAlbumOf()` only after `limit`.
+ */
+async function tracksByGenres(
+  genres: readonly string[],
+  ctx: SourceContext,
+  limit: number,
+  excludeIds: readonly string[] = [],
+): Promise<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }[]> {
+  const patArray = genrePatternsArray(genres)
+  if (!patArray) return []
+  const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  const albumOwned = ctx.ownedOnly
+    ? sql`and coalesce((select true from media_files mf where mf.album_id = al.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null limit 1), false)`
+    : sql``
+  const artistOwned = ctx.ownedOnly
+    ? sql`and exists (
+        select 1 from recordings r2 join media_files mf on mf.recording_id = r2.id
+        where r2.primary_artist_id = ar.id and r2.merged_into_id is null and (mf.missing_since is null or mf.remote)
+      )`
+    : sql``
+  const excludeCond = excludeIds.length > 0 ? sql`and not (r.id = any(${uuidArray(excludeIds)}))` : sql``
+
+  return db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
+    with genre_artists as materialized (
+      select ar.id from artists ar
+      where ar.merged_into_id is null and ${genreColMatch(sql`ar.genres`, patArray)}
+    ),
+    matching_artists as materialized (
+      select ar.id from genre_artists ar
+      where true ${artistOwned}
+      order by ${shuffle('ar.id', ctx.salt)}
+      limit 35
+    ),
+    genre_albums as materialized (
+      select al.id from albums al
+      where al.merged_into_id is null and ${genreColMatch(sql`al.genres`, patArray)}
+    ),
+    matching_albums as materialized (
+      select al.id from genre_albums al
+      where true ${albumOwned}
+      order by ${shuffle('al.id', ctx.salt)}
+      limit 35
+    ),
+    candidates as (
+      select track.id from matching_albums ma
+      cross join lateral (
+        select mf.recording_id as id from media_files mf
+        where mf.album_id = ma.id and mf.recording_id is not null and (mf.missing_since is null or mf.remote)
+        order by ${shuffle('mf.recording_id', ctx.salt)} limit 12
+      ) track
+      union
+      select track.id from matching_artists ma
+      cross join lateral (
+        select r.id from recordings r
+        where r.primary_artist_id = ma.id and r.merged_into_id is null ${ownCond}
+        order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 10
+      ) track
+      union
+      select track.id from matching_artists ma
+      cross join lateral (
+        select ra.recording_id as id from recording_artists ra
+        where ra.artist_id = ma.id
+        order by ${shuffle('ra.recording_id', ctx.salt)} limit 10
+      ) track
+      ${ctx.ownedOnly ? sql`` : sql`
+      union
+      select track.id from matching_albums ma
+      cross join lateral (
+        select rt.recording_id as id from releases rel
+        join release_tracks rt on rt.release_id = rel.id
+        where rel.album_id = ma.id
+        order by ${shuffle('rt.recording_id', ctx.salt)} limit 12
+      ) track
+      union
+      select track.id from matching_albums ma
+      cross join lateral (
+        select r.id from recordings r
+        where r.album_hint_id = ma.id and r.merged_into_id is null
+        order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 12
+      ) track`}
+    ),
+    picked as (
+      select r.id, r.primary_artist_id as "artistId", r.popularity
+      from candidates c
+      join recordings r on r.id = c.id and r.merged_into_id is null
+      where true ${ownCond} ${excludeCond}
+      order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
+      limit ${limit}
+    )
+    select p.id, ${bestAlbumOf()} as "albumId", p."artistId", p.popularity
+    from picked p
+    join recordings r on r.id = p.id
+    order by p.popularity desc nulls last, ${shuffle('p.id', ctx.salt)}`)
 }
 
 function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -133,14 +337,25 @@ export function parseReleaseDateMs(releaseDate: string | null, year: number | nu
 async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): Promise<SourceCandidate[]> {
   const [playedArtists, likedArtists] = await Promise.all([
     db.execute<{ id: string; plays: number; genres: string[] }>(sql`
-      select a.id, count(*)::int as plays, coalesce(a.genres, '{}') as genres
-      from plays p join recordings r on r.id = p.recording_id
-      join artists a on a.id = ${playArtist('r')}
-      where p.user_id = ${ctx.userId} and ${tastePlay('p')}
-        and p.started_at > now() - interval '365 days'
-        and a.merged_into_id is null and not ${placeholderArtist('a')}
+      with recent as materialized (
+        select p.recording_id, count(*)::int as plays, max(p.started_at) as last_played
+        from plays p
+        where p.user_id = ${ctx.userId} and ${tastePlay('p')}
+          and p.started_at > now() - interval '365 days'
+        group by p.recording_id
+      ),
+      by_artist as (
+        select ${playArtist('r')} as artist_id, sum(rc.plays)::int as plays, max(rc.last_played) as last_played
+        from recent rc join recordings r on r.id = rc.recording_id
+        group by 1
+      )
+      select a.id, b.plays, coalesce(a.genres, '{}') as genres
+      from by_artist b
+      join artists a on a.id = b.artist_id
+      where a.merged_into_id is null and not ${placeholderArtist('a')}
         and not exists (select 1 from blocked_artists ba where ba.user_id = ${ctx.userId} and ba.artist_id = a.id)
-      group by a.id order by count(*) desc, max(p.started_at) desc limit 40`),
+      order by b.plays desc, b.last_played desc
+      limit 40`),
     db.execute<{ id: string; genres: string[] }>(sql`
       select a.id, coalesce(a.genres, '{}') as genres
       from likes l join artists a on a.id = l.entity_id
@@ -210,45 +425,15 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
   const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
 
   const [similarTracks, familiarTracks, radioRows, genreTracks] = await Promise.all([
-    similarArtistIds.length > 0
-      ? db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
-          select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId", r.popularity
-          from recordings r
-          where r.merged_into_id is null
-            and (r.primary_artist_id = any(${uuidArray(similarArtistIds)}) or exists (
-              select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${uuidArray(similarArtistIds)})
-            ))
-            ${ownCond}
-          order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 120`)
-      : [],
-    familiarArtistIds.length > 0 && source.familiarity !== 'new'
-      ? db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
-          select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId", r.popularity
-          from recordings r
-          where r.merged_into_id is null
-            and (r.primary_artist_id = any(${uuidArray(familiarArtistIds)}) or exists (
-              select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${uuidArray(familiarArtistIds)})
-            ))
-            ${ownCond}
-          order by ${shuffle('r.id', ctx.salt)} limit 120`)
-      : [],
+    tracksByArtists(similarArtistIds, ctx, 120, true),
+    source.familiarity !== 'new' ? tracksByArtists(familiarArtistIds, ctx, 120, false) : [],
     radioIds.length > 0
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null }>(sql`
           select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId"
           from recordings r
           where r.id = any(${uuidArray(radioIds)}) and r.merged_into_id is null ${ownCond}`)
       : [],
-    topGenres.length > 0
-      ? db.execute<{ id: string; albumId: string | null; artistId: string | null; popularity: number | null }>(sql`
-          select r.id, al.id as "albumId", r.primary_artist_id as "artistId", r.popularity
-          from recordings r
-          left join lateral (${albumForTrackNoContext}) chosen on true
-          left join albums al on al.id = chosen.album_id
-          left join artists ar on ar.id = r.primary_artist_id
-          where r.merged_into_id is null ${ownCond}
-            and ${genreArrayMatch(topGenres, 'al', 'ar')}
-          order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 120`)
-      : [],
+    tracksByGenres(topGenres, ctx, 120),
   ])
 
   const candidates: SourceCandidate[] = []
@@ -291,8 +476,8 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
 // 2. Library
 // ---------------------------------------------------------------------------
 
-async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Promise<SourceCandidate[]> {
-  const scopeCond = source.scope === 'server'
+function libraryScopeCondition(source: MixLibrarySource, ctx: SourceContext): SQL {
+  return source.scope === 'server'
     ? sql`exists (select 1 from media_files mf where mf.recording_id = r.id and ${collectionFile('mf')})`
     : ctx.ownedOnly
       ? recordingIsMember('r.id', ctx.userId)
@@ -302,23 +487,383 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
           join release_tracks rt on rt.release_id = ${canonicalRelease('al')}
           where saved.user_id = ${ctx.userId} and saved.entity_type = 'album' and rt.recording_id = r.id
         ))`
+}
+
+/**
+ * Samples tracks from the library/server scope for `all`, `unheard` (`maxPlays = 0`), or the
+ * `deepCuts` fallback (`maxPlays = 1`). Pushes selective filters (likes, ratings, year, genres,
+ * lossless, duration) and uses seeded multi-pivot B-tree range scans over
+ * `media_files_collection_recording` (or personal `likes` when `collectionCounts` is false).
+ */
+async function resolveLibrarySample(
+  source: MixLibrarySource,
+  ctx: SourceContext,
+  maxPlays: 0 | 1 | null,
+): Promise<{ id: string; albumId: string | null; popularity: number | null; plays: number }[]> {
+  const useCollection = source.scope === 'server' || ctx.includesServer
+  const scopeCond = libraryScopeCondition(source, ctx)
+  const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
+  const losslessRecCond = ctx.filters.losslessOnly
+    ? sql`and exists (select 1 from media_files lf where lf.recording_id = r.id and (lf.missing_since is null or lf.remote) and lf.lossless)`
+    : sql``
+  const playCondFor = (recExpr: string): SQL => {
+    if (maxPlays === 0) {
+      return sql`and not exists (select 1 from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped)`
+    }
+    if (maxPlays === 1) {
+      return sql`and (select count(*) from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped) <= 1`
+    }
+    return sql``
+  }
+  const playCountExpr = (recExpr: string): SQL =>
+    maxPlays === 1
+      ? sql`coalesce((select count(*)::int from plays p where p.user_id = ${ctx.userId} and p.recording_id = ${sql.raw(recExpr)} and not p.skipped), 0)`
+      : sql`0::int`
+  const orderAfterPick = maxPlays === 1
+    ? sql`p.plays asc, ${shuffle('p.id', ctx.salt)}`
+    : shuffle('p.id', ctx.salt)
+
+  // Fast path 1: likedOnly filter — start from the user's liked recordings index.
+  if (ctx.filters.likedOnly) {
+    return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+        from likes l
+        join recordings r on r.id = l.entity_id and r.merged_into_id is null
+        where l.user_id = ${ctx.userId} and l.entity_type = 'recording'
+          and ${scopeCond} ${ownCond} ${losslessRecCond} ${playCondFor('r.id')}
+        order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by ${orderAfterPick}`)
+  }
+
+  // Fast path 2: minRating filter — start from the user's ratings index.
+  if (ctx.filters.minRating != null) {
+    return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+        from ratings rt
+        join recordings r on r.id = rt.entity_id and r.merged_into_id is null
+        where rt.user_id = ${ctx.userId} and rt.entity_type = 'recording' and rt.rating >= ${ctx.filters.minRating}
+          and ${scopeCond} ${ownCond} ${losslessRecCond} ${playCondFor('r.id')}
+        order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by ${orderAfterPick}`)
+  }
+
+  // Fast path 3: personal library only (`libraryIncludesServerMusic` is false) — start from `likes`.
+  if (!useCollection) {
+    return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with personal as (${personalLibraryIds(ctx.userId, ctx.ownedOnly, ctx.salt)}),
+      picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+        from personal pl
+        join recordings r on r.id = pl.id and r.merged_into_id is null
+        where true ${ownCond} ${losslessRecCond} ${playCondFor('r.id')}
+        order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by ${orderAfterPick}`)
+  }
+
+  // Fast path 4: year or genre filter pushed down to the small `albums` / `artists` tables.
+  const hasYear = ctx.filters.yearFrom != null || ctx.filters.yearTo != null
+  const patArray = genrePatternsArray(ctx.filters.includeGenres)
+  if (hasYear || patArray) {
+    const albumYearExpr = sql`coalesce(al.year, case when al.release_date ~ '^[0-9]{4}' then substring(al.release_date from 1 for 4)::int end)`
+    const yearFromCond = ctx.filters.yearFrom != null ? sql`and ${albumYearExpr} >= ${ctx.filters.yearFrom}` : sql``
+    const yearToCond = ctx.filters.yearTo != null ? sql`and ${albumYearExpr} <= ${ctx.filters.yearTo}` : sql``
+    const fileScopeCond = source.scope === 'server'
+      ? collectionFile('mf')
+      : sql`(mf.missing_since is null or mf.remote)`
+    const albumOwnedCond = source.scope === 'server' || ctx.ownedOnly
+      ? sql`and exists (select 1 from media_files mf where mf.album_id = al.id and ${fileScopeCond} and mf.recording_id is not null)`
+      : sql``
+
+    if (hasYear) {
+      const genreAlbumCond = patArray
+        ? sql`and (
+            ${genreColMatch(sql`al.genres`, patArray)}
+            or ${genreColMatch(sql`ar.genres`, patArray)}
+            or exists (
+              select 1 from album_artists aa join artists a2 on a2.id = aa.artist_id
+              where aa.album_id = al.id and ${genreColMatch(sql`a2.genres`, patArray)}
+            )
+          )`
+        : sql``
+      const yearScopeCheck = source.scope === 'server'
+        ? sql`true`
+        : scopeCond
+      return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+        with year_albums as materialized (
+          select al.id from albums al
+          left join artists ar on ar.id = al.primary_artist_id
+          where al.merged_into_id is null ${yearFromCond} ${yearToCond} ${genreAlbumCond}
+        ),
+        matching_albums as materialized (
+          select al.id from year_albums al
+          where true ${albumOwnedCond}
+          order by ${shuffle('al.id', ctx.salt)}
+          limit 45
+        ),
+        candidates as (
+          select track.id from matching_albums ma
+          cross join lateral (
+            select mf.recording_id as id from media_files mf
+            where mf.album_id = ma.id and ${fileScopeCond} and mf.recording_id is not null
+            order by ${shuffle('mf.recording_id', ctx.salt)} limit 12
+          ) track
+          ${source.scope === 'library' && !ctx.ownedOnly ? sql`
+          union
+          select track.id from likes saved
+          join albums al on al.id = saved.entity_id
+          cross join lateral (
+            select rt.recording_id as id from release_tracks rt
+            where rt.release_id = ${canonicalRelease('al')}
+            order by ${shuffle('rt.recording_id', ctx.salt)} limit 12
+          ) track
+          where saved.user_id = ${ctx.userId} and saved.entity_type = 'album'
+            and al.id in (select id from matching_albums)` : sql``}
+        ),
+        picked as (
+          select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+          from candidates c
+          join recordings r on r.id = c.id and r.merged_into_id is null
+          where ${yearScopeCheck} ${ownCond} ${losslessRecCond} ${playCondFor('r.id')}
+          order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+          limit ${MAX_POOL}
+        )
+        select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+        from picked p
+        join recordings r on r.id = p.id
+        order by ${orderAfterPick}`)
+    }
+
+    // Only `includeGenres` (no year bounds): match albums and artists first, with bounded LATERAL probes.
+    const artistOwnedCond = source.scope === 'server' || ctx.ownedOnly
+      ? sql`and exists (
+          select 1 from recordings r2 join media_files mf on mf.recording_id = r2.id
+          where r2.primary_artist_id = ar.id and r2.merged_into_id is null and ${fileScopeCond}
+        )`
+      : sql``
+    const genreScopeCheck = source.scope === 'server'
+      ? sql`exists (select 1 from media_files mf where mf.recording_id = r.id and ${collectionFile('mf')})`
+      : scopeCond
+    return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with genre_artists as materialized (
+        select ar.id from artists ar
+        where ar.merged_into_id is null and ${genreColMatch(sql`ar.genres`, patArray!)}
+      ),
+      matching_artists as materialized (
+        select ar.id from genre_artists ar
+        where true ${artistOwnedCond}
+        order by ${shuffle('ar.id', ctx.salt)}
+        limit 35
+      ),
+      genre_albums as materialized (
+        select al.id from albums al
+        where al.merged_into_id is null and ${genreColMatch(sql`al.genres`, patArray!)}
+      ),
+      matching_albums as materialized (
+        select al.id from genre_albums al
+        where true ${albumOwnedCond}
+        order by ${shuffle('al.id', ctx.salt)}
+        limit 35
+      ),
+      candidates as (
+        select track.id from matching_albums ma
+        cross join lateral (
+          select mf.recording_id as id from media_files mf
+          where mf.album_id = ma.id and ${fileScopeCond} and mf.recording_id is not null
+          order by ${shuffle('mf.recording_id', ctx.salt)} limit 12
+        ) track
+        union
+        select track.id from matching_artists ma
+        cross join lateral (
+          select r.id from recordings r
+          where r.primary_artist_id = ma.id and r.merged_into_id is null
+          order by ${shuffle('r.id', ctx.salt)} limit 10
+        ) track
+        union
+        select track.id from matching_artists ma
+        cross join lateral (
+          select ra.recording_id as id from recording_artists ra
+          where ra.artist_id = ma.id
+          order by ${shuffle('ra.recording_id', ctx.salt)} limit 10
+        ) track
+      ),
+      picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+        from candidates c
+        join recordings r on r.id = c.id and r.merged_into_id is null
+        where ${genreScopeCheck} ${ownCond} ${losslessRecCond} ${playCondFor('r.id')}
+        order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by ${orderAfterPick}`)
+  }
+
+  // Fast path 5: seeded multi-pivot B-tree range scan on `media_files_collection_recording`.
+  const [bounds] = await db.execute<{ minId: string | null; maxId: string | null }>(sql`
+    select
+      (select f.recording_id from media_files f where ${collectionFile('f')} and f.recording_id is not null order by f.recording_id asc limit 1) as "minId",
+      (select f.recording_id from media_files f where ${collectionFile('f')} and f.recording_id is not null order by f.recording_id desc limit 1) as "maxId"`)
+
+  if (!bounds?.minId || !bounds.maxId) {
+    if (source.scope === 'server') return []
+    return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with personal as (${personalLibraryIds(ctx.userId, ctx.ownedOnly, ctx.salt)}),
+      picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+        from personal pl
+        join recordings r on r.id = pl.id and r.merged_into_id is null
+        where true ${ownCond} ${losslessRecCond} ${playCondFor('r.id')}
+        order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by ${orderAfterPick}`)
+  }
+
+  const [p0, p1, p2, p3] = samplePivots(bounds.minId, bounds.maxId, ctx.random)
+  const fileFilters: SQL[] = []
+  if (ctx.filters.losslessOnly) fileFilters.push(sql`and f.lossless`)
+  if (ctx.filters.durationMinSec != null) fileFilters.push(sql`and (f.duration_ms = 0 or f.duration_ms >= ${ctx.filters.durationMinSec * 1000})`)
+  if (ctx.filters.durationMaxSec != null) fileFilters.push(sql`and (f.duration_ms = 0 or f.duration_ms <= ${ctx.filters.durationMaxSec * 1000})`)
+  const fileFilter = fileFilters.length > 0 ? sql.join(fileFilters, sql` `) : sql``
+  const branchPlayCond = playCondFor('f.recording_id')
+  const branchLimit = 90
+  const personalBranch = source.scope === 'library'
+    ? sql`union
+      (select pl.id from (${personalLibraryIds(ctx.userId, ctx.ownedOnly, ctx.salt, { recordings: 40, albums: 8, perAlbum: 8 })}) pl
+       where true ${playCondFor('pl.id')}
+       order by ${shuffle('pl.id', ctx.salt)} limit 40)`
+    : sql``
+
+  const rows = await db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+    with sample as (
+      (select distinct f.recording_id as id from media_files f
+       where ${collectionFile('f')} and f.recording_id is not null and f.recording_id < ${p0}::uuid ${fileFilter} ${branchPlayCond}
+       order by f.recording_id asc limit ${branchLimit})
+      union
+      (select distinct f.recording_id as id from media_files f
+       where ${collectionFile('f')} and f.recording_id is not null and f.recording_id >= ${p0}::uuid ${fileFilter} ${branchPlayCond}
+       order by f.recording_id asc limit ${branchLimit})
+      union
+      (select distinct f.recording_id as id from media_files f
+       where ${collectionFile('f')} and f.recording_id is not null and f.recording_id >= ${p1}::uuid ${fileFilter} ${branchPlayCond}
+       order by f.recording_id asc limit ${branchLimit})
+      union
+      (select distinct f.recording_id as id from media_files f
+       where ${collectionFile('f')} and f.recording_id is not null and f.recording_id >= ${p2}::uuid ${fileFilter} ${branchPlayCond}
+       order by f.recording_id asc limit ${branchLimit})
+      union
+      (select distinct f.recording_id as id from media_files f
+       where ${collectionFile('f')} and f.recording_id is not null and f.recording_id >= ${p3}::uuid ${fileFilter} ${branchPlayCond}
+       order by f.recording_id asc limit ${branchLimit})
+      ${personalBranch}
+    ),
+    picked as (
+      select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+      from sample s
+      join recordings r on r.id = s.id and r.merged_into_id is null
+      where true ${ownCond} ${losslessRecCond}
+      order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+      limit ${MAX_POOL}
+    )
+    select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+    from picked p
+    join recordings r on r.id = p.id
+    order by ${orderAfterPick}`)
+
+  // If a skewed small/sparse collection hit the per-branch cap without reaching MAX_POOL, scan from start up to MAX_POOL.
+  if (rows.length >= branchLimit && rows.length < MAX_POOL) {
+    return db.execute<{ id: string; albumId: string | null; popularity: number | null; plays: number }>(sql`
+      with sample as (
+        (select distinct f.recording_id as id from media_files f
+         where ${collectionFile('f')} and f.recording_id is not null ${fileFilter} ${branchPlayCond}
+         order by f.recording_id asc limit ${MAX_POOL})
+        ${personalBranch}
+      ),
+      picked as (
+        select r.id, r.popularity, ${playCountExpr('r.id')} as plays
+        from sample s
+        join recordings r on r.id = s.id and r.merged_into_id is null
+        where true ${ownCond} ${losslessRecCond}
+        order by ${maxPlays === 1 ? sql`plays asc, ` : sql``}${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.popularity, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by ${orderAfterPick}`)
+  }
+
+  return rows
+}
+
+async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Promise<SourceCandidate[]> {
+  const useCollection = source.scope === 'server' || ctx.includesServer
+  const scopeCond = libraryScopeCondition(source, ctx)
   const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
 
   if (source.focus === 'favorites') {
     const rows = await db.execute<{ id: string; albumId: string | null; liked: boolean; rating: number | null; plays: number }>(sql`
-      select r.id, ${bestAlbumOf()} as "albumId",
-        exists (select 1 from likes l where l.user_id = ${ctx.userId} and l.entity_type = 'recording' and l.entity_id = r.id) as liked,
-        (select rt.rating from ratings rt where rt.user_id = ${ctx.userId} and rt.entity_type = 'recording' and rt.entity_id = r.id) as rating,
-        coalesce((select count(*)::int from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and ${tastePlay('p')}), 0) as plays
-      from recordings r
-      where r.merged_into_id is null and ${scopeCond} ${ownCond}
-        and (
-          exists (select 1 from likes l where l.user_id = ${ctx.userId} and l.entity_type = 'recording' and l.entity_id = r.id)
-          or exists (select 1 from ratings rt where rt.user_id = ${ctx.userId} and rt.entity_type = 'recording' and rt.entity_id = r.id and rt.rating >= 4)
-          or exists (select 1 from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and ${tastePlay('p')})
-        )
-      order by liked desc, rating desc nulls last, plays desc, ${shuffle('r.id', ctx.salt)}
-      limit ${MAX_POOL}`)
+      with play_counts as materialized (
+        select p.recording_id as id, count(*)::int as plays
+        from plays p
+        where p.user_id = ${ctx.userId} and ${tastePlay('p')}
+        group by p.recording_id
+      ),
+      user_likes as materialized (
+        select l.entity_id as id from likes l
+        where l.user_id = ${ctx.userId} and l.entity_type = 'recording'
+      ),
+      user_ratings as materialized (
+        select rt.entity_id as id, rt.rating from ratings rt
+        where rt.user_id = ${ctx.userId} and rt.entity_type = 'recording'
+      ),
+      fav_ids as (
+        select id from user_likes
+        union
+        select id from user_ratings where rating >= 4
+        union
+        select id from play_counts
+      ),
+      picked as (
+        select r.id,
+          (ul.id is not null) as liked,
+          ur.rating as rating,
+          coalesce(pc.plays, 0)::int as plays
+        from fav_ids f
+        join recordings r on r.id = f.id and r.merged_into_id is null
+        left join user_likes ul on ul.id = r.id
+        left join user_ratings ur on ur.id = r.id
+        left join play_counts pc on pc.id = r.id
+        where ${scopeCond} ${ownCond}
+        order by liked desc, rating desc nulls last, plays desc, ${shuffle('r.id', ctx.salt)}
+        limit ${MAX_POOL}
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.liked, p.rating, p.plays
+      from picked p
+      join recordings r on r.id = p.id
+      order by p.liked desc, p.rating desc nulls last, p.plays desc, ${shuffle('p.id', ctx.salt)}`)
     return keepPlayable(rows.map((row) => ({
       recordingId: row.id,
       albumId: row.albumId,
@@ -327,15 +872,7 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
   }
 
   if (source.focus === 'unheard') {
-    const rows = await db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-      select r.id, ${bestAlbumOf()} as "albumId", r.popularity
-      from recordings r
-      where r.merged_into_id is null and ${scopeCond} ${ownCond}
-        and not exists (
-          select 1 from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and not p.skipped
-        )
-      order by ${shuffle('r.id', ctx.salt)}
-      limit ${MAX_POOL}`)
+    const rows = await resolveLibrarySample(source, ctx, 0)
     return keepPlayable(rows.map((row) => ({
       recordingId: row.id,
       albumId: row.albumId,
@@ -345,37 +882,160 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
 
   if (source.focus === 'deepCuts') {
     // Tracks with <= 1 play by artists or albums the user likes or plays.
-    const rows = await db.execute<{ id: string; albumId: string | null; plays: number; affinity: boolean }>(sql`
-      with liked_or_played_artists as (
-        select entity_id as id from likes where user_id = ${ctx.userId} and entity_type = 'artist'
-        union
-        select ${playArtist('r2')} as id from plays p2 join recordings r2 on r2.id = p2.recording_id
-        where p2.user_id = ${ctx.userId} and ${tastePlay('p2')}
-        group by 1 having count(*) >= 2
-      ),
-      liked_or_played_albums as (
-        select entity_id as id from likes where user_id = ${ctx.userId} and entity_type = 'album'
-        union
-        select p2.album_id as id from plays p2
-        where p2.user_id = ${ctx.userId} and ${tastePlay('p2')} and p2.album_id is not null
-        group by 1 having count(*) >= 2
-      )
-      select r.id, al.id as "albumId",
-        coalesce((select count(*)::int from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and not p.skipped), 0) as plays,
-        (
-          r.primary_artist_id in (select id from liked_or_played_artists)
-          or exists (select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id in (select id from liked_or_played_artists))
-          or al.id in (select id from liked_or_played_albums)
-        ) as affinity
-      from recordings r
-      left join lateral (${albumForTrackNoContext}) chosen on true
-      left join albums al on al.id = chosen.album_id
-      where r.merged_into_id is null and ${scopeCond} ${ownCond}
-        and coalesce((select count(*)::int from plays p where p.user_id = ${ctx.userId} and p.recording_id = r.id and not p.skipped), 0) <= 1
-      order by affinity desc, plays asc, ${shuffle('r.id', ctx.salt)}
-      limit ${MAX_POOL}`)
-    const withAffinity = rows.filter((row) => row.affinity)
-    const chosen = withAffinity.length > 0 ? withAffinity : rows
+    let affinityRows: { id: string; albumId: string | null; plays: number; affinity: boolean }[]
+    if (!useCollection) {
+      // Personal library only: start from lateral-sampled `likes` and evaluate affinity in memory/indexes.
+      affinityRows = await db.execute<{ id: string; albumId: string | null; plays: number; affinity: boolean }>(sql`
+        with user_plays as materialized (
+          select p.recording_id as id,
+            count(*)::int as plays,
+            count(*) filter (where ${tastePlay('p')})::int as taste_plays
+          from plays p
+          where p.user_id = ${ctx.userId} and not p.skipped
+          group by p.recording_id
+        ),
+        liked_or_played_artists as materialized (
+          select entity_id as id from likes where user_id = ${ctx.userId} and entity_type = 'artist'
+          union
+          select artist_id as id from (
+            select ${playArtist('r2')} as artist_id, sum(up.taste_plays) as total
+            from user_plays up join recordings r2 on r2.id = up.id
+            where up.taste_plays > 0
+            group by 1
+          ) a where artist_id is not null and total >= 2
+        ),
+        liked_or_played_albums as materialized (
+          select entity_id as id from likes where user_id = ${ctx.userId} and entity_type = 'album'
+          union
+          select p2.album_id as id from plays p2
+          where p2.user_id = ${ctx.userId} and ${tastePlay('p2')} and p2.album_id is not null
+          group by 1 having count(*) >= 2
+        ),
+        personal as (${personalLibraryIds(ctx.userId, ctx.ownedOnly, ctx.salt)}),
+        picked as (
+          select r.id,
+            coalesce(up.plays, 0)::int as plays,
+            (
+              r.primary_artist_id in (select id from liked_or_played_artists)
+              or exists (select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id in (select id from liked_or_played_artists))
+              or exists (
+                select 1 from media_files mf where mf.recording_id = r.id and (mf.missing_since is null or mf.remote)
+                  and mf.album_id in (select id from liked_or_played_albums)
+              )
+              ${ctx.ownedOnly ? sql`` : sql`
+              or exists (
+                select 1 from release_tracks rt join releases rel on rel.id = rt.release_id
+                where rt.recording_id = r.id and rel.album_id in (select id from liked_or_played_albums)
+              )`}
+            ) as affinity
+          from personal pl
+          join recordings r on r.id = pl.id and r.merged_into_id is null
+          left join user_plays up on up.id = r.id
+          where coalesce(up.plays, 0) <= 1 ${ownCond}
+          order by affinity desc, plays asc, ${shuffle('r.id', ctx.salt)}
+          limit ${MAX_POOL}
+        )
+        select p.id, ${bestAlbumOf()} as "albumId", p.plays, p.affinity
+        from picked p
+        join recordings r on r.id = p.id
+        order by p.affinity desc, p.plays asc, ${shuffle('p.id', ctx.salt)}`)
+    } else {
+      // Server collection included: sample affinity artists & albums first, then pull bounded tracks via LATERAL.
+      const fileScopeCond = source.scope === 'server'
+        ? collectionFile('mf')
+        : sql`(mf.missing_since is null or mf.remote)`
+      const fastScopeCond = source.scope === 'server'
+        ? sql`exists (select 1 from media_files mf where mf.recording_id = r.id and ${collectionFile('mf')})`
+        : ctx.ownedOnly
+          ? hasPresentFile('r.id')
+          : scopeCond
+      affinityRows = await db.execute<{ id: string; albumId: string | null; plays: number; affinity: boolean }>(sql`
+        with user_plays as materialized (
+          select p.recording_id as id,
+            count(*)::int as plays,
+            count(*) filter (where ${tastePlay('p')})::int as taste_plays
+          from plays p
+          where p.user_id = ${ctx.userId} and not p.skipped
+          group by p.recording_id
+        ),
+        liked_or_played_artists as materialized (
+          select id from (
+            select entity_id as id from likes where user_id = ${ctx.userId} and entity_type = 'artist'
+            union
+            select artist_id as id from (
+              select ${playArtist('r2')} as artist_id, sum(up.taste_plays) as total
+              from user_plays up join recordings r2 on r2.id = up.id
+              where up.taste_plays > 0
+              group by 1
+            ) a where artist_id is not null and total >= 2
+          ) all_artists
+          order by ${shuffle('id', ctx.salt)}
+          limit 40
+        ),
+        liked_or_played_albums as materialized (
+          select id from (
+            select entity_id as id from likes where user_id = ${ctx.userId} and entity_type = 'album'
+            union
+            select p2.album_id as id from plays p2
+            where p2.user_id = ${ctx.userId} and ${tastePlay('p2')} and p2.album_id is not null
+            group by 1 having count(*) >= 2
+          ) all_albums
+          order by ${shuffle('id', ctx.salt)}
+          limit 40
+        ),
+        candidates as (
+          select track.id from liked_or_played_artists la
+          cross join lateral (
+            select r.id from recordings r
+            where r.primary_artist_id = la.id and r.merged_into_id is null
+            order by ${shuffle('r.id', ctx.salt)} limit 15
+          ) track
+          union
+          select track.id from liked_or_played_artists la
+          cross join lateral (
+            select ra.recording_id as id from recording_artists ra
+            where ra.artist_id = la.id
+            order by ${shuffle('ra.recording_id', ctx.salt)} limit 15
+          ) track
+          union
+          select track.id from liked_or_played_albums la
+          cross join lateral (
+            select mf.recording_id as id from media_files mf
+            where mf.album_id = la.id and mf.recording_id is not null and ${fileScopeCond}
+            order by ${shuffle('mf.recording_id', ctx.salt)} limit 12
+          ) track
+          ${source.scope === 'library' && !ctx.ownedOnly ? sql`
+          union
+          select track.id from liked_or_played_albums la
+          join albums al on al.id = la.id
+          cross join lateral (
+            select rt.recording_id as id from release_tracks rt
+            where rt.release_id = ${canonicalRelease('al')}
+            order by ${shuffle('rt.recording_id', ctx.salt)} limit 12
+          ) track` : sql``}
+        ),
+        picked as (
+          select r.id, coalesce(up.plays, 0)::int as plays, true as affinity
+          from candidates c
+          join recordings r on r.id = c.id and r.merged_into_id is null
+          left join user_plays up on up.id = r.id
+          where coalesce(up.plays, 0) <= 1 and ${fastScopeCond} ${ownCond}
+          order by plays asc, ${shuffle('r.id', ctx.salt)}
+          limit ${MAX_POOL}
+        )
+        select p.id, ${bestAlbumOf()} as "albumId", p.plays, p.affinity
+        from picked p
+        join recordings r on r.id = p.id
+        order by p.plays asc, ${shuffle('p.id', ctx.salt)}`)
+
+      if (affinityRows.length === 0) {
+        const fallback = await resolveLibrarySample(source, ctx, 1)
+        affinityRows = fallback.map((row) => ({ id: row.id, albumId: row.albumId, plays: row.plays, affinity: false }))
+      }
+    }
+
+    const withAffinity = affinityRows.filter((row) => row.affinity)
+    const chosen = withAffinity.length > 0 ? withAffinity : affinityRows
     return keepPlayable(chosen.map((row) => ({
       recordingId: row.id,
       albumId: row.albumId,
@@ -384,12 +1044,7 @@ async function resolveLibrary(source: MixLibrarySource, ctx: SourceContext): Pro
   }
 
   // focus === 'all'
-  const rows = await db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-    select r.id, ${bestAlbumOf()} as "albumId", r.popularity
-    from recordings r
-    where r.merged_into_id is null and ${scopeCond} ${ownCond}
-    order by ${shuffle('r.id', ctx.salt)}
-    limit ${MAX_POOL}`)
+  const rows = await resolveLibrarySample(source, ctx, null)
   return keepPlayable(rows.map((row) => ({
     recordingId: row.id,
     albumId: row.albumId,
@@ -499,25 +1154,127 @@ async function resolveTrending(source: MixTrendingSource, ctx: SourceContext): P
   const playableChart = await keepPlayable(dedupeCandidates(candidates), ctx.ownedOnly)
   if (playableChart.length >= 30) return playableChart
 
-  // Fallback / supplement: server & catalog popularity (respecting genre & availability).
+  // Fallback / supplement: aggregate 90-day plays first, then fill with top popularity only if < 120.
   const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
-  const genreCond = effectiveGenre ? sql`and ${genreArrayMatch([effectiveGenre], 'al', 'ar')}` : sql``
-  const fallbackRows = await db.execute<{ id: string; albumId: string | null; plays: number; popularity: number | null }>(sql`
-    select r.id, al.id as "albumId",
-      coalesce((
-        select count(*)::int from plays p
-        where p.recording_id = r.id and ${tastePlay('p')} and p.started_at > now() - interval '90 days'
-      ), 0) as plays,
-      r.popularity
-    from recordings r
-    left join lateral (${albumForTrackNoContext}) chosen on true
-    left join albums al on al.id = chosen.album_id
-    left join artists ar on ar.id = r.primary_artist_id
-    where r.merged_into_id is null ${ownCond} ${genreCond}
-    order by plays desc, r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
-    limit 120`)
-
   const chartSet = new Set(playableChart.map((c) => c.recordingId))
+  let fallbackRows: { id: string; albumId: string | null; plays: number; popularity: number | null }[]
+
+  if (effectiveGenre) {
+    const patArray = genrePatternsArray([effectiveGenre])
+    if (!patArray) {
+      fallbackRows = []
+    } else {
+      const albumOwned = ctx.ownedOnly
+        ? sql`and coalesce((select true from media_files mf where mf.album_id = al.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null limit 1), false)`
+        : sql``
+      const artistOwned = ctx.ownedOnly
+        ? sql`and exists (
+            select 1 from recordings r2 join media_files mf on mf.recording_id = r2.id
+            where r2.primary_artist_id = ar.id and r2.merged_into_id is null and (mf.missing_since is null or mf.remote)
+          )`
+        : sql``
+      const playedGenreRows = await db.execute<{ id: string; albumId: string | null; plays: number; popularity: number | null }>(sql`
+        with genre_artists as materialized (
+          select ar.id from artists ar
+          where ar.merged_into_id is null and ${genreColMatch(sql`ar.genres`, patArray)}
+        ),
+        matching_artists as materialized (
+          select ar.id from genre_artists ar
+          where true ${artistOwned}
+        ),
+        genre_albums as materialized (
+          select al.id from albums al
+          where al.merged_into_id is null and ${genreColMatch(sql`al.genres`, patArray)}
+        ),
+        matching_albums as materialized (
+          select al.id from genre_albums al
+          where true ${albumOwned}
+        ),
+        recent_plays as materialized (
+          select p.recording_id as id, count(*)::int as plays
+          from plays p
+          where (exists (select 1 from matching_artists) or exists (select 1 from matching_albums))
+            and ${tastePlay('p')} and p.started_at > now() - interval '90 days'
+          group by p.recording_id
+          order by count(*) desc
+          limit 1200
+        ),
+        picked as (
+          select r.id, rp.plays, r.popularity
+          from recent_plays rp
+          join recordings r on r.id = rp.id and r.merged_into_id is null
+          where true ${ownCond}
+            and (
+              r.primary_artist_id in (select id from matching_artists)
+              or exists (select 1 from media_files mf where mf.recording_id = r.id and (mf.missing_since is null or mf.remote) and mf.album_id in (select id from matching_albums))
+              or r.album_hint_id in (select id from matching_albums)
+              ${ctx.ownedOnly ? sql`` : sql`or exists (select 1 from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = r.id and rel.album_id in (select id from matching_albums))`}
+            )
+          order by rp.plays desc, r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
+          limit 120
+        )
+        select p.id, ${bestAlbumOf()} as "albumId", p.plays, p.popularity
+        from picked p
+        join recordings r on r.id = p.id
+        order by p.plays desc, p.popularity desc nulls last, ${shuffle('p.id', ctx.salt)}`)
+
+      fallbackRows = playedGenreRows
+      if (fallbackRows.length < 120) {
+        const excludeIds = [...chartSet, ...fallbackRows.map((row) => row.id)]
+        const popularGenre = await tracksByGenres([effectiveGenre], ctx, 120 - fallbackRows.length, excludeIds)
+        fallbackRows = [
+          ...fallbackRows,
+          ...popularGenre.map((row) => ({ id: row.id, albumId: row.albumId, plays: 0, popularity: row.popularity })),
+        ]
+      }
+    }
+  } else {
+    const playedRows = await db.execute<{ id: string; albumId: string | null; plays: number; popularity: number | null }>(sql`
+      with recent_plays as (
+        select p.recording_id as id, count(*)::int as plays
+        from plays p
+        where ${tastePlay('p')} and p.started_at > now() - interval '90 days'
+        group by p.recording_id
+        order by count(*) desc
+        limit 600
+      ),
+      picked as (
+        select r.id, rp.plays, r.popularity
+        from recent_plays rp
+        join recordings r on r.id = rp.id and r.merged_into_id is null
+        where true ${ownCond}
+        order by rp.plays desc, r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
+        limit 120
+      )
+      select p.id, ${bestAlbumOf()} as "albumId", p.plays, p.popularity
+      from picked p
+      join recordings r on r.id = p.id
+      order by p.plays desc, p.popularity desc nulls last, ${shuffle('p.id', ctx.salt)}`)
+
+    fallbackRows = playedRows
+    if (fallbackRows.length < 120) {
+      const remaining = 120 - fallbackRows.length
+      const excludeIds = [...chartSet, ...fallbackRows.map((row) => row.id)]
+      const excludeCond = excludeIds.length > 0 ? sql`and not (r.id = any(${uuidArray(excludeIds)}))` : sql``
+      const ownBulkCond = ctx.ownedOnly
+        ? sql`and exists (select 1 from media_files f where f.recording_id = r.id and (f.missing_since is null or f.remote))`
+        : sql``
+      const popularRows = await db.execute<{ id: string; albumId: string | null; plays: number; popularity: number | null }>(sql`
+        with picked as (
+          select r.id, r.popularity
+          from recordings r
+          where r.merged_into_id is null ${excludeCond} ${ownBulkCond}
+          order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)}
+          limit ${remaining}
+        )
+        select p.id, ${bestAlbumOf()} as "albumId", 0::int as plays, p.popularity
+        from picked p
+        join recordings r on r.id = p.id
+        order by p.popularity desc nulls last, ${shuffle('p.id', ctx.salt)}`)
+      fallbackRows = [...fallbackRows, ...popularRows]
+    }
+  }
+
   const fallback = await keepPlayable(
     fallbackRows
       .filter((row) => !chartSet.has(row.id))
@@ -670,27 +1427,8 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
           group by r.id, l.album_id
           order by min(l.place), r.id limit 120`)
       : [],
-    artistIds.length > 0
-      ? db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-          select r.id, ${bestAlbumOf()} as "albumId", r.popularity
-          from recordings r
-          where r.merged_into_id is null ${ownCond}
-            and (r.primary_artist_id = any(${uuidArray(artistIds)}) or exists (
-              select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${uuidArray(artistIds)})
-            ))
-          order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 120`)
-      : [],
-    genres.length > 0
-      ? db.execute<{ id: string; albumId: string | null; popularity: number | null }>(sql`
-          select r.id, al.id as "albumId", r.popularity
-          from recordings r
-          left join lateral (${albumForTrackNoContext}) chosen on true
-          left join albums al on al.id = chosen.album_id
-          left join artists ar on ar.id = r.primary_artist_id
-          where r.merged_into_id is null ${ownCond}
-            and ${genreArrayMatch(genres, 'al', 'ar')}
-          order by r.popularity desc nulls last, ${shuffle('r.id', ctx.salt)} limit 120`)
-      : [],
+    tracksByArtists(artistIds, ctx, 120, true),
+    tracksByGenres(genres, ctx, 120),
   ])
 
   const candidates: SourceCandidate[] = []
