@@ -598,6 +598,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket)
   useEngineErrors(engine, client, store, status, picked)
+  useEngineInterruptions(engine, client)
   useMediaSession(dispatch, controls, snapshot, audible, clock, track ?? null)
 
   useEffect(() => desktopBridge()?.playback.onSeek(controls.seek), [controls.seek])
@@ -777,6 +778,18 @@ function useEngineErrors(engine: BrowserEngine, client: SessionClient, store: Tr
     if (!isActiveDevice || session.current?.id !== event.entryId) return
     failCurrent(client, status, picked, session.current.id, store.get(session.current.trackId, session.current.albumId)?.title, event.message)
   }), [engine, client, store, status, picked])
+}
+
+/**
+ * When the browser or OS pauses playback externally (headphones unplugged, a phone call, another
+ * app taking audio), pause the session so the player and server do not stay stuck in `playing`.
+ */
+function useEngineInterruptions(engine: BrowserEngine, client: SessionClient) {
+  useEffect(() => engine.onInterrupted?.(entryId => {
+    const { session, isActiveDevice } = client.getSnapshot()
+    if (!isActiveDevice || !session.playing || session.current?.id !== entryId) return
+    client.dispatch({ type: 'pause' })
+  }), [engine, client])
 }
 
 /** The system's media controls show what this tab plays, and drive the session. */

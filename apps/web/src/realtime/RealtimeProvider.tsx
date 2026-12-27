@@ -61,6 +61,8 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
     let retry: ReturnType<typeof setTimeout> | undefined
     const recheckSession = () => queryClient.invalidateQueries({ queryKey: queryKeys.me(), exact: true })
     const onConnect = () => {
+      clearTimeout(retry)
+      retry = undefined
       // A self-hosted server on the LAN can be reachable even without internet.
       onlineManager.setOnline(true)
       setConnected(true)
@@ -84,7 +86,11 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
     const onConnectError = () => {
       if (socket.active) return
       void recheckSession()
-      retry = setTimeout(() => socket.connect(), REFUSED_RETRY_MS)
+      clearTimeout(retry)
+      retry = setTimeout(() => {
+        retry = undefined
+        socket.connect()
+      }, REFUSED_RETRY_MS)
     }
     const onInvalidate = ({ keys }: { keys: readonly (readonly unknown[])[] }) => batch.invalidate(keys)
     const onChanges = ({ changes }: EntityChanges) => batch.change(changes)
@@ -96,27 +102,47 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
     let parked = false
     const park = () => {
       parked = true
+      clearTimeout(retry)
+      retry = undefined
       socket.disconnect()
     }
     const unpark = () => {
       if (!parked) return
       parked = false
+      clearTimeout(retry)
+      retry = undefined
       socket.connect()
     }
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) unpark()
     }
-    // After a laptop sleeps, the socket can believe it is open long after the server closed
-    // it; socket.io's own check runs on a timer that a sleeping or hidden page runs late.
+    // After a laptop sleeps or a phone switches networks in the background, the socket can
+    // believe it is open long after the server closed it; socket.io's own check runs on a
+    // timer that a sleeping or hidden page runs late.
     let lastHeard = Date.now()
     const heard = () => {
       lastHeard = Date.now()
     }
-    const recheck = () => {
-      if (document.visibilityState !== 'visible' || !socket.connected || Date.now() - lastHeard <= STALE_AFTER_MS) return
+    const renew = (requireVisible: boolean) => {
+      if (requireVisible && document.visibilityState !== 'visible') return
+      if (parked) {
+        if (document.visibilityState === 'visible') unpark()
+        return
+      }
+      if (!socket.connected) {
+        if (!socket.active) {
+          clearTimeout(retry)
+          retry = undefined
+          socket.connect()
+        }
+        return
+      }
+      if (Date.now() - lastHeard <= STALE_AFTER_MS) return
       socket.disconnect()
       socket.connect()
     }
+    const onVisibilityChange = () => renew(true)
+    const onOnline = () => renew(false)
     socket.on('connect', onConnect)
     socket.on('connect', heard)
     socket.on('disconnect', onDisconnect)
@@ -129,8 +155,8 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
     addEventListener('pageshow', onPageShow)
     document.addEventListener('freeze', park)
     document.addEventListener('resume', unpark)
-    document.addEventListener('visibilitychange', recheck)
-    addEventListener('online', recheck)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    addEventListener('online', onOnline)
     socket.connect()
     return () => {
       clearTimeout(retry)
@@ -138,8 +164,8 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
       removeEventListener('pageshow', onPageShow)
       document.removeEventListener('freeze', park)
       document.removeEventListener('resume', unpark)
-      document.removeEventListener('visibilitychange', recheck)
-      removeEventListener('online', recheck)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      removeEventListener('online', onOnline)
       socket.io.off('ping', heard)
       socket.off('connect', heard)
       socket.off('connect', onConnect)

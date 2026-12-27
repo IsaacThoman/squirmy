@@ -1,5 +1,6 @@
 import { crossfadePlan, type EngineEvent, type EngineLoad, type EngineMedia, type EnginePreload, type EngineStatus, type TransitionPlan } from '@squirmy/client-core'
 import type { PlaybackQuery } from '@squirmy/contracts'
+import { claimPlaybackAudioSession } from './audio-session'
 import type { EqGains, EqualizerCurve } from './equalizer'
 import { EngineOutput, supportsLimiter, type AttachOutput, type OutputOptions } from './output'
 import type { BrowserEngine } from './types'
@@ -8,6 +9,8 @@ import type { BrowserEngine } from './types'
 export type InnerEngine = BrowserEngine & {
   /** The loaded entry's length, when known. */
   entryDurationMs(): number | null
+  /** Fires as playback progresses (`timeupdate`), so crossfades still trigger when background timers throttle. */
+  onProgress?(listener: () => void): () => void
 }
 
 /** What `CrossfadeEngine` gives each inner engine: its shared context, and a stage of its graph to play into. */
@@ -83,6 +86,7 @@ export class CrossfadeEngine implements BrowserEngine {
   private watcher: ReturnType<typeof setInterval> | null = null
   private beatWake: ReturnType<typeof setTimeout> | undefined
   private readonly listeners = new Set<(event: EngineEvent) => void>()
+  private readonly interruptedListeners = new Set<(entryId: string) => void>()
   private readonly detach: (() => void)[] = []
 
   constructor(options: CrossfadeEngineOptions) {
@@ -96,6 +100,17 @@ export class CrossfadeEngine implements BrowserEngine {
         attachOutput: (context, onLimiterChange) => this.attach(slot, context, onLimiterChange),
       })
       this.detach.push(slot.engine.subscribe(event => this.onEvent(slot, event)))
+      if (slot.engine.onProgress) {
+        this.detach.push(slot.engine.onProgress(() => {
+          if (slot === this.active && this.standby) this.watch()
+        }))
+      }
+      if (slot.engine.onInterrupted) {
+        this.detach.push(slot.engine.onInterrupted(entryId => {
+          if (slot !== this.active) return
+          for (const listener of [...this.interruptedListeners]) listener(entryId)
+        }))
+      }
       return slot
     }
     this.slots = [make(), make()]
@@ -139,9 +154,12 @@ export class CrossfadeEngine implements BrowserEngine {
       engine.setGain(request.gain)
       this.emit({ type: 'status', status: { entryId: request.entryId, state: 'loading', positionMs: request.startMs } })
       // It waits past its silence, for a fade; loaded, it starts where it is asked to.
-      if (request.startMs !== standby.startMs) engine.seek(request.startMs)
-      if (request.autoplay) engine.play()
-      else {
+      const seeking = request.startMs !== standby.startMs
+      if (seeking) engine.seek(request.startMs)
+      if (request.autoplay) {
+        if (!seeking && engine.getStatus().state === 'playing') this.emit({ type: 'status', status: engine.getStatus() })
+        else engine.play()
+      } else {
         if (standby.starting) engine.pause()
         this.emit({ type: 'status', status: engine.getStatus() })
       }
@@ -205,6 +223,11 @@ export class CrossfadeEngine implements BrowserEngine {
     return () => this.listeners.delete(listener)
   }
 
+  onInterrupted(listener: (entryId: string) => void): () => void {
+    this.interruptedListeners.add(listener)
+    return () => this.interruptedListeners.delete(listener)
+  }
+
   isBlocked(): boolean {
     return this.active.engine.isBlocked()
   }
@@ -213,8 +236,8 @@ export class CrossfadeEngine implements BrowserEngine {
     this.active.engine.unlock()
   }
 
-  warm(): void {
-    this.active.engine.warm()
+  warm(): void | Promise<boolean> {
+    return this.active.engine.warm()
   }
 
   analyser(): AnalyserNode | null {
@@ -305,9 +328,15 @@ export class CrossfadeEngine implements BrowserEngine {
 
   private onEvent(slot: Slot, event: EngineEvent): void {
     if (slot === this.active) {
-      if (event.type === 'ended' && this.preloaded && this.active.engine.getStatus().entryId === this.preloaded.entryId) {
-        this.media = this.preloaded.media
-        this.preloaded = null
+      if (event.type === 'ended') {
+        if (this.standby) {
+          this.handoverToStandby(event.entryId)
+          return
+        }
+        if (this.preloaded && this.active.engine.getStatus().entryId === this.preloaded.entryId) {
+          this.media = this.preloaded.media
+          this.preloaded = null
+        }
       }
       this.emit(event)
       return this.sync()
@@ -319,6 +348,33 @@ export class CrossfadeEngine implements BrowserEngine {
     if (event.type !== 'status' || event.status.entryId !== standby.request.entryId) return
     if (event.status.state === 'paused' && !standby.starting) standby.ready = true
     if (event.status.state === 'playing' && standby.starting) this.begin()
+    this.sync()
+  }
+
+  /**
+   * The active entry ended before a crossfade began (for instance because background timers were
+   * throttled past the fade window or standby finished loading right at the end): swap directly
+   * to the standby deck so playback continues without waiting on a server round-trip.
+   */
+  private handoverToStandby(finishedEntryId: string): void {
+    const outgoing = this.active
+    const incoming = this.other(outgoing)
+    const standby = this.standby!
+    this.standby = null
+    this.preloaded = null
+    this.stopWatching()
+    this.setFadeGain(incoming, 1)
+    claimPlaybackAudioSession()
+    const context = this.ensureContext()
+    if (context.state !== 'running') void context.resume().catch(() => {})
+    // Start incoming before swapping `active` so a synchronous `status` event never precedes `ended`.
+    incoming.engine.play()
+    this.active = incoming
+    this.media = standby.request.media
+    outgoing.engine.stop()
+    this.setFadeGain(outgoing, 1)
+    this.emit({ type: 'ended', entryId: finishedEntryId })
+    this.emit({ type: 'status', status: incoming.engine.getStatus() })
     this.sync()
   }
 
@@ -353,6 +409,8 @@ export class CrossfadeEngine implements BrowserEngine {
     if (untilFade > START_LEAD_MS) return
     standby.starting = true
     const incoming = this.other(this.active)
+    claimPlaybackAudioSession()
+    if (this.context && this.context.state !== 'running') void this.context.resume().catch(() => {})
     // Mute the incoming slot before playback starts so no full-volume burst leaks before the fade curve begins.
     this.setFadeGain(incoming, 0)
     incoming.engine.play()
@@ -379,6 +437,8 @@ export class CrossfadeEngine implements BrowserEngine {
     // Over what is left of the outgoing song's sound, which stops when the fade does.
     const seconds = Math.max(0.05, Math.min(plan.fadeMs, plan.outgoingEndMs - status.positionMs) / (1000 * this.rate))
     const context = this.ensureContext()
+    claimPlaybackAudioSession()
+    if (context.state !== 'running') void context.resume().catch(() => {})
     const now = context.currentTime
     curve(outgoing.fade, now, seconds, angle => Math.cos(angle))
     curve(incoming.fade, now, seconds, angle => Math.sin(angle))

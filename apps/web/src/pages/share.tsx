@@ -18,6 +18,7 @@ import { LoadError } from '@/components/ui/query-state'
 import { playableCodecs } from '@/lib/codecs'
 import { formatDuration, formatTotalDuration, plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { claimPlaybackAudioSession } from '@/player/engine/audio-session'
 
 const kindLabels: Record<ShareKind, string> = { album: 'Album', playlist: 'Playlist', track: 'Song' }
 
@@ -81,6 +82,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
       if (request.current !== seq) return
       element.src = streamUrl(runtimeTransportUrl(), song)
       setPlaying({ index, trackId: track.id, paused: false, preview: song.preview })
+      claimPlaybackAudioSession()
       await element.play()
     } catch (error) {
       if (request.current !== seq) return
@@ -95,6 +97,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
     const element = audio.current
     if (playing?.index !== index || playing.trackId !== track.id || !element) return void start(track, index)
     if (element.paused) {
+      claimPlaybackAudioSession()
       void element.play().catch(error => {
         if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return
         setPlaying(null)
