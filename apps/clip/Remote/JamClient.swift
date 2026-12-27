@@ -58,6 +58,11 @@ struct JamTrackKey: Hashable, Sendable, Encodable {
     id = entry.trackId
     albumId = entry.albumId
   }
+
+  init(_ song: TrackSummary) {
+    id = song.id
+    albumId = song.album?.id
+  }
 }
 
 /// Visible rows refresh their own metadata on a host Library change, without
@@ -97,6 +102,16 @@ final class JamTrackStore: ObservableObject {
 
   var count: Int { tracks.count }
   var keys: Dictionary<JamTrackKey, TrackSummary>.Keys { tracks.keys }
+
+  /// Titles already on screen where the guest tapped. The host's own answer still wins.
+  func introduce(_ songs: [TrackSummary]) {
+    var missing = [JamTrackKey: TrackSummary]()
+    for song in songs {
+      let key = JamTrackKey(song)
+      if tracks[key] == nil { missing[key] = song }
+    }
+    merge(missing)
+  }
 
   func merge(_ updates: [JamTrackKey: TrackSummary]) {
     guard !updates.isEmpty else { return }
@@ -152,6 +167,10 @@ final class JamClient: ObservableObject {
   private(set) var api: JamAPI
   private(set) var participant: String?
   private var commandTail: Task<Void, Never>?
+  /// What the host last sent. `live` is this with our own unconfirmed edits on top.
+  private var confirmed: JamSnapshot?
+  private var edits = [JamPending]()
+  private var confirmationID: String?
   private var clockOffset = 0.0
   private var hydration: Task<Void, Never>?
   private var pending = Set<JamTrackKey>()
@@ -186,6 +205,8 @@ final class JamClient: ObservableObject {
     return positionAt(live.state, date.timeIntervalSince1970 * 1000 + clockOffset)
   }
 
+  private var serverNow: Double { Date().timeIntervalSince1970 * 1000 + clockOffset }
+
   /// The SwiftUI scene owns this task. Waking starts with an immediate snapshot,
   /// then waits on the known version. A failed connection never replays edits.
   func follow() async {
@@ -203,8 +224,8 @@ final class JamClient: ObservableObject {
           memory.remember(invitation, token: joined.guestToken)
           update = joined.snapshot
         } else {
-          update = try await api.snapshot(after: wait ? live?.version : nil, queueVersion: live?.queueVersion,
-                                          libraryVersion: live?.libraryVersion)
+          update = try await api.snapshot(after: wait ? confirmed?.version : nil, queueVersion: confirmed?.queueVersion,
+                                          libraryVersion: confirmed?.libraryVersion)
         }
         guard !Task.isCancelled && ended == nil else { return }
         try accept(update, received: Date())
@@ -219,6 +240,12 @@ final class JamClient: ObservableObject {
           return
         }
         disconnected = true
+        // Never replay a tap into someone else's music when the connection returns.
+        let dropped = Set(edits.map(\.id))
+        edits.removeAll()
+        if let undoID, dropped.contains(undoID) { self.undoID = nil }
+        if let confirmationID, dropped.contains(confirmationID) { confirm(nil) }
+        publish()
         wait = false
         try? await Task.sleep(for: .seconds(retry))
         retry = min(retry * 2, 10)
@@ -227,27 +254,31 @@ final class JamClient: ObservableObject {
   }
 
   func accept(_ update: JamSnapshot, received: Date) throws {
-    guard update.version >= (live?.version ?? -1),
-          (update.libraryVersion ?? -1) >= (live?.libraryVersion ?? -1) else { return }
+    guard update.version >= (confirmed?.version ?? -1),
+          (update.libraryVersion ?? -1) >= (confirmed?.libraryVersion ?? -1) else { return }
     var complete = update
     if complete.queue == nil {
-      guard let live, live.queueVersion == update.queueVersion else { throw URLError(.cannotParseResponse) }
-      complete.queue = live.queue
+      guard let confirmed, confirmed.queueVersion == update.queueVersion else { throw URLError(.cannotParseResponse) }
+      complete.queue = confirmed.queue
     }
     clockOffset = update.serverTime - received.timeIntervalSince1970 * 1000
-    if let entry = update.state.current, live?.state.current?.state == .preparing && entry.state == .ready {
+    if let entry = update.state.current, confirmed?.state.current?.state == .preparing && entry.state == .ready {
       request(entry, refresh: true)
     }
-    if trackStore.count > 2_500, update.queueVersion != live?.queueVersion, let queue = update.queue {
-      var keep = Set(UpcomingList.allCases.flatMap { $0.entries(in: queue).map(JamTrackKey.init) })
+    if trackStore.count > 2_500, update.queueVersion != confirmed?.queueVersion, let queue = update.queue {
+      let entries = UpcomingList.allCases.flatMap { $0.entries(in: queue) } + queue.history + queue.playedInCycle
+      var keep = Set(entries.map(JamTrackKey.init))
       if let current = update.state.current { keep.insert(JamTrackKey(current)) }
       trackStore.prune(keeping: keep)
     }
-    if let live, update.libraryVersion != live.libraryVersion || update.allowLibraryEdits != live.allowLibraryEdits {
+    if let confirmed, update.libraryVersion != confirmed.libraryVersion || update.allowLibraryEdits != confirmed.allowLibraryEdits {
       refreshLibrary()
     }
-    live = complete
-    syncCurrentSummary()
+    confirmed = complete
+    // They run in order, so the latest one the host has includes the ones before it.
+    if let applied = edits.lastIndex(where: { $0.id == complete.appliedCommandId }) { edits.removeFirst(applied + 1) }
+    edits.removeAll { $0.version.map { $0 <= complete.version } ?? false }
+    publish()
     if complete.allowLibraryEdits != true { playlistPicker = nil }
   }
 
@@ -370,7 +401,8 @@ final class JamClient: ObservableObject {
       return result
     } catch {
       if let failure = error as? JamFailure, failure.code == "library_read_only" {
-        live?.allowLibraryEdits = false
+        confirmed?.allowLibraryEdits = false
+        publish()
         playlistPicker = nil
       }
       if !Task.isCancelled { report(error) }
@@ -378,23 +410,25 @@ final class JamClient: ObservableObject {
     }
   }
 
-  func send(_ command: SessionCommand) {
+  /// `songs` are the ones the command adds, so they show with their titles right away.
+  func send(_ command: SessionCommand, songs: [TrackSummary] = []) {
     guard command.isValid && !command.playHere else { return }
+    if connected { trackStore.introduce(songs) }
     switch command {
     case .transfer, .trackEnded, .clearHistory, .setVolume: return
-    case .seek: submit(command, ifEntryId: live?.state.current?.id)
-    case .moveInQueue: submit(command, undoable: true, feedback: "Moved in Queue")
-    case .removeFromQueue: submit(command, undoable: true, feedback: "Removed from Queue")
-    case .clearQueue: submit(command, undoable: true, feedback: "Queue Cleared")
-    case .enqueue(_, let placement): submit(command, undoable: true, feedback: placement == .next ? "Playing Next" : "Added to Queue")
-    case .playTracks, .continueFrom: submit(command, resetsUndo: true)
-    case .undo: submit(command, resetsUndo: true, feedback: "Undone")
-    default: submit(command)
+    case .seek: submit(.session(command), ifEntryId: live?.state.current?.id)
+    case .moveInQueue: submit(.session(command), undoable: true, feedback: "Moved in Queue")
+    case .removeFromQueue: submit(.session(command), undoable: true, feedback: "Removed from Queue")
+    case .clearQueue: submit(.session(command), undoable: true, feedback: "Queue Cleared")
+    case .enqueue(_, let placement): submit(.session(command), undoable: true, feedback: placement == .next ? "Playing Next" : "Added to Queue")
+    case .playTracks, .continueFrom: submit(.session(command), resetsUndo: true)
+    case .undo: submit(.session(command), resetsUndo: true, feedback: "Undone")
+    default: submit(.session(command))
     }
   }
 
   func volume(_ value: Double, ifOutputId: String? = nil) {
-    submit(GuestVolume(value: min(1, max(0, value))), ifOutputId: ifOutputId ?? live?.outputId)
+    submit(.volume(min(1, max(0, value))), ifOutputId: ifOutputId ?? live?.outputId)
   }
 
   func seek(_ value: Double, ifEntryId: String) {
@@ -403,10 +437,13 @@ final class JamClient: ObservableObject {
 
   /// A swipe previews a particular transition. A command queued ahead of
   /// it can take longer than the animation, so check again at dispatch.
-  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) {
-    guard let current = target.current, previous || target.canAdvance else { return }
-    let command: SessionCommand = previous ? .previous(restart: false) : .next
-    submit(command, ifEntryId: current, preview: previous ? nil : target)
+  /// True once the session here plays the previewed song, which a swipe then lands on.
+  @discardableResult
+  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) -> Bool {
+    guard let current = target.current, previous ? target.previous != nil : target.canAdvance else { return false }
+    submit(.session(previous ? .previous(restart: false) : .next), ifEntryId: current, preview: target)
+    guard let now = live?.state.current?.id else { return false }
+    return now == (previous ? target.previous : target.next)
   }
 
   func playQueued(_ id: String) {
@@ -414,16 +451,24 @@ final class JamClient: ObservableObject {
     send(.playQueueEntry(entryId: id))
   }
 
+  /// Plays a song that has left the queue: to the front of it, then on to it, as the phone's playNow.
+  func replay(_ song: TrackSummary) {
+    guard connected else { return }
+    trackStore.introduce([song])
+    let added = submit(.session(.enqueue(tracks: [.init(track: song)], placement: .next)), resetsUndo: true)
+    submit(.session(.next), needs: added)
+  }
+
   /// Both requests must still target the tapped song, even if another
   /// participant changes the queue between the seek and the resume.
   func playCurrent(_ entry: QueueEntry, restart: Bool) {
     guard let state = live?.state, state.current?.id == entry.id, state.current?.isPlayable == true else { return }
     if restart { seek(0, ifEntryId: entry.id) }
-    if !state.playing { submit(SessionCommand.play(), ifEntryId: entry.id) }
+    if !state.playing { submit(.session(.play()), ifEntryId: entry.id) }
   }
 
   func move(_ entry: QueueEntry, to list: UpcomingList, index: Int) {
-    submit(QueueMove(entryId: entry.id, toIndex: max(0, index), toList: list), undoable: true, feedback: "Moved in Queue")
+    send(.moveInQueue(entryId: entry.id, toIndex: max(0, index), toList: list))
   }
 
   /// Home and Queue use the same semantics as runQueuedEntry in the phone.
@@ -446,34 +491,78 @@ final class JamClient: ObservableObject {
     }
   }
 
-  /// HTTP requests may otherwise overtake one another (two skips, a move and its undo).
-  private func submit(_ command: some Encodable & Sendable, undoable: Bool = false, resetsUndo: Bool = false,
+  /// Show the edit now and send it after the ones before it: HTTP requests may otherwise overtake
+  /// one another (two skips, a move and its undo). A refused edit comes back off the screen.
+  @discardableResult
+  private func submit(_ edit: JamEdit, undoable: Bool = false, resetsUndo: Bool = false,
                       feedback: String? = nil, ifOutputId: String? = nil, ifEntryId: String? = nil,
-                      preview: JamSkipEntries.Target? = nil) {
-    guard connected else { return }
-    let envelope = JamCommand(commandId: UUID().uuidString, command: command, ifOutputId: ifOutputId, ifEntryId: ifEntryId)
+                      preview: JamSkipEntries.Target? = nil, needs: String? = nil) -> String? {
+    guard connected else { return nil }
+    // A slider moves faster than the network. Send its latest value instead of a backlog.
+    if let last = edits.indices.last, !edits[last].sent, edit.replaces(edits[last].command.command),
+       edits[last].command.ifEntryId == ifEntryId, edits[last].command.ifOutputId == ifOutputId {
+      edits[last].command.command = edit
+      edits[last].now = serverNow
+      publish()
+      return edits[last].id
+    }
+    let command = JamCommand(commandId: UUID().uuidString, command: edit, ifOutputId: ifOutputId, ifEntryId: ifEntryId)
+    let id = command.commandId
+    edits.append(JamPending(command: command, now: serverNow, needs: needs))
+    publish()
+    // Only the server can put an edit back, so say it is undone once it is.
+    if let feedback, !resetsUndo { confirm(feedback, for: id) }
+    if undoable { undoID = id }
+    if resetsUndo { undoID = nil }
     let previous = commandTail
     commandTail = Task { [weak self] in
       await previous?.value
-      guard let self, self.connected && !Task.isCancelled, envelope.stillApplies(to: self.live) else { return }
-      if let preview, self.live.map({ JamSkipEntries($0).target }) != preview { return }
+      guard let self, self.connected && !Task.isCancelled, let confirmed = self.confirmed,
+            let index = self.edits.firstIndex(where: { $0.id == id }) else { return }
+      // Another listener may have changed what this was aimed at while it waited.
+      let before = JamPrediction(confirmed, pending: self.edits[..<index], participant: self.participant).live
+      guard self.edits[index].command.stillApplies(to: before), preview == nil || preview == JamSkipEntries(before).target else {
+        return self.settle(id)
+      }
+      self.edits[index].sent = true
       do {
-        try await self.api.command(envelope)
+        let version = try await self.api.command(self.edits[index].command)
         guard !Task.isCancelled && self.ended == nil else { return }
         self.notice = nil
-        if let feedback { self.confirm(feedback) }
-        if undoable { self.undoID = envelope.commandId }
-        if resetsUndo { self.undoID = nil }
+        self.settle(id, version: version)
+        if let feedback, resetsUndo { self.confirm(feedback) }
       } catch {
-        if resetsUndo { self.undoID = nil }
+        if self.undoID == id { self.undoID = nil }
+        if self.confirmationID == id { self.confirm(nil) }
+        self.edits.removeAll { $0.needs == id }
+        self.settle(id)
         self.report(error)
       }
     }
+    return id
   }
 
-  private func confirm(_ message: String) {
+  /// The server answered. Its snapshot may still be on the way, or may have come first.
+  private func settle(_ id: String, version: Int? = nil) {
+    guard let index = edits.firstIndex(where: { $0.id == id }) else { return }
+    if let version, version > (confirmed?.version ?? -1) {
+      edits[index].version = version
+    } else {
+      edits.remove(at: index)
+      publish()
+    }
+  }
+
+  private func publish() {
+    live = confirmed.map { JamPrediction($0, pending: edits, participant: participant).live }
+    syncCurrentSummary()
+  }
+
+  private func confirm(_ message: String?, for id: String? = nil) {
     confirmation = message
+    confirmationID = id
     dismiss?.cancel()
+    guard message != nil else { return }
     dismiss = Task { [weak self] in
       try? await Task.sleep(for: .seconds(5))
       if !Task.isCancelled { self?.confirmation = nil }
@@ -518,6 +607,8 @@ final class JamClient: ObservableObject {
     heartWrites.removeAll()
     playlistPicker = nil
     api.token = nil
+    edits.removeAll()
+    confirmed = nil
     live = nil
     currentSummary = nil
     participant = nil

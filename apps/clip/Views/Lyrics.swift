@@ -86,6 +86,7 @@ struct JamLyricMenu: View {
 struct JamLyrics: View {
   let entry: QueueEntry
   let running: Bool
+  let shown: Bool
   let docked: Bool
   @Binding var options: JamLyricOptions
   let interaction: Int
@@ -99,7 +100,7 @@ struct JamLyrics: View {
     let lyrics = current ? source.lyrics : nil
     Group {
       if let lyrics, lyrics.jamTimed || !lyrics.jamPlainLines.isEmpty {
-        JamLyricLines(lyrics: lyrics, entry: entry, running: running, docked: docked, options: options,
+        JamLyricLines(lyrics: lyrics, entry: entry, running: running, shown: shown, docked: docked, options: options,
                       interaction: interaction, hidingControls: $hidingControls, coverMiddle: coverMiddle)
           .overlay(alignment: .topTrailing) {
             if docked && !options.available.isEmpty {
@@ -166,6 +167,7 @@ private struct JamLyricLines: View {
   let lyrics: Lyrics
   let entry: QueueEntry
   let running: Bool
+  let shown: Bool
   let docked: Bool
   let options: JamLyricOptions
   let interaction: Int
@@ -202,12 +204,12 @@ private struct JamLyricLines: View {
     let scrolling: Bool
   }
 
-  private var canHide: Bool { !docked && running && !voiceOver && lyrics.jamTimed }
+  private var canHide: Bool { shown && !docked && running && !voiceOver && lyrics.jamTimed }
 
   var body: some View {
     let state = client.live?.state
     let clock = JamLyricClock(positionMs: state?.positionMs ?? 0, anchorAt: state?.anchorAt ?? 0,
-                              rate: state?.rate ?? 1, durationMs: entry.durationMs, running: running, active: active,
+                              rate: state?.rate ?? 1, durationMs: entry.durationMs, running: running, active: active && shown,
                               lineCount: lyrics.lines.count)
     GeometryReader { area in
       let scale = LyricBreaks.fontScale(for: UIContentSizeCategory(type))

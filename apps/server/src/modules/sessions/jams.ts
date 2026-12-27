@@ -1,3 +1,4 @@
+import { PREVIOUS_DISPLAY_LIMIT } from '@squirmy/client-core'
 import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, QueueEntry } from '@squirmy/contracts'
 import { JamRequest } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
@@ -37,6 +38,8 @@ type Room = {
   guests: Map<string, Guest>
   nextNumber: number
   libraryVersion: number
+  /** Ids of the entries guests may see behind the current one. See `share`. */
+  shared: Set<string>
   waiters: Set<() => void>
   expiresAt: number
   timer: unknown
@@ -52,6 +55,8 @@ export type Guest = {
   reads: ReturnType<typeof tokenBucket>
   polls: ReturnType<typeof tokenBucket>
   waiting: number
+  /** The latest of their commands that the session includes. */
+  applied: string | null
   visualizers: Set<() => void>
 }
 
@@ -60,9 +65,33 @@ export function guestOutputId(room: Room, deviceId: string): string {
   return sign('jam-output', `${room.key}.${deviceId}`)
 }
 
-/** Return only what a remote can display. In particular no history, personal context,
- * other devices, link token, or host account id, including in queue attribution. */
-function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapshot {
+/**
+ * Songs heard before the listening session stay private. An entry is shared once guests have
+ * seen it as the current song or coming up, or if a guest queued it, and then stays shared as
+ * it goes behind the current one. A list the host starts partway through is not enough: Recently
+ * Played puts what they listened to earlier behind the song they picked.
+ */
+function share(room: Room) {
+  const { current, manual, queue, autoplayQueue, history, playedInCycle } = room.record.session
+  const shared = new Set([...current ? [current] : [], ...manual, ...queue, ...autoplayQueue].map(entry => entry.id))
+  for (const list of [history, playedInCycle]) {
+    for (const { id, addedBy } of list) if (room.shared.has(id) || (addedBy && room.guests.has(addedBy))) shared.add(id)
+  }
+  room.shared = shared
+}
+
+/** What guests see behind the current song. `previous` steps back through `playedInCycle` from its end. */
+function behind({ shared, record: { session: { history, playedInCycle } } }: Room) {
+  const first = playedInCycle.findLastIndex(entry => !shared.has(entry.id)) + 1
+  return {
+    history: history.filter(entry => shared.has(entry.id)),
+    playedInCycle: playedInCycle.slice(Math.max(first, playedInCycle.length - PREVIOUS_DISPLAY_LIMIT)),
+  }
+}
+
+/** Return only what a remote can display. In particular nothing played before the session,
+ * personal context, other devices, link token, or host account id, including in queue attribution. */
+function snapshot({ room, applied }: Guest, serverTime: number, heldQueue?: number): JamSnapshot {
   const { session, version, queueVersion, userId, signal } = room.record
   const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId, context } = session
   const members = session.jam!.members.map(member => member.userId === userId ? { ...member, userId: room.publicHostId } : member)
@@ -75,6 +104,7 @@ function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapsh
     return addedBy && room.guests.has(addedBy) ? { ...rest, addedBy } : rest
   }
   const device = activeDeviceId ? connectedDevice(userId, activeDeviceId) : null
+  const { history, playedInCycle } = behind(room)
   return {
     version, queueVersion, serverTime, members, hostName: members[0]!.name,
     allowLibraryEdits: session.jam!.allowLibraryEdits === true, libraryVersion: room.libraryVersion,
@@ -83,12 +113,14 @@ function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapsh
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
     timing: signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal.timing : undefined,
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
+    appliedCommandId: applied,
     state: {
       current: current && entry(current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
       context: context?.type === 'album' || context?.type === 'artist' ? context : null,
     },
     ...(heldQueue === queueVersion ? {} : { queue: {
       manual: session.manual.map(entry), queue: session.queue.map(entry), autoplayQueue: session.autoplayQueue.map(entry),
+      history: history.map(entry), playedInCycle: playedInCycle.map(entry),
     } }),
   }
 }
@@ -137,6 +169,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const room = byHost.get(record.userId)
     if (room?.record !== record) return
     if (record.session.activeDeviceId) room.lastOutput = record.session.activeDeviceId
+    share(room)
     room.expiresAt = clock.now() + IDLE_MS
     wake(room)
   }
@@ -201,7 +234,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
           const now = clock.now()
           const created: Room = {
             record, key: randomToken(18), publicHostId: newId(), link: randomToken(24), lastOutput: null,
-            guests: new Map(), nextNumber: 1, libraryVersion: 0, waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
+            guests: new Map(), nextNumber: 1, libraryVersion: 0, shared: new Set(), waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
           }
           byHost.set(userId, created)
           byKey.set(created.key, created)
@@ -250,7 +283,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
       prior?.check()
       // Rotation and removal may have run while waiting for the host's serial queue.
       if (room.expiresAt <= clock.now() || (byLink.get(invitedWith) !== room && invitedWith !== prior?.invitedWith)) throw missing()
-      if (prior) return { guestToken: request.guestToken!, participantId: prior.id, snapshot: snapshot(room, clock.now()) }
+      if (prior) return { guestToken: request.guestToken!, participantId: prior.id, snapshot: snapshot(prior, clock.now()) }
       // The list is sent on every host state change. Bound its memory and wire cost.
       if (room.guests.size >= 256) throw conflict('This listening session is full.', 'jam_full')
       const id = newId()
@@ -259,16 +292,17 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
         if (!byKey.has(room.key) || room.expiresAt <= clock.now()) throw ended()
         if (!room.guests.has(id)) throw removed()
       }
-      room.guests.set(id, {
-        id, room, record, invitedWith, defaultName, check, waiting: 0, visualizers: new Set(),
+      const guest: Guest = {
+        id, room, record, invitedWith, defaultName, check, waiting: 0, applied: null, visualizers: new Set(),
         commands: tokenBucket({ capacity: 40, perSecond: 20 }),
         reads: tokenBucket({ capacity: 40, perSecond: 8 }),
         polls: tokenBucket({ capacity: 60, perSecond: 30 }),
-      })
+      }
+      room.guests.set(id, guest)
       const info = record.session.jam!
       const member = { userId: id, name: request.name || defaultName, joinedAt: clock.now() }
       update(record, { ...info, members: [...info.members, member] })
-      return { guestToken: credential(room, id), participantId: id, snapshot: snapshot(room, clock.now()) }
+      return { guestToken: credential(room, id), participantId: id, snapshot: snapshot(guest, clock.now()) }
     })
   }
 
@@ -312,7 +346,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
       })
     }
     guest.check()
-    return snapshot(room, clock.now(), query.queueVersion)
+    return snapshot(guest, clock.now(), query.queueVersion)
   }
 
   function endForUser(userId: string, deleted = false) {
@@ -329,5 +363,17 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     for (const room of byKey.values()) close(room)
   }
 
-  return { manage, changed, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
+  /** Whether guests see this entry, coming up or, for playing it again, behind the current song. */
+  function sees({ room }: Guest, entryId: string, played: boolean): boolean {
+    const { manual, queue, autoplayQueue } = room.record.session
+    const lists = [manual, queue, autoplayQueue, ...played ? [behind(room).playedInCycle] : []]
+    return lists.some(list => list.some(entry => entry.id === entryId))
+  }
+
+  /** Whether Previous has a song that guests may hear again. */
+  function stepsBack({ room }: Guest): boolean {
+    return behind(room).playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
+  }
+
+  return { manage, changed, sees, stepsBack, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
 }

@@ -221,7 +221,7 @@ struct JamPlayActions: View {
           client.notice = "No playable songs."
           return
         }
-        client.send(action)
+        client.send(action, songs: songs.tracks)
       } catch {
         client.notice = "Can’t load the songs. Try again."
       }

@@ -477,6 +477,11 @@ public enum EnqueuePlacement: String, Codable, Sendable {
   case next, last
 }
 
+/// The lists `moveInQueue` can move an entry within or between.
+public enum QueueMoveList: String, Codable, CaseIterable, Sendable {
+  case manual, queue, autoplayQueue
+}
+
 public enum StartedFrom: String, Codable, Sendable {
   case song, collection
 }
@@ -500,7 +505,8 @@ public enum SessionCommand: Codable, Sendable, Hashable {
   case enqueue(tracks: [QueueSeed], placement: EnqueuePlacement)
   case playQueueEntry(entryId: String, playHere: Bool = false)
   case removeFromQueue(entryId: String)
-  case moveInQueue(entryId: String, toIndex: Int)
+  /// `toList` absent moves it within the list it is in.
+  case moveInQueue(entryId: String, toIndex: Int, toList: QueueMoveList? = nil)
   case clearQueue
   case clearHistory
   case undo(commandId: String)
@@ -556,7 +562,7 @@ public enum SessionCommand: Codable, Sendable, Hashable {
     case .playTracks(let tracks, let startIndex, _, _, _, _, _): return seedsValid(tracks) && (startIndex ?? 0) >= 0
     case .continueFrom(let tracks, let index, _, _): return seedsValid(tracks) && index >= 0
     case .enqueue(let tracks, _): return seedsValid(tracks)
-    case .moveInQueue(_, let toIndex): return toIndex >= 0
+    case .moveInQueue(_, let toIndex, _): return toIndex >= 0
     case .undo(let commandId): return !commandId.isEmpty && commandId.count <= 64
     case .setVolume(_, let value): return value >= 0 && value <= 1
     case .setSleepTimer(.time(let durationMs)): return durationMs > 0 && durationMs <= sleepTimerMaxMs
@@ -566,7 +572,7 @@ public enum SessionCommand: Codable, Sendable, Hashable {
 
   enum CodingKeys: String, CodingKey {
     case type, playHere, restart, positionMs, rate, value, seed, tracks, startIndex, shuffle, context, startedFrom, index, placement
-    case entryId, toIndex, commandId, deviceId, play, timer
+    case entryId, toIndex, toList, commandId, deviceId, play, timer
   }
 
   public init(from decoder: Decoder) throws {
@@ -594,7 +600,8 @@ public enum SessionCommand: Codable, Sendable, Hashable {
     case "enqueue": self = .enqueue(tracks: try c.decode([QueueSeed].self, forKey: .tracks), placement: try c.decode(EnqueuePlacement.self, forKey: .placement))
     case "playQueueEntry": self = .playQueueEntry(entryId: try c.decode(String.self, forKey: .entryId), playHere: playHere)
     case "removeFromQueue": self = .removeFromQueue(entryId: try c.decode(String.self, forKey: .entryId))
-    case "moveInQueue": self = .moveInQueue(entryId: try c.decode(String.self, forKey: .entryId), toIndex: try c.decode(Int.self, forKey: .toIndex))
+    case "moveInQueue": self = .moveInQueue(entryId: try c.decode(String.self, forKey: .entryId), toIndex: try c.decode(Int.self, forKey: .toIndex),
+                                               toList: try c.decodeIfPresent(QueueMoveList.self, forKey: .toList))
     case "clearQueue": self = .clearQueue
     case "clearHistory": self = .clearHistory
     case "undo": self = .undo(commandId: try c.decode(String.self, forKey: .commandId))
@@ -648,9 +655,10 @@ public enum SessionCommand: Codable, Sendable, Hashable {
       if playHere { try c.encode(true, forKey: .playHere) }
     case .removeFromQueue(let entryId), .trackEnded(let entryId):
       try c.encode(entryId, forKey: .entryId)
-    case .moveInQueue(let entryId, let toIndex):
+    case .moveInQueue(let entryId, let toIndex, let toList):
       try c.encode(entryId, forKey: .entryId)
       try c.encode(toIndex, forKey: .toIndex)
+      try c.encodeIfPresent(toList, forKey: .toList)
     case .undo(let commandId):
       try c.encode(commandId, forKey: .commandId)
     case .transfer(let deviceId, let play):

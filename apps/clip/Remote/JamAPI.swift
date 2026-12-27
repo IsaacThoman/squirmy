@@ -153,8 +153,10 @@ struct JamSnapshot: Decodable, Sendable {
   let deviceName: String?
   var deviceKind: String?
   var outputId: String?
-  let volume: Double
-  let state: SessionState
+  var volume: Double
+  /// This guest's latest command that the session already includes.
+  var appliedCommandId: String?
+  var state: SessionState
   var queue: SessionQueue?
 
   var visibleLists: [UpcomingList] {
@@ -174,6 +176,15 @@ struct JamSnapshot: Decodable, Sendable {
   func currentEntry(for trackID: String) -> QueueEntry? {
     guard let entry = state.current, entry.isPlayable, entry.trackId == trackID else { return nil }
     return entry
+  }
+
+  /// The songs before this one, as `queueBehind` in client-core splits them: what the context has
+  /// played, and the rest above it. The session shares only songs played since it started.
+  var behind: (history: [QueueEntry], previous: [QueueEntry]) {
+    guard let queue else { return ([], []) }
+    let previous = Array(queue.playedInCycle.suffix(30))
+    let shown = Set(previous.map(\.id))
+    return (queue.history.filter { !shown.contains($0.id) }, previous)
   }
 
   /// A repeated recording can have a different position in each section.
@@ -216,9 +227,9 @@ struct JamJoin: Encodable, Sendable {
   let guestToken: String?
 }
 
-enum UpcomingList: String, CaseIterable, Encodable, Sendable {
-  case manual, queue, autoplayQueue
+typealias UpcomingList = QueueMoveList
 
+extension QueueMoveList {
   func entries(in queue: SessionQueue) -> [QueueEntry] {
     switch self {
     case .manual: queue.manual
@@ -228,22 +239,35 @@ enum UpcomingList: String, CaseIterable, Encodable, Sendable {
   }
 }
 
-/// Remote volume always applies to the active output. The guest never names a device.
-struct GuestVolume: Encodable, Sendable {
-  let type = "setVolume"
-  let value: Double
+enum JamEdit: Encodable, Sendable {
+  case session(SessionCommand)
+  /// Remote volume always applies to the active output. The guest never names a device.
+  case volume(Double)
+
+  private enum Keys: String, CodingKey { case type, value }
+
+  func encode(to encoder: Encoder) throws {
+    switch self {
+    case .session(let command): try command.encode(to: encoder)
+    case .volume(let value):
+      var fields = encoder.container(keyedBy: Keys.self)
+      try fields.encode("setVolume", forKey: .type)
+      try fields.encode(value, forKey: .value)
+    }
+  }
+
+  /// A later value of the same slider makes this one pointless to send.
+  func replaces(_ other: JamEdit) -> Bool {
+    switch (self, other) {
+    case (.volume, .volume), (.session(.seek), .session(.seek)): true
+    default: false
+    }
+  }
 }
 
-struct QueueMove: Encodable, Sendable {
-  let type = "moveInQueue"
-  let entryId: String
-  let toIndex: Int
-  let toList: UpcomingList
-}
-
-struct JamCommand<Command: Encodable & Sendable>: Encodable, Sendable {
+struct JamCommand: Encodable, Sendable {
   let commandId: String
-  let command: Command
+  var command: JamEdit
   var ifOutputId: String?
   var ifEntryId: String?
 
@@ -253,6 +277,10 @@ struct JamCommand<Command: Encodable & Sendable>: Encodable, Sendable {
     if let ifEntryId, ifEntryId != live?.state.current?.id { return false }
     return true
   }
+}
+
+struct JamCommandReply: Decodable, Sendable {
+  let version: Int
 }
 
 struct GuestName: Encodable, Sendable {
@@ -339,8 +367,10 @@ struct JamAPI: Sendable {
     ])
   }
 
-  func command<T: Encodable & Sendable>(_ envelope: JamCommand<T>) async throws {
-    let _: Ok = try await post("command", envelope)
+  /// The version of the session that includes the command.
+  func command(_ command: JamCommand) async throws -> Int {
+    let reply: JamCommandReply = try await post("command", command)
+    return reply.version
   }
 
   func name(_ name: String) async throws {

@@ -40,7 +40,7 @@ Key iOS gestures and device-local controls:
 
 Scan the host’s QR code with Camera or open their invitation link. If the server has [App Clip support](../server/playback.md#ios-app-clip), you can use the remote without installing Squirmy. If Squirmy is already installed, it opens the same guest controls. A shared launch link asks you to confirm the server the first time you join. You can also use the [browser remote](../server/playback.md#listening-together).
 
-- Sound stays on the host’s playback device. Use the mini-player or Now Playing to skip, seek, change volume or follow timed lyrics. Open the song menu for **Playback Speed** and **Sleep Timer**.
+- Sound stays on the host’s playback device. Use the mini-player or Now Playing to skip, seek, change volume or follow timed lyrics. Swipe and drag them as in the full app. Scroll up in the queue to replay songs played since the session started. Open the song menu for **Playback Speed** and **Sleep Timer**.
 - Browse **Home**, **Library** and **Search** to find music. Hold a song to play it next or add it to the queue. Drag the handles to reorder songs, including between sections. Tap **Undo** after a queue edit to reverse it.
 - Check the name under **Library** before making changes. With **Can Edit**, hearts, pins and playlist changes affect the host’s library. **View Only** still lets you control playback and the queue.
 - Tap the playback device to see who’s listening, edit your display name or **Leave Session**. Leaving keeps the host’s music playing.

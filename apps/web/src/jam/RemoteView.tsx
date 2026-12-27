@@ -1,4 +1,4 @@
-import { ApiError, LYRICS_FOLLOW_MS } from '@squirmy/client-core'
+import { ApiError, LYRICS_FOLLOW_MS, queueBehind } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { TrackSummary } from '@squirmy/contracts'
 import { AudioLines, AudioWaveform, Ellipsis, Library, ListMusic, MessageSquareQuote, Music2, Search, SkipForward } from 'lucide-react'
@@ -43,7 +43,6 @@ import { PlaylistPicker } from './PlaylistPicker'
 import type { JamRemote } from './remote'
 import { useDetail } from './use-detail'
 
-const empty: QueueItem[] = []
 type Snapshot = ReturnType<JamRemote['getSnapshot']>
 
 function useGuestPlayer(remote: JamRemote, { session, volume, timing }: Snapshot) {
@@ -53,13 +52,15 @@ function useGuestPlayer(remote: JamRemote, { session, volume, timing }: Snapshot
   const { current: entry } = session
   const track = entry && tracks.get(entry.trackId, entry.albumId)
   const current = useMemo(() => entry && track ? { entry, track } : null, [entry, track])
+  const { history, previous } = useMemo(() => queueBehind(session.history, session.playedInCycle), [session.history, session.playedInCycle])
   const state = {
     ...session, current, volume, canSetRate: true, canSetSleepTimer: true, serverNow: remote.serverNow,
     waiting: session.playing && (session.stalled || entry?.state === 'preparing'),
     manual: useHydratedQueue(tracks, session.manual, version),
     queue: useHydratedQueue(tracks, session.queue, version),
     autoplayQueue: useHydratedQueue(tracks, session.autoplayQueue, version),
-    history: empty, previous: empty,
+    history: useHydratedQueue(tracks, history, version),
+    previous: useHydratedQueue(tracks, previous, version),
   }
   return {
     state,

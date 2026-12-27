@@ -101,6 +101,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
 export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onNavigate, className }: QueueContentProps) {
   const { state, controls } = player
   const { retryQueueSummaries } = controls
+  const guest = useContext(GuestQueueContext)
   const loading = useLoadingSpinner(state.current?.entry, state.waiting)
   useEffect(() => { if (shown) retryQueueSummaries() }, [shown, retryQueueSummaries])
   const id = useId()
@@ -191,7 +192,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               <div ref={above}>
                 {state.history.length > 0 && (
                   <section ref={historyList} aria-labelledby={`${id}-history`} className="pb-3">
-                    <QueueHeading id={`${id}-history`} action={<ClearButton label="Clear queue history" onClick={() => setClearingHistory(true)} />}>
+                    <QueueHeading id={`${id}-history`} action={!guest && <ClearButton label="Clear queue history" onClick={() => setClearingHistory(true)} />}>
                       History
                     </QueueHeading>
                     <QueueRows items={state.history} onPlay={controls.playEntry} onNavigate={onNavigate} />

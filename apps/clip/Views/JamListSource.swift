@@ -202,7 +202,7 @@ struct JamSong {
       } else if let currentEntry, !elsewhere {
         client.playCurrent(currentEntry, restart: true)
       } else if let command = selection.playRow(index, continuing: action == "continue") {
-        client.send(command)
+        client.send(command, songs: selection.tracks)
       }
     case "resume":
       if let currentEntry { client.playCurrent(currentEntry, restart: false) }
@@ -214,7 +214,7 @@ struct JamSong {
       }
       guard track.playableInJam, action == "last" || !current else { return }
       group.onSelect?(index)
-      client.send(.enqueue(tracks: [.init(track: track)], placement: action == "next" ? .next : .last))
+      client.send(.enqueue(tracks: [.init(track: track)], placement: action == "next" ? .next : .last), songs: [track])
     case "heart", "like", "unlike":
       if let metadata = libraryTrack { source.save(.track(metadata), action: action) }
     case "playlist":
@@ -305,9 +305,9 @@ struct JamTile {
           } else if songs.seeds.isEmpty {
             client.notice = "No playable songs."
           } else if action == "next" || action == "last" {
-            client.send(.enqueue(tracks: songs.seeds, placement: action == "next" ? .next : .last))
+            client.send(.enqueue(tracks: songs.seeds, placement: action == "next" ? .next : .last), songs: songs.tracks)
           } else if let command = songs.play(shuffle: action == "shuffle") {
-            client.send(command)
+            client.send(command, songs: songs.tracks)
           }
         } catch {
           if client.ended == nil { client.notice = "Can’t load the songs. Try again." }

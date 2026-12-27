@@ -868,6 +868,73 @@ struct ReduceSessionTests {
       #expect(trackNumbers(session.autoplayQueue) == [52, 50, 51])
     }
 
+    @Test("moveInQueue moves entries across manual, queue, and autoplayQueue")
+    func moveInQueueAcross() {
+      var session = run(playing(4), .setAutoplayQueue(seeds(50, 51)))
+      let first = session.upcoming[0]
+      session = run(session, .moveInQueue(entryId: first.id, toIndex: 0, toList: .manual))
+      #expect(session.manual == [first])
+      #expect(trackNumbers(session.upcoming) == [3, 4])
+      session = run(session, .moveInQueue(entryId: first.id, toIndex: 1, toList: .queue))
+      #expect(session.manual.isEmpty)
+      #expect(trackNumbers(session.upcoming) == [3, 2, 4])
+      session = run(session, .moveInQueue(entryId: session.upcoming[2].id, toIndex: 99, toList: .manual))
+      session = run(session, .moveInQueue(entryId: session.upcoming[0].id, toIndex: 1, toList: .manual))
+      #expect(trackNumbers(session.manual) == [4, 3])
+      let suggestions = session.autoplayQueue
+      session = run(session, .moveInQueue(entryId: suggestions[0].id, toIndex: 1, toList: .manual))
+      session = run(session, .moveInQueue(entryId: suggestions[1].id, toIndex: 0, toList: .queue))
+      #expect(trackNumbers(session.manual) == [4, 50, 3])
+      #expect(trackNumbers(session.upcoming) == [51, 2])
+      #expect(session.autoplayQueue.isEmpty)
+      session = run(session, .moveInQueue(entryId: session.manual[0].id, toIndex: 0, toList: .autoplayQueue))
+      session = run(session, .moveInQueue(entryId: session.upcoming[1].id, toIndex: 99, toList: .autoplayQueue))
+      #expect(trackNumbers(session.autoplayQueue) == [4, 2])
+      // The same list, named, is a move within it.
+      let same = run(session, .moveInQueue(entryId: session.manual[1].id, toIndex: 0, toList: .manual))
+      #expect(trackNumbers(same.manual) == [3, 50])
+      #expect(run(same, .moveInQueue(entryId: same.manual[0].id, toIndex: 0, toList: .manual)) == same)
+      #expect(run(session, .moveInQueue(entryId: "missing", toIndex: 0, toList: .manual)) == session)
+      #expect(run(session, .moveInQueue(entryId: session.current!.id, toIndex: 0, toList: .manual)) == session)
+    }
+
+    @Test("moveInQueue across lists keeps playOrder intact across shuffle off and on")
+    func moveInQueueAcrossShuffled() {
+      var session = run(playing(6), .setShuffle(true, seed: 9))
+      session = run(session, .enqueue(tracks: seeds(20), placement: .last))
+      session = run(session, .setAutoplayQueue(seeds(50, 51)))
+      let pulled = session.upcoming[1]
+      var order = session.playOrder.filter { $0 != pulled.id }
+      session = run(session, .moveInQueue(entryId: pulled.id, toIndex: 0, toList: .manual))
+      #expect(session.playOrder == order)
+      let pushed = session.upcoming[0]
+      order = order.filter { $0 != pushed.id }
+      session = run(session, .moveInQueue(entryId: pushed.id, toIndex: 0, toList: .autoplayQueue))
+      #expect(session.playOrder == order)
+      session = run(session, .moveInQueue(entryId: session.manual[1].id, toIndex: 1, toList: .queue))
+      #expect(session.playOrder == ([session.current!] + session.upcoming).map(\.id))
+      session = run(session, .moveInQueue(entryId: session.autoplayQueue[1].id, toIndex: 0, toList: .queue))
+      #expect(session.playOrder == ([session.current!] + session.upcoming).map(\.id))
+      let off = run(session, .setShuffle(false, seed: 0))
+      #expect(off.upcoming == session.upcoming && off.playOrder.isEmpty)
+    }
+
+    @Test("moveInQueue respects QUEUE_LIMIT across autoplayQueue while allowing manual and queue moves at the limit")
+    func moveInQueueAcrossLimit() {
+      let many = { (count: Int) in (0..<count).map { seed($0 + 1) } }
+      var session = run(playing(1), .playTracks(tracks: many(commandTrackLimit), seed: 1))
+      session = run(session, .enqueue(tracks: many(queueLimit - commandTrackLimit), placement: .last))
+      session = run(session, .enqueue(tracks: seeds(99_000), placement: .last))
+      session = run(session, .setAutoplayQueue(seeds(99_001)))
+      let down = run(session, .moveInQueue(entryId: session.manual[0].id, toIndex: 0, toList: .queue))
+      #expect(down.upcoming[0] == session.manual[0] && queuedCount(down.queue) == queueLimit)
+      for list in [QueueMoveList.manual, .queue] {
+        #expect(run(session, .moveInQueue(entryId: session.autoplayQueue[0].id, toIndex: 0, toList: list)) == session)
+      }
+      let full = run(playing(3), .setAutoplayQueue(many(queueLimit)))
+      #expect(run(full, .moveInQueue(entryId: full.upcoming[0].id, toIndex: 0, toList: .autoplayQueue)) == full)
+    }
+
     @Test("enqueue changes nothing once the queue would grow past QUEUE_LIMIT, counting both lists")
     func enqueueQueueLimit() {
       let many = { (count: Int) in (0..<count).map { seed($0 + 1) } }
@@ -1214,7 +1281,7 @@ struct RandomCommandTests {
       { .client(.enqueue(tracks: someSeeds(), placement: pick([.next, .last]))) },
       { .client(.playQueueEntry(entryId: anEntry())) },
       { .client(.removeFromQueue(entryId: anEntry())) },
-      { .client(.moveInQueue(entryId: anEntry(), toIndex: int(10))) },
+      { .client(.moveInQueue(entryId: anEntry(), toIndex: int(10), toList: random.next() < 0.6 ? pick(QueueMoveList.allCases) : nil)) },
       { .client(.clearQueue) },
       { .client(.clearHistory) },
       {

@@ -4,75 +4,76 @@ import SwiftUI
 /// as MiniPlayerContent. The guest never registers a playback device.
 struct JamMiniPlayer: View {
   let live: JamSnapshot
-  let visible: Bool
+  let motion: JamPlayerMotion
   let session: () -> Void
-  let expand: () -> Void
+  @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+  @State private var strip = JamStrip()
 
   var body: some View {
-    if #available(iOS 26, *) {
-      NativeAccessory(player: self)
-    } else {
-      content(compact: false, cover: 42)
-    }
-  }
-
-  @available(iOS 26, *)
-  private struct NativeAccessory: View {
-    let player: JamMiniPlayer
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-
-    var body: some View {
-      let inline = placement == .inline
-      player.content(compact: inline, cover: inline ? 28 : 36)
-    }
-  }
-
-  private func content(compact: Bool, cover: CGFloat) -> some View {
-    MiniContent(live: live, visible: visible, compact: compact, cover: cover, session: session, expand: expand)
+    let compact = placement == .inline
+    MiniContent(live: live, compact: compact, strip: strip, motion: motion, session: session)
+      // The player grows from exactly this frame, so fill the accessory. Match its cap in tabChrome.ts.
+      .frame(maxWidth: 600, maxHeight: .infinity)
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+        guard !frame.isEmpty else { return }
+        motion.accessory = JamBubble(frame: frame, coverSize: MiniContent.cover(compact), coverInset: MiniContent.inset(compact),
+                                     compact: compact)
+      }
+      // The growing player draws the same thing over this one. Keep taking the finger that pulls it up.
+      .opacity(motion.active && !motion.reduceMotion ? 0.02 : 1)
+      .accessibilityHidden(motion.expanded)
   }
 }
 
-private struct MiniContent: View {
+struct MiniContent: View {
   let live: JamSnapshot
-  let visible: Bool
   let compact: Bool
-  let cover: CGFloat
+  let strip: JamStrip
+  let motion: JamPlayerMotion
+  /// Set for the still copy that the player grows out of. The player itself draws the cover then.
+  var stage: JamPlayerStage?
   let session: () -> Void
-  let expand: () -> Void
   @EnvironmentObject private var client: JamClient
   @Environment(\.dynamicTypeSize) private var type
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  static func cover(_ compact: Bool) -> CGFloat { compact ? 28 : 36 }
+  static func inset(_ compact: Bool) -> CGFloat { compact ? 10 : 12 }
 
   var body: some View {
     let track = client.currentSummary
     let title = track?.title ?? (live.state.current == nil ? "Not Playing" : "")
     let status = client.confirmation ?? live.playbackStatus
-    let detail = status ?? track?.artistCredit
     let twoLines = !compact && (status != nil || (live.state.current != nil && type <= .xLarge))
+    let target = JamSkipEntries(live).target
+    let cover = Self.cover(compact)
+    let titles = MiniTitles(live: live, strip: strip, still: stage != nil || motion.active, status: status, twoLines: twoLines)
+      .dynamicTypeSize(...(compact || twoLines ? DynamicTypeSize.xLarge : .accessibility1))
     HStack(spacing: 0) {
-      JamSkipSurface(live: live, visible: visible, leading: cover, open: expand) { pages in
-        HStack(spacing: 0) {
-          JamCover(artwork: track?.album?.artwork)
-            .frame(width: cover, height: cover)
-          VStack(alignment: .leading, spacing: 1) {
-            pages.sliding(headline(title).padding(.leading, 7)) {
-              headline(pages.next?.title, marquee: false).padding(.leading, 7)
-            }
-            if twoLines {
-              if status != nil || !pages.hasNext || detail == pages.next?.artistCredit {
-                subtitle(detail)
-              } else {
-                pages.sliding(subtitle(detail)) { subtitle(pages.next?.artistCredit) }
-              }
-            }
-          }
-          .dynamicTypeSize(...(compact || twoLines ? DynamicTypeSize.xLarge : .accessibility1))
-          .frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 0) {
+        JamCover(artwork: track?.album?.artwork)
+          .frame(width: cover, height: cover)
+          .opacity(stage != nil && live.state.current != nil ? 0 : 1)
+        if let stage {
+          titles.posed(motion) { $0.offset(x: $1.bubbleTitle(stage)) }
+        } else {
+          titles
         }
-        .frame(minHeight: 44)
-        .lineLimit(1)
       }
+      .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
+      .contentShape(Rectangle())
+      .onTapGesture { motion.open() }
+      .gesture(JamPan.skip(.skipTitle, strip, client, enabled: !motion.active))
+      .gesture(JamPan.pullUp(motion))
+      .accessibilityElement(children: .ignore)
+      .accessibilityAddTraits(.isButton)
       .accessibilityLabel(["Open Now Playing", title, track?.artistCredit, status]
         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+      .accessibilityAction { motion.open() }
+      .accessibilityActions {
+        if target.canAdvance { Button("Next track") { client.skip(target) } }
+        if target.previous != nil { Button("Previous track") { client.skip(target, previous: true) } }
+      }
       if client.confirmation != nil, let undo = client.undoID {
         Button("Undo") { client.send(.undo(commandId: undo)) }
           .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
@@ -88,26 +89,71 @@ private struct MiniContent: View {
       JamPlayButton(live: live, size: compact ? 19 : 21, width: 44)
         .disabled(live.state.current == nil && !live.canPlayQueue)
     }
-    .padding(.leading, compact ? 10 : 12)
+    .padding(.leading, Self.inset(compact))
     .padding(.trailing, 4)
     .buttonStyle(.plain)
     .foregroundStyle(Color.jamText)
+    .onChange(of: live.state.current?.id) { strip.songChanged() }
+    .onChange(of: reduceMotion, initial: true) { strip.reduceMotion = reduceMotion }
+  }
+}
+
+/// The title and artist, with the songs either side out of sight until a swipe brings one in. As
+/// SwipeTitles.tsx, an artist they all share or a playback status stays put while the titles slide.
+private struct MiniTitles: View {
+  let live: JamSnapshot
+  let strip: JamStrip
+  let still: Bool
+  let status: String?
+  let twoLines: Bool
+  @EnvironmentObject private var tracks: JamTrackStore
+  @State private var width: CGFloat = 0
+
+  var body: some View {
+    let entries = JamSkipEntries(live)
+    let pages = entries.pages(live.state.current)
+    let songs = pages.map { tracks.summary($0.entry) }
+    let current = tracks.summary(live.state.current)
+    let credit = status ?? current?.artistCredit
+    let fixed = twoLines && (status != nil || songs.allSatisfy { $0?.artistCredit == current?.artistCredit })
+    lines("", credit, showsCredit: fixed)
+      .overlay {
+        if live.state.current == nil {
+          lines("Not Playing", credit, showsCredit: !fixed)
+        } else {
+          ForEach(Array(zip(pages, songs)), id: \.0.id) { page, song in
+            lines(song?.title, page.slot == 0 ? credit : song?.artistCredit, showsCredit: !fixed,
+                             scrolls: page.slot == 0 && !still)
+              .frame(width: width > 0 ? width : nil)
+              .modifier(JamStripPage(strip: strip, slot: page.slot, width: width))
+          }
+        }
+      }
+      .frame(maxHeight: .infinity)
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+        width = $0
+        strip.width = $0
+      }
+      .clipped()
+      .lineLimit(1)
   }
 
-  @ViewBuilder private func headline(_ title: String?, marquee: Bool = true) -> some View {
-    let text = title.flatMap { $0.isEmpty ? nil : $0 } ?? " "
-    let font = Font.subheadline.weight(.semibold)
-    if visible && marquee {
-      JamMarquee(text: text, font: font, mini: true)
-    } else {
-      Text(text).font(font).frame(maxWidth: .infinity, alignment: .leading)
+  private func lines(_ title: String?, _ credit: String?, showsCredit: Bool, scrolls: Bool = false) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      let text = title.flatMap { $0.isEmpty ? nil : $0 } ?? " "
+      let font = Font.subheadline.weight(.semibold)
+      if scrolls {
+        JamMarquee(text: text, font: font, mini: true)
+      } else {
+        Text(text).font(font).frame(maxWidth: .infinity, alignment: .leading)
+      }
+      if twoLines {
+        Text(credit ?? " ").font(.caption)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .opacity(showsCredit ? 1 : 0)
+      }
     }
-  }
-
-  private func subtitle(_ text: String?) -> some View {
-    Text(text ?? " ").font(.caption)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.leading, 7)
+    .padding(.leading, 7)
   }
 }
 
