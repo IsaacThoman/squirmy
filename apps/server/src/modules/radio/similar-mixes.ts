@@ -362,6 +362,9 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string, g
   // Unanalysed seeds are measured ahead of the backlog, for the next time; this mix does without.
   if (!guest) await analyzeSoon(seed.seeds).catch(() => {})
   const sonicMode = key.type !== 'artist'
+  const excluded = new Set([seed.opener.id, ...seed.exclude])
+  // Compute the seed's sonic neighbourhood once and share it between `suggest` and `onTopic`.
+  const sound = await seedSound(seed.seeds, excluded, sonicMode)
   const [suggested, requester, allowsExplicit] = await Promise.all([
     suggest(
       {
@@ -373,19 +376,18 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string, g
         discover: true,
         instantFirst: false,
       },
-      { random: seededRandom(`${guestId ?? userId}:${key.type}:${key.id}:${day}`) },
+      { random: seededRandom(`${guestId ?? userId}:${key.type}:${key.id}:${day}`), sound },
     ),
     guest ? false : isRequester(userId),
     guest ? true : explicitAllowed(userId),
   ])
-  const excluded = new Set([seed.opener.id, ...seed.exclude])
   // A mix made for this seed lists no song the user would only see skipped.
   const ranked = (await trackSummaries(userId, suggested.filter((one) => !one.blocked).map((one) => ({ id: one.trackId, albumId: one.albumId }))))
     .filter((track) => !excluded.has(track.id) && playable(track, requester, allowsExplicit) && (!seed.albumId || track.album?.id !== seed.albumId))
   const seedArtists = new Set(seed.artistIds)
   const topic: Topic = { artists: seedArtists, theme: seed.theme }
   const [onTopicList, playedRows] = await Promise.all([
-    onTopic(ranked, topic, await seedSound(seed.seeds, excluded, sonicMode)),
+    onTopic(ranked, topic, sound),
     !guest && ranked.length > 0
       ? db.execute<{ id: string }>(sql`
           select distinct p.recording_id as id from plays p

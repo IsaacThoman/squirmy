@@ -132,18 +132,27 @@ async function artistTracks(index: SonicIndex, artistIds: readonly string[]): Pr
  * tells apart artists that a mixed library would call alike. An artist with fewer than
  * `MIN_ARTIST_TRACKS` analysed tracks is left out, as is every pair with it.
  */
+/** Sample size for estimating an artist's average distance to the library; exact for smaller libraries. */
+const FAR_SAMPLE = 2048
+
 export async function artistSoundAffinity(artistIds: readonly string[]): Promise<Map<string, number> | null> {
   const index = await sonicIndex()
   if (artistIds.length < 2 || index.ids.length < MIN_ARTIST_TRACKS * 2) return null
   const tracks = await artistTracks(index, artistIds)
-  const width = index.data.length / index.ids.length
+  const count = index.ids.length
+  const width = index.data.length / count
+  const stride = count > FAR_SAMPLE ? Math.floor(count / FAR_SAMPLE) : 1
   const judged = artistIds.flatMap((id) => {
     const own = tracks.get(id) ?? []
     if (own.length < MIN_ARTIST_TRACKS) return []
     const sound = centroid(own.map((vector) => ({ vector, weight: 1 })))!
     let library = 0
-    for (let row = 0; row < index.ids.length; row++) library += distance(sound, index.data, row * width)
-    return [{ id, own, sound, far: library / index.ids.length }]
+    let sampled = 0
+    for (let row = 0; row < count; row += stride) {
+      library += distance(sound, index.data, row * width)
+      sampled += 1
+    }
+    return [{ id, own, sound, far: library / sampled }]
   })
   if (judged.length < 2) return null
   const near = (from: (typeof judged)[number], vectors: Float32Array[]) =>

@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { artists, externalIds } from '../../database/schema.js'
+import { getServerSettings } from '../../lib/settings.js'
 import { matchKey } from '../../lib/text.js'
 import { uuidArray } from '../catalog/sql.js'
 import { deezerArtistRows } from '../enrichment/deezer-rows.js'
@@ -58,10 +59,15 @@ type Row = { id: string; name: string; mbid: string | null; nameKey: string }
  * does not throw. An artist both sources name ranks above one only a single source names.
  */
 export async function similarArtists(artistId: string, options: { limit?: number } = {}): Promise<SimilarArtist[]> {
+  const settings = await getServerSettings()
+  if (!settings.deezerEnabled && !settings.listenBrainzTokenSet) return []
   const [artist] = await db.select({ id: artists.id, name: artists.name, mbid: artists.mbid, nameKey: artists.nameKey })
     .from(artists).where(eq(artists.id, artistId))
   if (!artist) return []
-  const answers = (await Promise.all([fromDeezer(artist), fromListenBrainz(artist)].map((source) => source.catch(() => []))))
+  const lookups: Promise<Suggested[]>[] = []
+  if (settings.deezerEnabled) lookups.push(fromDeezer(artist))
+  if (settings.listenBrainzTokenSet) lookups.push(fromListenBrainz(artist))
+  const answers = (await Promise.all(lookups.map((source) => source.catch(() => []))))
     .filter((answer) => answer.length > 0)
   if (answers.length === 0) return []
 

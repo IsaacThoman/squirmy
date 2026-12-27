@@ -36,7 +36,7 @@ import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { isoTime, placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
-import { trackSummaries } from '../catalog/summaries.js'
+import { alignedTrackSummaries, trackSummaries } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
 import { artistMixDetails, artistMixRows, hydrateArtistMixRows } from './artist-mixes.js'
 import { homeMixDetail, homeMixDetails, homeMixId, homeMixSlugOf, homeMixTitle, mixOwnedByUser } from './home-mixes.js'
@@ -101,24 +101,48 @@ export function genreLabel(genre: string): string {
 
 /** The user's most played artists of the last `LISTENING_DAYS`, best first, with their genres. */
 async function listenedArtists(userId: string): Promise<ListenedArtist[]> {
-  const listened = sql`
-    select p.album_id, p.started_at, ${playArtist('r')} as artist_id
-    from plays p join recordings r on r.id = p.recording_id
-    where p.user_id = ${userId} and ${tastePlay('p')}
-      and p.started_at > now() - make_interval(days => ${LISTENING_DAYS})`
   const rows = await db.execute<{ id: string; name: string; plays: number; sessions: number; score: number; genres: string[] }>(sql`
+    with recent as materialized (
+      select p.recording_id, p.started_at
+      from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - make_interval(days => ${LISTENING_DAYS})
+    ),
+    rec_artist as materialized (
+      select r.id as recording_id, ${playArtist('r')} as artist_id
+      from (select distinct recording_id from recent) d
+      join recordings r on r.id = d.recording_id
+    )
     select a.id, a.name, count(*)::int as plays, count(distinct date_trunc('hour', l.started_at))::int as sessions,
       sum(exp(-extract(epoch from now() - l.started_at) / ${DECAY_DAYS * 86_400}))::float8 as score,
       coalesce(a.genres, '{}') as genres
-    from (${listened}) l join artists a on a.id = l.artist_id
+    from recent l
+    join rec_artist ra on ra.recording_id = l.recording_id
+    join artists a on a.id = ra.artist_id
     where a.merged_into_id is null and not ${placeholderArtist('a')}
       and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
     group by a.id order by score desc, a.id limit ${TOP_ARTISTS}`)
   if (rows.length === 0) return []
   const albumGenres = await db.execute<{ artistId: string; genre: string; plays: number }>(sql`
-    select l.artist_id as "artistId", g.genre, count(*)::int as plays
-    from (${listened}) l join albums al on al.id = l.album_id cross join unnest(al.genres) g(genre)
-    where l.artist_id = any(${uuidArray(rows.map((row) => row.id))})
+    with recent as materialized (
+      select p.recording_id, p.album_id, count(*)::int as plays
+      from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - make_interval(days => ${LISTENING_DAYS})
+        and p.album_id is not null
+      group by p.recording_id, p.album_id
+    ),
+    rec_artist as materialized (
+      select r.id as recording_id, ${playArtist('r')} as artist_id
+      from (select distinct recording_id from recent) d
+      join recordings r on r.id = d.recording_id
+    )
+    select ra.artist_id as "artistId", g.genre, sum(l.plays)::int as plays
+    from recent l
+    join rec_artist ra on ra.recording_id = l.recording_id
+    join albums al on al.id = l.album_id
+    cross join unnest(al.genres) g(genre)
+    where ra.artist_id = any(${uuidArray(rows.map((row) => row.id))})
     group by 1, 2`)
   const artists = rows.map((row) => {
     const genres = new Map<string, number>()
@@ -138,16 +162,31 @@ async function listenedArtists(userId: string): Promise<ListenedArtist[]> {
 /** In how many sittings (hours) the user played both artists of each pair, as a cosine of their sittings (0..1). */
 async function playedTogether(userId: string, artists: ListenedArtist[]): Promise<Map<string, number>> {
   const ids = artists.map((artist) => artist.id)
+  const idArray = uuidArray(ids)
   const rows = await db.execute<{ a: string; b: string; sessions: number }>(sql`
-    with sittings as (
-      select distinct ${playArtist('r')} as artist_id, date_trunc('hour', p.started_at) as hour
-      from plays p join recordings r on r.id = p.recording_id
+    with played_hours as materialized (
+      select distinct p.recording_id, date_trunc('hour', p.started_at) as hour
+      from plays p
       where p.user_id = ${userId} and ${tastePlay('p')}
         and p.started_at > now() - make_interval(days => ${LISTENING_DAYS})
+    ),
+    rec_artist as materialized (
+      select r.id as recording_id, ${playArtist('r')} as artist_id
+      from (select distinct recording_id from played_hours) d
+      join recordings r on r.id = d.recording_id
+      where r.primary_artist_id = any(${idArray})
+        or (r.primary_artist_id is null and exists (
+          select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${idArray})
+        ))
+    ),
+    sittings as materialized (
+      select distinct ra.artist_id, ph.hour
+      from played_hours ph
+      join rec_artist ra on ra.recording_id = ph.recording_id
+      where ra.artist_id = any(${idArray})
     )
     select x.artist_id as a, y.artist_id as b, count(*)::int as sessions
     from sittings x join sittings y on y.hour = x.hour and x.artist_id < y.artist_id
-    where x.artist_id = any(${uuidArray(ids)}) and y.artist_id = any(${uuidArray(ids)})
     group by 1, 2`)
   const sessions = new Map(artists.map((artist) => [artist.id, artist.sessions]))
   return new Map(rows.map((row) => [pairKey(row.a, row.b), row.sessions / Math.sqrt((sessions.get(row.a) ?? 1) * (sessions.get(row.b) ?? 1))]))
@@ -252,17 +291,50 @@ export function labelOf(members: Pick<ListenedArtist, 'genres' | 'score' | 'name
   return candidates.find((candidate) => !taken.has(candidate)) ?? candidates.at(-1) ?? 'Daily'
 }
 
-/** The user's most played songs by the artists over `FAVOURITE_DAYS`, most played first. */
-async function favourites(userId: string, artistIds: string[]): Promise<{ id: string; albumId: string | null }[]> {
-  return db.execute<{ id: string; albumId: string | null }>(sql`
-    select p.recording_id as id, (array_agg(p.album_id order by p.started_at desc))[1] as "albumId"
-    from plays p join recordings r on r.id = p.recording_id
-    where p.user_id = ${userId} and ${tastePlay('p')}
-      and p.started_at > now() - make_interval(days => ${FAVOURITE_DAYS})
-      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
-      and (r.primary_artist_id = any(${uuidArray(artistIds)}) or exists (
-        select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${uuidArray(artistIds)})))
-    group by p.recording_id order by count(*) desc, max(p.started_at) desc limit ${FAVOURITES * 3}`)
+/** The user's most played songs across all clusters' artists over `FAVOURITE_DAYS`, most played first, in one pass. */
+async function favouritesForClusters(
+  userId: string,
+  clusters: readonly ListenedArtist[][],
+): Promise<{ id: string; albumId: string | null }[][]> {
+  const allArtistIds = [...new Set(clusters.flatMap((members) => members.map((member) => member.id)))]
+  if (allArtistIds.length === 0) return clusters.map(() => [])
+  const idArray = uuidArray(allArtistIds)
+  const rows = await db.execute<{ id: string; albumId: string | null; primaryArtistId: string | null; artistIds: string[] }>(sql`
+    with counts as materialized (
+      select p.recording_id as id,
+        (array_agg(p.album_id order by p.started_at desc))[1] as "albumId",
+        count(*)::int as plays,
+        max(p.started_at) as "lastPlayed"
+      from plays p
+      where p.user_id = ${userId} and ${tastePlay('p')}
+        and p.started_at > now() - make_interval(days => ${FAVOURITE_DAYS})
+      group by p.recording_id
+    )
+    select c.id, c."albumId", r.primary_artist_id as "primaryArtistId",
+      array(select ra.artist_id::text from recording_artists ra where ra.recording_id = r.id) as "artistIds"
+    from counts c
+    join recordings r on r.id = c.id
+    where ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+      and (r.primary_artist_id = any(${idArray}) or exists (
+        select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${idArray})
+      ))
+    order by c.plays desc, c."lastPlayed" desc, c.id`)
+
+  const limit = FAVOURITES * 3
+  return clusters.map((members) => {
+    const artistSet = new Set(members.map((member) => member.id))
+    const picked: { id: string; albumId: string | null }[] = []
+    for (const row of rows) {
+      if (
+        (row.primaryArtistId && artistSet.has(row.primaryArtistId))
+        || row.artistIds.some((id) => artistSet.has(id))
+      ) {
+        picked.push({ id: row.id, albumId: row.albumId })
+        if (picked.length >= limit) break
+      }
+    }
+    return picked
+  })
 }
 
 /**
@@ -290,34 +362,58 @@ export function interleave(loved: TrackSummary[], fresh: TrackSummary[], length:
 export async function makeMixes(userId: string, day: string): Promise<MadeMix[]> {
   const artists = await listenedArtists(userId)
   if (artists.length === 0) return []
-  const [similar, together, sound, requester, allowsExplicit] = await Promise.all([
+  const [similar, together, sound, requester, allowsExplicit, blockedArtists] = await Promise.all([
     similarPairs(artists),
     playedTogether(userId, artists),
     artistSoundAffinity(artists.map((artist) => artist.id)).catch(() => null),
     isRequester(userId),
     explicitAllowed(userId),
+    blockedArtistIds(userId).then((ids) => new Set(ids)),
   ])
   const clusters = cluster(artists, { similar, together, sound })
+  if (clusters.length === 0) return []
+
+  // Fetch and hydrate all clusters' favourites in one batched pass instead of per-cluster scans.
+  const clusterFavRefs = await favouritesForClusters(userId, clusters)
+  const uniqueFavRefs = [...new Map(
+    clusterFavRefs.flat().map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref]),
+  ).values()]
+  const favSummaryList = uniqueFavRefs.length > 0 ? await alignedTrackSummaries(userId, uniqueFavRefs) : []
+  const presentFavSummaries = favSummaryList.filter((track): track is TrackSummary => track !== null)
+  const blockedFavs = blockedArtists.size > 0 && presentFavSummaries.length > 0
+    ? await blockedRecordingsFor(userId, presentFavSummaries.map((track) => track.id))
+    : new Set<string>()
+  const favSummaryByKey = new Map<string, TrackSummary>()
+  for (let i = 0; i < uniqueFavRefs.length; i++) {
+    const ref = uniqueFavRefs[i]
+    const summary = favSummaryList[i]
+    if (ref && summary) favSummaryByKey.set(`${ref.id}|${ref.albumId ?? ''}`, summary)
+  }
+
   const used = new Set<string>()
   const labels = new Set<string>()
   const made: MadeMix[] = []
   for (const [index, members] of clusters.entries()) {
     const artistIds = members.map((member) => member.id)
-    const favSummaries = await trackSummaries(userId, await favourites(userId, artistIds))
-    const blockedFavs = await blockedRecordingsFor(userId, favSummaries.map((track) => track.id))
+    const favSummaries = clusterFavRefs[index]!
+      .flatMap((ref) => favSummaryByKey.get(`${ref.id}|${ref.albumId ?? ''}`) ?? [])
     const loved = favSummaries
-      .filter((track) => !track.blocked && !blockedFavs.has(track.id) && playable(track, requester, allowsExplicit) && !used.has(track.id)).slice(0, FAVOURITES)
+      .filter((track) => !track.blocked && !blockedFavs.has(track.id) && !track.artists.some((artist) => blockedArtists.has(artist.id)) && playable(track, requester, allowsExplicit) && !used.has(track.id))
+      .slice(0, FAVOURITES)
     if (loved.length === 0) continue
     const seeds = loved.slice(0, SEEDS).map((track) => track.id).toReversed()
+    const exclude = [...used, ...loved.map((track) => track.id)]
+    // Compute the cluster's sonic neighbourhood once and share it between `suggest` and `onTopic`.
+    const clusterSound = await seedSound(seeds, new Set(exclude), false)
     const suggested = await suggest(
-      { userId, seeds, exclude: [...used, ...loved.map((track) => track.id)], limit: MIX_LENGTH - loved.length },
-      { random: seededRandom(`${userId}:${day}:${index}`) },
+      { userId, seeds, exclude, limit: MIX_LENGTH - loved.length },
+      { random: seededRandom(`${userId}:${day}:${index}`), sound: clusterSound, requester, allowsExplicit },
     )
+    // `suggest` already marks blocked tracks via `blockedRecordingsFor`; `trackSummaries` checks `blocked_tracks` too.
     const suggestedSummaries = await trackSummaries(userId, suggested.filter((one) => !one.blocked).map((seed) => ({ id: seed.trackId, albumId: seed.albumId })))
-    const blockedSuggested = await blockedRecordingsFor(userId, suggestedSummaries.map((track) => track.id))
     const suggestions = suggestedSummaries
-      .filter((track) => !track.blocked && !blockedSuggested.has(track.id) && playable(track, requester, allowsExplicit) && !used.has(track.id))
-    const fresh = await onTopic(suggestions, topicOf(members), await seedSound(loved.map((track) => track.id), new Set(), false))
+      .filter((track) => !track.blocked && !track.artists.some((artist) => blockedArtists.has(artist.id)) && playable(track, requester, allowsExplicit) && !used.has(track.id))
+    const fresh = await onTopic(suggestions, topicOf(members), clusterSound)
     const mixed = interleave(loved, fresh, MIX_LENGTH)
     if (mixed.length < MIN_MIX_TRACKS) continue
     const tracks = smoothOrder(mixed, new Set(loved.map((track) => track.id)), await sonicPoints(mixed.map((track) => track.id)))

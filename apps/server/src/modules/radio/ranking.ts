@@ -85,6 +85,11 @@ export type SuggestOptions = {
   random?: () => number
   /** Longest wait for the similar-artist services and Deezer's radio before ranking without them. */
   similarTimeoutMs?: number
+  /** Precomputed seed sound, avoiding a duplicate neighbourhood scan when callers also call `onTopic`. */
+  sound?: SeedSound
+  /** Pre-resolved user flags so multi-cluster callers (`makeMixes`) avoid repeated lookups. */
+  requester?: boolean
+  allowsExplicit?: boolean
 }
 
 /**
@@ -476,14 +481,18 @@ async function gather(userId: string | null, profile: Profile, owned: boolean, s
           order by ${shuffle('a.id')} limit 25
         ) pick
         cross join lateral (
-          select r.id from recordings r
-          where r.merged_into_id is null
-            and (r.album_hint_id = pick.id or exists (
-              select 1 from release_tracks rt join releases rel on rel.id = rt.release_id
-              where rt.recording_id = r.id and rel.album_id = pick.id
-            ))
-            and ${ownership('r.id')}
-          order by r.popularity desc nulls last, ${shuffle('r.id')} limit 3
+          select u.id from (
+            select r.id, r.popularity from recordings r
+            where r.album_hint_id = pick.id and r.merged_into_id is null
+              and ${ownership('r.id')}
+            union
+            select r.id, r.popularity from releases rel
+            join release_tracks rt on rt.release_id = rel.id
+            join recordings r on r.id = rt.recording_id
+            where rel.album_id = pick.id and r.merged_into_id is null
+              and ${ownership('r.id')}
+          ) u
+          order by u.popularity desc nulls last, ${shuffle('u.id')} limit 3
         ) track`,
     )
   }
@@ -693,7 +702,9 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   const random = options.random ?? Math.random
   if (request.limit <= 0) return []
   const [seeds, requester, allowsExplicit] = await Promise.all([
-    describe(request.seeds), request.userId === null ? false : isRequester(request.userId), explicitAllowed(request.userId),
+    describe(request.seeds),
+    options.requester !== undefined ? Promise.resolve(options.requester) : (request.userId === null ? false : isRequester(request.userId)),
+    options.allowsExplicit !== undefined ? Promise.resolve(options.allowsExplicit) : explicitAllowed(request.userId),
   ])
   const timeoutMs = options.similarTimeoutMs ?? SIMILAR_TIMEOUT_MS
   const started = Date.now()
@@ -707,7 +718,7 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   const discover = request.discover === true
   const [radioArtists, sound] = await Promise.all([
     artistsOf([...radio.keys()]),
-    seedSound(seeds.map((seed) => seed.id), banned, sonicMode),
+    options.sound ? Promise.resolve(options.sound) : seedSound(seeds.map((seed) => seed.id), banned, sonicMode),
     ...(discover && requester && similar.size > 0
       ? [populateSparseSimilar(similar, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started)))]
       : []),
