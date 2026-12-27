@@ -168,10 +168,10 @@ struct JamAlbum: View {
       list.addTiles(more.albums.map(CatalogCollection.album), source: source, width: width, section: "more", rail: true)
     }
     if let similar, similar.tracks.contains(where: { $0.album?.id != album.id }) {
-      list.addTitle("Similar Songs", section: "similarTitle", top: 28,
-                    seeAll: { open(.similar(.album(album.id))) })
       list.addSection("similar", slot: "similar")
-      slots["similar"] = AnyView(JamSimilarSongs(mix: similar, albumID: album.id, width: width))
+      slots["similar"] = AnyView(JamSimilarSongs(mix: similar, albumID: album.id, width: width) {
+        open(.similar(.album(album.id)))
+      })
     }
     return JamNativeList(content: list, slots: slots)
   }

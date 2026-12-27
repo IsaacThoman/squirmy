@@ -6,32 +6,64 @@ struct JamSimilarSongs: View {
   let mix: MixDetail
   let albumID: String
   let width: CGFloat
+  let seeAll: () -> Void
   private var source = JamListSource()
+  private var ink = CatalogInk()
 
-  init(mix: MixDetail, albumID: String, width: CGFloat) {
+  init(mix: MixDetail, albumID: String, width: CGFloat, seeAll: @escaping () -> Void) {
     self.mix = mix
     self.albumID = albumID
     self.width = width
+    self.seeAll = seeAll
   }
 
   var body: some View {
     let layout = JamSimilarLayout(tracks: mix.tracks, albumID: albumID, width: width)
     if !layout.columns.isEmpty {
       let selection = JamSelection(tracks: mix.tracks, context: JamSimilarSeed.album(albumID).context)
-      ScrollView(.horizontal) {
-        HStack(alignment: .top, spacing: JamSimilarLayout.gap) {
-          ForEach(layout.columns.indices, id: \.self) { index in
-            column(selection, indices: layout.columns[index], width: layout.columnWidth)
+      VStack(spacing: 13) {
+        header.padding(.horizontal, 22)
+        ScrollView(.horizontal) {
+          HStack(alignment: .top, spacing: JamSimilarLayout.gap) {
+            ForEach(layout.columns.indices, id: \.self) { index in
+              column(selection, indices: layout.columns[index], width: layout.columnWidth)
+            }
           }
+          .padding(.horizontal, JamSimilarLayout.inset)
         }
-        .scrollTargetLayout()
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(Columns(layout: layout))
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fixedSize(horizontal: false, vertical: true)
       }
-      .contentMargins(.horizontal, JamSimilarLayout.inset, for: .scrollContent)
-      .scrollIndicators(.hidden)
-      .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .leading))
-      .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.top, 12)
+      .padding(.top, 28)
+    }
+  }
+
+  // Unlike the cover rails above, this title shares a row with the phone's
+  // 44-point BrowseButton. At large text sizes the button wraps underneath.
+  private var header: some View {
+    let title = Text("Similar Songs").font(.title2.bold()).foregroundStyle(ink.text).accessibilityAddTraits(.isHeader)
+    let button = BrowseButton(label: "See all similar songs", icon: "chevron.right", title: "See All",
+                              textColor: ink.text, accentColor: ink.muted, action: seeAll)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 0) { title.fixedSize(); Spacer(minLength: 10); button.fixedSize() }
+      VStack(alignment: .leading, spacing: 2) { title; button }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private struct Columns: ScrollTargetBehavior {
+    let layout: JamSimilarLayout
+
+    func properties(context: PropertiesContext) -> Properties {
+      var properties = Properties()
+      properties.limitsScrolls = true
+      return properties
+    }
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+      target.rect.origin.x = layout.snap(target.rect.minX, velocity: context.velocity.dx,
+                                         maximum: context.contentSize.width - context.containerSize.width)
     }
   }
 

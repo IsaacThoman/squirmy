@@ -38,6 +38,24 @@ struct JamSimilarLayoutTests {
     #expect(column(0) > 0)
   }
 
+  @Test("the projected landing can cross two columns and reverses at the same interval")
+  func momentum() {
+    let layout = JamSimilarLayout(tracks: (0..<16).map { song($0) }, albumID: "current", width: 402)
+    #expect(layout.snap(396, velocity: 1.4, maximum: 1080) == 740)
+    #expect(layout.snap(396, velocity: -0.3, maximum: 1080) == 370)
+    #expect(layout.snap(370, velocity: 0.5, maximum: 1080) == 370)
+    #expect(layout.snap(184, velocity: 0, maximum: 1080) == 0)
+    #expect(layout.snap(186, velocity: 0, maximum: 1080) == 370)
+  }
+
+  @Test("a short last page rests flush with the edge and a full-width rail stays put")
+  func limits() {
+    let layout = JamSimilarLayout(tracks: (0..<16).map { song($0) }, albumID: "current", width: 402)
+    #expect(layout.snap(909, velocity: 1, maximum: 1080) == 1080)
+    #expect(layout.snap(-23, velocity: -1, maximum: 1080) == 0)
+    #expect(layout.snap(54, velocity: 1, maximum: 0) == 0)
+  }
+
   @Test("Play and Continue use the tapped occurrence and keep songs outside the preview")
   func playFromSecondColumn() throws {
     var tracks = (0..<22).map { song($0) }
