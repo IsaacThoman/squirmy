@@ -14,7 +14,7 @@ import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { ArtworkSurface, createThemedStyles, radii } from '../theme';
 import { AlbumNavButton } from './AlbumButtons';
 import {
-  contact, dismissesArtwork, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, restingArtwork, startsDismissal, viewerLayout,
+  artworkTapDistance, contact, dismissesArtwork, doubleTapZoom, fit, moveArtwork, originTransform, remainingTouches, restingArtwork, startsDismissal, viewerLayout,
   type Contact, type Rect,
 } from './artworkZoom';
 import { mosaicCovers } from './mosaic';
@@ -153,7 +153,7 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
 
   const doubleTap = useTapGesture({
     numberOfTaps: 2,
-    maxDistance: 10,
+    maxDistance: artworkTapDistance,
     onActivate: event => {
       'worklet';
       if (closing.value) return;
@@ -167,7 +167,7 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
 
   // A tap beside the unzoomed artwork closes it; on it, nothing happens.
   const tap = useTapGesture({
-    maxDistance: 10,
+    maxDistance: artworkTapDistance,
     onActivate: event => {
       'worklet';
       if (closing.value || transform.value.scale > 1.01) return;
