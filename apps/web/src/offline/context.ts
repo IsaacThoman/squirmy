@@ -1,6 +1,6 @@
-import type { TrackSummary } from '@squirmy/contracts'
-import { createContext, useContext, useSyncExternalStore } from 'react'
-import { downloadedTrack, emptyDownloads, type DownloadTarget, type OfflineDownloadStore } from '@/lib/offline-downloads'
+import type { Lyrics, TrackSummary } from '@squirmy/contracts'
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { downloadedTrack, emptyDownloads, type DownloadTarget, type OfflineDownloadStore, type OfflineTrack } from '@/lib/offline-downloads'
 
 export type OfflineDownloads = {
   store: OfflineDownloadStore
@@ -27,6 +27,29 @@ export function useDownloadProgress() {
 export function useDownloaded(id?: string, albumId?: string | null) {
   const { store } = useOfflineDownloads() ?? {}
   return useSyncExternalStore(store?.subscribe ?? noopSubscribe, () => !!(store && id && downloadedTrack(store.getIndex(), id, albumId)))
+}
+
+/** Lazily reads a downloaded track's lyrics from IndexedDB only when that track is playing. */
+export function useOfflineLyrics(item: OfflineTrack | undefined): Lyrics | null {
+  const store = useOfflineDownloads()?.store
+  const hasLazyLyrics = typeof store?.peekLyrics === 'function' && typeof store?.lyrics === 'function'
+  const peeked = item ? (hasLazyLyrics ? store.peekLyrics(item) : item.lyrics) : null
+  const [loaded, setLoaded] = useState<{ cacheKey: string; lyrics: Lyrics | null } | null>(null)
+  const needsLoad = Boolean(item && hasLazyLyrics && peeked === undefined)
+
+  useEffect(() => {
+    if (!needsLoad || !item || !store) return
+    let cancelled = false
+    void store.lyrics(item).then(
+      lyrics => { if (!cancelled) setLoaded({ cacheKey: item.cacheKey, lyrics }) },
+      () => { if (!cancelled) setLoaded({ cacheKey: item.cacheKey, lyrics: null }) },
+    )
+    return () => { cancelled = true }
+  }, [needsLoad, item, store])
+
+  if (!item) return null
+  if (peeked !== undefined) return peeked
+  return loaded?.cacheKey === item.cacheKey ? loaded.lyrics : null
 }
 
 const subscribeOnline = (change: () => void) => {

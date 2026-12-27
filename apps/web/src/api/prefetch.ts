@@ -1,3 +1,4 @@
+import { entityIds } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistSummary } from '@squirmy/contracts'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
@@ -69,20 +70,21 @@ export function usePrefetchStartPages() {
 
 const MAX_DEPTH = 6
 
-/** The first object in any cached answer that `matches`, looking a few levels into lists and sections. */
-function findCached<T>(client: QueryClient, matches: (value: Record<string, unknown>) => boolean): T | undefined {
+/** The first object in any cached answer that `matches`, skipping queries whose `entityIds` do not name `id`. */
+function findCached<T>(client: QueryClient, id: string, matches: (value: Record<string, unknown>) => boolean): T | undefined {
   const visit = (value: unknown, depth: number): T | undefined => {
     if (!value || typeof value !== 'object' || depth > MAX_DEPTH) return undefined
     if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = visit(item, depth + 1)
+      for (let i = 0; i < value.length; i++) {
+        const found = visit(value[i], depth + 1)
         if (found) return found
       }
       return undefined
     }
     const record = value as Record<string, unknown>
     if (matches(record)) return record as T
-    for (const child of Object.values(record)) {
+    for (const key in record) {
+      const child = record[key]
       if (child && typeof child === 'object') {
         const found = visit(child, depth + 1)
         if (found) return found
@@ -92,7 +94,9 @@ function findCached<T>(client: QueryClient, matches: (value: Record<string, unkn
   }
   for (const query of client.getQueryCache().getAll()) {
     if (query.queryKey[0] === 'admin') continue
-    const found = visit(query.state.data, 0)
+    const data = query.state.data
+    if (!data || !entityIds(data).has(id)) continue
+    const found = visit(data, 0)
     if (found) return found
   }
   return undefined
@@ -100,11 +104,11 @@ function findCached<T>(client: QueryClient, matches: (value: Record<string, unkn
 
 /** What a list, a search or another page already knows about an album: enough for its header. */
 export function cachedAlbumSummary(client: QueryClient, id: string): AlbumSummary | undefined {
-  return findCached<AlbumSummary>(client, value => value.id === id && typeof value.artistCredit === 'string' && typeof value.trackCount === 'number' && Array.isArray(value.artists))
+  return findCached<AlbumSummary>(client, id, value => value.id === id && typeof value.artistCredit === 'string' && typeof value.trackCount === 'number' && Array.isArray(value.artists))
 }
 
 export function cachedArtistSummary(client: QueryClient, id: string): ArtistSummary | undefined {
-  return findCached<ArtistSummary>(client, value => value.id === id && typeof value.name === 'string' && 'image' in value && typeof value.inLibrary === 'boolean')
+  return findCached<ArtistSummary>(client, id, value => value.id === id && typeof value.name === 'string' && 'image' in value && typeof value.inLibrary === 'boolean')
 }
 
 /** The summary to draw a page's header from while its detail loads; undefined once there is nothing better to show. */

@@ -397,4 +397,30 @@ describe('DownloadsPanel', () => {
     expect(screen.getByRole('button', { name: `Play ${blockedSong.title}` })).toBeDisabled()
     expect(screen.getByRole('button', { name: `Play ${artistBlockedSong.title}` })).toBeDisabled()
   })
+
+  it('virtualizes large offline libraries into a bounded DOM window and filters accurately', async () => {
+    const tracks: DownloadIndex['tracks'] = {}
+    for (let i = 0; i < 500; i++) {
+      const copy: TrackSummary = {
+        ...first,
+        id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        title: i === 420 ? 'Unique Target Café Song' : `Downloaded Track ${i}`,
+      }
+      tracks[offlineTrackKey(copy.id, copy.album?.id)] = saved(copy)
+    }
+    renderWithApp(
+      <OfflineDownloadsContext value={local({ tracks, groups: {} })}>
+        <DownloadsPanel />
+      </OfflineDownloadsContext>,
+    )
+    const list = within(screen.getByRole('region', { name: 'Downloaded songs' }))
+    const rows = list.getAllByRole('listitem')
+    expect(rows.length).toBeLessThan(50)
+    expect(rows[0]).toHaveAttribute('aria-setsize', '500')
+    expect(rows[0]).toHaveAttribute('aria-posinset', '1')
+
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find in downloads' }), 'target cafe')
+    expect(list.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Play Unique Target Café Song' })).toBeEnabled()
+  })
 })
