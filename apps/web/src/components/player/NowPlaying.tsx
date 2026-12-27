@@ -18,7 +18,7 @@ import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { useLibraryCommands } from '@/player/library-context'
-import { nowPlayingOutput, usePlayer } from '@/player/player-context'
+import { nowPlayingOutput, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
 import { AmbientArtwork } from './AmbientArtwork'
@@ -225,6 +225,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   )
 
   return (
+    <PlaybackVisibilityContext value={open}>
     <div
       ref={root} tabIndex={leanBack ? -1 : undefined} aria-label={leanBack ? 'Full screen player' : undefined}
       data-lean-back={leanBack ? '' : undefined} data-idle={idle || undefined}
@@ -310,5 +311,6 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
       </div>
       <TrackInfoDialog player={player} open={info} onOpenChange={setInfo} />
     </div>
+    </PlaybackVisibilityContext>
   )
 }

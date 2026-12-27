@@ -882,4 +882,26 @@ describe('saved mixes in Library', () => {
     expect(main().queryByRole('link', { name: /Chill Mix/ })).toBeNull()
     expect(main().getByRole('link', { name: /Shoegaze Mix/ })).toBeInTheDocument()
   })
+
+  it('skips text matching when the library search query is empty or whitespace', async () => {
+    const fake = fakeServices()
+    const accented = libraryTracks.map((song, i) => ({
+      ...song,
+      title: `Éclair ${i}`,
+      artistCredit: `Björk ${i}`,
+    }))
+    fake.api.catalog.tracks.mockResolvedValue({ items: accented, nextCursor: null })
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize')
+    try {
+      await renderLibrary('/library?filter=songs', fake)
+      await main().findByRole('list', { name: 'Songs' })
+      expect(normalizeSpy).not.toHaveBeenCalled()
+
+      // Whitespace-only query also bypasses per-item matches() normalization.
+      await userEvent.type(search(), '   ')
+      expect(normalizeSpy).not.toHaveBeenCalled()
+    } finally {
+      normalizeSpy.mockRestore()
+    }
+  })
 })

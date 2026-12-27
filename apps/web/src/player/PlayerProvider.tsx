@@ -1,7 +1,7 @@
 import { DesktopPlayback } from '@/desktop/DesktopPlayback'
 import { desktopBridge, isDesktopRuntime, runtimeTransportUrl } from '@/lib/desktop'
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, LocalSessionTransport, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, LocalSessionTransport, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, UNDO_LIMIT } from '@squirmy/contracts/runtime'
@@ -35,11 +35,44 @@ import { externalPlaybackReports } from './external-playback'
 import { Listening, type Audible } from './listening'
 import { markPlayedOptimistically } from './played'
 import {
-  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState,
+  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState, type QueueItem,
 } from './player-context'
 import { seedOf, useHydratedQueue } from './queue-items'
 import { useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
+
+/** Minimum gap between network `setVolume` commands during a continuous slider drag. */
+const VOLUME_THROTTLE_MS = 60
+
+/** Preserves the prior `QueueItem[]` reference when every hydrated item is identical. */
+class StableQueue {
+  private previous: QueueItem[] = []
+  stabilize(next: QueueItem[]): QueueItem[] {
+    const prev = this.previous
+    if (prev.length === next.length && prev.every((item, index) => item === next[index])) return prev
+    this.previous = next
+    return next
+  }
+}
+
+function useStableHydratedQueue(store: TrackStore, entries: readonly QueueEntry[], summariesVersion: number): QueueItem[] {
+  const [stable] = useState(() => new StableQueue())
+  const items = useHydratedQueue(store, entries, summariesVersion)
+  return useMemo(() => stable.stabilize(items), [stable, items])
+}
+
+/** Preserves the prior `volumes` map reference when every device's volume is unchanged. */
+class StableVolumes {
+  private previous: Record<string, number> = {}
+  stabilize(next: Record<string, number>): Record<string, number> {
+    const prev = this.previous
+    if (prev === next) return prev
+    const keys = Object.keys(next)
+    if (keys.length === Object.keys(prev).length && keys.every(key => prev[key] === next[key])) return prev
+    this.previous = next
+    return next
+  }
+}
 
 /** The entry the listener started by name (a song clicked in a list or the queue), while it is current. */
 class Picked {
@@ -89,6 +122,25 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
         },
       })
     : createSocketTransport(socket!)
+  let sessionGain: number | null = null
+  let pendingLocalVolume: number | null = null
+  const scaledGain = (gain: number) => {
+    if (pendingLocalVolume === null) return gain
+    const baseVolume = client.getSnapshot().session.volumes[device.id] ?? 1
+    return baseVolume > 0 ? pendingLocalVolume * (gain / baseVolume) : gain
+  }
+  const baseEngine = adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback())
+  const trackedEngine: PlayerEngine = {
+    ...baseEngine,
+    load: request => {
+      sessionGain = request.gain
+      baseEngine.load(pendingLocalVolume === null ? request : { ...request, gain: scaledGain(request.gain) })
+    },
+    setGain: gain => {
+      sessionGain = gain
+      baseEngine.setGain(scaledGain(gain))
+    },
+  }
   const client: SessionClient = new SessionClient({
     transport,
     device,
@@ -103,7 +155,7 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
       key: NOTICE_STATUS,
     }, STATUS_ERROR_MS),
     player: {
-      engine: adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback()),
+      engine: trackedEngine,
       baseUrl: runtimeTransportUrl(),
       canBoost: engine.canBoost,
       limiter: engine.limiter,
@@ -121,6 +173,11 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
   return {
     client,
     reports,
+    previewLocalVolume: (volume: number | null, baseVolume = 1) => {
+      pendingLocalVolume = volume
+      if (volume === null || sessionGain === null || !(baseVolume > 0)) return
+      engine.setGain(volume * (sessionGain / baseVolume))
+    },
     setQuality: (target: StreamQuality, enabled: boolean) => {
       if (abr.configure(target, enabled)) client.forgetPlayback()
     },
@@ -185,7 +242,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }))
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
-  const [{ client, reports, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, offlinePlayback, settings, queryClient))
+  const [{ client, reports, previewLocalVolume, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, offlinePlayback, settings, queryClient))
   useEffect(() => {
     if (!socket) return
     return publishAudio(socket, engine, {
@@ -319,11 +376,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   })
 
   const behind = useMemo(() => queueBehind(queue.history, queue.playedInCycle), [queue.history, queue.playedInCycle])
-  const manual = useHydratedQueue(store, queue.manual, summariesVersion)
-  const nextQueue = useHydratedQueue(store, queue.queue, summariesVersion)
-  const history = useHydratedQueue(store, behind.history, summariesVersion)
-  const previous = useHydratedQueue(store, behind.previous, summariesVersion)
-  const autoplayQueue = useHydratedQueue(store, queue.autoplayQueue, summariesVersion)
+  const manual = useStableHydratedQueue(store, queue.manual, summariesVersion)
+  const nextQueue = useStableHydratedQueue(store, queue.queue, summariesVersion)
+  const history = useStableHydratedQueue(store, behind.history, summariesVersion)
+  const previous = useStableHydratedQueue(store, behind.previous, summariesVersion)
+  const autoplayQueue = useStableHydratedQueue(store, queue.autoplayQueue, summariesVersion)
   const retryQueueSummaries = useEventCallback(() => {
     const lists = [
       [queue.manual, manual], [queue.queue, nextQueue], [behind.history, history],
@@ -357,6 +414,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
     return client.dispatch(command)
   }, [client, engine, cancelPendingPlay])
+
+  const volumeThrottle = useRef<{
+    timer: ReturnType<typeof setTimeout> | null
+    lastSentAt: number
+    lastSentDeviceId: string | null
+    pending: { deviceId: string; value: number } | null
+  }>({ timer: null, lastSentAt: -Infinity, lastSentDeviceId: null, pending: null })
+  useEffect(() => () => {
+    const state = volumeThrottle.current
+    if (state.timer !== null) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    state.pending = null
+    previewLocalVolume(null)
+  }, [previewLocalVolume])
 
   const controls = useMemo<PlayerControls>(() => {
     const latest = () => client.getSnapshot()
@@ -410,8 +483,46 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         listening.seek(Math.max(0, Math.round(positionMs)))
         clock.sync()
       },
-      setVolume: (volume, deviceId = latest().session.activeDeviceId ?? tab.device.id) =>
-        dispatch({ type: 'setVolume', deviceId, value: Math.min(1, Math.max(0, volume)) }),
+      setVolume: (volume, deviceId = latest().session.activeDeviceId ?? tab.device.id) => {
+        const clamped = Math.min(1, Math.max(0, volume))
+        const throttle = volumeThrottle.current
+        const send = (targetDeviceId: string, value: number) => {
+          if (throttle.timer !== null) {
+            clearTimeout(throttle.timer)
+            throttle.timer = null
+          }
+          throttle.pending = null
+          if (targetDeviceId === tab.device.id) previewLocalVolume(null)
+          const currentVolume = latest().session.volumes[targetDeviceId] ?? 1
+          if (currentVolume === value) return
+          throttle.lastSentAt = performance.now()
+          throttle.lastSentDeviceId = targetDeviceId
+          dispatch({ type: 'setVolume', deviceId: targetDeviceId, value })
+        }
+        // Flush any pending volume for a different device before adjusting this one.
+        if (throttle.pending && throttle.pending.deviceId !== deviceId) {
+          send(throttle.pending.deviceId, throttle.pending.value)
+        }
+        const snap = latest()
+        const baseVolume = snap.session.volumes[deviceId] ?? 1
+        const elapsed = throttle.lastSentDeviceId === deviceId ? performance.now() - throttle.lastSentAt : Infinity
+        // Send immediately on leading edge, mute, or unmute from 0 (so normalization gain is exact).
+        if (elapsed >= VOLUME_THROTTLE_MS || clamped === 0 || baseVolume === 0) {
+          send(deviceId, clamped)
+          return
+        }
+        throttle.pending = { deviceId, value: clamped }
+        if (deviceId === tab.device.id && snap.isActiveDevice) {
+          previewLocalVolume(clamped, baseVolume)
+        }
+        if (throttle.timer === null) {
+          throttle.timer = setTimeout(() => {
+            throttle.timer = null
+            const pending = throttle.pending
+            if (pending) send(pending.deviceId, pending.value)
+          }, Math.max(0, VOLUME_THROTTLE_MS - elapsed))
+        }
+      },
       setShuffle: value => dispatch({ type: 'setShuffle', value, seed: randomSeed() }),
       cycleRepeat: () => {
         const { repeat } = latest().session
@@ -593,7 +704,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, viewer, picked, status, downloads, retryQueueSummaries, cancelPendingPlay, dispatch])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, downloads, retryQueueSummaries, cancelPendingPlay, dispatch, previewLocalVolume])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket)
@@ -611,7 +722,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const playing = session.playing && audible !== 'blocked'
   const waiting = audible === 'waiting'
   const blocked = audible === 'blocked'
-  const volume = session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
+  const [stableVolumes] = useState(() => new StableVolumes())
+  const volumes = useMemo(() => stableVolumes.stabilize(session.volumes), [stableVolumes, session.volumes])
+  const volume = volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
   useShortcuts(controls, clock, session.current, volume)
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
@@ -619,7 +732,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     waiting,
     blocked,
     volume,
-    volumes: session.volumes,
+    volumes,
     shuffle: session.shuffle,
     repeat: session.repeat,
     autoplay: session.autoplay,
@@ -650,7 +763,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     canJam: snapshot.canJam,
     singleDevice: external !== null,
   }), [
-    currentItem, playing, waiting, blocked, volume, session.volumes, session.shuffle, session.repeat,
+    currentItem, playing, waiting, blocked, volume, volumes, session.shuffle, session.repeat,
     session.autoplay, session.context, manual, nextQueue, history, previous, autoplayQueue, devices,
     thisDeviceId, session.activeDeviceId, snapshot.away, shownLyrics.lyrics, shownLyrics.status,
     retryLyrics, snapshot.detached, snapshot.canDetach, statusLine, snapshot.outage, snapshot.signal,

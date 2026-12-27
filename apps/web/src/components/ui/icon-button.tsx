@@ -1,7 +1,7 @@
 import { cva, type VariantProps } from 'class-variance-authority'
-import { useState, type ComponentProps } from 'react'
+import { useRef, useState, type ComponentProps, type Ref } from 'react'
 import { cn } from '@/lib/utils'
-import { Tooltip } from './tooltip'
+import { AnchoredTooltip, Tooltip } from './tooltip'
 
 /**
  * Every size is pressed as at least 44 px on a touch screen (`touch-target`), whatever it is drawn
@@ -47,28 +47,91 @@ export type IconButtonProps = Omit<ComponentProps<'button'>, 'aria-label'> & Var
   pressed?: boolean
   /**
    * For a control whose change the server may refuse (the heart): while set, the refusal shows
-   * beside it as its tooltip, held open in the error color. Pass null rather than leave it out,
-   * so the tooltip is there from the start and the button is not rebuilt (and its focus lost)
-   * when a failure comes.
+   * beside it as its tooltip, held open in the error color. When `tooltip` is false, the refusal
+   * tooltip mounts as a sibling anchored to the button so closed rows avoid Radix overhead while
+   * keeping the `<button>` DOM node and focus intact when a failure arrives.
    */
   failure?: string | null
 }
 
-export function IconButton({ label, tooltip = true, pressed, failure, variant, size, shape, className, children, type = 'button', ...props }: IconButtonProps) {
+function buttonClass(variant: IconButtonProps['variant'], size: IconButtonProps['size'], shape: IconButtonProps['shape'], className?: string) {
+  const base = iconButtonVariants({ variant, size, shape })
+  return className ? cn(base, className) : base
+}
+
+function assignRef(target: Ref<HTMLButtonElement> | undefined, node: HTMLButtonElement | null) {
+  if (typeof target === 'function') target(node)
+  else if (target) target.current = node
+}
+
+export function IconButton({ label, tooltip = true, pressed, failure, variant, size, shape, className, children, type = 'button', ref, ...props }: IconButtonProps) {
+  const ownRef = useRef<HTMLButtonElement | null>(null)
+  if (!tooltip) {
+    const classes = buttonClass(variant, size, shape, className)
+    if (failure === undefined) {
+      return (
+        <button
+          ref={ref}
+          type={type}
+          aria-label={label}
+          aria-pressed={pressed}
+          className={classes}
+          {...props}
+        >
+          {children}
+        </button>
+      )
+    }
+    return (
+      <>
+        <button
+          ref={ref ? node => { ownRef.current = node; assignRef(ref, node) } : ownRef}
+          type={type}
+          aria-label={label}
+          aria-pressed={pressed}
+          className={classes}
+          {...props}
+        >
+          {children}
+        </button>
+        {failure && <AnchoredTooltip anchor={ownRef} label={failure} tone="error" />}
+      </>
+    )
+  }
+  return (
+    <TooltipIconButton
+      ref={ref}
+      label={label}
+      pressed={pressed}
+      failure={failure}
+      variant={variant}
+      size={size}
+      shape={shape}
+      className={className}
+      type={type}
+      {...props}
+    >
+      {children}
+    </TooltipIconButton>
+  )
+}
+
+function TooltipIconButton({ label, pressed, failure, variant, size, shape, className, children, type = 'button', ref, ...props }: Omit<IconButtonProps, 'tooltip'>) {
   const [hovered, setHovered] = useState(false)
   const watched = failure !== undefined
   return (
     <Tooltip
-      label={failure ?? (tooltip || watched ? label : null)}
-      open={watched ? Boolean(failure) || (tooltip && hovered) : undefined}
+      label={failure ?? label}
+      open={watched ? Boolean(failure) || hovered : undefined}
       onOpenChange={watched ? setHovered : undefined}
       tone={failure ? 'error' : undefined}
     >
       <button
+        ref={ref}
         type={type}
         aria-label={label}
         aria-pressed={pressed}
-        className={cn(iconButtonVariants({ variant, size, shape }), className)}
+        className={buttonClass(variant, size, shape, className)}
         {...props}
       >
         {children}
