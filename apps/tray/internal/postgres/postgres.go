@@ -282,9 +282,20 @@ func (m *Manager) Stop(ctx context.Context) error {
 func (m *Manager) ensurePassword() (string, error) {
 	if data, err := os.ReadFile(m.pgPassFile); err == nil {
 		pass := strings.TrimSpace(string(data))
-		if len(pass) >= 16 {
-			return pass, nil
+		if len(pass) < 16 {
+			return "", errors.New("invalid pg.pass; restore the original password file")
 		}
+		return pass, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read pg.pass: %w", err)
+	}
+
+	// initdb sets the password once. Writing a new one cannot change an
+	// existing cluster, including one with a missing PG_VERSION marker.
+	if entries, err := os.ReadDir(m.pgDataDir); err == nil && len(entries) > 0 {
+		return "", errors.New("missing pg.pass for existing PostgreSQL data; restore the original password file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read pgdata dir: %w", err)
 	}
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
@@ -294,7 +305,12 @@ func (m *Manager) ensurePassword() (string, error) {
 	if err := os.MkdirAll(filepath.Dir(m.pgPassFile), 0o700); err != nil {
 		return "", err
 	}
-	if err := config.WriteFileAtomic(m.pgPassFile, []byte(pass+"\n"), 0o600); err != nil {
+	f, err := os.OpenFile(m.pgPassFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create pg.pass: %w", err)
+	}
+	_, writeErr := f.WriteString(pass + "\n")
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return "", fmt.Errorf("write pg.pass: %w", err)
 	}
 	return pass, nil
