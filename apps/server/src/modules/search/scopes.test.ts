@@ -119,4 +119,47 @@ describe('universal search scopes', () => {
     expect((await search('facet', { quality: 'lossless', decade: '1990' })).tracks).toHaveLength(2)
     expect(await answer('facet', filters)).toMatchObject({ catalog: null, catalogStatus: 'ready' })
   })
+
+  it('ranks exact, prefix and fuzzy credit matches consistently across pages and aggregates co-credits', async () => {
+    const exact = await createArtist({ name: 'Mason' })
+    const prefix = await createArtist({ name: 'Mason Reed' })
+    const fuzzy = await createArtist({ name: 'Clara Mason' })
+    const performer = await createArtist({ name: 'Credit Paging Ensemble' })
+    const owned = await createAlbum({
+      artist: performer,
+      title: 'Paging Suite',
+      owned: true,
+      tracks: [
+        { title: 'Alpha Piece' },
+        { title: 'Beta Piece' },
+        { title: 'Gamma Piece' },
+        { title: 'Delta Piece' },
+      ],
+    })
+    const [alpha, beta, gamma, delta] = owned.tracks
+    await db.insert(recordingCredits).values([
+      // Co-credited exact + prefix on Alpha (plus duplicate file credit to verify dedupe).
+      { recordingId: alpha!.recordingId, artistId: exact.id, role: 'composer' },
+      { fileId: alpha!.fileId, artistId: exact.id, role: 'composer' },
+      { recordingId: alpha!.recordingId, artistId: prefix.id, role: 'producer' },
+      { recordingId: beta!.recordingId, artistId: exact.id, role: 'producer' },
+      { recordingId: gamma!.recordingId, artistId: prefix.id, role: 'composer' },
+      { recordingId: delta!.recordingId, artistId: fuzzy.id, role: 'composer' },
+    ])
+
+    const all = (await search('mason', { type: 'credits', limit: '10' })).credits ?? []
+    expect(all.map(({ track }) => track.title)).toEqual(['Alpha Piece', 'Beta Piece', 'Gamma Piece', 'Delta Piece'])
+    expect(all[0]!.matched).toEqual([
+      { artist: { id: exact.id, name: 'Mason' }, role: 'composer' },
+      { artist: { id: prefix.id, name: 'Mason Reed' }, role: 'producer' },
+    ])
+
+    const page1 = (await search('mason', { type: 'credits', limit: '2', offset: '0' })).credits ?? []
+    const page2 = (await search('mason', { type: 'credits', limit: '2', offset: '2' })).credits ?? []
+    expect([...page1, ...page2]).toEqual(all)
+
+    // Short 2-char prefix query uses the prefix branch without trigram fuzzy matching.
+    const shortHits = (await search('ma', { type: 'credits', limit: '10' })).credits ?? []
+    expect(shortHits.map(({ track }) => track.title)).toEqual(['Alpha Piece', 'Beta Piece', 'Gamma Piece'])
+  })
 })
