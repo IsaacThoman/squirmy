@@ -7,6 +7,7 @@ private struct JamArtworkAPIKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+  @Entry var jamBackdropEdge: Color? = nil
   /// Collection pages include the tab bar and mini-player in their bottom safe area.
   @Entry var jamArtworkBottomInset: CGFloat? = nil
 
@@ -39,7 +40,11 @@ private final class JamDecodedCovers: @unchecked Sendable {
 actor JamArtworkLoader {
   static let shared = JamArtworkLoader()
   private nonisolated let memory = JamDecodedCovers()
-  private var inFlight: [String: Task<UIImage?, Never>] = [:]
+  private struct Load {
+    let task: Task<UIImage?, Never>
+    var readers: Set<UUID>
+  }
+  private var inFlight: [String: Load] = [:]
 
   nonisolated static func key(origin: URL, artworkId: String, size: Int) -> String {
     "\(origin.absoluteString):\(artworkId):\(size)"
@@ -50,18 +55,36 @@ actor JamArtworkLoader {
   }
 
   func image(artworkId: String, size: Int, api: JamAPI) async -> UIImage? {
+    guard !Task.isCancelled else { return nil }
     let key = Self.key(origin: api.invitation.origin, artworkId: artworkId, size: size)
     if let hit = memory.image(for: key) { return hit }
-    if let existing = inFlight[key] { return await existing.value }
-    let memory = self.memory
-    let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
-      guard let data = try? await api.artwork(artworkId, size: size) else { return nil }
-      return Self.decode(data, maxPixels: size, key: key, into: memory)
+    let reader = UUID()
+    let task: Task<UIImage?, Never>
+    if let existing = inFlight[key]?.task {
+      task = existing
+      inFlight[key]?.readers.insert(reader)
+    } else {
+      let memory = self.memory
+      task = Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled, let data = try? await api.artwork(artworkId, size: size),
+              !Task.isCancelled else { return nil }
+        return Self.decode(data, maxPixels: size, key: key, into: memory)
+      }
+      inFlight[key] = Load(task: task, readers: [reader])
     }
-    inFlight[key] = task
-    let decoded = await task.value
-    inFlight[key] = nil
-    return decoded
+    defer { release(reader, for: key) }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      Task { await self.release(reader, for: key) }
+    }
+  }
+
+  /// A fling can cancel a prefetch while a visible row or the player still
+  /// needs the same image. Only the last reader can stop the HTTP request.
+  private func release(_ reader: UUID, for key: String) {
+    guard inFlight[key]?.readers.remove(reader) != nil, inFlight[key]?.readers.isEmpty == true else { return }
+    inFlight.removeValue(forKey: key)?.task.cancel()
   }
 
   private nonisolated static func decode(_ data: Data, maxPixels: Int, key: String, into memory: JamDecodedCovers) -> UIImage? {
@@ -83,11 +106,7 @@ extension Color {
     self.init(red: rgb.red, green: rgb.green, blue: rgb.blue)
   }
 
-  static let jamAccent = Color(uiColor: UIColor { appearance in
-    appearance.userInterfaceStyle == .dark
-      ? UIColor(red: 139/255, green: 116/255, blue: 242/255, alpha: 1)
-      : UIColor(red: 91/255, green: 67/255, blue: 158/255, alpha: 1)
-  })
+  static let jamAccent = jamColor(light: 0x5B439E, dark: 0x8B74F2, high: (0x46308A, 0xA291FF))
 }
 
 /// The full app's image pipeline knows the signed-in account. The guest uses only
@@ -106,7 +125,7 @@ struct JamCover: View {
       artwork.map { JamArtworkLoader.key(origin: api.invitation.origin, artworkId: $0.id, size: size) }
     }
     let image = key.flatMap { key in
-      JamArtworkLoader.shared.memoryImage(for: key) ?? (loaded?.0 == key ? loaded?.1 : nil)
+      loaded?.0 == key ? loaded?.1 : JamArtworkLoader.shared.memoryImage(for: key)
     }
     let placeholder = Color.jamMuted.opacity(0.11)
     (artwork?.color.flatMap(RGB.init(hex:)).map(Color.init) ?? placeholder)
@@ -123,8 +142,14 @@ struct JamCover: View {
       .clipShape(RoundedRectangle(cornerRadius: artist ? 600 : radius, style: .continuous))
       .accessibilityHidden(true)
       .task(id: key) {
-        guard let api, let artwork, let key else { return }
-        if JamArtworkLoader.shared.memoryImage(for: key) != nil { return }
+        guard let api, let artwork, let key, loaded?.0 != key else { return }
+        // Another view can finish a request between layout and this task.
+        // Retain the full rendition while visible, even if scrolling evicts
+        // its cache entry. Otherwise the player can get stuck on a thumbnail.
+        if let image = image ?? JamArtworkLoader.shared.memoryImage(for: key) {
+          loaded = (key, image)
+          return
+        }
         guard let decoded = await JamArtworkLoader.shared.image(artworkId: artwork.id, size: size, api: api),
               !Task.isCancelled else { return }
         withAnimation(.easeInOut(duration: 0.25)) { loaded = (key, decoded) }
@@ -134,11 +159,12 @@ struct JamCover: View {
 
 extension Color {
   static let jamText = jamColor(light: 0x211B2D, dark: 0xF5F2FF)
-  static let jamMuted = jamColor(light: 0x625A70, dark: 0xA9A2B4)
+  static let jamMuted = jamColor(light: 0x625A70, dark: 0xA9A2B4, high: (0x433C4F, 0xD2CCDC))
 
-  private static func jamColor(light: Int, dark: Int) -> Color {
+  private static func jamColor(light: Int, dark: Int, high: (light: Int, dark: Int)? = nil) -> Color {
     Color(uiColor: UIColor { appearance in
-      let hex = appearance.userInterfaceStyle == .dark ? dark : light
+      let contrast = appearance.accessibilityContrast == .high ? high : nil
+      let hex = appearance.userInterfaceStyle == .dark ? (contrast?.dark ?? dark) : (contrast?.light ?? light)
       return UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                      blue: CGFloat(hex & 255) / 255, alpha: 1)
     })
@@ -149,28 +175,44 @@ extension Color {
 /// Decode once per cover. Clock ticks and volume changes do no image work.
 struct JamBackdrop: View {
   let artwork: Artwork?
+  var onEdge: ((Color) -> Void)?
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var image: CGImage?
+  @State private var picture: Picture?
+
+  // ThumbHashes are safe, tiny local images. Keep them across pushes and
+  // player transitions, separate from the large decoded covers.
+  private final class Picture: Sendable {
+    let image: CGImage
+    let top: RGB
+    init(_ image: CGImage, top: RGB) { self.image = image; self.top = top }
+  }
+
+  private static let cache: NSCache<NSString, Picture> = {
+    let cache = NSCache<NSString, Picture>()
+    cache.countLimit = 64
+    return cache
+  }()
 
   private struct Key: Hashable {
     let hash: String?
     let dark: Bool
+    let color: String?
   }
 
   var body: some View {
     let appearance: BackdropAppearance = scheme == .dark ? .dark : .light
     let color = artwork?.color.flatMap(RGB.init(hex:)) ?? RGB(0x3f, 0x48, 0x54)
     let flat = Color(backdropPixel(color, appearance, vibrant: false))
-    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark)
+    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark, color: artwork?.color)
     flat
       .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: color)
       .overlay {
-        if let image, !reduceTransparency {
-          Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill()
-            .id(key).transition(.opacity)
+        if let picture, !reduceTransparency {
+          Image(decorative: picture.image, scale: 1).resizable().interpolation(.high).scaledToFill()
+            .id(ObjectIdentifier(picture)).transition(.opacity)
         }
       }
       .clipped()
@@ -183,28 +225,35 @@ struct JamBackdrop: View {
       .allowsHitTesting(false)
       .accessibilityHidden(true)
       .task(id: key) {
-        let next: CGImage?
-        if let hash = key.hash {
-          next = await Task.detached(priority: .userInitiated) {
-            Self.decode(hash, appearance)
-          }.value
-        } else {
-          next = nil
+        guard let hash = key.hash else {
+          picture = nil
+          onEdge?(flat)
+          return
         }
+        let id = (key.dark ? "d" + hash : "l" + hash) as NSString
+        if let hit = Self.cache.object(forKey: id) {
+          picture = hit
+          onEdge?(Color(hit.top))
+          return
+        }
+        let next = await Task.detached(priority: .userInitiated) { Self.decode(hash, appearance) }.value
+        if let next { Self.cache.setObject(next, forKey: id) }
         guard !Task.isCancelled else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { image = next }
+        onEdge?(next.map { Color($0.top) } ?? flat)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { picture = next }
       }
   }
 
-  private nonisolated static func decode(_ hash: String, _ appearance: BackdropAppearance) -> CGImage? {
+  private nonisolated static func decode(_ hash: String, _ appearance: BackdropAppearance) -> Picture? {
     guard var pixels = ThumbHash.decode(base64: hash) else { return nil }
     backdropPixels(&pixels, appearance, vibrant: false)
     guard let data = CGDataProvider(data: Data(pixels.pixels) as CFData),
           let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-    return CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32,
+    guard let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32,
                    bytesPerRow: pixels.width * 4, space: space,
                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                   provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                   provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+    return Picture(image, top: Backdrop(image: pixels, rows: 2, columns: 2).top)
   }
 }
 

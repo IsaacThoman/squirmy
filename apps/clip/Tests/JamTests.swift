@@ -110,6 +110,14 @@ struct InvocationTests {
     #expect(configuration.urlCredentialStorage == nil)
     #expect(configuration.urlCache == nil)
     #expect(configuration.timeoutIntervalForRequest > 15)
+
+    let covers = JamAPI.artworkConfiguration()
+    #expect(!covers.httpShouldSetCookies)
+    #expect(covers.httpCookieStorage == nil)
+    #expect(covers.urlCredentialStorage == nil)
+    #expect(covers.urlCache !== URLCache.shared)
+    #expect(covers.urlCache?.diskCapacity == 0)
+    #expect(covers.urlCache?.memoryCapacity == 4 * 1024 * 1024)
   }
 }
 
@@ -216,7 +224,7 @@ struct CatalogTests {
       if case .track(_, let detail) = item { return detail }
       return nil
     }
-    #expect(rows == ["matched words", "Artist · Composer"])
+    #expect(rows == ["matched words", "Composer · Artist"])
     #expect(!results.hasMore)
   }
 

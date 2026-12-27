@@ -25,6 +25,7 @@ export { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, mixOwnedB
 export { listMixes, makeMixes, mixSummaries, savedMixCollectionRows, savedMixTrackRefs, saveMixes, storedMixDetails, userMixExists } from './mixes.js'
 export { discoverMixes, openPresetMix, prunePresetMixes, searchMixesForQuery, type ArtistSearchCandidate, type MixSearchResult } from './preset-mixes.js'
 export { isRequester } from './ranking.js'
+export { guestSimilarMix } from './similar-mixes.js'
 export { similarArtists } from './similar.js'
 
 /**

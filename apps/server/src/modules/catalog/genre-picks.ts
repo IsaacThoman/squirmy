@@ -90,7 +90,7 @@ export const genreSeedsQuery = (userId: string, genre: string) => sql`
  * Candidate albums of the genre for the user, best first, with the lead artist of each.
  * `seeds` and `similar` carry weights from 0 to 1. Exported for EXPLAIN in tests.
  */
-export function genreCandidatesQuery(userId: string, genre: string, seeds: readonly Seed[], similar: readonly Seed[], day: string) {
+export function genreCandidatesQuery(userId: string, genre: string, seeds: readonly Seed[], similar: readonly Seed[], day: string, personal = true) {
   const ids = (list: readonly Seed[]) => uuidArray(list.map((one) => one.id))
   const weights = (list: readonly Seed[]) => sql`${`{${list.map((one) => one.weight).join(',')}}`}::float8[]`
   return sql`
@@ -102,11 +102,11 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
       select k.match_key from albums k where k.id in (${libraryAlbumIds(userId)})
       union
       select k.match_key from plays mine join albums k on k.id = mine.album_id
-      where mine.user_id = ${userId} and ${tastePlay('mine')}
+      where ${personal} and mine.user_id = ${userId} and ${tastePlay('mine')}
     ),
     heard as (
       select distinct ${playArtist('r')} as id from plays mine join recordings r on r.id = mine.recording_id
-      where mine.user_id = ${userId} and ${tastePlay('mine')}
+      where ${personal} and mine.user_id = ${userId} and ${tastePlay('mine')}
     ),
     others as (
       select p.album_id, count(*)::float8 as plays from plays p
@@ -187,15 +187,17 @@ async function similarToSeeds(seeds: readonly Seed[]): Promise<Seed[]> {
 }
 
 /** The genre's recommended albums for the user; see the file comment. */
-export async function genreRecommendations(userId: string, genre: string): Promise<GenreRecommendations> {
+export async function genreRecommendations(userId: string, genre: string, { personal = true } = {}): Promise<GenreRecommendations> {
+  // Guests can discover playable albums outside the shared library. Never seed
+  // their picks from the host's private plays or infer which albums they heard.
   const [rows, requester] = await Promise.all([
-    db.execute<{ id: string; weight: number }>(genreSeedsQuery(userId, genre)),
+    personal ? db.execute<{ id: string; weight: number }>(genreSeedsQuery(userId, genre)) : [],
     isRequester(userId),
   ])
   const heaviest = rows[0]?.weight ?? 1
   const seeds = rows.map((row) => ({ id: row.id, weight: row.weight / heaviest }))
-  const similar = await similarToSeeds(seeds)
-  const candidates = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(userId, genre, seeds, similar, today()))
+  const similar = seeds.length ? await similarToSeeds(seeds) : []
+  const candidates = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(userId, genre, seeds, similar, today(), personal))
   const summaries = new Map((await albumSummaries(candidates.map((one) => one.id))).map((album) => [album.id, album]))
   const plays = (album: AlbumSummary | undefined): album is AlbumSummary =>
     album !== undefined && (album.availability === 'full' || album.availability === 'partial' || (album.availability === 'on_demand' && requester))

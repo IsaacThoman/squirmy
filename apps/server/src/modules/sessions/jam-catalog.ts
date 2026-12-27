@@ -1,13 +1,14 @@
-import { albumPresentation, isPlayable, type Viewer } from '@squirmy/client-core'
+import { albumFormat, albumPresentation, isPlayable, type Viewer } from '@squirmy/client-core'
+import { parseUserSettings } from '@squirmy/contracts'
 import type {
-  AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, JamLikes, SearchResults, TrackSummary,
+  AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, JamAlbumDetail, JamLikes, SearchResults, TrackSummary,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { AppError } from '../../lib/errors.js'
 import { membership } from '../catalog/availability.js'
-import { blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
+import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { uuidArray } from '../catalog/sql.js'
 
 /** A single query for visible hearts. Never return the rest of a user's likes. */
@@ -86,12 +87,13 @@ export async function guestPresentation(hostId: string) {
     }
   }
 
-  async function albumPage(page: AlbumDetail): Promise<AlbumDetail> {
+  async function albumPage(page: AlbumDetail): Promise<JamAlbumDetail> {
     const [track, card] = await Promise.all([
       tracks(page.discs.flatMap(disc => disc.tracks)), cards([...page.versions, ...page.moreBy?.albums ?? []]),
     ])
     return {
       ...album(page), wanted: false, versionId: null, ownedVersions: [],
+      formatLabel: albumFormat(page, { audioFormats: parseUserSettings(host.settings).audioFormats })?.label,
       canAcquireFormats: false, dolbyAtmosAvailable: false,
       discs: page.discs.map(disc => ({ ...disc, tracks: disc.tracks.map(track) })),
       versions: page.versions.map(card.album),
@@ -111,5 +113,16 @@ export async function guestPresentation(hostId: string) {
     }
   }
 
-  return { allowsExplicit, cards, tracks, results, albumPage, artistPage }
+  // A compilation may open with a song by someone other than the album artist.
+  // Check its resolved credits too. Individual recordings go through tracks().
+  async function allowsSeed({ type, id }: { type: 'track' | 'artist' | 'album'; id: string }) {
+    if (!artists.length || type === 'track') return true
+    if (type === 'artist') return !artists.includes(id)
+    const [album] = await db.execute<{ blocked: boolean }>(sql`
+      select ${albumByBlockedArtist(sql`a.id`, sql`a.primary_artist_id`, hostId)} as blocked
+      from albums a where a.id = ${id}`)
+    return album?.blocked === false
+  }
+
+  return { allowsExplicit, cards, tracks, results, albumPage, artistPage, allowsSeed }
 }

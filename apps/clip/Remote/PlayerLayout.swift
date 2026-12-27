@@ -95,7 +95,25 @@ func jamTitleAndCredit(_ title: String, _ credit: String) -> (title: String, cre
   return (String(match.1), combined)
 }
 
+/// As in client-core's addedByName, attribute any shared entry to another
+/// participant only while they are still in the room.
+func jamQueueLabels(_ members: [JamGuest], excluding participant: String?) -> [String: String] {
+  var labels: [String: String] = [:]
+  for member in members where member.userId != participant {
+    labels[member.userId] = "Added by \(member.name)"
+  }
+  return labels
+}
+
 extension JamSnapshot {
+  func heading(_ list: UpcomingList) -> String {
+    switch list {
+    case .manual: "Next in queue"
+    case .queue: state.context?.title.map { "Next from: \($0)" } ?? "Next up"
+    case .autoplayQueue: "Autoplay"
+    }
+  }
+
   /// Use the same output symbols as mobile/src/player/session.ts.
   var outputSymbol: String {
     switch deviceKind {

@@ -58,7 +58,8 @@ import { seedSound, similarity, transitionCost, type SeedSound } from './sonic.j
 import { similarArtists } from './similar.js'
 
 export type SuggestRequest = {
-  userId: string
+  /** Null ranks the shared catalog alone, without a listener's taste, external lookups or acquisition. */
+  userId: string | null
   /** Recordings the suggestions should resemble, most recent last. Never suggested themselves. */
   seeds: readonly string[]
   exclude: readonly string[]
@@ -246,7 +247,7 @@ function withLead<T extends { artistIds: string[]; primaryArtistId: string | nul
  * Recordings by an artist that `artistIs` accepts: credited, or led without being
  * credited. `artistIs` gets the artist id column to test.
  */
-function byArtist(artistIs: (column: SQL) => SQL): SQL {
+export function byArtist(artistIs: (column: SQL) => SQL): SQL {
   return sql`(select ra.recording_id as id from recording_artists ra where ${artistIs(sql`ra.artist_id`)}
     union select led.id from recordings led where ${artistIs(sql`led.primary_artist_id`)} and led.merged_into_id is null)`
 }
@@ -380,7 +381,7 @@ function profileOf(seeds: Seed[], similar: Map<string, number>, radio: Map<strin
  * picks owned tracks; otherwise unowned tracks from the artist, similar, radio and liked
  * pools.
  */
-async function gather(userId: string, profile: Profile, owned: boolean, salt: number): Promise<Map<string, number>> {
+async function gather(userId: string | null, profile: Profile, owned: boolean, salt: number): Promise<Map<string, number>> {
   // A salted hash orders rows randomly but repeatably for one salt.
   const shuffle = (column: string) => sql.raw(`uuid_hash_extended(${column}, ${salt})`)
   // A scalar subquery with a limit is probed per row through the index; an `exists` here
@@ -495,7 +496,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
 /** Features of the candidates that can be suggested: not merged away, owned (or not, per `owned`). */
 type Features = Omit<Candidate, 'owned' | 'related' | 'coListened' | 'sonic' | 'score'>
 
-async function features(userId: string, ids: readonly string[], owned: boolean, discover: boolean): Promise<Features[]> {
+async function features(userId: string | null, ids: readonly string[], owned: boolean, discover: boolean): Promise<Features[]> {
   if (ids.length === 0) return []
   const rows = await db.execute<Features>(sql`
     select r.id, r.primary_artist_id as "primaryArtistId", al.id as "albumId", al.year,
@@ -691,13 +692,16 @@ function bestOf<T>(candidates: T[], allowed: (candidate: T) => boolean, value: (
 export async function suggest(request: SuggestRequest, options: SuggestOptions = {}): Promise<QueueSeed[]> {
   const random = options.random ?? Math.random
   if (request.limit <= 0) return []
-  const [seeds, requester, allowsExplicit] = await Promise.all([describe(request.seeds), isRequester(request.userId), explicitAllowed(request.userId)])
+  const [seeds, requester, allowsExplicit] = await Promise.all([
+    describe(request.seeds), request.userId === null ? false : isRequester(request.userId), explicitAllowed(request.userId),
+  ])
   const timeoutMs = options.similarTimeoutMs ?? SIMILAR_TIMEOUT_MS
   const started = Date.now()
   // Deezer's radio first: it writes rows for the artists it names, so the similar artists
   // looked up next map to them instead of being left out for not being in the catalog.
-  const radio = seeds.length ? await radioOf(seeds, timeoutMs) : new Map<string, number>()
-  const similar = seeds.length ? await similarTo(seeds, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started))) : new Map<string, number>()
+  const enrich = request.userId !== null && seeds.length > 0
+  const radio = enrich ? await radioOf(seeds, timeoutMs) : new Map<string, number>()
+  const similar = enrich ? await similarTo(seeds, Math.max(MIN_SIMILAR_WAIT_MS, timeoutMs - (Date.now() - started))) : new Map<string, number>()
   const banned = new Set([...request.seeds, ...request.exclude])
   const sonicMode = request.mode === 'sonic'
   const discover = request.discover === true
@@ -739,7 +743,7 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   const candidates = found.flat()
   const [points, blocked] = await Promise.all([
     sonicPoints([...seeds.map((seed) => seed.id), ...candidates.map((candidate) => candidate.id)]),
-    blockedRecordingsFor(request.userId, candidates.map((candidate) => candidate.id)),
+    request.userId === null ? new Set<string>() : blockedRecordingsFor(request.userId, candidates.map((candidate) => candidate.id)),
   ])
   profile.points = points
   const sonic = candidates.map((candidate) => similarity(sound, candidate.id))

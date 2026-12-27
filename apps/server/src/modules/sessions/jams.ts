@@ -1,6 +1,6 @@
-import { PREVIOUS_DISPLAY_LIMIT } from '@squirmy/client-core'
+import { PREVIOUS_DISPLAY_LIMIT, streamFormat } from '@squirmy/client-core'
 import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, QueueEntry } from '@squirmy/contracts'
-import { JamRequest } from '@squirmy/contracts'
+import { JamListContext, JamRequest } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
@@ -104,19 +104,24 @@ function snapshot({ room, applied }: Guest, serverTime: number, heldQueue?: numb
     return addedBy && room.guests.has(addedBy) ? { ...rest, addedBy } : rest
   }
   const device = activeDeviceId ? connectedDevice(userId, activeDeviceId) : null
+  const report = signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal : null
   const { history, playedInCycle } = behind(room)
   return {
     version, queueVersion, serverTime, members, hostName: members[0]!.name,
     allowLibraryEdits: session.jam!.allowLibraryEdits === true, libraryVersion: room.libraryVersion,
+    supportsLibraryFilters: true, supportsSimilarSongs: true,
     deviceName: device?.canPlay ? device.name : null,
     deviceKind: device?.canPlay ? device.kind : null,
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
-    timing: signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal.timing : undefined,
+    timing: report?.timing,
+    streamFormat: report && report.trackId === current?.trackId ? streamFormat(report) ?? undefined : undefined,
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
     appliedCommandId: applied,
     state: {
       current: current && entry(current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
-      context: context?.type === 'album' || context?.type === 'artist' ? context : null,
+      // Never forward arbitrary list names or playlist, search and saved mix IDs.
+      context: context?.type === 'album' || context?.type === 'artist' ? context
+        : context?.type === 'other' ? JamListContext.safeParse(context).data ?? null : null,
     },
     ...(heldQueue === queueVersion ? {} : { queue: {
       manual: session.manual.map(entry), queue: session.queue.map(entry), autoplayQueue: session.autoplayQueue.map(entry),

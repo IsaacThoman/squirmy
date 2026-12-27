@@ -26,18 +26,18 @@ import { and, eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
-import { newId } from '../../lib/ids.js'
+import { newId, newPublicId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
-import { canonicalRelease } from '../catalog/availability.js'
+import { canonicalRelease, recordingHeld } from '../catalog/availability.js'
 import { albumByBlockedArtist, blockedRecordingsFor, isArtistBlockedFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { analyzeSoon, sonicPoints } from '../sonic/index.js'
-import { addGenre, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, type MixTrack, type SimilarMixRow, type Topic } from './mix-shared.js'
-import { isRequester, playable, suggest } from './ranking.js'
+import { addGenre, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, summaries, type MixTrack, type SimilarMixRow, type Topic } from './mix-shared.js'
+import { byArtist, isRequester, playable, suggest } from './ranking.js'
 import { seedSound } from './sonic.js'
 
 /** Suggestions asked for: enough that theme filtering, dedup and 70/30 balancing still fill a mix. */
@@ -78,6 +78,12 @@ const dayOf = (at: Date) => at.toISOString().slice(0, 10)
 const tableOf = (type: SeedKey['type']) => (type === 'track' ? 'recordings' : type === 'album' ? 'albums' : 'artists')
 
 const notPlayable = () => new AppError(409, 'not_playable', 'Nothing here can be played')
+
+async function resolveSeed(type: SeedKey['type'], seedId: string): Promise<SeedKey> {
+  const id = await resolveOne(tableOf(type), seedId)
+  if (!id) throw notFound(type === 'track' ? 'No such track' : type === 'album' ? 'No such album' : 'No such artist')
+  return { type, id }
+}
 
 /** The albums' and artists' genres, as a theme for `onTopic`. */
 async function themeOf(albumIds: string[], artistIds: string[]): Promise<Map<string, number>> {
@@ -165,18 +171,17 @@ async function albumSeed(userId: string, albumId: string): Promise<Seed> {
  * start. The opener stays first; other songs by the artist remain eligible under radio's
  * variety rules.
  */
-async function artistSeed(userId: string, artistId: string): Promise<Seed> {
+async function artistSeed(userId: string, artistId: string, guest: boolean): Promise<Seed> {
   const [[artist], listed, requester, allowsExplicit] = await Promise.all([
     db.execute<{ blocked: boolean }>(sql`
       select exists (
         select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id
       ) as blocked from artists a where a.id = ${artistId}`),
     db.execute<{ id: string }>(sql`
-      select r.id from recordings r
+      select r.id from ${byArtist((column) => sql`${column} = ${artistId}`)} credit
+      join recordings r on r.id = credit.id
       where r.merged_into_id is null
-        and (r.primary_artist_id = ${artistId} or exists (
-          select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = ${artistId}
-        ))
+        ${guest ? sql`and ${recordingHeld('r.id')}` : sql``}
       order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = r.id and ${tastePlay('p')}) desc,
         r.popularity desc nulls last, r.id
       limit ${ARTIST_CANDIDATES}`),
@@ -201,10 +206,10 @@ async function artistSeed(userId: string, artistId: string): Promise<Seed> {
   }
 }
 
-const seedOf = (userId: string, key: SeedKey) =>
+const seedOf = (userId: string, key: SeedKey, guest = false) =>
   key.type === 'track' ? trackSeed(userId, key.id)
     : key.type === 'album' ? albumSeed(userId, key.id)
-      : artistSeed(userId, key.id)
+      : artistSeed(userId, key.id, guest)
 
 /** The artists with the most songs in the list (by each song's lead), the seed's lead first. */
 function leadingArtists(tracks: readonly TrackSummary[], lead: string | undefined): string[] {
@@ -352,14 +357,15 @@ export function balanceMix(
 }
 
 /** Today's list for the seed: the opener, then discovery-balanced suggestions on its theme, in an order that flows. */
-async function makeList(userId: string, key: SeedKey, seed: Seed, day: string): Promise<{ artistIds: string[]; tracks: MixTrack[] }> {
+async function makeList(userId: string, key: SeedKey, seed: Seed, day: string, guestId?: string): Promise<TrackSummary[]> {
+  const guest = guestId !== undefined
   // Unanalysed seeds are measured ahead of the backlog, for the next time; this mix does without.
-  await analyzeSoon(seed.seeds).catch(() => {})
+  if (!guest) await analyzeSoon(seed.seeds).catch(() => {})
   const sonicMode = key.type !== 'artist'
   const [suggested, requester, allowsExplicit] = await Promise.all([
     suggest(
       {
-        userId,
+        userId: guest ? null : userId,
         seeds: seed.seeds,
         exclude: seed.exclude,
         limit: SUGGESTIONS,
@@ -367,10 +373,10 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string): 
         discover: true,
         instantFirst: false,
       },
-      { random: seededRandom(`${userId}:${key.type}:${key.id}:${day}`) },
+      { random: seededRandom(`${guestId ?? userId}:${key.type}:${key.id}:${day}`) },
     ),
-    isRequester(userId),
-    explicitAllowed(userId),
+    guest ? false : isRequester(userId),
+    guest ? true : explicitAllowed(userId),
   ])
   const excluded = new Set([seed.opener.id, ...seed.exclude])
   // A mix made for this seed lists no song the user would only see skipped.
@@ -380,7 +386,7 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string): 
   const topic: Topic = { artists: seedArtists, theme: seed.theme }
   const [onTopicList, playedRows] = await Promise.all([
     onTopic(ranked, topic, await seedSound(seed.seeds, excluded, sonicMode)),
-    ranked.length > 0
+    !guest && ranked.length > 0
       ? db.execute<{ id: string }>(sql`
           select distinct p.recording_id as id from plays p
           where p.user_id = ${userId} and not p.skipped and p.recording_id = any(${uuidArray(ranked.map((track) => track.id))})`)
@@ -394,11 +400,11 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string): 
   })
   const playedIds = new Set(playedRows.map((row) => row.id))
   const { tracks: balanced, anchors } = balanceMix(seed.opener, fresh, seedArtists, playedIds, MIX_LENGTH)
-  const tracks = smoothOrder(balanced, anchors, await sonicPoints(balanced.map((track) => track.id)))
-  return {
-    artistIds: leadingArtists(tracks, seed.artistIds[0]),
-    tracks: tracks.map((track) => ({ id: track.id, albumId: track.album?.id ?? null, durationMs: track.durationMs })),
-  }
+  return smoothOrder(balanced, anchors, await sonicPoints(balanced.map((track) => track.id)))
+}
+
+function trackRefs(tracks: TrackSummary[]): MixTrack[] {
+  return tracks.map((track) => ({ id: track.id, albumId: track.album?.id ?? null, durationMs: track.durationMs }))
 }
 
 /** Makes being made, by user and seed: a second open waits for the first rather than making the mix twice. */
@@ -413,7 +419,9 @@ function remake(userId: string, key: SeedKey, seed: Seed, day: string): Promise<
   const pending = making.get(name)
   if (pending) return pending
   const made = (async () => {
-    const { artistIds, tracks } = await makeList(userId, key, seed, day)
+    const ordered = await makeList(userId, key, seed, day)
+    const artistIds = leadingArtists(ordered, seed.artistIds[0])
+    const tracks = trackRefs(ordered)
     const [row] = await db.insert(similarMixes).values({ id: newId(), userId, seedType: key.type, seedId: key.id, artistIds, tracks })
       .onConflictDoUpdate({
         target: [similarMixes.userId, similarMixes.seedType, similarMixes.seedId],
@@ -459,18 +467,43 @@ async function assertCachedSeedPlayable(userId: string, key: SeedKey, stored: Si
 }
 
 /**
+ * A listening guest's read-only mix. The participant id only seeds the daily shuffle.
+ * Use the fresh mix id as an empty account scope for catalog reads, so even a participant
+ * id matching a user cannot personalize the result. Sessions applies the host's filters
+ * before the artist line, cover art and totals are drawn from the remaining songs.
+ */
+export async function guestSimilarMix(
+  guestId: string,
+  type: SeedKey['type'],
+  seedId: string,
+  present?: (tracks: TrackSummary[], resolved: SeedKey) => Promise<TrackSummary[]>,
+): Promise<MixDetail> {
+  const key = await resolveSeed(type, seedId)
+  const id = newPublicId()
+  const seed = await seedOf(id, key, true)
+  const now = new Date()
+  const ordered = await makeList(id, key, seed, dayOf(now), guestId)
+  const tracks = present ? await present(ordered, key) : ordered
+  if (tracks.length === 0) throw notPlayable()
+  const lead = seed.artistIds[0]
+  const artistIds = leadingArtists(tracks, tracks.some((track) => track.artists.some((artist) => artist.id === lead)) ? lead : undefined)
+  const [summary] = await summaries(id, [{
+    id, userId: id, seedType: type, seedId: key.id, artistIds, tracks: trackRefs(tracks), generatedAt: now, openedAt: now,
+  }])
+  return { ...summary!, tracks }
+}
+
+/**
  * The user's Similar songs mix of a song, album or artist (`GET /mixes/track/:id`,
  * `/mixes/album/:id`, `/mixes/artist/:id`): today's when there is one, else made now. 404
  * for an unknown seed, 409 `not_playable` for one the user cannot start.
  */
 export async function openSimilarMix(userId: string, type: SeedKey['type'], seedId: string): Promise<MixDetail> {
-  const id = await resolveOne(tableOf(type), seedId)
-  if (!id) throw notFound(type === 'track' ? 'No such track' : type === 'album' ? 'No such album' : 'No such artist')
-  const key = { type, id }
+  const key = await resolveSeed(type, seedId)
   const day = today()
   const [stored] = await db.update(similarMixes).set({ openedAt: sql`now()` })
     .where(and(
-      eq(similarMixes.userId, userId), eq(similarMixes.seedType, type), eq(similarMixes.seedId, id),
+      eq(similarMixes.userId, userId), eq(similarMixes.seedType, type), eq(similarMixes.seedId, key.id),
       sql`${similarMixes.generatedAt} >= ${`${day}T00:00:00Z`}::timestamptz`,
     ))
     .returning()

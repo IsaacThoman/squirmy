@@ -5,9 +5,10 @@ import path from 'node:path'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
-  AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, JamCommandResponse, JamJoined, JamLibraryItemPage, JamLikes, JamLink,
-  JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, LIKED_SONGS_ID, Ok,
-  SearchResponse, TrackPage, TrackSummariesResponse, TrackSummary,
+  AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, GenreRecommendations, JamAlbumDetail, JamCommandResponse, JamJoined,
+  JamHomeShelves, JamLibraryItemPage, JamLikes, JamLink, JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot,
+  JamTrackDetails, LIKED_SONGS_ID, Ok,
+  SearchResponse, SearchResults, TrackPage, TrackSummariesResponse, TrackSummary,
   type CommandAck, type PlaybackDescriptor, type QueueEntry, type SessionCommand,
 } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
@@ -17,15 +18,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { blockedTracks, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
+import { albumArtists, albums, blockedArtists, blockedTracks, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
 import { hashToken } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
 import { startRealtime } from '../../realtime/index.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
+import { createAsset, createPlay } from '../../test/catalog.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { useTestDatabase } from '../../test/database.js'
-import { createAlbum, createUser } from '../../test/factories.js'
+import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import { createSession } from '../auth/service.js'
 import { createPlaylist, getPlaylist, setPlaylistCollaborator } from '../userdata/playlists.js'
 import { sessionsModule } from './index.js'
@@ -166,8 +168,8 @@ describe('listen together', () => {
     return shared.pathname.split('/').at(-1)!
   }
 
-  async function start() {
-    const speaker = await device(host, 'living-room')
+  async function start(speakerName?: string) {
+    const speaker = await device(host, 'living-room', speakerName)
     const started = await speaker.client.jam({ action: 'start' })
     if (!started.ok || !started.jam) throw new Error('Could not start session')
     const token = await invite()
@@ -502,6 +504,134 @@ describe('listen together', () => {
     expect(remote.catalog?.tracks.length).toBeGreaterThan(0)
   })
 
+  it('shares the playing format without disclosing file, output or account details', async () => {
+    const { token, speaker } = await start('Kitchen')
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const song = album.tracks[0]!
+    const path = '/tracks/' + song.recordingId
+    expect(body(await get(key, path), JamTrackDetails).audioSections).toBeUndefined()
+    await send(key, playAlbum())
+    await send(key, { type: 'pause' })
+    // This speaker reports the codec but no other properties. Its actual
+    // signal takes precedence, even when the server's file has more tags.
+    const record = remotes.guestFor(key).record
+    await eventually(() => expect(record.signal?.trackId).toBe(song.recordingId))
+    const original = record.signal!
+    expect((await read(key)).streamFormat?.label).toBe('FLAC')
+    record.signal = { ...original, delivery: { ...original.delivery, codec: 'aac', lossless: false, bitrate: 256000, transcoded: true } }
+    const live = await get(key)
+    expect(body(live, JamSnapshot).streamFormat).toEqual({ label: 'AAC 256kbps', accessibilityLabel: 'AAC, 256 kilobits per second' })
+    for (const value of [original.fileId!, original.deviceId, 'normalization', 'delivery', 'transcoded', 'local']) {
+      expect(live.body).not.toContain(value)
+    }
+    record.signal = { ...original, entryId: 'stale' }
+    expect((await read(key)).streamFormat).toBeUndefined()
+    record.signal = { ...original, deviceId: 'another-device' }
+    expect((await read(key)).streamFormat).toBeUndefined()
+    record.signal = original
+    const reported = body(await get(key, path), JamTrackDetails)
+    expect(reported.audioSections?.[0]?.rows.map(row => row.label)).toEqual(['Format'])
+    expect(reported.audioSections?.slice(1)).toEqual([{ title: 'Playback', rows: [{ label: 'Stream', value: 'Original file' }] }])
+    record.signal = null
+    expect((await read(key)).streamFormat).toBeUndefined()
+    const detail = await get(key, path)
+    const info = body(detail, JamTrackDetails)
+    expect(info.audioSections?.map(section => section.title)).toEqual(['File'])
+    expect(info.audioSections?.[0]?.rows.map(row => row.label)).toEqual(['Format', 'Sample rate', 'Bit depth', 'Bitrate', 'Channels'])
+    expect(info.audioSections?.[0]?.rows[0]?.value).toContain('FLAC')
+    const page = await get(key, '/albums/' + album.albumId + '?wait=0')
+    expect(body(page, JamAlbumDetail)).toMatchObject({ formatLabel: 'FLAC', ownedVersions: [], versionId: null })
+    for (const value of [song.fileId!, speaker.id, host.userId, '/stream/', '01 One.flac', 'audioFormats', 'File size', '"bytes"']) {
+      expect(detail.body + page.body).not.toContain(value)
+    }
+    await send(key, { type: 'next' })
+    expect(body(await get(key, path), JamTrackDetails).audioSections).toBeUndefined()
+  })
+
+  it('pages the artist’s shared hearts without an account-wide listening history query', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const ids = album.tracks.map(track => track.recordingId)
+    await db.insert(likes).values(ids.map((entityId, index) => ({
+      userId: index === 2 ? guest.userId : host.userId, entityId, entityType: 'recording' as const,
+      createdAt: new Date(time + index * 1000),
+    })))
+    await db.insert(ratings).values({ userId: host.userId, entityType: 'recording', entityId: ids[1]!, rating: 3 })
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: false })
+    const root = '/library/artists/' + album.artist.id
+    const first = body(await get(key, root + '/liked?limit=1'), TrackPage)
+    expect(first.items).toMatchObject([{ id: ids[1], liked: true, rating: null }])
+    expect(first.nextCursor).toBeTruthy()
+    expect(first.nextCursor).not.toContain(ids[1])
+    const end = body(await get(key, root + '/liked?limit=1&cursor=' + first.nextCursor), TrackPage)
+    expect(end.items).toMatchObject([{ id: ids[0], liked: true, rating: null }])
+    expect(end.nextCursor).toBeNull()
+    expect((await get(key, root + '/liked?cursor=wrong')).statusCode).toBe(400)
+    expect((await get(key, root + '/most-listened')).statusCode).toBe(404)
+  })
+
+  it('offers read-only Similar Songs with shared hearts and no host ratings or private mix data', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key, participantId, snapshot } = body(await join(token), JamJoined)
+    expect(snapshot.supportsSimilarSongs).toBe(true)
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: false })
+    const id = album.tracks[0]!.recordingId
+    await db.insert(likes).values({ userId: host.userId, entityType: 'recording', entityId: id })
+    await db.insert(ratings).values({ userId: host.userId, entityType: 'recording', entityId: id, rating: 2 })
+    const root = '/library/similar/'
+    for (const seed of ['track/' + id, 'album/' + album.albumId, 'artist/' + album.artist.id]) {
+      const response = await get(key, root + seed)
+      const detail = body(response, JamMixDetail)
+      expect(detail.name).toBeTruthy()
+      expect(detail.trackCount).toBeGreaterThan(0)
+      expect(detail.trackCount).toBe(detail.tracks.length)
+      expect(detail.tracks.every(track => track.rating === null && track.availability !== 'none')).toBe(true)
+      if (seed.startsWith('track/')) expect(detail.tracks[0]).toMatchObject({ id, liked: true })
+      for (const value of [host.userId, 'generatedAt', 'openedAt', 'ownerId', 'userId']) expect(response.body).not.toContain(value)
+      expect((await get(key, '/library/mixes/' + detail.id)).statusCode).toBe(404)
+    }
+    expect((await get(key, root + 'playlist/' + id)).statusCode).toBe(400)
+    expect((await get(key, root + 'track/invalid')).statusCode).toBe(400)
+    expect((await get(key, root + 'track/' + newId())).statusCode).toBe(404)
+    await db.insert(blockedTracks).values({ userId: host.userId, recordingId: id })
+    expect((await get(key, root + 'track/' + id)).statusCode).toBe(409)
+    await speaker.client.jam({ action: 'remove', userId: participantId })
+    expect((await get(key, root + 'track/' + id)).statusCode).toBe(403)
+  })
+
+  it('checks compilation credits even when the first song has a different artist', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const compilation = await createAlbum({ owned: true, tracks: [{ title: 'Opening' }] })
+    const other = await createArtist()
+    await db.insert(albumArtists).values({ albumId: compilation.albumId, artistId: other.id, creditedName: other.name, position: 2 })
+    await db.insert(blockedArtists).values({ userId: host.userId, artistId: other.id })
+    const response = await get(key, '/library/similar/album/' + compilation.albumId)
+    expect(response.statusCode).toBe(409)
+    expect(response.body).not.toContain(other.id)
+  })
+
+  it.each(['Songs', 'Similar Songs'])('keeps the %s context through Continue From and rejects arbitrary other context data', async title => {
+    const { token, speaker } = await start()
+    const { guestToken: key, snapshot } = body(await join(token), JamJoined)
+    expect(snapshot.supportsLibraryFilters).toBe(true)
+    const context = { type: 'other', title, id: title === 'Songs' ? null : 'album:' + album.albumId }
+    await send(key, { ...playAlbum(), context })
+    expect((await read(key)).state.context).toEqual(context)
+    const entry = (await read(key)).state.current!.id
+    const resume = { type: 'continueFrom', index: 0, seed: 1, tracks: playAlbum().tracks, context }
+    await send(key, resume)
+    expect((await read(key)).state).toMatchObject({ current: { id: entry }, context })
+    for (const invalid of [{ ...context, title: 'Private title' }, { ...context, id: newId() },
+      { ...context, id: 'playlist:' + newId() }, { ...context, id: 'album:private' }, { ...context, userId: host.userId }]) {
+      for (const command of [playAlbum(), resume]) {
+        expect((await post(key, '/command', { commandId: newId(), command: { ...command, context: invalid } })).statusCode).toBe(400)
+      }
+    }
+    await rawCommand(speaker, { ...playAlbum(), context: { type: 'other', id: null, title: 'Private title' } })
+    expect((await read(key)).state.context).toBeNull()
+  })
+
   it('shows the same playable clean edition as the host with the correct heart', async () => {
     const { token } = await start()
     const key = body(await join(token), JamJoined).guestToken
@@ -578,6 +708,92 @@ describe('listen together', () => {
     expect(body(await app.inject({ url: '/api/v1/library/artists', headers: account(host) }), ArtistPage).items[0]?.id).toBe(album.artist.id)
   })
 
+  it('filters Library before paging and keeps only pins that belong to a category', async () => {
+    const { token } = await start()
+    const { guestToken: key, snapshot } = body(await join(token), JamJoined)
+    expect(snapshot.supportsLibraryFilters).toBe(true)
+    const other = await createAlbum({ owned: true, title: 'Later' })
+    const list = body(await post(key, '/library/playlists', { name: 'Evening' }), JamPlaylist)
+    for (const id of [album.albumId, other.albumId]) body(await edit(key, 'PUT', `/likes/album/${id}`), Ok)
+    body(await edit(key, 'PUT', `/likes/artist/${album.artist.id}`), Ok)
+    body(await edit(key, 'PUT', `/pins/liked/${LIKED_SONGS_ID}`), Ok)
+    body(await edit(key, 'PUT', `/pins/artist/${album.artist.id}`), Ok)
+    const page = async (query: string) => body(await get(key, '/library/items?' + query), JamLibraryItemPage)
+    for (const sort of ['played', 'recent', 'title', 'artist', 'year']) {
+      const path = `kind=album&sort=${sort}&limit=1`
+      const first = await page(path)
+      expect(first.nextCursor).toBeTruthy()
+      const last = await page(path + '&cursor=' + first.nextCursor)
+      expect(last.nextCursor).toBeNull()
+      expect([...first.items, ...last.items].map(item => item.kind === 'album' && item.album.id).sort())
+        .toEqual([album.albumId, other.albumId].sort())
+      expect((await page('kind=artist&sort=' + sort)).items).toMatchObject([{ kind: 'artist', pinned: true, artist: { id: album.artist.id } }])
+      expect((await page('kind=playlist&sort=' + sort)).items).toMatchObject([
+        { kind: 'liked', pinned: true }, { kind: 'playlist', pinned: false, playlist: { id: list.id } },
+      ])
+      expect(await page('kind=mix&sort=' + sort)).toEqual({ items: [], nextCursor: null })
+    }
+    expect((await get(key, '/library/items?kind=unknown')).statusCode).toBe(400)
+    expect((await get(key, '/library/items?kind=artist&genre=Jazz')).statusCode).toBe(400)
+  })
+
+  it('finds only shared library music and genres, including when the host turns editing off', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const saved = await createAlbum({ title: 'Winter Blues', owned: true, tracks: [{ title: 'Snowdrift' }] })
+    const outside = await createAlbum({ title: 'Winter Elsewhere', owned: true, tracks: [{ title: 'Snowdrift' }] })
+    await db.update(albums).set({ genres: ['Blues', 'Soul'] }).where(eq(albums.id, saved.albumId))
+    await db.update(albums).set({ genres: ['Jazz'], artworkAssetId: (await createAsset()).id }).where(eq(albums.id, outside.albumId))
+    body(await edit(key, 'PUT', `/likes/album/${saved.albumId}`), Ok)
+    const id = saved.tracks[0]!.recordingId
+    body(await edit(key, 'PUT', `/likes/track/${id}`), Ok)
+    await db.insert(ratings).values({ userId: host.userId, entityType: 'recording', entityId: id, rating: 2 })
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: false })
+    const hits = await get(key, '/library/search?q=Snowdrift')
+    expect(hits.headers['cache-control']).toContain('no-store')
+    expect(hits.body).not.toContain(host.userId)
+    expect(hits.body).not.toContain(outside.tracks[0]!.recordingId)
+    expect(body(hits, SearchResults).tracks).toMatchObject([{ id, inLibrary: true, liked: true, rating: null }])
+    const winter = body(await get(key, '/library/search?q=Winter'), SearchResults)
+    expect(winter.albums).toMatchObject([{ id: saved.albumId, liked: true }])
+    expect(winter.playlists).toBeUndefined()
+    const match = body(await get(key, '/library/collection/search?q=Winter'), SearchResults)
+    expect(match.albums.map(item => item.id).sort()).toEqual([saved.albumId, outside.albumId].sort())
+    expect(match.playlists).toBeUndefined()
+    const songs = body(await get(key, '/library/collection/search?q=Snowdrift'), SearchResults)
+    expect(songs.tracks.find(track => track.id === id)).toMatchObject({ rating: null, liked: true })
+    expect(songs.tracks.some(track => track.id === outside.tracks[0]!.recordingId)).toBe(true)
+    const recent = body(await get(key, '/library/home'), JamHomeShelves).recent
+    expect(recent.find(item => item.id === saved.albumId)).toMatchObject({ liked: true })
+    expect(recent.some(item => item.id === outside.albumId)).toBe(true)
+    const all = '/library/collection/albums?sort=recent&limit=1'
+    const first = body(await get(key, all), AlbumPage)
+    expect(first.items).toEqual(recent.slice(0, 1))
+    expect(first.nextCursor).toBeTruthy()
+    expect(body(await get(key, all + '&cursor=' + first.nextCursor), AlbumPage).items).toEqual(recent.slice(1, 2))
+    expect((await get(key, all + '&cursor=bad')).statusCode).toBe(400)
+    expect((await get(key, '/library/search?q=Winter&scope=server')).statusCode).toBe(400)
+    const blues = body(await get(key, '/library/genres?limit=1'), GenrePage)
+    expect(blues.items).toEqual([{ name: 'Blues', albumCount: 1 }])
+    expect(blues.nextCursor).toBeTruthy()
+    expect(body(await get(key, '/library/genres?cursor=' + blues.nextCursor), GenrePage)).toEqual({
+      items: [{ name: 'Soul', albumCount: 1 }], nextCursor: null,
+    })
+    const genre = body(await get(key, '/library/items?kind=album&genre=soul'), JamLibraryItemPage)
+    expect(genre.items).toMatchObject([{ kind: 'album', album: { id: saved.albumId } }])
+    const picks = '/library/genres/recommended?genre=Jazz'
+    const beforePlay = body(await get(key, picks), GenreRecommendations)
+    await createPlay({ userId: host.userId, recordingId: outside.tracks[0]!.recordingId, albumId: outside.albumId, minutesAgo: 30 })
+    const recommendations = await get(key, picks)
+    expect(body(recommendations, GenreRecommendations)).toEqual(beforePlay)
+    expect(body(recommendations, GenreRecommendations).albums).toContainEqual(expect.objectContaining({ id: outside.albumId }))
+    expect(recommendations.body).not.toContain(host.userId)
+    expect((await get(key, '/library/genres/recommended')).statusCode).toBe(400)
+    expect((await get(key, '/library/genres?cursor=wrong')).statusCode).toBe(400)
+    await speaker.client.jam({ action: 'end' })
+    for (const path of ['/library/search?q=Winter', '/library/genres']) expect(errorCode(await get(key, path), 410)).toBe('jam_ended')
+  })
+
   it('keeps the host’s Library and all playback controls available when the host disables edits', async () => {
     const { token, speaker } = await start()
     const { guestToken: key } = body(await join(token), JamJoined)
@@ -641,6 +857,11 @@ describe('listen together', () => {
     expect((await post(key, `/library/playlists/${shared.id}/items`, { tracks })).statusCode).toBe(404)
     expect((await post(key, '/library/playlists', { name: 'Publish', isPublic: true })).statusCode).toBe(400)
     const created = body(await post(key, '/library/playlists', { name: 'Morning' }), JamPlaylist)
+    const shelves = await get(key, '/library/home')
+    expect(body(shelves, JamHomeShelves).playlists).toMatchObject([{ name: 'Morning', editable: true }])
+    for (const value of ['ownerId', 'ownerName', 'collaboratorRole', 'Private note', 'Secret', guest.userId, host.userId]) {
+      expect(shelves.body).not.toContain(value)
+    }
     expect(created.editable).toBe(true)
     const path = `/playlists/${created.id}`
     body(await post(key, '/library' + path + '/items', { tracks }), Ok)
@@ -670,6 +891,9 @@ describe('listen together', () => {
     expect((await get(key, path)).statusCode).toBe(404)
     body(await edit(key, 'PUT', `/likes/mix/${id}`), Ok)
     expect(body(await get(key, '/library/mixes'), JamMixPage).items).toMatchObject([{ id, liked: true }])
+    const shelves = await get(key, '/library/home')
+    expect(body(shelves, JamHomeShelves).mixes).toMatchObject([{ id, liked: true, description: expect.any(String) }])
+    for (const value of ['config', 'schedule', 'lastRunError', 'generatedAt', host.userId]) expect(shelves.body).not.toContain(value)
     const response = await get(key, path)
     expect(body(response, JamMixDetail).tracks).toMatchObject([{ id: track.id }])
     for (const value of ['config', 'schedule', 'lastRunError', 'generatedAt', host.userId]) expect(response.body).not.toContain(value)

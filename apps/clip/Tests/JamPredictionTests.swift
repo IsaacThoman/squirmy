@@ -5,6 +5,14 @@ import Testing
 
 @Suite("Showing a guest’s edits before the host confirms them")
 struct JamPredictionTests {
+  @Test("the active speaker’s format survives a pause and clears on an optimistic skip")
+  func formatFollowsEntry() {
+    var live = room()
+    live.streamFormat = JamStreamFormat(label: "AAC 256kbps", accessibilityLabel: "AAC, 256 kilobits per second")
+    #expect(predict(live, [.pause]).live.streamFormat == live.streamFormat)
+    #expect(predict(live, [.next]).live.streamFormat == nil)
+  }
+
   private func entry(_ id: String, _ state: QueueEntryState = .ready) -> QueueEntry {
     QueueEntry(id: id, trackId: id, durationMs: 60_000, state: state)
   }
