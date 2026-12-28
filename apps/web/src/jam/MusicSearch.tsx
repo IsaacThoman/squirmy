@@ -36,7 +36,7 @@ function Results(props: ResultsProps) {
   const [round, setRound] = useState(0)
   const [late, setLate] = useState(false)
   const [more, setMore] = useState(false)
-  const type = filter === 'all' ? undefined : filter
+  const type = filter === 'all' || filter === 'playlist' || filter === 'mix' ? undefined : filter
   const query = useQuery({
     queryKey: ['guest-search', term, filter, facets, offset, round],
     queryFn: ({ signal }) => api.search.find({ q: term, type, offset, limit: SEARCH_PAGE_SIZE, ...facets }, { signal }),
@@ -65,7 +65,7 @@ function Results(props: ResultsProps) {
           const key = searchItemKey(item)
           if (keys.has(key)) return false
           keys.add(key)
-          return item.type !== 'playlist'
+          return item.type !== 'playlist' && item.type !== 'mix'
         })
         const context: GuestContext = { type: 'search', title: term, id: null }
         return (

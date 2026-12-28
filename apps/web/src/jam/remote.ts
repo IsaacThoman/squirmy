@@ -30,17 +30,22 @@ function sessionOf(snapshot: Snapshot) {
   return { ...createInitialSession(), ...snapshot.state, ...snapshot.queue }
 }
 
-/** Apply absolute edits while waiting for the server. A skip or addition must never be
- * replayed over the snapshot it caused, which can arrive before the HTTP acknowledgment. */
+/** Apply absolute edits while waiting for the server. Skip anything already confirmed
+ * in the snapshot via `appliedCommandId` so a snapshot arriving before its HTTP reply
+ * never replays an older edit on top of newer state. */
 function preview(snapshot: Snapshot, pending: Pending[]) {
+  const applied = snapshot.appliedCommandId
+    ? pending.findLastIndex(edit => edit.commandId === snapshot.appliedCommandId)
+    : -1
+  const unapplied = applied >= 0 ? pending.slice(applied + 1) : pending
   let session = sessionOf(snapshot)
   let volume = snapshot.volume
-  for (const { command, commandId, now } of pending) {
+  for (const { command, commandId, now } of unapplied) {
     switch (command.type) {
       case 'setVolume': volume = command.value; break
       case 'setShuffle': session.shuffle = command.value; break
       case 'play': case 'pause': case 'seek': case 'setRepeat': case 'setAutoplay': case 'setRate':
-      case 'moveInQueue': case 'removeFromQueue': case 'clearQueue':
+      case 'setSleepTimer': case 'moveInQueue': case 'removeFromQueue': case 'clearQueue':
         session = reduceParsedSession(session, { command, commandId, now })
     }
   }
@@ -139,7 +144,19 @@ export class JamRemote {
     }
   }
 
+  private exit(reason: Exit) {
+    // Keep a revoked credential so reloading the same link still reports removal,
+    // while clearing expired or ended credentials to prevent reload loops.
+    if (reason !== 'removed') this.api.forget()
+    this.onExit(reason)
+  }
+
   private publish(connected = this.view.connected) {
+    // Commands execute in order on the host, so the latest applied id covers earlier ones too.
+    const applied = this.last.appliedCommandId
+      ? this.pending.findLastIndex(edit => edit.commandId === this.last.appliedCommandId)
+      : -1
+    if (applied >= 0) this.pending = this.pending.slice(applied + 1)
     this.pending = this.pending.filter(edit => {
       if (edit.version !== undefined && edit.version <= this.last.version) return false
       // A drag belongs to the song or output on which it began. Never seek a
@@ -211,7 +228,7 @@ export class JamRemote {
     } catch (error) {
       if (poll.signal.aborted) return
       const reason = exitReason(error)
-      if (reason) this.onExit(reason)
+      if (reason) this.exit(reason)
       else this.offline()
     }
   }
@@ -234,7 +251,7 @@ export class JamRemote {
       if (!signal.aborted && error instanceof ApiError) {
         // A playlist can be gone while the remote is still connected.
         const exit = error.status === 404 ? null : exitReason(error)
-        if (exit) this.onExit(exit)
+        if (exit) this.exit(exit)
         else if (error.code === 'library_read_only' && this.last.libraryVersion === version) {
           this.last = { ...this.last, allowLibraryEdits: false }
           this.publish()
@@ -298,7 +315,7 @@ export class JamRemote {
       this.wake()
     } catch (error) {
       const reason = exitReason(error)
-      if (reason) this.onExit(reason)
+      if (reason) this.exit(reason)
       else throw error
     }
   }
@@ -310,10 +327,10 @@ export class JamRemote {
     clearTimeout(this.retry)
     try {
       await this.api.leave()
-      this.onExit('left')
+      this.exit('left')
     } catch (error) {
       const reason = exitReason(error)
-      if (reason) this.onExit(reason)
+      if (reason) this.exit(reason)
       else {
         this.leaving = false
         this.wake()
@@ -364,7 +381,7 @@ export class JamRemote {
       } catch (error) {
         if (signal.aborted) return
         const reason = exitReason(error)
-        if (reason) return this.onExit(reason)
+        if (reason) return this.exit(reason)
         this.pending = this.pending.filter(item => item !== edit && item.needs !== commandId)
         this.status.show({ key: 'command', message: errorMessage(error), tone: 'error' }, STATUS_ERROR_MS)
         if (error instanceof ApiError && error.status === 0) return this.offline()
@@ -410,7 +427,7 @@ export class JamRemote {
       const playable = list.filter(track => isPlayable(track, guestViewer))
       const index = song ? playable.indexOf(song) : 0
       if (index < 0 || !playable.length) return
-      const start = playable.length > COMMAND_TRACK_LIMIT ? index : 0
+      const start = Math.min(index, Math.max(0, playable.length - COMMAND_TRACK_LIMIT))
       const tracks = playable.slice(start, start + COMMAND_TRACK_LIMIT)
       this.tracks.prime(tracks)
       this.send({

@@ -9,7 +9,7 @@ import { filterLabels } from './search-row'
 export function Filters({ value, onChange, guest, filters = Object.keys(filterLabels) as SearchFilter[] }: { guest?: boolean; filters?: readonly SearchFilter[]; value: SearchFilter; onChange: (filter: SearchFilter) => void }) {
   return (
     <div role="group" aria-label="Show" className="scrollbar-none -mx-1 -my-1 flex gap-1.5 overflow-x-auto px-1 py-1">
-      {filters.filter(filter => !guest || filter !== 'playlist').map(filter => (
+      {filters.filter(filter => !guest || (filter !== 'playlist' && filter !== 'mix')).map(filter => (
         <button
           key={filter}
           type="button"
