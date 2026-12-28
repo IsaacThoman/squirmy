@@ -23,7 +23,7 @@ import { db } from '../../database/client.js'
 import { albumArtists, albums, artists, blockedArtists, blockedTracks, customMixes, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, recordings, users } from '../../database/schema.js'
 import { hashToken } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
-import { publishChanges, startRealtime } from '../../realtime/index.js'
+import { invalidate, publishChanges, startRealtime } from '../../realtime/index.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
@@ -103,10 +103,28 @@ describe('listen together', () => {
   let album: Awaited<ReturnType<typeof createAlbum>>
   let host: Listener
   let guest: Listener
+  const fenceWaiters = new Map<string, () => void>()
+
+  async function flushRealtime(): Promise<void> {
+    const id = newId()
+    const arrived = new Promise<void>((resolve) => { fenceWaiters.set(id, resolve) })
+    await invalidate({ user: host.userId }, [['test-fence', id]])
+    await arrived
+  }
 
   beforeAll(async () => {
     app = await buildApp()
-    await sessionsModule.realtime!(await startRealtime(app))
+    const realtime = await startRealtime(app)
+    await sessionsModule.realtime!(realtime)
+    realtime.onInvalidate((_targets, keys) => {
+      for (const [root, id] of keys) {
+        if (root !== 'test-fence' || typeof id !== 'string') continue
+        const resolve = fenceWaiters.get(id)
+        if (!resolve) continue
+        fenceWaiters.delete(id)
+        resolve()
+      }
+    })
     await app.listen({ host: '127.0.0.1', port: 0 })
     url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     album = await createAlbum({ owned: true, tracks: [{ title: 'One', durationMs: 200_000 }, { title: 'Two', durationMs: 200_000 }, { title: 'Three', durationMs: 200_000 }] })
@@ -1491,6 +1509,9 @@ describe('listen together', () => {
       await trigger()
       const after = body(await waiting, JamSnapshot)
       expect(after.libraryVersion).toBeGreaterThan(before.libraryVersion!)
+      // Drain any trailing async NOTIFY deliveries from the same trigger (e.g. publishChanges + invalidate)
+      // so the next poll observes a settled libraryVersion instead of racing an in-flight bump.
+      await flushRealtime()
     }
 
     // Track block & unblock.
@@ -1535,7 +1556,7 @@ describe('listen together', () => {
       method: 'PUT', url: `/api/v1/me/ratings/track/${trackId}`, headers: account(host),
       payload: { rating: 5 },
     })).statusCode).toBe(200)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await flushRealtime()
     expect((await read(key)).libraryVersion).toBe(beforeRating.libraryVersion)
   })
 
