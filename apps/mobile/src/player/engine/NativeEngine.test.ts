@@ -400,4 +400,106 @@ describe('NativeEngine', () => {
     native.deliver();
     expect(events.at(-1)).toEqual({ type: 'status', status: { entryId: 'a', state: 'playing', positionMs: 500, rate: 1.5 } });
   });
+
+  it('reads native getStatus once per status event across all synchronous subscribers', () => {
+    const { native, engine } = setup();
+    engine.load(load);
+    native.deliver();
+
+    const reads = vi.spyOn(native, 'getStatus');
+    const seen: unknown[] = [];
+    engine.subscribe(() => { seen.push(engine.getStatus()); });
+    engine.subscribe(() => {
+      seen.push(engine.getStatus());
+      engine.holdAudioSession(true);
+      seen.push(engine.getStatus());
+    });
+    engine.subscribe(() => { seen.push(engine.isTryingToPlay()); });
+    engine.subscribe(() => { seen.push(engine.getStatus()); });
+
+    native.status = { entryId: 'a', state: 'playing', positionMs: 1200, playing: true, airPlay: false, rate: 1 };
+    native.send('status', { entryId: 'a', state: 'playing', positionMs: 1000, playing: true, airPlay: false, rate: 1 });
+    native.deliver();
+
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([
+      { entryId: 'a', state: 'playing', positionMs: 1200, airPlay: false, rate: 1 },
+      { entryId: 'a', state: 'playing', positionMs: 1200, airPlay: false, rate: 1 },
+      { entryId: 'a', state: 'playing', positionMs: 1200, airPlay: false, rate: 1 },
+      false,
+      { entryId: 'a', state: 'playing', positionMs: 1200, airPlay: false, rate: 1 },
+    ]);
+
+    // After the event finishes, reading status asks native again.
+    native.status = { ...native.status, positionMs: 1800 };
+    expect(engine.getStatus().positionMs).toBe(1800);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses the synthetic loading snapshot across load subscribers without reading native getStatus', () => {
+    const { native, engine } = setup();
+    const reads = vi.spyOn(native, 'getStatus');
+    const statuses: unknown[] = [];
+    engine.subscribe(() => {
+      statuses.push(engine.getStatus());
+      statuses.push(engine.isTryingToPlay());
+    });
+    engine.subscribe(() => { statuses.push(engine.getStatus()); });
+
+    engine.load({ ...load, startMs: 2500 });
+
+    expect(reads).not.toHaveBeenCalled();
+    expect(statuses).toEqual([
+      { entryId: 'a', state: 'loading', positionMs: 2500 },
+      true,
+      { entryId: 'a', state: 'loading', positionMs: 2500 },
+    ]);
+  });
+
+  it('reads native getStatus once across subscribers of an ended event and invalidates after commands', () => {
+    const { native, engine } = setup();
+    engine.load(load);
+    engine.preload({ entryId: 'b', url: 'https://music.test/stream/b', gain: 1 });
+    native.ready();
+    native.deliver();
+
+    const reads = vi.spyOn(native, 'getStatus');
+    const seen: string[] = [];
+    engine.subscribe(event => {
+      if (event.type !== 'ended') return;
+      seen.push(`first:${engine.getStatus().entryId}:${engine.getStatus().state}`);
+    });
+    engine.subscribe(event => {
+      if (event.type !== 'ended') return;
+      seen.push(`second:${engine.getStatus().entryId}:${engine.isTryingToPlay()}`);
+    });
+
+    native.finish();
+    native.deliver();
+    // 1 read for the ended event + 1 read for the trailing status event from finish().
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual(['first:b:playing', 'second:b:false']);
+
+    // If a subscriber mutates engine state mid-event, later subscribers read fresh status.
+    reads.mockClear();
+    const afterMutation: string[] = [];
+    engine.subscribe(event => {
+      if (event.type === 'status' && event.status.state === 'playing' && event.status.positionMs === 500) {
+        afterMutation.push(`before:${engine.getStatus().state}`);
+        engine.pause();
+      }
+    });
+    engine.subscribe(event => {
+      if (event.type === 'status' && event.status.state === 'playing' && event.status.positionMs === 500) {
+        afterMutation.push(`after:${engine.getStatus().state}`);
+      }
+    });
+    native.status = { entryId: 'b', state: 'playing', positionMs: 500, playing: true };
+    native.send('status', native.status);
+    native.deliver();
+
+    expect(afterMutation).toEqual(['before:playing', 'after:paused']);
+    // 1 initial read for status + 1 fresh read after pause() invalidated the snapshot + 1 read for pause's status event.
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
 });

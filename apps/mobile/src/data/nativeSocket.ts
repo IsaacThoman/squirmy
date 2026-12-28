@@ -23,11 +23,16 @@ export type SocketLike = {
   close(code?: number, reason?: string): void;
 };
 
-function toBase64(data: ArrayBuffer | ArrayBufferView): string {
+const BASE64_CHUNK_SIZE = 0x2000;
+
+export function toBase64(data: ArrayBuffer | ArrayBufferView): string {
   const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  let text = '';
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text);
+  if (bytes.length === 0) return '';
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK_SIZE)));
+  }
+  return btoa(chunks.join(''));
 }
 
 function fromBase64(base64: string): ArrayBuffer {
