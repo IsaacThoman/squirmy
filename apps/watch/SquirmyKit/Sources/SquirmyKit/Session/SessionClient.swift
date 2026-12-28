@@ -910,7 +910,10 @@ public final class SessionClient {
 
   private func applying(_ commands: ArraySlice<Pending>, to base: Session) -> Session {
     commands.reduce(base) { state, item in
-      reduceSession(state, SessionInput(item.command, now: item.at, commandId: item.commandId, deviceId: playDeviceId()))
+      reduceSession(
+        state,
+        SessionInput(item.command, now: item.at, commandId: item.commandId, deviceId: playDeviceId(), activeDeviceAway: isAway(state.activeDeviceId))
+      )
     }
   }
 
@@ -1011,8 +1014,13 @@ public final class SessionClient {
     if seen.count > rememberedDevices { seen.removeFirst(seen.count - rememberedDevices) }
   }
 
+  private func isAway(_ deviceId: String?) -> Bool {
+    guard connection == .online, let deviceId, deviceId != device.id else { return false }
+    return !devices.contains { $0.id == deviceId }
+  }
+
   private func away() -> AwayDevice? {
-    guard connection == .online, let id = local.activeDeviceId, id != device.id, !devices.contains(where: { $0.id == id }) else { return nil }
+    guard let id = local.activeDeviceId, isAway(id) else { return nil }
     return AwayDevice(id: id, device: seen.last { $0.id == id }?.device)
   }
 
