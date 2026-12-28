@@ -59,6 +59,12 @@ struct InvocationTests {
       "https://jam.squirmy.fm/s/127.0.0.1/\(code)",
       "https://jam.squirmy.fm/s/192.168.1.20/\(code)",
       "https://jam.squirmy.fm/s/0x7f.0.0.1/\(code)",
+      "https://jam.squirmy.fm/s/127.0.0.0x1/\(code)",
+      "https://jam.squirmy.fm/s/192.168.1.0x1/\(code)",
+      "https://jam.squirmy.fm/s/169.254.169.0xfe/\(code)",
+      "https://jam.squirmy.fm/s/0177.0.0.1/\(code)",
+      "https://jam.squirmy.fm/s/0177.0.0.0x1/\(code)",
+      "https://jam.squirmy.fm/s/127.0x1/\(code)",
       "https://jam.squirmy.fm/s/[::1]/\(code)",
       "https://jam.squirmy.fm/s/nas.local/\(code)",
       "https://jam.squirmy.fm/s/music.internal/\(code)",
@@ -75,6 +81,51 @@ struct InvocationTests {
       "https://jam.squirmy.fm/s//\(code)",
     ] {
       #expect(JamInvitation(URL(string: url), domains: bridge) == nil, "\(url)")
+    }
+
+    let punycode = try #require(JamInvitation(URL(string: "https://jam.squirmy.fm/s/music.xn--p1ai/\(code)"), domains: bridge))
+    #expect(punycode.origin.absoluteString == "https://music.xn--p1ai")
+    #expect(punycode.serverLabel == "music.xn--p1ai")
+  }
+
+  @Test("isPublicHostname rejects hex and octal IPv4 literals while allowing standard and punycode TLDs")
+  func publicHostnameValidation() {
+    for valid in [
+      "music.example.com",
+      "A.CO",
+      "sub-1.music.example.org",
+      "example.xn--p1ai",
+      "MUSIC.XN--P1AI",
+      "music.xn--fiqs8s",
+    ] {
+      #expect(JamInvitation.isPublicHostname(valid), "\(valid)")
+    }
+
+    for invalid in [
+      "",
+      "localhost",
+      "127.0.0.1",
+      "127.0.0.0x1",
+      "192.168.1.0x1",
+      "169.254.169.0xfe",
+      "0x7f.0.0.1",
+      "0x7f.0.0.0x1",
+      "0177.0.0.1",
+      "0177.0.0.0x1",
+      "127.0.0.01",
+      "127.0x1",
+      "0x7f000001",
+      "example.a",
+      "example.1a",
+      "example.a1",
+      "example.xn--",
+      "example.xn--a-b",
+      "example.com.",
+      "music.local",
+      "music.internal",
+      "music.home.arpa",
+    ] {
+      #expect(!JamInvitation.isPublicHostname(invalid), "\(invalid)")
     }
   }
 
@@ -109,12 +160,14 @@ struct InvocationTests {
     #expect(configuration.httpCookieStorage == nil)
     #expect(configuration.urlCredentialStorage == nil)
     #expect(configuration.urlCache == nil)
+    #expect(configuration.timeoutIntervalForRequest == JamAPI.longPollTimeout)
     #expect(configuration.timeoutIntervalForRequest > 15)
 
     let covers = JamAPI.artworkConfiguration()
     #expect(!covers.httpShouldSetCookies)
     #expect(covers.httpCookieStorage == nil)
     #expect(covers.urlCredentialStorage == nil)
+    #expect(covers.timeoutIntervalForRequest == JamAPI.requestTimeout)
     #expect(covers.urlCache !== URLCache.shared)
     #expect(covers.urlCache?.diskCapacity == 0)
     #expect(covers.urlCache?.memoryCapacity == 4 * 1024 * 1024)

@@ -304,6 +304,11 @@ final class JamClient: ObservableObject {
 
   var serverNow: Double { Date().timeIntervalSince1970 * 1000 + clockOffset }
 
+  nonisolated static func retryDelay(for error: Error, fallback: TimeInterval, maximum: TimeInterval = 60) -> TimeInterval {
+    guard let retryAfter = (error as? JamFailure)?.retryAfter else { return fallback }
+    return min(max(retryAfter, fallback), maximum)
+  }
+
   /// The SwiftUI scene owns this task. Waking starts with an immediate snapshot,
   /// then waits on the known version. A failed connection never replays edits.
   func follow() async {
@@ -351,7 +356,7 @@ final class JamClient: ObservableObject {
           publish()
         }
         wait = false
-        try? await Task.sleep(for: .seconds(retry))
+        try? await Task.sleep(for: .seconds(Self.retryDelay(for: error, fallback: Double(retry))))
         retry = min(retry * 2, 10)
       }
     }
@@ -474,8 +479,9 @@ final class JamClient: ObservableObject {
           return
         }
         pending.formUnion(batch)
+        let delay = Self.retryDelay(for: error, fallback: 3)
         Task { [weak self] in
-          try? await Task.sleep(for: .seconds(3))
+          try? await Task.sleep(for: .seconds(delay))
           if let self, self.connected { self.scheduleHydration() }
         }
         return
