@@ -20,6 +20,7 @@ import {
   type MixSummary,
 } from '@squirmy/contracts'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { customMixes, homePicks, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
@@ -800,18 +801,89 @@ function leadArtistIds(tracks: readonly { artists: readonly { id: string }[] }[]
 
 /** Concurrent preset builds deduplicated per `(userId, slug)`. */
 const making = new Map<string, Promise<PresetMixRow>>()
+/** Caps background stale-while-revalidate preset refreshes so bursts cannot saturate the DB pool. */
+const MAX_BACKGROUND_REFRESHES = 2
+const activeRefreshes = new Set<Promise<void>>()
+const queuedRefreshes = new Map<string, () => Promise<unknown>>()
+
+function isShutdownError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if (error.message === 'The database is closed') return true
+  const code = (error as { code?: unknown }).code
+  if (code === 'CONNECTION_ENDED' || code === 'CONNECTION_CLOSED' || code === 'CONNECTION_DESTROYED' || code === '57P01' || code === '57P02' || code === '57P03') {
+    return true
+  }
+  return 'cause' in error && error.cause !== error ? isShutdownError(error.cause) : false
+}
+
+function handleRefreshError(slug: string, error: unknown): void {
+  if (error instanceof AppError && error.status === 409) return
+  if (isShutdownError(error)) {
+    queuedRefreshes.clear()
+    return
+  }
+  if (getConfig().LOG_LEVEL !== 'silent') {
+    console.warn(`[radio] background preset mix refresh failed (${slug})`, error)
+  }
+}
+
+function drainRefreshQueue(): void {
+  while (activeRefreshes.size < MAX_BACKGROUND_REFRESHES && queuedRefreshes.size > 0) {
+    const next = queuedRefreshes.entries().next().value
+    if (!next) break
+    const [lockKey, run] = next
+    queuedRefreshes.delete(lockKey)
+    if (making.has(lockKey)) continue
+    let promise: Promise<unknown>
+    try {
+      promise = run()
+    } catch (error) {
+      handleRefreshError(lockKey, error)
+      continue
+    }
+    const task = promise
+      .then(() => {})
+      .catch((error: unknown) => handleRefreshError(lockKey, error))
+      .finally(() => {
+        activeRefreshes.delete(task)
+        drainRefreshQueue()
+      })
+    activeRefreshes.add(task)
+  }
+}
+
+function schedulePresetRefresh(userId: string, preset: MixPresetDefinition, day: string): void {
+  const lockKey = `${userId}:${preset.slug}`
+  if (making.has(lockKey) || queuedRefreshes.has(lockKey)) return
+  queuedRefreshes.set(lockKey, () => remakePreset(userId, preset, day, {
+    externalBudgetMs: 700,
+    announce: true,
+    invalidateRoute: true,
+  }))
+  drainRefreshQueue()
+}
+
+/** Waits for all in-flight and queued background preset refreshes to settle (used by tests and shutdown). */
+export async function drainPresetMixRefreshes(): Promise<void> {
+  while (activeRefreshes.size > 0 || queuedRefreshes.size > 0) {
+    if (activeRefreshes.size === 0) drainRefreshQueue()
+    await Promise.allSettled([...activeRefreshes])
+  }
+}
 
 function remakePreset(
   userId: string,
   preset: MixPresetDefinition,
   day: string,
-  options: { externalBudgetMs?: number; announce?: boolean } = {},
+  options: { externalBudgetMs?: number; announce?: boolean; invalidateRoute?: boolean } = {},
 ): Promise<PresetMixRow> {
   const lockKey = `${userId}:${preset.slug}`
+  queuedRefreshes.delete(lockKey)
   const pending = making.get(lockKey)
   if (pending) return pending
   const externalBudgetMs = options.externalBudgetMs ?? 700
   const announce = options.announce ?? true
+  const invalidateRoute = options.invalidateRoute ?? false
   const run = (async () => {
     const seed = `${userId}:preset:${preset.slug}:${day}`
     const primary = await generateCustomMixTracks(userId, preset.config, {
@@ -903,7 +975,12 @@ function remakePreset(
         select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${row!.id}) as found`)
       if (saved?.found) {
         await publishChanges({ user: userId }, [{ kind: 'updated', entity: 'mix', ids: [row!.id] }])
-        await invalidate({ user: userId }, [queryKeys.libraryItems()])
+        await invalidate({ user: userId }, [
+          queryKeys.libraryItems(),
+          ...(invalidateRoute ? [queryKeys.presetMix(row!.slug)] : []),
+        ])
+      } else if (invalidateRoute) {
+        await invalidate({ user: userId }, [queryKeys.mix(row!.id), queryKeys.presetMix(row!.slug)])
       }
     }
     return row!
@@ -915,29 +992,43 @@ function remakePreset(
 /**
  * Opens a lazy preset mix by slug (`GET /mixes/preset/:slug`), generating it once per UTC day
  * and returning its full `MixDetail` (including its recipe `config` so it can be customized).
+ * Existing mixes from a previous UTC day that still have playable tracks return immediately
+ * while refreshing in the background (stale-while-revalidate).
  */
 export async function openPresetMix(userId: string, slug: string): Promise<MixDetail> {
   const preset = await resolvePresetForUser(slug)
   if (!preset) throw notFound('No such mix preset', 'mix_preset_not_found')
   const day = today()
   const [stored] = await db.update(presetMixes).set({ openedAt: sql`now()` })
-    .where(and(
-      eq(presetMixes.userId, userId),
-      eq(presetMixes.slug, preset.slug),
-      sql`${presetMixes.generatedAt} >= ${`${day}T00:00:00Z`}::timestamptz`,
-    ))
+    .where(and(eq(presetMixes.userId, userId), eq(presetMixes.slug, preset.slug)))
     .returning()
-  const row = stored ?? await remakePreset(userId, preset, day, { externalBudgetMs: 700 })
+  if (stored && stored.tracks.length > 0) {
+    const detail = await mixDetailOf(userId, stored)
+    if (dayOf(stored.generatedAt) >= day) return { ...detail, config: preset.config }
+    if (detail.tracks.length > 0) {
+      schedulePresetRefresh(userId, preset, day)
+      return { ...detail, config: preset.config }
+    }
+  }
+  const row = await remakePreset(userId, preset, day, { externalBudgetMs: 700 })
   const detail = await mixDetailOf(userId, row)
   return { ...detail, config: preset.config }
 }
 
-/** Refreshes a stored preset mix when opened on a later UTC day, keeping its stable id. */
+/**
+ * Refreshes a stored preset mix when opened on a later UTC day, keeping its stable id.
+ * Existing mixes with tracks return immediately and refresh in the background
+ * (stale-while-revalidate); empty mixes regenerate synchronously.
+ */
 export async function refreshPresetMix(userId: string, row: PresetMixRow): Promise<PresetMixRow> {
   const day = today()
   if (dayOf(row.generatedAt) >= day) return row
   const preset = await resolvePresetForUser(row.slug)
   if (!preset) return row
+  if (row.tracks.length > 0) {
+    schedulePresetRefresh(userId, preset, day)
+    return row
+  }
   try {
     return await remakePreset(userId, preset, day, { externalBudgetMs: 700 })
   } catch (error) {

@@ -1,12 +1,14 @@
 import { MixDetail, type TrackSummary } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
+import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { albums, artists, blockedArtists, blockedTracks, likes, ratings, recordings, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
+import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
@@ -19,8 +21,9 @@ import { resetSonicIndex } from '../sonic/vectors.js'
 import { guestSimilarMix, radioModule } from './index.js'
 import { seededRandom } from './mix-shared.js'
 import { mixSummaries } from './mixes.js'
+import * as ranking from './ranking.js'
 import { suggest } from './ranking.js'
-import { balanceMix, songKey } from './similar-mixes.js'
+import { balanceMix, drainSimilarMixRefreshes, songKey } from './similar-mixes.js'
 import * as similar from './similar.js'
 
 const onDemand = vi.hoisted(() => new Set<string>())
@@ -67,7 +70,11 @@ describe('similar songs', () => {
     await radioModule.jobs!(jobs)
     await startJobs({ work: true })
   })
+  afterEach(async () => {
+    await drainSimilarMixRefreshes()
+  })
   afterAll(async () => {
+    await drainSimilarMixRefreshes()
     await app.close()
   })
   beforeEach(() => onDemand.clear())
@@ -166,13 +173,19 @@ describe('similar songs', () => {
     expect(ids(again)).toEqual(ids(mix))
     expect(await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).toHaveLength(1)
 
-    // Made yesterday: made again on open, keeping its id. Home's read (`mixSummaries`) does not remake it.
+    // Made yesterday: serves stale tracks immediately and refreshes in the background, keeping its id.
+    // Home's read (`mixSummaries`) does not remake it.
     const yesterday = async () => db.update(similarMixes)
       .set({ generatedAt: sql`now() - interval '1 day'`, tracks: [{ id: seed.recordingId, albumId: seed.albumId, durationMs: 1000 }] })
       .where(eq(similarMixes.id, mix.id))
     await yesterday()
     const [stale] = await mixSummaries(user.id, [mix.id])
     expect(stale).toMatchObject({ id: mix.id, trackCount: 1, seed: { type: 'track', id: seed.recordingId } })
+    const immediate = await open(user, 'track', seed.recordingId)
+    expect(immediate.id).toBe(mix.id)
+    expect(immediate.tracks.map((t) => t.id)).toEqual([seed.recordingId])
+    expect(immediate.generatedAt).toBe(stale!.generatedAt)
+    await drainSimilarMixRefreshes()
     const remade = await open(user, 'track', seed.recordingId)
     expect(remade.id).toBe(mix.id)
     expect(remade.tracks.length).toBeGreaterThan(20)
@@ -181,6 +194,10 @@ describe('similar songs', () => {
 
     // And on `GET /mixes/:id`, as Jump back in opens it.
     await yesterday()
+    const staleById = body(await app.inject({ url: `/api/v1/mixes/${mix.id}`, headers: user.headers }), MixDetail)
+    expect(staleById).toMatchObject({ id: mix.id, name: 'Similar to Rock A 1.1', seed: { type: 'track', id: seed.recordingId } })
+    expect(staleById.tracks.map((t) => t.id)).toEqual([seed.recordingId])
+    await drainSimilarMixRefreshes()
     const byId = body(await app.inject({ url: `/api/v1/mixes/${mix.id}`, headers: user.headers }), MixDetail)
     expect(byId).toMatchObject({ id: mix.id, name: 'Similar to Rock A 1.1', seed: { type: 'track', id: seed.recordingId } })
     expect(byId.tracks.length).toBeGreaterThan(20)
@@ -360,13 +377,110 @@ describe('similar songs', () => {
     expect(afterBlock!.artworks.map((a) => a.id)).toEqual([keptArt])
     expect(afterBlock!.description).toBe('Kept Artist')
 
-    // Unblock and open the stale mix by id -> remake keys on the canonical seedId (not the old loser id).
+    // Unblock and open the stale mix by id -> re-keys on the canonical seedId immediately and refreshes in the background.
     await db.delete(blockedArtists).where(eq(blockedArtists.userId, user.id))
     await db.delete(blockedTracks).where(eq(blockedTracks.userId, user.id))
     const reopened = body(await app.inject({ url: `/api/v1/mixes/${mixId}`, headers: user.headers }), MixDetail)
     expect(reopened.seed).toEqual({ type: 'track', id: winnerAlbum.tracks[0]!.recordingId })
+    await drainSimilarMixRefreshes()
     const [stored] = await db.select().from(similarMixes).where(eq(similarMixes.id, mixId))
     expect(stored!.seedId).toBe(winnerAlbum.tracks[0]!.recordingId)
+  })
+
+  it('deduplicates background stale-while-revalidate refreshes, enforces playability on stale opens, and regenerates empty rows synchronously', async () => {
+    const user = await signIn()
+    const seed = rock[5]!.tracks[0]!
+    const initial = await open(user, 'track', seed.recordingId)
+    const staleDate = new Date(Date.now() - 2 * 86_400_000)
+    const staleTracks = [{ id: seed.recordingId, albumId: seed.albumId, durationMs: 1000 }]
+    await db.update(similarMixes)
+      .set({ generatedAt: staleDate, tracks: staleTracks })
+      .where(eq(similarMixes.id, initial.id))
+
+    let release!: () => void
+    let markStarted!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const started = new Promise<void>((resolve) => { markStarted = resolve })
+    const realSuggest = ranking.suggest
+    const suggestSpy = vi.spyOn(ranking, 'suggest').mockImplementation(async (...args) => {
+      markStarted()
+      await gate
+      return realSuggest(...args)
+    })
+    onTestFinished(() => {
+      release()
+      vi.restoreAllMocks()
+    })
+
+    // Two concurrent stale opens both return immediately with stale tracks before background suggest resolves.
+    const [first, second] = await Promise.all([
+      open(user, 'track', seed.recordingId),
+      open(user, 'track', seed.recordingId),
+    ])
+    expect(ids(first)).toEqual([seed.recordingId])
+    expect(ids(second)).toEqual([seed.recordingId])
+    await started
+    expect(suggestSpy).toHaveBeenCalledTimes(1)
+
+    release()
+    await drainSimilarMixRefreshes()
+    expect(suggestSpy).toHaveBeenCalledTimes(1)
+    suggestSpy.mockRestore()
+
+    const refreshed = await open(user, 'track', seed.recordingId)
+    expect(refreshed.id).toBe(initial.id)
+    expect(refreshed.tracks.length).toBeGreaterThan(20)
+    expect(refreshed.generatedAt > staleDate.toISOString()).toBe(true)
+
+    // With read cache enabled, GET /mixes/:id drops its cached stale entry once background refresh finishes.
+    process.env.SQUIRMY_READ_CACHE_MB = '16'
+    resetConfig()
+    clearReadCache()
+    try {
+      await db.update(similarMixes)
+        .set({ generatedAt: staleDate, tracks: staleTracks })
+        .where(eq(similarMixes.id, initial.id))
+      const staleById = body(await app.inject({ url: `/api/v1/mixes/${initial.id}`, headers: user.headers }), MixDetail)
+      expect(ids(staleById)).toEqual([seed.recordingId])
+      await drainSimilarMixRefreshes()
+      const freshById = body(await app.inject({ url: `/api/v1/mixes/${initial.id}`, headers: user.headers }), MixDetail)
+      expect(freshById.tracks.length).toBeGreaterThan(20)
+    } finally {
+      delete process.env.SQUIRMY_READ_CACHE_MB
+      resetConfig()
+      clearReadCache()
+    }
+
+    // Background refresh failure is handled cleanly without leaking unhandled rejections or corrupting the stale row.
+    await db.update(similarMixes)
+      .set({ generatedAt: staleDate, tracks: staleTracks })
+      .where(eq(similarMixes.id, initial.id))
+    const failingSpy = vi.spyOn(ranking, 'suggest').mockRejectedValue(new Error('transient failure'))
+    const resilient = await open(user, 'track', seed.recordingId)
+    expect(ids(resilient)).toEqual([seed.recordingId])
+    await drainSimilarMixRefreshes()
+    failingSpy.mockRestore()
+    const [afterFailure] = await db.select().from(similarMixes).where(eq(similarMixes.id, initial.id))
+    expect(afterFailure!.tracks).toHaveLength(1)
+
+    // An empty stale row regenerates synchronously instead of serving zero tracks.
+    await db.update(similarMixes)
+      .set({ generatedAt: staleDate, tracks: [] })
+      .where(eq(similarMixes.id, initial.id))
+    const synced = await open(user, 'track', seed.recordingId)
+    expect(synced.tracks.length).toBeGreaterThan(20)
+    expect(synced.generatedAt > staleDate.toISOString()).toBe(true)
+
+    // A stale mix whose seed is now blocked still rejects synchronously with 409 and does not start a background refresh.
+    await db.update(similarMixes)
+      .set({ generatedAt: staleDate, tracks: staleTracks })
+      .where(eq(similarMixes.id, initial.id))
+    await db.insert(blockedTracks).values({ userId: user.id, recordingId: seed.recordingId })
+    const blockedSpy = vi.spyOn(ranking, 'suggest')
+    expect(errorCode(await app.inject({ url: `/api/v1/mixes/track/${seed.recordingId}`, headers: user.headers }), 409)).toBe('not_playable')
+    await drainSimilarMixRefreshes()
+    expect(blockedSpy).not.toHaveBeenCalled()
+    blockedSpy.mockRestore()
   })
 
   it('deduplicates remixes/versions of a song and balances ~70% discovery with ~30% familiar anchors', () => {
