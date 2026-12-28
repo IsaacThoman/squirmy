@@ -96,9 +96,17 @@ final class SquirmyPlayMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
   private static func query(for intent: INPlayMediaIntent) -> String? {
     let item = intent.mediaItems?.first ?? intent.mediaContainer
     let search = intent.mediaSearch
-    return [item?.title, search?.mediaName, search?.artistName, search?.albumName]
-      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .first { !$0.isEmpty }
+    let clean: (String?) -> String? = { value in
+      guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+      return trimmed
+    }
+    if let title = clean(item?.title) { return title }
+    let name = clean(search?.mediaName) ?? clean(search?.albumName)
+    let artist = clean(search?.artistName)
+    if let name, let artist, !name.localizedCaseInsensitiveContains(artist) {
+      return "\(name) \(artist)"
+    }
+    return name ?? artist
   }
 
   private func request(_ intent: INPlayMediaIntent, resolve: Bool,

@@ -24,17 +24,33 @@ final class CarPlayRenderer {
     var headerActions: [CarPlayRow] = []
   }
 
-  private let artwork = CarPlayArtwork()
+  /// Tracks in-flight batched tile updates on a `CPListImageRowItem` so 8 covers arriving together
+  /// emit 1–2 XPC updates instead of 8 full-array re-serializations.
+  private final class ImageRowState {
+    var generation = 0
+    var pendingImages: [Int: UIImage] = [:]
+    var flushScheduled = false
+  }
+
+  private let artwork: CarPlayArtwork
   private let lists = NSHashTable<CPListTemplate>.weakObjects()
   var traits: UITraitCollection
   var select: ((String, String, (() -> Void)?) -> Void)?
 
-  init(traits: UITraitCollection) {
+  init(traits: UITraitCollection, artwork: CarPlayArtwork? = nil) {
     self.traits = traits
+    self.artwork = artwork ?? CarPlayArtwork()
   }
 
   var scale: CGFloat { max(traits.displayScale, 1) }
   var listImagePixels: Int { pixels(for: CPListItem.maximumImageSize) }
+
+  var chipImagePixels: Int {
+    if #available(iOS 26.0, *) {
+      return pixels(for: CPListImageRowItemCondensedElement.maximumImageSize)
+    }
+    return listImagePixels
+  }
 
   var imageRowImagePixels: Int {
     if #available(iOS 26.0, *) {
@@ -78,15 +94,18 @@ final class CarPlayRenderer {
     let oldModel = state.model
     let actions = headerActions(for: model)
     let headerIds = Set(actions.map(\.id))
+    // Match prior rows across all sections so inserting or removing a section above preserves
+    // existing `CPListItem` / `CPListImageRowItem` instances and their loaded artwork.
+    let oldById = Dictionary(
+      state.sections.flatMap(\.rows).map { ($0.model.id, $0) },
+      uniquingKeysWith: { first, _ in first }
+    )
     var remaining = Int(CPListTemplate.maximumItemCount)
     var sections: [RenderedSection] = []
     for section in model.sections {
       guard remaining > 0, sections.count < CPListTemplate.maximumSectionCount else { break }
       let rows = section.items.filter { !headerIds.contains($0.id) }
       guard !rows.isEmpty else { continue }
-      let previous = state.sections.indices.contains(sections.count) ? state.sections[sections.count] : nil
-      let oldRows = previous?.title == section.title ? previous?.rows ?? [] : []
-      let oldById = Dictionary(oldRows.map { ($0.model.id, $0) }, uniquingKeysWith: { first, _ in first })
       let items = rows.prefix(remaining).map { row in
         render(row, previous: oldById[row.id], templateId: model.id)
       }
@@ -121,9 +140,10 @@ final class CarPlayRenderer {
   private func render(_ model: CarPlayRow, previous: RenderedRow?, templateId: String) -> RenderedRow {
     if let previous, previous.model == model { return previous }
     if let tiles = model.images?.prefix(maximumImageRowItems), !tiles.isEmpty {
+      let existingRow = previous?.model.chips == model.chips ? (previous?.item as? CPListImageRowItem) : nil
       let row = model.chips == true
-        ? makeChips(Array(tiles), templateId: templateId)
-        : makeRail(model.title, tiles: Array(tiles), templateId: templateId)
+        ? renderChips(Array(tiles), into: existingRow, templateId: templateId)
+        : renderRail(model.title, tiles: Array(tiles), into: existingRow, templateId: templateId)
       row.isEnabled = model.enabled != false
       return RenderedRow(model: model, item: row)
     }
@@ -147,10 +167,14 @@ final class CarPlayRenderer {
       let symbol = model.icon.flatMap { UIImage(systemName: $0) }
       row.userInfo = model.imageUrl
       if let url = model.imageUrl {
-        row.setImage(symbol ?? placeholder(pixels: listImagePixels))
-        artwork.load(url, pixels: listImagePixels, scale: scale) { [weak row] image in
-          guard let row, row.userInfo as? URL == url else { return }
-          row.setImage(image)
+        if let cached = artwork.cached(url, pixels: listImagePixels, scale: scale) {
+          row.setImage(cached)
+        } else {
+          row.setImage(symbol ?? placeholder(pixels: listImagePixels))
+          artwork.load(url, pixels: listImagePixels, scale: scale) { [weak row] image in
+            guard let row, row.userInfo as? URL == url else { return }
+            row.setImage(image)
+          }
         }
       } else {
         row.setImage(symbol)
@@ -159,22 +183,31 @@ final class CarPlayRenderer {
     return RenderedRow(model: model, item: row)
   }
 
-  private func makeRail(_ title: String, tiles: [CarPlayTile], templateId: String) -> CPListImageRowItem {
+  private func renderRail(_ title: String, tiles: [CarPlayTile], into existing: CPListImageRowItem?, templateId: String) -> CPListImageRowItem {
     let pixels = imageRowImagePixels
     let missing = placeholder(pixels: pixels)
+    let initialImages = tiles.map { tile -> UIImage in
+      tile.imageUrl.flatMap { artwork.cached($0, pixels: pixels, scale: scale) } ?? missing
+    }
     let row: CPListImageRowItem
     if #available(iOS 26.0, *) {
-      let elements = tiles.map {
-        CPListImageRowItemImageGridElement(image: missing, imageShape: .roundedRectangle, title: $0.title, accessorySymbolName: nil)
+      let elements = zip(tiles, initialImages).map { tile, image in
+        CPListImageRowItemImageGridElement(image: image, imageShape: .roundedRectangle, title: tile.title, accessorySymbolName: nil)
       }
-      row = CPListImageRowItem(text: title, imageGridElements: elements, allowsMultipleLines: true)
+      if let existing {
+        if existing.text != title { existing.text = title }
+        existing.elements = elements
+        row = existing
+      } else {
+        row = CPListImageRowItem(text: title, imageGridElements: elements, allowsMultipleLines: true)
+      }
     } else if #available(iOS 17.4, *) {
-      row = CPListImageRowItem(text: title, images: tiles.map { _ in missing }, imageTitles: tiles.map(\.title))
+      row = CPListImageRowItem(text: title, images: initialImages, imageTitles: tiles.map(\.title))
     } else {
-      row = CPListImageRowItem(text: title, images: tiles.map { _ in missing })
+      row = CPListImageRowItem(text: title, images: initialImages)
     }
 
-    load(tiles, into: row, pixels: pixels)
+    loadUncached(tiles, into: row, pixels: pixels)
     row.listImageRowHandler = { [weak self] _, index, completion in
       guard tiles.indices.contains(index), let select = self?.select else { completion(); return }
       select(templateId, tiles[index].id, completion)
@@ -186,20 +219,28 @@ final class CarPlayRenderer {
    Home's Jump back in, as the phone's pills: two to a line, each its cover (round for an artist) and
    title side by side, under no title. Before iOS 26 CarPlay has only the grid of covers, untitled too.
    */
-  private func makeChips(_ tiles: [CarPlayTile], templateId: String) -> CPListImageRowItem {
-    guard #available(iOS 26.0, *) else { return makeRail("", tiles: tiles, templateId: templateId) }
-    let pixels = pixels(for: CPListImageRowItemCondensedElement.maximumImageSize)
+  private func renderChips(_ tiles: [CarPlayTile], into existing: CPListImageRowItem?, templateId: String) -> CPListImageRowItem {
+    guard #available(iOS 26.0, *) else { return renderRail("", tiles: tiles, into: existing, templateId: templateId) }
+    let pixels = chipImagePixels
     let elements = tiles.map { tile in
+      let image = tile.imageUrl.flatMap { artwork.cached($0, pixels: pixels, scale: scale) }
+        ?? placeholder(pixels: pixels, symbol: tile.imageUrl == nil ? tile.icon : nil)
       let element = CPListImageRowItemCondensedElement(
-        image: placeholder(pixels: pixels, symbol: tile.imageUrl == nil ? tile.icon : nil),
+        image: image,
         imageShape: tile.round == true ? .circular : .roundedRectangle,
         title: tile.title, subtitle: nil, accessorySymbolName: nil
       )
       element.isEnabled = tile.enabled != false
       return element
     }
-    let row = CPListImageRowItem(text: nil, condensedElements: elements, allowsMultipleLines: true)
-    load(tiles, into: row, pixels: pixels)
+    let row: CPListImageRowItem
+    if let existing {
+      existing.elements = elements
+      row = existing
+    } else {
+      row = CPListImageRowItem(text: nil, condensedElements: elements, allowsMultipleLines: true)
+    }
+    loadUncached(tiles, into: row, pixels: pixels)
     row.listImageRowHandler = { [weak self] _, index, completion in
       guard tiles.indices.contains(index), tiles[index].enabled != false, let select = self?.select else { completion(); return }
       select(templateId, tiles[index].id, completion)
@@ -207,22 +248,49 @@ final class CarPlayRenderer {
     return row
   }
 
-  /** Each tile's cover into its place in the row as it arrives. */
-  private func load(_ tiles: [CarPlayTile], into row: CPListImageRowItem, pixels: Int) {
+  /** Loads uncached tile covers and coalesces arrivals so each rail emits minimal CarPlay XPC updates. */
+  private func loadUncached(_ tiles: [CarPlayTile], into row: CPListImageRowItem, pixels: Int) {
+    let state: ImageRowState
+    if let existing = row.userInfo as? ImageRowState {
+      state = existing
+    } else {
+      state = ImageRowState()
+      row.userInfo = state
+    }
+    state.generation += 1
+    state.pendingImages.removeAll(keepingCapacity: true)
+    let generation = state.generation
+
     for (index, tile) in tiles.enumerated() {
-      guard let url = tile.imageUrl else { continue }
+      guard let url = tile.imageUrl, artwork.cached(url, pixels: pixels, scale: scale) == nil else { continue }
       artwork.load(url, pixels: pixels, scale: scale) { [weak row] image in
-        guard let row else { return }
-        if #available(iOS 26.0, *) {
-          let elements = row.elements
-          guard elements.indices.contains(index) else { return }
-          elements[index].image = image
-          row.elements = elements
-        } else {
-          var images = row.gridImages
-          guard images.indices.contains(index) else { return }
-          images[index] = image
-          row.update(images)
+        guard let row, let state = row.userInfo as? ImageRowState, state.generation == generation else { return }
+        state.pendingImages[index] = image
+        guard !state.flushScheduled else { return }
+        state.flushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak row] in
+          guard let row, let state = row.userInfo as? ImageRowState, state.generation == generation else { return }
+          state.flushScheduled = false
+          let updates = state.pendingImages
+          state.pendingImages.removeAll(keepingCapacity: true)
+          guard !updates.isEmpty else { return }
+          if #available(iOS 26.0, *) {
+            let elements = row.elements
+            var changed = false
+            for (idx, img) in updates where elements.indices.contains(idx) {
+              elements[idx].image = img
+              changed = true
+            }
+            if changed { row.elements = elements }
+          } else {
+            var images = row.gridImages
+            var changed = false
+            for (idx, img) in updates where images.indices.contains(idx) {
+              images[idx] = img
+              changed = true
+            }
+            if changed { row.update(images) }
+          }
         }
       }
     }
@@ -240,7 +308,9 @@ final class CarPlayRenderer {
   private func makeHeader(_ model: CarPlayHeader, actions: [CarPlayRow], templateId: String,
                           list: CPListTemplate) -> CPListTemplateDetailsHeader {
     let pixels = headerImagePixels
-    let thumbnail = CPThumbnailImage(image: placeholder(pixels: pixels))
+    let initial = model.imageUrl.flatMap { artwork.cached($0, pixels: pixels, scale: scale) }
+      ?? placeholder(pixels: pixels, symbol: model.icon)
+    let thumbnail = CPThumbnailImage(image: initial)
     let buttons = actions.compactMap { action -> CPButton? in
       guard let icon = action.icon, let image = UIImage(systemName: icon) else { return nil }
       image.accessibilityLabel = action.title
@@ -250,7 +320,7 @@ final class CarPlayRenderer {
     }
     let header = CPListTemplateDetailsHeader(thumbnail: thumbnail, title: model.title, subtitle: model.detail, actionButtons: buttons)
     header.wantsAdaptiveBackgroundStyle = true
-    if let url = model.imageUrl {
+    if let url = model.imageUrl, artwork.cached(url, pixels: pixels, scale: scale) == nil {
       artwork.load(url, pixels: pixels, scale: scale) { [weak list, weak header] image in
         guard let header else { return }
         header.thumbnail = CPThumbnailImage(image: image)

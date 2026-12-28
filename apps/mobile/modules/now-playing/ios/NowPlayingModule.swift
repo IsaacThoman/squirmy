@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import ExpoModulesCore
+import ImageIO
 import MediaPlayer
 import UIKit
 
@@ -68,16 +69,22 @@ struct Favorite {
 public class NowPlayingModule: Module {
   private var carPlayConnected = false
   private var idlePlayTarget: Any?
+  private var idleToggleTarget: Any?
   private var targets: [(command: MPRemoteCommand, target: Any)] = []
   private var artworkUrl: URL?
+  private var artworkLoadingUrl: URL?
   private var artwork: MPMediaItemArtwork?
   private var artworkTask: URLSessionDataTask?
+  private var currentItemKey: String?
   // External artwork URLs may contain a Subsonic API key. Keep them out of the shared disk cache.
   // Created lazily so cold launch does not allocate a URLSession until artwork is fetched.
   private var _artworkSession: URLSession?
   private var artworkSession: URLSession {
     if let session = _artworkSession { return session }
-    let session = URLSession(configuration: .ephemeral)
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 12
+    config.timeoutIntervalForResource = 15
+    let session = URLSession(configuration: config)
     _artworkSession = session
     return session
   }
@@ -113,13 +120,19 @@ public class NowPlayingModule: Module {
         // The native audio engine's clock (modules/audio-engine), whenever it changes other than
         // by playing on: the lock screen's elapsed time is right without waiting for JavaScript.
         center.addObserver(forName: Notification.Name("SquirmyAudioClockDidChange"), object: nil, queue: .main) { [weak self] note in
-          guard let elapsed = note.userInfo?["elapsed"] as? Double, let rate = note.userInfo?["rate"] as? Double,
+          guard let self,
+                let elapsed = note.userInfo?["elapsed"] as? Double, let rate = note.userInfo?["rate"] as? Double,
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
             return
           }
-          self?.lastClockElapsed = elapsed
-          self?.lastClockRate = rate
-          self?.lastClockAt = CFAbsoluteTimeGetCurrent()
+          let now = CFAbsoluteTimeGetCurrent()
+          if let lastRate = self.lastClockRate, let lastElapsed = self.lastClockElapsed, lastRate == rate {
+            let projected = lastElapsed + lastRate * max(0, now - self.lastClockAt)
+            if abs(projected - elapsed) < 0.25 { return }
+          }
+          self.lastClockElapsed = elapsed
+          self.lastClockRate = rate
+          self.lastClockAt = now
           info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
           info[MPNowPlayingInfoPropertyPlaybackRate] = rate
           MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -165,8 +178,19 @@ public class NowPlayingModule: Module {
 
     AsyncFunction("setItem") { (item: NowPlayingItem) in
       self.enableCommands()
-      self.lastClockRate = nil
+      let itemKey = "\(item.title)\u{0}\(item.artist ?? "")\u{0}\(item.album ?? "")\u{0}\(item.durationMs)"
+      let sameItem = self.currentItemKey == itemKey
+      self.currentItemKey = itemKey
       var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+      if sameItem {
+        // Keep the scrubber moving smoothly on metadata refreshes for the same song.
+        self.projectElapsed(into: &info)
+      } else {
+        // Never leak the previous song's elapsed time onto a newly started song.
+        self.lastClockRate = nil
+        self.lastClockElapsed = nil
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0.0
+      }
       info[MPMediaItemPropertyTitle] = item.title
       info[MPMediaItemPropertyArtist] = item.artist
       info[MPMediaItemPropertyAlbumTitle] = item.album
@@ -176,12 +200,13 @@ public class NowPlayingModule: Module {
       info[MPMediaItemPropertyArtwork] = item.artworkUrl == self.artworkUrl ? self.artwork : nil
       MPNowPlayingInfoCenter.default().nowPlayingInfo = info
       if let url = item.artworkUrl {
-        if url != self.artworkUrl || (self.artwork == nil && self.artworkTask == nil) {
+        if url != self.artworkUrl || (self.artwork == nil && self.artworkLoadingUrl != url) {
           self.loadArtwork(url)
         }
       } else {
         self.artworkTask?.cancel()
         self.artworkTask = nil
+        self.artworkLoadingUrl = nil
         self.artworkRequestId += 1
         self.artworkUrl = nil
         self.artwork = nil
@@ -436,9 +461,11 @@ public class NowPlayingModule: Module {
     applyFavorite()
     artworkTask?.cancel()
     artworkTask = nil
+    artworkLoadingUrl = nil
     artworkRequestId += 1
     artworkUrl = nil
     artwork = nil
+    currentItemKey = nil
     lastClockRate = nil
     lastClockElapsed = nil
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -446,19 +473,42 @@ public class NowPlayingModule: Module {
   }
 
   private func updateIdlePlay() {
-    let play = MPRemoteCommandCenter.shared().playCommand
+    let center = MPRemoteCommandCenter.shared()
+    let play = center.playCommand
     if carPlayConnected && targets.isEmpty {
-      guard idlePlayTarget == nil else { return }
-      idlePlayTarget = play.addTarget { [weak self] _ in
-        guard let self else { return .commandFailed }
-        self.sendEvent("onRemoteCommand", ["command": "play"])
-        return .success
+      if idlePlayTarget == nil {
+        idlePlayTarget = play.addTarget { [weak self] _ in
+          guard let self else { return .commandFailed }
+          self.sendEvent("onRemoteCommand", ["command": "play"])
+          return .success
+        }
+        play.isEnabled = true
       }
-      play.isEnabled = true
-    } else if let target = idlePlayTarget {
-      play.removeTarget(target)
-      idlePlayTarget = nil
-      play.isEnabled = !targets.isEmpty
+      #if !os(tvOS)
+      if idleToggleTarget == nil {
+        let toggle = center.togglePlayPauseCommand
+        idleToggleTarget = toggle.addTarget { [weak self] _ in
+          guard let self else { return .commandFailed }
+          self.sendEvent("onRemoteCommand", ["command": "togglePlayPause"])
+          return .success
+        }
+        toggle.isEnabled = true
+      }
+      #endif
+    } else {
+      if let target = idlePlayTarget {
+        play.removeTarget(target)
+        idlePlayTarget = nil
+        play.isEnabled = !targets.isEmpty
+      }
+      #if !os(tvOS)
+      if let target = idleToggleTarget {
+        let toggle = center.togglePlayPauseCommand
+        toggle.removeTarget(target)
+        idleToggleTarget = nil
+        toggle.isEnabled = !targets.isEmpty
+      }
+      #endif
     }
   }
 
@@ -533,18 +583,36 @@ public class NowPlayingModule: Module {
     lastClockAt = now
   }
 
+  private static let maxArtworkBytes = 10 * 1024 * 1024
+  private static let maxArtworkPixels = 600
+
+  private static func decodeArtwork(_ source: CGImageSource?) -> UIImage? {
+    guard let source else { return nil }
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: maxArtworkPixels,
+      kCGImageSourceShouldCacheImmediately: true,
+    ] as CFDictionary) else {
+      return nil
+    }
+    return UIImage(cgImage: cgImage)
+  }
+
   private func loadArtwork(_ url: URL) {
     artworkTask?.cancel()
     artworkTask = nil
     artworkRequestId += 1
     let requestId = artworkRequestId
     artworkUrl = url
+    artworkLoadingUrl = url
     artwork = nil
     let apply: @MainActor (UIImage?) -> Void = { [weak self] image in
       guard let self, self.artworkRequestId == requestId, self.artworkUrl == url else {
         return
       }
       self.artworkTask = nil
+      self.artworkLoadingUrl = nil
       guard let image else {
         self.artworkUrl = nil
         return
@@ -558,22 +626,22 @@ public class NowPlayingModule: Module {
       info[MPMediaItemPropertyArtwork] = artwork
       MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
-    let finish: @Sendable (Data?) -> Void = { data in
-      let image = data.flatMap { UIImage(data: $0) }
-      DispatchQueue.main.async { apply(image) }
-    }
     if url.isFileURL {
       DispatchQueue.global(qos: .utility).async {
-        finish(try? Data(contentsOf: url))
+        let image = Self.decodeArtwork(CGImageSourceCreateWithURL(url as CFURL, nil))
+        DispatchQueue.main.async { apply(image) }
       }
       return
     }
     let task = artworkSession.dataTask(with: url) { data, response, _ in
-      guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-        finish(nil)
+      guard let status = (response as? HTTPURLResponse)?.statusCode,
+            (200..<300).contains(status),
+            let data, data.count <= Self.maxArtworkBytes else {
+        DispatchQueue.main.async { apply(nil) }
         return
       }
-      finish(data)
+      let image = Self.decodeArtwork(CGImageSourceCreateWithData(data as CFData, nil))
+      DispatchQueue.main.async { apply(image) }
     }
     artworkTask = task
     task.resume()
