@@ -12,8 +12,9 @@ import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
 import type { LibraryGroup, LibraryListProps } from './LibraryList';
+import { updateCollectionsByKey, type CollectionsByKeyState } from './libraryRows';
 import { useNativeSongRows } from './nativeSongRows';
-import { gutter, songListInset, type Collection } from './shared';
+import { gutter, songListInset } from './shared';
 import { songSwipes } from './songListItems';
 
 export type { LibraryGroup, LibraryListHandle, LibraryListProps } from './LibraryList';
@@ -97,40 +98,8 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   const data = useMemo(() => ({ ...browseItems, ...rows.items }), [browseItems, rows.items]);
   useListData(listId, snapshot, data);
 
-  const byKeyRef = useRef<{ groups: readonly LibraryGroup[]; counts: number[]; map: Map<string, Collection> }>({
-    groups: [], counts: [], map: new Map(),
-  });
-  const byKey = useMemo(() => {
-    const prev = byKeyRef.current;
-    const map = prev.map;
-    // Incremental append fast path when the same group structure only grew at the tail.
-    const sameStructure = prev.groups.length === groups.length
-      && groups.every((group, index) => group.id === prev.groups[index]!.id && group.items.length >= prev.counts[index]!
-        && (prev.counts[index]! === 0 || group.items[0] === prev.groups[index]!.items[0]));
-    if (sameStructure) {
-      for (let g = 0; g < groups.length; g++) {
-        const list = groups[g]!.items;
-        const from = list === prev.groups[g]!.items ? list.length : prev.counts[g]!;
-        for (let i = from; i < list.length; i++) {
-          const item = list[i]!;
-          map.set(item.key, item);
-        }
-      }
-      prev.groups = groups;
-      prev.counts = groups.map(group => group.items.length);
-      return map;
-    }
-    map.clear();
-    for (const group of groups) {
-      for (let i = 0; i < group.items.length; i++) {
-        const item = group.items[i]!;
-        map.set(item.key, item);
-      }
-    }
-    prev.groups = groups;
-    prev.counts = groups.map(group => group.items.length);
-    return map;
-  }, [groups]);
+  const byKeyRef = useRef<CollectionsByKeyState>({ groups: [], counts: [], map: new Map() });
+  const byKey = useMemo(() => updateCollectionsByKey(byKeyRef.current, groups), [groups]);
   const find = useCallback((key: string): BrowseTarget | undefined => {
     const collection = byKey.get(key);
     return collection && { collection };

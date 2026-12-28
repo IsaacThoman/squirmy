@@ -1,6 +1,9 @@
-import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixDetail, MixSeed, MostPlayedWindow, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
+import type {
+  AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeResponse, HomeSection, LibraryItem, MixDetail, MixDiscoverResponse, MixSeed, MixSummary,
+  MostPlayedWindow, Page, PlaybackContext, SearchResponse, SearchResults, TrackSummary, VersionPickRequest,
+} from '@squirmy/contracts';
 import { LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
   albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, mostPlayedEmptyDescription, mostPlayedWindowLabel, mostPlayedWindows, releaseSubtitle, songCountLabel,
 } from '@squirmy/client-core';
@@ -11,7 +14,9 @@ import { useAccount, useServerUrl, useSignedInApi, useWantlistEnabled, type Api 
 import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
+import { handedOff, handOff } from '../data/handoff';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
+import { useLibraryStore } from '../library-store/hooks';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
 import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, usePresetMix, useSimilarMix, useUpdateSettings, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
@@ -121,8 +126,15 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const wantlist = useWantlistEnabled() && capabilities.wantlist;
   const shareAlbum = useShare();
   const shareChoices = useShareChoices();
+  const discs = data?.discs;
+  const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
+  const serverDiscs = album.data?.discs;
+  const serverTracks = useMemo(
+    () => (serverDiscs ? (serverDiscs === discs ? tracks : serverDiscs.flatMap(disc => disc.tracks)) : undefined),
+    [discs, serverDiscs, tracks],
+  );
   const control = useDownloadControl(albumCollectionId(id), data?.title ?? '',
-    album.data?.discs.flatMap(disc => disc.tracks), () => download.album(album.data!));
+    serverTracks, () => download.album(album.data!));
   const [checking, setChecking] = useState(false);
   // The server is still looking up the songs; before its first answer the page has only the tile's summary.
   const lookingUp = !album.isPlaceholderData && awaitsTrackList(album.data);
@@ -130,8 +142,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // After a minute of looking the page says the songs are late, and offers to check again.
   const overdue = useOverdue(lookingUp, id);
   const firstScreen = useFirstScreenRows();
-  const discs = data?.discs;
-  const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
   const local = useOfflineView(tracks, data?.trackCount, id);
   // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
   // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows.
@@ -409,7 +419,7 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
   );
   const trackListHandlers = useRef({ play, onTrackMenu: props.onTrackMenu, withAll, continueFrom: actions.continueFrom, context: stableContext });
   trackListHandlers.current = { play, onTrackMenu: props.onTrackMenu, withAll, continueFrom: actions.continueFrom, context: stableContext };
-  const sections = useMemo<SongPageSection[]>(() => [{
+  const sections = useMemo<SongPageSection[]>(() => (tracks.length ? [{
     id: 'songs',
     songs: {
       tracks,
@@ -419,7 +429,7 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
       onTrackMenu: track => trackListHandlers.current.onTrackMenu(track),
       onContinue: start => trackListHandlers.current.withAll(false, start, all => trackListHandlers.current.continueFrom(all, start, trackListHandlers.current.context)),
     },
-  }], [stableContext, tracks]);
+  }] : []), [stableContext, tracks]);
   const totalDurationMs = useMemo(() => tracks.reduce((sum, track) => sum + track.durationMs, 0), [tracks]);
   // The ⋯ menu plays the whole list, as an album's does.
   const menu = [...playActions(playable, {
@@ -448,10 +458,13 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
       {status}
     </>}
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
-    // The spinner for the next page hangs under the last song, in the room left for the mini-player:
-    // the footer keeps its height, so the list never lays its songs out again for it.
-    songs={tracks.length ? { sections, footer: <NextPageFooter loading={loadingMore}
-      count={onIos ? songCountSentence(tracks.length, totalDurationMs, complete) : null} /> } : undefined}>
+    // Keep the song list mounted across placeholder-to-loaded transitions (matching AlbumScreen)
+    // so iOS measures the header slot before rows appear instead of swapping scroll containers mid-load.
+    songs={{
+      sections,
+      footer: tracks.length ? <NextPageFooter loading={loadingMore}
+        count={onIos ? songCountSentence(tracks.length, totalDurationMs, complete) : null} /> : false,
+    }}>
     {/* The header counts the songs, as an album's does. */}
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(placeholderCount || placeholderRows, firstScreen)} /></PlaceholderRows>
@@ -476,8 +489,9 @@ function LikedScreen(props: PageProps) {
   const kept = useDownloadedLikes();
   const download = useDownloadActions();
   const tracks = liked.data ? liked.items : kept;
+  const allLiked = liked.all ?? liked.items;
   const control = useDownloadControl(likedDownloadId, 'Liked Songs',
-    liked.items, () => download.liked(liked.items));
+    allLiked, () => download.liked(allLiked));
   // Kept songs stand in when the list can't load; with none, the page says why and offers to try again.
   if (!tracks || (liked.isError && !liked.data && !tracks.length)) return <PageFallback query={liked} what="your liked songs" onBack={props.onBack} />;
   // The songs kept on this device stand in whole; the server's list is whole once its last page is in.
@@ -872,6 +886,204 @@ function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) 
   return <MixScreen mix={useSimilarMix(seed)} props={props} />;
 }
 
+function sameArtworks(a: readonly Artwork[], b: readonly Artwork[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) {
+    if (a[index]!.id !== b[index]!.id || a[index]!.color !== b[index]!.color || a[index]!.thumbhash !== b[index]!.thumbhash) return false;
+  }
+  return true;
+}
+
+function sameMixSeed(a: MixSeed | null, b: MixSeed | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.type === b.type && a.id === b.id;
+}
+
+function matchesMixSummary(item: MixSummary, detail: MixDetail): boolean {
+  if (item.id === detail.id) return true;
+  if (detail.presetSlug && item.presetSlug === detail.presetSlug) return true;
+  if (detail.seed && item.seed && item.seed.type === detail.seed.type && item.seed.id === detail.seed.id) return true;
+  return false;
+}
+
+function mergeMixSummary(existing: MixSummary, detail: MixDetail): MixSummary {
+  const next: MixSummary = {
+    ...existing,
+    id: detail.id,
+    description: detail.description,
+    artworks: detail.artworks,
+    trackCount: detail.trackCount,
+    durationMs: detail.durationMs,
+    generatedAt: detail.generatedAt,
+    liked: detail.liked,
+    ...(detail.seed !== undefined ? { seed: detail.seed } : {}),
+    ...(detail.presetSlug !== undefined ? { presetSlug: detail.presetSlug } : {}),
+    ...(detail.presetCategory !== undefined ? { presetCategory: detail.presetCategory } : {}),
+  };
+  const unchanged = existing.id === next.id
+    && existing.description === next.description
+    && existing.trackCount === next.trackCount
+    && existing.durationMs === next.durationMs
+    && existing.generatedAt === next.generatedAt
+    && existing.liked === next.liked
+    && existing.presetSlug === next.presetSlug
+    && existing.presetCategory === next.presetCategory
+    && sameMixSeed(existing.seed, next.seed)
+    && sameArtworks(existing.artworks, next.artworks);
+  return unchanged ? existing : next;
+}
+
+function patchMixList(items: readonly MixSummary[], detail: MixDetail): MixSummary[] | null {
+  let changed = false;
+  const next = items.map(item => {
+    if (!matchesMixSummary(item, detail)) return item;
+    const merged = mergeMixSummary(item, detail);
+    if (merged === item) return item;
+    changed = true;
+    return merged;
+  });
+  return changed ? next : null;
+}
+
+function patchSearchResults(results: SearchResults, detail: MixDetail): SearchResults {
+  if (!results.mixes?.length) return results;
+  const idMap = new Map<string, string>();
+  let changed = false;
+  const mixes = results.mixes.map(item => {
+    if (!matchesMixSummary(item, detail)) return item;
+    const merged = mergeMixSummary(item, detail);
+    if (merged === item) return item;
+    changed = true;
+    if (item.id !== merged.id) idMap.set(item.id, merged.id);
+    return merged;
+  });
+  if (!changed) return results;
+  const mixRank = idMap.size && results.mixRank
+    ? results.mixRank.map(entry => {
+        const mapped = idMap.get(entry.id);
+        return mapped ? { ...entry, id: mapped } : entry;
+      })
+    : results.mixRank;
+  return { ...results, mixes, ...(mixRank !== undefined ? { mixRank } : {}) };
+}
+
+function patchSearchResponse(response: SearchResponse, detail: MixDetail): SearchResponse {
+  const library = patchSearchResults(response.library, detail);
+  const catalog = response.catalog ? patchSearchResults(response.catalog, detail) : response.catalog;
+  if (library === response.library && catalog === response.catalog) return response;
+  return { ...response, library, catalog };
+}
+
+/**
+ * Propagates a settled, materialized mix's summary fields into cached Mixes catalog, Home,
+ * library, saved-mix, search and handoff entries so swiping back or reopening shows the real
+ * covers and timestamp instead of stale unmaterialized preview artwork.
+ */
+export function syncMaterializedMix(queryClient: QueryClient, detail: MixDetail): void {
+  const generatedMs = new Date(detail.generatedAt).getTime();
+  if (Number.isNaN(generatedMs) || generatedMs <= 0) return;
+
+  queryClient.setQueryData<MixDiscoverResponse>(queryKeys.mixDiscover(), current => {
+    if (!current) return current;
+    let changed = false;
+    const sections = current.sections.map(section => {
+      const items = patchMixList(section.items, detail);
+      if (!items) return section;
+      changed = true;
+      return { ...section, items };
+    });
+    return changed ? { ...current, sections } : current;
+  });
+
+  queryClient.setQueryData<HomeResponse>(queryKeys.home(), current => {
+    if (!current) return current;
+    let changed = false;
+    const sections = current.sections.map(section => {
+      if (section.kind === 'items') {
+        let sectionChanged = false;
+        const items = section.items.map(entry => {
+          if (entry.kind !== 'mix' || !matchesMixSummary(entry.mix, detail)) return entry;
+          const next = mergeMixSummary(entry.mix, detail);
+          if (next === entry.mix) return entry;
+          sectionChanged = true;
+          return { ...entry, mix: next };
+        });
+        if (!sectionChanged) return section;
+        changed = true;
+        return { ...section, items };
+      }
+      if (section.kind === 'tracks' && section.mix && matchesMixSummary(section.mix, detail)) {
+        const next = mergeMixSummary(section.mix, detail);
+        if (next === section.mix) return section;
+        changed = true;
+        return { ...section, mix: next };
+      }
+      return section;
+    });
+    return changed ? { ...current, sections } : current;
+  });
+
+  queryClient.setQueryData<InfiniteData<Page<MixSummary>>>([...queryKeys.likes(), 'mix'], current => {
+    if (!current || !Array.isArray(current.pages)) return current;
+    let changed = false;
+    const pages = current.pages.map(page => {
+      const items = patchMixList(page.items, detail);
+      if (!items) return page;
+      changed = true;
+      return { ...page, items };
+    });
+    return changed ? { ...current, pages } : current;
+  });
+
+  queryClient.setQueriesData<InfiniteData<Page<LibraryItem>>>({ queryKey: queryKeys.libraryItems() }, current => {
+    if (!current || !Array.isArray(current.pages)) return current;
+    let changed = false;
+    const pages = current.pages.map(page => {
+      let pageChanged = false;
+      const items = page.items.map(entry => {
+        if (entry.kind !== 'mix' || !matchesMixSummary(entry.mix, detail)) return entry;
+        const next = mergeMixSummary(entry.mix, detail);
+        if (next === entry.mix) return entry;
+        pageChanged = true;
+        return { ...entry, mix: next };
+      });
+      if (!pageChanged) return page;
+      changed = true;
+      return { ...page, items };
+    });
+    return changed ? { ...current, pages } : current;
+  });
+
+  queryClient.setQueriesData<unknown>({ queryKey: queryKeys.search() }, (current: unknown) => {
+    if (!current || typeof current !== 'object') return current;
+    if ('pages' in current && Array.isArray((current as InfiniteData<SearchResponse>).pages)) {
+      const data = current as InfiniteData<SearchResponse>;
+      let changed = false;
+      const pages = data.pages.map(page => {
+        if (!page || typeof page !== 'object' || !('library' in page)) return page;
+        const next = patchSearchResponse(page, detail);
+        if (next === page) return page;
+        changed = true;
+        return next;
+      });
+      return changed ? { ...data, pages } : current;
+    }
+    if ('library' in current) {
+      return patchSearchResponse(current as SearchResponse, detail);
+    }
+    return current;
+  });
+
+  const existingHandOff = handedOff('mix', detail.id)
+    ?? (detail.presetSlug ? handedOff('mix', `preset:${detail.presetSlug}`) : undefined);
+  if (existingHandOff) {
+    const next = mergeMixSummary(existingHandOff, detail);
+    if (next !== existingHandOff) handOff({ kind: 'mix', summary: next });
+  }
+}
+
 /**
  * A mix made for the user: Play, Shuffle, its songs, and Save as playlist. A mix the server made
  * has a heart to save it to the library; a custom mix is always there, and says when it is made
@@ -879,6 +1091,9 @@ function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) 
  */
 function MixScreen({ mix, fallback, props }: { mix: ReturnType<typeof useMix>; fallback?: MixDetail; props: PageProps }) {
   const data = mix.data ?? fallback;
+  const settledMix = !mix.isPlaceholderData ? mix.data : undefined;
+  const queryClient = useQueryClient();
+  const store = useLibraryStore();
   const api = useSignedInApi();
   const capabilities = useCapabilities();
   const { offline } = useRealtime();
@@ -896,6 +1111,11 @@ function MixScreen({ mix, fallback, props }: { mix: ReturnType<typeof useMix>; f
     queryFn: () => api!.radio.mixRuns(data!.id),
     enabled: Boolean(api && data) && custom && !offline,
   });
+  useEffect(() => {
+    if (!settledMix) return;
+    syncMaterializedMix(queryClient, settledMix);
+    store?.absorbMix(settledMix);
+  }, [queryClient, settledMix, store]);
   if (!data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   const past = runs.data?.items ?? [];
   const mostPlayedWindow = !capabilities.external ? (data.mostPlayedWindow ? (settings.data?.mostPlayedWindow ?? data.mostPlayedWindow) : undefined) : undefined;
