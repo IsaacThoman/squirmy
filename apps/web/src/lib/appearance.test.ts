@@ -2,7 +2,10 @@ import { act, renderHook } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { APPEARANCE_STORAGE_KEY, resolvedAppearance, setAppearanceMode, setColorTheme, startAppearance, useAppearance } from './appearance'
+import {
+  APPEARANCE_STORAGE_KEY, resolvedAppearance, setAppearanceMode, setBackgroundColor, setColorTheme, setOverrideBackdrop,
+  startAppearance, useAppearance,
+} from './appearance'
 import { colorThemeStylesheet, findColorTheme } from './color-themes'
 
 const DARK_QUERY = '(prefers-color-scheme: dark)'
@@ -214,17 +217,29 @@ describe('another tab', () => {
 describe('useAppearance', () => {
   it('gives the setting and which of light and dark it comes to', () => {
     start({ mode: 'dark', theme: 'ocean' })
-    expect(renderHook(() => useAppearance()).result.current).toEqual({ mode: 'dark', theme: 'ocean', resolved: 'dark' })
+    expect(renderHook(() => useAppearance()).result.current).toEqual({ mode: 'dark', theme: 'ocean', background: 'default', overrideBackdrop: false, resolved: 'dark' })
   })
 
-  it('renders again when the mode or the theme changes', () => {
+  it('renders again when the mode, theme, background or blur override changes', () => {
     start()
     const { result } = renderHook(() => useAppearance())
-    expect(result.current).toEqual({ mode: 'system', theme: 'pulpo', resolved: 'light' })
+    expect(result.current).toEqual({ mode: 'system', theme: 'pulpo', background: 'default', overrideBackdrop: false, resolved: 'light' })
     act(() => setAppearanceMode('dark'))
-    expect(result.current).toEqual({ mode: 'dark', theme: 'pulpo', resolved: 'dark' })
+    expect(result.current).toEqual({ mode: 'dark', theme: 'pulpo', background: 'default', overrideBackdrop: false, resolved: 'dark' })
     act(() => setColorTheme('squirmy'))
-    expect(result.current).toEqual({ mode: 'dark', theme: 'squirmy', resolved: 'dark' })
+    expect(result.current).toEqual({ mode: 'dark', theme: 'squirmy', background: 'default', overrideBackdrop: false, resolved: 'dark' })
+    act(() => setBackgroundColor('midnight'))
+    expect(result.current).toEqual({ mode: 'dark', theme: 'squirmy', background: 'midnight', overrideBackdrop: false, resolved: 'dark' })
+    expect(shown().stylesheet).toBe(colorThemeStylesheet(findColorTheme('squirmy'), 'midnight'))
+    act(() => setOverrideBackdrop(true))
+    expect(result.current).toEqual({ mode: 'dark', theme: 'squirmy', background: 'midnight', overrideBackdrop: true, resolved: 'dark' })
+    expect(saved()).toEqual({
+      mode: 'dark',
+      theme: 'squirmy',
+      background: 'midnight',
+      overrideBackdrop: true,
+      css: colorThemeStylesheet(findColorTheme('squirmy'), 'midnight'),
+    })
   })
 
   it('renders again when the device changes while set to System', () => {
@@ -232,17 +247,17 @@ describe('useAppearance', () => {
     const { result } = renderHook(() => useAppearance())
     expect(result.current.resolved).toBe('light')
     act(() => setSystemDark(true))
-    expect(result.current).toEqual({ mode: 'system', theme: 'pulpo', resolved: 'dark' })
+    expect(result.current).toEqual({ mode: 'system', theme: 'pulpo', background: 'default', overrideBackdrop: false, resolved: 'dark' })
   })
 
   it('renders again when another tab changes the appearance', () => {
     start({ mode: 'light', theme: 'pulpo' })
     const { result } = renderHook(() => useAppearance())
     act(() => {
-      localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ mode: 'dark', theme: 'forest' }))
+      localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ mode: 'dark', theme: 'forest', background: '#121826', overrideBackdrop: true }))
       window.dispatchEvent(new StorageEvent('storage', { key: APPEARANCE_STORAGE_KEY }))
     })
-    expect(result.current).toEqual({ mode: 'dark', theme: 'forest', resolved: 'dark' })
+    expect(result.current).toEqual({ mode: 'dark', theme: 'forest', background: '#121826', overrideBackdrop: true, resolved: 'dark' })
   })
 
   it('stops listening once the component is gone', () => {

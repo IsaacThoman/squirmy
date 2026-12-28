@@ -24,7 +24,8 @@ import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
 import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
-import { iosSheetColors, useAppearance, useColors } from '../src/theme';
+import { isDarkColor } from '../src/backgroundShades';
+import { iosSheetColors, useColors } from '../src/theme';
 import { WatchCompanion } from '../src/watch/WatchCompanion';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
@@ -56,9 +57,9 @@ export default function RootLayout() {
 }
 
 function Root() {
-  const appearance = useAppearance();
   const colors = useColors();
-  const theme = appearance === 'dark' ? DarkTheme : DefaultTheme;
+  const darkBackground = isDarkColor(colors.background);
+  const theme = darkBackground ? DarkTheme : DefaultTheme;
   const [queryClient] = useState(createQueryClient);
 
   return (
@@ -76,7 +77,7 @@ function Root() {
                           <PlaybackProvider>
                             {ActivityResume && <ActivityResume />}
                             <CarPlayController />
-                            <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
+                            <StatusBar style={darkBackground ? 'light' : 'dark'} />
                             <SystemSurfaces />
                             <WatchCompanion />
                             {BenchRunner && <BenchRunner />}

@@ -10,6 +10,7 @@ import type { Href } from 'expo-router';
 import { useArtworkImage } from '../data/artwork';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
+import { useOverridesBackdrop } from '../backgroundColor';
 import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
@@ -125,6 +126,10 @@ export type DetailProps = {
  * the content scrolls on under the floating buttons, with no bar behind them.
  */
 export function DetailPage(props: DetailProps) {
+  const overrideBackdrop = useOverridesBackdrop();
+  if (overrideBackdrop) {
+    return <DetailPageContent {...props} backdrop={undefined} tint={null} />;
+  }
   // The backdrop's palette reaches everything on the page, the floating buttons included.
   return props.backdrop !== undefined
     ? <ArtworkSurface><DetailPageContent {...props} /></ArtworkSurface>
@@ -223,7 +228,7 @@ function DetailPageContent({
   const descriptionBlock = description ? <ExpandableText text={description} lines={descriptionBeside ? 4 : 6} beside={descriptionBeside} /> : null;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
-      scrim={backdropColors.top} scrollOffset={scrollOffset} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
+      scrim={onArtwork ? backdropColors.top : colors.background} scrollOffset={scrollOffset} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
     {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}

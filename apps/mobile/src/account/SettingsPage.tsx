@@ -1,5 +1,5 @@
 import {
-  Button, HStack, List, ProgressView, Section, Spacer, Text, TextField, Toggle, VStack, useNativeState,
+  Button, ColorPicker, HStack, List, ProgressView, Section, Spacer, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityElement, accessibilityLabel, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
@@ -10,6 +10,11 @@ import type { ScrobbleService } from '@squirmy/contracts';
 import { useEffect, useState } from 'react';
 import { accentColorAvailable, accentColorLabels, accentColorTitle, setAccentColor, useAccentColor } from '../accentColor';
 import { accentColors } from '../accentShades';
+import {
+  backgroundColorAvailable, backgroundColorNote, backgroundColorTitle, backgroundPresetsForPlatform, customColorLabel,
+  overrideBackdropLabel, setBackgroundColor, useBackgroundColor,
+} from '../backgroundColor';
+import { backgroundPresetLabels, isCustomBackgroundHex, normalizeBackgroundHex, resolveBackgroundHex } from '../backgroundShades';
 import {
   backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
@@ -310,11 +315,50 @@ function AccentColorSection() {
   </Section>;
 }
 
+/** App background presets, a native custom colour picker and the blur-override switch. */
+function BackgroundColorSection() {
+  const colors = useColors();
+  const appearance = useAppearance();
+  const background = useBackgroundColor();
+  const fallback = appearance === 'dark' ? '#000000' : '#FFFFFF';
+  const currentHex = resolveBackgroundHex(background.color, appearance, fallback);
+  const presets = backgroundPresetsForPlatform();
+  return <Section title={backgroundColorTitle} footer={<Footer>{backgroundColorNote(background.overrideBackdrop)}</Footer>}>
+    <ColorSwatches
+      value={isCustomBackgroundHex(background.color) ? '' : background.color}
+      onChange={color => setBackgroundColor({ color })}
+      borderColor={colors.stroke}
+      options={presets.map(value => ({
+        value,
+        label: backgroundPresetLabels[value],
+        color: resolveBackgroundHex(value, appearance, fallback),
+      }))}
+    />
+    <ColorPicker
+      label={customColorLabel}
+      selection={currentHex}
+      supportsOpacity={false}
+      onSelectionChange={value => {
+        const hex = normalizeBackgroundHex(value);
+        if (hex) setBackgroundColor({ color: hex });
+      }}
+    />
+    <Toggle
+      isOn={background.overrideBackdrop}
+      onIsOnChange={overrideBackdrop => setBackgroundColor({ overrideBackdrop })}
+      modifiers={[tint(colors.accent)]}
+    >
+      <Text>{overrideBackdropLabel}</Text>
+    </Toggle>
+  </Section>;
+}
+
 /** Interface, pushed from Settings: device-local appearance, player controls, tab bar and lock screen suggestions. */
 export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
   const { state } = useAccount();
   const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
+  const background = useBackgroundColor();
   const backdropStyle = useBackdropStyle();
   const showTransportModes = useShowTransportModes();
   const visualizer = useVisualizerSettings();
@@ -324,7 +368,8 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const toggle = [tint(colors.accent)];
   return <SheetPage title="Interface" onClose={onClose}>
     {accentColorAvailable() && <AccentColorSection />}
-    {backdropStyleAvailable() && <Section title="Artwork Backdrop" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
+    {backgroundColorAvailable() && <BackgroundColorSection />}
+    {backdropStyleAvailable() && !background.overrideBackdrop && <Section title="Artwork Backdrop" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
       <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
         <Text>{backdropBlurLabel}</Text>
       </Toggle>

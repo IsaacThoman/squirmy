@@ -3,11 +3,21 @@ import { fillMaxWidth, padding, semantics, weight, width } from '@expo/ui/jetpac
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import {
+  backgroundColorAvailable, backgroundColorNote, backgroundPresetsForPlatform, overrideBackdropLabel,
+  setBackgroundColor, useBackgroundColor,
+} from '../backgroundColor';
+import {
+  backgroundPresetLabels, hexToHsv, hsvToHex, isCustomBackgroundHex, isDarkColor, normalizeBackgroundHex,
+  resolveBackgroundHex,
+} from '../backgroundShades';
 import { closeSheet } from '../closeSheet';
 import { sentenceCase } from '../dialogButtons';
 import { isAccessibilitySize } from '../fontScale';
 import { Button, ButtonGroup, ListItem, M3Host, SectionHeader, Slider, Text, TextField, fonts, gutter, haptics, list, shape, useM3Colors } from '../material';
+import { useAppearance } from '../theme';
+import { Icon } from '../ui';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeOptions, smartTransitionsLabel } from '../player/engine/crossfade';
 import {
@@ -69,6 +79,7 @@ export function SettingsSectionScreen({ section: explicit }: { section?: string 
     case 'equalizer': return equalizerAvailable ? <EqualizerScreen /> : <UnavailableSettingsScreen />;
     case 'crossfade': return crossfadeAvailable ? <CrossfadeScreen /> : <UnavailableSettingsScreen />;
     case 'library': return showRatings ? <LibrarySettingsScreen /> : <UnavailableSettingsScreen />;
+    case 'appearance': return backgroundColorAvailable() ? <AppearanceScreen /> : <UnavailableSettingsScreen />;
     case 'storage': return <StorageSettingsScreen />;
     case 'scrobbling': return isExternal ? <UnavailableSettingsScreen /> : <ScrobblingScreen />;
     case 'privacy': return isExternal ? <UnavailableSettingsScreen /> : <PrivacyScreen />;
@@ -197,6 +208,159 @@ function LibrarySettingsScreen() {
       {!isExternal && <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? copy.explicitRestricted : copy.explicit}
         value={screen.allowExplicit} disabled={screen.explicitRestricted} onChange={screen.setAllowExplicit} />}
     </SettingsSection> : <SettingsLoadState failure={screen.settingsFailure} />}
+  </SettingsPage>;
+}
+
+function AppearanceScreen() {
+  const router = useRouter();
+  const colors = useM3Colors();
+  const appearance = useAppearance();
+  const background = useBackgroundColor();
+  const presets = backgroundPresetsForPlatform();
+  const defaultHex = appearance === 'dark' ? '#141218' : '#FEF7FF';
+  const currentHex = resolveBackgroundHex(background.color, appearance, colors.surface);
+  const [hexDraft, setHexDraft] = useState<string | null>(null);
+  const [hsv, setHsv] = useState(() => hexToHsv(currentHex));
+  const lastHex = useRef(currentHex);
+  if (lastHex.current !== currentHex) {
+    lastHex.current = currentHex;
+    // Keep hue intact when saturation or brightness is dragged to zero.
+    const next = hexToHsv(currentHex);
+    setHsv(prev => ({
+      h: next.s === 0 ? prev.h : next.h,
+      s: next.v === 0 ? prev.s : next.s,
+      v: next.v,
+    }));
+  }
+
+  const pickHex = (raw: string) => {
+    setHexDraft(raw);
+    const normalized = normalizeBackgroundHex(raw);
+    if (normalized) setBackgroundColor({ color: normalized });
+  };
+
+  const updateHsv = (next: { h: number; s: number; v: number }) => {
+    setHexDraft(null);
+    setHsv(next);
+    setBackgroundColor({ color: hsvToHex(next.h, next.s, next.v) });
+  };
+
+  const customActive = isCustomBackgroundHex(background.color);
+
+  return <SettingsPage title="Appearance" onBack={() => closeSheet(router)}>
+    <View style={styles.section}>
+      <SectionHeader variant="list" title="Background color" />
+      <View style={[styles.appearanceCard, { backgroundColor: colors.surfaceContainer }]}>
+        <View style={styles.swatchGrid}>
+          {presets.map(preset => {
+            const swatchColor = preset === 'default' ? defaultHex : resolveBackgroundHex(preset, appearance, defaultHex);
+            const selected = !customActive && background.color === preset;
+            const label = sentenceCase(backgroundPresetLabels[preset]);
+            const checkColor = isDarkColor(swatchColor) ? '#FFFFFF' : '#000000';
+            return <Pressable
+              key={preset}
+              accessibilityRole="radio"
+              accessibilityLabel={label}
+              accessibilityState={{ checked: selected }}
+              onPress={() => {
+                haptics.segmentTick();
+                setHexDraft(null);
+                setBackgroundColor({ color: preset });
+              }}
+              style={styles.swatchItem}
+            >
+              <View style={[
+                styles.swatchRing,
+                { borderColor: selected ? colors.primary : colors.outlineVariant, borderWidth: selected ? 2.5 : 1 },
+              ]}>
+                <View style={[styles.swatchDot, { backgroundColor: swatchColor }]}>
+                  {selected && <Icon name="checkmark" size={18} color={checkColor} />}
+                </View>
+              </View>
+              <Text variant={selected ? 'labelMediumEmphasized' : 'labelMedium'} color={selected ? colors.primary : colors.onSurfaceVariant} numberOfLines={1}>
+                {label}
+              </Text>
+            </Pressable>;
+          })}
+        </View>
+      </View>
+      <Note>Presets adapt to light and dark mode; a custom color stays as chosen.</Note>
+    </View>
+
+    <View style={styles.section}>
+      <SectionHeader variant="list" title="Custom color" />
+      <View style={[styles.appearanceCard, { backgroundColor: colors.surfaceContainer }]}>
+        <View style={styles.customHeader}>
+          <View style={[styles.customPreview, { backgroundColor: currentHex, borderColor: colors.outlineVariant }]} />
+          <View style={styles.customField}>
+            <TextField
+              label="Hex color"
+              value={hexDraft ?? currentHex}
+              onChangeText={pickHex}
+              onBlur={() => setHexDraft(null)}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={7}
+              accessibilityLabel="Custom background hex color"
+              supportingText={customActive ? 'Custom background active' : 'Enter a 6-digit hex color or adjust below'}
+            />
+          </View>
+        </View>
+        <View style={styles.hsvRow}>
+          <View style={styles.sliderHeader}>
+            <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Hue</Text>
+            <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.h)}°`}</Text>
+          </View>
+          <Slider
+            value={hsv.h}
+            min={0}
+            max={360}
+            accessibilityLabel="Background hue"
+            valueDescription={`${Math.round(hsv.h)} degrees`}
+            onValueChange={h => updateHsv({ ...hsv, h })}
+          />
+          <View style={styles.sliderHeader}>
+            <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Saturation</Text>
+            <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.s * 100)}%`}</Text>
+          </View>
+          <Slider
+            value={hsv.s * 100}
+            min={0}
+            max={100}
+            accessibilityLabel="Background saturation"
+            valueDescription={`${Math.round(hsv.s * 100)} percent`}
+            onValueChange={s => updateHsv({ ...hsv, s: s / 100 })}
+          />
+          <View style={styles.sliderHeader}>
+            <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Brightness</Text>
+            <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.v * 100)}%`}</Text>
+          </View>
+          <Slider
+            value={hsv.v * 100}
+            min={0}
+            max={100}
+            accessibilityLabel="Background brightness"
+            valueDescription={`${Math.round(hsv.v * 100)} percent`}
+            onValueChange={v => updateHsv({ ...hsv, v: v / 100 })}
+          />
+        </View>
+        {background.color !== 'default' && <ButtonGroup>
+          <Button label="Reset to default" variant="outlined" onPress={() => {
+            setHexDraft(null);
+            setBackgroundColor({ color: 'default' });
+          }} />
+        </ButtonGroup>}
+      </View>
+    </View>
+
+    <SettingsSection title="Artwork backdrops" footer={backgroundColorNote(background.overrideBackdrop)}>
+      <SwitchItem
+        headline={overrideBackdropLabel}
+        supporting="Use your background color on album, artist, playlist, mix and Now Playing screens"
+        value={background.overrideBackdrop}
+        onChange={overrideBackdrop => setBackgroundColor({ overrideBackdrop })}
+      />
+    </SettingsSection>
   </SettingsPage>;
 }
 
@@ -391,4 +555,13 @@ const styles = StyleSheet.create({
   equalizerButtons: { paddingHorizontal: 16, paddingTop: 4 },
   token: { padding: list.padding, gap: 12 },
   connect: { alignSelf: 'flex-end' },
+  appearanceCard: { marginHorizontal: gutter, borderRadius: shape.large, padding: list.padding, gap: 14 },
+  swatchGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  swatchItem: { width: 72, minHeight: 68, alignItems: 'center', justifyContent: 'center', gap: 6 },
+  swatchRing: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', padding: 2 },
+  swatchDot: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  customHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  customPreview: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, marginTop: 6 },
+  customField: { flex: 1 },
+  hsvRow: { gap: 4 },
 });

@@ -3,6 +3,8 @@ import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
 import { artworkText } from '@squirmy/client-core';
 import { useAccentColor } from './accentColor';
 import { accentOverrides, type AccentColor } from './accentShades';
+import { useBackgroundColor } from './backgroundColor';
+import { deriveIosPalette, resolveBackgroundHex, type BackgroundChoice } from './backgroundShades';
 import { fadedArtOpacity, fadedText } from './faded';
 
 /** The iPhone and iPad app, not the TV's: only it follows the accent rule and Increase Contrast below. */
@@ -121,20 +123,37 @@ const solid = { dark: { floating: '#282333' }, light: { floating: '#F8F6FB' } } 
 
 const variants = new Map<string, Palettes>();
 
-/** The palettes for the settings in effect: `palettes`, with Increase Contrast's, Reduce Transparency's and the chosen accent's changes. */
-export function palettesFor(high: boolean, opaque: boolean, accent: AccentColor = 'purple'): Palettes {
-  if (!high && !opaque && accent === 'purple') return palettes;
-  const key = `${high}:${opaque}:${accent}`;
+/** The palettes for the settings in effect: `palettes`, with Increase Contrast's, Reduce Transparency's, the chosen accent's and the chosen background's changes. */
+export function palettesFor(
+  high: boolean,
+  opaque: boolean,
+  accent: AccentColor = 'purple',
+  background: BackgroundChoice = 'default',
+): Palettes {
+  if (!high && !opaque && accent === 'purple' && background === 'default') return palettes;
+  const key = `${high}:${opaque}:${accent}:${background}`;
   let made = variants.get(key);
   if (!made) {
     const keys = Object.keys(palettes) as PaletteKey[];
     const chosen = accentOverrides(accent, high);
-    made = Object.fromEntries(keys.map(name => [name, {
+    const baseSet = Object.fromEntries(keys.map(name => [name, {
       ...palettes[name],
       ...high ? contrast[name] : {},
       ...chosen[name],
       ...opaque ? solid[name.startsWith('dark') ? 'dark' : 'light'] : {},
     }])) as Palettes;
+    if (background === 'default') {
+      made = baseSet;
+    } else {
+      const darkBg = resolveBackgroundHex(background, 'dark', baseSet.dark.background);
+      const lightBg = resolveBackgroundHex(background, 'light', baseSet.light.background);
+      made = {
+        ...baseSet,
+        dark: deriveIosPalette(darkBg, baseSet.dark, baseSet.light, high, opaque),
+        light: deriveIosPalette(lightBg, baseSet.dark, baseSet.light, high, opaque),
+      };
+    }
+    if (variants.size >= 48) variants.delete(variants.keys().next().value!);
     variants.set(key, made);
   }
   return made;
@@ -227,11 +246,12 @@ function usePaletteKey(): PaletteKey {
   return useContext(OnArtwork) ? `${appearance}Artwork` : appearance;
 }
 
-/** The palettes in effect: Android's own, or the ones for the settings and the accent the iPhone has. */
+/** The palettes in effect: Android's own, or the ones for the settings, accent and background the iPhone has. */
 function usePalettes(): Palettes {
   const { contrast: high, reduceTransparency } = useAccessibilityLook();
   const accent = useAccentColor();
-  return useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency, accent);
+  const { color: background } = useBackgroundColor();
+  return useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency, accent, background);
 }
 
 export function useColors(): Palette {

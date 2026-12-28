@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
+vi.mock('../backgroundColor', () => ({ useBackgroundColor: () => ({ color: 'default', overrideBackdrop: false }), useOverridesBackdrop: () => false }));
 vi.mock('@expo/ui/jetpack-compose', () => ({
   get isDynamicColorAvailable() { return state.dynamicColor; },
   getMaterialColors: state.getMaterialColors,

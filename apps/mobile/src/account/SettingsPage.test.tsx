@@ -37,6 +37,8 @@ const harness = vi.hoisted(() => ({
   outputButtonActions: { tap: 'devices' as 'devices' | 'airplay' | 'none', longPress: 'airplay' as 'devices' | 'airplay' | 'none' },
   setOutputButtonActions: vi.fn(),
   setAccentColor: vi.fn(),
+  backgroundColor: { color: 'default' as string, overrideBackdrop: false },
+  setBackgroundColor: vi.fn(),
   tabBarMinimizeAvailable: false,
   mediaSuggestionsAvailable: false,
   watchPaired: false,
@@ -94,6 +96,10 @@ vi.mock('@expo/ui/swift-ui', () => {
       );
     },
     Divider: () => <hr />,
+    ColorPicker: ({ label, selection, onSelectionChange }: Props) => (
+      <label>{label as string}<input type="color" aria-label={label as string} value={(selection as string) ?? '#000000'}
+        onChange={event => (onSelectionChange as ((v: string) => void) | undefined)?.(event.target.value)} /></label>
+    ),
     ContentUnavailableView: ({ title, description, actions }: Props) => <div>{title as string}{description as string}{actions as ReactNode}</div>,
     HStack: ({ children }: Props) => <div data-stack="horizontal">{children}</div>,
     List: Object.assign(Pass, { ForEach: () => null }),
@@ -212,9 +218,20 @@ vi.mock('../accentColor', () => ({
   accentColorAvailable: () => true, accentColorLabels: { purple: 'Purple', rose: 'Rose', orange: 'Orange', green: 'Green', blue: 'Blue' },
   accentColorTitle: 'Accent Color', setAccentColor: harness.setAccentColor, useAccentColor: () => 'purple',
 }));
+vi.mock('../backgroundColor', () => ({
+  backgroundColorAvailable: () => true,
+  backgroundColorTitle: 'Background Color',
+  customColorLabel: 'Custom Color',
+  overrideBackdropLabel: 'Override Background Blurs',
+  backgroundColorNote: () => '',
+  backgroundPresetsForPlatform: () => ['default', 'slate', 'midnight', 'plum', 'forest', 'warm'],
+  setBackgroundColor: (...args: unknown[]) => harness.setBackgroundColor(...args),
+  useBackgroundColor: () => harness.backgroundColor,
+  useOverridesBackdrop: () => harness.backgroundColor.overrideBackdrop,
+}));
 vi.mock('../theme', () => ({
   palettesFor: () => ({ dark: { accent: '#8B74F2' } }), useAppearance: () => 'dark',
-  useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }),
+  useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff', stroke: '#FFFFFF22' }),
 }));
 vi.mock('../watch/WatchSection', () => ({ WatchSection: () => <div>WatchSection</div> }));
 vi.mock('../watch/store', () => ({ useWatchSnapshot: () => harness.watchPaired ? { paired: true } : null }));
@@ -279,6 +296,8 @@ beforeEach(() => {
   harness.outputButtonActionsAvailable = false;
   harness.outputButtonActions = { tap: 'devices', longPress: 'airplay' };
   harness.setOutputButtonActions.mockReset();
+  harness.backgroundColor = { color: 'default', overrideBackdrop: false };
+  harness.setBackgroundColor.mockReset();
   harness.tabBarMinimizeAvailable = false;
   harness.mediaSuggestionsAvailable = false;
   harness.watchPaired = false;
@@ -726,6 +745,15 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     expect(accents.filter(button => button.dataset.selected).map(button => button.dataset.label)).toEqual(['Purple']);
     fireEvent.click(accents[1]!);
     expect(harness.setAccentColor).toHaveBeenCalledWith('rose');
+    const bgSection = screen.getByLabelText('Background Color');
+    const bgSwatches = within(bgSection).getAllByRole('button');
+    expect(bgSwatches.map(button => button.dataset.label)).toEqual(['Default', 'Slate', 'Midnight', 'Plum', 'Forest', 'Warm']);
+    fireEvent.click(bgSwatches[2]!);
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: 'midnight' });
+    fireEvent.change(within(bgSection).getByLabelText('Custom Color'), { target: { value: '#1a2b3c' } });
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: '#1A2B3C' });
+    fireEvent.click(within(bgSection).getByRole('switch', { name: 'Override Background Blurs' }));
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ overrideBackdrop: true });
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Output Button')).toBeTruthy();
@@ -740,6 +768,12 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
     expect(screen.getByText('Media Suggestions')).toBeTruthy();
     iface.unmount();
+
+    harness.backgroundColor = { color: 'midnight', overrideBackdrop: true };
+    const ifaceOverridden = wrap(<InterfaceSettingsPage />);
+    expect(screen.queryByText('Blur')).toBeNull();
+    ifaceOverridden.unmount();
+    harness.backgroundColor = { color: 'default', overrideBackdrop: false };
 
     harness.outputButtonActionsAvailable = false;
     const ifaceUnavailable = wrap(<InterfaceSettingsPage />);
