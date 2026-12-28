@@ -58,28 +58,44 @@ func sleepQueueDuration(_ queue: SessionQueue) -> Double? {
 
 func remainingSleepTime(_ session: Session, now: Double, positionMs: Double?, queuedDuration: @autoclosure () -> Double?) -> Double? {
   guard let timer = session.sleepTimer else { return nil }
-  if case .time(let endsAt, _) = timer { return max(0, endsAt - now) }
+  if case .time(let endsAt, _) = timer {
+    let remaining = endsAt - now
+    guard remaining.isFinite else { return nil }
+    return max(0, remaining)
+  }
   guard let current = session.current, current.durationMs > 0, current.state != .failed else { return nil }
+  guard session.rate.isFinite, session.rate > 0 else { return nil }
   let position = positionMs ?? positionAt(session, now)
+  guard position.isFinite else { return nil }
   let left = max(0, Double(current.durationMs) - position)
-  if timer == .track { return left / session.rate }
+  if timer == .track {
+    let remaining = left / session.rate
+    return remaining.isFinite ? remaining : nil
+  }
   guard session.repeat != .one, let queued = queuedDuration() else { return nil }
-  return (left + queued) / session.rate
+  let remaining = (left + queued) / session.rate
+  return remaining.isFinite ? remaining : nil
 }
 
 /// How loud the playing device should be because of the sleep timer: 1 until the last `sleepFadeMs`, then down to 0.
 public func sleepFade(_ session: Session, now: Double, positionMs: Double? = nil) -> Double {
-  guard let remaining = sleepRemainingMs(session, now: now, positionMs: positionMs) else { return 1 }
+  guard let remaining = sleepRemainingMs(session, now: now, positionMs: positionMs), remaining.isFinite else { return 1 }
   return min(1, max(0, remaining / sleepFadeMs))
 }
 
 /// The short line a player shows beside a moon: the time left, or what it waits for.
 public func sleepTimerLabel(_ session: Session, now: Double, positionMs: Double? = nil) -> String? {
   guard let timer = session.sleepTimer else { return nil }
-  guard let remaining = sleepRemainingMs(session, now: now, positionMs: positionMs) else {
-    return timer == .track ? "End of song" : endOfQueueLabel(session.context)
+  guard let remaining = sleepRemainingMs(session, now: now, positionMs: positionMs), remaining.isFinite else {
+    switch timer {
+    case .time: return nil
+    case .track: return "End of song"
+    case .queue: return endOfQueueLabel(session.context)
+    }
   }
-  let seconds = Int((remaining / 1000).rounded(.up))
+  let rawSeconds = (max(0, remaining) / 1000).rounded(.up)
+  guard rawSeconds.isFinite else { return nil }
+  let seconds = rawSeconds >= Double(Int.max) ? Int.max : Int(rawSeconds)
   if seconds < 3600 { return formatDuration(Double(seconds) * 1000) }
   let rest = formatDuration(Double(seconds % 3600) * 1000)
   return "\(seconds / 3600):\(String(repeating: "0", count: max(0, 5 - rest.count)))\(rest)"

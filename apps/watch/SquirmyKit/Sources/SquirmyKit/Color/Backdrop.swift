@@ -39,7 +39,7 @@ public struct RGB: Sendable, Hashable {
 
   /// WCAG relative luminance.
   public var luminance: Double {
-    0.2126 * toLinear(Double(r)) + 0.7152 * toLinear(Double(g)) + 0.0722 * toLinear(Double(b))
+    0.2126 * linearBytes[Int(r)] + 0.7152 * linearBytes[Int(g)] + 0.0722 * linearBytes[Int(b)]
   }
 }
 
@@ -56,7 +56,7 @@ func toLinear(_ value: Double) -> Double {
   return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
 }
 
-private let linearBytes = (0...255).map { toLinear(Double($0)) }
+let linearBytes = (0...255).map { toLinear(Double($0)) }
 
 func toByte(_ linear: Double) -> UInt8 {
   let c = min(1, max(0, linear))

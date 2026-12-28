@@ -1,7 +1,11 @@
-import type { ArtistSongsQuery } from '@squirmy/contracts'
+import type { ArtistSongsQuery, PageQuery, TrackPage } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { notFound } from '../../lib/errors.js'
+import { after, cursorKeys, orderBy, toPage, type Ordering } from './pagination.js'
+import { resolveOne } from './redirects.js'
 import { completedPlay } from './sql.js'
+import { trackSummaries } from './summaries.js'
 
 const TOP_TRACKS = 10
 
@@ -60,4 +64,33 @@ export async function artistSongIds(userId: string, artistId: string, kind: Arti
     where r.merged_into_id is null
     order by songs.plays desc, songs.recent desc, r.id desc`)
   return rows.map(row => row.id)
+}
+
+const artistLikedOrdering = (artistId: string): Ordering => ({
+  name: `artist:liked:${artistId}`,
+  keys: [
+    { expression: sql.raw('l.created_at'), type: 'timestamptz', descending: true },
+    { expression: sql.raw('r.id'), type: 'uuid', descending: true },
+  ],
+})
+
+/**
+ * One page of `userId`'s liked tracks by `id`, newest first. Follows artist merge redirects
+ * and uses keyset pagination so unliking a previous page's boundary item still pages smoothly.
+ */
+export async function listArtistLikedTracks(userId: string, id: string, query: PageQuery): Promise<TrackPage> {
+  const artistId = await resolveOne('artists', id)
+  if (!artistId) throw notFound('No such artist', 'artist_not_found')
+  const ordering = artistLikedOrdering(artistId)
+  const rows = await db.execute<{ id: string; cursorKeys: string[] }>(sql`
+    select r.id, ${cursorKeys(ordering)} from likes l
+    join recordings r on r.id = l.entity_id
+    where l.user_id = ${userId} and l.entity_type = 'recording'
+      and r.merged_into_id is null
+      and l.entity_id in (${artistRecordings(artistId)})
+      and ${after(ordering, query.cursor)}
+    order by ${orderBy(ordering)} limit ${query.limit + 1}`)
+  const ids = rows.slice(0, query.limit).map((row) => row.id)
+  const items = await trackSummaries(userId, ids.map((trackId) => ({ id: trackId })))
+  return toPage(ordering, rows, query.limit, items)
 }

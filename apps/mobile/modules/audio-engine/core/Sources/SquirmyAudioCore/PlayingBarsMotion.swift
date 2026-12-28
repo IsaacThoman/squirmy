@@ -31,9 +31,20 @@ struct PlayingBarsMotion {
     let target: [Float]
     switch input {
     case .audio(let levelsDb):
-      let offset = zip(levelsDb, Self.offsetDb).map(+)
-      ceiling = max(offset.max() ?? -.infinity, ceiling - Self.ceilingFallDbPerSecond * Float(dt), Self.ceilingFloorDb)
-      target = offset.map { clamp(($0 - ceiling + Self.rangeDb) / Self.rangeDb) }
+      let count = min(levelsDb.count, Self.bars)
+      var loudest: Float = -.infinity
+      for bar in 0..<count {
+        let db = levelsDb[bar]
+        guard db.isFinite else { continue }
+        loudest = max(loudest, db + Self.offsetDb[bar])
+      }
+      ceiling = max(loudest, ceiling - Self.ceilingFallDbPerSecond * Float(dt), Self.ceilingFloorDb)
+      target = (0..<Self.bars).map { bar in
+        guard bar < count else { return 0 }
+        let db = levelsDb[bar]
+        guard db.isFinite else { return 0 }
+        return clamp((db + Self.offsetDb[bar] - ceiling + Self.rangeDb) / Self.rangeDb)
+      }
     case .synthetic(let time):
       target = Self.synthetic(time)
     case .rest:

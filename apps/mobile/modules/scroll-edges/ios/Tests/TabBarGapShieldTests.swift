@@ -106,6 +106,21 @@ final class TabBarGapShieldTests: XCTestCase {
     XCTAssertNil(TabBarGapShieldView.shieldedRect(for: tab, in: tab.view))
   }
 
+  func testShieldSkipsExcludedOverlayWindow() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Floating tab bar accessory requires iOS 26.") }
+    UITabBarController.shieldTabBarGaps()
+
+    let (window, tab, accessory, songRow) = makeHierarchy(frame: portrait, excluded: true)
+    defer { window.isHidden = true }
+
+    let accFrame = accessory.convert(accessory.bounds, to: window)
+    let barFrame = tab.tabBar.convert(tab.tabBar.bounds, to: window)
+    let gapPoint = CGPoint(x: 196, y: (accFrame.maxY + barFrame.minY) / 2)
+    XCTAssertNil(TabBarGapShieldView.shieldedRect(for: tab, in: tab.view))
+    XCTAssertFalse(window.hitTest(gapPoint, with: nil) is TabBarGapShieldView)
+    XCTAssertTrue(window.hitTest(gapPoint, with: nil) === songRow)
+  }
+
   func testShieldSurvivesTabSwitchWithoutRetainingController() throws {
     guard #available(iOS 26, *) else { throw XCTSkip("Floating tab bar accessory requires iOS 26.") }
     UITabBarController.shieldTabBarGaps()
@@ -137,8 +152,9 @@ final class TabBarGapShieldTests: XCTestCase {
   }
 
   @available(iOS 26, *)
-  private func makeHierarchy(frame: CGRect) -> (UIWindow, UITabBarController, UIView, UIButton) {
+  private func makeHierarchy(frame: CGRect, excluded: Bool = false) -> (UIWindow, UITabBarController, UIView, UIButton) {
     let window = UIWindow(frame: frame)
+    window.squirmy_excludesScrollEdges = excluded
     let tab = UITabBarController()
 
     let vc1 = UIViewController()
