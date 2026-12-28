@@ -12,7 +12,7 @@ import type {
 import * as Network from 'expo-network';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
+  createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren, type RefObject,
 } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi, type Api } from './account/AccountProvider';
@@ -104,6 +104,25 @@ type AvailabilityRef = { readonly current: Availability | null };
  */
 const AvailabilityContext = createContext<AvailabilityRef>({ current: null });
 
+const emptyLikes: ReadonlyMap<string, boolean> = new Map();
+
+/**
+ * Keeps the lock-screen star in sync with heart changes without calling `useLikeChanges()`
+ * in `PlaybackProvider`, which would re-render the entire app tree on every like change.
+ */
+const LikeChangesSync = memo(function LikeChangesSync({
+  likesRef,
+  onLikesRef,
+}: {
+  likesRef: RefObject<ReadonlyMap<string, boolean>>;
+  onLikesRef: RefObject<(() => void) | null>;
+}) {
+  const likes = useLikeChanges();
+  likesRef.current = likes ?? emptyLikes;
+  useEffect(() => onLikesRef.current?.(), [likes, onLikesRef]);
+  return null;
+});
+
 /**
  * The user's playback session, local to the phone on an external server and shared on
  * Squirmy. A `SessionClient` applies commands optimistically and drives the
@@ -130,7 +149,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const tracks = useTrackStore();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
-  const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
   useEffect(() => {
@@ -179,15 +197,45 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const normalizationTarget = settings?.normalizationTarget;
   // Read through refs so the runtime outlives a new API client or store:
   // rebuilding it stops the music.
-  const live = useRef({ account, downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget });
-  live.current = { account, downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget };
+  const likesRef = useRef<ReadonlyMap<string, boolean>>(emptyLikes);
+  const live = useRef({ account, downloads, cache, offline, api, tracks, setLiked, normalization, normalizationTarget });
+  live.current = { account, downloads, cache, offline, api, tracks, setLiked, normalization, normalizationTarget };
   const onOffline = useRef<((offline: boolean) => void) | null>(null);
   useEffect(() => onOffline.current?.(offline), [offline]);
   // A heart changed, here or on another device: the lock screen's star follows.
   const onLikes = useRef<(() => void) | null>(null);
-  useEffect(() => onLikes.current?.(), [likes]);
   // Only under CI's launch smoke test: starts the engine without a server.
   useEffect(runLaunchCheck, []);
+
+  // Tell iOS's remote command center about CarPlay as soon as an account is signed in,
+  // without waiting behind the realtime socket or native engine startup.
+  useEffect(() => {
+    if (!account) return;
+    const sync = () => { void NowPlaying?.setCarPlayConnected(getCarPlayState().connected); };
+    const stop = subscribeCarPlay(sync);
+    sync();
+    return () => {
+      stop();
+      void NowPlaying?.setCarPlayConnected(false);
+    };
+  }, [account]);
+
+  // Pre-warm device identity and native engine startup in parallel while restoring or
+  // waiting for the realtime socket, reusing the same promises once playback starts.
+  const warmupRef = useRef<Promise<[ClientDevice, boolean]> | null>(null);
+  const warmRuntime = useCallback(() => {
+    if (!warmupRef.current) {
+      const pending = Promise.all([clientDevice(), startEngine()]);
+      warmupRef.current = pending;
+      void pending.catch(() => {
+        if (warmupRef.current === pending) warmupRef.current = null;
+      });
+    }
+    return warmupRef.current;
+  }, []);
+  useEffect(() => {
+    if (account || auth.status === 'restoring') void warmRuntime();
+  }, [account, auth.status, warmRuntime]);
 
   useEffect(() => {
     if ((!socket && !external) || !live.current.api || !account) return;
@@ -198,7 +246,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     const closed = () => cancelled || live.current.account !== account;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
-    void Promise.all([clientDevice(), startEngine()]).then(([device]) => {
+    void warmRuntime().then(([device]) => {
       if (closed()) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
@@ -372,7 +420,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         onNext: () => { if (ownsTransport()) transport({ type: 'next' }); },
         onPrevious: () => { if (ownsTransport()) transport({ type: 'previous' }); },
         onSeek: positionMs => { if (ownsTransport()) seeks.seek(positionMs); },
-        favoriteFor: entryId => favoriteState(trackOf(entryId), live.current.likes),
+        favoriteFor: entryId => favoriteState(trackOf(entryId), likesRef.current),
         // The in-app heart's path: shown at once, sent (or queued offline), set back with a
         // failure on the heart if the server refuses. The app may be in the background; it still runs.
         onFavorite: (entryId, saved) => {
@@ -398,7 +446,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       };
       const followCarPlay = () => {
         const { connected } = getCarPlayState();
-        void NowPlaying?.setCarPlayConnected(connected);
         if (!connected && queuePosition) void NowPlaying?.setQueuePosition(null, null);
         refreshQueuePosition();
       };
@@ -642,7 +689,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopCarPlay();
         stopQueueMetadata();
         stopQueueEngine();
-        void NowPlaying?.setCarPlayConnected(false);
         stopRecent?.();
         stopVisualizer?.();
         android?.detachMediaSession();
@@ -651,13 +697,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         client.dispose();
         engine.dispose?.();
       };
-    });
+    }, () => undefined);
     return () => {
       cancelled = true;
       teardown?.();
       setRuntime(null);
     };
-  }, [account, external, queryClient, serverUrl, setPlayingHere, socket]);
+  }, [account, external, queryClient, serverUrl, setPlayingHere, socket, warmRuntime]);
 
   // Where a track plays from changed: resolve entries again.
   useEffect(() => {
@@ -679,7 +725,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   }, [normalizationTarget, runtime]);
 
   return <RuntimeContext.Provider value={runtime}>
-    <AvailabilityContext.Provider value={playable}>{children}</AvailabilityContext.Provider>
+    <AvailabilityContext.Provider value={playable}>
+      <LikeChangesSync likesRef={likesRef} onLikesRef={onLikes} />
+      {children}
+    </AvailabilityContext.Provider>
   </RuntimeContext.Provider>;
 }
 

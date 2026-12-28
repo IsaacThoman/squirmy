@@ -5,7 +5,7 @@ import { Server } from 'socket.io';
 import { io, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NativeWebSockets } from '../../modules/websocket';
-import { transportsOn, webSocketOn } from './nativeSocket';
+import { toBase64, transportsOn, webSocketOn } from './nativeSocket';
 
 vi.mock('../../modules/websocket', () => ({ nativeWebSockets: null }));
 
@@ -122,6 +122,41 @@ describe('the WebSocket on SquirmyWebSocket', () => {
     vi.advanceTimersByTime(0);
     expect(events).toEqual(['open', 'hello', 'queue', 'state']);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('toBase64', () => {
+  it('encodes empty inputs, every byte value, sliced views, and large multi-chunk buffers', () => {
+    expect(toBase64(new Uint8Array(0))).toBe('');
+    expect(toBase64(new ArrayBuffer(0))).toBe('');
+
+    const allBytes = new Uint8Array(256);
+    for (let i = 0; i < 256; i += 1) allBytes[i] = i;
+    expect(toBase64(allBytes)).toBe(Buffer.from(allBytes).toString('base64'));
+    expect(toBase64(allBytes.buffer)).toBe(Buffer.from(allBytes).toString('base64'));
+
+    // Sliced view with non-zero byteOffset and shorter byteLength.
+    const slice = new Uint8Array(allBytes.buffer, 10, 37);
+    expect(toBase64(slice)).toBe(Buffer.from(allBytes.subarray(10, 47)).toString('base64'));
+    const dataView = new DataView(allBytes.buffer, 50, 25);
+    expect(toBase64(dataView)).toBe(Buffer.from(allBytes.subarray(50, 75)).toString('base64'));
+
+    // Large payload spanning many 8 KiB chunks.
+    const large = new Uint8Array(100_003);
+    for (let i = 0; i < large.length; i += 1) large[i] = (i * 31) & 0xff;
+    const encoded = toBase64(large);
+    expect(encoded).toBe(Buffer.from(large).toString('base64'));
+
+    // Round-trips large binary frames through Socket.send without overflowing stack arguments.
+    const native = new FakeNative();
+    const NativeSocket = webSocketOn(native as unknown as NativeWebSockets);
+    const socket = new NativeSocket('wss://music.test/socket.io/');
+    vi.useFakeTimers();
+    native.emit('open', { id: 1, protocol: '' });
+    vi.runAllTimers();
+    socket.send(large);
+    expect(native.calls.at(-1)).toEqual(['sendBinary', 1, encoded]);
+    vi.useRealTimers();
   });
 });
 
