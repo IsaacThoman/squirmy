@@ -87,20 +87,25 @@ public struct SessionInput: Sendable {
   public var commandId: String
   /// The device that sent it; pass it only for devices that can play.
   public var deviceId: String?
+  /// True when the session's current active device is away (disconnected, within its grace
+  /// period). Commands from `deviceId` that start playback then take over instead of leaving
+  /// playback on a device that is not there.
+  public var activeDeviceAway: Bool
 
-  public init(command: AnySessionCommand, now: Double, commandId: String, deviceId: String? = nil) {
+  public init(command: AnySessionCommand, now: Double, commandId: String, deviceId: String? = nil, activeDeviceAway: Bool = false) {
     self.command = command
     self.now = now
     self.commandId = commandId
     self.deviceId = deviceId
+    self.activeDeviceAway = activeDeviceAway
   }
 
-  public init(_ command: SessionCommand, now: Double, commandId: String, deviceId: String? = nil) {
-    self.init(command: .client(command), now: now, commandId: commandId, deviceId: deviceId)
+  public init(_ command: SessionCommand, now: Double, commandId: String, deviceId: String? = nil, activeDeviceAway: Bool = false) {
+    self.init(command: .client(command), now: now, commandId: commandId, deviceId: deviceId, activeDeviceAway: activeDeviceAway)
   }
 
-  public init(_ command: ServerSessionCommand, now: Double, commandId: String, deviceId: String? = nil) {
-    self.init(command: .server(command), now: now, commandId: commandId, deviceId: deviceId)
+  public init(_ command: ServerSessionCommand, now: Double, commandId: String, deviceId: String? = nil, activeDeviceAway: Bool = false) {
+    self.init(command: .server(command), now: now, commandId: commandId, deviceId: deviceId, activeDeviceAway: activeDeviceAway)
   }
 }
 
@@ -152,7 +157,7 @@ public func reduceSession(_ session: Session, _ input: SessionInput) -> Session 
   if case .client(let command) = input.command, !command.isValid { return session }
   guard input.now.isFinite else { return session }
   var serial = 0
-  let context = ReduceContext(now: input.now, deviceId: input.deviceId) {
+  let context = ReduceContext(now: input.now, deviceId: input.deviceId, activeDeviceAway: input.activeDeviceAway) {
     defer { serial += 1 }
     return "\(input.commandId).\(String(serial, radix: 36))"
   }
@@ -162,13 +167,27 @@ public func reduceSession(_ session: Session, _ input: SessionInput) -> Session 
     guard let deviceId = input.deviceId else { return session }
     if case .client(.play) = input.command, session.playing, let active = session.activeDeviceId, active != deviceId { return session }
   }
-  var next = apply(session, input.command, context)
-  if next == session { return session }
+  var changed = false
+  var next = apply(session, input.command, context, changed: &changed)
+  if !changed && next == session { return session }
   if next.playOrder.count > next.upcoming.count + next.playedInCycle.count + 1 + playOrderSlack { next = prunePlayOrder(next) }
-  if next.playing, let deviceId = input.deviceId, next.activeDeviceId != deviceId, next.activeDeviceId == nil || playHere {
+  let takeOver = next.activeDeviceId == nil
+    || playHere
+    || (context.activeDeviceAway && isPlaybackStart(input.command))
+  if next.playing, let deviceId = input.deviceId, next.activeDeviceId != deviceId, takeOver {
     next.activeDeviceId = deviceId
+    next.stalled = isPreparing(next.current)
   }
   return next
+}
+
+/// Commands that take over playback for `deviceId` when the active device is away.
+private func isPlaybackStart(_ command: AnySessionCommand) -> Bool {
+  guard case .client(let client) = command else { return false }
+  switch client {
+  case .play, .playTracks, .playQueueEntry, .next, .previous: return true
+  default: return false
+  }
 }
 
 /// The session without its sleep timer.
@@ -181,25 +200,31 @@ public func withoutSleepTimer(_ s: Session) -> Session {
 private final class ReduceContext {
   let now: Double
   let deviceId: String?
+  let activeDeviceAway: Bool
   private let makeId: () -> String
 
-  init(now: Double, deviceId: String?, makeId: @escaping () -> String) {
+  init(now: Double, deviceId: String?, activeDeviceAway: Bool, makeId: @escaping () -> String) {
     self.now = now
     self.deviceId = deviceId
+    self.activeDeviceAway = activeDeviceAway
     self.makeId = makeId
   }
 
   func nextId() -> String { makeId() }
 }
 
-private func apply(_ s: Session, _ command: AnySessionCommand, _ context: ReduceContext) -> Session {
+private func apply(_ s: Session, _ command: AnySessionCommand, _ context: ReduceContext, changed: inout Bool) -> Session {
   let now = context.now
   switch command {
   case .client(let command):
     switch command {
     case .play:
       guard let current = s.current, current.isPlayable else { return advance(s, context, .manual) }
-      if s.playing { return s }
+      if s.playing {
+        guard context.activeDeviceAway, let deviceId = context.deviceId, s.activeDeviceId != deviceId else { return s }
+        changed = true
+        return reanchor(s, now)
+      }
       let atEnd = current.durationMs > 0 && s.positionMs >= Double(current.durationMs)
       var next = s
       next.playing = true
@@ -214,7 +239,7 @@ private func apply(_ s: Session, _ command: AnySessionCommand, _ context: Reduce
     case .next:
       return advance(s, context, .manual)
     case .previous(let restart):
-      return previous(s, now, restart ?? true)
+      return previous(s, now, restart ?? true, changed: &changed)
     case .seek(let positionMs):
       guard let current = s.current, current.state != .preparing else { return s }
       var next = s
@@ -276,12 +301,25 @@ private func apply(_ s: Session, _ command: AnySessionCommand, _ context: Reduce
       let manual = s.manual.filter { $0.id != entryId }
       let queue = s.upcoming.filter { $0.id != entryId }
       let autoplayQueue = s.autoplayQueue.filter { $0.id != entryId }
-      if manual.count == s.manual.count && queue.count == s.upcoming.count && autoplayQueue.count == s.autoplayQueue.count { return s }
+      let history = s.history.filter { $0.id != entryId }
+      let playedInCycle = s.playedInCycle.filter { $0.id != entryId }
+      if manual.count == s.manual.count
+        && queue.count == s.upcoming.count
+        && autoplayQueue.count == s.autoplayQueue.count
+        && history.count == s.history.count
+        && playedInCycle.count == s.playedInCycle.count
+      {
+        return s
+      }
       var next = s
       next.manual = manual
       next.upcoming = queue
       next.autoplayQueue = autoplayQueue
-      if queue.count != s.upcoming.count { next.playOrder = s.playOrder.filter { $0 != entryId } }
+      next.history = history
+      next.playedInCycle = playedInCycle
+      if queue.count != s.upcoming.count || playedInCycle.count != s.playedInCycle.count {
+        next.playOrder = s.playOrder.filter { $0 != entryId }
+      }
       return next
     case .moveInQueue(let entryId, let toIndex, let toList):
       return moveInQueue(s, entryId, toIndex, toList)
@@ -504,11 +542,12 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
 }
 
 /// Steps back through what lies behind the current entry in this cycle.
-private func previous(_ s: Session, _ now: Double, _ restart: Bool) -> Session {
+private func previous(_ s: Session, _ now: Double, _ restart: Bool, changed: inout Bool) -> Session {
   let index = s.playedInCycle.lastIndex(where: \.isPlayable)
   if index == nil && (s.current == nil || !restart) { return s }
   if let current = s.current, restart, index == nil || positionAt(s, now) >= previousRestartMs {
     if current.state == .preparing { return s }
+    changed = true
     var next = s
     next.positionMs = 0
     next.anchorAt = now

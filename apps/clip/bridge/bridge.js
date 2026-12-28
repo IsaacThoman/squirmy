@@ -5,6 +5,7 @@ const LOCAL_HOST_SUFFIXES = new Set([
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32}$/;
 const LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const TLD_PATTERN = /^(?:[a-z]{2,63}|xn--[a-z0-9]{1,59})$/;
 
 export function isPublicHostname(raw) {
   if (typeof raw !== 'string') return false;
@@ -16,7 +17,7 @@ export function isPublicHostname(raw) {
     if (!LABEL_PATTERN.test(label)) return false;
   }
   const tld = labels.at(-1);
-  return tld.length >= 2 && /[a-z]/.test(tld) && !LOCAL_HOST_SUFFIXES.has(tld);
+  return TLD_PATTERN.test(tld) && !LOCAL_HOST_SUFFIXES.has(tld);
 }
 
 function parseAuthority(raw) {
@@ -35,7 +36,17 @@ function parseAuthority(raw) {
     port = value === 443 ? null : value;
   }
   const authority = port === null ? host : `${host}:${port}`;
-  return { host, port, authority, origin: `https://${authority}` };
+  const origin = `https://${authority}`;
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.hostname !== host || url.port !== (port === null ? '' : String(port))) {
+    return null;
+  }
+  return { host, port, authority, origin: url.origin };
 }
 
 export function parseBridgePath(pathname) {

@@ -61,7 +61,7 @@ extension UIScrollView {
 
   @objc func squirmy_layoutSubviews() {
     squirmy_layoutSubviews()
-    guard let window else { return }
+    guard let window, !window.squirmy_excludesScrollEdges else { return }
     let state = squirmy_followState
     // Fast path during scrolling: bounds.size is constant while contentOffset changes.
     if let state, state.window === window, state.size == bounds.size { return }
@@ -112,7 +112,11 @@ extension UIScrollView {
 extension UIViewController {
   @objc func squirmy_viewWillAppear(_ animated: Bool) {
     squirmy_viewWillAppear(animated)
-    guard #available(iOS 26, *), parent is UINavigationController, let tab = tabController(of: self) else { return }
+    guard #available(iOS 26, *),
+          !squirmy_inExcludedScrollEdgesWindow,
+          parent is UINavigationController,
+          let tab = tabController(of: self),
+          !tab.squirmy_inExcludedScrollEdgesWindow else { return }
 
     if let coordinator = transitionCoordinator {
       if coordinator.isInteractive {
@@ -153,7 +157,11 @@ extension UIViewController {
 
   @objc func squirmy_viewDidAppear(_ animated: Bool) {
     squirmy_viewDidAppear(animated)
-    guard #available(iOS 26, *), parent is UINavigationController, let tab = tabController(of: self) else { return }
+    guard #available(iOS 26, *),
+          !squirmy_inExcludedScrollEdgesWindow,
+          parent is UINavigationController,
+          let tab = tabController(of: self),
+          !tab.squirmy_inExcludedScrollEdgesWindow else { return }
     squirmy_syncTabScrollView(in: tab, clearIfMissing: true)
   }
 
@@ -167,7 +175,10 @@ extension UIViewController {
     allowInteractive: Bool = false,
     clearIfMissing: Bool = false
   ) {
-    guard #available(iOS 26, *), navigationController?.topViewController === self else { return }
+    guard #available(iOS 26, *),
+          !squirmy_inExcludedScrollEdgesWindow,
+          !tab.squirmy_inExcludedScrollEdgesWindow,
+          navigationController?.topViewController === self else { return }
     if let scrollView = squirmy_resolveContentScrollView() {
       if scrollView.window != nil {
         squirmy_handToTab(tab, allowInteractive: allowInteractive)

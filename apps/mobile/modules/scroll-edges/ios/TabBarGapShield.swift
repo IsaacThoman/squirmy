@@ -52,6 +52,10 @@ extension UITabBarController {
   @available(iOS 26, *)
   func squirmy_positionGapShield() {
     guard let container = viewIfLoaded else { return }
+    if squirmy_inExcludedScrollEdgesWindow {
+      squirmy_gapShield?.removeFromSuperview()
+      return
+    }
     // Find the lowest-indexed direct subview of the tab controller's view that hosts the tab bar
     // or bottom accessory, so the shield always sits beneath both pills and above the page.
     let barHost = Self.directSubview(of: container, containing: tabBar)
@@ -143,7 +147,10 @@ final class TabBarGapShieldView: UIView {
    */
   static func shieldedRect(for tabController: UITabBarController, in view: UIView) -> CGRect? {
     let bounds = view.bounds
-    guard !bounds.isEmpty, !tabController.isTabBarHidden else { return nil }
+    guard !bounds.isEmpty,
+          !tabController.squirmy_inExcludedScrollEdgesWindow,
+          view.window?.squirmy_excludesScrollEdges != true,
+          !tabController.isTabBarHidden else { return nil }
 
     let tabBar = tabController.tabBar
     guard tabBar.window != nil, !tabBar.isHidden, tabBar.alpha > 0.01 else { return nil }
