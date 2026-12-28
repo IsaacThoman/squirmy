@@ -191,8 +191,8 @@ export function libraryStorage(account: string): LibraryStorage {
 
   const load: LibraryStorage['load'] = async (index, stale) => {
     const db = await open();
-    const state = await db.getFirstAsync<{ seq: string | null; library: string | null; snapshot_cursor: string | null }>(
-      'SELECT seq, library, snapshot_cursor FROM sync_state WHERE account = ?', account);
+    const state = await db.getFirstAsync<{ seq: string | null; library: string | null; snapshot_cursor: string | null; synced_at: number | null }>(
+      'SELECT seq, library, snapshot_cursor, synced_at FROM sync_state WHERE account = ?', account);
     if (stale()) return false;
     if (!state) return true;
     const library = state.library ? JSON.parse(state.library) as SyncLibrary : null;
@@ -201,6 +201,7 @@ export function libraryStorage(account: string): LibraryStorage {
     index.seq = state.seq;
     index.library = library;
     index.snapshotCursor = state.snapshot_cursor;
+    index.syncedAt = typeof state.synced_at === 'number' && Number.isFinite(state.synced_at) && state.synced_at > 0 ? state.synced_at : null;
     // The Library can be drawn from here on; the songs follow.
     index.invalidateCache();
     index.changed();

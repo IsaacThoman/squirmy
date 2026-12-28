@@ -33,6 +33,12 @@ let database: SQLiteDatabase | undefined;
 let opening: Promise<SQLiteDatabase> | undefined;
 /** Serializes async SQLite mutations so writes land in exact call order off the JS hot path. */
 let writeQueue: Promise<void> = Promise.resolve();
+/** Queued or in-flight async writes; sync reads never touch the shared handle while non-zero. */
+let pendingWrites = 0;
+/** Accounts with a queued removal not yet committed, excluded from cached usage immediately. */
+const pendingRemovals = new Map<string, number>();
+/** Latest known per-account download usage, kept current across async reads and removals. */
+let cachedUsage: Map<string, { bytes: number; count: number }> | null = null;
 
 /** Target JS time budget per JSON parsing slice during launch load. */
 const parseBudgetMs = 6;
@@ -73,6 +79,7 @@ function openAsync(): Promise<SQLiteDatabase> {
   opening ??= openDatabaseAsync(name).then(async db => {
     await db.execAsync(schema);
     database ??= db;
+    opening = undefined;
     return database;
   }, error => {
     opening = undefined;
@@ -81,25 +88,19 @@ function openAsync(): Promise<SQLiteDatabase> {
   return opening;
 }
 
-function enqueueWrite(work: (db: SQLiteDatabase) => Promise<void>): void {
-  writeQueue = writeQueue.then(async () => {
+function enqueueWrite(work: (db: SQLiteDatabase) => Promise<void>): Promise<void> {
+  pendingWrites += 1;
+  const next = writeQueue.then(async () => {
     const db = await openAsync();
     await work(db);
-  }).catch(() => undefined);
+  }).catch(() => undefined).finally(() => {
+    pendingWrites -= 1;
+  });
+  writeQueue = next;
+  return next;
 }
 
 type FileColumns = { file: string | null; art: string | null };
-
-/** The files named by these rows of `downloads` and `download_collections`. */
-function namesOf(downloads: readonly FileColumns[], collections: readonly { art: string }[]): Set<string> {
-  const names = new Set<string>();
-  for (const row of downloads) {
-    if (row.file) names.add(row.file);
-    if (row.art) names.add(row.art);
-  }
-  for (const row of collections) for (const name of JSON.parse(row.art) as string[]) names.add(name);
-  return names;
-}
 
 async function namesOfAsync(downloads: readonly FileColumns[], collections: readonly { art: string }[]): Promise<Set<string>> {
   const names = new Set<string>();
@@ -208,9 +209,14 @@ export function downloadIndex(account: string): DownloadIndex {
         await db.runAsync('DELETE FROM download_collections WHERE account = ? AND id = ?', [account, id]);
       });
     },
-    referencedFiles: () => {
-      const db = open();
-      return namesOf(db.getAllSync<FileColumns>(allDownloadFiles), db.getAllSync<{ art: string }>(allCollectionArt));
+    referencedFiles: async () => {
+      await writeQueue;
+      const db = await openAsync();
+      const [downloads, collections] = await Promise.all([
+        db.getAllAsync<FileColumns>(allDownloadFiles),
+        db.getAllAsync<{ art: string }>(allCollectionArt),
+      ]);
+      return namesOfAsync(downloads, collections);
     },
   };
 }
@@ -219,32 +225,73 @@ const usageQuery = 'SELECT account, SUM(bytes) AS bytes, COUNT(*) AS count FROM 
 type UsageColumns = { account: string; bytes: number | null; count: number };
 const usageOf = (rows: readonly UsageColumns[]) => new Map(rows.map(row => [row.account, { bytes: row.bytes ?? 0, count: row.count }]));
 
-/** Bytes and songs each account has downloaded, by account. */
-export function downloadUsage(): Map<string, { bytes: number; count: number }> {
-  return usageOf(open().getAllSync<UsageColumns>(usageQuery));
+function snapshotUsage(source: ReadonlyMap<string, { bytes: number; count: number }>): Map<string, { bytes: number; count: number }> {
+  const result = new Map<string, { bytes: number; count: number }>();
+  for (const [account, entry] of source) {
+    if (!pendingRemovals.has(account)) result.set(account, { bytes: entry.bytes, count: entry.count });
+  }
+  return result;
 }
 
-/** `downloadUsage`, read off the JavaScript thread. */
+/**
+ * Bytes and songs each account has downloaded, by account. Avoids issuing sync SQLite reads
+ * while async writes or opening are active on the shared connection.
+ */
+export function downloadUsage(): Map<string, { bytes: number; count: number }> {
+  if (pendingWrites > 0 || opening !== undefined) {
+    if (cachedUsage === null) void downloadUsageAsync().catch(() => undefined);
+    return cachedUsage ? snapshotUsage(cachedUsage) : new Map();
+  }
+  const usage = usageOf(open().getAllSync<UsageColumns>(usageQuery));
+  cachedUsage = snapshotUsage(usage);
+  return snapshotUsage(usage);
+}
+
+/** `downloadUsage`, read off the JavaScript thread after queued writes finish. */
 export async function downloadUsageAsync(): Promise<Map<string, { bytes: number; count: number }>> {
   await writeQueue;
-  return usageOf(await (await openAsync()).getAllAsync<UsageColumns>(usageQuery));
+  const usage = usageOf(await (await openAsync()).getAllAsync<UsageColumns>(usageQuery));
+  cachedUsage = new Map(usage);
+  return snapshotUsage(usage);
 }
 
 /**
  * Removes the downloads of an account that is not the one in use (that one's manager
  * removes its own). Rows go first, then only the files they named that no other account
- * uses, so the running manager's transfers are left alone.
+ * uses, so the running manager's transfers are left alone. Serialized on `writeQueue` so
+ * it never races queued async mutations on the shared SQLite handle.
  */
-export function removeAccountDownloads(account: string, remove: (name: string) => void): void {
-  const db = open();
-  const names = namesOf(
-    db.getAllSync<FileColumns>('SELECT file, art FROM downloads WHERE account = ?', account),
-    db.getAllSync<{ art: string }>('SELECT art FROM download_collections WHERE account = ?', account),
-  );
-  db.withTransactionSync(() => {
-    db.runSync('DELETE FROM downloads WHERE account = ?', account);
-    db.runSync('DELETE FROM download_collections WHERE account = ?', account);
+export function removeAccountDownloads(account: string, remove: (name: string) => void): Promise<void> {
+  pendingRemovals.set(account, (pendingRemovals.get(account) ?? 0) + 1);
+  cachedUsage?.delete(account);
+  return enqueueWrite(async db => {
+    let names: Set<string> = new Set();
+    let referenced: Set<string> = new Set();
+    try {
+      await db.withExclusiveTransactionAsync(async txn => {
+        const [downloads, collections] = await Promise.all([
+          txn.getAllAsync<FileColumns>('SELECT file, art FROM downloads WHERE account = ?', account),
+          txn.getAllAsync<{ art: string }>('SELECT art FROM download_collections WHERE account = ?', account),
+        ]);
+        names = await namesOfAsync(downloads, collections);
+        await txn.runAsync('DELETE FROM downloads WHERE account = ?', [account]);
+        await txn.runAsync('DELETE FROM download_collections WHERE account = ?', [account]);
+        const [remainingDownloads, remainingCollections, usageRows] = await Promise.all([
+          txn.getAllAsync<FileColumns>(allDownloadFiles),
+          txn.getAllAsync<{ art: string }>(allCollectionArt),
+          txn.getAllAsync<UsageColumns>(usageQuery),
+        ]);
+        referenced = await namesOfAsync(remainingDownloads, remainingCollections);
+        cachedUsage = usageOf(usageRows);
+      });
+    } catch (error) {
+      cachedUsage = null;
+      throw error;
+    } finally {
+      const remaining = pendingRemovals.get(account) ?? 0;
+      if (remaining <= 1) pendingRemovals.delete(account);
+      else pendingRemovals.set(account, remaining - 1);
+    }
+    for (const name of names) if (!referenced.has(name)) remove(name);
   });
-  const referenced = downloadIndex(account).referencedFiles();
-  for (const name of names) if (!referenced.has(name)) remove(name);
 }

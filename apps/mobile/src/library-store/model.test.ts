@@ -396,4 +396,126 @@ describe('LibraryIndex', () => {
     expect(index.missingKeys({ playlists: [], albums: [], mixes: [], likes: [] })).toEqual([]);
     expect(index.missingKeys({ playlists: [newPlaylist] })).toEqual([syncTrackKey(extraTrack)]);
   });
+
+  it('keeps cached detail views and likedTracks valid when unrelated tracks are added or dropped, while invalidating on targeted edits, deletes, likes and merges', () => {
+    const t1 = track('t1', 'al1');
+    const t2 = track('t2', 'al2');
+    const t3 = track('t3', 'al3');
+    const al1 = album('al1', [t1]);
+    const al2 = album('al2', [t2]);
+    const pl1 = playlist('pl1', [t1]);
+    const m1 = mix('m1', [t1]);
+    const index = new LibraryIndex();
+    index.addSnapshotPage(page({
+      library: library([al1.id, al2.id, pl1.id, m1.id, LIKED_SONGS_ID]),
+      albums: [al1, al2],
+      playlists: [pl1],
+      mixes: [m1],
+      likes: [{ id: t3.id, key: syncTrackKey(t3), likedAt: '2026-11-01T00:00:00.000Z' }],
+      tracks: [t1, t2, t3],
+    }));
+    index.loaded = true;
+
+    const album1 = index.album(al1.id)!;
+    const playlist1 = index.playlist(pl1.id)!;
+    const mix1 = index.mix(m1.id)!;
+    const liked1 = index.likedTracks()!;
+
+    // Adding unrelated tracks and an album grows tracks.size but must not invalidate cached detail views or likedTracks.
+    const unrelatedTrack = track('t99', 'al99');
+    const unrelatedAlbum = album('al99', [unrelatedTrack]);
+    index.applyChanges(changes({
+      seq: '2',
+      albums: [unrelatedAlbum],
+      tracks: [unrelatedTrack],
+      library: library([al1.id, al2.id, unrelatedAlbum.id, pl1.id, m1.id, LIKED_SONGS_ID]),
+    }));
+    const readTrack = vi.spyOn(index.tracks, 'get');
+    expect(index.album(al1.id)).toBe(album1);
+    expect(index.playlist(pl1.id)).toBe(playlist1);
+    expect(index.mix(m1.id)).toBe(mix1);
+    expect(index.likedTracks()).toBe(liked1);
+    expect(readTrack).not.toHaveBeenCalled();
+
+    // Removing an unrelated album and dropping its unlisted track also preserves unrelated caches.
+    index.applyChanges(changes({
+      seq: '3',
+      removedAlbums: [unrelatedAlbum.id],
+      library: library([al1.id, al2.id, pl1.id, m1.id, LIKED_SONGS_ID]),
+    }));
+    index.dropUnlisted();
+    expect(index.tracks.has(syncTrackKey(unrelatedTrack))).toBe(false);
+    expect(index.album(al1.id)).toBe(album1);
+    expect(index.playlist(pl1.id)).toBe(playlist1);
+    expect(index.mix(m1.id)).toBe(mix1);
+    expect(index.likedTracks()).toBe(liked1);
+    expect(readTrack).not.toHaveBeenCalled();
+    readTrack.mockRestore();
+
+    // Direct tracks.delete on a track in a cached album/playlist/mix invalidates those details immediately.
+    const album2 = index.album(al2.id)!;
+    index.tracks.delete(syncTrackKey(t1));
+    expect(index.album(al1.id)).toBeUndefined();
+    expect(index.playlist(pl1.id)).toBeUndefined();
+    expect(index.mix(m1.id)).toBeUndefined();
+    // Unrelated cached album2 and likedTracks remain valid O(1) hits.
+    const readAfterDelete = vi.spyOn(index.tracks, 'get');
+    expect(index.album(al2.id)).toBe(album2);
+    expect(index.likedTracks()).toBe(liked1);
+    expect(readAfterDelete).not.toHaveBeenCalled();
+    readAfterDelete.mockRestore();
+
+    // Re-inserting a track restores the invalidated details with updated data.
+    const t1Updated = { ...t1, title: 'Updated Track 1' };
+    index.putTrack(t1Updated);
+    expect(index.album(al1.id)?.discs[0]?.tracks[0]?.title).toBe('Updated Track 1');
+    expect(index.playlist(pl1.id)?.items[0]?.track.title).toBe('Updated Track 1');
+    expect(index.mix(m1.id)?.tracks[0]?.title).toBe('Updated Track 1');
+
+    // Direct tracks.set mutation invalidates watching detail and likedTracks when liked.
+    const t3Updated = { ...t3, title: 'Liked Renamed' };
+    index.tracks.set(syncTrackKey(t3), t3Updated);
+    expect(index.likedTracks()?.[0]?.title).toBe('Liked Renamed');
+
+    // Merge scenario: recording merged under a new key updates album, playlist, mix and like while keeping unrelated caches intact.
+    const mergedTrack = track('t1-merged', 'al1');
+    const mergedAlbum = album('al1', [mergedTrack]);
+    const mergedPlaylist = playlist('pl1', [mergedTrack]);
+    const mergedMix = mix('m1', [mergedTrack]);
+    index.applyChanges(changes({
+      seq: '4',
+      tracks: [mergedTrack],
+      albums: [mergedAlbum],
+      playlists: [mergedPlaylist],
+      mixes: [mergedMix],
+      likes: [{ id: t3.id, key: syncTrackKey(mergedTrack), likedAt: '2026-11-05T00:00:00.000Z' }],
+    }));
+    index.dropUnlisted();
+    expect(index.album(al1.id)?.discs[0]?.tracks[0]?.id).toBe(mergedTrack.id);
+    expect(index.playlist(pl1.id)?.items[0]?.track.id).toBe(mergedTrack.id);
+    expect(index.mix(m1.id)?.tracks[0]?.id).toBe(mergedTrack.id);
+    expect(index.likedTracks()?.[0]?.id).toBe(mergedTrack.id);
+    const readAfterMerge = vi.spyOn(index.tracks, 'get');
+    expect(index.album(al2.id)).toBe(album2);
+    expect(readAfterMerge).not.toHaveBeenCalled();
+    readAfterMerge.mockRestore();
+
+    // tracks.clear() invalidates every cached detail and likedTracks.
+    index.tracks.clear();
+    expect(index.album(al2.id)).toBeUndefined();
+    expect(index.likedTracks()).toBeUndefined();
+  });
+
+  it('serves playlistSummaries once synced without waiting for loaded track hydration', () => {
+    const index = new LibraryIndex();
+    const one = track('t1', 'al1');
+    const pl = playlist('pl1', [one]);
+    expect(index.playlistSummaries()).toBeUndefined();
+    index.playlists.set(pl.id, { ...pl });
+    index.seq = '1';
+    index.library = library([pl.id]);
+    expect(index.loaded).toBe(false);
+    expect(index.synced).toBe(true);
+    expect(index.playlistSummaries()?.map(item => item.id)).toEqual([pl.id]);
+  });
 });

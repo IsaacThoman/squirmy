@@ -10,6 +10,17 @@ type FakeState = {
 function createFakeDb() {
   const state: FakeState = { downloads: new Map(), collections: new Map() };
   const calls: string[] = [];
+  const usageRows = () => {
+    const byAccount = new Map<string, { bytes: number; count: number }>();
+    for (const row of state.downloads.values()) {
+      if (row.file === null) continue;
+      const entry = byAccount.get(row.account) ?? { bytes: 0, count: 0 };
+      entry.bytes += row.bytes ?? 0;
+      entry.count += 1;
+      byAccount.set(row.account, entry);
+    }
+    return [...byAccount.entries()].map(([account, { bytes, count }]) => ({ account, bytes, count }));
+  };
   const run = (sql: string, params: unknown[]) => {
     calls.push(sql.trim().split(/\s+/).slice(0, 4).join(' '));
     if (sql.includes('INSERT OR REPLACE INTO downloads')) {
@@ -29,35 +40,56 @@ function createFakeDb() {
     } else if (sql.includes('DELETE FROM downloads WHERE account = ? AND track_id = ?')) {
       const [account, trackId] = params as [string, string];
       state.downloads.delete(`${account}:${trackId}`);
+    } else if (sql.includes('DELETE FROM downloads WHERE account = ?')) {
+      const account = params[0] as string;
+      for (const [key, row] of [...state.downloads]) if (row.account === account) state.downloads.delete(key);
     } else if (sql.includes('INSERT OR REPLACE INTO download_collections')) {
       const [account, id, , art, data] = params as [string, string, unknown, string, string];
       state.collections.set(`${account}:${id}`, { account, id, art, data });
     } else if (sql.includes('DELETE FROM download_collections WHERE account = ? AND id = ?')) {
       const [account, id] = params as [string, string];
       state.collections.delete(`${account}:${id}`);
+    } else if (sql.includes('DELETE FROM download_collections WHERE account = ?')) {
+      const account = params[0] as string;
+      for (const [key, row] of [...state.collections]) if (row.account === account) state.collections.delete(key);
     }
+  };
+  const query = (sql: string, params: unknown[]) => {
+    const account = params[0] as string;
+    if (sql.includes('SUM(bytes)')) return usageRows();
+    if (sql.includes('SELECT data FROM downloads WHERE account = ?')) {
+      return [...state.downloads.values()].filter(row => row.account === account).map(row => ({ data: row.data }));
+    }
+    if (sql.includes('SELECT data FROM download_collections WHERE account = ?')) {
+      return [...state.collections.values()].filter(row => row.account === account).map(row => ({ data: row.data }));
+    }
+    if (sql.includes('SELECT file, art FROM downloads WHERE account != ?')) {
+      return [...state.downloads.values()].filter(row => row.account !== account).map(row => ({ file: row.file, art: row.art }));
+    }
+    if (sql.includes('SELECT file, art FROM downloads WHERE account = ?')) {
+      return [...state.downloads.values()].filter(row => row.account === account).map(row => ({ file: row.file, art: row.art }));
+    }
+    if (sql.includes('SELECT file, art FROM downloads')) {
+      return [...state.downloads.values()].map(row => ({ file: row.file, art: row.art }));
+    }
+    if (sql.includes('SELECT art FROM download_collections WHERE account != ?')) {
+      return [...state.collections.values()].filter(row => row.account !== account).map(row => ({ art: row.art }));
+    }
+    if (sql.includes('SELECT art FROM download_collections WHERE account = ?')) {
+      return [...state.collections.values()].filter(row => row.account === account).map(row => ({ art: row.art }));
+    }
+    if (sql.includes('SELECT art FROM download_collections')) {
+      return [...state.collections.values()].map(row => ({ art: row.art }));
+    }
+    return [];
   };
   const db = {
     state,
     calls,
     execAsync: vi.fn(async () => undefined),
     execSync: vi.fn(() => undefined),
-    getAllAsync: vi.fn(async (sql: string, ...params: unknown[]) => {
-      const account = params[0] as string;
-      if (sql.includes('SELECT data FROM downloads WHERE account = ?')) {
-        return [...state.downloads.values()].filter(row => row.account === account).map(row => ({ data: row.data }));
-      }
-      if (sql.includes('SELECT data FROM download_collections WHERE account = ?')) {
-        return [...state.collections.values()].filter(row => row.account === account).map(row => ({ data: row.data }));
-      }
-      if (sql.includes('SELECT file, art FROM downloads WHERE account != ?')) {
-        return [...state.downloads.values()].filter(row => row.account !== account).map(row => ({ file: row.file, art: row.art }));
-      }
-      if (sql.includes('SELECT art FROM download_collections WHERE account != ?')) {
-        return [...state.collections.values()].filter(row => row.account !== account).map(row => ({ art: row.art }));
-      }
-      return [];
-    }),
+    getAllAsync: vi.fn(async (sql: string, ...params: unknown[]) => query(sql, params)),
+    getAllSync: vi.fn((sql: string, ...params: unknown[]) => query(sql, params)),
     runAsync: vi.fn(async (sql: string, params: unknown[] = []) => run(sql, params)),
     withExclusiveTransactionAsync: vi.fn(async (fn: (txn: typeof db) => Promise<void>) => { await fn(db); }),
     withTransactionSync: vi.fn(() => { throw new Error('unexpected sync write transaction'); }),
@@ -162,5 +194,50 @@ describe('downloadIndex async I/O and time-sliced load', () => {
     expect(afterRemove.downloads).toHaveLength(0);
     // 250 deletes in chunks of 200 -> 2 IN (...) DELETE statements instead of 250.
     expect(fakeDb.calls.filter(c => c.startsWith('DELETE FROM downloads WHERE'))).toHaveLength(2);
+  });
+
+  it('serializes removeAccountDownloads and referencedFiles through writeQueue without racing queued async writes', async () => {
+    vi.resetModules();
+    const { downloadIndex, downloadUsage, downloadUsageAsync, removeAccountDownloads } = await import('./database');
+    const a = downloadIndex('acct-a');
+    const b = downloadIndex('acct-b');
+
+    b.putDownloads([downloadRow(1, 'b-1.flac', 'art-shared.webp')]);
+    b.putCollection(collectionRow('album:b', ['art-b-only.webp']));
+    await downloadUsageAsync();
+
+    // Hold acct-a's queued write so we can prove removeAccountDownloads waits behind it and
+    // downloadUsage() avoids sync SQLite while writeQueue is busy.
+    const gate = Promise.withResolvers<void>();
+    const realTxn = fakeDb.withExclusiveTransactionAsync.getMockImplementation()!;
+    fakeDb.withExclusiveTransactionAsync.mockImplementationOnce(async fn => {
+      await gate.promise;
+      await realTxn(fn);
+    });
+
+    a.putDownloads([downloadRow(1, 'a-1.flac', 'art-shared.webp')]);
+    const removedFiles: string[] = [];
+    const removal = removeAccountDownloads('acct-b', name => removedFiles.push(name));
+
+    // Sync downloadUsage() immediately reflects the queued removal without issuing getAllSync.
+    fakeDb.getAllSync.mockClear();
+    const duringQueue = downloadUsage();
+    expect(fakeDb.getAllSync).not.toHaveBeenCalled();
+    expect(duringQueue.has('acct-b')).toBe(false);
+
+    gate.resolve();
+    await removal;
+
+    // acct-a committed BEFORE acct-b was removed, so shared art was preserved and only acct-b's files went.
+    expect(removedFiles.sort()).toEqual(['art-b-only.webp', 'b-1.flac']);
+    expect([...await a.referencedFiles()].sort()).toEqual(['a-1.flac', 'art-shared.webp']);
+    expect(fakeDb.withTransactionSync).not.toHaveBeenCalled();
+    expect(fakeDb.runSync).not.toHaveBeenCalled();
+
+    // Once writeQueue drains, downloadUsage() and downloadUsageAsync() match the committed DB.
+    const afterAsync = await downloadUsageAsync();
+    expect(afterAsync.get('acct-a')).toEqual({ bytes: 1000, count: 1 });
+    expect(afterAsync.has('acct-b')).toBe(false);
+    expect(downloadUsage().get('acct-a')).toEqual({ bytes: 1000, count: 1 });
   });
 });

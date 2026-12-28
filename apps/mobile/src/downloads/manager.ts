@@ -22,7 +22,7 @@ export type DownloadIndex = {
   putCollection(row: CollectionRow): void;
   removeCollection(id: string): void;
   /** Every file any account's rows use; the rest of the folder can go. */
-  referencedFiles(): Set<string>;
+  referencedFiles(): Set<string> | Promise<Set<string>>;
 };
 
 /** One file being downloaded. */
@@ -124,6 +124,15 @@ const farFuture = '2100-01-01T00:00:00.000Z';
 const artSuffix = '.webp';
 /** Max files deleted synchronously in one turn before yielding between chunks. */
 const deleteChunk = 16;
+const emptyTracks: TrackSummary[] = [];
+
+type CollectionCacheEntry = {
+  row: CollectionRow;
+  wait: WaitReason | null;
+  dirty: boolean;
+  running: readonly string[];
+  value: CollectionDownload;
+};
 
 /**
  * Downloads for one account on one server. Each recording is downloaded once, whatever
@@ -154,8 +163,15 @@ export class DownloadManager {
   private readonly markListeners = new Set<() => void>();
   private lastMarkKeys = new Map<string, string>();
   private marksMap: ReadonlyMap<string, DownloadMark> = new Map();
-  private marksStateVersion = -1;
+  private marksInitialized = false;
+  private allMarksDirty = true;
+  private marksWait: WaitReason | null = null;
   private marksProgressVersion = -1;
+  private lastWait: WaitReason | null | undefined = undefined;
+  /** Reverse index from trackId to collections listing it, so updates touch only affected collections. */
+  private readonly trackCollections = new Map<string, Set<string>>();
+  /** Collections whose download state changed since `refreshMarks` last ran. */
+  private readonly dirtyCollections = new Set<string>();
   /** Files referenced by other accounts (captured at load so art pruning avoids sync SQLite reads). */
   private foreignFiles: Set<string> | null = null;
   private readonly pendingDeletions: { name: string; check?: () => boolean }[] = [];
@@ -163,10 +179,13 @@ export class DownloadManager {
   private readonly dirtyProgress = new Set<string>();
   private readonly trackCache = new Map<string, { row: DownloadRow | undefined; progress: number | undefined; wait: WaitReason | null; value: TrackDownload | undefined }>();
   /**
-   * Each collection's sums as of `stateVersion`, with the songs it was downloading then: while
-   * only progress moves, those alone are summed again, not every song the collection lists.
+   * Each collection's sums, dirtied only when that collection, one of its tracks, or `wait()`
+   * changes; while only progress moves, `running` tracks alone are summed again.
    */
-  private readonly collectionCache = new Map<string, { stateVersion: number; running: readonly string[]; value: CollectionDownload | undefined }>();
+  private readonly collectionCache = new Map<string, CollectionCacheEntry>();
+  /** Cached snapshots for `tracks()` and `collectionTracks()`, invalidated on track/collection mutations. */
+  private tracksCache: TrackSummary[] | null = null;
+  private readonly collectionTracksCache = new Map<string, TrackSummary[]>();
   private summaryCache: { stateVersion: number; value: DownloadsSummary } | null = null;
   private usedBytes = 0;
   private version = 0;
@@ -234,6 +253,8 @@ export class DownloadManager {
       const artists = collections.filter(row => row.id.startsWith('artist:'));
       for (const row of artists) index.removeCollection(row.id);
       this.collections = new Map(collections.filter(row => !artists.includes(row)).map(row => [row.id, row]));
+      this.rebuildCollectionIndex();
+      this.lastWait = this.wait();
       const { orphans, updates } = reconcile(downloads, onDisk, referenced);
       if (updates.length) this.put(updates);
       this.removeFiles(orphans);
@@ -374,29 +395,34 @@ export class DownloadManager {
   }
 
   collection(id: string): CollectionDownload | undefined {
+    const row = this.collections.get(id);
+    if (!row) {
+      this.collectionCache.delete(id);
+      return undefined;
+    }
+    const wait = this.wait();
     const cached = this.collectionCache.get(id);
-    if (cached?.stateVersion === this.stateVersion) {
-      if (!cached.value || !cached.running.length) return cached.value;
+    if (cached && !cached.dirty && cached.row === row && cached.wait === wait) {
+      if (!cached.running.length) return cached.value;
       const progress = collectionProgress(cached.value, cached.running, this.progress);
       if (progress === cached.value.progress) return cached.value;
       const value = { ...cached.value, progress };
-      this.collectionCache.set(id, { ...cached, value });
+      cached.value = value;
       return value;
     }
-    const row = this.collections.get(id);
-    const fresh = row && collectionDownload(row, this.rows, this.progress, this.wait());
+    const fresh = collectionDownload(row, this.rows, this.progress, wait);
     // Keep the queue intact for restored permission, without promising a retry now.
-    if (fresh && !this.canDownload && fresh.state !== 'done') {
+    if (!this.canDownload && fresh.state !== 'done') {
       fresh.state = 'incomplete';
       fresh.wait = null;
       fresh.retryable = false;
     }
-    const value = cached?.value && fresh && shallowEqual(cached.value, fresh) ? cached.value : fresh;
-    const running = row ? row.trackIds.filter(trackId => {
+    const value = cached && shallowEqual(cached.value, fresh) ? cached.value : fresh;
+    const running = row.trackIds.filter(trackId => {
       const track = this.rows.get(trackId);
       return track !== undefined && !track.file && track.state === 'downloading';
-    }) : [];
-    this.collectionCache.set(id, { stateVersion: this.stateVersion, running, value });
+    });
+    this.collectionCache.set(id, { row, wait, dirty: false, running, value });
     return value;
   }
 
@@ -406,7 +432,18 @@ export class DownloadManager {
 
   /** Downloaded tracks of a collection, in its order, as last seen. */
   collectionTracks(id: string): TrackSummary[] {
-    return (this.collections.get(id)?.trackIds ?? []).flatMap(trackId => this.rows.get(trackId)?.track ?? []);
+    const row = this.collections.get(id);
+    if (!row) return emptyTracks;
+    let cached = this.collectionTracksCache.get(id);
+    if (!cached) {
+      cached = [];
+      for (const trackId of row.trackIds) {
+        const track = this.rows.get(trackId)?.track;
+        if (track) cached.push(track);
+      }
+      this.collectionTracksCache.set(id, cached);
+    }
+    return cached;
   }
 
   /** The recording as the device last knew it, including songs outside the synced library. */
@@ -460,7 +497,12 @@ export class DownloadManager {
 
   /** Every downloaded track, for hydrating queue rows with no connection. */
   tracks(): TrackSummary[] {
-    return [...this.rows.values()].map(row => row.track);
+    if (!this.tracksCache) {
+      const list: TrackSummary[] = [];
+      for (const row of this.rows.values()) list.push(row.track);
+      this.tracksCache = list;
+    }
+    return this.tracksCache;
   }
 
   summary(): DownloadsSummary {
@@ -601,10 +643,10 @@ export class DownloadManager {
   removeCollection(id: string): void {
     if (this.afterLoad(() => this.removeCollection(id))) return;
     if (!this.collections.has(id)) return;
-    this.collections.delete(id);
+    this.deleteCollection(id);
     this.ports.index.removeCollection(id);
     this.dropUnreferenced();
-    this.changed();
+    this.changed(false, { collections: [id] });
   }
 
   /** Removes a track downloaded on its own. Tracks of a downloaded album or playlist stay with it. */
@@ -615,11 +657,11 @@ export class DownloadManager {
     const trackIds = songs.trackIds.filter(id => id !== trackId);
     if (trackIds.length) this.putCollection({ ...songs, trackIds });
     else {
-      this.collections.delete(songsId);
+      this.deleteCollection(songsId);
       this.ports.index.removeCollection(songsId);
     }
     this.dropUnreferenced();
-    this.changed();
+    this.changed(false, { collections: [songsId] });
   }
 
   /** Every download of this account, files and rows. */
@@ -627,6 +669,11 @@ export class DownloadManager {
     if (this.afterLoad(() => this.removeAll())) return;
     for (const id of [...this.collections.keys()]) this.ports.index.removeCollection(id);
     this.collections.clear();
+    this.trackCollections.clear();
+    this.collectionCache.clear();
+    this.collectionTracksCache.clear();
+    this.dirtyCollections.clear();
+    this.allMarksDirty = true;
     this.dropUnreferenced();
     this.changed();
   }
@@ -791,10 +838,52 @@ export class DownloadManager {
     if (changed.length) this.put(changed);
   }
 
+  private rebuildCollectionIndex(): void {
+    this.trackCollections.clear();
+    for (const row of this.collections.values()) this.updateCollectionIndex(row.id, undefined, row.trackIds);
+    this.collectionCache.clear();
+    this.collectionTracksCache.clear();
+    this.tracksCache = null;
+    this.dirtyCollections.clear();
+    this.allMarksDirty = true;
+  }
+
+  private updateCollectionIndex(collectionId: string, previousTrackIds: readonly string[] | undefined, nextTrackIds: readonly string[] | undefined): void {
+    if (previousTrackIds === nextTrackIds) return;
+    if (previousTrackIds) {
+      for (const trackId of previousTrackIds) {
+        const set = this.trackCollections.get(trackId);
+        if (!set) continue;
+        set.delete(collectionId);
+        if (set.size === 0) this.trackCollections.delete(trackId);
+      }
+    }
+    if (nextTrackIds) {
+      for (const trackId of nextTrackIds) {
+        let set = this.trackCollections.get(trackId);
+        if (!set) this.trackCollections.set(trackId, set = new Set());
+        set.add(collectionId);
+      }
+    }
+  }
+
+  private deleteCollection(id: string): void {
+    const previous = this.collections.get(id);
+    if (!previous) return;
+    this.collections.delete(id);
+    this.updateCollectionIndex(id, previous.trackIds, undefined);
+    this.collectionCache.delete(id);
+    this.collectionTracksCache.delete(id);
+    this.dirtyCollections.add(id);
+  }
+
   private put(rows: readonly DownloadRow[]): void {
     if (!rows.length) return;
     // A sync can be the first word of a restriction changed on another device.
     let restrictionsChanged = false;
+    let trackSnapshotChanged = false;
+    let affectedCollections: Set<string> | undefined;
+    const affectedTracks: string[] = [];
     for (const row of rows) {
       const previous = this.rows.get(row.trackId);
       const old = previous?.track;
@@ -805,9 +894,31 @@ export class DownloadManager {
       }
       this.usedBytes += fileBytes(row) - fileBytes(previous);
       this.rows.set(row.trackId, row);
+      affectedTracks.push(row.trackId);
+      const trackChanged = !previous || old !== track;
+      if (trackChanged) trackSnapshotChanged = true;
+      const statusChanged = !previous
+        || Boolean(previous.file) !== Boolean(row.file)
+        || previous.bytes !== row.bytes
+        || previous.state !== row.state;
+      if (trackChanged || statusChanged) {
+        const collections = this.trackCollections.get(row.trackId);
+        if (collections) {
+          for (const collectionId of collections) {
+            if (trackChanged) this.collectionTracksCache.delete(collectionId);
+            if (statusChanged) {
+              const cached = this.collectionCache.get(collectionId);
+              if (cached) cached.dirty = true;
+              this.dirtyCollections.add(collectionId);
+              (affectedCollections ??= new Set()).add(collectionId);
+            }
+          }
+        }
+      }
     }
+    if (trackSnapshotChanged) this.tracksCache = null;
     this.ports.index.putDownloads(rows);
-    this.changed();
+    this.changed(false, { tracks: affectedTracks, collections: affectedCollections });
     if (restrictionsChanged) this.filesChanged();
   }
 
@@ -816,9 +927,18 @@ export class DownloadManager {
     this.collections.set(row.id, row);
     // Syncing an unchanged collection only advances `syncedAt`, which no visible summary, mark or
     // offline view depends on, so skip both the redundant SQLite write and subscriber fan-out.
-    if (previous && sameCollectionContent(previous, row)) return;
+    if (previous && sameCollectionContent(previous, row)) {
+      const cached = this.collectionCache.get(row.id);
+      if (cached) cached.row = row;
+      return;
+    }
+    this.updateCollectionIndex(row.id, previous?.trackIds, row.trackIds);
+    this.collectionTracksCache.delete(row.id);
+    const cached = this.collectionCache.get(row.id);
+    if (cached) cached.dirty = true;
+    this.dirtyCollections.add(row.id);
     this.ports.index.putCollection(row);
-    this.changed();
+    this.changed(false, { collections: [row.id] });
   }
 
   /** Removes rows no collection lists: the index first, so a crash leaves only files for the sweep. */
@@ -833,27 +953,45 @@ export class DownloadManager {
       this.progress.delete(id);
       this.usedBytes -= fileBytes(this.rows.get(id));
       this.rows.delete(id);
+      this.trackCache.delete(id);
       this.lastBlock.delete(id);
     }
+    this.tracksCache = null;
     this.ports.index.removeDownloads(ids);
     this.removeFiles(files);
     this.pruneArt();
-    this.changed();
+    this.changed(false, { tracks: ids });
     this.filesChanged();
   }
 
   private pruneArt(): void {
-    let referenced: Set<string>;
     if (this.foreignFiles !== null) {
-      referenced = new Set(this.foreignFiles);
+      const referenced = new Set(this.foreignFiles);
       for (const row of this.rows.values()) {
         if (row.file) referenced.add(row.file);
         if (row.art) referenced.add(row.art);
       }
       for (const row of this.collections.values()) for (const name of row.art) referenced.add(name);
-    } else {
-      referenced = this.ports.index.referencedFiles();
+      this.pruneArtWith(referenced);
+      return;
     }
+    const result = this.ports.index.referencedFiles();
+    if (result instanceof Promise) {
+      void result.then(referenced => {
+        if (this.disposed) return;
+        for (const row of this.rows.values()) {
+          if (row.file) referenced.add(row.file);
+          if (row.art) referenced.add(row.art);
+        }
+        for (const row of this.collections.values()) for (const name of row.art) referenced.add(name);
+        this.pruneArtWith(referenced);
+      }, () => undefined);
+      return;
+    }
+    this.pruneArtWith(result);
+  }
+
+  private pruneArtWith(referenced: ReadonlySet<string>): void {
     const stale: string[] = [];
     for (const name of [...this.art]) {
       if (referenced.has(name)) continue;
@@ -892,7 +1030,7 @@ export class DownloadManager {
   /** Whether `collectionId` currently has any downloading track in `dirtyIds`. */
   private collectionAffectedBy(collectionId: string, dirtyIds: ReadonlySet<string>): boolean {
     const cached = this.collectionCache.get(collectionId);
-    if (cached?.stateVersion === this.stateVersion) {
+    if (cached && !cached.dirty && cached.row === this.collections.get(collectionId)) {
       return cached.running.some(trackId => dirtyIds.has(trackId));
     }
     const row = this.collections.get(collectionId);
@@ -900,8 +1038,9 @@ export class DownloadManager {
   }
 
   /** Updates cached quantized collection marks; returns true only when a visible mark changed. */
-  private refreshMarks(dirtyIds?: ReadonlySet<string>): boolean {
-    if (this.marksStateVersion !== this.stateVersion) {
+  private refreshMarks(dirtyProgressIds?: ReadonlySet<string>): boolean {
+    const currentWait = this.wait();
+    if (this.allMarksDirty || this.marksWait !== currentWait) {
       const nextKeys = new Map<string, string>();
       const nextMap = new Map<string, DownloadMark>();
       for (const id of this.collections.keys()) {
@@ -919,8 +1058,11 @@ export class DownloadManager {
           }
         }
       }
-      const firstBuild = this.marksStateVersion === -1;
-      this.marksStateVersion = this.stateVersion;
+      const firstBuild = !this.marksInitialized;
+      this.marksInitialized = true;
+      this.allMarksDirty = false;
+      this.marksWait = currentWait;
+      this.dirtyCollections.clear();
       this.marksProgressVersion = this.version;
       if (changed || firstBuild) {
         this.lastMarkKeys = nextKeys;
@@ -928,11 +1070,32 @@ export class DownloadManager {
       }
       return changed;
     }
-    if (this.marksProgressVersion === this.version) return false;
+
+    let candidates: Set<string> | undefined;
+    if (this.dirtyCollections.size) {
+      candidates = new Set(this.dirtyCollections);
+      this.dirtyCollections.clear();
+    }
+    if (dirtyProgressIds) {
+      for (const trackId of dirtyProgressIds) {
+        const collections = this.trackCollections.get(trackId);
+        if (!collections) continue;
+        for (const id of collections) {
+          if (this.collectionAffectedBy(id, dirtyProgressIds)) (candidates ??= new Set()).add(id);
+        }
+      }
+    } else if (this.marksProgressVersion !== this.version && this.progress.size) {
+      for (const trackId of this.progress.keys()) {
+        const collections = this.trackCollections.get(trackId);
+        if (!collections) continue;
+        for (const id of collections) (candidates ??= new Set()).add(id);
+      }
+    }
     this.marksProgressVersion = this.version;
+    if (!candidates) return false;
+
     let nextMap: Map<string, DownloadMark> | null = null;
-    for (const id of this.collections.keys()) {
-      if (dirtyIds && !this.collectionAffectedBy(id, dirtyIds)) continue;
+    for (const id of candidates) {
       const mark = collectionMark(this.collection(id));
       const key = markKey(mark);
       if (key === (this.lastMarkKeys.get(id) ?? '')) continue;
@@ -951,7 +1114,7 @@ export class DownloadManager {
   }
 
   /** `progressOnly`: only the bytes of downloads under way moved, which no count depends on. */
-  private changed(progressOnly = false): void {
+  private changed(progressOnly = false, scope?: { tracks?: Iterable<string>; collections?: Iterable<string> }): void {
     if (!progressOnly) this.stateVersion += 1;
     this.version += 1;
     for (const listener of [...this.listeners]) listener();
@@ -964,17 +1127,32 @@ export class DownloadManager {
           if (set) for (const listener of [...set]) listener();
         }
         if (this.collectionListeners.size) {
-          for (const [collectionId, set] of [...this.collectionListeners]) {
-            if (!this.collectionAffectedBy(collectionId, dirtySet)) continue;
-            for (const listener of [...set]) listener();
+          const notified = new Set<string>();
+          for (const trackId of dirtySet) {
+            const collections = this.trackCollections.get(trackId);
+            if (!collections) continue;
+            for (const collectionId of collections) {
+              if (notified.has(collectionId)) continue;
+              const set = this.collectionListeners.get(collectionId);
+              if (!set || !this.collectionAffectedBy(collectionId, dirtySet)) continue;
+              notified.add(collectionId);
+              for (const listener of [...set]) listener();
+            }
           }
         }
         if (this.markListeners.size && this.refreshMarks(dirtySet)) {
           for (const listener of [...this.markListeners]) listener();
         }
       }
-    } else {
-      for (const listener of [...this.stateListeners]) listener();
+      return;
+    }
+    const currentWait = this.wait();
+    const waitChanged = this.lastWait !== undefined && currentWait !== this.lastWait;
+    this.lastWait = currentWait;
+    const global = !scope || waitChanged;
+    if (waitChanged) this.allMarksDirty = true;
+    for (const listener of [...this.stateListeners]) listener();
+    if (global) {
       this.dirtyProgress.clear();
       for (const set of [...this.trackListeners.values()]) {
         for (const listener of [...set]) listener();
@@ -982,9 +1160,23 @@ export class DownloadManager {
       for (const set of [...this.collectionListeners.values()]) {
         for (const listener of [...set]) listener();
       }
-      if (this.markListeners.size && this.refreshMarks()) {
-        for (const listener of [...this.markListeners]) listener();
+    } else {
+      if (scope.tracks) {
+        for (const id of scope.tracks) {
+          this.dirtyProgress.delete(id);
+          const set = this.trackListeners.get(id);
+          if (set) for (const listener of [...set]) listener();
+        }
       }
+      if (scope.collections) {
+        for (const id of scope.collections) {
+          const set = this.collectionListeners.get(id);
+          if (set) for (const listener of [...set]) listener();
+        }
+      }
+    }
+    if (this.markListeners.size && this.refreshMarks()) {
+      for (const listener of [...this.markListeners]) listener();
     }
   }
 
