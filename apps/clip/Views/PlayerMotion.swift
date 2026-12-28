@@ -1,5 +1,26 @@
 import Observation
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
+
+/// Inside a `UIHostingController` presented by the installed app, SwiftUI's `scenePhase` stays
+/// `.inactive`. Track UIKit's application state directly instead.
+private struct JamAppActiveObserver: ViewModifier {
+  @Binding var active: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear { active = UIApplication.shared.applicationState == .active }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in active = true }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in active = false }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in active = false }
+  }
+}
+
+extension View {
+  func jamObserveAppActive(_ active: Binding<Bool>) -> some View {
+    modifier(JamAppActiveObserver(active: active))
+  }
+}
 
 /// A resting title never runs an animation. When it overflows, the second
 /// copy follows after 32 points and lands on the same pixel as the first.
@@ -9,7 +30,7 @@ struct JamMarquee: View {
   var mini = false
   var shown = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.scenePhase) private var scene
+  @State private var appActive = UIApplication.shared.applicationState == .active
   @State private var length: CGFloat = 0
   @State private var offset: CGFloat = 0
 
@@ -22,11 +43,14 @@ struct JamMarquee: View {
 
   var body: some View {
     let line = Text(text).font(font).lineLimit(1)
-    if reduceMotion || !shown || scene != .active {
-      line.frame(maxWidth: .infinity, alignment: .leading)
-    } else {
-      marquee(line)
+    Group {
+      if reduceMotion || !shown || !appActive {
+        line.frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        marquee(line)
+      }
     }
+    .jamObserveAppActive($appActive)
   }
 
   private func marquee(_ line: some View) -> some View {
@@ -414,9 +438,9 @@ struct JamMarquee: View {
   /// `skip` gives the song to the session, and says whether it plays here already: nil if it can't.
   func release(_ travel: CGFloat, velocity: CGFloat, cancelled: Bool, _ target: JamSkipEntries.Target,
                skip: @escaping (_ previous: Bool) -> Bool?) {
-    guard start != nil else { return }
-    start = nil
-    guard !cancelled, let action = JamSkipDrag(target: target).release(travel, velocity: velocity) else { return back() }
+    guard let start else { return }
+    self.start = nil
+    guard !cancelled, let action = JamSkipDrag(target: target, start: start).release(travel, velocity: velocity) else { return back() }
     UISelectionFeedbackGenerator().selectionChanged()
     guard action == .previous || target.next != nil else {
       // The songs of a new repeat-all cycle aren't known here, so none slides in.
@@ -491,6 +515,7 @@ struct JamMarquee: View {
 struct JamPan: UIGestureRecognizerRepresentable {
   let limits: JamPanLimits
   var enabled = true
+  var yieldsToRowSwipe = false
   let began: () -> Void
   let moved: (CGPoint) -> Void
   let ended: (_ travel: CGPoint, _ velocity: CGPoint, _ cancelled: Bool) -> Void
@@ -500,6 +525,7 @@ struct JamPan: UIGestureRecognizerRepresentable {
   func updateUIGestureRecognizer(_ pan: Recognizer, context: Context) {
     pan.limits = limits
     pan.isEnabled = enabled
+    pan.yieldsToRowSwipe = yieldsToRowSwipe
     pan.maximumNumberOfTouches = 1
   }
 
@@ -517,6 +543,15 @@ struct JamPan: UIGestureRecognizerRepresentable {
 
   final class Recognizer: UIPanGestureRecognizer {
     var limits = JamPanLimits()
+    var yieldsToRowSwipe = false
+
+    override func shouldRequireFailure(of otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+      if yieldsToRowSwipe, otherGestureRecognizer is UIPanGestureRecognizer,
+         otherGestureRecognizer.view is QueueRowCell {
+        return true
+      }
+      return super.shouldRequireFailure(of: otherGestureRecognizer)
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
       // Never let UIKit's own threshold begin it.
@@ -542,8 +577,8 @@ struct JamPan: UIGestureRecognizerRepresentable {
 
 extension JamPan {
   /// Pulls the open player down.
-  static func dismiss(_ motion: JamPlayerMotion) -> JamPan {
-    JamPan(limits: .dismiss) {
+  static func dismiss(_ motion: JamPlayerMotion, enabled: Bool = true) -> JamPan {
+    JamPan(limits: .dismiss, enabled: enabled) {
       _ = motion.grab()
     } moved: {
       motion.drag(up: -$0.y)
@@ -609,6 +644,7 @@ struct JamStripPage: ViewModifier {
   let slot: Int
   let width: CGFloat
   var title = false
+  @Environment(\.layoutDirection) private var layoutDirection
 
   func body(content: Content) -> some View {
     let x = strip.offset + CGFloat(slot) * width
@@ -616,7 +652,7 @@ struct JamStripPage: ViewModifier {
     // A clipped Text at opacity zero can still be read over the adjacent
     // output and heart buttons. Only artwork needs to stay mounted to load.
     if visible || !title {
-      content.offset(x: x).opacity(visible ? 1 : 0)
+      content.offset(x: layoutDirection == .rightToLeft ? -x : x).opacity(visible ? 1 : 0)
     }
   }
 }

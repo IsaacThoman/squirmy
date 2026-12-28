@@ -44,6 +44,7 @@ struct JamHeart: View {
   @EnvironmentObject private var client: JamClient
   @EnvironmentObject private var heartStore: JamHeartStore
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     let state = heartStore.button(item, editable: client.canEditLibrary, library: client.hostLibrary)
@@ -52,7 +53,7 @@ struct JamHeart: View {
         Image(systemName: state.icon).foregroundStyle(Color.jamDanger)
       } else if state.selected {
         Image(systemName: state.icon)
-          .foregroundStyle(scheme == .dark ? Color(RGB(203, 193, 255)) : Color.jamAccent)
+          .foregroundStyle(scheme == .dark ? Color(contrast == .increased ? RGB(221, 214, 255) : RGB(203, 193, 255)) : Color.jamAccent)
       } else {
         Image(systemName: state.icon)
       }
