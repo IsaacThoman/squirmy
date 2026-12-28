@@ -16,7 +16,7 @@ import { likeEntity } from '../modules/userdata/likes.js'
 import { createAlbum } from '../test/factories.js'
 import { useTestDatabase } from '../test/database.js'
 import { changeKeys, disconnectSockets, invalidate, publish, publishChanges, startRealtime } from './index.js'
-import type { RealtimeSocket } from './types.js'
+import type { RealtimeSocket, RealtimeTarget } from './types.js'
 
 type Client = Socket<ServerToClientEvents, ClientToServerEvents>
 
@@ -27,12 +27,14 @@ describe('realtime', () => {
   let admin = { id: '', token: '' }
   let member = { id: '', token: '' }
   const connected: RealtimeSocket[] = []
+  const observedChanges: { targets: readonly RealtimeTarget[]; changes: readonly EntityChange[] }[] = []
   const clients: Client[] = []
 
   beforeAll(async () => {
     app = await buildApp()
     const realtime = await startRealtime(app)
     realtime.onConnection((socket) => { connected.push(socket) })
+    realtime.onChanges((targets, changes) => { observedChanges.push({ targets, changes }) })
     await app.listen({ host: '127.0.0.1', port: 0 })
     url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 
@@ -277,5 +279,16 @@ describe('realtime', () => {
       resetConfig()
       clearReadCache()
     }
+  })
+
+  it('notifies onChanges listeners when publishChanges delivers entity changes', async () => {
+    observedChanges.length = 0
+    const id = '01900000-0000-7000-8000-000000000099'
+    await publishChanges({ user: member.id }, [{ kind: 'patch', entity: 'track', id, fields: { blocked: true } }])
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(observedChanges).toContainEqual({
+      targets: [{ user: member.id }],
+      changes: [{ kind: 'patch', entity: 'track', id, fields: { blocked: true } }],
+    })
   })
 })

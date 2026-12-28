@@ -1269,6 +1269,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
       // The shared queue is replaced: its edits are no longer there to undo.
       shared.undo = []
       const brought = bringSession(shared.session, own.session, { now, commandId: newId(), deviceId: device.canPlay ? device.id : undefined })
+      if (shared.session.jam) await remotes.prepareContext(shared, brought.context)
       // Bringing a device’s queue back keeps the shared session open to its guests.
       change = commit(shared, shared.session.jam ? { ...brought, jam: shared.session.jam } : brought)
       if (change) void persist(shared).catch(report)
@@ -1361,7 +1362,7 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
     // two clients use the same id, or a remote sends one it can see in the host's queue.
     const scoped = (key: string) => hashToken(`${id}:${key}`)
     const commandId = scoped(request.commandId)
-    if (record.commandIds.has(commandId)) return { ok: true, version: record.version }
+    if (record.commandIds.has(commandId)) return { ok: true, version: remotes.versionFor(record) }
     const { command } = request
     const { activeDeviceId } = record.session
     if ('entryId' in command && !remotes.sees(guest, command.entryId, command.type === 'playQueueEntry')) {
@@ -1382,10 +1383,11 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
       ? { ...command, deviceId: output! }
       : command.type === 'undo' ? { ...command, commandId: scoped(command.commandId) }
         : restarts ? { type: 'seek', positionMs: 0 } : command
-    return applyCommand(record, undefined, false, commandId, requested, id, reply => {
+    const result = await applyCommand(record, undefined, false, commandId, requested, id, reply => {
       // Runs before a waiting poll resumes, so the snapshot with this edit always names it.
       if (reply.ok) guest.applied = request.commandId
     })
+    return result.ok ? { ok: true, version: remotes.versionFor(record) } : result
   })
 }
 
@@ -1457,6 +1459,9 @@ async function applyCommand(
       record.requested.delete(next.current.trackId)
     }
     if (explicitStart) record.attemptedTiers.delete(next.current.trackId)
+  }
+  if (record.session.jam && next.context !== record.session.context) {
+    await remotes.prepareContext(record, next.context)
   }
   const change = commit(record, next)
   // The issuing client holds its optimistic order until a fresh read can see this play.
@@ -1707,7 +1712,7 @@ export function applySignal(userId: string, deviceId: string | null, raw: unknow
     const signal: SignalPath = { ...parsed.data, deviceId }
     record.signal = signal
     // A speaker can report the delivered format without a beat grid.
-    if (session.jam) remotes.changed(record)
+    if (session.jam) remotes.signalChanged(record)
     io?.to(sessionRoom(record)).emit('session:signal', signal)
   }).catch(report)
 }

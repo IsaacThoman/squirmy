@@ -60,7 +60,7 @@ export async function guestPresentation(hostId: string) {
     }
   }
 
-  async function tracks(items: TrackSummary[]) {
+  async function tracks(items: readonly TrackSummary[]) {
     const blocked = await blockedRecordingsFor(hostId, items.map(item => item.id))
     return (item: TrackSummary): TrackSummary => ({
       ...item, rating: null, blocked: false,

@@ -1,6 +1,7 @@
-import { SessionHello } from '@squirmy/contracts'
+import { SessionHello, type EntityChange } from '@squirmy/contracts'
 import { tokenBucket } from '../../lib/token-bucket.js'
 import type { Realtime } from '../../realtime/index.js'
+import type { RealtimeTarget } from '../../realtime/types.js'
 import { registerVisualizer, visualizerMembership } from './visualizer.js'
 import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, remotes, setRealtimeServer, sync } from './service.js'
 
@@ -23,13 +24,29 @@ const budgets = {
   sync: { capacity: 5, perSecond: 0.2 },
 }
 
+const remoteInvalidationRoots = new Set(['library', 'likes', 'playlists', 'mixes', 'album', 'track', 'settings', 'blocked-artists'])
+
+function notifyRemotes(targets: readonly RealtimeTarget[]): void {
+  if (targets.includes('all')) remotes.libraryChanged()
+  else for (const target of targets) if (typeof target === 'object') remotes.libraryChanged(target.user)
+}
+
+function affectsRemotes(change: EntityChange): boolean {
+  if (change.kind === 'availability') return true
+  if (change.kind === 'patch') return change.fields.blocked !== undefined
+  return change.kind === 'updated' || change.kind === 'deleted'
+}
+
 /** Registers the `session:*` socket events. Each socket speaks for one device, named in its hello. */
 export function registerSessionSockets(realtime: Realtime): void {
   setRealtimeServer(realtime.io)
   realtime.onInvalidate((targets, keys) => {
-    if (!keys.some(([key]) => key === 'library' || key === 'likes' || key === 'playlists')) return
-    if (targets.includes('all')) remotes.libraryChanged()
-    else for (const target of targets) if (typeof target === 'object') remotes.libraryChanged(target.user)
+    if (!keys.some(([key]) => typeof key === 'string' && remoteInvalidationRoots.has(key))) return
+    notifyRemotes(targets)
+  })
+  realtime.onChanges((targets, changes) => {
+    if (!changes.some(affectsRemotes)) return
+    notifyRemotes(targets)
   })
   realtime.onConnection((socket) => {
     const { userId } = socket.data
