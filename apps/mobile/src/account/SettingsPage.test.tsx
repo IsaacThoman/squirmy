@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parametricResponseDb, type ExternalAccount } from '@squirmy/client-core';
@@ -36,6 +36,7 @@ const harness = vi.hoisted(() => ({
   outputButtonActionsAvailable: false,
   outputButtonActions: { tap: 'devices' as 'devices' | 'airplay' | 'none', longPress: 'airplay' as 'devices' | 'airplay' | 'none' },
   setOutputButtonActions: vi.fn(),
+  setAccentColor: vi.fn(),
   tabBarMinimizeAvailable: false,
   mediaSuggestionsAvailable: false,
   watchPaired: false,
@@ -207,7 +208,14 @@ vi.mock('../surfaces/mediaSuggestions', () => ({
 vi.mock('../tabBarMinimize', () => ({
   setTabBarMinimizes: vi.fn(), tabBarMinimizeAvailable: () => harness.tabBarMinimizeAvailable, tabBarMinimizeLabel: 'Minimize Tab Bar', tabBarMinimizeNote: '', useTabBarMinimizes: () => false,
 }));
-vi.mock('../theme', () => ({ useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }) }));
+vi.mock('../accentColor', () => ({
+  accentColorAvailable: () => true, accentColorLabels: { purple: 'Purple', pink: 'Pink', rose: 'Rose', orange: 'Orange', green: 'Green', blue: 'Blue' },
+  accentColorTitle: 'Accent Color', setAccentColor: harness.setAccentColor, useAccentColor: () => 'purple',
+}));
+vi.mock('../theme', () => ({
+  palettesFor: () => ({ dark: { accent: '#8B74F2' } }), useAppearance: () => 'dark',
+  useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }),
+}));
 vi.mock('../watch/WatchSection', () => ({ WatchSection: () => <div>WatchSection</div> }));
 vi.mock('../watch/store', () => ({ useWatchSnapshot: () => harness.watchPaired ? { paired: true } : null }));
 vi.mock('./AccountProvider', () => ({
@@ -713,6 +721,11 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     library.unmount();
 
     const iface = wrap(<InterfaceSettingsPage />);
+    const accents = within(screen.getByLabelText('Accent Color')).getAllByRole('button');
+    expect(accents.map(button => button.dataset.label)).toEqual(['Purple', 'Pink', 'Rose', 'Orange', 'Green', 'Blue']);
+    expect(accents.filter(button => button.dataset.selected).map(button => button.dataset.label)).toEqual(['Purple']);
+    fireEvent.click(accents[1]!);
+    expect(harness.setAccentColor).toHaveBeenCalledWith('pink');
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Output Button')).toBeTruthy();

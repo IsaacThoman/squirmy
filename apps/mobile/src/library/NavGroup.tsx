@@ -141,7 +141,7 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
 export function NavDone({ label, onPress }: { label: string; onPress: () => void }) {
   const colors = useColors();
   const glass = isLiquidGlassAvailable();
-  // The app's purple even over a cover, whose palette makes the accent black or white: the liked
+  // The app's accent even over a cover, whose palette makes it black or white: the liked
   // heart's, or in dark mode the deeper one white reads on (`prominentTint`).
   const fill = prominentTint({ ...colors, accent: colors.liked }, useAppearance() === 'dark');
   return <Host ignoreSafeArea="container" style={{ width: 44, height: 44 }}>

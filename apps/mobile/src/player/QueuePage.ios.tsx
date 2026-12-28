@@ -65,7 +65,7 @@ const AnimatedList = NativeList && Animated.createAnimatedComponent(NativeList);
  * under its name) and the Autoplay suggestions as headed lists whose rows carry reorder handles. The history is above, out of view: scrolled into and let go of partway, the
  * page settles back on the song playing or a full screen into the history. The heading of the
  * part in view pins to the top, under the toggles once the song playing has scrolled away. A
- * row is the song, its heart (filled purple while liked, as everywhere) and the handle; a swipe
+ * row is the song, its heart (filled in the accent while liked, as everywhere) and the handle; a swipe
  * to the left removes it and a press and hold opens its menu, as in Apple Music. Nothing in the
  * list is a React view: rows are UIKit cells drawn from data
  * (`queueListSnapshot`), and only rows near the view load their songs.

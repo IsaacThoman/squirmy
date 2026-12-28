@@ -45,6 +45,7 @@ const track = (id: string, artist: string): TrackSummary => ({
   id, title: `Song ${id}`, artistCredit: artist, artists: [{ id: `artist-${artist}`, name: artist }], album: null,
 } as unknown as TrackSummary);
 
+vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
 vi.mock('expo-router/react-navigation', () => ({
   // Mirrors expo-router's dev check (`useWarnOnStalePreventRemoveDev`): warns if `repeat` or
   // `disablePrevention` is called while `preventRemove` remains `true`.

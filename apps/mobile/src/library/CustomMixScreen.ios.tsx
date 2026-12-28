@@ -12,6 +12,8 @@ import {
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useWindowDimensions } from 'react-native';
+import { useAccentColor } from '../accentColor';
+import { blendShades } from '../accentShades';
 import { showAlert } from '../dialog';
 import { useGenres } from '../data/queries';
 import { isAccessibilitySize } from '../fontScale';
@@ -22,7 +24,7 @@ import { iosSheetColors, radii, useAppearance, useColors } from '../theme';
 import {
   activeMixVibes, availabilityChoices, blueprintMadeCover, cadenceChoices, choiceLabel, closest, cooldownChoices, dayOfMonthChoices, deviceTimeZone,
   discoveryBalanceChoices, discoveryBalanceOf, findTemplate, hourChoices, isSeedSimpleSources, MIX_ERA_DECADES, MIX_VIBE_OPTIONS, mixTemplates, notPlayedChoices,
-  orderChoices, parseWhole, perArtistChoices, previewArtistCount, previewMadeCover, selectedEraDecades, SOURCE_SEGMENT_COLORS, sourceIcons, sourceLabel,
+  orderChoices, parseWhole, perArtistChoices, previewArtistCount, previewMadeCover, selectedEraDecades, sourceIcons, sourceLabel,
   sourceOptions, studioDockSummaries, templateCaption, templateIcons, titleCase, trackCountChoices, weekdayNames, weekOrder,
   type Choice, type DraftSource, type MixDiscoveryBalance, type SeedKind, type SeedsSource, type StarterSeed, type StudioDockId,
 } from './customMix';
@@ -430,7 +432,8 @@ function Blend({ editor }: { editor: CustomMixEditor }) {
   const { draft } = editor;
   const percents = sourcePercentages(draft.sources);
   const blended = draft.sources.length > 1;
-  const color = (index: number) => SOURCE_SEGMENT_COLORS[index % SOURCE_SEGMENT_COLORS.length]!;
+  const shades = blendShades[useAccentColor()];
+  const color = (index: number) => shades[index % shades.length]!;
   return <>
     {blended && <Section title="Songs From">
       <BlendBar segments={draft.sources.map((source, index) => ({
