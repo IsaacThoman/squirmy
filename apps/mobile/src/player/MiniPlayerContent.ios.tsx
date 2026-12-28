@@ -166,7 +166,7 @@ function Destination({ onDevices, preview }: { onDevices?: () => void; preview: 
   </Pressable>;
 }
 
-/** The playing song's heart: filled in the cover/glass liked purple once saved, matching Now Playing, the queue and collection pages over the translucent glass pill. */
+/** The playing song's heart: filled in the cover/glass liked colour once saved, matching Now Playing, the queue and collection pages over the translucent glass pill. */
 function Heart({ preview }: { preview: boolean }) {
   const colors = useColors();
   const artworkColors = useArtworkColors();

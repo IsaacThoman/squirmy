@@ -43,7 +43,7 @@ import { foldArtistCopies } from './artist-copies.js'
 import { linkDeezerAlbum } from './deezer-rows.js'
 import { mergeDuplicateEditions, splitMergedEditions } from './editions.js'
 import { unlinkContradictedBridges } from './namesakes.js'
-import { foldTagBuiltArtists, reconcileAllArtists, reconcileArtistAlbums } from './reconcile.js'
+import { foldTagBuiltArtists, queueAllSuspectedBridges, reconcileAllArtists, reconcileArtistAlbums } from './reconcile.js'
 import { attempt } from './rows.js'
 
 /** Artists whose top tracks are fetched again per run: one or two Deezer requests each. */
@@ -57,7 +57,7 @@ const imageBatch = 100
 const soundtrackBatch = 100
 
 export type RepairReport = {
-  editions: number; duplicateEditions: number; unlinked: number; artistCopies: number; merged: number; tagArtists: number; decoded: number; years: number; explicitAlbums: number
+  editions: number; duplicateEditions: number; unlinked: number; artistCopies: number; merged: number; bridgedStubs: number; tagArtists: number; decoded: number; years: number; explicitAlbums: number
   topTrackArtists: number; rankedArtists: number; imageArtists: number
   /** Deezer-only albums read for their genre, and those that turned out to be soundtracks. */
   soundtrackChecks: number; soundtracks: number
@@ -75,13 +75,14 @@ export async function repairReleases(): Promise<RepairReport> {
   // Second Deezer pages first: the albums they bring then fold into the artist's below.
   const artistCopies = await foldArtistCopies()
   const merged = await reconcileAllArtists()
+  const bridgedStubs = settings.musicBrainzEnabled && deezerEnabled ? await queueAllSuspectedBridges() : 0
   const tagArtists = await foldTagBuiltArtists()
   const decoded = await decodeStoredEntities()
   const years = await backfillYears()
   const twins = await repairAlbumTracks({ deezerEnabled })
   const twinCounts = { twinAlbums: twins.albums, twinsMerged: twins.merged }
   const imageArtists = settings.musicBrainzEnabled ? await repairImages() : 0
-  if (!deezerEnabled) return { editions, duplicateEditions, unlinked, artistCopies, merged, tagArtists, decoded, years, explicitAlbums: 0, topTrackArtists: 0, rankedArtists: 0, imageArtists, soundtrackChecks: 0, soundtracks: 0, ...twinCounts }
+  if (!deezerEnabled) return { editions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums: 0, topTrackArtists: 0, rankedArtists: 0, imageArtists, soundtrackChecks: 0, soundtracks: 0, ...twinCounts }
   const explicitAlbums = await backfillExplicit()
   const soundtrackCounts = await retypeDeezerSoundtracks()
   // Popular Deezer tracks on no release and without an album: the artist page showed them with no artwork.
@@ -105,7 +106,7 @@ export async function repairReleases(): Promise<RepairReport> {
       and exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'artist' and e.entity_id = a.id)
     order by md5(a.id::text || current_date::text) limit ${topTrackBatch}`)
   for (const artist of unranked) await refreshTopTracks(artist.id)
-  return { editions, duplicateEditions, unlinked, artistCopies, merged, tagArtists, decoded, years, explicitAlbums, topTrackArtists: artists.length, rankedArtists: unranked.length, imageArtists, ...soundtrackCounts, ...twinCounts }
+  return { editions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums, topTrackArtists: artists.length, rankedArtists: unranked.length, imageArtists, ...soundtrackCounts, ...twinCounts }
 }
 
 /**

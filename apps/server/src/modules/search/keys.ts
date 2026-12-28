@@ -111,10 +111,11 @@ export function guessAlbumType(albumTitle: string, trackTitles: readonly string[
 }
 
 // How stores and MusicBrainz label what a release is or where it comes from, which the other
-// side's title may leave out: "Just Keep Watching (From F1® The Movie)", "TRON: Legacy
-// (Original Motion Picture Soundtrack)", "Stereotype E.P.", "Spectre - Single".
+// side's title may leave out: "Just Keep Watching (From F1® The Movie)", "Shadowlands
+// (Inspired by 'The Outlaw Ocean' a book by Ian Urbina)", "TRON: Legacy (Original Motion
+// Picture Soundtrack)", "Stereotype E.P.", "Spectre - Single".
 const releaseLabels = [
-  /\s*[([]\s*(?:from|music from|as heard in)\s[^()[\]]*[)\]]\s*$/i,
+  /\s*[([]\s*(?:(?:music\s+)?from(?:\s+and\s+inspired\s+by)?|inspired\s+by|as\s+heard\s+in)\s[^()[\]]*[)\]]\s*$/i,
   /\s*[([][^()[\]]*\bsoundtrack\b[^()[\]]*[)\]]\s*$/i,
   // MusicBrainz writes "Dune: Original Motion Picture Soundtrack" where stores bracket it.
   /\s*[:–—-]\s+[^:–—()[\]]*\bsoundtrack\b[^:–—()[\]]*$/i,

@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   cachedMeshCalls: [] as Array<{ thumbhash: string | null | undefined; dark: boolean }>,
 }));
 
+vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
 vi.mock('@expo/ui/jetpack-compose', () => ({
   get isDynamicColorAvailable() { return state.dynamicColor; },
   getMaterialColors: state.getMaterialColors,

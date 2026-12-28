@@ -23,14 +23,12 @@ import { iosSheetColors, useAppearance, useColors, type Palette } from './theme'
 
 /**
  * The fill of the one prominent button on a screen, which carries white text. The accent itself
- * is a light lavender in dark mode, which made those buttons the only light ones there.
+ * is light in dark mode, which made those buttons the only light ones there, so it is a deeper
+ * shade of it.
  */
 export function prominentTint(colors: Palette, dark: boolean): string {
-  return dark ? prominentDark : colors.accent;
+  return dark ? colors.prominent : colors.accent;
 }
-
-/** The dark-mode accent's hue, deep enough for white text over it (5.6:1). */
-const prominentDark = '#6A50C4';
 
 export function useProminentTint(): string {
   return prominentTint(useColors(), useAppearance() === 'dark');

@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   outputButtonActions: { tap: 'devices' as 'devices' | 'airplay' | 'none', longPress: 'airplay' as 'devices' | 'airplay' | 'none' },
 }));
 
+vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
 vi.mock('@expo/ui/swift-ui', () => ({
   Host: (props: HostProps) => {
     recordedHosts.push(props);

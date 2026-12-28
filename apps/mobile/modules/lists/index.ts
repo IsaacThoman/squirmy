@@ -234,7 +234,7 @@ export type ListTheme = {
   stroke?: string;
   /** The playing bars beside a numbered row. */
   nowPlaying?: string;
-  /** A liked heart (`tone: 'liked'`): the app's purple, kept over a cover where `accent` is white or black. Defaults to `accent`. */
+  /** A liked heart (`tone: 'liked'`): the app's accent, kept over a cover where `accent` is white or black. Defaults to `accent`. */
   liked?: string;
 };
 

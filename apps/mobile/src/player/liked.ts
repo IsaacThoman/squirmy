@@ -2,7 +2,7 @@ import { heartButton } from '../library/heart';
 import type { ListHeart } from '../../modules/lists';
 
 /**
- * A song's heart in the queue's native list: filled in the palette's `liked` purple while saved
+ * A song's heart in the queue's native list: filled in the palette's `liked` colour while saved
  * (`theme.ts`, the same rule as every song row), outlined otherwise, red when saving it failed.
  */
 export function listHeart(liked: boolean, name: string, failure?: boolean): ListHeart {

@@ -21,7 +21,7 @@ import { labelFreeKey, releaseKey } from '../search/keys.js'
 import { genreNames } from './album.js'
 import { bridgeArtist } from './bridge.js'
 import { deezerDiscography, deezerTopTrackRow, detachDeezerArtist } from './deezer-rows.js'
-import { reconcileArtistAlbums } from './reconcile.js'
+import { queueSuspectedBridges, reconcileArtistAlbums } from './reconcile.js'
 import { adoptMbidNow, attempt, changed, currentId, day, linkExternalId, share } from './rows.js'
 import { warn } from './runner.js'
 
@@ -271,6 +271,7 @@ export async function hydrateArtist(id: string, { force = false, usable }: { for
   // this artist merged since, are folded into their releases now (reconcile.ts).
   // (It tells pages itself when it merges something.)
   await reconcileArtistAlbums(target)
+  if (profile && !placeholder) await queueSuspectedBridges(target)
   const [after] = await db.update(artists).set({
     detailLevel: complete ? 2 : sql`greatest(${artists.detailLevel}, 1)`,
     fetchedAt: new Date(),
