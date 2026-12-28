@@ -49,7 +49,8 @@ struct JamPrediction {
   private mutating func apply(_ pending: JamPending) {
     guard pending.command.stillApplies(to: live) else { return }
     switch pending.command.command {
-    case .volume(let value): live.volume = value
+    case .volume(let value):
+      if live.deviceName != nil { live.volume = value }
     case .session(let command):
       guard let predicted = expected(command, now: pending.now) else { return }
       let id = participant.map { Self.scoped(pending.id, participant: $0) } ?? pending.id
@@ -60,6 +61,8 @@ struct JamPrediction {
       live.queue = next.queue
       switch live.state.context?.type {
       case nil, .album, .artist: break
+      case .playlist, .mix, .liked:
+        if live.allowLibraryEdits == nil { live.state.context = nil }
       case .other where live.state.context?.isJamList == true: break
       default: live.state.context = nil // Others are the host's own. See the server's snapshot.
       }
@@ -90,6 +93,15 @@ struct JamPrediction {
       if live.state.shuffle != value { certain = false }
       live.state.shuffle = value
       return nil
+    case .play:
+      guard certain else { return nil }
+      // Without a playable current entry, Play advances like Next and may wrap into private history.
+      if live.state.current?.isPlayable != true,
+         live.state.repeat == .all && !(queue.manual + queue.queue).contains(where: \.isPlayable) {
+        certain = false
+        return nil
+      }
+      return command
     case .next:
       guard certain else { return nil }
       // The cycle that comes round again may start with songs heard before the session.
@@ -98,13 +110,16 @@ struct JamPrediction {
         return nil
       }
       return command
-    case .previous:
+    case .previous, .playQueueEntry, .moveInQueue, .removeFromQueue, .clearQueue:
       return certain ? command : nil
     case .playTracks(let tracks, let startIndex, let shuffle, let seed, let context, let startedFrom, let playHere):
       certain = true
       return .playTracks(tracks: attributed(tracks), startIndex: startIndex, shuffle: shuffle, seed: seed,
                          context: context, startedFrom: startedFrom, playHere: playHere)
     case .continueFrom(let tracks, let index, let seed, let context):
+      if let current = live.state.current, tracks.indices.contains(index), tracks[index].trackId == current.trackId {
+        certain = true
+      }
       return .continueFrom(tracks: attributed(tracks), index: index, seed: seed, context: context)
     case .enqueue(let tracks, let placement):
       return .enqueue(tracks: attributed(tracks), placement: placement)

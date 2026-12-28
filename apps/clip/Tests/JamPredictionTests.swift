@@ -17,16 +17,25 @@ struct JamPredictionTests {
     QueueEntry(id: id, trackId: id, durationMs: 60_000, state: state)
   }
 
-  private func room(_ change: (inout SessionState) -> Void = { _ in }, device: String? = "Room", queue: SessionQueue? = nil) -> JamSnapshot {
+  private func room(_ change: (inout SessionState) -> Void = { _ in }, device: String? = "Room",
+                    queue: SessionQueue? = nil, allowLibraryEdits: Bool? = nil) -> JamSnapshot {
     var state = SessionState(current: entry("now"), playing: true, positionMs: 1000, anchorAt: 0)
     change(&state)
-    return JamSnapshot(version: 1, queueVersion: 1, serverTime: 0, hostName: "Host", members: [], deviceName: device,
-                       volume: 0.5, state: state, queue: queue ?? SessionQueue(queue: [entry("b"), entry("c")]))
+    return JamSnapshot(version: 1, queueVersion: 1, allowLibraryEdits: allowLibraryEdits, serverTime: 0, hostName: "Host",
+                       members: [], deviceName: device, volume: 0.5, state: state,
+                       queue: queue ?? SessionQueue(queue: [entry("b"), entry("c")]))
   }
 
   private func predict(_ live: JamSnapshot, _ edits: [SessionCommand], at now: Double = 0) -> JamPrediction {
     let pending = edits.enumerated().map { index, command in
       JamPending(command: JamCommand(commandId: "edit-\(index)", command: .session(command)), now: now)
+    }
+    return JamPrediction(live, pending: pending, participant: "guest")
+  }
+
+  private func predictEdits(_ live: JamSnapshot, _ edits: [JamEdit], at now: Double = 0) -> JamPrediction {
+    let pending = edits.enumerated().map { index, edit in
+      JamPending(command: JamCommand(commandId: "edit-\(index)", command: edit), now: now)
     }
     return JamPrediction(live, pending: pending, participant: "guest")
   }
@@ -65,8 +74,12 @@ struct JamPredictionTests {
     #expect(!around.certain && around.live.state.current?.id == "now")
     // Shuffle brings back songs skipped before the session too.
     let shuffled = predict(room(), [.setShuffle(true, seed: 1), .next])
-    #expect(shuffled.live.state.shuffle && shuffled.live.queue?.queue.map(\.id) == ["b", "c"])
+    #expect(!shuffled.certain && shuffled.live.state.shuffle && shuffled.live.queue?.queue.map(\.id) == ["b", "c"])
     #expect(shuffled.live.state.current?.id == "now")
+    let unshuffled = predict(room({ $0.shuffle = true }), [.setShuffle(false, seed: 1), .next])
+    #expect(!unshuffled.certain && !unshuffled.live.state.shuffle && unshuffled.live.queue?.queue.map(\.id) == ["b", "c"])
+    #expect(unshuffled.live.state.current?.id == "now")
+    // A no-op shuffle change leaves the predicted queue order intact.
     #expect(predict(room(), [.setShuffle(false, seed: 1), .next]).live.state.current?.id == "b")
     // Starting something else makes everything known again.
     let fresh = predict(room(), [.undo(commandId: "z"), .playTracks(tracks: ["x", "y"].map { .init(trackId: $0, durationMs: 9) }, seed: 1), .next])
@@ -74,15 +87,112 @@ struct JamPredictionTests {
     #expect(!predict(room(), [.undo(commandId: "z")]).certain)
   }
 
-  @Test("the host’s own lists stay unnamed, and nothing starts without a player")
+  @Test("Continue from Here restores certainty only when it matches the playing song")
+  func continueFromCertainty() {
+    let album = PlaybackContext(type: .album, id: "a")
+    let seeds = ["now", "y"].map { QueueSeed(trackId: $0, durationMs: 9) }
+
+    let afterShuffle = predict(room(), [.setShuffle(true, seed: 1), .continueFrom(tracks: seeds, index: 0, seed: 1, context: album), .next])
+    #expect(afterShuffle.certain)
+    #expect(afterShuffle.live.state.current?.trackId == "y")
+    #expect(afterShuffle.live.state.context == album)
+
+    let afterUndo = predict(room(), [.undo(commandId: "z"), .continueFrom(tracks: seeds, index: 0, seed: 1, context: album), .next])
+    #expect(afterUndo.certain)
+    #expect(afterUndo.live.state.current?.trackId == "y")
+
+    let afterWrap = predict(room({ $0.repeat = .all }, queue: SessionQueue(autoplayQueue: [entry("s")])),
+                            [.next, .continueFrom(tracks: seeds, index: 0, seed: 1, context: album), .next])
+    #expect(afterWrap.certain)
+    #expect(afterWrap.live.state.current?.trackId == "y")
+
+    let mismatched = [QueueSeed(trackId: "other", durationMs: 9), QueueSeed(trackId: "y", durationMs: 9)]
+    let noOp = predict(room(), [.setShuffle(true, seed: 1), .continueFrom(tracks: mismatched, index: 0, seed: 1, context: album)])
+    #expect(!noOp.certain)
+    #expect(noOp.live.state.current?.id == "now")
+  }
+
+  @Test("queue-order commands wait for the server once order is uncertain, and Play respects repeat-all")
+  func uncertainQueueAndPlay() {
+    let base = room({ $0.playing = false },
+                    queue: SessionQueue(manual: [entry("m1"), entry("m2")], queue: [entry("b"), entry("c")]))
+    for cause: SessionCommand in [.setShuffle(true, seed: 1), .undo(commandId: "z")] {
+      let jumped = predict(base, [cause, .playQueueEntry(entryId: "c")])
+      #expect(!jumped.certain && jumped.live.state.current?.id == "now")
+      #expect(jumped.live.queue?.queue.map(\.id) == ["b", "c"])
+
+      let moved = predict(base, [cause, .moveInQueue(entryId: "c", toIndex: 0, toList: .queue)])
+      #expect(moved.live.queue?.queue.map(\.id) == ["b", "c"])
+
+      let removed = predict(base, [cause, .removeFromQueue(entryId: "b")])
+      #expect(removed.live.queue?.queue.map(\.id) == ["b", "c"])
+
+      let cleared = predict(base, [cause, .clearQueue])
+      #expect(cleared.live.queue?.manual.map(\.id) == ["m1", "m2"])
+
+      let played = predict(base, [cause, .play()])
+      #expect(!played.live.state.playing && played.live.state.current?.id == "now")
+    }
+
+    // Play without a playable current entry advances like Next and must guard repeat-all cycles.
+    let emptyRepeat = room({
+      $0.current = nil
+      $0.playing = false
+      $0.repeat = .all
+    }, queue: SessionQueue(autoplayQueue: [entry("s")]))
+    let playEmpty = predict(emptyRepeat, [.play()])
+    #expect(!playEmpty.certain && playEmpty.live.state.current == nil && !playEmpty.live.state.playing)
+
+    let failedRepeat = room({
+      $0.current = entry("dead", .failed)
+      $0.playing = false
+      $0.repeat = .all
+    }, queue: SessionQueue(autoplayQueue: [entry("s")]))
+    let playFailed = predict(failedRepeat, [.play()])
+    #expect(!playFailed.certain && playFailed.live.state.current?.id == "dead" && !playFailed.live.state.playing)
+
+    // Resuming a paused playable entry under repeat-all does not advance into withheld history.
+    let pausedRepeat = room({
+      $0.playing = false
+      $0.repeat = .all
+    }, queue: SessionQueue())
+    let resumed = predict(pausedRepeat, [.play()])
+    #expect(resumed.certain && resumed.live.state.playing && resumed.live.state.current?.id == "now")
+  }
+
+  @Test("shared library contexts survive prediction while private contexts and playerless volume stay out")
   func limits() {
     let seeds = [QueueSeed(trackId: "x", durationMs: 9)]
-    #expect(predict(room(), [.playTracks(tracks: seeds, seed: 1, context: .liked)]).live.state.context == nil)
+    let playlist = PlaybackContext(type: .playlist, id: "p1", title: "Party")
+    let mix = PlaybackContext(type: .mix, id: "m1", title: "Mix")
     let album = PlaybackContext(type: .album, id: "a")
+
+    // Older hosts without shared library strip personal contexts.
+    for context in [playlist, mix, .liked] {
+      #expect(predict(room(), [.playTracks(tracks: seeds, seed: 1, context: context)]).live.state.context == nil)
+    }
     #expect(predict(room(), [.playTracks(tracks: seeds, seed: 1, context: album)]).live.state.context == album)
+
+    // Hosts sharing their library (view-only or editable) keep playlist, mix and liked contexts.
+    for editable in [false, true] {
+      let shared = room(allowLibraryEdits: editable)
+      for context in [playlist, mix, .liked] {
+        #expect(predict(shared, [.playTracks(tracks: seeds, seed: 1, context: context)]).live.state.context == context)
+        let cont = [QueueSeed(trackId: "now", durationMs: 9), QueueSeed(trackId: "x", durationMs: 9)]
+        #expect(predict(shared, [.continueFrom(tracks: cont, index: 0, seed: 1, context: context)]).live.state.context == context)
+      }
+      // Search, history and arbitrary other contexts remain private even when sharing the library.
+      #expect(predict(shared, [.playTracks(tracks: seeds, seed: 1, context: .search("q"))]).live.state.context == nil)
+      #expect(predict(shared, [.playTracks(tracks: seeds, seed: 1, context: .init(type: .history, title: "History"))]).live.state.context == nil)
+      #expect(predict(shared, [.playTracks(tracks: seeds, seed: 1, context: .init(type: .other, title: "Private"))]).live.state.context == nil)
+    }
+
+    // Nothing starts and volume does not change without an active player.
     let silent = room({ $0.playing = false }, device: nil)
-    let after = predict(silent, [.play(), .next, .enqueue(tracks: seeds, placement: .last)]).live
-    #expect(!after.state.playing && after.state.current?.id == "now" && after.queue?.manual.count == 1)
+    let after = predictEdits(silent, [.session(.play()), .session(.next), .volume(0.9),
+                                      .session(.enqueue(tracks: seeds, placement: .last))]).live
+    #expect(!after.state.playing && after.state.current?.id == "now" && after.volume == 0.5 && after.queue?.manual.count == 1)
+    #expect(predictEdits(room(), [.volume(0.9)]).live.volume == 0.9)
   }
 
   @Test("an edit aimed at another song or speaker is left out")

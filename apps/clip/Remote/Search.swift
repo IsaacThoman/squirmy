@@ -438,6 +438,8 @@ struct JamSelection {
   }
 
   /// A tap on the current recording in Search restarts its existing queue.
+  /// Shared Library lists (.playlist, .mix, .liked) rely on the server snapshot
+  /// and `JamPrediction` preserving their context so `isOther` recognizes them.
   func isOtherList(than current: PlaybackContext?) -> Bool {
     return context.type != .search && PlaybackContext.isOther(playbackContext, than: current)
   }
@@ -449,9 +451,17 @@ struct JamSelection {
     if context.type == .search {
       return JamSelection(tracks: [tracks[index]], context: context).play(0)
     }
-    if windowed, tracks.count - index > Self.songWindow {
-      let prefix = Array(tracks.prefix(index + Self.songWindow))
-      return JamSelection(tracks: prefix, context: context).play(index, continuing: continuing)
+    if windowed {
+      guard tracks[index].playableInJam else { return nil }
+      var playableAhead = 0
+      var end = index
+      while end < tracks.count && playableAhead < Self.songWindow {
+        if tracks[end].playableInJam { playableAhead += 1 }
+        end += 1
+      }
+      if end < tracks.count {
+        return JamSelection(tracks: Array(tracks.prefix(end)), context: context).play(index, continuing: continuing)
+      }
     }
     return play(index, continuing: continuing)
   }
@@ -461,7 +471,7 @@ struct JamSelection {
     tracks.lazy.filter(\.playableInJam).prefix(commandTrackLimit + 1).map(QueueSeed.init(track:))
   }
 
-  func play(_ index: Int? = nil, shuffle: Bool = false, continuing: Bool = false) -> SessionCommand? {
+  func play(_ index: Int? = nil, shuffle: Bool? = nil, continuing: Bool = false) -> SessionCommand? {
     let playable = tracks.filter(\.playableInJam)
     guard !playable.isEmpty else { return nil }
     var start: Int?
