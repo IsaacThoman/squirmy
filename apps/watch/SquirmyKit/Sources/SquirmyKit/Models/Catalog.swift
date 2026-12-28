@@ -464,9 +464,63 @@ public struct Page<Item: Codable & Sendable>: Codable, Sendable {
 extension Page: Equatable where Item: Equatable {}
 extension Page: Hashable where Item: Hashable {}
 
-public struct TrackSummariesResponse: Codable, Sendable {
-  @Lossy public var tracks: [TrackSummary]
-  @Lossy public var requestedIds: [String]
+public struct TrackSummariesResponse: Codable, Sendable, Equatable {
+  public var tracks: [TrackSummary]
+  public var requestedIds: [String]
+
+  public init(tracks: [TrackSummary], requestedIds: [String] = []) {
+    self.tracks = tracks
+    self.requestedIds = requestedIds
+  }
+
+  enum CodingKeys: String, CodingKey { case tracks, requestedIds }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    guard let rawTracks = Self.decodeLossySlots(TrackSummary.self, from: c, forKey: .tracks) else {
+      tracks = []
+      requestedIds = []
+      return
+    }
+    guard let rawIds = Self.decodeLossySlots(String.self, from: c, forKey: .requestedIds), !rawIds.isEmpty else {
+      tracks = rawTracks.compactMap { $0 }
+      requestedIds = []
+      return
+    }
+    // Keep positional alignment with requestedIds when an entry fails to decode.
+    var pairedTracks: [TrackSummary] = []
+    var pairedIds: [String] = []
+    let count = min(rawTracks.count, rawIds.count)
+    pairedTracks.reserveCapacity(count)
+    pairedIds.reserveCapacity(count)
+    for index in 0..<count {
+      if let track = rawTracks[index], let id = rawIds[index] {
+        pairedTracks.append(track)
+        pairedIds.append(id)
+      }
+    }
+    tracks = pairedTracks
+    requestedIds = pairedIds
+  }
+
+  private static func decodeLossySlots<T: Decodable>(
+    _ type: T.Type,
+    from container: KeyedDecodingContainer<CodingKeys>,
+    forKey key: CodingKeys
+  ) -> [T?]? {
+    guard var unkeyed = try? container.nestedUnkeyedContainer(forKey: key) else { return nil }
+    var slots: [T?] = []
+    slots.reserveCapacity(unkeyed.count ?? 0)
+    while !unkeyed.isAtEnd {
+      if let value = try? unkeyed.decode(T.self) {
+        slots.append(value)
+      } else {
+        guard (try? unkeyed.decode(SkippedValue.self)) != nil else { break }
+        slots.append(nil)
+      }
+    }
+    return slots
+  }
 }
 
 public enum LibrarySort: String, Codable, Sendable, CaseIterable {

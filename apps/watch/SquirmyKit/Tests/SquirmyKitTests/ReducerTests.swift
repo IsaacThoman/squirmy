@@ -278,6 +278,59 @@ struct ReduceSessionTests {
       #expect(run(paused, .play(), 2000, "web").activeDeviceId == "phone")
     }
 
+    @Test("takes over from an away active device when another playable device starts playback")
+    func takesOverFromAwayActiveDevice() {
+      var stalled = playing(3)
+      stalled.stalled = true
+
+      let fromTracks = reduceSession(stalled, SessionInput(.playTracks(tracks: seeds(4, 5), seed: 1), now: 2000, commandId: "c1", deviceId: "web", activeDeviceAway: true))
+      #expect(fromTracks.activeDeviceId == "web" && fromTracks.playing && !fromTracks.stalled)
+
+      let fromQueue = reduceSession(stalled, SessionInput(.playQueueEntry(entryId: stalled.upcoming[0].id), now: 2000, commandId: "c2", deviceId: "web", activeDeviceAway: true))
+      #expect(fromQueue.activeDeviceId == "web" && fromQueue.playing && !fromQueue.stalled)
+
+      let fromNext = reduceSession(stalled, SessionInput(.next, now: 2000, commandId: "c3", deviceId: "web", activeDeviceAway: true))
+      #expect(fromNext.activeDeviceId == "web" && fromNext.playing && !fromNext.stalled)
+
+      let fromPrevious = reduceSession(stalled, SessionInput(.previous(), now: 0, commandId: "c3b", deviceId: "web", activeDeviceAway: true))
+      #expect(fromPrevious.activeDeviceId == "web" && fromPrevious.playing && !fromPrevious.stalled)
+
+      let fromPlayWhilePlaying = reduceSession(stalled, SessionInput(.play(), now: 2000, commandId: "c4", deviceId: "web", activeDeviceAway: true))
+      #expect(fromPlayWhilePlaying.activeDeviceId == "web" && fromPlayWhilePlaying.playing && !fromPlayWhilePlaying.stalled)
+      #expect(fromPlayWhilePlaying.positionMs == 0 && fromPlayWhilePlaying.anchorAt == 2000)
+
+      // Even when now == anchorAt and positionMs == 0, taking over from an away device still updates activeDeviceId and clears stalled.
+      let fromPlaySameAnchor = reduceSession(stalled, SessionInput(.play(), now: 0, commandId: "c4b", deviceId: "web", activeDeviceAway: true))
+      #expect(fromPlaySameAnchor.activeDeviceId == "web" && fromPlaySameAnchor.playing && !fromPlaySameAnchor.stalled)
+
+      let pausedStalled = run(stalled, .pause, 2000)
+      let fromResume = reduceSession(pausedStalled, SessionInput(.play(), now: 3000, commandId: "c5", deviceId: "web", activeDeviceAway: true))
+      #expect(fromResume.activeDeviceId == "web" && fromResume.playing && !fromResume.stalled)
+
+      // Taking over a preparing entry keeps stalled true.
+      let preparing = run(.initial, .playTracks(tracks: [seed(1, state: .preparing)], seed: 1), 0)
+      let tookPreparing = reduceSession(preparing, SessionInput(.play(), now: 1000, commandId: "c5b", deviceId: "web", activeDeviceAway: true))
+      #expect(tookPreparing.activeDeviceId == "web" && tookPreparing.playing && tookPreparing.stalled)
+
+      // playHere takeover also clears stale stalled state from the old device.
+      let playHereTakeover = reduceSession(pausedStalled, SessionInput(.play(playHere: true), now: 3000, commandId: "c5c", deviceId: "web"))
+      #expect(playHereTakeover.activeDeviceId == "web" && playHereTakeover.playing && !playHereTakeover.stalled)
+
+      // Non-playback edits and pauses leave the away device active while it has time to return.
+      let enqueued = reduceSession(stalled, SessionInput(.enqueue(tracks: seeds(9), placement: .last), now: 2000, commandId: "c6", deviceId: "web", activeDeviceAway: true))
+      #expect(enqueued.activeDeviceId == "phone")
+
+      let paused = reduceSession(stalled, SessionInput(.pause, now: 2000, commandId: "c7", deviceId: "web", activeDeviceAway: true))
+      #expect(paused.activeDeviceId == "phone")
+
+      // A remote-only client (no deviceId) never claims playback, and an unsolicited playHere keeps its guard.
+      let byRemote = reduceSession(stalled, SessionInput(.playTracks(tracks: seeds(4), seed: 1), now: 2000, commandId: "c8", activeDeviceAway: true))
+      #expect(byRemote.activeDeviceId == "phone")
+
+      let unsolicited = reduceSession(stalled, SessionInput(.play(playHere: true), now: 2000, commandId: "c9", deviceId: "web", activeDeviceAway: true))
+      #expect(unsolicited == stalled)
+    }
+
     @Test("transfer re-anchors and moves playback")
     func transferReanchors() {
       let session = run(playing(), .transfer(deviceId: "web"), 7000)
@@ -842,6 +895,69 @@ struct ReduceSessionTests {
       session = run(session, .removeFromQueue(entryId: session.autoplayQueue[0].id))
       #expect(session.autoplayQueue == [])
       #expect(run(session, .removeFromQueue(entryId: "missing")) == session)
+      #expect(run(session, .removeFromQueue(entryId: session.current!.id)) == session)
+    }
+
+    @Test("removeFromQueue removes individual entries from history and playedInCycle")
+    func removeFromQueueHistoryAndPlayedInCycle() {
+      // Earlier collection entry in history only, then a collection started from index 2 so
+      // tracks 10 and 11 sit in playedInCycle only, and advancing puts track 12 into both.
+      var session = playing(2)
+      session = run(session, .playTracks(tracks: seeds(10, 11, 12, 13, 14), startIndex: 2, seed: 1))
+      session = run(session, .next)
+      #expect(trackNumbers(session.history) == [1, 12])
+      #expect(trackNumbers(session.playedInCycle) == [10, 11, 12])
+
+      // Removing a history-only entry leaves playedInCycle and queue untouched.
+      let beforeHistoryOnly = session
+      let historyOnly = session.history[0]
+      session = run(session, .removeFromQueue(entryId: historyOnly.id))
+      #expect(trackNumbers(session.history) == [12])
+      #expect(session.playedInCycle == beforeHistoryOnly.playedInCycle)
+      #expect(session.upcoming == beforeHistoryOnly.upcoming)
+      #expect(session.manual == beforeHistoryOnly.manual)
+      #expect(session.autoplayQueue == beforeHistoryOnly.autoplayQueue)
+
+      // Removing a playedInCycle-only entry leaves history untouched and previous skips past it.
+      let beforeCycleOnly = session
+      let cycleOnly = session.playedInCycle[1]
+      session = run(session, .removeFromQueue(entryId: cycleOnly.id))
+      #expect(trackNumbers(session.playedInCycle) == [10, 12])
+      #expect(session.history == beforeCycleOnly.history)
+
+      // Removing an entry present in both history and playedInCycle drops it from both lists.
+      let both = session.history[0]
+      #expect(session.playedInCycle.last == both)
+      session = run(session, .removeFromQueue(entryId: both.id))
+      #expect(session.history == [])
+      #expect(trackNumbers(session.playedInCycle) == [10])
+      let behind = queueBehind(history: session.history, playedInCycle: session.playedInCycle)
+      #expect(behind.history == [] && behind.previous == session.playedInCycle)
+      #expect(currentTrack(run(session, .previous(restart: false))) == 10)
+    }
+
+    @Test("removeFromQueue drops removed playedInCycle entries from playOrder without breaking shuffle-off or repeat-all")
+    func removeFromQueuePlayedInCyclePlayOrder() {
+      var session = playing(6, shuffle: true, seed: 7)
+      session = run(session, .next)
+      session = run(session, .next)
+      let removed = session.playedInCycle[0]
+      let keptTrack = Int(session.playedInCycle[1].trackId.suffix(12))!
+      let removedTrack = Int(removed.trackId.suffix(12))!
+      session = run(session, .removeFromQueue(entryId: removed.id))
+      #expect(!session.history.contains(where: { $0.id == removed.id }))
+      #expect(!session.playedInCycle.contains(where: { $0.id == removed.id }))
+      #expect(!session.playOrder.contains(removed.id))
+
+      let unshuffled = run(session, .setShuffle(false, seed: 0))
+      let allUnshuffled = trackNumbers(unshuffled.playedInCycle + [unshuffled.current!] + unshuffled.upcoming)
+      #expect(!allUnshuffled.contains(removedTrack))
+      #expect(allUnshuffled.contains(keptTrack))
+      #expect(allUnshuffled == allUnshuffled.sorted())
+
+      var repeated = run(session, .setRepeat(.all))
+      for _ in 0..<(session.upcoming.count + 1) { repeated = run(repeated, .next) }
+      #expect(!trackNumbers([repeated.current!] + repeated.upcoming).contains(removedTrack))
     }
 
     @Test("moveInQueue moves within the queue and clamps the index")
