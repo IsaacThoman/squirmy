@@ -68,7 +68,7 @@ struct JamHeart: View {
       .buttonStyle(.plain)
       .accessibilityLabel(state.label)
       .accessibilityAddTraits(state.selected ? .isSelected : [])
-    } else if client.live?.allowLibraryEdits != nil {
+    } else if client.live?.allowLibraryEdits != nil, state.selected {
       icon.accessibilityLabel(state.label)
     }
   }
@@ -83,19 +83,27 @@ struct JamSaveActions: View {
 
   var body: some View {
     if client.canEditLibrary {
-      if !tracks.isEmpty, tracks.count <= 1_000 {
-        Button { client.playlistPicker = JamPlaylistPicker(tracks: tracks, album: album) } label: {
+      let playable = tracks.filter(\.playableInJam)
+      if !playable.isEmpty, playable.count <= 1_000 {
+        Button { client.playlistPicker = JamPlaylistPicker(tracks: playable, album: album) } label: {
           Label("Add to Playlist", systemImage: "text.badge.plus")
         }
       }
-      let liked = heartStore.liked(item)
+      let state = heartStore.button(item, editable: true, library: client.hostLibrary)
+      let liked = state.selected
       Button {
         guard client.canEditLibrary, liked == heartStore.liked(item) else { return }
         client.toggle(item)
       } label: {
-        Label(liked ? "Remove from Library" : "Save to Library", systemImage: liked ? "heart.slash" : "heart")
+        Label(
+          state.failed
+            ? (liked ? "Couldn’t remove from library. Try again" : "Couldn’t save to library. Try again")
+            : (liked ? "Remove from Library" : "Save to Library"),
+          systemImage: state.failed ? "exclamationmark.circle" : liked ? "heart.slash" : "heart"
+        )
         Text(client.hostLibrary)
       }
+      .accessibilityLabel(state.label)
     }
   }
 }
@@ -160,9 +168,10 @@ enum CatalogCollection {
     }
   }
 
-  func hasMenu(_ selection: JamSelection, canEdit: Bool) -> Bool {
+  func hasMenu(_ selection: JamSelection, canEdit: Bool, canSuggest: Bool = false) -> Bool {
     if selection.tracks.contains(where: \.playableInJam) { return true }
-    if case .album(let album) = self { return canEdit || !album.artists.isEmpty }
+    if canEdit || canSuggest { return true }
+    if case .album(let album) = self { return !album.artists.isEmpty }
     return false
   }
 
@@ -191,26 +200,43 @@ struct CollectionActions: View {
   let collection: CatalogCollection
   let selection: JamSelection
   var remaining: JamSongPages?
+  var canSeedSimilar: Bool?
   @EnvironmentObject private var client: JamClient
   @Environment(\.openJamPage) private var open
 
+  private var showsSimilar: Bool {
+    client.canSuggest && (canSeedSimilar ?? selection.tracks.contains(where: \.canSeedSimilar))
+  }
+
+  private var artistLinks: [ArtistRef] {
+    if case .album(let album) = collection { return album.artists }
+    return []
+  }
+
   var body: some View {
     JamPlayActions(selection: selection, remaining: remaining)
-    if case .album(let album) = collection {
+    if client.canEditLibrary {
       Section {
-        JamSaveActions(item: collection.item, tracks: selection.tracks, album: album)
+        switch collection {
+        case .album(let album):
+          JamSaveActions(item: collection.item, tracks: selection.tracks, album: album)
+        case .artist:
+          JamSaveActions(item: collection.item)
+        }
       }
     }
-    Section {
-      if client.canSuggest && selection.tracks.contains(where: \.canSeedSimilar) {
-        Button {
-          switch collection {
-          case .album(let album): open(.similar(.album(album.id)))
-          case .artist(let artist): open(.similar(.artist(artist.id)))
-          }
-        } label: { Label("Similar Songs", systemImage: "waveform") }
+    if showsSimilar || !artistLinks.isEmpty {
+      Section {
+        if showsSimilar {
+          Button {
+            switch collection {
+            case .album(let album): open(.similar(.album(album.id)))
+            case .artist(let artist): open(.similar(.artist(artist.id)))
+            }
+          } label: { Label("Similar Songs", systemImage: "waveform") }
+        }
+        if !artistLinks.isEmpty { ArtistLinks(artists: artistLinks) }
       }
-      if case .album(let album) = collection { ArtistLinks(artists: album.artists) }
     }
   }
 }
@@ -271,7 +297,7 @@ struct JamPlayActions: View {
   private func send(_ action: JamCollectionPlay) {
     if !action.enqueue { UISelectionFeedbackGenerator().selectionChanged() }
     guard let remaining else { return action.perform(selection, client: client) }
-    let id = "\(selection.context.type.rawValue):\(selection.context.id ?? "")"
+    let id = "\(selection.context.type.rawValue):\(selection.context.id ?? selection.context.title ?? "")"
     client.loadSelection(action.request(id), fallback: selection, load: {
       try await remaining.load(selection, enqueue: action.enqueue, api: $0)
     }) { songs in
