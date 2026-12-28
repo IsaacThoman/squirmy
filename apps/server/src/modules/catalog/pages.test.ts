@@ -1,9 +1,10 @@
 import { AlbumDetail, AlbumPage, ARTIST_SECTION_PREVIEW, ArtistDetail, HomeResponse, LibraryItemPage, Lyrics, MixDetail, MixPage, SyncChanges, SyncSnapshotPage, TrackPage, TrackSummariesResponse, TrackSummary } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
-import { db } from '../../database/client.js'
+import { db, getDb } from '../../database/client.js'
 import { albumArtists, albums, artistTopTracks, artists, assets, likes, lyrics, mediaFiles, playlistItems, playlists, plays, recordingArtists, recordings, releaseTracks, wants } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -14,7 +15,8 @@ import { createAlbum, createArtist } from '../../test/factories.js'
 import { ensureAlbumDetail, ensureArtistDetail } from '../enrichment/detail.js'
 import { recordCollectionPlay } from '../sessions/collection-plays.js'
 import { insertPlay } from '../sessions/plays.js'
-import { sectionOf, standingRows } from './pages.js'
+import { home } from './home.js'
+import { albumDetail, sectionOf, standingRows } from './pages.js'
 
 vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => {}),
@@ -471,7 +473,94 @@ describe('catalog pages', () => {
     expect(byId['most-played']).toMatchObject({ kind: 'tracks', tracks: [{ id: played.tracks[1]!.recordingId }, { id: played.tracks[0]!.recordingId }] })
     expect(byId.playlists).toMatchObject({ kind: 'playlists', title: 'Your playlists', playlists: [{ name: 'Mine', trackCount: 1 }] })
     expect(byId.wantlist).toMatchObject({ kind: 'albums', albums: [{ id: wanted.albumId }] })
-    expect(await ownedWant()).not.toBeNull()
+    await expect.poll(ownedWant).not.toBeNull()
+  })
+
+  it('loads viewer flags in one users query on albumDetail and home', async () => {
+    const restricted = await signIn({ settings: { allowExplicit: false, libraryIncludesServerMusic: true } })
+    const artist = await createArtist({ name: 'Single Query Artist' })
+    const explicit = await createAlbum({
+      artist,
+      title: 'Explicit Record',
+      owned: true,
+      tracks: [{ title: 'Rough Track', explicit: true }, { title: 'Mild Track', explicit: false }],
+    })
+    const clean = await createAlbum({
+      artist,
+      title: 'Explicit Record (Clean)',
+      owned: true,
+      tracks: [{ title: 'Rough Track (Clean)', explicit: false }],
+    })
+
+    const dialect = new PgDialect()
+    const usersQueriesOf = (calls: readonly unknown[][]) => calls
+      .flatMap(([query]) => (query && typeof query === 'object' && 'getSQL' in query
+        ? [dialect.sqlToQuery((query as { getSQL: () => Parameters<PgDialect['sqlToQuery']>[0] }).getSQL()).sql]
+        : []))
+      .filter((text) => /\bfrom users\b/i.test(text))
+
+    const execute = vi.spyOn(getDb(), 'execute')
+    try {
+      const page = await albumDetail(restricted.id, explicit.albumId)
+      expect(page.discs[0]!.tracks[0]!.id).toBe(clean.tracks[0]!.recordingId)
+      // Viewer flags (mayAcquire, allowsExplicit, libraryIncludesServerMusic) come from a single users query,
+      // reused by cleanTrackList and album extra without extra users lookups.
+      const albumUsersQueries = usersQueriesOf(execute.mock.calls)
+        .filter((text) => !text.includes('exists (select 1 from users opted'))
+      expect(albumUsersQueries).toHaveLength(1)
+
+      execute.mockClear()
+      await home(restricted.id)
+      const homeUsersQueries = usersQueriesOf(execute.mock.calls)
+        .filter((text) => !text.includes('exists (select 1 from users opted'))
+      expect(homeUsersQueries).toHaveLength(1)
+    } finally {
+      execute.mockRestore()
+    }
+  })
+
+  it('bounds moreBy discography reads for prolific artists while preserving order, editions, and live versions', async () => {
+    const artist = await createArtist({ name: 'Prolific Artist', mbid: newId() })
+    const target = await createAlbum({ artist, title: 'Anchor LP', year: 2024, mbid: newId() })
+    const liveVersion = await createAlbum({ artist, title: 'Anchor LP (Live)', type: 'live', year: 2025, mbid: newId() })
+    const albumsList: { id: string; title: string }[] = []
+    for (let i = 0; i < 15; i++) {
+      const created = await createAlbum({ artist, title: `Studio ${String(i).padStart(2, '0')}`, year: 2008 + i, mbid: newId() })
+      albumsList.push({ id: created.albumId, title: `Studio ${String(i).padStart(2, '0')}` })
+    }
+    // Edition row of an older album: must dedupe with its parent release group rather than showing up as an extra album.
+    const deluxe = await createAlbum({ artist, title: 'Studio 00 (Super Deluxe)', year: 2026 })
+    await db.update(albums).set({ editionOfId: albumsList[0]!.id, mbid: null }).where(eq(albums.id, deluxe.albumId))
+    // 60 singles — past the per-bucket preview cap, and below studio albums in kindOrder.
+    for (let i = 0; i < 60; i++) {
+      await createAlbum({ artist, title: `Prolific Single ${i}`, type: 'single', year: 1965 + i, mbid: newId() })
+    }
+
+    const execute = vi.spyOn(getDb(), 'execute')
+    try {
+      const page = body(await get(`/albums/${target.albumId}`), AlbumDetail)
+      expect(page.versions.map((v) => v.id)).toEqual([liveVersion.albumId])
+      expect(page.moreBy?.artist).toEqual({ id: artist.id, name: 'Prolific Artist' })
+      // The artist's `album` preview holds 12 items including `Anchor LP` (2024), so excluding
+      // `Anchor LP` leaves 11 studio albums (`Studio 14`..`Studio 04`) followed by the newest single;
+      // the 2026 deluxe edition row of `Studio 00` dedupes with its parent instead of taking a slot.
+      expect(page.moreBy?.albums.map((a) => a.title)).toEqual([
+        ...Array.from({ length: 11 }, (_, idx) => `Studio ${String(14 - idx).padStart(2, '0')}`),
+        'Prolific Single 59',
+      ])
+      // Verify the SQL query applies the per-bucket cap (`row_number() over`) instead of scanning unboundedly with correlated ownership subqueries.
+      const dialect = new PgDialect()
+      const ledQuery = execute.mock.calls
+        .flatMap(([query]) => (query && typeof query === 'object' && 'getSQL' in query
+          ? [dialect.sqlToQuery((query as { getSQL: () => Parameters<PgDialect['sqlToQuery']>[0] }).getSQL()).sql]
+          : []))
+        .find((text) => text.includes('with led_albums as'))
+      expect(ledQuery).toBeDefined()
+      expect(ledQuery).toContain('row_number() over')
+      expect(ledQuery).not.toContain('from media_files')
+    } finally {
+      execute.mockRestore()
+    }
   })
 })
 

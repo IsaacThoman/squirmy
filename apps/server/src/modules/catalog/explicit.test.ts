@@ -24,7 +24,7 @@ import { suggest } from '../radio/ranking.js'
 import { trustSeeds } from '../sessions/entries.js'
 import { signStreamUrl } from '../streaming/playback.js'
 import { albumId as subsonicAlbumId, trackId as subsonicTrackId } from '../subsonic/ids.js'
-import { cleanVersions } from './explicit.js'
+import { cleanVersions, explicitTargetsOf } from './explicit.js'
 
 describe('explicit content controls', () => {
   useTestDatabase()
@@ -135,6 +135,24 @@ describe('explicit content controls', () => {
       const versions = await cleanVersions([loud.tracks[0]!.recordingId, curses.tracks[0]!.recordingId])
       expect(versions.get(loud.tracks[0]!.recordingId)).toEqual([clean.tracks[0]!.recordingId])
       expect(versions.has(curses.tracks[0]!.recordingId)).toBe(false)
+    })
+
+    it('narrows explicitTargetsOf to only explicit recordings a clean recording can substitute for', async () => {
+      // Clean substitute finds its matching explicit recording.
+      expect(await explicitTargetsOf([clean.tracks[0]!.recordingId])).toEqual([loud.tracks[0]!.recordingId])
+      // Explicit, unknown-advisory, and unmatched clean recordings expand to nothing.
+      expect(await explicitTargetsOf([loud.tracks[0]!.recordingId])).toEqual([])
+      expect(await explicitTargetsOf([loud.tracks[2]!.recordingId])).toEqual([])
+      expect(await explicitTargetsOf([loud.tracks[1]!.recordingId])).toEqual([])
+
+      // Also matches an explicit recording flagged only by a file advisory tag, and ignores length mismatches.
+      const wren = { id: loud.artist.id, name: loud.artist.name }
+      const fileTagged = await createAlbum({ artist: wren, title: 'Tagged Explicit', owned: true, tracks: [{ title: 'Tag Only', durationMs: 180_000 }] })
+      await db.update(mediaFiles).set({ tags: { title: 'Tag Only', explicit: true } }).where(eq(mediaFiles.id, fileTagged.tracks[0]!.fileId!))
+      const farLength = await createAlbum({ artist: wren, title: 'Extended', tracks: [{ title: 'Tag Only (Explicit)', explicit: true, durationMs: 240_000 }] })
+      const cleanTag = await createAlbum({ artist: wren, title: 'Tagged Clean', tracks: [{ title: 'Tag Only (Clean)', explicit: false, durationMs: 182_000 }] })
+      expect(await explicitTargetsOf([cleanTag.tracks[0]!.recordingId])).toEqual([fileTagged.tracks[0]!.recordingId])
+      expect(farLength.tracks).toHaveLength(1)
     })
 
     it('ranks clean versions in a batch beyond the bind parameter limit', async () => {

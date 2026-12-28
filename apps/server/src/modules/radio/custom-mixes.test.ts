@@ -12,7 +12,7 @@ import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
-import { db } from '../../database/client.js'
+import { db, getDb } from '../../database/client.js'
 import {
   albums,
   artists,
@@ -40,7 +40,7 @@ import { deezer } from '../metadata/index.js'
 import { savePlay } from '../sessions/plays.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
 import { resetSonicIndex } from '../sonic/vectors.js'
-import { runDueCustomMixes } from './custom-mixes.js'
+import { listCustomMixes, runDueCustomMixes } from './custom-mixes.js'
 import { computeNextRunAt } from './custom-schedule.js'
 import { homeMixId, homeMostPlayedQuery } from './home-mixes.js'
 
@@ -911,5 +911,75 @@ describe('custom mixes engine & API', () => {
       payload: { name: 'Seeded Calm Mix', config, seed: preview.seed },
     }), MixDetail, 201)
     expect(created.tracks.map((t) => t.id)).toEqual(preview.tracks.map((t) => t.id))
+  })
+
+  it('slices custom mix rows before hydrating summaries when limit is passed and on GET /home', async () => {
+    const user = await signIn({ username: 'limit-custom-mix-user', role: 'member' })
+    const albumsCreated = await Promise.all(Array.from({ length: 25 }, async (_, i) => {
+      const artist = await createArtist({ name: `Limit Mix Artist ${i}` })
+      const album = await createAlbum({ artist, title: `Limit Mix Album ${i}`, owned: true, tracks: [{ title: `Track ${i}` }] })
+      await db.update(albums).set({ artworkAssetId: (await createAsset()).id }).where(eq(albums.id, album.albumId))
+      return { artist, album }
+    }))
+    const baseTime = Date.now() - 100_000
+    const config = CustomMixConfig.parse({ sources: [{ kind: 'library', weight: 100 }] })
+    const mixRows = albumsCreated.map(({ artist, album }, i) => ({
+      id: newId(),
+      userId: user.id,
+      name: `Mix ${String(i).padStart(2, '0')}`,
+      description: null,
+      config,
+      schedule: MixSchedule.parse({ cadence: 'manual' }),
+      artistIds: [artist.id],
+      tracks: [{ id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 180_000 }],
+      generatedAt: new Date(baseTime + i * 1000),
+      nextRunAt: null,
+      lastRunError: null,
+      createdAt: new Date(baseTime + i * 1000),
+      updatedAt: new Date(baseTime + i * 1000),
+    }))
+    await db.insert(customMixes).values(mixRows)
+
+    const empty = await listCustomMixes(user.id, { limit: 0 })
+    expect(empty).toEqual({ items: [], nextCursor: null })
+
+    const execute = vi.spyOn(getDb(), 'execute')
+    try {
+      const limited = await listCustomMixes(user.id, { limit: 5 })
+      expect(limited.items.map((item) => item.name)).toEqual(['Mix 24', 'Mix 23', 'Mix 22', 'Mix 21', 'Mix 20'])
+      // Hydration queries must never mention albums from mixes beyond the limit.
+      const serializedCalls = execute.mock.calls.map(([query]) => JSON.stringify(query)).join('\n')
+      expect(serializedCalls).toContain(albumsCreated[24]!.album.albumId)
+      expect(serializedCalls).not.toContain(albumsCreated[0]!.album.albumId)
+    } finally {
+      execute.mockRestore()
+    }
+
+    // Without limit, all 25 custom mixes are returned newest first.
+    const all = await listCustomMixes(user.id)
+    expect(all.items).toHaveLength(25)
+    expect(all.items[0]!.name).toBe('Mix 24')
+    expect(all.items[24]!.name).toBe('Mix 00')
+
+    // GET /home passes the rail limit (20) so it never hydrates older custom mixes.
+    const homeExecute = vi.spyOn(getDb(), 'execute')
+    try {
+      const res = body(await app.inject({ url: '/api/v1/home', headers: user.headers }), HomeResponse)
+      const rail = res.sections.find((section) => section.id === 'your-mixes')
+      expect(rail?.kind).toBe('items')
+      if (rail?.kind === 'items') {
+        expect(rail.items).toHaveLength(20)
+        expect(rail.items.map((item) => item.kind === 'mix' ? item.mix.name : '')).toEqual(
+          Array.from({ length: 20 }, (_, i) => `Mix ${String(24 - i).padStart(2, '0')}`),
+        )
+      }
+      const mixCoverCalls = homeExecute.mock.calls
+        .map(([query]) => JSON.stringify(query))
+        .filter((text) => text.includes('entity_type = \'mix\''))
+        .join('\n')
+      expect(mixCoverCalls).not.toContain(mixRows[0]!.id)
+    } finally {
+      homeExecute.mockRestore()
+    }
   })
 })
