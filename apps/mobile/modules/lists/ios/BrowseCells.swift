@@ -172,7 +172,7 @@ final class CollectionTitles {
     let scale = title.traitCollection.displayScale > 0 ? title.traitCollection.displayScale : UIScreen.main.scale
     title.numberOfLines = titleLines
     title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: titleFont,
-      spacing: songSized ? 0 : BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: songSized ? colors.text : .label),
+      spacing: songSized ? 0 : BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: colors.text),
       font: titleFont, colors: colors, faded: dim, scale: scale)
     // Cut at the end of its last line, as Apple's titles are: it has wrapped as far as it may first.
     title.lineBreakMode = .byTruncatingTail
@@ -719,6 +719,8 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   private var colors: ListColors?
   private var category = UIContentSizeCategory.large
   private var prefetches: [String: ListArtworkOperation] = [:]
+  /** Saved offset waiting for `rail` to receive a non-zero width before clamping and applying. */
+  private var pendingOffset: CGFloat?
   /** The page's gutter, before the first tile and after the last. */
   static let gutter: CGFloat = 22
 
@@ -746,6 +748,10 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+  deinit {
+    prefetches.values.forEach { $0.cancel() }
+  }
+
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     let sameRail = id == itemId
     if !sameRail { stopAndSaveOffset() }
@@ -754,7 +760,7 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
     let next = content?.browse?.tiles ?? []
     let nextSize = CGFloat(content?.browse?.size ?? 131)
     // Another rail's tiles name this one's row, even where the tiles are the same.
-    let changed = !sameRail || next != tiles || nextSize != size || category != self.category || colors.text !== self.colors?.text
+    let changed = !sameRail || next != tiles || nextSize != size || category != self.category || colors.id != self.colors?.id
     tiles = next
     size = nextSize
     self.colors = colors
@@ -765,14 +771,41 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
       rail.reloadData()
     }
     if !sameRail {
-      rail.layoutIfNeeded()
-      rail.contentOffset = CGPoint(x: delegate?.railOffsets[id] ?? 0, y: 0)
+      let saved = delegate?.railOffsets[id] ?? 0
+      if rail.bounds.width > 0 {
+        pendingOffset = nil
+        rail.layoutIfNeeded()
+        let clamped = clampedOffset(saved)
+        rail.contentOffset = CGPoint(x: clamped, y: 0)
+        if abs(clamped - saved) > 0.5 { saveOffset() }
+      } else {
+        pendingOffset = saved
+      }
+    } else if changed {
+      clampOffsetIfNeeded()
+    }
+  }
+
+  private func clampedOffset(_ x: CGFloat) -> CGFloat {
+    let minX = -rail.adjustedContentInset.left
+    let maxX = max(minX, rail.contentSize.width - rail.bounds.width + rail.adjustedContentInset.right)
+    return min(max(minX, x), maxX)
+  }
+
+  private func clampOffsetIfNeeded() {
+    guard rail.bounds.width > 0, !rail.isDragging, !rail.isTracking, !rail.isDecelerating else { return }
+    rail.layoutIfNeeded()
+    let clamped = clampedOffset(rail.contentOffset.x)
+    if abs(clamped - rail.contentOffset.x) > 0.5 {
+      rail.contentOffset = CGPoint(x: clamped, y: 0)
+      saveOffset()
     }
   }
 
   private func saveOffset() {
-    guard !itemId.isEmpty else { return }
-    delegate?.railOffsets[itemId] = rail.contentOffset.x
+    guard !itemId.isEmpty, pendingOffset == nil else { return }
+    let x = rail.bounds.width > 0 ? clampedOffset(rail.contentOffset.x) : max(0, rail.contentOffset.x)
+    delegate?.railOffsets[itemId] = x
   }
 
   /** Stops a rail still moving (its deceleration would go on under the next rail) and keeps where it is. */
@@ -784,6 +817,7 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   override func prepareForReuse() {
     super.prepareForReuse()
     stopAndSaveOffset()
+    pendingOffset = nil
     prefetches.values.forEach { $0.cancel() }
     prefetches.removeAll()
   }
@@ -816,10 +850,20 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if rail.frame != contentView.bounds {
+    let resized = rail.frame != contentView.bounds
+    if resized {
       rail.frame = contentView.bounds
       // Wider (an iPad's window resized), the rail measures more tiles for its height.
       updateItemSize()
+    }
+    if let saved = pendingOffset, rail.bounds.width > 0 {
+      pendingOffset = nil
+      rail.layoutIfNeeded()
+      let clamped = clampedOffset(saved)
+      rail.contentOffset = CGPoint(x: clamped, y: 0)
+      if abs(clamped - saved) > 0.5 { saveOffset() }
+    } else if resized {
+      clampOffsetIfNeeded()
     }
   }
 
