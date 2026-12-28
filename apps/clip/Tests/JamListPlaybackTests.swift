@@ -125,4 +125,185 @@ struct JamListPlaybackTests {
     #expect(client.canEnqueue(commandTrackLimit))
     #expect(!client.canEnqueue(commandTrackLimit + 1))
   }
+
+  @Test("Row taps on a large Liked Songs list bound upfront pagination instead of walking 25 pages")
+  func likedRowBoundedPagination() async throws {
+    let source = JamSongPages(cursor: "p1", list: .liked)
+    let loaded = JamSelection(tracks: songs(0..<100), context: .liked)
+    #expect(source.needsMore(loaded, from: 0))
+    var requests = [String]()
+    let full = try await source.load(loaded, from: 0) { cursor in
+      let key = try #require(cursor)
+      requests.append(key)
+      let page = requests.count
+      let start = page * 200 - 100
+      return Page(items: songs(start..<start + 200), nextCursor: page < 25 ? "p\(page + 1)" : nil)
+    }
+    // 100 loaded + 1 bulk page of 200 fills the 300-song row window in one round-trip.
+    #expect(requests == ["p1"])
+    #expect(!source.needsMore(full, from: 0))
+    guard case .playTracks(let seeds, let start, let shuffle, _, let context, _, _) = full.playRow(0) else {
+      Issue.record("Expected playTracks")
+      return
+    }
+    #expect(start == 0 && shuffle == nil && context == .liked)
+    #expect(seeds.count == JamSongPages.rowWindow)
+    #expect(seeds.first?.trackId == "t0" && seeds.last?.trackId == "t299")
+
+    // When enough playable songs are already loaded ahead of the tapped row, no extra page is needed.
+    let plenty = JamSelection(tracks: songs(0..<400), context: .liked)
+    #expect(!source.needsMore(plenty, from: 50))
+  }
+
+  @Test("Unavailable runs do not starve lookahead, shift row indices, or loop forever on a row tap")
+  func unavailableLookahead() async throws {
+    // 400 loaded rows where only row 1 is playable (row 0 and rows 2..<400 are unavailable).
+    var initial = songs(0..<400)
+    initial[0].blocked = true
+    for i in 2..<400 { initial[i].availability = .none }
+    let visible = JamSelection(tracks: initial, context: .liked)
+    let source = JamSongPages(cursor: "u1", list: .liked)
+    #expect(source.needsMore(visible, from: 1))
+
+    var requests = [String]()
+    let full = try await source.load(visible, from: 1) { cursor in
+      let key = try #require(cursor)
+      requests.append(key)
+      switch key {
+      case "u1":
+        var unavail = songs(400..<600)
+        for i in unavail.indices { unavail[i].availability = .none }
+        return Page(items: unavail, nextCursor: "p2")
+      case "p2":
+        return Page(items: songs(600..<800), nextCursor: "p3")
+      default:
+        return Page(items: songs(800..<1000), nextCursor: "p4")
+      }
+    }
+    #expect(requests == ["u1", "p2", "p3"])
+    #expect(!source.needsMore(full, from: 1))
+    guard case .playTracks(let seeds, let start, let shuffle, _, _, _, _) = full.playRow(1) else {
+      Issue.record("Expected playTracks")
+      return
+    }
+    #expect(start == 0 && shuffle == nil)
+    #expect(seeds.count == JamSongPages.rowWindow)
+    #expect(seeds.first?.trackId == "t1")
+    #expect(seeds.last?.trackId == "t898")
+
+    // Endless runs of unavailable pages hit the safety page cap instead of stalling indefinitely.
+    var endlessCount = 0
+    let capped = try await source.load(visible, from: 1) { _ in
+      endlessCount += 1
+      var unavail = songs((endlessCount * 200)..<(endlessCount * 200 + 200))
+      for i in unavail.indices { unavail[i].availability = .none }
+      return Page(items: unavail, nextCursor: "next-\(endlessCount)")
+    }
+    #expect(endlessCount == JamSongPages.maxRowPages)
+    guard case .playTracks(let cappedSeeds, let cappedStart, _, _, _, _, _) = capped.playRow(1) else {
+      Issue.record("Expected playable tapped track even after capping unavailable pages")
+      return
+    }
+    #expect(cappedStart == 0 && cappedSeeds.map(\.trackId) == ["t1"])
+  }
+
+  @Test("Collection Play filters unavailable tracks before counting toward commandTrackLimit")
+  func collectionPlayFiltersUnavailable() async throws {
+    let source = JamSongPages(cursor: "p1", list: .liked)
+    var initial = songs(0..<commandTrackLimit)
+    for i in 10..<20 { initial[i].availability = .none }
+    let visible = JamSelection(tracks: initial, context: .liked)
+    let full = try await source.load(visible) { _ in
+      Page(items: songs(commandTrackLimit..<commandTrackLimit + 20), nextCursor: "unused")
+    }
+    guard case .playTracks(let seeds, _, let shuffle, _, _, _, _) = full.play(shuffle: true) else {
+      Issue.record("Expected playTracks")
+      return
+    }
+    #expect(shuffle == true)
+    #expect(seeds.count == commandTrackLimit)
+    #expect(seeds.last?.trackId == "t\(commandTrackLimit + 9)")
+  }
+
+  @Test("Externally cancelled tasks clean up immediately and never block subsequent taps")
+  @MainActor func externalCancellation() async {
+    let starts = JamListPlayback()
+    let list = JamSelection(tracks: songs(0..<2), context: .liked)
+    let key = JamListPlayback.Request.row(.liked, JamTrackKey(list.tracks[0]), index: 0, continuing: false)
+
+    // Case 1: cancel, await task completion, then tap the same key again.
+    let started1 = AsyncStream.makeStream(of: Void.self)
+    let gate1 = AsyncStream.makeStream(of: Void.self)
+    let task1 = starts.start(key, load: {
+      started1.continuation.finish()
+      for await _ in gate1.stream { break }
+      return list
+    }, completion: { _ in Issue.record("Cancelled load must not complete") })
+    for await _ in started1.stream {}
+    task1.cancel()
+    gate1.continuation.finish()
+    await task1.value
+
+    var completed = 0
+    let task2 = starts.start(key, load: { list }, completion: { _ in completed += 1 })
+    await task2.value
+    #expect(task1 != task2)
+    #expect(completed == 1)
+
+    // Case 2: cancel and immediately re-tap before the cancelled task's defer runs.
+    let started3 = AsyncStream.makeStream(of: Void.self)
+    let gate3 = AsyncStream.makeStream(of: Void.self)
+    let task3 = starts.start(key, load: {
+      started3.continuation.finish()
+      for await _ in gate3.stream { break }
+      return list
+    }, completion: { _ in Issue.record("Cancelled load must not complete") })
+    for await _ in started3.stream {}
+    task3.cancel()
+
+    let gate4 = AsyncStream.makeStream(of: Void.self)
+    let task4 = starts.start(key, load: {
+      for await _ in gate4.stream { break }
+      return list
+    }, completion: { _ in completed += 1 })
+    #expect(task4 != task3)
+    // Let the cancelled task unwind first; its defer must not evict task4.
+    gate3.continuation.finish()
+    await task3.value
+    let coalesced = starts.start(key, load: { list }, completion: { _ in Issue.record("Should coalesce with task4") })
+    #expect(coalesced == task4)
+    gate4.continuation.finish()
+    await task4.value
+    #expect(completed == 2)
+  }
+
+  @Test("cancel() stops all in-flight playback, queue and playlist loads")
+  @MainActor func cancelAllViaCancel() async {
+    let starts = JamListPlayback()
+    let list = JamSelection(tracks: songs(0..<2), context: .liked)
+    let gate = AsyncStream.makeStream(of: Void.self)
+    let rowKey = JamListPlayback.Request.row(.liked, JamTrackKey(list.tracks[0]), index: 0, continuing: false)
+    let enqueueKey = JamListPlayback.Request.enqueue("liked", .last)
+    let playlistKey = JamListPlayback.Request.playlist("p1")
+
+    let t1 = starts.start(rowKey, load: { for await _ in gate.stream { break }; return list },
+                          completion: { _ in Issue.record("Cancelled row load completed") })
+    let t2 = starts.start(enqueueKey, load: { for await _ in gate.stream { break }; return list },
+                          completion: { _ in Issue.record("Cancelled enqueue load completed") })
+    let t3 = starts.start(playlistKey, load: { for await _ in gate.stream { break }; return list },
+                          completion: { _ in Issue.record("Cancelled playlist load completed") })
+
+    starts.cancel()
+    gate.continuation.finish()
+    for task in [t1, t2, t3] { await task.value }
+    #expect(t1.isCancelled && t2.isCancelled && t3.isCancelled)
+
+    // Subsequent loads for the same keys succeed cleanly.
+    var replies = [String]()
+    let r1 = starts.start(rowKey, load: { list }, completion: { _ in replies.append("row") })
+    let r2 = starts.start(enqueueKey, load: { list }, completion: { _ in replies.append("enqueue") })
+    let r3 = starts.start(playlistKey, load: { list }, completion: { _ in replies.append("playlist") })
+    for task in [r1, r2, r3] { await task.value }
+    #expect(replies.sorted() == ["enqueue", "playlist", "row"])
+  }
 }

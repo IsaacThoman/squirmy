@@ -179,7 +179,7 @@ struct CatalogTests {
     #expect(selected.play(2) == nil)
     #expect(selected.play(5) == nil)
     let command = try #require(selected.play(4))
-    guard case .playTracks(let seeds, let start, _, _, let context, let source, let output) = command else {
+    guard case .playTracks(let seeds, let start, let shuffle, _, let context, let source, let output) = command else {
       Issue.record("Expected a playTracks command")
       return
     }
@@ -187,6 +187,7 @@ struct CatalogTests {
     #expect(seeds[0].albumId == "album")
     #expect(seeds[1].state == .preparing)
     #expect(start == 2)
+    #expect(shuffle == nil)
     #expect(context == selected.context)
     #expect(source == .song)
     #expect(!output)
@@ -194,7 +195,129 @@ struct CatalogTests {
       #expect(index == 2)
     } else { Issue.record("Expected continueFrom") }
     let data = try JSONEncoder().encode(command)
-    #expect(!String(decoding: data, as: UTF8.self).contains("playHere"))
+    let encoded = String(decoding: data, as: UTF8.self)
+    #expect(!encoded.contains("playHere"))
+    #expect(!encoded.contains("\"shuffle\""))
+  }
+
+  @Test("row taps preserve active shuffle while explicit collection Play and Shuffle override it")
+  func shufflePreservation() throws {
+    let tracks = (0..<4).map { TrackSummary(id: "t\($0)", title: "Song \($0)", artistCredit: "Artist", durationMs: 10_000) }
+    let contexts: [PlaybackContext] = [
+      PlaybackContext(type: .album, id: "a", title: "Album"),
+      PlaybackContext(type: .playlist, id: "p", title: "Playlist"),
+      PlaybackContext(type: .mix, id: "m", title: "Mix"),
+      .liked,
+      PlaybackContext(type: .artist, id: "ar", title: "Artist"),
+      .jamSongs,
+      .search("song"),
+    ]
+    for context in contexts {
+      let selection = JamSelection(tracks: tracks, context: context, windowed: context == .jamSongs)
+      let rowCommand = try #require(selection.playRow(1))
+      guard case .playTracks(_, let start, let shuffle, _, _, _, _) = rowCommand else {
+        Issue.record("Expected playTracks for \(context.type)")
+        return
+      }
+      #expect(shuffle == nil)
+      #expect(start == (context.type == .search ? 0 : 1))
+      let json = String(decoding: try JSONEncoder().encode(rowCommand), as: UTF8.self)
+      #expect(!json.contains("\"shuffle\""))
+
+      // Reducing over a shuffled session preserves shuffle and plays the tapped song first.
+      let shuffled = reduceSession(Session(state: SessionState(shuffle: true)),
+                                   SessionInput(rowCommand, now: 0, commandId: "row"))
+      #expect(shuffled.shuffle)
+      #expect(shuffled.current?.trackId == "t1")
+
+      // Reducing over an unshuffled session keeps shuffle off.
+      let ordered = reduceSession(Session(state: SessionState(shuffle: false)),
+                                  SessionInput(rowCommand, now: 0, commandId: "row"))
+      #expect(!ordered.shuffle)
+      #expect(ordered.current?.trackId == "t1")
+    }
+
+    // Explicit Play / Shuffle header actions send an explicit boolean override.
+    let album = JamSelection(tracks: tracks, context: PlaybackContext(type: .album, id: "a", title: "Album"))
+    guard case .playTracks(_, let playStart, let playShuffle, _, _, let playSource, _) = album.play(shuffle: false) else {
+      Issue.record("Expected playTracks for explicit Play")
+      return
+    }
+    #expect(playStart == nil && playShuffle == false && playSource == .collection)
+    let turnedOff = reduceSession(Session(state: SessionState(shuffle: true)),
+                                  SessionInput(album.play(shuffle: false)!, now: 0, commandId: "play"))
+    #expect(!turnedOff.shuffle)
+
+    guard case .playTracks(_, let shufStart, let shufFlag, _, _, let shufSource, _) = album.play(shuffle: true) else {
+      Issue.record("Expected playTracks for explicit Shuffle")
+      return
+    }
+    #expect(shufStart == nil && shufFlag == true && shufSource == .collection)
+    let turnedOn = reduceSession(Session(state: SessionState(shuffle: false)),
+                                 SessionInput(album.play(shuffle: true)!, now: 0, commandId: "shuf"))
+    #expect(turnedOn.shuffle)
+
+    // Continuing without a valid playback context falls back to playTracks without turning shuffle off.
+    let unscoped = JamSelection(tracks: tracks, context: PlaybackContext(type: .other, title: "Up Next"))
+    guard case .playTracks(_, let fallbackStart, let fallbackShuffle, _, let fallbackContext, _, _) = unscoped.playRow(2, continuing: true) else {
+      Issue.record("Expected playTracks fallback when context is unscoped")
+      return
+    }
+    #expect(fallbackStart == 2 && fallbackShuffle == nil && fallbackContext == nil)
+  }
+
+  @Test("playlists, mixes and liked songs match their own context so Continue from Here clears")
+  func sharedContextElsewhere() throws {
+    let tracks = [TrackSummary(id: "t0", title: "One", artistCredit: "Artist", durationMs: 10_000),
+                  TrackSummary(id: "t1", title: "Two", artistCredit: "Artist", durationMs: 10_000)]
+    let playlist = JamSelection(tracks: tracks, context: PlaybackContext(type: .playlist, id: "p1", title: "Party"))
+    let otherPlaylist = PlaybackContext(type: .playlist, id: "p2", title: "Chill")
+    #expect(!playlist.isOtherList(than: playlist.context))
+    #expect(playlist.isOtherList(than: otherPlaylist))
+    #expect(playlist.isOtherList(than: .liked))
+    #expect(playlist.isOtherList(than: nil))
+
+    let mix = JamSelection(tracks: tracks, context: PlaybackContext(type: .mix, id: "m1", title: "Mix 1"))
+    let otherMix = PlaybackContext(type: .mix, id: "m2", title: "Mix 2")
+    #expect(!mix.isOtherList(than: mix.context))
+    #expect(mix.isOtherList(than: otherMix))
+    #expect(mix.isOtherList(than: nil))
+
+    let liked = JamSelection(tracks: tracks, context: .liked)
+    #expect(!liked.isOtherList(than: .liked))
+    #expect(liked.isOtherList(than: playlist.context))
+    #expect(liked.isOtherList(than: nil))
+
+    // End-to-end: predicting a row tap on a shared-library playlist preserves shuffle and context.
+    let snapshot = JamSnapshot(version: 1, queueVersion: 1, allowLibraryEdits: false, serverTime: 0,
+                               hostName: "Host", members: [], deviceName: "Room", volume: 0.5,
+                               state: SessionState(shuffle: true), queue: SessionQueue())
+    let command = try #require(playlist.playRow(1))
+    let predicted = JamPrediction(snapshot, pending: [
+      JamPending(command: JamCommand(commandId: "tap", command: .session(command)), now: 0),
+    ], participant: "guest").live
+    #expect(predicted.state.shuffle)
+    #expect(predicted.state.current?.trackId == "t1")
+    #expect(predicted.state.context == playlist.context)
+    #expect(!playlist.isOtherList(than: predicted.state.context))
+  }
+
+  @Test("windowed row playback skips unavailable runs when sizing its playable lookahead")
+  func windowedUnavailableLookahead() throws {
+    var tracks = (0..<700).map { TrackSummary(id: "\($0)", title: "Song \($0)", artistCredit: "Artist") }
+    for i in 231..<331 { tracks[i].availability = .none }
+    let selection = JamSelection(tracks: tracks, context: .jamSongs, windowed: true)
+    let command = try #require(selection.playRow(230))
+    guard case .playTracks(let seeds, let start, let shuffle, _, let context, _, _) = command else {
+      Issue.record("Expected playTracks")
+      return
+    }
+    let index = try #require(start)
+    #expect(shuffle == nil)
+    #expect(context == .jamSongs)
+    #expect(index == 230 && seeds[index].trackId == "230")
+    #expect(seeds.count - index == JamSelection.songWindow)
+    #expect(seeds.last?.trackId == "629")
   }
 
   @Test("catalog rankings merge with the collection and retain credits and lyric excerpts")
