@@ -1,22 +1,156 @@
 import Combine
 import Foundation
+import Security
 #if SWIFT_PACKAGE
 import SquirmyKit
 #endif
 
+/// Backing store for sensitive Listen Together credentials (guest tokens and resume URLs).
+protocol JamSecretStore: Sendable {
+  func read(_ account: String) -> Data?
+  @discardableResult func write(_ account: String, _ data: Data) -> Bool
+  func delete(_ account: String)
+}
+
+/// Device-only Keychain storage, never synced to iCloud Keychain or backups.
+struct JamKeychainStore: JamSecretStore {
+  let service: String
+
+  init(service: String = "com.isaacthoman.squirmy.clip.jam") {
+    self.service = service
+  }
+
+  private func base(_ account: String) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+      kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+    ]
+  }
+
+  func read(_ account: String) -> Data? {
+    var query = base(account)
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var result: AnyObject?
+    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+          let data = result as? Data else { return nil }
+    return data
+  }
+
+  @discardableResult
+  func write(_ account: String, _ data: Data) -> Bool {
+    let updates: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+    let status = SecItemUpdate(base(account) as CFDictionary, updates as CFDictionary)
+    if status == errSecSuccess { return true }
+    if status == errSecItemNotFound {
+      var query = base(account)
+      query[kSecValueData as String] = data
+      query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+    }
+    return false
+  }
+
+  func delete(_ account: String) {
+    SecItemDelete(base(account) as CFDictionary)
+  }
+}
+
+/// In-memory backing used when tests isolate storage from the host Keychain.
+final class JamInMemorySecretStore: JamSecretStore, @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [String: Data] = [:]
+
+  func read(_ account: String) -> Data? {
+    lock.lock()
+    defer { lock.unlock() }
+    return storage[account]
+  }
+
+  @discardableResult
+  func write(_ account: String, _ data: Data) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    storage[account] = data
+    return true
+  }
+
+  func delete(_ account: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    storage.removeValue(forKey: account)
+  }
+}
+
+/// Thread-safe task cancellation registry so `nonisolated deinit` and `finish()`
+/// can cancel every background task owned by a `@MainActor` store.
+private final class JamTaskBag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var tasks: [UUID: @Sendable () -> Void] = [:]
+
+  func insert(id: UUID, cancel: @escaping @Sendable () -> Void) {
+    lock.lock()
+    tasks[id] = cancel
+    lock.unlock()
+  }
+
+  func remove(_ id: UUID) {
+    lock.lock()
+    tasks.removeValue(forKey: id)
+    lock.unlock()
+  }
+
+  func cancelAll() {
+    lock.lock()
+    let all = Array(tasks.values)
+    tasks.removeAll()
+    lock.unlock()
+    for cancel in all { cancel() }
+  }
+}
+
+private extension Duration {
+  var milliseconds: Double {
+    Double(components.seconds) * 1_000 + Double(components.attoseconds) / 1e15
+  }
+}
+
 /// Keep only a few invitations. A removed guest retains their revoked credential so
 /// rescanning the same code can't silently turn them into a different participant.
 struct JamMemory {
+  private struct Record: Codable, Equatable {
+    let url: String
+    let token: String
+  }
+
   private let defaults: UserDefaults
+  private let secrets: any JamSecretStore
   private let key = "Squirmy.ListenTogether.joins"
   private let latest = "Squirmy.ListenTogether.resume"
   private let trustedKey = "Squirmy.ListenTogether.trusted"
 
-  init(_ defaults: UserDefaults = .standard) { self.defaults = defaults }
+  init(_ defaults: UserDefaults = .standard, secrets: (any JamSecretStore)? = nil) {
+    self.defaults = defaults
+    if let secrets {
+      self.secrets = secrets
+    } else if defaults === UserDefaults.standard {
+      self.secrets = JamKeychainStore()
+    } else {
+      self.secrets = JamInMemorySecretStore()
+    }
+    migrateLegacyIfNeeded()
+  }
 
-  private var records: [[String: String]] { defaults.array(forKey: key) as? [[String: String]] ?? [] }
   private var trusted: [String] { defaults.stringArray(forKey: trustedKey) ?? [] }
-  var lastURL: URL? { defaults.string(forKey: latest).flatMap(URL.init(string:)) }
+
+  var lastURL: URL? {
+    loadLatest().flatMap(URL.init(string:))
+  }
 
   func isTrusted(_ origin: URL) -> Bool {
     trusted.contains(origin.absoluteString)
@@ -30,22 +164,72 @@ struct JamMemory {
   }
 
   func token(for invite: JamInvitation) -> String? {
-    records.first { $0["url"] == invite.url.absoluteString }?["token"]
+    loadRecords().first { $0.url == invite.url.absoluteString }?.token
   }
 
   func remember(_ invite: JamInvitation, token: String) {
     let keyURL = invite.url.absoluteString
-    var saved = records.filter { $0["url"] != keyURL }
-    saved.insert(["url": keyURL, "token": token], at: 0)
-    defaults.set(Array(saved.prefix(8)), forKey: key)
-    defaults.set(invite.invocationURL.absoluteString, forKey: latest)
+    var saved = loadRecords().filter { $0.url != keyURL }
+    saved.insert(Record(url: keyURL, token: token), at: 0)
+    saveRecords(Array(saved.prefix(8)))
+    saveLatest(invite.invocationURL.absoluteString)
   }
 
   func finish(_ invite: JamInvitation, removed: Bool) {
-    if lastURL == invite.invocationURL || lastURL == invite.url { defaults.removeObject(forKey: latest) }
-    if !removed {
-      defaults.set(records.filter { $0["url"] != invite.url.absoluteString }, forKey: key)
+    if lastURL == invite.invocationURL || lastURL == invite.url {
+      secrets.delete(latest)
     }
+    if !removed {
+      let remaining = loadRecords().filter { $0.url != invite.url.absoluteString }
+      if remaining.isEmpty {
+        secrets.delete(key)
+      } else {
+        saveRecords(remaining)
+      }
+    }
+  }
+
+  private func migrateLegacyIfNeeded() {
+    let legacyRecords = defaults.array(forKey: key) as? [[String: String]]
+    let legacyLatest = defaults.string(forKey: latest)
+    guard legacyRecords != nil || legacyLatest != nil else { return }
+
+    if let legacyRecords {
+      let parsed = legacyRecords.compactMap { entry -> Record? in
+        guard let url = entry["url"], let token = entry["token"] else { return nil }
+        return Record(url: url, token: token)
+      }
+      if parsed.isEmpty || !loadRecords().isEmpty || saveRecords(Array(parsed.prefix(8))) {
+        defaults.removeObject(forKey: key)
+      }
+    }
+    if let legacyLatest {
+      if legacyLatest.isEmpty || loadLatest() != nil || saveLatest(legacyLatest) {
+        defaults.removeObject(forKey: latest)
+      }
+    }
+  }
+
+  private func loadRecords() -> [Record] {
+    guard let data = secrets.read(key),
+          let decoded = try? JSONDecoder().decode([Record].self, from: data) else { return [] }
+    return decoded
+  }
+
+  @discardableResult
+  private func saveRecords(_ records: [Record]) -> Bool {
+    guard let data = try? JSONEncoder().encode(records) else { return false }
+    return secrets.write(key, data)
+  }
+
+  private func loadLatest() -> String? {
+    guard let data = secrets.read(latest) else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  @discardableResult
+  private func saveLatest(_ value: String) -> Bool {
+    secrets.write(latest, Data(value.utf8))
   }
 }
 
@@ -154,8 +338,13 @@ final class JamTrackStore: ObservableObject {
 @MainActor
 final class JamHeartStore: ObservableObject {
   @Published private(set) var hearts: [String: Bool] = [:]
-  @Published private var failures: [String: (saving: Bool, expiry: Task<Void, Never>)] = [:]
+  @Published private var failures: [String: (saving: Bool, expiry: Task<Void, Never>, bagID: UUID)] = [:]
+  private let taskBag = JamTaskBag()
   let announcements = PassthroughSubject<String, Never>()
+
+  deinit {
+    taskBag.cancelAll()
+  }
 
   struct Button {
     let selected: Bool
@@ -181,12 +370,16 @@ final class JamHeartStore: ObservableObject {
     guard hearts[key] == saving else { return nil }
     set(key, liked: !saving)
     dismissFailure(key)
+    let bagID = UUID()
+    let bag = taskBag
     let expiry = Task { [weak self] in
-      do { try await Task.sleep(for: duration) } catch { return }
+      defer { bag.remove(bagID) }
+      do { try await Task.sleep(for: duration, clock: .continuous) } catch { return }
       guard !Task.isCancelled else { return }
-      self?.failures[key] = nil
+      if self?.failures[key]?.bagID == bagID { self?.failures[key] = nil }
     }
-    failures[key] = (saving, expiry)
+    bag.insert(id: bagID) { expiry.cancel() }
+    failures[key] = (saving, expiry, bagID)
     announcements.send(item.heartFailure(saving: saving, library: library))
     return expiry
   }
@@ -194,12 +387,16 @@ final class JamHeartStore: ObservableObject {
   func dismissFailure(_ key: String) {
     guard let failure = failures[key] else { return }
     failure.expiry.cancel()
+    taskBag.remove(failure.bagID)
     failures[key] = nil
   }
 
   func dismissFailures() {
     guard !failures.isEmpty else { return }
-    for failure in failures.values { failure.expiry.cancel() }
+    for failure in failures.values {
+      failure.expiry.cancel()
+      taskBag.remove(failure.bagID)
+    }
     failures.removeAll()
   }
 
@@ -228,6 +425,15 @@ final class JamHeartStore: ObservableObject {
 
 @MainActor
 final class JamClient: ObservableObject {
+  private static let unreachableNotice = "Couldn’t reach the host. Try again."
+
+  private struct ClockSync {
+    let serverTime: Double
+    let monotonic: ContinuousClock.Instant
+    /// Only populated when a test calls `accept(_:received:)` with a synthetic non-current `Date`.
+    let syntheticWall: Date?
+  }
+
   let invitation: JamInvitation
   /// Tokenless artwork API isolated from `JamClient` observation updates.
   let artworkAPI: JamAPI
@@ -235,18 +441,37 @@ final class JamClient: ObservableObject {
   let heartStore = JamHeartStore()
   private let listPlayback = JamListPlayback()
   private let memory: JamMemory
+  private let taskBag = JamTaskBag()
+  private let heartSettleDelay: Duration
+  private let leaveTimeout: Duration
+  private let hydrationBaseBackoff: Duration
+  private let hydrationMaxBackoff: Duration
   private(set) var api: JamAPI
   private(set) var participant: String?
   private var commandTail: Task<Void, Never>?
+  private var commandTasks: [String: Task<Void, Never>] = [:]
   /// What the host last sent. `live` is this with our own unconfirmed edits on top.
   private var confirmed: JamSnapshot?
   private var edits = [JamPending]()
   private var confirmationID: String?
-  private var clockOffset = 0.0
+  private var clockSync: ClockSync?
+  private var pollGeneration = 0
+  private var activePoll: (id: UUID, cancel: @Sendable () -> Void)?
+  private var leaving = false
   private var hydration: Task<Void, Never>?
+  private var hydrationRetry: Task<Void, Never>?
+  private var hydrationFailures = 0
+  private var hydrationBackoffUntil: ContinuousClock.Instant?
+  private var failingTracks = Set<JamTrackKey>()
   private var pending = Set<JamTrackKey>()
   private var stale = Set<JamTrackKey>()
   private var heartWrites = Set<String>()
+  private var heartTasks: [String: Task<Void, Never>] = [:]
+  private var confirmedHearts: [String: Int?] = [:]
+  private var heartCleanupTask: Task<Void, Never>?
+  private var serverLibraryRevision = 0
+  private var anticipatedLibrary: (version: Int, poll: Int, expires: ContinuousClock.Instant)?
+  private var libraryReadOnlyAt: (version: Int, libraryVersion: Int?)?
 
   @Published private(set) var live: JamSnapshot?
   @Published private(set) var currentSummary: TrackSummary?
@@ -284,25 +509,85 @@ final class JamClient: ObservableObject {
   @Published var notice: String?
   private var dismiss: Task<Void, Never>?
 
-  init(_ invitation: JamInvitation, memory: JamMemory = JamMemory(), session: URLSession? = nil) {
+  init(
+    _ invitation: JamInvitation,
+    memory: JamMemory = JamMemory(),
+    session: URLSession? = nil,
+    heartSettleDelay: Duration = .seconds(1),
+    leaveTimeout: Duration = .seconds(2.5),
+    hydrationBaseBackoff: Duration = .seconds(3),
+    hydrationMaxBackoff: Duration = .seconds(30)
+  ) {
     self.invitation = invitation
     self.memory = memory
+    self.heartSettleDelay = heartSettleDelay
+    self.leaveTimeout = leaveTimeout
+    self.hydrationBaseBackoff = hydrationBaseBackoff
+    self.hydrationMaxBackoff = hydrationMaxBackoff
     api = JamAPI(invitation, session: session)
     artworkAPI = JamAPI(invitation, session: session)
   }
 
+  deinit {
+    taskBag.cancelAll()
+  }
+
+  private func trackTask(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    let id = UUID()
+    let bag = taskBag
+    let task = Task { @MainActor in
+      defer { bag.remove(id) }
+      await operation()
+    }
+    bag.insert(id: id) { task.cancel() }
+    return task
+  }
+
   var name: String? { live?.members.first { $0.userId == participant }?.name }
-  var connected: Bool { live != nil && !disconnected && ended == nil }
+  var connected: Bool { live != nil && !disconnected && ended == nil && !leaving }
   var canEditLibrary: Bool { connected && live?.allowLibraryEdits == true }
   var canSuggest: Bool { connected && live?.supportsSimilarSongs == true }
   var hostLibrary: String { "\(live?.hostName ?? "Host")’s Library" }
 
   func position(at date: Date) -> Double {
     guard let live else { return 0 }
-    return positionAt(live.state, date.timeIntervalSince1970 * 1000 + clockOffset)
+    if let clockSync, let synthetic = clockSync.syntheticWall {
+      return positionAt(live.state, clockSync.serverTime + date.timeIntervalSince(synthetic) * 1_000)
+    }
+    return positionAt(live.state, serverNow + date.timeIntervalSince(Date()) * 1_000)
   }
 
-  var serverNow: Double { Date().timeIntervalSince1970 * 1000 + clockOffset }
+  func position(at instant: ContinuousClock.Instant) -> Double {
+    guard let live else { return 0 }
+    return positionAt(live.state, serverTime(at: instant))
+  }
+
+  var serverNow: Double {
+    serverTime(at: ContinuousClock.now)
+  }
+
+  private func serverTime(at instant: ContinuousClock.Instant) -> Double {
+    guard let clockSync else { return Date().timeIntervalSince1970 * 1_000 }
+    return clockSync.serverTime + clockSync.monotonic.duration(to: instant).milliseconds
+  }
+
+  private func runPoll<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    let id = UUID()
+    let bag = taskBag
+    let task = Task { try await operation() }
+    let cancel: @Sendable () -> Void = { task.cancel() }
+    bag.insert(id: id, cancel: cancel)
+    activePoll = (id: id, cancel: cancel)
+    defer {
+      bag.remove(id)
+      if activePoll?.id == id { activePoll = nil }
+    }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
 
   nonisolated static func retryDelay(for error: Error, fallback: TimeInterval, maximum: TimeInterval = 60) -> TimeInterval {
     guard let retryAfter = (error as? JamFailure)?.retryAfter else { return fallback }
@@ -312,39 +597,54 @@ final class JamClient: ObservableObject {
   /// The SwiftUI scene owns this task. Waking starts with an immediate snapshot,
   /// then waits on the known version. A failed connection never replays edits.
   func follow() async {
-    if !pending.isEmpty { scheduleHydration() }
     var wait = false
     var retry = 1
-    while !Task.isCancelled && ended == nil {
+    while !Task.isCancelled && ended == nil && !leaving {
       do {
+        let currentPoll = pollGeneration + 1
+        pollGeneration = currentPoll
+        let started = ContinuousClock.now
         let update: JamSnapshot
         if api.token == nil {
-          let joined = try await api.join(resume: memory.token(for: invitation))
-          guard ended == nil, !Task.isCancelled else { return }
+          let requestAPI = api
+          let resumeToken = memory.token(for: invitation)
+          let joined = try await runPoll { try await requestAPI.join(resume: resumeToken) }
+          guard ended == nil, !leaving, !Task.isCancelled else { return }
           api.token = joined.guestToken
           participant = joined.participantId
           memory.remember(invitation, token: joined.guestToken)
           update = joined.snapshot
         } else {
-          update = try await api.snapshot(after: wait ? confirmed?.version : nil, queueVersion: confirmed?.queueVersion,
-                                          libraryVersion: confirmed?.libraryVersion)
+          let requestAPI = api
+          let afterVersion = wait ? confirmed?.version : nil
+          let queueVersion = confirmed?.queueVersion
+          let libraryVersion = confirmed?.libraryVersion
+          update = try await runPoll {
+            try await requestAPI.snapshot(after: afterVersion, queueVersion: queueVersion, libraryVersion: libraryVersion)
+          }
         }
-        guard !Task.isCancelled && ended == nil else { return }
-        try accept(update, received: Date())
-        if disconnected {
+        guard !Task.isCancelled && ended == nil && !leaving else { return }
+        let arrived = ContinuousClock.now
+        let halfRTTMs = wait ? 0 : min(max(0, started.duration(to: arrived).milliseconds) / 2, 2_000)
+        try accept(update, received: Date(), monotonic: arrived, halfRTTMs: halfRTTMs, fromPoll: currentPoll, liveClock: true)
+        if notice == Self.unreachableNotice { notice = nil }
+        let wasDisconnected = disconnected
+        if disconnected { disconnected = false }
+        if !wait || wasDisconnected {
+          resetHydrationBackoff()
           if !pending.isEmpty { scheduleHydration() }
-          disconnected = false
         }
         retry = 1
         wait = true
       } catch {
-        if Task.isCancelled || ended != nil { return }
+        if Task.isCancelled || ended != nil || leaving { return }
         if let failure = error as? JamFailure, failure.terminal {
           finish(failure)
           return
         }
         if !disconnected {
           listPlayback.cancelAll()
+          anticipatedLibrary = nil
           disconnected = true
         }
         // Never replay a tap into someone else's music when the connection returns.
@@ -356,13 +656,25 @@ final class JamClient: ObservableObject {
           publish()
         }
         wait = false
-        try? await Task.sleep(for: .seconds(Self.retryDelay(for: error, fallback: Double(retry))))
+        try? await Task.sleep(for: .seconds(Self.retryDelay(for: error, fallback: Double(retry))), clock: .continuous)
         retry = min(retry * 2, 10)
       }
     }
   }
 
   func accept(_ update: JamSnapshot, received: Date) throws {
+    let synthetic = abs(received.timeIntervalSinceNow) > 5
+    try accept(update, received: received, monotonic: ContinuousClock.now, halfRTTMs: 0, fromPoll: nil, liveClock: !synthetic)
+  }
+
+  private func accept(
+    _ update: JamSnapshot,
+    received: Date,
+    monotonic: ContinuousClock.Instant,
+    halfRTTMs: Double,
+    fromPoll: Int?,
+    liveClock: Bool
+  ) throws {
     guard update.version >= (confirmed?.version ?? -1),
           (update.libraryVersion ?? -1) >= (confirmed?.libraryVersion ?? -1) else { return }
     var complete = update
@@ -370,25 +682,84 @@ final class JamClient: ObservableObject {
       guard let confirmed, confirmed.queueVersion == update.queueVersion else { throw URLError(.cannotParseResponse) }
       complete.queue = confirmed.queue
     }
-    clockOffset = update.serverTime - received.timeIntervalSince1970 * 1000
+    clockSync = ClockSync(
+      serverTime: update.serverTime + halfRTTMs,
+      monotonic: monotonic,
+      syntheticWall: liveClock ? nil : received
+    )
+
+    // Guard against a pre-change in-flight poll flipping allowLibraryEdits back to true
+    // after editLibrary already observed library_read_only.
+    if let floor = libraryReadOnlyAt {
+      if complete.allowLibraryEdits == false {
+        libraryReadOnlyAt = nil
+      } else if complete.allowLibraryEdits == true {
+        let isNewer: Bool
+        if let floorLib = floor.libraryVersion {
+          isNewer = (complete.libraryVersion ?? -1) > floorLib
+        } else {
+          isNewer = complete.version > floor.version
+        }
+        if isNewer {
+          libraryReadOnlyAt = nil
+        } else {
+          complete.allowLibraryEdits = false
+        }
+      }
+    }
+
+    // Expire any local library anticipation once time elapses or a strictly newer poll shows no bump.
+    if let anticipated = anticipatedLibrary {
+      if monotonic >= anticipated.expires {
+        anticipatedLibrary = nil
+      } else if let fromPoll, fromPoll > anticipated.poll,
+                let lib = complete.libraryVersion, lib < anticipated.version {
+        anticipatedLibrary = nil
+      }
+    }
+
     // An idle long poll still calibrates time. Avoid rebuilding the browser,
     // the player's hosted controls and every native list for a clock tick.
     if edits.isEmpty, var previous = confirmed {
       previous.serverTime = complete.serverTime
       if previous == complete { return }
     }
-    if let entry = update.state.current, confirmed?.state.current?.state == .preparing && entry.state == .ready {
-      request(entry, refresh: true)
-    }
-    if trackStore.count > 2_500, update.queueVersion != confirmed?.queueVersion, let queue = update.queue {
+
+    let previousConfirmed = confirmed
+    if trackStore.count > 2_500, update.queueVersion != previousConfirmed?.queueVersion, let queue = complete.queue {
       let entries = UpcomingList.allCases.flatMap { $0.entries(in: queue) } + queue.history + queue.playedInCycle
       var keep = Set(entries.map(JamTrackKey.init))
-      if let current = update.state.current { keep.insert(JamTrackKey(current)) }
+      if let current = complete.state.current { keep.insert(JamTrackKey(current)) }
       trackStore.prune(keeping: keep)
     }
-    if let confirmed, update.libraryVersion != confirmed.libraryVersion || update.allowLibraryEdits != confirmed.allowLibraryEdits {
-      refreshLibrary()
+
+    if let previousConfirmed {
+      let libraryVersionChanged = complete.libraryVersion != previousConfirmed.libraryVersion
+      let permissionsChanged = complete.allowLibraryEdits != previousConfirmed.allowLibraryEdits
+      if libraryVersionChanged || permissionsChanged {
+        let anticipatedHit: Bool
+        if !permissionsChanged,
+           let anticipated = anticipatedLibrary,
+           monotonic < anticipated.expires,
+           let nextLib = complete.libraryVersion,
+           nextLib <= anticipated.version {
+          anticipatedHit = true
+          if nextLib >= anticipated.version { anticipatedLibrary = nil }
+        } else {
+          anticipatedHit = false
+          anticipatedLibrary = nil
+        }
+        if !anticipatedHit {
+          serverLibraryRevision += 1
+          refreshLibrary(
+            serverVersion: complete.libraryVersion,
+            permissionsChanged: permissionsChanged,
+            allowEdits: complete.allowLibraryEdits == true
+          )
+        }
+      }
     }
+
     api.supportsLibraryFilters = complete.supportsLibraryFilters == true
     confirmed = complete
     // They run in order, so the latest one the host has includes the ones before it.
@@ -396,6 +767,37 @@ final class JamClient: ObservableObject {
     edits.removeAll { $0.version.map { $0 <= complete.version } ?? false }
     publish()
     if complete.allowLibraryEdits != true, playlistPicker != nil { playlistPicker = nil }
+
+    // Refresh both current and upcoming manual/queue entries that transitioned .preparing -> .ready.
+    if let previousConfirmed {
+      var preparing = Set<String>()
+      if let prevCurrent = previousConfirmed.state.current, prevCurrent.state == .preparing {
+        preparing.insert(prevCurrent.id)
+      }
+      if let prevQueue = previousConfirmed.queue {
+        for entry in prevQueue.manual where entry.state == .preparing { preparing.insert(entry.id) }
+        for entry in prevQueue.queue where entry.state == .preparing { preparing.insert(entry.id) }
+      }
+      if !preparing.isEmpty {
+        var readyEntries = [QueueEntry]()
+        if let current = complete.state.current, current.state == .ready, preparing.contains(current.id) {
+          readyEntries.append(current)
+        }
+        if let nextQueue = complete.queue {
+          for entry in nextQueue.manual where entry.state == .ready && preparing.contains(entry.id) {
+            readyEntries.append(entry)
+          }
+          for entry in nextQueue.queue where entry.state == .ready && preparing.contains(entry.id) {
+            readyEntries.append(entry)
+          }
+        }
+        for entry in readyEntries {
+          let key = JamTrackKey(entry)
+          if trackStore.contains(key) { stale.insert(key) }
+          request(entry, refresh: true)
+        }
+      }
+    }
   }
 
   private func syncCurrentSummary() {
@@ -416,15 +818,86 @@ final class JamClient: ObservableObject {
     let key = JamTrackKey(entry)
     guard (refresh || !trackStore.contains(key) || stale.contains(key)) && api.token != nil else { return }
     pending.insert(key)
-    scheduleHydration()
+    if let until = hydrationBackoffUntil, ContinuousClock.now < until {
+      if !refresh && failingTracks.contains(key) { return }
+      resetHydrationBackoff()
+    }
+    if connected { scheduleHydration() }
   }
 
   private func scheduleHydration() {
     guard hydration == nil else { return }
-    hydration = Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(20))
-      await self?.hydrate()
+    hydration = trackTask { [weak self] in
+      defer { self?.hydration = nil }
+      try? await Task.sleep(for: .milliseconds(20), clock: .continuous)
+      while !Task.isCancelled {
+        let next: (api: JamAPI, batch: [JamTrackKey], revision: Int)? = {
+          guard let self, self.ended == nil, !self.pending.isEmpty else { return nil }
+          let batch = Array(self.pending.prefix(500))
+          self.pending.subtract(batch)
+          return (self.api, batch, self.libraryRevision)
+        }()
+        guard let next else { return }
+        do {
+          let answer = try await next.api.summaries(next.batch)
+          try Task.checkCancellation()
+          guard let self else { return }
+          if !self.applySummaries(answer, for: next.batch, revision: next.revision) {
+            guard self.ended == nil else { return }
+            self.pending.formUnion(next.batch)
+          } else {
+            self.resetHydrationBackoff()
+          }
+        } catch {
+          guard let self, !Task.isCancelled && self.ended == nil else { return }
+          if let failure = error as? JamFailure, failure.terminal {
+            self.finish(failure)
+            return
+          }
+          self.pending.formUnion(next.batch)
+          self.failingTracks.formUnion(next.batch)
+          self.hydrationFailures += 1
+          let backoff = self.nextHydrationBackoff()
+          let delay: Duration = if let retryAfter = (error as? JamFailure)?.retryAfter {
+            max(backoff, .seconds(min(retryAfter, 60)))
+          } else {
+            backoff
+          }
+          let deadline = ContinuousClock.now + delay
+          self.hydrationBackoffUntil = deadline
+          self.scheduleHydrationRetry(until: deadline)
+          return
+        }
+      }
     }
+  }
+
+  private func nextHydrationBackoff() -> Duration {
+    let shift = min(max(0, hydrationFailures - 1), 10)
+    return min(hydrationBaseBackoff * (1 << shift), hydrationMaxBackoff)
+  }
+
+  private func scheduleHydrationRetry(until deadline: ContinuousClock.Instant) {
+    hydrationRetry?.cancel()
+    hydrationRetry = trackTask { [weak self] in
+      do {
+        try await Task.sleep(until: deadline, clock: .continuous)
+      } catch {
+        return
+      }
+      guard let self, !Task.isCancelled else { return }
+      self.hydrationRetry = nil
+      self.hydrationBackoffUntil = nil
+      if self.connected && !self.pending.isEmpty { self.scheduleHydration() }
+    }
+  }
+
+  private func resetHydrationBackoff() {
+    hydrationRetry?.cancel()
+    hydrationRetry = nil
+    hydrationFailures = 0
+    hydrationBackoffUntil = nil
+    failingTracks.removeAll()
   }
 
   /// Artist pages reuse queue metadata. Only fill gaps in this room’s
@@ -442,16 +915,62 @@ final class JamClient: ObservableObject {
   private func hydrate(_ batch: [JamTrackKey], revision: Int) async throws -> Bool {
     let answer = try await api.summaries(batch)
     try Task.checkCancellation()
+    return applySummaries(answer, for: batch, revision: revision)
+  }
+
+  private func applySummaries(_ answer: TrackSummariesResponse, for batch: [JamTrackKey], revision: Int) -> Bool {
     guard revision == libraryRevision, ended == nil else { return false }
     var updates = [JamTrackKey: TrackSummary]()
-    // The API keeps request order but omits missing tracks, and follows merged ids.
-    var index = 0
-    for (requested, summary) in zip(answer.requestedIds, answer.tracks) {
-      while index < batch.count && batch[index].id != requested { index += 1 }
-      if index == batch.count { break }
-      updates[batch[index]] = summary
-      index += 1
+    var unmatchedIndices = Array(batch.indices)
+    var matchedTracks = Set<Int>()
+    let countsMatch = answer.requestedIds.count == answer.tracks.count
+
+    func claimExact(id: String, albumId: String?) -> JamTrackKey? {
+      guard let pos = unmatchedIndices.firstIndex(where: { batch[$0].id == id && batch[$0].albumId == albumId }) else {
+        return nil
+      }
+      return batch[unmatchedIndices.remove(at: pos)]
     }
+
+    func claimByID(_ id: String) -> JamTrackKey? {
+      guard let pos = unmatchedIndices.firstIndex(where: { batch[$0].id == id }) else { return nil }
+      return batch[unmatchedIndices.remove(at: pos)]
+    }
+
+    // Pass 1: exact (id, albumId) match when direct (and aligned with requestedIds if counts match).
+    for (index, summary) in answer.tracks.enumerated() {
+      if countsMatch && answer.requestedIds[index] != summary.id { continue }
+      if let key = claimExact(id: summary.id, albumId: summary.album?.id) {
+        updates[key] = summary
+        matchedTracks.insert(index)
+      }
+    }
+    // Pass 2: direct track ID match (for entries with nil or differing albumId).
+    for (index, summary) in answer.tracks.enumerated() where !matchedTracks.contains(index) {
+      if countsMatch && answer.requestedIds[index] != summary.id { continue }
+      if let key = claimByID(summary.id) {
+        updates[key] = summary
+        matchedTracks.insert(index)
+      }
+    }
+    // Pass 3: match any remaining tracks directly by summary.id before considering aliases.
+    for (index, summary) in answer.tracks.enumerated() where !matchedTracks.contains(index) {
+      if let key = claimExact(id: summary.id, albumId: summary.album?.id) ?? claimByID(summary.id) {
+        updates[key] = summary
+        matchedTracks.insert(index)
+      }
+    }
+    // Pass 4: only map redirected/merged aliases via requestedIds when counts match.
+    if countsMatch {
+      for (index, summary) in answer.tracks.enumerated() where !matchedTracks.contains(index) {
+        let requested = answer.requestedIds[index]
+        if let key = claimExact(id: requested, albumId: summary.album?.id) ?? claimByID(requested) {
+          updates[key] = summary
+          matchedTracks.insert(index)
+        }
+      }
+    }
+
     for item in batch where updates[item] == nil {
       updates[item] = TrackSummary(id: item.id, title: "Song Unavailable", artistCredit: "", availability: .none)
     }
@@ -461,42 +980,21 @@ final class JamClient: ObservableObject {
     return true
   }
 
-  private func hydrate() async {
-    defer { hydration = nil }
-    while !pending.isEmpty && !Task.isCancelled {
-      let batch = Array(pending.prefix(500))
-      pending.subtract(batch)
-      do {
-        let revision = libraryRevision
-        if try await !hydrate(batch, revision: revision) {
-          guard ended == nil else { return }
-          pending.formUnion(batch)
-        }
-      } catch {
-        if Task.isCancelled || ended != nil { return }
-        if let failure = error as? JamFailure, failure.terminal {
-          finish(failure)
-          return
-        }
-        pending.formUnion(batch)
-        let delay = Self.retryDelay(for: error, fallback: 3)
-        Task { [weak self] in
-          try? await Task.sleep(for: .seconds(delay))
-          if let self, self.connected { self.scheduleHydration() }
-        }
-        return
-      }
-    }
-  }
 
   /// Start the guest read on touch-down, before the cell decides between
   /// a tap and a scroll. Only the next matching open can consume it.
   func prefetchAlbum(_ id: String) {
     guard connected, pressedAlbum?.id != id else { return }
     discardPressedAlbum()
-    let request = Task { [api] in try? await api.album(id, wait: false) }
-    let expiry = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(2))
+    let requestID = UUID()
+    let bag = taskBag
+    let request = Task { @MainActor [api] () -> AlbumDetail? in
+      defer { bag.remove(requestID) }
+      return try? await api.album(id, wait: false)
+    }
+    bag.insert(id: requestID) { request.cancel() }
+    let expiry = trackTask { [weak self] in
+      try? await Task.sleep(for: .seconds(2), clock: .continuous)
       if !Task.isCancelled { self?.discardPressedAlbum() }
     }
     pressedAlbum = (id, request, expiry)
@@ -548,13 +1046,61 @@ final class JamClient: ObservableObject {
     guard ended == nil, revision == libraryRevision else { throw CancellationError() }
   }
 
-  private func refreshLibrary() {
+  private func refreshLibrary(
+    serverVersion: Int? = nil,
+    permissionsChanged: Bool = false,
+    allowEdits: Bool? = nil
+  ) {
     nextLibraryRead = .now.advanced(by: .milliseconds(120))
     discardPressedAlbum()
     lastSimilar = nil
     stale = Set(trackStore.keys)
-    heartStore.retain(keys: heartWrites)
+    let editsAllowed = allowEdits ?? canEditLibrary
+    if permissionsChanged || !editsAllowed {
+      confirmedHearts.removeAll()
+      heartCleanupTask?.cancel()
+      heartCleanupTask = nil
+      heartStore.retain(keys: editsAllowed ? heartWrites : [])
+    } else if let serverVersion {
+      for (key, version) in confirmedHearts where !heartWrites.contains(key) {
+        if version == nil || serverVersion > version! {
+          confirmedHearts.removeValue(forKey: key)
+        }
+      }
+      if confirmedHearts.isEmpty {
+        heartCleanupTask?.cancel()
+        heartCleanupTask = nil
+      }
+      heartStore.retain(keys: heartWrites.union(confirmedHearts.keys))
+    } else {
+      // Local edit: preserve recently confirmed heart overrides so rapid multi-heart taps
+      // don't visually revert earlier taps before debounced view reloads finish.
+      heartStore.retain(keys: heartWrites.union(confirmedHearts.keys))
+      if !confirmedHearts.isEmpty { scheduleHeartCleanup() }
+    }
     libraryRevision += 1
+  }
+
+  private func scheduleHeartCleanup() {
+    heartCleanupTask?.cancel()
+    guard !confirmedHearts.isEmpty else {
+      heartCleanupTask = nil
+      return
+    }
+    let delay = heartSettleDelay
+    heartCleanupTask = trackTask { [weak self] in
+      do {
+        try await Task.sleep(for: delay, clock: .continuous)
+      } catch {
+        return
+      }
+      guard let self, !Task.isCancelled else { return }
+      self.heartCleanupTask = nil
+      let settled = Set(self.confirmedHearts.keys).subtracting(self.heartWrites)
+      guard !settled.isEmpty else { return }
+      for key in settled { self.confirmedHearts.removeValue(forKey: key) }
+      self.heartStore.retain(keys: self.heartWrites.union(self.confirmedHearts.keys))
+    }
   }
 
   func liked(_ item: JamSave) -> Bool { heartStore.liked(item) }
@@ -564,27 +1110,102 @@ final class JamClient: ObservableObject {
   func toggle(_ item: JamSave) {
     guard canEditLibrary else { return }
     let previous = liked(item)
+    let hadOverride = heartStore.value(for: item.key) != nil
     heartStore.dismissFailure(item.key)
+    confirmedHearts.removeValue(forKey: item.key)
     heartStore.set(item.key, liked: !previous)
     guard heartWrites.insert(item.key).inserted else { return }
-    Task { [weak self] in
-      guard let self else { return }
+    let key = item.key
+    heartTasks[key] = trackTask { [weak self] in
       var saved = previous
+      var succeeded = false
       defer {
-        self.heartWrites.remove(item.key)
-        if !self.canEditLibrary { self.heartStore.remove(item.key) }
+        if let self {
+          self.heartTasks.removeValue(forKey: key)
+          self.heartWrites.remove(key)
+          if !self.canEditLibrary || self.ended != nil {
+            self.confirmedHearts.removeValue(forKey: key)
+            self.heartStore.remove(key)
+          } else if succeeded || hadOverride {
+            let settledVersion = self.anticipatedLibrary?.version ?? self.confirmed?.libraryVersion
+            self.confirmedHearts[key] = settledVersion
+            self.scheduleHeartCleanup()
+          } else {
+            self.heartStore.remove(key)
+          }
+        }
       }
       // A second tap may arrive before the first reaches the host.
-      while let desired = self.heartStore.value(for: item.key), desired != saved {
-        let success: Void? = await self.editLibrary(onFailure: { _ in
-          self.heartStore.refuse(item, saving: desired, library: self.hostLibrary)
-        }) { try await $0.like(item, liked: desired) }
-        if success == nil {
-          if self.ended == nil { self.heartStore.set(item.key, liked: saved) }
+      while !Task.isCancelled {
+        let step: (desired: Bool, api: JamAPI, startServerRevision: Int)? = {
+          guard let self,
+                let desired = self.heartStore.value(for: key), desired != saved,
+                let prepared = self.prepareLibraryEdit() else { return nil }
+          return (desired, prepared.api, prepared.startServerRevision)
+        }()
+        guard let step else { return }
+        do {
+          try await step.api.like(item, liked: step.desired)
+          guard let self, !Task.isCancelled, self.ended == nil else { return }
+          self.completeLibraryEdit(startServerRevision: step.startServerRevision)
+          saved = step.desired
+          succeeded = true
+        } catch {
+          guard let self else { return }
+          self.failLibraryEdit(error) { _ in
+            self.heartStore.refuse(item, saving: step.desired, library: self.hostLibrary)
+          }
+          if self.ended == nil && self.canEditLibrary && (succeeded || hadOverride) {
+            self.heartStore.set(key, liked: saved)
+          }
           return
         }
-        saved = desired
       }
+    }
+  }
+
+  private func prepareLibraryEdit() -> (api: JamAPI, startServerRevision: Int)? {
+    guard canEditLibrary, !Task.isCancelled else { return nil }
+    return (api, serverLibraryRevision)
+  }
+
+  private func completeLibraryEdit(startServerRevision: Int) {
+    guard ended == nil, !Task.isCancelled else { return }
+    if serverLibraryRevision == startServerRevision {
+      if let currentLib = confirmed?.libraryVersion {
+        let nextVersion = max(anticipatedLibrary?.version ?? currentLib, currentLib) + 1
+        anticipatedLibrary = (version: nextVersion, poll: pollGeneration, expires: ContinuousClock.now + .seconds(5))
+      }
+      refreshLibrary()
+    }
+  }
+
+  private func failLibraryEdit(_ error: Error, onFailure: ((Error) -> Void)?) {
+    if let failure = error as? JamFailure {
+      if failure.code == "library_read_only" {
+        if let confirmed {
+          libraryReadOnlyAt = (version: confirmed.version, libraryVersion: confirmed.libraryVersion)
+        }
+        confirmed?.allowLibraryEdits = false
+        anticipatedLibrary = nil
+        confirmedHearts.removeAll()
+        heartCleanupTask?.cancel()
+        heartCleanupTask = nil
+        heartStore.clear()
+        publish()
+        if playlistPicker != nil { playlistPicker = nil }
+      } else if failure.playlistChanged {
+        // A different listener edited the list during a move. Reload
+        // their order without retrying the stale request.
+        anticipatedLibrary = nil
+        refreshLibrary()
+      }
+    }
+    guard !Task.isCancelled, ended == nil else { return }
+    if let onFailure, canEditLibrary, (error as? JamFailure)?.terminal != true {
+      onFailure(error)
+    } else {
+      report(error)
     }
   }
 
@@ -592,31 +1213,14 @@ final class JamClient: ObservableObject {
   /// view only, remove a guest or end the session while the editor is open.
   func editLibrary<Result: Sendable>(onFailure: ((Error) -> Void)? = nil,
                                      _ edit: (JamAPI) async throws -> Result) async -> Result? {
-    guard canEditLibrary, !Task.isCancelled else { return nil }
-    let revision = libraryRevision
+    guard let prepared = prepareLibraryEdit() else { return nil }
     do {
-      let result = try await edit(api)
+      let result = try await edit(prepared.api)
       guard ended == nil, !Task.isCancelled else { return nil }
-      if libraryRevision == revision { refreshLibrary() }
+      completeLibraryEdit(startServerRevision: prepared.startServerRevision)
       return result
     } catch {
-      if let failure = error as? JamFailure {
-        if failure.code == "library_read_only" {
-          confirmed?.allowLibraryEdits = false
-          publish()
-          playlistPicker = nil
-        } else if failure.playlistChanged {
-          // A different listener edited the list during a move. Reload
-          // their order without retrying the stale request.
-          refreshLibrary()
-        }
-      }
-      guard !Task.isCancelled, ended == nil else { return nil }
-      if let onFailure, canEditLibrary, (error as? JamFailure)?.terminal != true {
-        onFailure(error)
-      } else {
-        report(error)
-      }
+      failLibraryEdit(error, onFailure: onFailure)
       return nil
     }
   }
@@ -629,7 +1233,10 @@ final class JamClient: ObservableObject {
                      perform: @escaping @MainActor (JamSelection) -> Void) {
     guard connected else { return }
     let revision = libraryRevision
-    listPlayback.start(key, load: { [api] in try await load(api) }) { [weak self] result in
+    let bagID = UUID()
+    let bag = taskBag
+    let task = listPlayback.start(key, load: { [api] in try await load(api) }) { [weak self] result in
+      bag.remove(bagID)
       guard let self, self.connected else { return }
       guard self.libraryRevision == revision else {
         self.notice = "The library changed. Try again."
@@ -647,6 +1254,7 @@ final class JamClient: ObservableObject {
         }
       }
     }
+    bag.insert(id: bagID) { task.cancel() }
   }
 
   func canEnqueue(_ count: Int) -> Bool {
@@ -725,12 +1333,19 @@ final class JamClient: ObservableObject {
     send(.playQueueEntry(entryId: id))
   }
 
-  /// Plays a song that has left the queue: to the front of it, then on to it, as the phone's playNow.
+  /// Plays a song that has left the queue: insert it at the front, then jump directly to
+  /// that entry so a concurrent `.next` enqueue from another guest cannot steal playback.
   func replay(_ song: TrackSummary) {
-    guard song.playableInJam, checkCapacity(1) else { return }
+    guard connected, song.playableInJam else { return }
+    guard live?.deviceName != nil else {
+      notice = JamFailure(code: "device_unavailable", message: "").errorDescription
+      return
+    }
+    guard checkCapacity(1) else { return }
     trackStore.introduce([song])
-    let added = submit(.session(.enqueue(tracks: [.init(track: song)], placement: .next)), undo: .reset)
-    submit(.session(.next), needs: added)
+    guard let added = submit(.session(.enqueue(tracks: [.init(track: song)], placement: .next)), undo: .reset) else { return }
+    let entryId = "\(participant.map { JamPrediction.scoped(added, participant: $0) } ?? added).0"
+    submit(.session(.playQueueEntry(entryId: entryId)), needs: added)
   }
 
   /// Both requests must still target the tapped song, even if another
@@ -806,26 +1421,37 @@ final class JamClient: ObservableObject {
       confirm(feedback, detail: detail, for: id)
     case .reset:
       if confirmationID != nil { confirm(nil) }
-      lastEdit = nil
+      if lastEdit != nil { lastEdit = nil }
     }
     let previous = commandTail
-    commandTail = Task { [weak self] in
-      await previous?.value
-      guard let self, self.connected && !Task.isCancelled, let confirmed = self.confirmed,
-            let index = self.edits.firstIndex(where: { $0.id == id }) else { return }
-      // Another listener may have changed what this was aimed at while it waited.
-      let before = JamPrediction(confirmed, pending: self.edits[..<index], participant: self.participant).live
-      guard self.edits[index].command.stillApplies(to: before), preview == nil || preview == JamSkipEntries(before).target else {
-        return self.settle(id)
+    let task = trackTask { [weak self] in
+      defer {
+        self?.commandTasks.removeValue(forKey: id)
+        if self?.commandTasks.isEmpty == true { self?.commandTail = nil }
       }
-      self.edits[index].sent = true
+      await previous?.value
+      guard !Task.isCancelled else { return }
+      let prepared: (api: JamAPI, command: JamCommand)? = {
+        guard let self, self.connected, let confirmed = self.confirmed,
+              let index = self.edits.firstIndex(where: { $0.id == id }) else { return nil }
+        // Another listener may have changed what this was aimed at while it waited.
+        let before = JamPrediction(confirmed, pending: self.edits[..<index], participant: self.participant).live
+        guard self.edits[index].command.stillApplies(to: before), preview == nil || preview == JamSkipEntries(before).target else {
+          self.settle(id)
+          return nil
+        }
+        self.edits[index].sent = true
+        return (self.api, self.edits[index].command)
+      }()
+      guard let prepared else { return }
       do {
-        let version = try await self.api.command(self.edits[index].command)
-        guard !Task.isCancelled && self.ended == nil else { return }
-        self.notice = nil
+        let version = try await prepared.api.command(prepared.command)
+        guard let self, !Task.isCancelled && self.ended == nil else { return }
+        if self.notice != nil { self.notice = nil }
         self.settle(id, version: version)
         if let feedback, undo == .reset, self.lastEdit == nil, self.confirmation == nil { self.confirm(feedback) }
       } catch {
+        guard let self, !Task.isCancelled && self.ended == nil else { return }
         if self.undoID == id { self.lastEdit = nil }
         if self.confirmationID == id { self.confirm(nil) }
         self.edits.removeAll { $0.needs == id }
@@ -833,6 +1459,8 @@ final class JamClient: ObservableObject {
         self.report(error)
       }
     }
+    commandTasks[id] = task
+    commandTail = task
     return id
   }
 
@@ -848,7 +1476,13 @@ final class JamClient: ObservableObject {
   }
 
   private func publish() {
-    live = confirmed.map { JamPrediction($0, pending: edits, participant: participant).live }
+    let next = confirmed.map { JamPrediction($0, pending: edits, participant: participant).live }
+    if var previous = live, let candidate = next {
+      previous.serverTime = candidate.serverTime
+      if previous != candidate { live = candidate }
+    } else if live != next {
+      live = next
+    }
     if live?.allowLibraryEdits != true { heartStore.dismissFailures() }
     syncCurrentSummary()
   }
@@ -860,12 +1494,13 @@ final class JamClient: ObservableObject {
   private func confirm(_ message: String?, detail: String? = nil, for id: String? = nil, playlistID: String? = nil) {
     confirmationDetail = detail
     confirmationPlaylistID = playlistID
-    confirmation = message
+    if confirmation != message { confirmation = message }
     confirmationID = id
     dismiss?.cancel()
+    dismiss = nil
     guard message != nil else { return }
-    dismiss = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(5))
+    dismiss = trackTask { [weak self] in
+      try? await Task.sleep(for: .seconds(5), clock: .continuous)
       if !Task.isCancelled { self?.confirm(nil) }
     }
   }
@@ -880,16 +1515,28 @@ final class JamClient: ObservableObject {
       finish(failure)
       return nil
     } catch {
-      return (error as? JamFailure)?.errorDescription ?? "Couldn’t reach the host. Try again."
+      return (error as? JamFailure)?.errorDescription ?? Self.unreachableNotice
     }
   }
 
   func leave() async {
-    guard ended == nil else { return }
+    guard ended == nil, !leaving else { return }
+    leaving = true
+    activePoll?.cancel()
+    activePoll = nil
     let connection = api
-    finish(JamFailure(code: "left", message: "You left Listen Together."))
     if connection.token != nil {
-      try? await connection.leave()
+      let timeout = leaveTimeout
+      await withTaskGroup(of: Void.self) { group in
+        group.addTask { _ = try? await connection.leave() }
+        group.addTask { try? await Task.sleep(for: timeout, clock: .continuous) }
+        _ = await group.next()
+        group.cancelAll()
+      }
+    }
+    leaving = false
+    if ended == nil {
+      finish(JamFailure(code: "left", message: "You left Listen Together."))
     }
   }
 
@@ -898,16 +1545,31 @@ final class JamClient: ObservableObject {
     if let failure = error as? JamFailure {
       if failure.terminal { finish(failure) } else { notice = failure.errorDescription }
     } else {
-      notice = "Couldn’t reach the host. Try again."
+      notice = Self.unreachableNotice
     }
   }
 
   private func finish(_ failure: JamFailure) {
     memory.finish(invitation, removed: failure.code == "jam_removed")
     ended = failure
+    leaving = false
     listPlayback.cancelAll()
+    activePoll?.cancel()
+    activePoll = nil
+    for task in commandTasks.values { task.cancel() }
+    commandTasks.removeAll()
     commandTail?.cancel()
+    commandTail = nil
     hydration?.cancel()
+    hydration = nil
+    resetHydrationBackoff()
+    for task in heartTasks.values { task.cancel() }
+    heartTasks.removeAll()
+    heartCleanupTask?.cancel()
+    heartCleanupTask = nil
+    confirmedHearts.removeAll()
+    anticipatedLibrary = nil
+    libraryReadOnlyAt = nil
     pending.removeAll()
     stale.removeAll()
     trackStore.clear()
@@ -915,16 +1577,17 @@ final class JamClient: ObservableObject {
     lastSimilar = nil
     heartStore.clear()
     heartWrites.removeAll()
-    playlistPicker = nil
-    trackSheet = nil
+    taskBag.cancelAll()
+    if playlistPicker != nil { playlistPicker = nil }
+    if trackSheet != nil { trackSheet = nil }
     api.token = nil
     edits.removeAll()
     confirmed = nil
-    live = nil
-    currentSummary = nil
+    if live != nil { live = nil }
+    if currentSummary != nil { currentSummary = nil }
     participant = nil
-    notice = nil
+    if notice != nil { notice = nil }
     confirm(nil)
-    lastEdit = nil
+    if lastEdit != nil { lastEdit = nil }
   }
 }

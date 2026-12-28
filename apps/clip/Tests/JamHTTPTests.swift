@@ -661,7 +661,7 @@ struct JamHTTPTests {
       #expect(client.live?.state.current?.trackId == RoomProtocol.songID)
       #expect(client.undoID == nil && client.confirmation == nil)
       try await eventually { commands().count == 2 }
-      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["enqueue", "next"])
+      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["enqueue", "playQueueEntry"])
     }
     try await withGuest { client in
       RoomProtocol.reply.withLock { $0.refusal = "queue_full" }
