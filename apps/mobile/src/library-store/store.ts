@@ -135,16 +135,25 @@ export class LibraryStore {
       this.openingPatches.clear();
       if (!isEmpty(this.index.dirty)) this.scheduleSave();
     }
-    this.index.loaded = true;
-    this.index.changed();
-    console.info(`[library] read ${this.index.albums.size} albums, ${this.index.playlists.size} playlists and ${this.index.tracks.size} songs in ${this.now() - started} ms`);
     if (!loaded || !this.index.synced) {
+      this.index.loaded = true;
+      this.index.changed();
+      console.info(`[library] read ${this.index.albums.size} albums, ${this.index.playlists.size} playlists and ${this.index.tracks.size} songs in ${this.now() - started} ms`);
       clearTimeout(this.pullTimer);
       this.pullTimer = setTimeout(() => this.requestPull(), this.timings.snapshotDelayMs);
       return;
     }
+    const now = this.now();
+    const persisted = this.index.syncedAt;
+    if (this.checkedAt === 0 && typeof persisted === 'number' && Number.isFinite(persisted) && persisted > 0 && persisted <= now) {
+      this.checkedAt = persisted;
+    }
     // What changed while the app was closed, also when the socket opened before the rows were read.
+    // Schedule before notifying subscribers so `freshAt()` reports `checkedAt` until catch-up finishes.
     this.requestPull();
+    this.index.loaded = true;
+    this.index.changed();
+    console.info(`[library] read ${this.index.albums.size} albums, ${this.index.playlists.size} playlists and ${this.index.tracks.size} songs in ${now - started} ms`);
   }
 
   stop(): void {
@@ -231,8 +240,10 @@ export class LibraryStore {
         this.setFailing(false);
         // A snapshot whose catching up the server answered with `resync` is not current: the
         // next pull takes the new snapshot.
-        if (current) this.checkedAt = this.now();
-        else this.retryLater();
+        if (current) {
+          this.checkedAt = this.now();
+          this.index.syncedAt = this.checkedAt;
+        } else this.retryLater();
       } catch {
         // Offline or refused: tried again later, sooner if the socket says something new.
         if (this.stopped) return;
