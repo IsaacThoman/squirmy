@@ -245,6 +245,47 @@ final class TabBarScrollViewsTests: XCTestCase {
     XCTAssertEqual(margins.trailing, expectedGutter)
   }
 
+  func testExcludedWindowSkipsEdgeEffectsScrollFollowingAndPageMargins() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Scroll edge and tab bar swizzles require iOS 26.") }
+    UIScrollView.hideSystemEdgeEffects()
+    UIScrollView.followPageScrollViews()
+    UINavigationController.matchPageGutter()
+
+    let window = UIWindow(frame: frame)
+    window.squirmy_excludesScrollEdges = true
+    let tabBar = RecordingTabBarController()
+    let root = UIViewController()
+    let stack = UINavigationController(rootViewController: root)
+    stack.view.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 12, trailing: 10)
+    tabBar.viewControllers = [stack]
+    window.rootViewController = tabBar
+    window.isHidden = false
+    defer { window.isHidden = true }
+    window.layoutIfNeeded()
+
+    let scrollView = makeScrollView(in: root)
+    scrollView.layoutSubviews()
+    XCTAssertFalse(scrollView.topEdgeEffect.isHidden)
+    XCTAssertFalse(scrollView.bottomEdgeEffect.isHidden)
+    XCTAssertNil(scrollView.squirmy_followedWindow)
+    XCTAssertNil(root.contentScrollView(for: .bottom))
+
+    // Explicit contentScrollView set by the guest remote must not be cleared on viewDidAppear.
+    root.setContentScrollView(scrollView, for: .bottom)
+    stack.setContentScrollView(scrollView, for: .bottom)
+    let pushed = UIViewController()
+    stack.pushViewController(pushed, animated: false)
+    window.layoutIfNeeded()
+    pushed.viewWillAppear(false)
+    pushed.viewDidAppear(false)
+    XCTAssertTrue(stack.contentScrollView(for: .bottom) === scrollView)
+
+    // Page margins stay untouched in excluded overlay windows.
+    XCTAssertTrue(stack.viewRespectsSystemMinimumLayoutMargins)
+    XCTAssertEqual(stack.view.directionalLayoutMargins.leading, 10)
+    XCTAssertEqual(stack.view.directionalLayoutMargins.trailing, 10)
+  }
+
   @available(iOS 26, *)
   private func makeTabHierarchy() -> (UIWindow, RecordingTabBarController, UIViewController, UINavigationController, UIViewController) {
     let window = UIWindow(frame: frame)

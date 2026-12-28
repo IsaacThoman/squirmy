@@ -12,13 +12,8 @@ final class SquirmyCarPlayPhoneSceneDelegate: SquirmySceneDelegate {
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
-    if let provider = UIApplication.shared.delegate as? ExpoReactNativeFactoryProvider,
-       let current = provider.window?.windowScene, current !== scene {
-      self.scene(current, openURLContexts: connectionOptions.urlContexts)
-      connectionOptions.userActivities.forEach { self.scene(current, continue: $0) }
-      if let shortcut = connectionOptions.shortcutItem {
-        windowScene(current, performActionFor: shortcut) { _ in }
-      }
+    if let current = Self.existingPhoneScene(excluding: scene) {
+      Self.forward(connectionOptions, to: current)
       UIApplication.shared.requestSceneSessionDestruction(session, options: nil)
       UIApplication.shared.requestSceneSessionActivation(current.session, userActivity: nil, options: nil)
       return
