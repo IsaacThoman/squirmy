@@ -12,16 +12,19 @@ struct JamNowPlaying: View {
   let session: () -> Void
 
   @EnvironmentObject private var client: JamClient
+  @EnvironmentObject private var heartStore: JamHeartStore
   private var source = JamListSource()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.layoutDirection) private var layoutDirection
   private var fontScale: CGFloat { LyricBreaks.fontScale(for: UIContentSizeCategory(textSize)) }
   @State private var strip = JamStrip()
   @State private var stillStrip = JamStrip()
   @State private var preparedLyrics = false
   @State private var queueWindows = JamQueueWindow.Cache()
   @State private var hidingControls = false
+  @State private var activeSliders = 0
   @State private var interaction = 0
   @State private var lyricOptions = JamLyricOptions()
   @State private var sleepClock = JamSleepClock()
@@ -52,7 +55,8 @@ struct JamNowPlaying: View {
     let deck = max(0, window.height - insets.top - bottom - JamPlayerStage.header - transport)
     let layout = JamPlayerLayout(width: width, height: window.height, tablet: pad, fontScale: fontScale, deckHeight: deck)
     let stage = JamPlayerStage(window: window, top: insets.top, leading: insets.leading, width: width, deck: deck,
-                               layout: layout, corner: !pad && insets.bottom > 0 ? 40 : 0)
+                               layout: layout, corner: !pad && insets.bottom > 0 ? 40 : 0,
+                               rtl: layoutDirection == .rightToLeft)
     return Frame(layout: layout, stage: stage, bottom: bottom, transport: transport)
   }
 
@@ -109,6 +113,8 @@ struct JamNowPlaying: View {
     .onChange(of: live.state.current?.id) {
       strip.songChanged()
       touched()
+    }
+    .onChange(of: live.state.current?.trackId) {
       lyricOptions.available = []
     }
   }
@@ -161,9 +167,9 @@ struct JamNowPlaying: View {
   private func content(_ frame: Frame) -> some View {
     let stage = frame.stage
     let docked = frame.docked
-    let hidden = !docked && page == .lyrics && hidingControls && !voiceOver
+    let hidden = !docked && page == .lyrics && hidingControls && !voiceOver && activeSliders == 0
     return VStack(spacing: 0) {
-      grabber.gesture(JamPan.dismiss(motion)).posed(motion) { $0.opacity($1.grabberShown) }.zIndex(1)
+      grabber(stage).gesture(JamPan.dismiss(motion)).posed(motion) { $0.opacity($1.grabberShown) }.zIndex(1)
       ZStack(alignment: .topLeading) {
         VStack(spacing: 0) {
           deck(frame).frame(maxWidth: .infinity).frame(height: stage.deck).zIndex(hidden ? 1 : 0)
@@ -175,7 +181,10 @@ struct JamNowPlaying: View {
             JamTransport(live: live, layout: frame.layout, page: page, show: toggle, session: session,
                          busy: motion.loading(live),
                          tabletWidth: frame.layout.tablet && stage.width >= 540 ? max(348, shownArtwork(frame) + 48) : nil,
-                         ticking: motion.active, onTouch: touched)
+                         ticking: motion.active, onTouch: touched,
+                         onDraggingChange: { dragging in
+                           activeSliders = max(0, activeSliders + (dragging ? 1 : -1))
+                         })
               .gesture(JamPan.dismiss(motion))
               .allowsHitTesting(!hidden)
               .accessibilityElement(children: hidden ? .ignore : .contain)
@@ -194,16 +203,18 @@ struct JamNowPlaying: View {
     .onChange(of: hidden, initial: true) { motion.showTransport(!hidden) }
   }
 
-  private var lyricsExpanded: Bool { page == .lyrics && hidingControls && !voiceOver && !motion.transportVisible }
+  private var lyricsExpanded: Bool { page == .lyrics && hidingControls && !voiceOver && activeSliders == 0 && !motion.transportVisible }
 
   private func shownArtwork(_ frame: Frame) -> CGFloat {
     frame.docked && page != .cover ? frame.stage.besidePane : frame.stage.artwork
   }
 
-  private var grabber: some View {
+  private func grabber(_ stage: JamPlayerStage) -> some View {
     // The whole header takes a downward pan. Only the centered button
     // should take focus as the collapse action, even with no timer.
-    Color.clear.frame(height: 32).contentShape(Rectangle())
+    // Reserve the centered collapse button's 105 pt width so the badge never overlaps it.
+    let badgeMaxWidth = max(0, (stage.width - 105) / 2 - 28)
+    return Color.clear.frame(height: 32).contentShape(Rectangle())
       .overlay(alignment: .top) {
         Button(action: motion.close) {
           Capsule().fill(.white.opacity(0.4)).frame(width: 32, height: 4)
@@ -214,8 +225,8 @@ struct JamNowPlaying: View {
         .accessibilityLabel("Collapse player")
       }
       .overlay(alignment: .topTrailing) {
-        if live.state.sleepTimer != nil && motion.active {
-          JamSleepBadge(player: player, clock: sleepClock)
+        if live.state.sleepTimer != nil && motion.active && badgeMaxWidth > 0 {
+          JamSleepBadge(player: player, clock: sleepClock, maxWidth: badgeMaxWidth)
             .padding(.trailing, 24)
             .padding(.top, 2)
         }
@@ -236,12 +247,15 @@ struct JamNowPlaying: View {
       if !frame.docked {
         ZStack(alignment: .top) {
           VStack(spacing: 0) {
-            compactHeader.posed(motion) {
-              let handoff = $1.handoff(frame.stage)
-              $0.offset(y: handoff.shift).opacity($1.onQueue ? 0 : handoff.opacity)
-            }
-            .accessibilityElement(children: page == .lyrics ? .contain : .ignore)
-            .accessibilityHidden(page != .lyrics)
+            compactHeader
+              .contentShape(Rectangle())
+              .gesture(JamPan.dismiss(motion, enabled: page == .lyrics))
+              .posed(motion) {
+                let handoff = $1.handoff(frame.stage)
+                $0.offset(y: handoff.shift).opacity($1.onQueue ? 0 : handoff.opacity)
+              }
+              .accessibilityElement(children: page == .lyrics ? .contain : .ignore)
+              .accessibilityHidden(page != .lyrics)
             panel(.lyrics) { lyrics(frame) }
               .padding(.bottom, lyricsExpanded ? -(frame.transport + frame.bottom) : 0)
               .animation(lyricsExpanded && !reduceMotion ? .jamLyricReach : nil, value: lyricsExpanded)
@@ -259,6 +273,8 @@ struct JamNowPlaying: View {
   private func sidePane(_ frame: Frame) -> some View {
     let stage = frame.stage
     let open = page != .cover
+    let rtl = layoutDirection == .rightToLeft
+    let sign: CGFloat = rtl ? -1 : 1
     return ZStack {
       panel(.lyrics) { lyrics(frame) }
       panel(.queue) { queue(frame) }
@@ -266,12 +282,12 @@ struct JamNowPlaying: View {
     .frame(width: max(0, stage.pane - 12))
     .padding(.bottom, 12)
     .contentShape(Rectangle())
-    .gesture(JamPan(limits: .closePane, enabled: open) {
+    .gesture(JamPan(limits: JamPanLimits.closePane.mirrored(rtl), enabled: open, yieldsToRowSwipe: true) {
       motion.grabPane()
     } moved: {
-      motion.dragPane($0.x, width: stage.pane)
+      motion.dragPane($0.x * sign, width: stage.pane)
     } ended: { _, velocity, cancelled in
-      if motion.releasePane(velocity: velocity.x, cancelled: cancelled) { toggle(page) }
+      if motion.releasePane(velocity: velocity.x * sign, cancelled: cancelled) { toggle(page) }
     })
     .posed(motion) { $0.offset(x: stage.width - stage.pane * $1.pane) }
     .allowsHitTesting(open)
@@ -333,7 +349,7 @@ struct JamNowPlaying: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .contentShape(Rectangle())
-    .gesture(JamPan.skip(.skipCover, strip, client, enabled: motion.expanded && live.state.current != nil))
+    .gesture(JamPan.skip(.skipCover, strip, client, enabled: client.connected && motion.expanded && live.state.current != nil))
     .gesture(JamPan.dismiss(motion))
   }
 
@@ -365,10 +381,15 @@ struct JamNowPlaying: View {
     let leading = compact ? 0 : max(0, (layout?.metadataLineHeight ?? 0) - UIFont.systemFont(ofSize: size).lineHeight)
     let status = client.confirmation ?? motion.status(live)
     let spoken = client.spokenConfirmation ?? status ?? copy.credit
+    let optionsKey = JamMenuKey(
+      revision: player.optionsRevision,
+      connected: client.connected,
+      entryState: live.state.current?.state,
+      liked: track.map { heartStore.liked(.track($0)) }
+    )
     return HStack(spacing: 5) {
       if live.state.current == nil && status == nil {
-        // Without a heart or menu the title is the deck's only control.
-        // Keep VoiceOver's frame on the title as it is for loaded songs.
+        // Keep VoiceOver's frame on the title aligned with loaded songs.
         Color.clear.frame(height: 44)
           .overlay(alignment: .leading) {
             Button {
@@ -411,7 +432,7 @@ struct JamNowPlaying: View {
         .overlay {
           if let track, track.album != nil || !track.artists.isEmpty {
             JamMenuButton(icon: nil, label: "\(copy.title), \(spoken)",
-                          revision: .links(entry: live.state.current?.id, song: track),
+                          key: JamMenuKey(revision: .links(entry: live.state.current?.id, song: track)),
                           entries: { player.links }, select: player.perform)
               .accessibilityHint("Shows the album and artist")
           }
@@ -421,7 +442,7 @@ struct JamNowPlaying: View {
         Button { player.perform("status") } label: {
           Text(action)
             .font(.system(size: 15 * min(fontScale, 1.6), weight: .semibold))
-            .foregroundStyle(Color.jamAccent)
+            .foregroundStyle(.white)
             .lineLimit(1).fixedSize().padding(.horizontal, 8)
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
@@ -432,11 +453,9 @@ struct JamNowPlaying: View {
       if let track {
         JamHeart(item: .track(track), size: 20)
       }
-      if live.state.current != nil {
-        JamMenuButton(icon: "ellipsis", label: "More options", revision: player.optionsRevision, clock: sleepClock,
-                      entries: { player.options }, select: player.perform)
-          .frame(width: 44, height: 44)
-      }
+      JamMenuButton(icon: "ellipsis", label: "More options", key: optionsKey, clock: sleepClock,
+                    entries: { player.options }, select: player.perform)
+        .frame(width: 44, height: 44)
     }
     .buttonStyle(.plain)
   }
@@ -494,7 +513,7 @@ private struct JamStillMini: View {
   var body: some View {
     MiniContent(live: live, compact: motion.compact, strip: strip, motion: motion, stage: stage, session: {})
       .posed(motion) { mini, pose in
-        let place = pose.bubble?.frame ?? .zero
+        let place = pose.bubble?.frame(in: stage) ?? .zero
         mini.frame(width: place.width, height: place.height)
           .opacity(pose.bubbleShown)
           .offset(x: place.minX, y: pose.top)
@@ -540,32 +559,69 @@ private final class JamSleepClock {
 private struct JamSleepBadge: View {
   let player: JamPlayerMenu
   let clock: JamSleepClock
-  @Environment(\.scenePhase) private var scene
+  let maxWidth: CGFloat
+  @Environment(\.colorSchemeContrast) private var contrast
+  @State private var appActive = UIApplication.shared.applicationState == .active
 
-  var body: some View {
-    TimelineView(.periodic(from: .now, by: 1)) { _ in
-      if scene == .active, let time = player.timerStatus {
-        HStack(spacing: 5) {
-          Image(systemName: "moon.zzz.fill")
-          Text(time.label).fontWeight(.semibold).monospacedDigit().lineLimit(1)
-        }
-        .font(.footnote)
-        .foregroundStyle(.white.opacity(0.75))
-        .padding(.horizontal, 10).padding(.vertical, 4)
-        .frame(minHeight: 28)
-        .background(.white.opacity(0.14), in: Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(time.spoken)
-        .onChange(of: time.label) { clock.menu?.refresh(tick: true) }
-      }
+  /// Only run the 1 Hz timeline while the countdown is actually changing on screen.
+  /// Wall-clock timers continue while paused; track/queue timers freeze while paused.
+  private var ticks: Bool {
+    guard appActive, let timer = player.live.state.sleepTimer else { return false }
+    switch timer {
+    case .time:
+      return true
+    case .track, .queue:
+      let state = player.live.state
+      guard state.playing, !state.stalled, let current = state.current,
+            current.durationMs > 0, current.state != .failed else { return false }
+      return timer != .queue || state.repeat != .one
     }
   }
+
+  var body: some View {
+    Group {
+      if ticks {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          badge(player.timerStatus)
+        }
+      } else {
+        badge(player.timerStatus)
+      }
+    }
+    .jamObserveAppActive($appActive)
+  }
+
+  @ViewBuilder private func badge(_ time: (label: String, spoken: String)?) -> some View {
+    if let time {
+      HStack(spacing: 5) {
+        Image(systemName: "moon.zzz.fill")
+        Text(time.label).fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+      }
+      .font(.footnote)
+      .foregroundStyle(.white.opacity(contrast == .increased ? 0.88 : 0.75))
+      .padding(.horizontal, 10).padding(.vertical, 4)
+      .frame(minHeight: 28)
+      .background(.white.opacity(0.14), in: Capsule())
+      .frame(maxWidth: maxWidth, alignment: .trailing)
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(time.spoken)
+      .onChange(of: time.label) { clock.menu?.refresh(tick: true) }
+    }
+  }
+}
+
+private struct JamMenuKey: Equatable {
+  let revision: JamMenuRevision
+  var connected = true
+  var entryState: QueueEntryState? = nil
+  var liked: Bool? = nil
 }
 
 private struct JamMenuButton: UIViewRepresentable {
   let icon: String?
   let label: String
-  let revision: JamMenuRevision
+  let key: JamMenuKey
   var clock: JamSleepClock?
   let entries: () -> [MenuEntry]
   let select: (String) -> Void
@@ -589,13 +645,19 @@ private struct JamMenuButton: UIViewRepresentable {
 
     func refresh(tick: Bool = false) {
       guard let owner else { return }
-      // UIKit calls this once per visible level. A timer tick changes the
-      // root's subtitle only. Keep the pressed choices in a submenu intact.
+      // UIKit calls this once per visible menu, including inline groups (such as
+      // Sleep Timer's "Turn Off Timer" section) whose title is also empty.
+      // A timer tick updates the root's subtitle only; keep open submenus intact.
       lazy var current = owner.entries()
       contextMenuInteraction?.updateVisibleMenu { menu in
-        if tick && !menu.title.isEmpty { return menu }
-        let rows = menu.title.isEmpty ? current : current.first { $0.title == menu.title }?.children
-        guard let rows else { return menu }
+        if menu.options.contains(.displayInline) { return menu }
+        if menu.title.isEmpty {
+          return menu.replacingChildren(ListMenus.elements(current, select: owner.select))
+        }
+        if tick { return menu }
+        guard let rows = current.first(where: { $0.inline != true && $0.title == menu.title })?.children else {
+          return menu
+        }
         return menu.replacingChildren(ListMenus.elements(rows, select: owner.select))
       }
     }
@@ -620,7 +682,7 @@ private struct JamMenuButton: UIViewRepresentable {
   }
 
   func updateUIView(_ button: Button, context: Context) {
-    let changed = button.owner?.revision != revision
+    let changed = button.owner?.key != key
     button.owner = self
     button.accessibilityLabel = label
     if changed { button.refresh() }
@@ -640,10 +702,10 @@ struct JamPlayerMenu {
   private var timerChoices: [SleepTimerChoice] { sleepTimerChoices(live.state.context) }
   private var chosen: String? { sleepTimerChoiceId(live.state.sleepTimer) }
 
-  func library(_ song: TrackSummary?) -> [MenuEntry] {
+  func library(_ song: TrackSummary?, playable: Bool = true) -> [MenuEntry] {
     guard let song, client.canEditLibrary else { return [] }
     let save = source.saveEntry(.track(song))
-    return song.playableInJam ? [save, .playlist] : [save]
+    return playable && song.playableInJam ? [save, .playlist] : [save]
   }
 
   var links: [MenuEntry] { links(client.currentSummary, current: true) }
@@ -659,11 +721,11 @@ struct JamPlayerMenu {
     var result = [MenuEntry]()
     if !current && client.canSuggest && song.canSeedSimilar { result.append(.similar) }
     if let album = song.album {
-      result.append(.action("album", current && !queue ? "Go to album" : "Go to Album", "square.stack", subtitle: album.title))
+      result.append(.action("album", "Go to Album", "square.stack", subtitle: album.title))
     }
     for artist in song.artists {
       let named = !current && song.artists.count > 1
-      let label = current && !queue ? "Go to artist" : named ? "Go to \(artist.name)" : "Go to Artist"
+      let label = named ? "Go to \(artist.name)" : "Go to Artist"
       result.append(.action("artist:\(artist.id)", label, "music.mic", subtitle: named ? nil : artist.name))
     }
     if !current && !song.credits.isEmpty { result.append(.action("credits", "Credits", "person.2")) }
@@ -677,12 +739,22 @@ struct JamPlayerMenu {
   }
 
   var timerStatus: (label: String, spoken: String)? {
-    guard live.state.sleepTimer != nil else { return nil }
+    guard let timer = live.state.sleepTimer else { return nil }
     let current = Session(state: live.state, queue: live.queue ?? SessionQueue())
     let now = client.serverNow
-    guard let label = sleepTimerLabel(current, now: now) else { return nil }
-    guard let remaining = sleepRemainingMs(current, now: now) else { return (label, "Sleep timer, \(label.lowercased())") }
-    let time = Duration.seconds((remaining / 1000).rounded(.up))
+    guard let remaining = sleepRemainingMs(current, now: now) else {
+      let label = timer == .track ? "End of song" : (timerChoices.last?.label ?? "End of queue")
+      return (label, "Sleep timer, \(label.lowercased())")
+    }
+    let seconds = Int((remaining / 1000).rounded(.up))
+    let label: String
+    if seconds < 3600 {
+      label = formatDuration(Double(seconds) * 1000)
+    } else {
+      let rest = formatDuration(Double(seconds % 3600) * 1000)
+      label = "\(seconds / 3600):\(String(repeating: "0", count: max(0, 5 - rest.count)))\(rest)"
+    }
+    let time = Duration.seconds(Double(seconds))
       .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
     return (label, "Sleep timer, \(time) left")
   }
@@ -697,8 +769,9 @@ struct JamPlayerMenu {
 
   var options: [MenuEntry] {
     let song = client.currentSummary
+    let currentPlayable = live.state.current?.state != .failed
     // As in playerMenu.ts, one or two actions stay labelled in the list.
-    var result = library(song)
+    var result = library(song, playable: currentPlayable)
     if let song {
       if song.album != nil { result.append(.action("album", "Go to Album", "square.stack")) }
       result += MenuEntry.artists(song.artists)
@@ -706,18 +779,20 @@ struct JamPlayerMenu {
       result.append(.action("info", "Track Info", "info.circle"))
       if client.canSuggest && song.canSeedSimilar { result.append(.similar) }
     }
-    if song?.playableInJam == true { result.append(.last) }
+    if client.connected && currentPlayable && song?.playableInJam == true { result.append(.last) }
     let guests = live.members.count - 1
     result.append(.action("session", "Listening Together", "person.2.fill",
                           subtitle: guests > 0 ? plural(guests, "Guest") : "Waiting for Guests"))
-    let speed = live.state.rate
-    result.append(entry("speed", "Playback Speed", "gauge.with.dots.needle.67percent",
-                        subtitle: speed == 1 ? nil : "\(speed.formatted())×",
-                        children: rates.map { entry("speed:\($0)", "\($0.formatted())×", checked: speed == $0) }))
-    let sleep = timerStatus
-    result.append(entry("timer", "Sleep Timer", "moon.zzz",
-                        subtitle: sleep?.label, children: timer, label: sleep?.spoken))
-    if let id = client.undoID { result.append(.action("undo:\(id)", "Undo Queue Edit", "arrow.uturn.backward")) }
+    if client.connected {
+      let speed = live.state.rate
+      result.append(entry("speed", "Playback Speed", "gauge.with.dots.needle.67percent",
+                          subtitle: speed == 1 ? nil : "\(speed.formatted())×",
+                          children: rates.map { entry("speed:\($0)", "\($0.formatted())×", checked: speed == $0) }))
+      let sleep = timerStatus
+      result.append(entry("timer", "Sleep Timer", "moon.zzz",
+                          subtitle: sleep?.label, children: timer, label: sleep?.spoken))
+      if let id = client.undoID { result.append(.action("undo:\(id)", "Undo Queue Edit", "arrow.uturn.backward")) }
+    }
     result.append(.action("search", "Search", "magnifyingglass"))
     return result
   }
@@ -737,14 +812,16 @@ struct JamPlayerMenu {
       else { client.undoConfirmation() }
     case _ where id.hasPrefix("undo:"):
       // A menu can outlive the queue edit for which it was opened.
-      if let undo = client.undoID, id == "undo:\(undo)" { client.send(.undo(commandId: undo)) }
-    case "sleep:off": client.send(.setSleepTimer(nil))
+      if client.connected, let undo = client.undoID, id == "undo:\(undo)" { client.send(.undo(commandId: undo)) }
+    case "sleep:off":
+      if client.connected { client.send(.setSleepTimer(nil)) }
     default:
       if let rate = rates.first(where: { "speed:\($0)" == id }) {
-        client.send(.setRate(rate))
+        if client.connected { client.send(.setRate(rate)) }
       } else if let choice = timerChoices.first(where: { "sleep:\($0.id)" == id }) {
-        client.send(.setSleepTimer(choice.request))
+        if client.connected { client.send(.setSleepTimer(choice.request)) }
       } else if let song {
+        if (id == "playlist" || id == "last") && live.state.current?.state == .failed { return }
         songAction(id, song)
       }
     }

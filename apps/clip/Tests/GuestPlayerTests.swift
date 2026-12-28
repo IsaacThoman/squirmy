@@ -388,6 +388,35 @@ struct GuestSkipTests {
     #expect(drag.offset(400, width: 400) < 36)
   }
 
+  @Test("releasing a caught mid-flight strip accounts for start when completing, cancelling, or reversing")
+  func caughtRelease() {
+    let both = preview(SessionQueue(queue: [song("next")], playedInCycle: [song("before")])).target
+    let alone = preview(SessionQueue()).target
+
+    // Completing in start's direction.
+    #expect(JamSkipDrag(target: both, start: -50).release(-20, velocity: 0) == .next)
+    #expect(JamSkipDrag(target: both, start: -15).release(-10, velocity: -800) == .next)
+    #expect(JamSkipDrag(target: both, start: 250).release(10, velocity: 0) == .previous)
+    #expect(JamSkipDrag(target: both, start: 250).release(-20, velocity: 0) == .previous)
+
+    // Cancelling back toward center without falsely skipping forward or backward.
+    #expect(JamSkipDrag(target: both, start: 250).release(-30, velocity: -400) == nil)
+    #expect(JamSkipDrag(target: both, start: 250).release(-200, velocity: 0) == nil)
+    #expect(JamSkipDrag(target: both, start: -80).release(90, velocity: 200) == nil)
+    #expect(JamSkipDrag(target: both, start: 250).release(-100, velocity: -900) == nil)
+
+    // Reversing across center or double-skipping with a fast flick.
+    #expect(JamSkipDrag(target: both, start: 250).release(-320, velocity: -100) == .next)
+    #expect(JamSkipDrag(target: both, start: 100).release(-130, velocity: -800) == .next)
+    #expect(JamSkipDrag(target: both, start: 100).release(-80, velocity: -900) == .next)
+    #expect(JamSkipDrag(target: both, start: -250).release(320, velocity: 100) == .previous)
+    #expect(JamSkipDrag(target: both, start: -100).release(80, velocity: 900) == .previous)
+
+    // Missing endpoints still refuse to skip.
+    #expect(JamSkipDrag(target: alone, start: 250).release(10, velocity: 0) == nil)
+    #expect(JamSkipDrag(target: alone, start: -250).release(-10, velocity: 0) == nil)
+  }
+
   @Test("each pan takes only its own direction")
   func axes() {
     #expect(JamPanLimits.skipCover.takes(CGSize(width: -14, height: 0)) == nil)
@@ -401,6 +430,11 @@ struct GuestSkipTests {
     #expect(JamPanLimits.skipTitle.takes(CGSize(width: -13, height: 2)) == true)
     #expect(JamPanLimits.closePane.takes(CGSize(width: -15, height: 0)) == false)
     #expect(JamPanLimits.closePane.takes(CGSize(width: 15, height: 0)) == true)
+    let rtlClose = JamPanLimits.closePane.mirrored(true)
+    #expect(JamPanLimits.closePane.mirrored(false) == .closePane)
+    #expect(rtlClose.takes(CGSize(width: -15, height: 0)) == true)
+    #expect(rtlClose.takes(CGSize(width: 15, height: 0)) == false)
+    #expect(rtlClose.takes(CGSize(width: -10, height: 13)) == false)
     #expect(JamPlayerLayout.opens(distance: 65, velocity: 0) && JamPlayerLayout.opens(distance: 20, velocity: -510))
     #expect(!JamPlayerLayout.opens(distance: 20, velocity: 0) && !JamPlayerLayout.opens(distance: 200, velocity: 400))
   }
