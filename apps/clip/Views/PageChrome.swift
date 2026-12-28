@@ -21,6 +21,7 @@ private struct JamPageChrome<Actions: View>: ViewModifier {
   @Environment(\.colorSchemeContrast) private var contrast
 
   func body(content: Content) -> some View {
+    let backLocked = cancel != nil || disabled
     GeometryReader { area in
       let size = area.size
       let regular = horizontalSize == .regular && UIDevice.current.userInterfaceIdiom == .pad
@@ -66,8 +67,8 @@ private struct JamPageChrome<Actions: View>: ViewModifier {
         .ignoresSafeArea(.container, edges: .top)
     }
     .toolbar(.hidden, for: .navigationBar)
-    .navigationBarBackButtonHidden(cancel != nil)
-    .background { JamPageNavigation(enabled: cancel == nil && !disabled).allowsHitTesting(false) }
+    .navigationBarBackButtonHidden(backLocked)
+    .background { JamPageNavigation(enabled: !backLocked).allowsHitTesting(false) }
     .tint(.primary)
   }
 }
