@@ -93,13 +93,14 @@ export function createPlayerEngine(options: Pick<NativeEngineOptions, 'onInterru
 
 /**
  * Logs audio route changes from iOS/tvOS (`NowPlaying`); interruptions and route losses are
- * handled directly by the native engine. Returns a function that stops.
+ * handled directly by the native engine (which also logs the new output on its audio queue,
+ * avoiding a synchronous CoreAudio XPC call on the JS thread here). Returns a function that stops.
  */
 export function connectAudioSession(): () => void {
   const native = NowPlaying;
   if (!native) return () => undefined;
   const routes = native.addListener('onRouteChange', ({ reason }) => {
-    console.info(`[audio] route changed (${reason}): ${currentOutput() ?? 'unknown'}`);
+    console.info(`[audio] route changed (${reason})`);
   });
   return () => {
     routes.remove();

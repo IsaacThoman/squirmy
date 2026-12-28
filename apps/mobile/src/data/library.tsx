@@ -584,7 +584,10 @@ export function usePlaylistActions() {
     }
   };
   const settle = (playlist: PlaylistDetail | PlaylistSummary) => {
-    if ('items' in playlist) queryClient.setQueryData(queryKeys.playlist(playlist.id), playlist);
+    if ('items' in playlist) {
+      queryClient.setQueryData(queryKeys.playlist(playlist.id), playlist);
+      store?.absorbPlaylist(playlist);
+    }
     playlistsChanged();
   };
   const cached = (id: string) => queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));

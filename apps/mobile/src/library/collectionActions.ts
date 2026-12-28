@@ -1,4 +1,4 @@
-import type { PlaybackContext, PlaylistDetail } from '@squirmy/contracts';
+import type { AlbumDetail, MixDetail, PlaybackContext, PlaylistDetail } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, type Href } from 'expo-router';
@@ -35,7 +35,8 @@ export function useAlbumPlayer() {
   const actions = usePlaybackActions();
   const starts = useCollectionStart();
   const load = async (api: Api, albumId: string) => {
-    const album = await starts.queryClient.ensureQueryData({ queryKey: queryKeys.album(albumId), queryFn: () => api.catalog.album(albumId) });
+    const stored = !api.external && starts.store?.serves() ? starts.store.index.album(albumId) : undefined;
+    const album: AlbumDetail = stored ?? await starts.queryClient.ensureQueryData({ queryKey: queryKeys.album(albumId), queryFn: () => api.catalog.album(albumId) });
     return { album, list: album.discs.flatMap(disc => disc.tracks) };
   };
   const play = (albumId: string, shuffle = false) => {
@@ -96,7 +97,11 @@ export function useMixPlayer() {
   const actions = usePlaybackActions();
   const starts = useCollectionStart();
   return (mixId: string, shuffle = false) => {
-    starts.run(mixId, api => starts.queryClient.ensureQueryData({ queryKey: queryKeys.mix(mixId), queryFn: () => api.radio.mix(mixId) }), mix => {
+    starts.run(mixId, async api => {
+      const stored = !api.external && starts.store?.serves() ? starts.store.index.mix(mixId) : undefined;
+      const mix: MixDetail = stored ?? await starts.queryClient.ensureQueryData({ queryKey: queryKeys.mix(mixId), queryFn: () => api.radio.mix(mixId) });
+      return mix;
+    }, mix => {
       tracks.prime(mix.tracks);
       actions.playTracks(mix.tracks, { shuffle, context: { type: 'mix', id: mix.id, title: mix.name } });
     }, 'Couldn’t play this mix');
@@ -178,11 +183,13 @@ export function useCollectionPlayer(): CollectionPlayer {
         return { songs: artist.topTracks, context: { type: 'artist', id: artist.id, title: artist.name } };
       }
       case 'mix': {
-        const mix = await queryClient.ensureQueryData({ queryKey: queryKeys.mix(item.key), queryFn: () => api.radio.mix(item.key) });
+        const stored = !api.external && store?.serves() ? store.index.mix(item.key) : undefined;
+        const mix: MixDetail = stored ?? await queryClient.ensureQueryData({ queryKey: queryKeys.mix(item.key), queryFn: () => api.radio.mix(item.key) });
         return { songs: mix.tracks, context: { type: 'mix', id: mix.id, title: mix.name } };
       }
       case 'album': {
-        const album = await queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) });
+        const stored = !api.external && store?.serves() ? store.index.album(item.key) : undefined;
+        const album: AlbumDetail = stored ?? await queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) });
         return { songs: album.discs.flatMap(disc => disc.tracks), context: { type: 'album', id: album.id, title: album.title } };
       }
     }

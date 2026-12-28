@@ -49,11 +49,18 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (!store) return;
     const detach = attachLibraryStore(queryClient, store);
-    // Start loading SQLite right after the first frame so Library and Search have local data ready
-    // before the user switches tabs, without blocking the initial Home paint.
-    const frame = requestAnimationFrame(() => void store.start());
+    let cancelled = false;
+    // Use `setTimeout(..., 0)` instead of `requestAnimationFrame`: on headless/locked CarPlay
+    // launches iOS pauses CADisplayLink, which would stall SQLite hydration until unlock, while
+    // a zero-delay macrotask still yields past the initial render commit.
+    const timer = setTimeout(() => {
+      void store.start().then(() => {
+        if (!cancelled) hydrateEmptyQueries(queryClient, store);
+      });
+    }, 0);
     return () => {
-      cancelAnimationFrame(frame);
+      cancelled = true;
+      clearTimeout(timer);
       store.stop();
       detach();
     };
@@ -98,6 +105,32 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   }, [onChanges, onInvalidate, store]);
 
   return <LibraryStoreContext.Provider value={store}>{children}</LibraryStoreContext.Provider>;
+}
+
+/**
+ * Populates any already-mounted empty album, playlist, or mix queries once SQLite finishes loading.
+ * TanStack Query only evaluates `initialData` when a query is first created, so a screen opened
+ * before `store.start()` finished would otherwise stay empty waiting on the network.
+ */
+function hydrateEmptyQueries(queryClient: QueryClient, store: LibraryStore): void {
+  const index = store.index;
+  if (!index.loaded) return;
+  const freshAt = store.freshAt();
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (query.state.data !== undefined) continue;
+    const key = query.queryKey;
+    const [root, second, third] = key;
+    if (key.length === 2 && root === 'album' && typeof second === 'string') {
+      const album = index.album(second);
+      if (album) queryClient.setQueryData<AlbumDetail>(key, album, { updatedAt: 0 });
+    } else if (key.length === 2 && root === 'playlists' && typeof second === 'string') {
+      const playlist = index.playlist(second);
+      if (playlist) queryClient.setQueryData<PlaylistDetail>(key, playlist, { updatedAt: freshAt });
+    } else if (key.length === 3 && root === 'home' && second === 'mix' && typeof third === 'string') {
+      const mix = index.mix(third);
+      if (mix) queryClient.setQueryData<MixDetail>(key, mix, { updatedAt: freshAt });
+    }
+  }
 }
 
 /**
