@@ -76,10 +76,13 @@ struct JamSearch: View {
   @State private var filtering = false
   // These live for the guest session only. No host history is read or written.
   @State private var recents: [JamResult] = []
+  @State private var recentsRevision: Int?
   @State private var index = JamSearchIndex.pending
-  @State private var retry = 0
+  @State private var indexRetry = 0
+  @State private var directoryRetry = 0
   @State private var focused = false
   @State private var blurRequest = 0
+  @State private var keyboardBottom: CGFloat?
   @State private var previous: JamSearchPreview?
   @State private var page: JamSearchPage?
   @State private var answers = JamBrowseCache<JamQuery, JamSearchPage>()
@@ -91,6 +94,9 @@ struct JamSearch: View {
   @State private var browseFailed = false
   @EnvironmentObject private var client: JamClient
   @Environment(\.dynamicTypeSize) private var size
+  @Environment(\.jamContentBottom) private var contentBottom
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorSchemeContrast) private var contrast
   private var scale: CGFloat { ListMetrics.fontScale(UIContentSizeCategory(size)) }
 
   private struct Request: Equatable {
@@ -130,7 +136,7 @@ struct JamSearch: View {
 
   var body: some View {
     let revision = client.libraryRevision
-    let directory = Directory(revision: revision, genres: genres, retry: retry)
+    let directory = Directory(revision: revision, genres: genres, retry: directoryRetry)
     JamTabPage { _, titleWidth in
       titleRow(width: titleWidth)
     } content: { width, row in
@@ -155,7 +161,8 @@ struct JamSearch: View {
     }
     .task(id: shared && client.connected ? directory : nil) {
       guard shared else { cards = []; loadedDirectory = nil; return }
-      guard client.connected, loadedDirectory != directory else { return }
+      guard client.connected,
+            loadedDirectory?.revision != directory.revision || loadedDirectory?.genres != directory.genres else { return }
       browseFailed = false
       do {
         let updated: [SearchCard]
@@ -182,8 +189,9 @@ struct JamSearch: View {
     }
     // Typing another letter does not reload every playlist. A new Library
     // revision invalidates the in-memory index without disturbing the cursor.
-    .task(id: needsIndex ? [revision, retry] : nil) {
-      guard needsIndex, index.current(at: revision) == nil else { return }
+    // Reconnecting automatically retries an index load that failed offline.
+    .task(id: needsIndex && client.connected ? [revision, indexRetry] : nil) {
+      guard needsIndex, client.connected, index.current(at: revision) == nil else { return }
       index = .pending
       do {
         try await Task.sleep(for: .milliseconds(150))
@@ -195,6 +203,12 @@ struct JamSearch: View {
       } catch {
         if !Task.isCancelled, revision == client.libraryRevision { index = .failed(revision: revision) }
       }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+      keyboardBottom = keyboardInset(for: notification)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+      keyboardBottom = nil
     }
     .onChange(of: active && !tooLong) { if !active || tooLong { previous = nil } }
     .onChange(of: shared) {
@@ -245,7 +259,7 @@ struct JamSearch: View {
     } else { more = nil }
     let retryAll = {
       if let answer, answer.failure != nil { request = Request(query: answer.query, offset: answer.offset) }
-      if libraryFailed { retry += 1 }
+      if libraryFailed { indexRetry += 1 }
     }
     let hasRecent = !recent.isEmpty || (!active && needsIndex)
     let header: AnyView?
@@ -254,7 +268,7 @@ struct JamSearch: View {
       header = hasRecent ? AnyView(recentTitle) : nil
       footer = hasRecent && focused ? nil : AnyView(
         SearchLanding(cards: cards, covers: $covers, genres: genres, width: width, empty: !hasRecent,
-                      failed: browseFailed, retry: { retry += 1 }, blur: { blurRequest += 1 })
+                      failed: browseFailed, retry: { directoryRetry += 1 }, blur: { blurRequest += 1 })
       )
     } else if tooLong {
       header = AnyView(SearchNotice(title: "Search Too Long", message: "Try a shorter search."))
@@ -290,13 +304,19 @@ struct JamSearch: View {
         footer = pending ? AnyView(SearchBusy()) : nil
       }
     }
+    let listBottom = focused ? (keyboardBottom ?? contentBottom) : contentBottom
+    let heartTarget: RefreshSearchHearts.Target? = landing
+      ? (recents.contains(where: { !$0.isCollection }) ? .recents : nil)
+      : catalog.map(RefreshSearchHearts.Target.search)
     return SearchRows(items: rows, query: landing ? "" : query, mixed: landing || scope == .catalog(.all),
-                      enabled: !faded, remember: remember, blur: { blurRequest += 1 },
+                      enabled: !faded, remember: { remember($0, fromLanding: landing) }, blur: { blurRequest += 1 },
                       header: header, footer: footer, more: more)
+      .environment(\.jamContentBottom, listBottom)
       .opacity(faded ? 0.6 : 1)
       .accessibilityHidden(faded)
       .modifier(RefreshSearchHearts(items: landing ? $recents : Binding(get: { page?.items ?? [] }, set: { page?.items = $0 }),
-                                    originalRevision: landing ? nil : answer?.revision))
+                                    target: heartTarget,
+                                    originalRevision: landing ? recentsRevision : answer?.revision))
       .onChange(of: current) {
         if let current { previous = current }
       }
@@ -353,11 +373,12 @@ struct JamSearch: View {
         BrowseButton(label: "Clear all recently viewed", title: "Clear", textColor: .jamText, accentColor: .jamAccent) {
           UISelectionFeedbackGenerator().selectionChanged()
           recents.removeAll()
+          recentsRevision = nil
         }
       }
       if !active && needsIndex && index.current(at: client.libraryRevision) == nil {
         if index.canRetry(at: client.libraryRevision) {
-          SearchRetry(message: "Couldn’t load Library.", retry: { retry += 1 })
+          SearchRetry(message: "Couldn’t load Library.", retry: { indexRetry += 1 })
         } else {
           ProgressView().accessibilityLabel("Refreshing Library").frame(maxWidth: .infinity, minHeight: 56)
         }
@@ -385,7 +406,7 @@ struct JamSearch: View {
       .menuOrder(.fixed).tint(.primary)
       .frame(width: width, alignment: .leading)
       if width != nil { Spacer(minLength: 0) }
-      if case .catalog = scope, filter.collectionOnly { filters }
+      if case .catalog = scope, filter.collectionOnly { filterButton }
     }
     .foregroundStyle(Color.jamText).buttonStyle(.plain)
   }
@@ -409,15 +430,56 @@ struct JamSearch: View {
     .accessibilityValue(filter.collectionOnly ? "Collection only" : "All music")
   }
 
+  private var filterButton: some View {
+    Button {
+      UISelectionFeedbackGenerator().selectionChanged()
+      filtering = true
+    } label: {
+      Label("Filters", systemImage: "line.3.horizontal.decrease.circle.fill")
+        .font(browseLabelFont)
+        .foregroundStyle(Color.jamAccent)
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .jamInteractiveGlass()
+    .overlay { if reduceTransparency || contrast == .increased { Capsule().strokeBorder(.secondary, lineWidth: 1) } }
+    .fixedSize()
+    .accessibilityLabel("Filters")
+    .accessibilityValue("Collection only")
+  }
+
   private func reset() {
     scope = .catalog(.all)
     filter = JamFilter()
   }
 
-  private func remember(_ item: JamResult) {
+  private func remember(_ item: JamResult, fromLanding: Bool) {
+    if !fromLanding {
+      let current = client.libraryRevision
+      let pageIsCurrent = page?.revision == current
+      if recents.isEmpty {
+        recentsRevision = pageIsCurrent ? current : nil
+      } else if !pageIsCurrent || recentsRevision != current {
+        recentsRevision = nil
+      }
+    }
+    if recents.first == item { return }
     recents.removeAll { $0.id == item.id }
     recents.insert(item, at: 0)
     recents = Array(recents.prefix(20))
+  }
+
+  private func keyboardInset(for notification: Notification) -> CGFloat? {
+    guard let end = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+          let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
+          let window = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first else {
+      return nil
+    }
+    let frame = window.convert(end, from: scene.screen.coordinateSpace)
+    return JamTabRow.keyboardBottomInset(content: contentBottom, window: window.bounds, keyboard: frame)
   }
 }
 
@@ -425,6 +487,14 @@ extension View {
   @ViewBuilder func jamGlass() -> some View {
     if #available(iOS 26, *) {
       glassEffect(.regular, in: .capsule)
+    } else {
+      background(.regularMaterial, in: Capsule())
+    }
+  }
+
+  @ViewBuilder fileprivate func jamInteractiveGlass() -> some View {
+    if #available(iOS 26, *) {
+      glassEffect(.regular.interactive(), in: .capsule)
     } else {
       background(.regularMaterial, in: Capsule())
     }
@@ -456,16 +526,27 @@ private struct SearchRows: View {
     })
     var source = self.source
     source.openedFromSearch = remember
-    let select: (Int) -> Void = { _ in blur() }
+    var trackCounts = [String: Int]()
     for (run, group) in JamSearchRun.group(items).enumerated() {
       let id = "results:\(run)"
       switch group {
       case .songs(let tracks):
         let selection = JamSelection(tracks: tracks, context: .search(query))
-        list.addSongs(selection, source: source, section: id, ids: tracks.map { "search:track:\($0.id)" },
-                      insetTrailing: 22, mixed: mixed, onSelect: select)
+        let rowIDs = tracks.map { track -> String in
+          let occurrence = trackCounts[track.id, default: 0]
+          trackCounts[track.id] = occurrence + 1
+          return occurrence == 0 ? "search:track:\(track.id)" : "search:track:\(track.id):\(occurrence)"
+        }
+        list.addSongs(selection, source: source, section: id, ids: rowIDs,
+                      insetTrailing: 22, mixed: mixed, onSelect: { index in
+                        blur()
+                        if tracks.indices.contains(index) { remember(.track(tracks[index])) }
+                      })
       case .collections(let rows):
-        list.addCollections(rows, source: source, section: id, layout: .rows(42), onSelect: select, subtitle: { item in
+        list.addCollections(rows, source: source, section: id, layout: .rows(42), onSelect: { index in
+          blur()
+          if rows.indices.contains(index) { remember(JamResult(opening: rows[index])) }
+        }, subtitle: { item in
           switch item {
           case .artist: "Artist"
           case .album(let album, _, _): "\(albumTypeLabel(album.type)) · \(album.artistCredit)"
@@ -608,29 +689,43 @@ private struct SearchRetry: View {
 /// Keep the ordering, current scroll position, snippets and the participant's
 /// own Recent list while the host or another guest changes hearts.
 private struct RefreshSearchHearts: ViewModifier {
+  enum Target: Equatable {
+    case recents
+    case search(JamQuery)
+  }
+
   @Binding var items: [JamResult]
+  var target: Target?
   var originalRevision: Int?
+  @State private var state = JamSearchHeartState<Target>()
   @EnvironmentObject private var client: JamClient
 
   private struct Request: Equatable {
+    let target: Target
     let revision: Int
     let ids: [String]
   }
 
   func body(content: Content) -> some View {
-    let catalog = items.filter { !$0.isCollection }
-    let request = Request(revision: client.libraryRevision, ids: catalog.map(\.id))
+    let revision = client.libraryRevision
+    let unchecked = (client.connected && client.live?.libraryVersion != nil ? target : nil).map {
+      state.pending(in: items, target: $0, revision: revision, originalRevision: originalRevision)
+    } ?? []
+    let request = target.flatMap { target in
+      unchecked.isEmpty ? nil : Request(target: target, revision: revision, ids: unchecked.map(\.id))
+    }
     content.task(id: request) {
-      guard client.live?.libraryVersion != nil, originalRevision != request.revision, !catalog.isEmpty else { return }
+      guard let request, !unchecked.isEmpty else { return }
       do {
         try await Task.sleep(for: .milliseconds(120))
-        let updated = try await client.api.refreshedLikes(catalog)
+        guard client.connected, request.revision == client.libraryRevision, request.target == target else { return }
+        let updated = try await client.api.refreshedLikes(unchecked)
         try Task.checkCancellation()
-        guard request.revision == client.libraryRevision,
-              request.ids == items.compactMap({ $0.isCollection ? nil : $0.id }) else { return }
+        guard client.connected, request.revision == client.libraryRevision, request.target == target else { return }
         items = JamSearchLikes.merging(updated, into: items)
+        state.markChecked(request.ids, target: request.target, revision: request.revision)
       } catch {
-        if !Task.isCancelled { client.notice = "Couldn’t refresh Library hearts. Try again." }
+        if !Task.isCancelled, client.connected { client.notice = "Couldn’t refresh Library hearts. Try again." }
       }
     }
   }

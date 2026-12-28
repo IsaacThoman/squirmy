@@ -1,31 +1,67 @@
 import SwiftUI
 
 struct RemoteView: View {
-  @StateObject private var client: JamClient
+  private let invitation: JamInvitation
+  private let close: (() -> Void)?
   @State private var confirmed: Bool
   @State private var suspended = false
-  @State private var restart = 0
-  private let close: (() -> Void)?
+  @State private var attempt = 0
 
   init(invitation: JamInvitation, close: (() -> Void)? = nil) {
-    _client = StateObject(wrappedValue: JamClient(invitation))
-    _confirmed = State(initialValue: !invitation.bridged || JamMemory().isTrusted(invitation.origin))
+    self.invitation = invitation
     self.close = close
+    _confirmed = State(initialValue: !invitation.bridged || JamMemory().isTrusted(invitation.origin))
   }
 
   var body: some View {
     Group {
       if !confirmed {
         RemoteEmpty(title: "Join Listen Together", symbol: "music.note.house",
-                    message: "Connect to \(client.invitation.serverLabel) as a guest? Playback and queue controls will be sent to this server.") {
-          Button("Join \(client.invitation.serverLabel)") {
-            JamMemory().trust(client.invitation.origin)
+                    message: "Connect to \(invitation.serverLabel) as a guest? Playback and queue controls will be sent to this server.") {
+          Button("Join \(invitation.serverLabel)") {
+            JamMemory().trust(invitation.origin)
             confirmed = true
           }.buttonStyle(.borderedProminent)
-          Link("Open in Browser", destination: client.invitation.url)
+          Link("Open in Browser", destination: invitation.url)
           if let close { Button("Cancel", action: close) }
         }
-      } else if let failure = client.ended {
+      } else {
+        RemoteSession(invitation: invitation, suspended: suspended, close: close) {
+          attempt += 1
+        }
+        .id(attempt)
+      }
+    }
+    .tint(.jamAccent)
+    // A UIHostingController presented by the installed UIKit app may have no
+    // SwiftUI Scene, and CarPlay can keep UIApplication foreground while the
+    // phone scene locks. Scope notifications to the hosting UIWindowScene.
+    .background {
+      RemoteSceneObserver { next in
+        if suspended != next { suspended = next }
+      }
+      .allowsHitTesting(false)
+    }
+  }
+}
+
+private struct RemoteSession: View {
+  let suspended: Bool
+  let close: (() -> Void)?
+  let onRetry: () -> Void
+  @StateObject private var client: JamClient
+  @State private var retrying = false
+
+  init(invitation: JamInvitation, suspended: Bool, close: (() -> Void)?, onRetry: @escaping () -> Void) {
+    _client = StateObject(wrappedValue: JamClient(invitation))
+    self.suspended = suspended
+    self.close = close
+    self.onRetry = onRetry
+  }
+
+  var body: some View {
+    Group {
+      if let failure = client.ended {
         let left = failure.code == "left"
         RemoteEmpty(title: left ? "You Left" : failure.title, symbol: "person.2.slash",
                     message: left ? "Open a link or scan a code to join again." : failure.localizedDescription) {
@@ -37,48 +73,160 @@ struct RemoteView: View {
           .task(id: client.summaryRequest(live.state.current)) {
             if let current = live.state.current { client.request(current) }
           }
-          .safeAreaInset(edge: .top, spacing: 0) {
-            if client.disconnected || client.notice != nil {
-              HStack {
-                if client.disconnected {
-                  ProgressView().controlSize(.small)
-                  Text("Reconnecting…")
-                } else if let notice = client.notice {
-                  Text(notice)
-                  Spacer()
-                  Button("Dismiss") { client.notice = nil }.fontWeight(.semibold)
-                }
-              }
-              .font(.subheadline)
-              .frame(maxWidth: .infinity)
-              .padding(.horizontal).padding(.vertical, 10)
-              .background(.regularMaterial)
-            }
-          }
       } else if client.disconnected {
         RemoteEmpty(title: "Can’t Connect", symbol: "wifi.slash", message: "Make sure you can reach \(client.invitation.serverLabel).") {
-          Button("Try Again") { restart += 1 }.buttonStyle(.borderedProminent)
+          Button {
+            guard !retrying else { return }
+            retrying = true
+            onRetry()
+          } label: {
+            if retrying {
+              ProgressView()
+                .accessibilityLabel("Connecting")
+            } else {
+              Text("Try Again")
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(retrying)
           Link("Open in Browser", destination: client.invitation.url)
           if let close { Button("Close", action: close) }
         }
       } else {
-        ProgressView("Joining Listen Together…")
+        VStack(spacing: 16) {
+          ProgressView("Joining Listen Together…")
+          if let close {
+            Button("Cancel", action: close)
+          }
+        }
+        .padding(24)
       }
     }
-    .tint(.jamAccent)
     .onReceive(client.heartStore.announcements) { message in
       UIAccessibility.post(notification: .announcement, argument: message)
     }
-    // A UIHostingController presented by the installed UIKit app may have no
-    // SwiftUI Scene. Observe UIKit here so both launch paths start and resume.
-    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-      suspended = true
+    .task(id: !suspended) {
+      if !suspended { await client.follow() }
     }
-    .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-      suspended = false
+    .background {
+      RemoteCleanup(client: client)
+        .allowsHitTesting(false)
     }
-    .task(id: confirmed && !suspended ? restart : -1) {
-      if confirmed && !suspended { await client.follow() }
+  }
+}
+
+/// Observes background/foreground transitions of the hosting UIWindowScene so
+/// locking the phone pauses long-polling even when a CarPlay scene stays active.
+private struct RemoteSceneObserver: UIViewControllerRepresentable {
+  let onSuspended: (Bool) -> Void
+
+  func makeUIViewController(context: Context) -> Controller { Controller(onSuspended: onSuspended) }
+  func updateUIViewController(_ controller: Controller, context: Context) {
+    controller.observerView.onSuspended = onSuspended
+  }
+  static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
+    controller.observerView.stop()
+  }
+
+  final class Controller: UIViewController {
+    let observerView = ObserverView()
+
+    init(onSuspended: @escaping (Bool) -> Void) {
+      super.init(nibName: nil, bundle: nil)
+      observerView.onSuspended = onSuspended
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func loadView() {
+      observerView.backgroundColor = .clear
+      observerView.isUserInteractionEnabled = false
+      view = observerView
+    }
+  }
+
+  final class ObserverView: UIView {
+    var onSuspended: (Bool) -> Void = { _ in }
+    private weak var observedScene: UIWindowScene?
+    private var lastSuspended: Bool?
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      let scene = window?.windowScene
+      guard scene !== observedScene else { return }
+      stop()
+      guard let scene else { return }
+      observedScene = scene
+      let center = NotificationCenter.default
+      center.addObserver(self, selector: #selector(didEnterBackground),
+                         name: UIScene.didEnterBackgroundNotification, object: scene)
+      center.addObserver(self, selector: #selector(willEnterForeground),
+                         name: UIScene.willEnterForegroundNotification, object: scene)
+      center.addObserver(self, selector: #selector(willEnterForeground),
+                         name: UIScene.didActivateNotification, object: scene)
+      let isBackground = scene.activationState == .background
+      if lastSuspended != isBackground {
+        lastSuspended = isBackground
+        DispatchQueue.main.async { [weak self] in
+          self?.onSuspended(isBackground)
+        }
+      }
+    }
+
+    @objc private func didEnterBackground() {
+      report(true)
+    }
+
+    @objc private func willEnterForeground() {
+      report(false)
+    }
+
+    private func report(_ suspended: Bool) {
+      guard lastSuspended != suspended else { return }
+      lastSuspended = suspended
+      onSuspended(suspended)
+    }
+
+    func stop() {
+      if let observedScene {
+        NotificationCenter.default.removeObserver(self, name: UIScene.didEnterBackgroundNotification, object: observedScene)
+        NotificationCenter.default.removeObserver(self, name: UIScene.willEnterForegroundNotification, object: observedScene)
+        NotificationCenter.default.removeObserver(self, name: UIScene.didActivateNotification, object: observedScene)
+      }
+      observedScene = nil
+    }
+  }
+}
+
+/// Releases session UI state only when the remote is permanently dismantled,
+/// avoiding false teardown during transient sheet or full-screen presentations.
+private struct RemoteCleanup: UIViewControllerRepresentable {
+  let client: JamClient
+
+  func makeUIViewController(context: Context) -> Controller { Controller(client: client) }
+  func updateUIViewController(_ controller: Controller, context: Context) { controller.client = client }
+  static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
+    controller.cleanup()
+  }
+
+  final class Controller: UIViewController {
+    var client: JamClient
+
+    init(client: JamClient) {
+      self.client = client
+      super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func cleanup() {
+      client.playlistPicker = nil
+      client.trackSheet = nil
+      client.notice = nil
+      client.heartStore.clear()
+      client.trackStore.clear()
     }
   }
 }
@@ -87,9 +235,16 @@ extension View {
   // The status bar uses the dark player's preferred scheme. Sheets in the
   // signed-in app follow the window scene even when presented over that player.
   func jamSystemSheet() -> some View {
-    let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive }
-    let style = (scene as? UIWindowScene)?.screen.traitCollection.userInterfaceStyle
-    let scheme = style == .dark ? ColorScheme.dark : .light
+    let windowScenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter { $0.session.role == .windowApplication }
+    let scene = windowScenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+      ?? windowScenes.first { $0.activationState == .foregroundActive }
+      ?? windowScenes.first { $0.activationState == .foregroundInactive && $0.keyWindow != nil }
+      ?? windowScenes.first { $0.activationState == .foregroundInactive }
+      ?? windowScenes.first
+    let style = scene?.screen.traitCollection.userInterfaceStyle
+    let scheme: ColorScheme = style == .dark ? .dark : .light
     return environment(\.colorScheme, scheme).preferredColorScheme(scheme)
   }
 
@@ -138,6 +293,14 @@ struct RemoteEmpty<Actions: View>: View {
 
 private enum RemoteTab: String { case home, library, search }
 
+/// Each push keeps its own unique identity and origin back label so cyclic
+/// routes (e.g. Artist -> Album -> Artist) never resolve to the wrong label.
+private struct JamStackEntry: Hashable {
+  let id = UUID()
+  let route: JamRoute
+  let backLabel: String
+}
+
 struct JamHideAccessory: PreferenceKey {
   static let defaultValue = false
   static func reduce(value: inout Bool, nextValue: () -> Bool) {
@@ -152,27 +315,38 @@ private struct JamShell: View {
   let close: (() -> Void)?
   @EnvironmentObject private var client: JamClient
   @Environment(\.horizontalSizeClass) private var horizontalSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var scheme
   @State private var selected: RemoteTab = .home
-  @State private var paths: [RemoteTab: [JamRoute]] = [:]
+  @State private var paths: [RemoteTab: [JamStackEntry]] = [:]
   @State private var retaps: [RemoteTab: Int] = [:]
   @State private var motion: JamPlayerMotion
   @State private var page: JamPlayerPage = .cover
   @State private var sessionOpen = false
   @State private var afterCredits: JamPage?
   @State private var hideAccessory = false
+  @State private var announcedExpanded: Bool
 
   init(live: JamSnapshot, close: (() -> Void)?) {
     self.live = live
     self.close = close
-    _motion = State(initialValue: JamPlayerMotion(open: live.state.current != nil))
+    let open = live.state.current != nil
+    _motion = State(initialValue: JamPlayerMotion(open: open))
+    _announcedExpanded = State(initialValue: open)
   }
 
   private var session: () -> Void { { sessionOpen = true } }
+  private var bannerMessage: String? { client.disconnected ? "Reconnecting…" : client.notice }
+  private var skipNeighbors: [QueueEntry] {
+    guard client.connected else { return [] }
+    let entries = JamSkipEntries(live)
+    return [entries.previous, entries.next, entries.ahead].compactMap { $0 }
+  }
 
   var body: some View {
+    let topTabs = horizontalSize == .regular && UIDevice.current.userInterfaceIdiom == .pad
     GeometryReader { window in
       let insets = window.safeAreaInsets
-      let topTabs = horizontalSize == .regular && UIDevice.current.userInterfaceIdiom == .pad
       let size = CGSize(width: window.size.width + insets.leading + insets.trailing,
                         height: window.size.height + insets.top + insets.bottom)
       JamShellHost(visible: motion.visible, expanded: motion.expanded, settled: motion.settled, touchable: motion.touchable) {
@@ -186,6 +360,7 @@ private struct JamShell: View {
       }
       .ignoresSafeArea()
     }
+    .overlay(alignment: .top) { noticeBanner(topTabs: topTabs) }
     .ignoresSafeArea(.keyboard)
     .sheet(isPresented: $sessionOpen) {
       JamSessionSheet(close: close)
@@ -204,8 +379,14 @@ private struct JamShell: View {
     }
     .jamPlaylistPicker(overPlayer: motion.covers) { playlist in
       selected = .library
-      paths[.library] = [JamRoute(page: .playlist(playlist.id))]
+      paths[.library] = [JamStackEntry(route: JamRoute(page: .playlist(playlist.id)), backLabel: "Back to Library")]
       motion.close()
+    }
+    .onChange(of: reduceMotion, initial: true) {
+      motion.reduceMotion = reduceMotion
+    }
+    .task(id: skipNeighbors.map { client.summaryRequest($0) }) {
+      for entry in skipNeighbors { client.request(entry) }
     }
     .onChange(of: live.state.current?.id) { _, id in
       if id == nil && page == .lyrics { page = .cover }
@@ -213,6 +394,53 @@ private struct JamShell: View {
     }
     .onChange(of: client.spokenConfirmation) { _, message in
       if let message { UIAccessibility.post(notification: .announcement, argument: message) }
+    }
+    .onChange(of: bannerMessage, initial: true) { _, message in
+      if let message, !message.isEmpty {
+        UIAccessibility.post(notification: .announcement, argument: message)
+      }
+    }
+    .onChange(of: motion.settled) { _, settled in
+      if settled && !announcedExpanded {
+        announcedExpanded = true
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+      }
+    }
+    .onChange(of: motion.visible) { _, visible in
+      if !visible && announcedExpanded {
+        announcedExpanded = false
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+      }
+    }
+  }
+
+  @ViewBuilder private func noticeBanner(topTabs: Bool) -> some View {
+    if client.disconnected || client.notice != nil {
+      HStack(spacing: 10) {
+        if client.disconnected {
+          ProgressView().controlSize(.small)
+          Text("Reconnecting…")
+        } else if let notice = client.notice {
+          Text(notice)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 8)
+          Button("Dismiss") { client.notice = nil }
+            .fontWeight(.semibold)
+        }
+      }
+      .font(.subheadline)
+      .foregroundStyle(motion.expanded ? .white : .primary)
+      .frame(maxWidth: 500, alignment: .leading)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 10)
+      .background(
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .fill(.regularMaterial)
+          .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+      )
+      .environment(\.colorScheme, motion.expanded ? .dark : scheme)
+      .padding(.horizontal, 16)
+      .padding(.top, motion.expanded ? 36 : (topTabs ? 60 : 64))
     }
   }
 
@@ -275,18 +503,15 @@ private struct JamShell: View {
         }
       }
       .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(for: JamRoute.self) { route in
-        let stack = paths[tab] ?? []
-        let index = stack.lastIndex(of: route) ?? 0
-        let source = index > 0 ? stack[index - 1].page.backTitle : tab.rawValue.capitalized
-        route.destination { page in
+      .navigationDestination(for: JamStackEntry.self) { entry in
+        entry.route.destination { page in
           switch page {
-          case .album(let id): JamAlbum(id: id, preview: route.preview)
-          case .artist(let id): JamArtist(id: id, preview: route.preview)
+          case .album(let id): JamAlbum(id: id, preview: entry.route.preview)
+          case .artist(let id): JamArtist(id: id, preview: entry.route.preview)
           case .artistSongs(let list): ArtistSongs(list: list)
           case .liked: JamLikedSongs()
-          case .playlist(let id): JamPlaylistPage(id: id, preview: route.preview)
-          case .mix(let id): JamMixPage(origin: .saved(id), preview: route.preview)
+          case .playlist(let id): JamPlaylistPage(id: id, preview: entry.route.preview)
+          case .mix(let id): JamMixPage(origin: .saved(id), preview: entry.route.preview)
           case .similar(let seed): JamMixPage(origin: .similar(seed))
           case .releases(let id, let key, let title, let artist, let total):
             JamAlbumGrid(title: title, artist: artist, excludingArtist: id, expected: total, showArtist: key == .appearsOn) {
@@ -296,17 +521,24 @@ private struct JamShell: View {
           case .collectionAlbums: JamLibrary(collection: true)
           }
         }
-        .environment(\.jamBackLabel, "Back to \(source)")
+        .environment(\.jamBackLabel, entry.backLabel)
       }
     }
-    .environment(\.openJamRoute, { route in paths[tab, default: []].append(route) })
+    .environment(\.openJamRoute, { route in push(route, onto: tab) })
   }
 
   private var compact: some View { JamMiniPlayer(live: live, motion: motion, session: session) }
 
+  private func push(_ route: JamRoute, onto tab: RemoteTab) {
+    let current = paths[tab] ?? []
+    guard current.last?.route.page != route.page else { return }
+    let source = current.last?.route.page.backTitle ?? tab.rawValue.capitalized
+    paths[tab, default: []].append(JamStackEntry(route: route, backLabel: "Back to \(source)"))
+  }
+
   private func browse(_ destination: JamPage?) {
     if let destination {
-      if paths[selected]?.last?.page != destination { paths[selected, default: []].append(JamRoute(page: destination)) }
+      push(JamRoute(page: destination), onto: selected)
     } else {
       paths[.search] = []
       selected = .search
@@ -336,10 +568,18 @@ private struct JamShellHost<Browser: View, Player: View>: UIViewControllerRepres
     controller.browser.view.isHidden = settled
     controller.browser.view.accessibilityElementsHidden = expanded
     controller.browser.view.isUserInteractionEnabled = !expanded
+    // Keep player.view mounted (hidden, never removed from superview) so
+    // collapsed-state tasks (loading timer, skip warmth, lyrics, reduce motion)
+    // stay alive without restarting or duplicating work on expand.
+    controller.player.view.isHidden = !visible
     controller.player.view.isUserInteractionEnabled = touchable
     controller.player.view.accessibilityViewIsModal = expanded
     controller.player.view.accessibilityElementsHidden = !expanded
-    controller.showPlayer(visible)
+  }
+
+  static func dismantleUIViewController(_ controller: Container, coordinator: Void) {
+    controller.browser.rootView = AnyView(EmptyView())
+    controller.player.rootView = AnyView(EmptyView())
   }
 
   final class Container: UIViewController {
@@ -378,15 +618,6 @@ private struct JamShellHost<Browser: View, Player: View>: UIViewControllerRepres
       // As in the phone's setWindowTint, UIKit alerts and text carets inherit
       // the accent from their window. Both guest launch paths own this window.
       view.window?.tintColor = UIColor(.jamAccent)
-    }
-
-    func showPlayer(_ visible: Bool) {
-      if !visible {
-        player.view.removeFromSuperview()
-      } else if player.view.superview == nil {
-        player.view.frame = view.bounds
-        view.addSubview(player.view)
-      }
     }
   }
 }

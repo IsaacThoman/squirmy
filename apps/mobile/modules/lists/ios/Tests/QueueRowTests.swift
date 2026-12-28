@@ -232,4 +232,193 @@ final class QueueRowTests: XCTestCase {
     XCTAssertEqual(try top("modes", in: home), 0, accuracy: 0.5)
     ListRegistry.shared.release("again")
   }
+
+  func testListItemRangesSpillsAcrossShortSections() {
+    // 20 1-item Search sections with sections 0...5 visible and 8-row lookahead spills forward to 6...13.
+    let counts = Array(repeating: 1, count: 20)
+    let visible = Dictionary(uniqueKeysWithValues: (0...5).map { ($0, (0, 0)) })
+    let forward = ListView.listItemRanges(visible: visible, sectionCounts: counts, screen: 8)
+    XCTAssertEqual(forward.map(\.0), Array(0...13))
+
+    // Scrolled to the middle (sections 10...12 visible, screen 3): spills backward to 7...9 and forward to 13...15.
+    let middle = ListView.listItemRanges(visible: [10: (0, 0), 11: (0, 0), 12: (0, 0)], sectionCounts: counts, screen: 3)
+    XCTAssertEqual(middle.map(\.0), Array(7...15))
+
+    // Empty slot sections (count 0) are skipped without consuming lookahead budget.
+    let withSlots = [0, 1, 0, 1, 0, 1, 0]
+    let skipped = ListView.listItemRanges(visible: [1: (0, 0)], sectionCounts: withSlots, screen: 2)
+    XCTAssertEqual(skipped.map(\.0), [1, 3, 5])
+
+    // Multi-disc album: looking at the end of Disc 1 spills into Disc 2.
+    let discs = ListView.listItemRanges(visible: [0: (8, 11)], sectionCounts: [12, 12], screen: 5)
+    XCTAssertEqual(discs.count, 2)
+    XCTAssertEqual(discs[0].0, 0); XCTAssertEqual(discs[0].1, 3); XCTAssertEqual(discs[0].2, 11)
+    XCTAssertEqual(discs[1].0, 1); XCTAssertEqual(discs[1].1, 0); XCTAssertEqual(discs[1].2, 4)
+  }
+
+  func testBrowseItemsChangedInvalidatesAbsoluteTilesLayout() throws {
+    let id = UUID().uuidString
+    let window = window(.large)
+    defer { window.isHidden = true; ListRegistry.shared.release(id) }
+    let snapshot = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[{"id":"grid","items":["row0"],"kind":"tiles"}]}
+      """.utf8))
+    let tile = TileSpec(id: "a", title: "Album", subtitle: "Artist", cover: CoverArt(radius: 8))
+    let small = BrowseContent(tiles: [tile], size: 140)
+    ListRegistry.shared.update(id, ItemsUpdate(items: ["row0": ItemContent(kind: "tiles", browse: small)], removed: nil))
+    let (list, collection) = list(id, in: window, size: CGSize(width: 390, height: 700))
+    list.layoutMode = "list"
+    ListRegistry.shared.setSnapshot(id, snapshot)
+    list.layoutIfNeeded()
+    collection.layoutIfNeeded()
+    let path = IndexPath(item: 0, section: 0)
+    let smallHeight = BrowseMetrics.gridRowHeight(small, category: .large)
+    XCTAssertEqual(try XCTUnwrap(collection.layoutAttributesForItem(at: path)).frame.height, smallHeight, accuracy: 0.5)
+
+    // Updating tile size in place must invalidate the compositional layout's cached .absolute height.
+    let large = BrowseContent(tiles: [tile], size: 220)
+    ListRegistry.shared.update(id, ItemsUpdate(items: ["row0": ItemContent(kind: "tiles", browse: large)], removed: nil))
+    list.layoutIfNeeded()
+    collection.layoutIfNeeded()
+    let largeHeight = BrowseMetrics.gridRowHeight(large, category: .large)
+    XCTAssertGreaterThan(largeHeight, smallHeight + 50)
+    XCTAssertEqual(try XCTUnwrap(collection.layoutAttributesForItem(at: path)).frame.height, largeHeight, accuracy: 0.5)
+  }
+
+  func testPinnedItemsChangedPreservesScrollAnchorInAccessibilityQueue() throws {
+    let id = UUID().uuidString
+    let window = window(.accessibilityLarge)
+    defer { window.isHidden = true; ListRegistry.shared.release(id) }
+    try queue(id)
+    let (listView, collection) = list(id, in: window, size: CGSize(width: 390, height: 700))
+    listView.headerMode = "soft"
+    let overlay = try XCTUnwrap(listView.subviews.compactMap { $0 as? EdgeOverlayView }.first)
+    let anchorRow = "next20"
+    collection.contentOffset.y += try top(anchorRow, in: collection) - 15
+    collection.layoutIfNeeded()
+    XCTAssertEqual(try top(anchorRow, in: collection), 15, accuracy: 0.5)
+
+    // Mutate several rows above the viewport to wrap onto many more lines.
+    let long = String(repeating: "Expanded Wrapping Title Words ", count: 6)
+    var changed: [String: ItemContent] = [:]
+    for i in 2...8 {
+      changed["next\(i)"] = ItemContent(kind: "queue", title: long, detail: long)
+    }
+    ListRegistry.shared.update(id, ItemsUpdate(items: changed, removed: nil))
+    collection.layoutIfNeeded()
+    XCTAssertEqual(try top(anchorRow, in: collection), 15, accuracy: 1.0)
+    // Soft-edge pinned toggles overlay stays mounted and visible at the top after relayout.
+    let pinnedHeader = try XCTUnwrap(overlay.subviews.compactMap { $0 as? TogglesView }.first)
+    XCTAssertFalse(pinnedHeader.isHidden)
+    XCTAssertEqual(pinnedHeader.frame.minY, 0, accuracy: 0.5)
+  }
+
+  func testDidReorderNoOpPreservesPendingSnapshot() throws {
+    let id = UUID().uuidString
+    let window = window(.large)
+    defer { window.isHidden = true; ListRegistry.shared.release(id) }
+    let initial = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[{"id":"upNext","items":["a","b","c"],"reorder":true}]}
+      """.utf8))
+    let updated = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[{"id":"upNext","items":["a","b","c","d"],"reorder":true}]}
+      """.utf8))
+    let (list, collection) = list(id, in: window, size: CGSize(width: 390, height: 700))
+    ListRegistry.shared.setSnapshot(id, initial)
+    collection.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 3)
+
+    // Simulate an update arriving during a drag that ends as a no-op drop.
+    list.cell("a", reordering: true)
+    list.apply(snapshot: updated)
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 3)
+    list.applyReorder(before: [("upNext", ["a", "b", "c"])], after: [("upNext", ["a", "b", "c"])])
+    list.cell("a", reordering: false)
+    let applied = expectation(description: "pending snapshot applied")
+    DispatchQueue.main.async { applied.fulfill() }
+    wait(for: [applied], timeout: 1)
+    collection.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 4)
+  }
+
+  func testDidReorderClearsStaleCrossMovedOnSubsequentMoveAndNoOp() throws {
+    let id = UUID().uuidString
+    let window = window(.large)
+    defer { window.isHidden = true; ListRegistry.shared.release(id) }
+    let initial = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[
+        {"id":"manual","items":["m:1"],"reorder":true,"moveGroup":"upcoming"},
+        {"id":"upNext","items":["q:1","q:2"],"reorder":true,"moveGroup":"upcoming"}
+      ]}
+      """.utf8))
+    let (list, collection) = list(id, in: window, size: CGSize(width: 390, height: 700))
+    ListRegistry.shared.setSnapshot(id, initial)
+    collection.layoutIfNeeded()
+
+    // Cross-section move records crossMoved ("m:1" -> "upNext").
+    list.applyReorder(
+      before: [("manual", ["m:1"]), ("upNext", ["q:1", "q:2"])],
+      after: [("manual", []), ("upNext", ["q:1", "m:1", "q:2"])]
+    )
+    XCTAssertEqual(list.crossMoved?.id, "m:1")
+    XCTAssertEqual(list.crossMoved?.section, "upNext")
+
+    // A subsequent no-op drop must clear stale crossMoved rather than leak it to future snapshots.
+    list.applyReorder(
+      before: [("manual", []), ("upNext", ["q:1", "m:1", "q:2"])],
+      after: [("manual", []), ("upNext", ["q:1", "m:1", "q:2"])]
+    )
+    XCTAssertNil(list.crossMoved)
+
+    // A cross-section move followed by a same-section move also clears crossMoved.
+    list.applyReorder(
+      before: [("manual", ["m:1"]), ("upNext", ["q:1", "q:2"])],
+      after: [("manual", []), ("upNext", ["q:1", "m:1", "q:2"])]
+    )
+    XCTAssertEqual(list.crossMoved?.id, "m:1")
+    list.applyReorder(
+      before: [("manual", []), ("upNext", ["q:1", "m:1", "q:2"])],
+      after: [("manual", []), ("upNext", ["q:2", "q:1", "m:1"])]
+    )
+    XCTAssertNil(list.crossMoved)
+
+    // A cross-section move whose snapshot keeps the same id in the target section clears crossMoved too.
+    list.applyReorder(
+      before: [("manual", ["m:1"]), ("upNext", ["q:1", "q:2"])],
+      after: [("manual", []), ("upNext", ["q:1", "m:1", "q:2"])]
+    )
+    XCTAssertEqual(list.crossMoved?.id, "m:1")
+    let sameId = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[
+        {"id":"manual","items":[],"reorder":true,"moveGroup":"upcoming"},
+        {"id":"upNext","items":["q:1","m:1","q:2"],"reorder":true,"moveGroup":"upcoming"}
+      ]}
+      """.utf8))
+    list.apply(snapshot: sameId)
+    XCTAssertNil(list.crossMoved)
+    collection.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 1), 3)
+  }
+
+  func testFitsContentUpdatesHeightOnCategoryChange() throws {
+    let id = UUID().uuidString
+    let window = window(.large)
+    defer { window.isHidden = true; ListRegistry.shared.release(id) }
+    let snapshot = try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+      {"sections":[{"id":"songs","items":["s1","s2"],"kind":"song"}]}
+      """.utf8))
+    let song = try JSONDecoder().decode(SongContent.self, from: Data("""
+      {"title":"A Song Title That Wraps Under Larger Dynamic Type Sizes","detail":"Artist Name","number":"1","label":"Play"}
+      """.utf8))
+    ListRegistry.shared.update(id, ItemsUpdate(items: ["s1": ItemContent(kind: "song", song: song), "s2": ItemContent(kind: "song", song: song)], removed: nil))
+    let (list, _) = list(id, in: window, size: CGSize(width: 320, height: 400))
+    list.layoutMode = "list"
+    list.fitsContent = true
+    ListRegistry.shared.setSnapshot(id, snapshot)
+    list.layoutIfNeeded()
+    let before = list.fittedHeight
+    XCTAssertGreaterThan(before, 0)
+    list.textStep = 3
+    XCTAssertGreaterThan(list.fittedHeight, before)
+  }
 }

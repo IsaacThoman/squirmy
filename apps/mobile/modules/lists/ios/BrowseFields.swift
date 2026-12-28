@@ -286,5 +286,9 @@ private struct GenreCover: UIViewRepresentable {
     view.setIcon("music.note", size: 34, color: quiet, surface: surface)
     view.setCover(cover)
   }
+
+  static func dismantleUIView(_ view: CoverImageView, coordinator: ()) {
+    view.setCover(nil)
+  }
 }
 #endif

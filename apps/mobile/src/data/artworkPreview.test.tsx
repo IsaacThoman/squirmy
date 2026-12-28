@@ -94,12 +94,36 @@ describe('external cover previews', () => {
     expect(result.current).toBeNull();
   });
 
-  it('leaves Squirmy and generated covers alone and retries after a failed decode', async () => {
+  it('samples lazy Squirmy covers without a ThumbHash using the shared webp cache key', async () => {
+    const { wrapper } = setup();
+    const native = { id: '00000000-0000-4000-9000-000000000000', color: null, thumbhash: null };
+    const { result } = renderHook(() => useArtworkPreview(native), { wrapper });
+    await waitFor(() => expect(result.current?.thumbhash).toBe(blue));
+    expect(result.current?.color).toMatch(/^#[0-9a-f]{6}$/);
+    expect(image.loadAsync).toHaveBeenCalledExactlyOnceWith(
+      { uri: `${server}/api/v1/art/${native.id}/160.webp`, cacheKey: `${native.id}:160.webp` },
+      { maxWidth: 100, maxHeight: 100 },
+    );
+  });
+
+  it('falls back to larger cached webp renditions offline for Squirmy covers', async () => {
+    const { wrapper } = setup(true);
+    const native = { id: '00000000-0000-4000-9000-000000000001', color: null, thumbhash: null };
+    image.getCachePathAsync.mockImplementation(async (key: string) => key === `${native.id}:600.webp` ? '/cache/600.webp' : null);
+    const { result } = renderHook(() => useArtworkPreview(native), { wrapper });
+    await waitFor(() => expect(result.current?.thumbhash).toBe(blue));
+    expect(image.loadAsync).toHaveBeenCalledExactlyOnceWith(
+      { uri: 'file:///cache/600.webp', cacheKey: `${native.id}:600.webp` },
+      { maxWidth: 100, maxHeight: 100 },
+    );
+  });
+
+  it('leaves covers with a ThumbHash and synthetic ids alone and retries after a failed decode', async () => {
     const { wrapper, previews } = setup();
-    const native = { ...cover, id: '00000000-0000-4000-9000-000000000000' };
+    const special = { id: 'special-liked', color: '#7862B4', thumbhash: null };
     const made = { ...cover, thumbhash: red };
-    const { result } = renderHook(() => [useArtworkPreview(native), useArtworkPreview(made)], { wrapper });
-    expect(result.current).toEqual([native, made]);
+    const { result } = renderHook(() => [useArtworkPreview(special), useArtworkPreview(made)], { wrapper });
+    expect(result.current).toEqual([special, made]);
     expect(image.loadAsync).not.toHaveBeenCalled();
     image.generateThumbhashAsync.mockRejectedValueOnce(new Error('Invalid image'));
     expect(await previews.load(cover.id, null, false)).toBeNull();

@@ -152,7 +152,9 @@ struct JamLibraryTests {
   func find() {
     #expect(JamLibraryQuery("   \n ").empty)
     #expect(!JamLibraryQuery("  🎵 ").ranked)
-    #expect(JamLibraryQuery("🎵🎵").ranked)
+    #expect(!JamLibraryQuery("🎵🎵").ranked)
+    #expect(!JamLibraryQuery("!!!").ranked)
+    #expect(JamLibraryQuery("éé").ranked)
     let query = JamLibraryQuery("  MARE   roAd  ")
     #expect(query.songs([track]) == [track])
     let collection = LibraryItem.album(album, playedAt: nil, pinned: false)

@@ -185,6 +185,8 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   private var heights: [String: (width: CGFloat, height: CGFloat)] = [:]
   /** List mode: rows UIKit has configured and may hold a cached self-sized height for. */
   private var measuredItems = Set<String>()
+  /** List mode: cached `.absolute` row heights for `tiles` sections, invalidated when tile metrics change. */
+  private var browseAbsoluteHeights: [String: CGFloat] = [:]
   /** The list has been put on `home` once; from then on it keeps its place as the data changes. */
   private var placed = false
   private var lastRanges: [String: [Int]] = [:]
@@ -208,6 +210,9 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
       guard listId != oldValue else { return }
       if let oldValue { ListRegistry.shared.store(oldValue).view = nil }
       measuredItems.removeAll()
+      browseAbsoluteHeights.removeAll()
+      crossMoved = nil
+      pendingSnapshot = nil
       guard let listId else { return }
       let store = ListRegistry.shared.store(listId)
       store.view = self
@@ -255,6 +260,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     didSet {
       guard layoutMode != oldValue else { return }
       measuredItems.removeAll()
+      browseAbsoluteHeights.removeAll()
       if layoutMode == "list" {
         let listLayout = self.listLayout ?? makeListLayout()
         self.listLayout = listLayout
@@ -302,7 +308,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   var fitsContent = false {
     didSet { if fitsContent != oldValue { fitHeight() } }
   }
-  private var fittedHeight: CGFloat = -1
+  private(set) var fittedHeight: CGFloat = -1
 
   private func fitHeight() {
     guard fitsContent, let snapshot, bounds.width > 0 else { return }
@@ -312,7 +318,8 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
       if let slot = section.slot { height += slotHeight(slot) }
       let width = bounds.width - CGFloat(section.inset ?? 0) - CGFloat(section.insetTrailing ?? section.inset ?? 0)
       for item in section.items where sectionOfItem[item] == section.id {
-        height += SongRowLayout(store?.items[item]?.song, width: width, category: category, scale: scale).height
+        let content = store?.items[item]
+        height += SongRowLayout(content?.song, width: width, category: category, scale: scale, showMenu: content?.menu != false).height
       }
     }
     height = ceil(height * scale) / scale
@@ -402,6 +409,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   }
 
   deinit {
+    prefetches.values.forEach { $0.cancel() }
     if let listId {
       let registry = ListRegistry.shared
       DispatchQueue.main.async { if registry.existing(listId)?.view == nil { registry.setShift(listId, nil) } }
@@ -452,6 +460,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     keepingPlace {
       category = next
       heights.removeAll()
+      browseAbsoluteHeights.removeAll()
       reconfigureVisible()
       if isListMode {
         // Every row is measured again at the new text size; under a carried row, once it is down.
@@ -460,6 +469,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
         layout.invalidateLayout()
       }
     }
+    fitHeight()
   }
 
   // MARK: Data
@@ -560,6 +570,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
       if self.remeasureWhenDropped {
         self.remeasureWhenDropped = false
         self.remeasureRows()
+        self.fitHeight()
       }
     }
   }
@@ -606,16 +617,21 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     // stays where it was dropped, rather than fade out and in again.
     var renamed: [String: String] = [:]
     // (Until a snapshot without its old id comes: one sent meanwhile still has it.)
-    if let moved = crossMoved, items[moved.id] == nil {
-      crossMoved = nil
-      let current = Set(dataSource.snapshot().itemIdentifiers)
-      if let id = ListMoves.renamed(moved.id, into: moved.section, current: current, next: next.sections.map { ($0.id, $0.items) }) {
-        renamed[id] = moved.id
-        if let height = heights[moved.id] { heights[id] = height }
-        if measuredItems.contains(moved.id) { measuredItems.insert(id) }
+    if let moved = crossMoved {
+      if items[moved.id] == nil {
+        crossMoved = nil
+        let current = Set(dataSource.snapshot().itemIdentifiers)
+        if let id = ListMoves.renamed(moved.id, into: moved.section, current: current, next: next.sections.map { ($0.id, $0.items) }) {
+          renamed[id] = moved.id
+          if let height = heights[moved.id] { heights[id] = height }
+          if measuredItems.contains(moved.id) { measuredItems.insert(id) }
+        }
+      } else if items[moved.id] == moved.section {
+        crossMoved = nil
       }
     }
     sectionOfItem = items
+    browseAbsoluteHeights = browseAbsoluteHeights.filter { specs[$0.key]?.kind == "tiles" }
     // Heights of rows that left are forgotten; headings keep theirs.
     let headers = Set(next.sections.compactMap(\.header))
     heights = heights.filter { items[$0.key] != nil || headers.contains($0.key) }
@@ -821,9 +837,29 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     if relayout {
       let homeBefore = layout.homeY
       let offsetFromHome = placed ? homeBefore.map { collectionView.contentOffset.y - $0 } : nil
+      let shouldAnchor = placed && !isMoving && (offsetFromHome.map { abs($0) >= 1 } ?? (collectionView.contentOffset.y > 0))
+      let anchor = shouldAnchor ? (anchorInView(staying: sectionOfItem) ?? anchorInView(staying: sectionOfItem, partly: true)) : nil
       layout.invalidateLayout()
       collectionView.layoutIfNeeded()
-      if let offsetFromHome, let homeAfter = layout.homeY, homeAfter != homeBefore { setOffset(homeAfter + offsetFromHome) }
+      if let anchor, let path = dataSource.indexPath(for: anchor.id),
+         let frame = layout.layoutAttributesForItem(at: path)?.frame {
+        if abs(frame.minY - anchor.top - collectionView.contentOffset.y) > 0.01 {
+          setOffset(frame.minY - anchor.top)
+        }
+        if layout.hasEstimatedItems {
+          let bounds = collectionView.bounds
+          let window = CGRect(x: 0, y: collectionView.contentOffset.y - bounds.height, width: bounds.width, height: bounds.height * 3)
+          layout.refineVisible(in: window, anchorY: collectionView.contentOffset.y)
+          collectionView.layoutIfNeeded()
+          if let updated = layout.layoutAttributesForItem(at: path)?.frame,
+             abs(updated.minY - anchor.top - collectionView.contentOffset.y) > 0.01 {
+            setOffset(updated.minY - anchor.top)
+          }
+        }
+      } else if !isMoving, let offsetFromHome, let homeAfter = layout.homeY, homeAfter != homeBefore {
+        setOffset(homeAfter + offsetFromHome)
+      }
+      updateOverlay()
     }
     placeIfNeeded()
   }
@@ -851,12 +887,14 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
       guard let sectionId = sectionOfItem[id], let spec = specs[sectionId],
             !BrowseRegistrations.kinds.contains(spec.kind ?? "") else { continue }
       if let cell = visible[id] {
-        let before = cell.content?.song
+        let beforeItem = cell.content
+        let before = beforeItem?.song
         configure(cell, id: id)
-        let after = store?.items[id]?.song
+        let afterItem = store?.items[id]
+        let after = afterItem?.song
         let width = cell.contentView.bounds.width > 0 ? cell.contentView.bounds.width : songRowWidth(for: spec)
-        let beforeHeight = SongRowLayout(before, width: width, category: category, scale: displayScale, trailing: trailing, editing: editing).height
-        let afterHeight = SongRowLayout(after, width: width, category: category, scale: displayScale, trailing: trailing, editing: editing).height
+        let beforeHeight = SongRowLayout(before, width: width, category: category, scale: displayScale, trailing: trailing, editing: editing, showMenu: beforeItem?.menu != false).height
+        let afterHeight = SongRowLayout(after, width: width, category: category, scale: displayScale, trailing: trailing, editing: editing, showMenu: afterItem?.menu != false).height
         if before?.separator != after?.separator
           || abs(beforeHeight - afterHeight) > 0.5
           || (cell.bounds.height > 0 && abs(afterHeight - cell.bounds.height) > 0.5) {
@@ -1015,7 +1053,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
     } else if kind == "nowPlaying" {
       height = ListMetrics.nowHeight(content ?? ItemContent(kind: "nowPlaying"), category: category, scale: displayScale)
     } else if kind == "song" {
-      height = SongRowLayout(content?.song, width: width, category: category, scale: window?.screen.scale ?? UIScreen.main.scale).height
+      height = SongRowLayout(content?.song, width: width, category: category, scale: window?.screen.scale ?? UIScreen.main.scale, showMenu: content?.menu != false).height
     } else {
       let reorders = sectionOfItem[id].flatMap { specs[$0]?.reorder } == true
       height = ListMetrics.rowHeight(content ?? ItemContent(kind: "queue"), width: width, reorders: reorders, category: category)
@@ -1352,20 +1390,62 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   }
 
   /**
-   * List mode: the rows on screen and as many again on either side, by section. The list lays
-   * out only what it shows, so the rows a screen away are counted rather than looked up.
+   * List mode: the rows on screen and as many again on either side, spilling across section
+   * boundaries so adjacent short sections (such as 1-item Search runs or subsequent discs) are
+   * included in the lookahead window.
    */
   private func listItemRanges() -> [(Int, Int, Int)] {
-    var bounds: [Int: (Int, Int)] = [:]
+    var visible: [Int: (Int, Int)] = [:]
     for indexPath in collectionView.indexPathsForVisibleItems {
-      let known = bounds[indexPath.section]
-      bounds[indexPath.section] = (min(known?.0 ?? indexPath.item, indexPath.item), max(known?.1 ?? indexPath.item, indexPath.item))
+      let known = visible[indexPath.section]
+      visible[indexPath.section] = (min(known?.0 ?? indexPath.item, indexPath.item), max(known?.1 ?? indexPath.item, indexPath.item))
     }
     let screen = max(8, Int(collectionView.bounds.height / SongRowLayout.minHeight) + 1)
-    return bounds.map { section, range in
-      let count = collectionView.numberOfItems(inSection: section)
-      return (section, max(0, range.0 - screen), min(max(0, count - 1), range.1 + screen))
-    }.sorted { $0.0 < $1.0 }
+    let counts = (0..<collectionView.numberOfSections).map { collectionView.numberOfItems(inSection: $0) }
+    return Self.listItemRanges(visible: visible, sectionCounts: counts, screen: screen)
+  }
+
+  static func listItemRanges(visible: [Int: (Int, Int)], sectionCounts: [Int], screen: Int) -> [(Int, Int, Int)] {
+    let validVisible = visible.compactMapValues { range -> (Int, Int)? in range }
+      .filter { section, _ in section >= 0 && section < sectionCounts.count && sectionCounts[section] > 0 }
+    guard let firstVisible = validVisible.keys.min(), let lastVisible = validVisible.keys.max() else { return [] }
+    var ranges: [Int: (Int, Int)] = [:]
+    for section in firstVisible...lastVisible {
+      let count = sectionCounts[section]
+      guard count > 0 else { continue }
+      if let range = validVisible[section] {
+        let lowItem = min(count - 1, max(0, range.0))
+        let highItem = min(count - 1, max(0, range.1))
+        let low = section > firstVisible ? 0 : max(0, lowItem - screen)
+        let high = section < lastVisible ? count - 1 : min(count - 1, highItem + screen)
+        ranges[section] = (low, high)
+      } else {
+        ranges[section] = (0, count - 1)
+      }
+    }
+    let firstLow = min(sectionCounts[firstVisible] - 1, max(0, validVisible[firstVisible]!.0))
+    var before = screen - firstLow
+    var section = firstVisible - 1
+    while before > 0, section >= 0 {
+      let count = sectionCounts[section]
+      if count > 0 {
+        ranges[section] = (max(0, count - before), count - 1)
+        before -= count
+      }
+      section -= 1
+    }
+    let lastHigh = min(sectionCounts[lastVisible] - 1, max(0, validVisible[lastVisible]!.1))
+    var after = screen - max(0, sectionCounts[lastVisible] - 1 - lastHigh)
+    section = lastVisible + 1
+    while after > 0, section < sectionCounts.count {
+      let count = sectionCounts[section]
+      if count > 0 {
+        ranges[section] = (0, min(count - 1, after - 1))
+        after -= count
+      }
+      section += 1
+    }
+    return ranges.map { ($0.key, $0.value.0, $0.value.1) }.sorted { $0.0 < $1.0 }
   }
 
   // MARK: Slots
@@ -1579,7 +1659,7 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
    */
   private var carried: (id: String, original: IndexPath, target: IndexPath)?
   /** The row the last drop carried into another section, and that section, until the next snapshot names it. */
-  private var crossMoved: (id: String, section: String)?
+  private(set) var crossMoved: (id: String, section: String)?
 
   func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
                       atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {
@@ -1592,20 +1672,28 @@ final class ListView: ListHostView, UICollectionViewDelegate, UICollectionViewDa
   }
 
   private func didReorder(_ transaction: NSDiffableDataSourceTransaction<String, String>) {
-    carried = nil
     let sections = { (snapshot: NSDiffableDataSourceSnapshot<String, String>) in
       snapshot.sectionIdentifiers.map { (id: $0, items: snapshot.itemIdentifiers(inSection: $0)) }
     }
-    if let move = ListMoves.moved(before: sections(transaction.initialSnapshot), after: sections(transaction.finalSnapshot)) {
-      // The row it now follows, by id: JavaScript places the entry against the queue as it is
-      // then, which an index into a list that changed meanwhile would not. `section` is where it
-      // went, `fromSection` where it came from.
-      onMove(["item": move.item, "section": move.toSection, "fromSection": move.fromSection, "after": move.after ?? NSNull(),
-              "from": move.from, "to": move.to])
-      if move.toSection != move.fromSection {
-        sectionOfItem[move.item] = move.toSection
-        crossMoved = (move.item, move.toSection)
-      }
+    applyReorder(before: sections(transaction.initialSnapshot), after: sections(transaction.finalSnapshot))
+  }
+
+  func applyReorder(before: [(id: String, items: [String])], after: [(id: String, items: [String])]) {
+    carried = nil
+    crossMoved = nil
+    guard let move = ListMoves.moved(before: before, after: after) else {
+      layout.invalidateLayout()
+      if !isMoving { movingEnded() }
+      return
+    }
+    // The row it now follows, by id: JavaScript places the entry against the queue as it is
+    // then, which an index into a list that changed meanwhile would not. `section` is where it
+    // went, `fromSection` where it came from.
+    onMove(["item": move.item, "section": move.toSection, "fromSection": move.fromSection, "after": move.after ?? NSNull(),
+            "from": move.from, "to": move.to])
+    if move.toSection != move.fromSection {
+      sectionOfItem[move.item] = move.toSection
+      crossMoved = (move.item, move.toSection)
     }
     // The data source now has the new order; keep `snapshot` in step until JavaScript sends its own.
     if let current = snapshot {
@@ -1984,7 +2072,7 @@ extension ListView: BrowseCellDelegate {
     let trailing = CGFloat(spec.insetTrailing ?? spec.inset ?? 0)
     let width = max(0, environment.container.effectiveContentSize.width - leading - trailing)
     let sample = sampleBrowseContent(for: spec)
-    let heightDimension = browseRowHeightDimension(kind: spec.kind ?? "", sample: sample, firstItemId: spec.items.first, width: width)
+    let heightDimension = browseRowHeightDimension(sectionId: spec.id, kind: spec.kind ?? "", sample: sample, firstItemId: spec.items.first, width: width)
     let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: heightDimension)
     let item = NSCollectionLayoutItem(layoutSize: itemSize)
     let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
@@ -2005,16 +2093,19 @@ extension ListView: BrowseCellDelegate {
     return nil
   }
 
-  private func browseRowHeightDimension(kind: String, sample: ItemContent?, firstItemId: String?, width: CGFloat) -> NSCollectionLayoutDimension {
+  private func browseRowHeightDimension(sectionId: String, kind: String, sample: ItemContent?, firstItemId: String?, width: CGFloat) -> NSCollectionLayoutDimension {
     switch kind {
     case "tiles":
       let browse = sample?.browse
       if !BrowseMetrics.large(category), let browse, browse.compact != true, (browse.size ?? 0) > 0, (browse.top ?? 0) == 0 {
         let firstTop = firstItemId.flatMap { store?.items[$0]?.browse?.top } ?? 0
         if firstTop == 0 {
-          return .absolute(max(1, BrowseMetrics.gridRowHeight(browse, category: category)))
+          let height = max(1, BrowseMetrics.gridRowHeight(browse, category: category))
+          browseAbsoluteHeights[sectionId] = height
+          return .absolute(height)
         }
       }
+      browseAbsoluteHeights.removeValue(forKey: sectionId)
       let estimated = (browse != nil && (browse?.size ?? 0) > 0) ? BrowseMetrics.gridRowHeight(browse!, category: category) : 220
       return .estimated(max(1, estimated))
     case "collection":
@@ -2034,18 +2125,25 @@ extension ListView: BrowseCellDelegate {
     }
   }
 
-  /** List mode: browse rows on screen whose content changed are drawn again, and self-sized rows whose height changed are reconfigured. */
+  /** List mode: browse rows on screen whose content changed are drawn again, and self-sized or fixed-height browse rows whose height changed are reconfigured and relaid out. */
   fileprivate func browseItemsChanged(_ ids: [String]) {
     var visible: [String: UICollectionViewCell] = [:]
     for cell in collectionView.visibleCells {
       if let id = browseItemId(cell) { visible[id] = cell }
     }
     var relayout: [String] = []
+    var needsLayoutInvalidation = false
     var seen = Set<String>()
     for id in ids where seen.insert(id).inserted {
       guard let sectionId = sectionOfItem[id], let spec = specs[sectionId],
             let kind = spec.kind, BrowseRegistrations.kinds.contains(kind) else { continue }
       heights.removeValue(forKey: id)
+      if kind == "tiles", let cached = browseAbsoluteHeights[sectionId], let browse = store?.items[id]?.browse {
+        let expected = BrowseMetrics.gridRowHeight(browse, category: category)
+        if browse.compact == true || (browse.top ?? 0) != 0 || abs(expected - cached) > 0.5 {
+          needsLayoutInvalidation = true
+        }
+      }
       if let cell = visible[id] {
         configureBrowse(cell, id: id)
         let width = cell.bounds.width > 0 ? cell.bounds.width : songRowWidth(for: spec)
@@ -2057,17 +2155,22 @@ extension ListView: BrowseCellDelegate {
         relayout.append(id)
       }
     }
-    guard !relayout.isEmpty else { return }
+    guard !relayout.isEmpty || needsLayoutInvalidation else { return }
     if isMoving {
       pendingReconfigure.formUnion(relayout)
+      if needsLayoutInvalidation || !relayout.isEmpty { remeasureWhenDropped = true }
       return
     }
     var diffable = dataSource.snapshot()
     let valid = relayout.filter { diffable.indexOfItem($0) != nil }
-    guard !valid.isEmpty else { return }
-    diffable.reconfigureItems(valid)
-    for id in valid where visible[id] == nil { measuredItems.remove(id) }
-    dataSource.apply(diffable, animatingDifferences: false)
+    if !valid.isEmpty {
+      diffable.reconfigureItems(valid)
+      for id in valid where visible[id] == nil { measuredItems.remove(id) }
+      dataSource.apply(diffable, animatingDifferences: false)
+    }
+    if needsLayoutInvalidation || !valid.isEmpty {
+      listLayout?.invalidateLayout()
+    }
   }
 }
 #endif

@@ -114,6 +114,88 @@ struct PlayerLayoutTests {
     #expect(backdropPixel(RGB(200, 192, 246), .light, vibrant: false) == RGB(212, 199, 255))
     #expect(backdropPixel(RGB(200, 192, 246), .dark) == RGB(85, 78, 109))
   }
+
+  @Test("short phone decks with accessibility text sizes shrink the cover instead of overflowing")
+  func shortDeckAX() {
+    let shortAX = JamPlayerLayout(width: 320, height: 667, tablet: false, fontScale: 2.6, deckHeight: 300)
+    let size = shortAX.artworkSize(in: CGSize(width: 320, height: 300))
+    #expect(size == 41)
+    #expect(size + shortAX.artworkGap + shortAX.metadata <= 300)
+    #expect(shortAX.artworkSize(in: CGSize(width: 320, height: 200)) == 1)
+  }
+
+  @Test("artwork viewer pose stays finite when origin or frame has zero dimensions")
+  func zeroOriginArtworkPose() {
+    let frame = CGRect(x: 50, y: 200, width: 300, height: 300)
+    let degenerateOrigins = [
+      CGRect.zero,
+      CGRect(x: 20, y: 40, width: 0, height: 120),
+      CGRect(x: 20, y: 40, width: 120, height: 0),
+      CGRect(x: 20, y: 40, width: -10, height: 120),
+    ]
+    for origin in degenerateOrigins {
+      for progress: CGFloat in [0, 0.5, 1] {
+        let pose = JamArtworkPose(progress: progress)
+        let place = pose.picture(in: frame, from: origin, radius: 9)
+        #expect(place.x.isFinite && place.y.isFinite && place.size.isFinite && place.radius.isFinite)
+        #expect(place == pose.picture(in: frame, from: nil, radius: 9))
+      }
+    }
+    let zeroFrame = JamArtworkPose(progress: 0.5)
+      .picture(in: CGRect(x: 10, y: 20, width: 0, height: 0), from: CGRect(x: 10, y: 10, width: 50, height: 50), radius: 8)
+    #expect(zeroFrame.x.isFinite && zeroFrame.y.isFinite && zeroFrame.size == 0 && zeroFrame.radius == 0)
+  }
+
+  @Test("queue handoff stays guarded when the deck is shorter than the compact cover")
+  func shortDeckHandoff() {
+    let layout = JamPlayerLayout(width: 390, height: 667, tablet: false, fontScale: 1, deckHeight: 40)
+    let shortStage = JamPlayerStage(window: CGSize(width: 390, height: 667), top: 20, leading: 0, width: 390, deck: 60, layout: layout, corner: 0)
+    var pose = JamPlayerPose()
+    pose.open(lead: 1, follow: 1)
+    pose.detail = 1
+    pose.queue = 1
+    pose.shift = -20
+    #expect(pose.handoff(shortStage) == (0, 0))
+    pose.queue = 0
+    #expect(pose.handoff(shortStage) == (0, 1))
+    pose.queue = 1
+    pose.bubble = JamBubble(frame: CGRect(x: 15, y: 600, width: 360, height: 48), coverSize: 36, coverInset: 12, compact: false)
+    pose.open(lead: 0.1, follow: 0.2)
+    #expect(pose.handoff(shortStage) == (0, 1))
+
+    let fittingStage = JamPlayerStage(window: CGSize(width: 390, height: 667), top: 20, leading: 0, width: 390, deck: 61, layout: layout, corner: 0)
+    pose.open(lead: 1, follow: 1)
+    pose.shift = 0
+    #expect(pose.handoff(fittingStage) == (0, 1))
+  }
+
+  @Test("right-to-left flight mirrors the mini-player bubble and cover from physical coordinates")
+  func rtlFlight() {
+    let layout = JamPlayerLayout(width: 402, height: 874, tablet: false, fontScale: 1, deckHeight: 470)
+    let stage = JamPlayerStage(window: CGSize(width: 402, height: 874), top: 62, leading: 0, width: 402,
+                               deck: 470, layout: layout, corner: 40, rtl: true)
+    let bubble = JamBubble(frame: CGRect(x: 20, y: 735, width: 260, height: 48), coverSize: 36, coverInset: 12, compact: false)
+    var rest = JamPlayerPose()
+    rest.bubble = bubble
+    rest.open(lead: 0.008, follow: 0.025)
+    #expect(rest.panel(stage).frame == CGRect(x: 122, y: 735, width: 260, height: 48))
+    #expect(rest.cover(stage) == JamArtworkPlace(x: 134, y: 741, size: 36, radius: 5))
+    #expect(rest.bubbleTitle(stage) == 0)
+
+    var full = JamPlayerPose()
+    full.bubble = bubble
+    full.open(lead: 1, follow: 1)
+    #expect(full.cover(stage) == stage.placed(detail: 0))
+
+    for step in 1...20 {
+      let t = CGFloat(step) / 20
+      var now = JamPlayerPose()
+      now.bubble = bubble
+      now.open(lead: min(1, t * 1.15), follow: t)
+      let panel = now.panel(stage).frame, cover = now.cover(stage)
+      #expect(panel.contains(CGRect(x: cover.x, y: cover.y, width: cover.size, height: cover.size)))
+    }
+  }
 }
 
 @Suite("Guest queue and library")

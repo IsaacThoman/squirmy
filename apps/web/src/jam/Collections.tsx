@@ -72,6 +72,7 @@ function SongList({ actions, context, tracks, playlist, onEndReached, onPlay }: 
 
 type LibraryProps = { actions: MusicActions; library: HostLibrary }
 const loading = <Spinner className="mx-auto my-6" />
+const SONGS_AFTER = 300
 
 /** Liked Songs and the broader Songs list are distinct, just as in the regular player. */
 export function PagedSongs({ actions, library, sort, shown = true }: LibraryProps & { sort?: LibrarySort; shown?: boolean }) {
@@ -105,7 +106,10 @@ export function PagedSongs({ actions, library, sort, shown = true }: LibraryProp
   const play = async (track?: TrackSummary, shuffle?: boolean) => {
     const request = ++round.current
     const index = track ? tracks.indexOf(track) : 0
-    const { items, complete } = await loadItems(query, liked || !track ? Math.max(COMMAND_TRACK_LIMIT, index + 1) : index + 300)
+    const limit = !track
+      ? COMMAND_TRACK_LIMIT
+      : Math.max(tracks.length, liked ? COMMAND_TRACK_LIMIT : 0, index + SONGS_AFTER)
+    const { items, complete } = await loadItems(query, limit)
     if (round.current !== request) return
     const selected = track && items.find(item => item.id === track.id)
     if (track && !selected) return

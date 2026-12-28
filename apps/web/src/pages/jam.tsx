@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router'
 import { ServicesContext } from '@/api/services'
 import { Page } from '@/components/layout/Page'
+import { Button } from '@/components/ui/button'
 import { EmptyState, Spinner } from '@/components/ui/feedback'
 import { LoadError } from '@/components/ui/query-state'
 import { exitReason, join, type Exit } from '@/jam/api'
@@ -14,9 +15,10 @@ import { usePageTitle } from '@/lib/document-title'
 import { OnDemandContext } from '@/player/on-demand-context'
 import { PositionContext } from '@/player/player-context'
 
-const exits: Record<Exit, { title: string; description: string }> = {
+const exits: Record<Exit, { title: string; description: string; retryable?: boolean }> = {
   ended: { title: 'This listening session has ended', description: 'Ask the host for a new link.' },
-  expired: { title: 'Your access has expired', description: 'Ask the host for a new link.' },
+  expired: { title: 'Your access has expired', description: 'Try joining again, or ask the host for a new link.', retryable: true },
+  full: { title: 'This listening session is full', description: 'Wait for someone to leave and try again.', retryable: true },
   removed: { title: 'The host removed you from this session', description: 'Your remote has disconnected.' },
   left: { title: 'You left the session', description: 'The music keeps playing for everyone else.' },
 }
@@ -55,7 +57,15 @@ function Guest({ token }: { token: string }) {
         {!connection
           ? <Spinner label="Joining the session" />
           : 'exit' in connection
-            ? <EmptyState icon={<Users />} {...exits[connection.exit]} headingLevel={1} />
+            ? (
+              <EmptyState
+                icon={<Users />}
+                title={exits[connection.exit].title}
+                description={exits[connection.exit].description}
+                action={exits[connection.exit].retryable && <Button variant="secondary" onClick={retry}>Try again</Button>}
+                headingLevel={1}
+              />
+            )
             : <LoadError variant="page" title="Couldn’t load this listening session" error={connection.error} onRetry={retry} />}
       </Page>
     )

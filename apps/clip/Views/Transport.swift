@@ -12,6 +12,7 @@ struct JamTransport: View {
   /// The player keeps its place while collapsed, where the clock has no one to show.
   var ticking = true
   var onTouch: () -> Void = {}
+  var onDraggingChange: (Bool) -> Void = { _ in }
   @EnvironmentObject private var client: JamClient
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.dynamicTypeSize) private var type
@@ -36,13 +37,14 @@ struct JamTransport: View {
     let primary = Self.playSize(layout)
     let skip: CGFloat = layout.large ? 34 : 27
     VStack(spacing: 0) {
-      JamSlider(clock: clock, large: layout.large, label: "Playback position", onTouch: onTouch) { time in
+      JamSlider(clock: clock, large: layout.large, label: "Playback position",
+                onTouch: onTouch, onDraggingChange: onDraggingChange) { time in
         if let entry { client.seek(time, ifEntryId: entry.id) }
       }
       .id(entry?.id)
       .frame(height: 36 + Self.timeRow)
       .padding(.top, -8)
-      .disabled(!client.connected || clock.durationMs <= 0)
+      .disabled(!client.connected || entry?.state != .ready || clock.durationMs <= 0)
       .overlay(alignment: .bottom) {
         if let format = live.streamFormat {
           let scale = min(1.6, LyricBreaks.fontScale(for: UIContentSizeCategory(type)))
@@ -80,7 +82,8 @@ struct JamTransport: View {
         Image(systemName: "speaker.fill").font(.system(size: layout.large ? 16 : 13))
           .frame(width: layout.large ? 16 : 13).padding(.leading, -2).padding(.trailing, 10)
           .accessibilityHidden(true)
-        JamSlider(volume: live.volume, label: "Volume, \(live.deviceName ?? "No playback device")", onTouch: onTouch) {
+        JamSlider(volume: live.volume, label: "Volume, \(live.deviceName ?? "No playback device")",
+                  onTouch: onTouch, onDraggingChange: onDraggingChange) {
           client.volume($0, ifOutputId: live.outputId)
         }
         .id(live.outputId ?? live.deviceName)
@@ -156,7 +159,9 @@ struct JamTransport: View {
 extension View {
   /// The guest controls the host's device. Both gestures open the shared session.
   func jamOutputButton(_ live: JamSnapshot, session: @escaping () -> Void, mini: Bool = false) -> some View {
-    contentShape(Rectangle())
+    let device = live.deviceName.flatMap { $0.isEmpty ? nil : $0 }
+    let label = device.map { mini ? "Playing on \($0)" : "Playback device: \($0)" } ?? "No playback device"
+    return contentShape(Rectangle())
       .onTapGesture {
         UISelectionFeedbackGenerator().selectionChanged()
         session()
@@ -167,7 +172,7 @@ extension View {
       }
       .accessibilityElement(children: .ignore)
       .accessibilityAddTraits(.isButton)
-      .accessibilityLabel(mini ? "Playing on \(live.deviceName ?? "No playback device")" : "Playback device: \(live.deviceName ?? "None")")
+      .accessibilityLabel(label)
       .accessibilityHint("Listening with \(live.hostName). Shows people and session options.")
       .accessibilityAction { session() }
   }
@@ -230,6 +235,7 @@ private struct JamSlider: UIViewRepresentable {
   var volume: Double?
   let label: String
   let onTouch: () -> Void
+  let onDraggingChange: (Bool) -> Void
   let commit: (Double) -> Void
   @Environment(\.isEnabled) private var enabled
   @Environment(\.colorSchemeContrast) private var contrast
@@ -246,7 +252,12 @@ private struct JamSlider: UIViewRepresentable {
     view.accessibilityLabel = label
     view.commit = commit
     view.onTouch = onTouch
+    view.onDraggingChange = onDraggingChange
     view.update(clock: clock, volume: volume, highContrast: high, fontSize: (large ? 15 : 12) * min(1.6, scale))
+  }
+
+  static func dismantleUIView(_ view: JamSliderControl, coordinator: ()) {
+    view.cancelDrag(async: true)
   }
 }
 
@@ -259,18 +270,25 @@ private final class JamSliderControl: UIControl {
   private var clock: PlaybackClock?
   private var volume = 0.0
   private var drag: JamSliderDrag?
+  private var isDragging = false
+  private var lastTouch = Date.distantPast
   private var landing: Double?
   private var timeout: Task<Void, Never>?
   private var volumeWindow: Task<Void, Never>?
   private var lastVolume: Double?
   var commit: (Double) -> Void = { _ in }
   var onTouch: () -> Void = {}
+  var onDraggingChange: (Bool) -> Void = { _ in }
+
+  override var isEnabled: Bool {
+    didSet { updateEnabledState() }
+  }
 
   init(scrubber: Bool) {
     times = scrubber ? ScrubberTimesView() : nil
     super.init(frame: .zero)
     isAccessibilityElement = true
-    accessibilityTraits = .adjustable
+    updateEnabledState()
     // A sideways drag is the slider's alone, and a downward one the player's.
     let pan = JamPan.Recognizer(target: self, action: #selector(panned(_:)))
     pan.limits = .slider
@@ -286,6 +304,34 @@ private final class JamSliderControl: UIControl {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  private func updateEnabledState() {
+    accessibilityTraits = isEnabled ? .adjustable : [.adjustable, .notEnabled]
+    alpha = isEnabled ? 1 : 0.45
+  }
+
+  private func touch() {
+    lastTouch = Date()
+    onTouch()
+  }
+
+  private func setDragging(_ next: Bool, async: Bool = false) {
+    guard isDragging != next else { return }
+    isDragging = next
+    if async {
+      let notify = onDraggingChange
+      DispatchQueue.main.async { notify(next) }
+    } else {
+      onDraggingChange(next)
+    }
+  }
+
+  func cancelDrag(async: Bool = false) {
+    drag = nil
+    volumeWindow?.cancel()
+    volumeWindow = nil
+    setDragging(false, async: async)
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -316,9 +362,7 @@ private final class JamSliderControl: UIControl {
     times?.fontSize = fontSize
     times?.color = UIColor.white.withAlphaComponent(highContrast ? 0.76 : 0.58)
     if !isEnabled {
-      drag = nil
-      volumeWindow?.cancel()
-      volumeWindow = nil
+      cancelDrag(async: true)
     }
     if let landing, landed(landing) || !isEnabled {
       timeout?.cancel()
@@ -365,13 +409,20 @@ private final class JamSliderControl: UIControl {
       drag = JamSliderDrag(fraction: shown / maximum, maximum: maximum, width: bounds.width,
                            rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft)
       lastVolume = nil
+      setDragging(true)
+      touch()
       display()
     case .changed, .ended:
       guard drag != nil else { return }
       drag?.move(pan.translation(in: window).x)
       if drag?.reachedEnd == true { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
       display()
-      if pan.state == .ended { finish(cancelled: false) } else if clock == nil { previewVolume() }
+      if pan.state == .ended {
+        finish(cancelled: false)
+      } else {
+        if Date().timeIntervalSince(lastTouch) >= 1.5 { touch() }
+        if clock == nil { previewVolume() }
+      }
     case .cancelled, .failed: finish(cancelled: true)
     default: break
     }
@@ -392,9 +443,8 @@ private final class JamSliderControl: UIControl {
 
   private func finish(cancelled: Bool) {
     let value = drag?.release(cancelled: cancelled)
-    drag = nil
-    volumeWindow?.cancel()
-    volumeWindow = nil
+    cancelDrag()
+    touch()
     if let value, isEnabled {
       submit(value, sent: lastVolume == value)
     } else {
@@ -425,12 +475,14 @@ private final class JamSliderControl: UIControl {
   }
 
   override func accessibilityIncrement() {
-    onTouch()
+    guard isEnabled else { return }
+    touch()
     submit(min(maximum, shown + (clock == nil ? 0.1 : 10_000)))
   }
 
   override func accessibilityDecrement() {
-    onTouch()
+    guard isEnabled else { return }
+    touch()
     submit(max(0, shown - (clock == nil ? 0.1 : 10_000)))
   }
 }
