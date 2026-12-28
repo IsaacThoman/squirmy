@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { libraryRows, nextLibraryRows, reuseRows, type LibraryRowsState } from './libraryRows';
+import { libraryRows, nextLibraryRows, reuseRows, updateCollectionsByKey, type CollectionsByKeyState, type LibraryRowsState } from './libraryRows';
 import { songRows } from './rows';
 import type { Collection } from './shared';
 
@@ -99,5 +99,44 @@ describe('nextLibraryRows', () => {
     expect(listState.rows[0]).toBe(prevList[0]);
     expect(listState.rows[1]).toBe(prevList[1]);
     expect(listState.rows[2]).toEqual({ kind: 'row', key: 'c', item: c });
+  });
+});
+
+describe('updateCollectionsByKey', () => {
+  it('replaces in-place updated mix previews in multi-group and single-group lists without keeping stale entries', () => {
+    const state: CollectionsByKeyState = { groups: [], counts: [], map: new Map() };
+    const calm = { key: 'calm', title: 'Calm Mix', artworks: [{ id: 'old-calm' }] } as unknown as Collection;
+    const dreamyOld = { key: 'dreamy', title: 'Dreamy Mix', artworks: [{ id: 'old-dreamy' }] } as unknown as Collection;
+    const dreamyNew = { key: 'dreamy', title: 'Dreamy Mix', artworks: [{ id: 'new-dreamy' }] } as unknown as Collection;
+
+    const initialGroups = [
+      { id: 'made', title: 'Made for You', items: [item('daily')] },
+      { id: 'discover:mood', title: 'Moods', items: [calm, dreamyOld] },
+    ];
+    const map1 = updateCollectionsByKey(state, initialGroups);
+    expect(map1.get('dreamy')).toBe(dreamyOld);
+
+    // Replacing a non-first item in-place must update `byKey` instead of keeping the stale preview.
+    const updatedGroups = [
+      initialGroups[0]!,
+      { id: 'discover:mood', title: 'Moods', items: [calm, dreamyNew] },
+    ];
+    const map2 = updateCollectionsByKey(state, updatedGroups);
+    expect(map2.get('dreamy')).toBe(dreamyNew);
+    expect(map2.get('calm')).toBe(calm);
+
+    // Single-group incremental pagination appends new items and also refreshes in-place replacements.
+    const singleState: CollectionsByKeyState = { groups: [], counts: [], map: new Map() };
+    updateCollectionsByKey(singleState, [{ id: 'all', items: [calm, dreamyOld] }]);
+    const third = item('stormy');
+    const singleMap = updateCollectionsByKey(singleState, [{ id: 'all', items: [calm, dreamyNew, third] }]);
+    expect(singleMap.get('dreamy')).toBe(dreamyNew);
+    expect(singleMap.get('stormy')).toBe(third);
+
+    // Key change (e.g. unmaterialized synthetic id replaced with materialized id) drops the stale key.
+    const renamed = { key: 'real-id', title: 'Artist Mix' } as unknown as Collection;
+    const renamedMap = updateCollectionsByKey(singleState, [{ id: 'all', items: [calm, renamed, third] }]);
+    expect(renamedMap.has('dreamy')).toBe(false);
+    expect(renamedMap.get('real-id')).toBe(renamed);
   });
 });

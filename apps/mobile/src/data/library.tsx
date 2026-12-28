@@ -503,7 +503,16 @@ export function useTrackStore(): DeviceTrackStore {
 /** A track's summary from the shared store, fetched in a batch when it is not there yet. */
 export function useTrack(trackId: string | null | undefined, albumId: string | null | undefined): TrackSummary | undefined {
   const { tracks } = useLibrary();
-  return useSyncExternalStore(useShownSubscription(tracks.subscribe), () => trackId ? tracks.get(trackId, albumId ?? null) : undefined);
+  const resolvedAlbumId = albumId ?? null;
+  const getSnapshot = useCallback(
+    () => (trackId ? tracks.peek(trackId, resolvedAlbumId) : undefined),
+    [resolvedAlbumId, trackId, tracks],
+  );
+  const summary = useSyncExternalStore(useShownSubscription(tracks.subscribe), getSnapshot);
+  useEffect(() => {
+    if (trackId && !summary) tracks.get(trackId, resolvedAlbumId);
+  }, [resolvedAlbumId, summary, trackId, tracks]);
+  return summary;
 }
 
 /**

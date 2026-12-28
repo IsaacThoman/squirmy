@@ -155,3 +155,61 @@ export function reuseRows(previous: readonly LibraryRow[], rows: readonly Librar
   }
   return out;
 }
+
+export type CollectionsByKeyState = {
+  groups: readonly LibraryGroup[];
+  counts: number[];
+  map: Map<string, Collection>;
+};
+
+/**
+ * Maintains the key -> Collection lookup map across renders. Skips unchanged group lists in O(1),
+ * updates single-group in-place replacements and pagination appends incrementally, and rebuilds
+ * cleanly whenever keys change or multi-group sections update so stale previews are never retained.
+ */
+export function updateCollectionsByKey(prev: CollectionsByKeyState, groups: readonly LibraryGroup[]): Map<string, Collection> {
+  const map = prev.map;
+  if (
+    prev.groups.length === groups.length
+    && groups.every((group, index) => group.id === prev.groups[index]!.id && group.items === prev.groups[index]!.items)
+  ) {
+    return map;
+  }
+  if (groups.length === 1 && prev.groups.length === 1 && groups[0]!.id === prev.groups[0]!.id) {
+    const list = groups[0]!.items;
+    const prevList = prev.groups[0]!.items;
+    const prevCount = prev.counts[0]!;
+    if (list.length >= prevCount) {
+      let keysMatch = true;
+      for (let i = 0; i < prevCount; i++) {
+        if (list[i]!.key !== prevList[i]!.key) {
+          keysMatch = false;
+          break;
+        }
+      }
+      if (keysMatch) {
+        for (let i = 0; i < prevCount; i++) {
+          const item = list[i]!;
+          if (item !== prevList[i]) map.set(item.key, item);
+        }
+        for (let i = prevCount; i < list.length; i++) {
+          const item = list[i]!;
+          map.set(item.key, item);
+        }
+        prev.groups = groups;
+        prev.counts = [list.length];
+        return map;
+      }
+    }
+  }
+  map.clear();
+  for (const group of groups) {
+    for (let i = 0; i < group.items.length; i++) {
+      const item = group.items[i]!;
+      map.set(item.key, item);
+    }
+  }
+  prev.groups = groups;
+  prev.counts = groups.map(group => group.items.length);
+  return map;
+}

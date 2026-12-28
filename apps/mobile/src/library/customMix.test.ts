@@ -217,16 +217,20 @@ describe('what the editor and the mix page say', () => {
     const schedule = MixSchedule.parse({ cadence: 'weekly', daysOfWeek: [1], hour: 7 });
     expect(mixMeta({ custom: true, generatedAt, schedule }, now)).toEqual(['Updated today', 'Refreshes Mondays']);
     expect(mixMeta({ custom: true, generatedAt, schedule: MixSchedule.parse({ cadence: 'manual' }) }, now)).toEqual(['Updated today']);
+    expect(mixMeta({ custom: true, generatedAt: '1970-01-01T00:00:00.000Z', schedule }, now)).toEqual(['Refreshes Mondays']);
     expect(mixMeta({ custom: false, generatedAt, schedule: null }, now)).toEqual([]);
   });
 
-  it('says when a mix was last made', () => {
+  it('says when a mix was last made and omits unmaterialized epoch sentinels', () => {
     const now = new Date(2026, 11, 8, 12);
     expect(updatedLabel(new Date(2026, 11, 8, 6).toISOString(), now)).toBe('Updated today');
     expect(updatedLabel(new Date(2026, 11, 7, 23).toISOString(), now)).toBe('Updated yesterday');
     expect(updatedLabel(new Date(2026, 11, 4).toISOString(), now)).toBe('Updated 4 days ago');
     expect(updatedLabel(new Date(2026, 10, 2).toISOString(), now)).toBe('Updated Nov 2');
     expect(updatedLabel(new Date(2025, 0, 2).toISOString(), now)).toBe('Updated Jan 2, 2025');
+    expect(updatedLabel('1970-01-01T00:00:00.000Z', now)).toBe('');
+    expect(updatedLabel('1969-12-31T23:59:59.000Z', now)).toBe('');
+    expect(updatedLabel('not-a-date', now)).toBe('');
   });
 
   it('names a past run by its day, songs and first artists', () => {
