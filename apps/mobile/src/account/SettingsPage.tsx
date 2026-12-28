@@ -8,6 +8,8 @@ import {
 import { audioTierLabel, canFetch } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useEffect, useState } from 'react';
+import { accentColorAvailable, accentColorLabels, accentColorTitle, setAccentColor, useAccentColor } from '../accentColor';
+import { accentColors } from '../accentShades';
 import {
   backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
@@ -36,12 +38,13 @@ import {
   mediaSuggestionsAvailable, mediaSuggestionsLabel, mediaSuggestionsNote, setMediaSuggestions, useMediaSuggestions,
 } from '../surfaces/mediaSuggestions';
 import { setTabBarMinimizes, tabBarMinimizeAvailable, tabBarMinimizeLabel, tabBarMinimizeNote, useTabBarMinimizes } from '../tabBarMinimize';
-import { useColors } from '../theme';
+import { palettesFor, useAppearance, useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
 import { WatchSection } from '../watch/WatchSection';
 import { useWatchSnapshot } from '../watch/store';
 import { supportsPasskeys } from '../../modules/passkeys';
 import { useAccount } from './AccountProvider';
+import { ColorSwatches } from './ColorSwatches';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
@@ -297,6 +300,16 @@ export function LibrarySettingsPage({ onClose }: { onClose?: () => void }) {
   </SheetPage>;
 }
 
+/** The accent's choices, each in its own colour as the appearance has it. */
+function AccentColorSection() {
+  const accent = useAccentColor();
+  const appearance = useAppearance();
+  return <Section title={accentColorTitle}>
+    <ColorSwatches value={accent} onChange={setAccentColor}
+      options={accentColors.map(value => ({ value, label: accentColorLabels[value], color: palettesFor(false, false, value)[appearance].accent }))} />
+  </Section>;
+}
+
 /** Interface, pushed from Settings: device-local appearance, player controls, tab bar and lock screen suggestions. */
 export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
@@ -310,6 +323,7 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const mediaSuggestions = useMediaSuggestions();
   const toggle = [tint(colors.accent)];
   return <SheetPage title="Interface" onClose={onClose}>
+    {accentColorAvailable() && <AccentColorSection />}
     {backdropStyleAvailable() && <Section title="Artwork Backdrop" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
       <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
         <Text>{backdropBlurLabel}</Text>

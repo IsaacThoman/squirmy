@@ -476,9 +476,6 @@ export const discoveryBalanceChoices: readonly Choice<MixDiscoveryBalance>[] = [
   { value: 'discover', label: 'All new' },
 ];
 
-/** Tonal shades of the single accent hue for the coupled source blend bar (up to 6 sources). */
-export const SOURCE_SEGMENT_COLORS = ['#6A50C4', '#8B74F2', '#523C9E', '#7862C9', '#3F2D7A', '#9B87F5'] as const;
-
 /** Replaces a seed-led draft's sources for the chosen Discovery Balance while keeping source keys stable. */
 export function applyDiscoveryBalance(draft: MixDraft, balance: MixDiscoveryBalance): MixDraft {
   const next = sourcesForDiscoveryBalance(draft.sources, balance);

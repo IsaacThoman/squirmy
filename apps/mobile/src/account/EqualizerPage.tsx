@@ -20,6 +20,7 @@ import { useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
 import { useSignedInApi } from './AccountProvider';
 import { AutoEqEntryPage, AutoEqPage, ImportEqualizerPage } from './AutoEqPage';
+import { ColorSwatches } from './ColorSwatches';
 import { Curve, Footer, GainSlider, NameField, Plot, PreviewToggles, ProfileNameSection } from './EqualizerControls';
 import { useProfileEditor } from './equalizerProfiles';
 import { ParametricEqualizerSection } from './ParametricEqualizerSection';
@@ -124,7 +125,7 @@ const icons = [
 const swatches = [
   ['#7052BE', 'Purple'], ['#276CC6', 'Blue'], ['#138370', 'Teal'], ['#C6651F', 'Orange'],
   ['#BE406C', 'Pink'], ['#556075', 'Slate'],
-] as const;
+].map(([color, label]) => ({ value: color!, label: label!, color: color! }));
 
 function sameCurve(a: EqualizerSetting['custom'], b: EqualizerSetting['custom']) {
   return a.preampDb === b.preampDb && a.bandsDb.every((gain, index) => gain === b.bandsDb[index]);
@@ -138,7 +139,7 @@ function OutputPage({ uid }: { uid: string }) {
   const [detectedIcon] = useState<string | null>(() => (port?.uid === uid ? port.icon : null));
   const [name, setName] = useState(() => original?.name.slice(0, 60) ?? '');
   const [icon, setIcon] = useState(original?.icon ?? 'headphones');
-  const [color, setColor] = useState<string>(saved?.color ?? swatches[0][0]);
+  const [color, setColor] = useState<string>(saved?.color ?? swatches[0]!.value);
   const [choice, setChoice] = useState<string>();
   const [custom, setCustom] = useState<EqualizerSetting['custom']>();
   const { pop } = useSheetNavigation();
@@ -192,16 +193,7 @@ function OutputPage({ uid }: { uid: string }) {
       </VStack>
     </Section>
     <Section title="Color">
-      <HStack spacing={0}>
-        {swatches.map(([hex, label]) => <Button key={hex} onPress={() => setColor(hex)}
-          modifiers={[plainButton, accessibilityLabel(label), ...hex === color ? [accessibilityAddTraits(['isSelected'])] : []]}>
-          <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape]}>
-            <HStack modifiers={[frame({ width: 32, height: 32 }), background(hex, shapes.circle())]}>
-              {hex === color && <Symbol name="checkmark" size={17} color="#FFFFFF" />}
-            </HStack>
-          </HStack>
-        </Button>)}
-      </HStack>
+      <ColorSwatches options={swatches} value={color} onChange={setColor} />
     </Section>
     <Section footer={<Footer>Applied automatically when audio plays through this output.</Footer>}>
       {value !== 'custom' && <OutputCurve setting={setting} profiles={profiles} />}

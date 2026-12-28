@@ -1,6 +1,8 @@
 import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
 import { artworkText } from '@squirmy/client-core';
+import { useAccentColor } from './accentColor';
+import { accentOverrides, type AccentColor } from './accentShades';
 import { fadedArtOpacity, fadedText } from './faded';
 
 /** The iPhone and iPad app, not the TV's: only it follows the accent rule and Increase Contrast below. */
@@ -20,6 +22,8 @@ const base = {
     // A liked heart: the accent, and still the accent over a cover's backdrop, where the accent
     // itself turns white or black (`docs/ios-design.md`, the accent rule).
     liked: phone ? '#8B74F2' : '#CBC1FF',
+    // The one prominent button on a screen, which carries white text (5.9:1): the accent itself is too light there.
+    prominent: '#6A50C4',
     danger: '#FF8F87',
     onAccent: phone ? '#FFFFFF' : '#19142B',
     stroke: '#FFFFFF22',
@@ -50,6 +54,7 @@ const base = {
     quiet: '#6C627A',
     accent: '#5B439E',
     liked: '#5B439E',
+    prominent: '#5B439E',
     danger: '#C42B2B',
     onAccent: '#FFFFFF',
     stroke: '#30213B26',
@@ -73,7 +78,7 @@ export type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] ext
 
 /**
  * Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's
- * `artworkText`). A liked heart stays the app's purple there, where the accent turns white or
+ * `artworkText`). A liked heart stays the app's accent there, where the accent turns white or
  * black. In dark mode the pale one, which keeps 4.5:1 or more over any backdrop white text reads
  * on at 8:1 (`backdropImage`, behind collection pages and Now Playing), where the deeper accent fell to 2:1;
  * in light mode a step deeper than the accent, for 3:1 over any backdrop black text reads on.
@@ -102,7 +107,7 @@ const contrast = {
   },
   light: {
     muted: '#433C4F', quiet: '#4A4256', stroke: '#30213B4D', sliderTrack: '#5F5869', overlay: '#30213B1A', chip: '#30213B2E',
-    grabber: '#30213BA6', accent: '#46308A', liked: '#46308A', selection: '#46308A26', nowPlaying: '#46308A', fadedTitle: '#000000A3', fadedCredit: '#00000099',
+    grabber: '#30213BA6', accent: '#46308A', liked: '#46308A', prominent: '#46308A', selection: '#46308A26', nowPlaying: '#46308A', fadedTitle: '#000000A3', fadedCredit: '#00000099',
   },
   darkArtwork: { liked: '#DDD6FF', muted: '#FFFFFFE0', quiet: '#FFFFFFC2', stroke: '#FFFFFF4D', sliderTrack: '#FFFFFF80', chip: '#FFFFFF47', fadedTitle: '#FFFFFFB8', fadedCredit: '#FFFFFFB0' },
   lightArtwork: { liked: '#3A2870', muted: '#000000D1', quiet: '#000000B3', stroke: '#00000038', sliderTrack: '#00000070', chip: '#00000033', fadedTitle: '#000000A8', fadedCredit: '#000000A3' },
@@ -116,16 +121,18 @@ const solid = { dark: { floating: '#282333' }, light: { floating: '#F8F6FB' } } 
 
 const variants = new Map<string, Palettes>();
 
-/** The palettes for the settings in effect: `palettes`, with Increase Contrast's and Reduce Transparency's changes. */
-export function palettesFor(high: boolean, opaque: boolean): Palettes {
-  if (!high && !opaque) return palettes;
-  const key = `${high}:${opaque}`;
+/** The palettes for the settings in effect: `palettes`, with Increase Contrast's, Reduce Transparency's and the chosen accent's changes. */
+export function palettesFor(high: boolean, opaque: boolean, accent: AccentColor = 'purple'): Palettes {
+  if (!high && !opaque && accent === 'purple') return palettes;
+  const key = `${high}:${opaque}:${accent}`;
   let made = variants.get(key);
   if (!made) {
     const keys = Object.keys(palettes) as PaletteKey[];
+    const chosen = accentOverrides(accent, high);
     made = Object.fromEntries(keys.map(name => [name, {
       ...palettes[name],
       ...high ? contrast[name] : {},
+      ...chosen[name],
       ...opaque ? solid[name.startsWith('dark') ? 'dark' : 'light'] : {},
     }])) as Palettes;
     variants.set(key, made);
@@ -220,9 +227,15 @@ function usePaletteKey(): PaletteKey {
   return useContext(OnArtwork) ? `${appearance}Artwork` : appearance;
 }
 
-export function useColors(): Palette {
+/** The palettes in effect: Android's own, or the ones for the settings and the accent the iPhone has. */
+function usePalettes(): Palettes {
   const { contrast: high, reduceTransparency } = useAccessibilityLook();
-  return (useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency))[usePaletteKey()];
+  const accent = useAccentColor();
+  return useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency, accent);
+}
+
+export function useColors(): Palette {
+  return usePalettes()[usePaletteKey()];
 }
 
 /**
@@ -231,21 +244,18 @@ export function useColors(): Palette {
  * backdrops and artwork tiles where a liked heart takes the cover `liked` token.
  */
 export function useArtworkColors(): Palette {
-  const { contrast: high, reduceTransparency } = useAccessibilityLook();
   const appearance = useAppearance();
-  return (useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency))[`${appearance}Artwork`];
+  return usePalettes()[`${appearance}Artwork`];
 }
 
 export function createThemedStyles<T>(create: (colors: Palette) => T) {
   // Android's palettes change with the wallpaper and over a cover, and iOS's with Increase
-  // Contrast and Reduce Transparency; each palette key is created lazily on first use so
+  // Contrast, Reduce Transparency and the accent; each palette key is created lazily on first use so
   // module evaluation does not eagerly run 4× StyleSheet.create across unused screens/themes.
   const styled = new WeakMap<Palettes, Partial<Record<PaletteKey, T>>>();
   return function useStyles() {
-    const override = useContext(PaletteOverride);
-    const { contrast: high, reduceTransparency } = useAccessibilityLook();
     const key = usePaletteKey();
-    const from = override ?? palettesFor(high, reduceTransparency);
+    const from = usePalettes();
     let made = styled.get(from);
     if (!made) {
       made = {};
