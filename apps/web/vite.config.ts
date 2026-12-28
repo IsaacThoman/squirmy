@@ -184,7 +184,7 @@ export default defineConfig({
             {
               name: 'boot',
               includeDependenciesRecursively: false,
-              test: /apps[\\/]web[\\/]src[\\/]lib[\\/](?:appearance|density|desktop|color-themes|color)\.ts$/,
+              test: /packages[\\/]client-core[\\/](?:dist|src)[\\/](?:backgrounds|srgb)\.(?:js|ts)$|apps[\\/]web[\\/]src[\\/]lib[\\/](?:appearance|density|desktop|color-themes|color)\.ts$/,
             },
             // zod-config.ts goes with the schemas: in a chunk of its own, the app's, it would run after them.
             {

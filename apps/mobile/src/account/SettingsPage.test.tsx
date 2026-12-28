@@ -92,6 +92,7 @@ vi.mock('@expo/ui/swift-ui', () => {
           onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
       );
     },
+    ColorPicker: Pass, Picker: Pass,
     Divider: () => <hr />,
     ContentUnavailableView: ({ title, description, actions }: Props) => <div>{title as string}{description as string}{actions as ReactNode}</div>,
     HStack: ({ children }: Props) => <div data-stack="horizontal">{children}</div>,
@@ -122,7 +123,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     accessibilityAddTraits: (traits: string[]) => ({ selected: traits.includes('isSelected') }), accessibilityElement: mod, accessibilityLabel: (label: string) => ({ label }), accessibilityValue: mod, keyboardType: mod, lineLimit: mod,
     autocorrectionDisabled: mod, buttonStyle: mod, disabled: mod, font: mod, foregroundStyle: mod, frame: mod,
     listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, onSubmit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
-    background: mod, shapes: { circle: mod }, multilineTextAlignment: (alignment: string) => ({ alignment }),
+    pickerStyle: mod, tag: mod, background: mod, shapes: { circle: mod }, multilineTextAlignment: (alignment: string) => ({ alignment }),
   };
 });
 vi.mock('../../modules/audio-engine', () => ({
@@ -146,8 +147,8 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('../backdropStyle', () => ({
-  backdropBlurLabel: 'Blur', backdropStyleAvailable: () => harness.backdropStyleAvailable, backdropStyleNote: () => '',
-  backdropVibrantLabel: 'Vibrant', setBackdropStyle: vi.fn(), useBackdropStyle: () => ({ blur: false, vibrant: false }),
+  backdropStyleAvailable: () => harness.backdropStyleAvailable, backdropStyleNote: () => '',
+  setBackdropStyle: vi.fn(), useBackdropStyle: () => ({ artwork: 'solid', vibrant: false }),
 }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => ({ role: 'member', canAcquire: false }) }));
 vi.mock('../downloads/DownloadsPage', () => ({ DownloadsPage: () => <div>DownloadsPage</div> }));
@@ -207,7 +208,7 @@ vi.mock('../surfaces/mediaSuggestions', () => ({
 vi.mock('../tabBarMinimize', () => ({
   setTabBarMinimizes: vi.fn(), tabBarMinimizeAvailable: () => harness.tabBarMinimizeAvailable, tabBarMinimizeLabel: 'Minimize Tab Bar', tabBarMinimizeNote: '', useTabBarMinimizes: () => false,
 }));
-vi.mock('../theme', () => ({ useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }) }));
+vi.mock('../theme', () => ({ useAppearance: () => 'dark', useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }) }));
 vi.mock('../watch/WatchSection', () => ({ WatchSection: () => <div>WatchSection</div> }));
 vi.mock('../watch/store', () => ({ useWatchSnapshot: () => harness.watchPaired ? { paired: true } : null }));
 vi.mock('./AccountProvider', () => ({
@@ -713,7 +714,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     library.unmount();
 
     const iface = wrap(<InterfaceSettingsPage />);
-    expect(screen.getByText('Blur')).toBeTruthy();
+    expect(screen.getByText('Blurred')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Output Button')).toBeTruthy();
     expect((screen.getByLabelText('Tap') as HTMLSelectElement).value).toBe('devices');
@@ -778,7 +779,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     library.unmount();
 
     const iface = wrap(<InterfaceSettingsPage />);
-    expect(screen.getByText('Blur')).toBeTruthy();
+    expect(screen.getByText('Blurred')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Output Button')).toBeTruthy();
     expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();

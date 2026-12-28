@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { memo, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
-import { backdropColor } from '@squirmy/client-core';
+import { backdropColor, backgroundFill } from '@squirmy/client-core';
 import { backdropImage, contrastBackdropColor, pageBackdrop } from './backdrop';
 import { backdropStyleAvailable, useBackdropStyle } from './backdropStyle';
 import { fallbackTint } from './data/color';
@@ -13,11 +13,6 @@ import { useAccessibilityLook, useAppearance } from './theme';
 /** The cover's colours fade from one cover's to the next's over this long, as Now Playing moves on. */
 const fadeMs = 600;
 
-/**
- * iOS pages show the cover's blurred colours (`backdropImage`), or with Background Blur off take
- * one hue from it, held per appearance (`pageBackdrop`); Vibrant draws the blurred colours
- * brighter (`backdropStyle.ts`). Android's artwork viewer keeps the blurred colours.
- */
 const followsStyle = backdropStyleAvailable();
 
 /**
@@ -32,22 +27,23 @@ export function useBackdrop(artwork: Artwork | null | undefined, dark = false) {
   // Increase Contrast holds the backdrop further from its text (`contrastHold`).
   const { contrast, reduceTransparency } = useAccessibilityLook();
   const style = useBackdropStyle();
-  const oneHue = followsStyle && !style.blur;
-  const vibrant = followsStyle && style.blur && style.vibrant;
-  const preview = useArtworkPreview(artwork);
+  const mode = followsStyle ? style.artwork : 'blurred';
+  const pick = style.backgrounds?.[appearance];
+  const vibrant = followsStyle && mode === 'blurred' && style.vibrant;
+  const preview = useArtworkPreview(mode === 'off' ? null : artwork);
   const tint = preview?.color ?? fallbackTint;
   const thumbhash = preview?.thumbhash;
   return useMemo(() => {
-    if (oneHue) {
-      const page = pageBackdrop({ color: tint, thumbhash }, appearance, contrast);
-      if (reduceTransparency) return { color: page.color, uri: null, top: page.color };
-      return { color: page.color, uri: page.uri || null, top: page.top };
+    if (mode !== 'blurred') {
+      const color = mode === 'solid' ? pageBackdrop({ color: tint, thumbhash }, appearance, contrast)
+        : pick ? backgroundFill(pick, appearance) : appearance === 'dark' ? '#000000' : '#FFFFFF';
+      return { color, uri: null, top: color, hold: false };
     }
     const flat = backdropColor(tint, appearance, { vibrant });
     const color = contrast ? contrastBackdropColor(flat, appearance) : flat;
     const image = thumbhash && !reduceTransparency ? backdropImage(thumbhash, appearance, contrast, vibrant) : null;
-    return { color, uri: image?.uri ?? null, top: image?.top ?? color };
-  }, [appearance, contrast, oneHue, reduceTransparency, thumbhash, tint, vibrant]);
+    return { color, uri: image?.uri ?? null, top: image?.top ?? color, hold: !reduceTransparency };
+  }, [appearance, contrast, mode, pick, reduceTransparency, thumbhash, tint, vibrant]);
 }
 
 /**
@@ -56,15 +52,14 @@ export function useBackdrop(artwork: Artwork | null | undefined, dark = false) {
  * it shows at once; the image fades in over it a moment later, at once under Reduce Motion.
  */
 export const ArtworkBackdrop = memo(function ArtworkBackdrop({ artwork, dark = false }: { artwork: Artwork | null | undefined; dark?: boolean }) {
-  const { color, uri } = useBackdrop(artwork, dark);
-  const { reduceTransparency } = useAccessibilityLook();
+  const { color, uri, hold } = useBackdrop(artwork, dark);
   const reduceMotion = useReducedMotion();
   // Hold the previous cover's image while a track's preview is still being generated,
   // avoiding a hard snap to the flat fallback colour between tracks.
   const heldUri = useRef<string | null>(null);
   if (uri) heldUri.current = uri;
-  else if (!artwork || reduceTransparency) heldUri.current = null;
-  const shownUri = uri ?? (artwork && !reduceTransparency ? heldUri.current : null);
+  else if (!artwork || !hold) heldUri.current = null;
+  const shownUri = uri ?? (artwork && hold ? heldUri.current : null);
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color }]}>
     {shownUri && <Image source={{ uri: shownUri }} contentFit="cover" transition={reduceMotion ? 0 : fadeMs} style={StyleSheet.absoluteFill}
       accessible={false} />}

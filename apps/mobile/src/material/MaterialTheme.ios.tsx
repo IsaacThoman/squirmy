@@ -1,16 +1,23 @@
 import type { Artwork } from '@squirmy/contracts';
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
+import { backdropStyleAvailable, useBackdropStyle } from '../backdropStyle';
+import { backgroundPalettes, palettesFor, PaletteOverride, useAccessibilityLook } from '../theme';
 import type { M3Colors } from './scheme';
 
 /**
  * iOS and tvOS keep their own palettes (`theme.ts`): the Material scheme is Android's. The
- * provider and `ContentScheme` stand in so shared code (the root layout) renders them on every
- * platform; the hooks are for Android files only.
+ * shared root provider applies any iPhone or iPad background picks to the native palettes.
+ * The Material hooks below are for Android files only.
  */
 export type SchemeSource = 'wallpaper' | 'brand' | 'artwork';
 
 export function MaterialThemeProvider({ children }: { children: ReactNode }) {
-  return children;
+  const { backgrounds } = useBackdropStyle();
+  const { contrast, reduceTransparency } = useAccessibilityLook();
+  const override = useMemo(() => backgrounds && backdropStyleAvailable()
+    ? backgroundPalettes(palettesFor(contrast, reduceTransparency), backgrounds) : null,
+  [backgrounds, contrast, reduceTransparency]);
+  return <PaletteOverride value={override}>{children}</PaletteOverride>;
 }
 
 export function ContentScheme({ children }: { artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined; children: ReactNode }) {

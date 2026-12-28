@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { APPEARANCE_STORAGE_KEY, resolvedAppearance, setAppearanceMode, setColorTheme, startAppearance, useAppearance } from './appearance'
+import { APPEARANCE_STORAGE_KEY, resolvedAppearance, setAppearanceMode, setArtworkBackground, setBackgroundColor, setColorTheme, setVibrant, startAppearance, useAppearance } from './appearance'
 import { colorThemeStylesheet, findColorTheme } from './color-themes'
 
 const DARK_QUERY = '(prefers-color-scheme: dark)'
@@ -186,6 +186,33 @@ describe('setColorTheme', () => {
     setColorTheme('neon')
     expect(shown().stylesheet).toBeNull()
     expect(saved()).toEqual({ mode: 'light', theme: 'pulpo', css: '' })
+  })
+})
+
+describe('background preferences', () => {
+  it('keeps both colors across themes and reloads, and resets one appearance at a time', () => {
+    start()
+    setBackgroundColor('dark', '#101B33')
+    setBackgroundColor('light', '#fff0e9')
+    setColorTheme('forest')
+    setVibrant(true)
+    setArtworkBackground('off')
+    const before = shown()
+    expect(before.stylesheet).toContain('--background:#101b33;')
+    expect(before.stylesheet).toContain('--background:#fff0e9;')
+    clearPage()
+    start()
+    expect(shown()).toEqual(before)
+    setBackgroundColor('dark')
+    expect(saved()).toMatchObject({ theme: 'forest', artwork: 'off', vibrant: true, backgrounds: { light: '#fff0e9' } })
+    expect(shown().stylesheet).not.toContain('#101b33')
+    setBackgroundColor('light')
+    expect(shown().stylesheet).toBe(stylesheetOf('forest'))
+  })
+
+  it('ignores invalid stored colors and unknown artwork choices', () => {
+    start({ backgrounds: { light: 'red;}', dark: '#123' }, artwork: 'unknown', vibrant: 'true' })
+    expect(saved()).toEqual({ mode: 'system', theme: 'pulpo', css: '' })
   })
 })
 

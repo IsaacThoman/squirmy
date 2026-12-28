@@ -1,6 +1,7 @@
 import { registerExternalArtwork } from '@squirmy/client-core'
 import { act, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setArtworkBackground } from '@/lib/appearance'
 import { AmbientArtwork } from '@/components/player/AmbientArtwork'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
 import { ArtistHeader } from '@/components/views/ArtistView'
@@ -60,6 +61,31 @@ afterEach(() => {
 })
 
 describe('external artwork without a ThumbHash', () => {
+  it('samples just one color in Solid and removes the page and player layers in Off', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    release = registerExternalArtwork('', { artwork: () => 'https://music.test/cover' })
+    setArtworkBackground('solid')
+    try {
+      const view = render(<>
+        <ArtworkBackdrop artwork={artwork} appearance="dark" />
+        <AmbientArtwork artwork={{ ...artwork, color: '#6688ff' }} appearance="dark" playing />
+      </>)
+      expect(requests).toHaveLength(1)
+      const layer = view.container.querySelector<HTMLElement>('.backdrop-layer')!
+      const fallback = layer.style.backgroundColor
+      act(() => requests[0]!.image.onload!())
+      expect(layer.style.backgroundColor).not.toBe(fallback)
+      expect(view.container.querySelectorAll('.backdrop-layer')).toHaveLength(2)
+      expect(view.container.querySelector('canvas')).toBeNull()
+      act(() => setArtworkBackground('off'))
+      expect(view.container.querySelector('.backdrop')).toBeNull()
+      expect(requests).toHaveLength(1)
+      view.unmount()
+    } finally {
+      act(() => setArtworkBackground('blurred'))
+    }
+  })
+
   it.each([
     'https://music.test/rest/getCoverArt.view?apiKey=fixture&id=record&size=',
     'https://music.test/Items/record/Images/Primary?tag=cover&maxWidth=',

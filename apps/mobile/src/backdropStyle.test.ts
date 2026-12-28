@@ -23,23 +23,33 @@ describe('the backdrop style', () => {
 
   it('blurs and is not vibrant until it is changed, and is kept for this device', async () => {
     const { useBackdropStyle } = await import('./backdropStyle');
-    expect(useBackdropStyle()).toEqual({ blur: true, vibrant: false });
+    expect(useBackdropStyle()).toEqual({ artwork: 'blurred', vibrant: false });
     expect(accounts).toEqual(['device']);
   });
 
   it('saves each change and tells its listeners', async () => {
     const { setBackdropStyle, useBackdropStyle } = await import('./backdropStyle');
     setBackdropStyle({ vibrant: true });
-    expect(useBackdropStyle()).toEqual({ blur: true, vibrant: true });
-    setBackdropStyle({ blur: false });
-    expect(useBackdropStyle()).toEqual({ blur: false, vibrant: true });
-    expect(stored.get('backdropStyle')).toEqual({ blur: false, vibrant: true });
+    expect(useBackdropStyle()).toEqual({ artwork: 'blurred', vibrant: true });
+    setBackdropStyle({ artwork: 'solid' });
+    expect(useBackdropStyle()).toEqual({ artwork: 'solid', vibrant: true });
+    expect(stored.get('backdropStyle')).toEqual({ artwork: 'solid', vibrant: true });
   });
 
-  it('reads what was stored, filling in what was not', async () => {
+  it('migrates the old disabled blur switch to Solid', async () => {
     stored.set('backdropStyle', { blur: false });
     const { useBackdropStyle } = await import('./backdropStyle');
-    expect(useBackdropStyle()).toEqual({ blur: false, vibrant: false });
+    expect(useBackdropStyle()).toEqual({ artwork: 'solid', vibrant: false });
+  });
+
+  it('restores Off and the two independent color picks, dropping invalid values', async () => {
+    stored.set('backdropStyle', { artwork: 'off', vibrant: true, backgrounds: { light: 'unknown', dark: '#101B33' } });
+    const { setBackdropStyle, useBackdropStyle } = await import('./backdropStyle');
+    expect(useBackdropStyle()).toEqual({ artwork: 'off', vibrant: true, backgrounds: { dark: '#101b33' } });
+    setBackdropStyle({ backgrounds: { ...useBackdropStyle().backgrounds, light: '#ffffff' } });
+    vi.resetModules();
+    const reloaded = await import('./backdropStyle');
+    expect(reloaded.useBackdropStyle().backgrounds).toEqual({ dark: '#101b33', light: '#ffffff' });
   });
 
   it('is a setting on iPhone and iPad only', async () => {
@@ -54,10 +64,10 @@ describe('the backdrop style', () => {
 
   it('says in its footer what blurring does, and which pages it colours', async () => {
     const { backdropStyleNote } = await import('./backdropStyle');
-    expect(backdropStyleNote(true)).toContain('blurred');
-    expect(backdropStyleNote(false)).toContain('one colour');
-    for (const blur of [true, false]) {
-      expect(backdropStyleNote(blur)).toMatch(/^Now Playing and album, artist, playlist and mix pages /);
+    expect(backdropStyleNote('blurred')).toContain('blurred');
+    expect(backdropStyleNote('solid')).toContain('one color');
+    for (const mode of ['blurred', 'solid', 'off'] as const) {
+      expect(backdropStyleNote(mode)).toMatch(/^Now Playing and album, artist, playlist and mix pages /);
     }
   });
 });

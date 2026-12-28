@@ -12,7 +12,7 @@ const state = {
   contrast: false,
   reduceTransparency: false,
   reduceMotion: false,
-  style: { blur: true, vibrant: false },
+  style: { artwork: 'blurred', vibrant: false } as import('./backdropStyle').BackdropStyle,
 };
 
 vi.mock('react-native', () => ({
@@ -42,7 +42,7 @@ function draw(dark?: boolean) {
 
 describe('ArtworkBackdrop', () => {
   beforeEach(() => {
-    Object.assign(state, { appearance: 'light', contrast: false, reduceTransparency: false, reduceMotion: false, style: { blur: true, vibrant: false } });
+    Object.assign(state, { appearance: 'light', contrast: false, reduceTransparency: false, reduceMotion: false, style: { artwork: 'blurred', vibrant: false } });
   });
 
   it('draws the system appearance by default, and Dark with `dark` in Light Mode too, as Now Playing', () => {
@@ -50,22 +50,22 @@ describe('ArtworkBackdrop', () => {
     expect(draw(true)).toMatchObject({ color: backdropColor(artwork.color, 'dark'), uri: backdropImage(artwork.thumbhash, 'dark')!.uri });
   });
 
-  it('follows Background Blur and Vibrant with `dark` as album pages do', () => {
-    state.style = { blur: true, vibrant: true };
+  it('follows Solid and Vibrant with `dark` as album pages do', () => {
+    state.style = { artwork: 'blurred', vibrant: true };
     expect(draw(true)).toMatchObject({
       color: backdropColor(artwork.color, 'dark', { vibrant: true }),
       uri: backdropImage(artwork.thumbhash, 'dark', false, true)!.uri,
     });
-    state.style = { blur: false, vibrant: true };
+    state.style = { artwork: 'solid', vibrant: true };
     const page = pageBackdrop(artwork, 'dark');
-    expect(draw(true)).toMatchObject({ color: page.color, uri: page.uri });
+    expect(draw(true)).toMatchObject({ color: page, uri: null });
   });
 
   it('keeps the flat colour alone under Reduce Transparency', () => {
     state.reduceTransparency = true;
     expect(draw(true)).toEqual({ color: backdropColor(artwork.color, 'dark'), uri: null, transition: undefined });
-    state.style = { blur: false, vibrant: false };
-    expect(draw(true)).toEqual({ color: pageBackdrop(artwork, 'dark').color, uri: null, transition: undefined });
+    state.style = { artwork: 'solid', vibrant: false };
+    expect(draw(true)).toEqual({ color: pageBackdrop(artwork, 'dark'), uri: null, transition: undefined });
   });
 
   afterEach(cleanup);
@@ -74,6 +74,16 @@ describe('ArtworkBackdrop', () => {
     expect(draw(true).transition).toBe('600');
     state.reduceMotion = true;
     expect(draw(true).transition).toBe('0');
+  });
+
+  it('clears the previous image when switched off, including on the dark player stage', () => {
+    const view = render(<ArtworkBackdrop artwork={artwork} dark />);
+    expect(view.container.querySelector('img')).toBeTruthy();
+    state.style = { artwork: 'off', vibrant: true, backgrounds: { dark: '#101b33', light: '#fff0e9' } };
+    view.rerender(<ArtworkBackdrop artwork={{ ...artwork }} dark />);
+    expect(view.container.querySelector('img')).toBeNull();
+    expect(view.container.querySelector('div')!.dataset.color).toBe('#101b33');
+    expect(draw()).toMatchObject({ color: '#fff0e9', uri: null });
   });
 
   it('drops a previously held backdrop image when Reduce Transparency turns on', () => {

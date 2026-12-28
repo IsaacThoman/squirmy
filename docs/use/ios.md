@@ -35,7 +35,13 @@ Key iOS gestures and device-local controls:
 - When the queue is empty, tap **Not Playing** in the expanded player or **Search Music** in Lyrics to start a search.
 - **Lyrics and Queue**: tap timed lyrics to jump and use the translate button for translations or romanizations. Swipe right on a song, including in a **Similar Songs** mix, for **Add to queue** (**Move to end** in **Next in queue**) and left for **Play next** or **Remove**. Drag queue handles to reorder across sections (**Undo** restores removals/clears). Tap a playing song in another list to restart it, or pick **Continue from here**.
 - To **go back** from a mix, swipe right on its header or pull down at the top of the list. Tap album, playlist, or artist artwork to view and pinch-zoom.
-- **Volume and local settings**: the volume slider adjusts iOS system volume directly (remote volume changes adjust your phone too). **Equalizer** (presets plus 10-band **Custom Equalizer** with **Automatic Preamp**), **Crossfade** (2–12 s), **Smart Transitions**, and **Settings → Appearance** (**Background Blur**, **Vibrant**) are stored per device. Reorder editable playlists via **⋯ → Reorder Songs** (use the web app for collaborators, folders, and covers), manage uploads in **Account → Your Uploads**, and open **Playback Device** for **Listen Together** or **Play Separately on This iPhone**.
+- **Volume and local settings**: the volume slider adjusts iOS system volume directly (remote volume changes adjust your phone too). **Equalizer** (presets plus 10-band **Custom Equalizer** with **Automatic Preamp**), **Crossfade** (2–12 s), **Smart Transitions**, and the background choices in **Settings → Interface** are stored per device. Reorder editable playlists via **⋯ → Reorder Songs** (use the web app for collaborators, folders, and covers), manage uploads in **Account → Your Uploads**, and open **Playback Device** for **Listen Together** or **Play Separately on This iPhone**.
+
+## Backgrounds
+
+Open **Settings → Interface → Background Color**. Tap a swatch or choose **Custom Color**. Squirmy remembers a separate color for Light and Dark Mode on this device and adjusts brightness to keep text readable. **Reset Background Color** restores the current mode’s default.
+
+Under **Artwork Backgrounds**, choose **Blurred** for the usual cover colors, **Solid** for one color from the artwork, or **Off** to keep your app background on music pages and in Now Playing. **Vibrant** brightens blurred artwork in Dark Mode. Now Playing always uses the dark color, even in Light Mode. Visualizers still work with any of these choices.
 
 ## Joining Listen Together
 

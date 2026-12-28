@@ -1,6 +1,6 @@
 import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
-import { artworkText } from '@squirmy/client-core';
+import { artworkText, backgroundFill, type BackgroundColors } from '@squirmy/client-core';
 import { fadedArtOpacity, fadedText } from './faded';
 
 /** The iPhone and iPad app, not the TV's: only it follows the accent rule and Increase Contrast below. */
@@ -69,7 +69,7 @@ const base = {
   },
 } as const;
 
-export type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
+export type Palette = { sheetRow?: string } & { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
 
 /**
  * Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's
@@ -133,6 +133,29 @@ export function palettesFor(high: boolean, opaque: boolean): Palettes {
   return made;
 }
 
+/** Derive grouped list rows, sheets and floating surfaces from the same page color. */
+export function backgroundPalettes(source: Palettes, picks: BackgroundColors): Palettes {
+  const result = { ...source };
+  for (const mode of ['light', 'dark'] as const) {
+    const pick = picks[mode];
+    if (!pick) continue;
+    const background = backgroundFill(pick, mode);
+    const dark = mode === 'dark';
+    const lift = (amount: number) => '#' + [1, 3, 5].map(at => {
+      const c = parseInt(background.slice(at, at + 2), 16);
+      return Math.round(c + ((dark ? 255 : 0) - c) * amount).toString(16).padStart(2, '0');
+    }).join('');
+    const surface = lift(dark ? 0.09 : 0.04);
+    const sheet = lift(dark ? 0.05 : 0.03);
+    result[mode] = {
+      ...source[mode], background, surface, sheet, sheetRow: dark ? surface : background,
+      floating: surface + source[mode].floating.slice(7), draggedRow: surface,
+    };
+    result[`${mode}Artwork`] = { ...source[`${mode}Artwork`], background };
+  }
+  return result;
+}
+
 type Accessibility = { contrast: boolean; reduceTransparency: boolean };
 let accessibility: Accessibility = { contrast: false, reduceTransparency: false };
 const accessibilityListeners = new Set<() => void>();
@@ -183,7 +206,7 @@ export const useAccessibilityLook: () => Accessibility = phone
 
 /**
  * Android's Material palettes (`MaterialThemeProvider`, src/material): the wallpaper's scheme, or the
- * brand's, or a cover's, in the keys below. iOS never provides one and keeps the palettes above.
+ * brand's, or a cover's, in the keys below. iOS overrides only for custom backgrounds.
  */
 export const PaletteOverride = createContext<Palettes | null>(null);
 

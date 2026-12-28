@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { contrastRatio, flattenHex, lightness, mixHex, normalizeHex } from './color'
 import {
   COLOR_THEMES, colorThemeStylesheet, CONTROL_SURFACES, DEFAULT_COLOR_THEME_ID, findColorTheme, headerTints, NON_TEXT_CONTRAST, paletteVariables,
-  resolvePalette, THEME_APPEARANCES, THEME_ROLES, type ColorTheme, type ThemeColors, type ThemePalette, type ThemeRole,
+  resolvePalette, withBackground, THEME_APPEARANCES, THEME_ROLES, type ColorTheme, type ThemeColors, type ThemePalette, type ThemeRole,
 } from './color-themes'
 
 const indexCss = readFileSync(join(import.meta.dirname, '../index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
@@ -290,5 +290,20 @@ describe('contrast of the player, the queue and Settings', () => {
     // The section list is `bg-muted/30` on the dialog; the selected row is `bg-accent` on that.
     const panel = fill(palette, 'raisedSurface', 0.3, palette.surface)
     expect(contrastRatio(palette.action, flattenHex(palette.hover, panel))).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+  })
+})
+
+describe('custom page colors', () => {
+  it.each(COLOR_THEMES)('keeps text and controls readable in $name', theme => {
+    for (const mode of THEME_APPEARANCES) {
+      for (const pick of ['#000000', '#ffffff', '#ff00ff', '#00ff00', '#5555ff', '#101b33']) {
+        const palette = resolvePalette(withBackground(theme[mode], mode, pick))
+        for (const surface of [...CONTROL_SURFACES, 'hover', 'sidebarSelection'] as const) {
+          expect(contrastRatio(palette.mutedText, palette[surface])).toBeGreaterThanOrEqual(4.5)
+          expect(contrastRatio(palette.action, palette[surface])).toBeGreaterThanOrEqual(4.5)
+        }
+        expect(contrastRatio(palette.action, palette.actionText)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
   })
 })

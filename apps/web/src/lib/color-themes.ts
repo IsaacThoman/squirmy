@@ -1,3 +1,4 @@
+import { backgroundFill, type BackgroundColors } from '@squirmy/client-core'
 import { clampLightness, contrastRatio, flattenHex, lightness, mixHex, mostReadable, solidHex } from './color'
 
 /**
@@ -204,16 +205,28 @@ export function paletteVariables(palette: ThemePalette): Record<string, string> 
   }
 }
 
+/** Keep the theme's accent and ink, deriving the surfaces from the user's page color. */
+export function withBackground(colors: ThemeColors, mode: ThemeAppearance, pick?: string): ThemeColors {
+  if (!pick) return colors
+  const background = backgroundFill(pick, mode)
+  const { text } = colors
+  const palette = resolvePalette({ background, text, action: colors.action })
+  const surfaces = [background, palette.surface, palette.raisedSurface, palette.hover, palette.sidebar, palette.sidebarSelection]
+  const readable = (ink: string) => surfaces.every(color => contrastRatio(ink, color) >= 4.5)
+    ? ink : leastMix(ink, text, surfaces, 4.5)
+  return { background, text, action: readable(colors.action), mutedText: readable(palette.mutedText) }
+}
+
 function declarations(colors: ThemeColors): string {
   return Object.entries(paletteVariables(resolvePalette(colors))).map(([name, value]) => `${name}:${value};`).join('')
 }
 
 /**
- * The stylesheet that applies a theme: its colors for each appearance. The default theme yields
- * nothing, so `index.css` applies untouched.
+ * The stylesheet that applies a theme: its colors for each appearance. The default theme without any
+ * background picks yields nothing, so `index.css` applies untouched.
  */
-export function colorThemeStylesheet(theme: ColorTheme): string {
-  if (theme.id === DEFAULT_COLOR_THEME_ID) return ''
+export function colorThemeStylesheet(theme: ColorTheme, backgrounds?: BackgroundColors): string {
+  if (theme.id === DEFAULT_COLOR_THEME_ID && !backgrounds?.dark && !backgrounds?.light) return ''
   // :root plus a class outranks the `:root` and `.dark` blocks of index.css whatever the load order.
-  return `:root:not(.dark){${declarations(theme.light)}}:root.dark{${declarations(theme.dark)}}`
+  return `:root:not(.dark){${declarations(withBackground(theme.light, 'light', backgrounds?.light))}}:root.dark{${declarations(withBackground(theme.dark, 'dark', backgrounds?.dark))}}`
 }

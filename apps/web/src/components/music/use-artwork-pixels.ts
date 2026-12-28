@@ -53,25 +53,25 @@ export function useArtworkTint(artwork: Artwork | null) {
   return rgbToHex([r, g, b])
 }
 
-function backdrop(hash: Uint8Array, appearance: ThemeAppearance) {
+function backdrop(hash: Uint8Array, appearance: ThemeAppearance, vibrant = false) {
   const { w, h, rgba } = thumbHashToRGBA(hash)
   const pixels = new Uint8ClampedArray(rgba)
-  backdropPixels(pixels, appearance)
+  backdropPixels(pixels, appearance, { vibrant })
   return new ImageData(pixels, w, h)
 }
 
 /** A cover's blurred colors in the band where the artwork palette reads. Null until drawn. */
-export function useArtworkPixels(artwork: Artwork, artUrl: ArtUrlBuilder, appearance: ThemeAppearance): ImageData | null {
+export function useArtworkPixels(artwork: Artwork, artUrl: ArtUrlBuilder, appearance: ThemeAppearance, vibrant = false): ImageData | null {
   const hash = artwork.thumbhash
   const fromHash = useMemo(() => {
     if (!hash || typeof ImageData === 'undefined') return null
     try {
-      return backdrop(Uint8Array.from(atob(hash), char => char.charCodeAt(0)), appearance)
+      return backdrop(Uint8Array.from(atob(hash), char => char.charCodeAt(0)), appearance, vibrant)
     } catch {
       return null
     }
-  }, [hash, appearance])
+  }, [hash, appearance, vibrant])
   const sampled = useSampledHash(fromHash ? null : artwork, artUrl)
-  return useMemo(() => fromHash ?? (sampled && typeof ImageData !== 'undefined' ? backdrop(sampled, appearance) : null),
-    [fromHash, sampled, appearance])
+  return useMemo(() => fromHash ?? (sampled && typeof ImageData !== 'undefined' ? backdrop(sampled, appearance, vibrant) : null),
+    [fromHash, sampled, appearance, vibrant])
 }

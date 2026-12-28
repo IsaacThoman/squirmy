@@ -11,7 +11,7 @@ vi.mock('react-native', () => ({
   },
 }));
 
-const { palettesFor } = await import('./theme');
+const { backgroundPalettes, palettesFor } = await import('./theme');
 
 function luminance(hex: string) {
   const [r, g, b] = [1, 3, 5].map(at => {
@@ -78,6 +78,23 @@ describe('the iPhone palette', () => {
     expect(alpha(palettesFor(false, true).dark.floating)).toBe(255);
     expect(alpha(palettesFor(false, false).dark.floating)).toBeLessThan(255);
     expect(palettesFor(true, true)).toBe(palettesFor(true, true));
+  });
+
+  it('keeps custom surfaces readable, including a bright pick in dark mode and a dark pick in light mode', () => {
+    for (const high of [true, false]) {
+      const original = palettesFor(high, true);
+      const changed = backgroundPalettes(original, { dark: '#ffff00', light: '#000080' });
+      for (const mode of ['light', 'dark'] as const) {
+        const colors = changed[mode];
+        expect(colors.accent).toBe(original[mode].accent);
+        expect(alpha(colors.floating)).toBe(255);
+        for (const surface of [colors.background, colors.sheet, colors.surface]) {
+          expect(contrast(colors.text, surface)).toBeGreaterThanOrEqual(7);
+          expect(contrast(colors.muted, surface)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(colors.accent, surface)).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
   });
 
   it('skips accessibility store subscriptions on Android and tvOS', async () => {

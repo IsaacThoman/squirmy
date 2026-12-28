@@ -1,22 +1,25 @@
+import { readBackgrounds, type ArtworkBackground, type BackgroundColors } from '@squirmy/client-core';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 import { accountItem } from './data/accountStorage';
 
-/**
- * How an iOS page over a cover (Now Playing, an album's, an artist's, a playlist's, a mix's) is coloured.
- * `blur`: the cover's own colours, blurred past recognition (client-core's backdrop); off, one
- * hue from the cover (`pageBackdrop`). `vibrant`: the blurred colours as bright as Dark's band
- * allows rather than dimmed; it only applies with `blur`. Kept on this device only.
- */
-export type BackdropStyle = { blur: boolean; vibrant: boolean };
+/** Device-local. Older versions stored a blur switch, with one cover hue when off. */
+export type BackdropStyle = { artwork: ArtworkBackground; vibrant: boolean; backgrounds?: BackgroundColors };
 
-const defaults: BackdropStyle = { blur: true, vibrant: false };
-const item = accountItem<Partial<BackdropStyle>>('backdropStyle', 'device');
+const item = accountItem<Partial<BackdropStyle> & { blur?: boolean }>('backdropStyle', 'device');
 const listeners = new Set<() => void>();
 let style: BackdropStyle | null = null;
 
 function current(): BackdropStyle {
-  style ??= { ...defaults, ...item.read() };
+  if (!style) {
+    const saved = item.read();
+    const artwork = saved?.artwork ?? (saved?.blur === false ? 'solid' : 'blurred');
+    style = {
+      artwork: artwork === 'solid' || artwork === 'off' ? artwork : 'blurred',
+      vibrant: saved?.vibrant === true,
+      backgrounds: readBackgrounds(saved?.backgrounds),
+    };
+  }
   return style;
 }
 
@@ -40,12 +43,10 @@ export function backdropStyleAvailable(): boolean {
   return Platform.OS === 'ios' && !Platform.isTV;
 }
 
-/** Settings' rows and their footer. */
-export const backdropBlurLabel = 'Background Blur';
-export const backdropVibrantLabel = 'Vibrant';
-/** The footer under them, for whether pages are blurred. */
-export function backdropStyleNote(blur: boolean): string {
-  return blur
-    ? 'Now Playing and album, artist, playlist and mix pages show their artwork’s colours, blurred; Vibrant shows them brighter.'
-    : 'Now Playing and album, artist, playlist and mix pages take one colour from their artwork.';
+export function backdropStyleNote(artwork: ArtworkBackground): string {
+  const pages = 'Now Playing and album, artist, playlist and mix pages';
+  if (artwork === 'off') return `${pages} use your app background. Now Playing always uses the dark color.`;
+  return artwork === 'blurred'
+    ? `${pages} show blurred artwork. Vibrant makes it brighter in Dark Mode.`
+    : `${pages} use one color from the artwork.`;
 }

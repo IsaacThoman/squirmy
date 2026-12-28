@@ -241,7 +241,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   const snapshot = useSyncExternalStore(remote.subscribe, remote.getSnapshot)
   const player = useGuestPlayer(remote, snapshot)
   const { controls, state } = player
-  const { resolved } = useAppearance()
+  const { resolved, artwork: backgroundMode } = useAppearance()
   const wide = useMediaQuery('(min-width: 56rem) and (min-height: 33rem)')
   const location = useLocation()
   const navigate = useNavigate()
@@ -280,7 +280,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   }, [members, controls, actions, session.manual.length, remote, libraryVersion])
   const track = state.current?.track ?? null
   const art = track?.album?.artwork ?? null
-  const palette = useMemo(() => artworkVariables(resolved, backdropFlat(art, resolved)) as CSSProperties, [art, resolved])
+  const palette = useMemo(() => backgroundMode === 'off' ? undefined : artworkVariables(resolved, backdropFlat(art, resolved)) as CSSProperties, [art, resolved, backgroundMode])
   const nowPlaying = useNowPlayingStore(state)
   const failure = useSyncExternalStore(remote.libraryFailures.subscribe, remote.libraryFailures.latest)
   useShortcuts(controls, remote.clock, session.current, snapshot.volume)

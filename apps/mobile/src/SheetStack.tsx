@@ -97,17 +97,18 @@ export function SheetPage({ title, onClose, trailing, header, centered = false, 
   const appearance = useAppearance();
   const [confirm, setConfirm] = useState<SheetConfirm | null>(null);
   const close = onClose && <Button role="close" onPress={onClose} />;
-  const page = [navigationTitle(title), toolbarTitleDisplayMode('inline'), background(iosSheetColors.background[appearance]), tint(colors.accent)];
+  const fill = colors.sheetRow ? colors.sheet : iosSheetColors.background[appearance];
+  const page = [navigationTitle(title), toolbarTitleDisplayMode('inline'), background(fill), tint(colors.accent)];
   const content = centered
     ? <VStack modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity }), ...page]}>{children}</VStack>
     : <Form modifiers={[scrollDismissesKeyboard('interactively'), listSectionSpacing('compact'), scrollContentBackground('hidden'), ...page,
       ...reorders ? [environment('editMode', 'active')] : []]}>
-      <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
+      <Group modifiers={[listRowBackground(colors.sheetRow ?? iosSheetColors.row[appearance])]}>
         <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
       </Group>
     </Form>;
   return <Toolbar>
-    {header === undefined ? content : <VStack spacing={0} modifiers={[background(iosSheetColors.background[appearance])]}>
+    {header === undefined ? content : <VStack spacing={0} modifiers={[background(fill)]}>
       {header}
       {content}
     </VStack>}

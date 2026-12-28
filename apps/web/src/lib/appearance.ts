@@ -1,3 +1,4 @@
+import { readBackgrounds, type ArtworkBackground, type BackgroundColors } from '@squirmy/client-core'
 import { desktopBridge } from '@/lib/desktop'
 import { useSyncExternalStore } from 'react'
 import { colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, type ThemeAppearance } from './color-themes'
@@ -8,7 +9,7 @@ import { colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, type Them
  * value before the app loads, so a reload never flashes the wrong colors; keep the two in step.
  */
 export type AppearanceMode = 'light' | 'dark' | 'system'
-export type Appearance = { mode: AppearanceMode; theme: string }
+export type Appearance = { mode: AppearanceMode; theme: string; backgrounds?: BackgroundColors; artwork?: ArtworkBackground; vibrant?: boolean }
 
 export const APPEARANCE_STORAGE_KEY = 'squirmy.appearance'
 const STYLE_ELEMENT_ID = 'squirmy-color-theme'
@@ -18,7 +19,11 @@ const fallback: Appearance = { mode: 'system', theme: DEFAULT_COLOR_THEME_ID }
 function read(): Appearance {
   try {
     const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) ?? '{}') as Partial<Appearance>
+    const backgrounds = readBackgrounds(saved.backgrounds)
     return {
+      ...(backgrounds && { backgrounds }),
+      ...(saved.artwork === 'solid' || saved.artwork === 'off' ? { artwork: saved.artwork } : {}),
+      ...(saved.vibrant === true && { vibrant: true }),
       mode: MODES.includes(saved.mode as AppearanceMode) ? saved.mode as AppearanceMode : fallback.mode,
       theme: findColorTheme(saved.theme).id,
     }
@@ -63,7 +68,7 @@ function withoutTransitions(change: () => void) {
 function apply(appearance: Appearance) {
   const root = document.documentElement
   const dark = resolvedAppearance(appearance) === 'dark'
-  const stylesheet = colorThemeStylesheet(findColorTheme(appearance.theme))
+  const stylesheet = colorThemeStylesheet(findColorTheme(appearance.theme), appearance.backgrounds)
   const existing = document.getElementById(STYLE_ELEMENT_ID)
   if (root.classList.contains('dark') === dark && (existing?.textContent ?? '') === stylesheet) return syncThemeColor()
   withoutTransitions(() => {
@@ -82,7 +87,7 @@ function apply(appearance: Appearance) {
 
 /** The choice as it is kept: with its stylesheet, so public/appearance.js can apply it without this module. */
 function stored(appearance: Appearance): string {
-  return JSON.stringify({ ...appearance, css: colorThemeStylesheet(findColorTheme(appearance.theme)) })
+  return JSON.stringify({ ...appearance, css: colorThemeStylesheet(findColorTheme(appearance.theme), appearance.backgrounds) })
 }
 
 function save(appearance: Appearance) {
@@ -138,6 +143,18 @@ export function setColorTheme(theme: string) {
   set({ ...current, theme: findColorTheme(theme).id })
 }
 
+export function setBackgroundColor(mode: ThemeAppearance, color?: string) {
+  set({ ...current, backgrounds: readBackgrounds({ ...current.backgrounds, [mode]: color }) })
+}
+
+export function setArtworkBackground(artwork: ArtworkBackground) {
+  set({ ...current, artwork: artwork === 'blurred' ? undefined : artwork })
+}
+
+export function setVibrant(vibrant: boolean) {
+  set({ ...current, vibrant: vibrant || undefined })
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -149,9 +166,13 @@ function subscribeToSystem(listener: () => void) {
   return () => query.removeEventListener('change', listener)
 }
 
+export function useAppearancePreferences(): Appearance {
+  return useSyncExternalStore(subscribe, () => current)
+}
+
 /** The appearance setting, and which of light and dark it comes to right now. */
 export function useAppearance(): Appearance & { resolved: ThemeAppearance } {
-  const appearance = useSyncExternalStore(subscribe, () => current)
+  const appearance = useAppearancePreferences()
   const systemIsDark = useSyncExternalStore(subscribeToSystem, systemDark)
   return { ...appearance, resolved: resolvedAppearance(appearance, systemIsDark) }
 }

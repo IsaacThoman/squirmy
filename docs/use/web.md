@@ -88,6 +88,12 @@ Open **Devices → Listen together → Start listening together** to invite othe
 
 **Settings** also holds browser-local **Appearance** options, [scrobbling](../server/integrations.md) and **Share listening activity** (for the sidebar's **Listening now**), [Share links](./sharing.md), [Subsonic app passwords](../server/subsonic.md), [webhooks and API tokens](../server/integrations.md), and the **Admin panel**.
 
+### Backgrounds
+
+In **Settings → Appearance**, pick a **Background color** swatch or open the color picker. This changes the page, sidebar and dialogs while keeping your color theme’s accent. Squirmy adjusts brightness for readability. Light and dark modes have separate choices. **Reset** restores the current mode’s theme background.
+
+Use **Artwork backgrounds** to choose what appears behind collection pages and Now Playing. **Blurred** uses the cover’s colors and offers **Vibrant** to brighten dark mode. **Solid** uses one color from the cover. Choose **Off** to keep your app background as you browse and play music. Visualizers still work in all three modes.
+
 ## Importing and exporting listening history
 
 Open **Settings → Listening history**, choose a source under **Import history**, upload a file up to 128 MB, and click **Import**:

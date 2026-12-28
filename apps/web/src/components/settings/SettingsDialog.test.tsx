@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, shareLinks, userSettings, users } from '@/fixtures/server'
-import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/appearance'
+import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setArtworkBackground, setColorTheme, setVibrant } from '@/lib/appearance'
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, readOutputKey, reloadAudioSettings, type AudioSettings } from '@/player/audio-settings'
@@ -97,6 +97,8 @@ const sections = () => within(within(settings()).getByRole('navigation', { name:
 const panelTitles = () => within(settings()).getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)
 
 afterEach(() => {
+  setArtworkBackground('blurred')
+  setVibrant(false)
   setAppearanceMode('system')
   setColorTheme('pulpo')
   localStorage.clear()
@@ -468,6 +470,22 @@ describe('SettingsDialog', () => {
       expect(within(screen.getByRole('group', { name: 'Color theme' })).getAllByRole('button').map(button => button.textContent)).toEqual(['Pulpo', 'Squirmy', 'Ocean', 'Forest', 'Ember'])
       expect(theme('Pulpo')).toHaveAttribute('aria-pressed', 'true')
       expect(theme('Ocean')).toHaveAttribute('aria-pressed', 'false')
+    })
+
+    it('keeps Vibrant for Blurred and resets only the current background color', async () => {
+      renderSettings({ section: 'appearance' })
+      const button = (name: string) => screen.getByRole('button', { name })
+      await userEvent.click(mode('Dark'))
+      await userEvent.click(button('Midnight'))
+      expect(themeStyle()).toHaveTextContent('--background:#101b33;')
+      await userEvent.click(screen.getByRole('switch', { name: 'Vibrant' }))
+      await userEvent.click(button('Off'))
+      expect(screen.queryByRole('switch', { name: 'Vibrant' })).toBeNull()
+      await userEvent.click(button('Reset'))
+      expect(themeStyle()).toBeNull()
+      expect(button('Off')).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.click(button('Blurred'))
+      expect(screen.getByRole('switch', { name: 'Vibrant' })).toHaveAttribute('aria-checked', 'true')
     })
 
     it('switches between dark and light', async () => {

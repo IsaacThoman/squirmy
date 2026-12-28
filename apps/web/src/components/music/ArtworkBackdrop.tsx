@@ -1,11 +1,12 @@
 import type { Artwork } from '@squirmy/contracts'
 import { useEffect } from 'react'
+import { useAppearancePreferences } from '@/lib/appearance'
 import { useArtUrl } from '@/lib/artwork'
 import { BACKDROP_FADE_MS, backdropFlat } from '@/lib/backdrop'
 import type { ThemeAppearance } from '@/lib/color-themes'
 import { cn } from '@/lib/utils'
 import { ArtworkCanvas } from './ArtworkCanvas'
-import { useArtworkPixels } from './use-artwork-pixels'
+import { useArtworkPixels, useArtworkTint } from './use-artwork-pixels'
 import { useCrossfade } from './use-crossfade'
 import './backdrop.css'
 
@@ -23,9 +24,16 @@ type ArtworkBackdropProps = {
   className?: string
 }
 
+/** External servers may supply only an image. Sample it once for its average color. */
+function SolidLayer({ artwork, appearance, fading }: { artwork: Artwork; appearance: ThemeAppearance; fading: boolean }) {
+  const color = useArtworkTint(artwork)
+  return <div className={cn('backdrop-layer', fading && 'backdrop-fade')} style={{ backgroundColor: backdropFlat({ ...artwork, color: color ?? null }, appearance) }} />
+}
+
 /** One cover's backdrop: its flat color at once, then its picture over it once drawn. It fades in over the one before (`fading`). */
 function Layer({ artwork, appearance, turning, fading }: { artwork: Artwork; appearance: ThemeAppearance; turning: boolean; fading: boolean }) {
-  const pixels = useArtworkPixels(artwork, useArtUrl(), appearance)
+  const { vibrant } = useAppearancePreferences()
+  const pixels = useArtworkPixels(artwork, useArtUrl(), appearance, vibrant)
   return (
     <div className={cn('backdrop-layer', fading && 'backdrop-fade')} style={{ backgroundColor: backdropFlat(artwork, appearance) }}>
       {pixels && (turning
@@ -49,11 +57,14 @@ function Layer({ artwork, appearance, turning, fading }: { artwork: Artwork; app
  * colors fade in over the last ones (`BACKDROP_FADE_MS`), and at once under reduced motion.
  */
 export function ArtworkBackdrop({ artwork, appearance, turning, empty = 'page', className }: ArtworkBackdropProps) {
+  const { artwork: mode } = useAppearancePreferences()
+  const Background = mode === 'solid' ? SolidLayer : Layer
   const { layers, fading, shown } = useCrossfade(artwork, BACKDROP_FADE_MS)
   // A cover's flat color is there at once, so its fade starts now.
   const id = artwork?.id ?? null
   useEffect(() => { shown(id) }, [id, shown])
-  const turns = turning !== undefined
+  if (mode === 'off') return null
+  const turns = mode !== 'solid' && turning !== undefined
   return (
     <div
       aria-hidden
@@ -65,7 +76,7 @@ export function ArtworkBackdrop({ artwork, appearance, turning, empty = 'page', 
       {layers.map((layer, index) => {
         const top = fading && index === layers.length - 1
         return layer
-          ? <Layer key={layer.id} artwork={layer} appearance={appearance} turning={turns} fading={top} />
+          ? <Background key={layer.id} artwork={layer} appearance={appearance} turning={turns} fading={top} />
           : <div key="none" className={cn('backdrop-layer', top && 'backdrop-fade', empty === 'page' && 'bg-background')} style={empty === 'flat' ? { backgroundColor: backdropFlat(null, appearance) } : undefined} />
       })}
     </div>

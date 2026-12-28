@@ -1,8 +1,10 @@
-import { Check, Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react'
+import { artworkBackgrounds, backgroundFill, backgroundSwatches } from '@squirmy/client-core'
+import { Check, Pipette, Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react'
 import { useId } from 'react'
 import { Row } from '@/components/ui/section'
-import { setAppearanceMode, setColorTheme, useAppearance, type AppearanceMode } from '@/lib/appearance'
-import { COLOR_THEMES, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
+import { Switch } from '@/components/ui/switch'
+import { setAppearanceMode, setArtworkBackground, setBackgroundColor, setColorTheme, setVibrant, useAppearance, type AppearanceMode } from '@/lib/appearance'
+import { COLOR_THEMES, findColorTheme, withBackground, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
 import { setDensity, useDensitySetting, type Density } from '@/lib/density'
 import { localStorageLocation } from '@/lib/device'
 import { cn } from '@/lib/utils'
@@ -28,6 +30,10 @@ const segment = (selected: boolean) => cn(
 /** Light, dark or the system's choice, the display density and the color theme. All are kept in this browser. */
 export function AppearanceSettings() {
   const appearance = useAppearance()
+  const mode = appearance.resolved
+  const background = appearance.backgrounds?.[mode]
+  const artwork = appearance.artwork ?? 'blurred'
+  const vibrantId = useId()
   const modeLabel = useId()
   const themeLabel = useId()
   const densityLabel = useId()
@@ -58,6 +64,38 @@ export function AppearanceSettings() {
           ))}
         </div>
       </Row>
+      <Row label="Background color" description={<>For {mode} mode. Brightness adjusts for readability.</>}>
+        <div role="group" aria-label="Background color" className="flex flex-wrap items-center gap-1 pointer-coarse:gap-0">
+          {backgroundSwatches.map(swatch => (
+            <button key={swatch.name} type="button" aria-label={swatch.name} title={swatch.name}
+              aria-pressed={background === swatch[mode]} onClick={() => setBackgroundColor(mode, swatch[mode])}
+              className="grid size-8 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-11">
+              <span className="grid size-7 place-items-center rounded-full border border-foreground/30" style={{ backgroundColor: backgroundFill(swatch[mode], mode) }}>
+                {background === swatch[mode] && <Check className="size-4" aria-hidden />}
+              </span>
+            </button>
+          ))}
+          <label className="relative grid size-8 place-items-center rounded-full border border-input focus-within:ring-2 focus-within:ring-ring pointer-coarse:size-11"
+            style={{ backgroundColor: background && backgroundFill(background, mode) }}>
+            <Pipette aria-hidden className="size-4" />
+            <input type="color" aria-label="Custom background color" className="absolute inset-0 size-full cursor-pointer opacity-0"
+              value={background ?? findColorTheme(appearance.theme)[mode].background} onChange={event => setBackgroundColor(mode, event.target.value)} />
+          </label>
+          <button type="button" className="ml-1 text-xs font-medium text-primary hover:underline disabled:text-muted-foreground pointer-coarse:size-11" disabled={!background}
+            onClick={() => setBackgroundColor(mode)}>Reset</button>
+        </div>
+      </Row>
+      <Row label="Artwork backgrounds" description={artwork === 'off' ? 'Use the app background on collection pages and in Now Playing.'
+        : artwork === 'solid' ? 'Use one color from the cover.' : 'Show blurred cover art behind the music.'}>
+        <div role="group" aria-label="Artwork backgrounds" className="flex w-full rounded-lg border p-0.5 @xl:w-auto">
+          {artworkBackgrounds.map(({ value, label }) => (
+            <button key={value} type="button" aria-pressed={artwork === value} onClick={() => setArtworkBackground(value)} className={segment(artwork === value)}>{label}</button>
+          ))}
+        </div>
+      </Row>
+      {artwork === 'blurred' && <Row label="Vibrant" htmlFor={vibrantId} description="Brighten blurred artwork in dark mode.">
+        <Switch id={vibrantId} checked={!!appearance.vibrant} onCheckedChange={setVibrant} />
+      </Row>}
       <div>
         <div id={themeLabel} className="text-sm font-medium">Color theme</div>
         <p className="mt-0.5 text-xs text-muted-foreground">Each theme has light and dark colors. Your choice is kept {localStorageLocation()}.</p>
@@ -75,7 +113,7 @@ export function AppearanceSettings() {
                   selected && 'ring-2 ring-foreground ring-offset-2 ring-offset-background',
                 )}
               >
-                <ThemePreview theme={theme} appearance={appearance.resolved} />
+                <ThemePreview theme={theme} appearance={mode} background={background} />
                 <span className="mt-1.5 flex items-center gap-1 px-0.5 text-sm">
                   <span className="min-w-0 truncate">{theme.name}</span>
                   {selected && <Check aria-hidden className="size-3.5 shrink-0" />}
@@ -90,8 +128,8 @@ export function AppearanceSettings() {
 }
 
 /** The app in miniature, in a theme's colors: the sidebar, a row of covers and the player. */
-function ThemePreview({ theme, appearance }: { theme: ColorTheme; appearance: ThemeAppearance }) {
-  const palette = resolvePalette(theme[appearance])
+function ThemePreview({ theme, appearance, background }: { theme: ColorTheme; appearance: ThemeAppearance; background?: string }) {
+  const palette = resolvePalette(withBackground(theme[appearance], appearance, background))
   return (
     <div aria-hidden className="flex h-16 overflow-hidden rounded-md border" style={{ backgroundColor: palette.background, borderColor: palette.border }}>
       <div className="flex w-1/4 flex-col gap-1 p-1.5" style={{ backgroundColor: palette.sidebar, borderRight: `1px solid ${palette.sidebarBorder}` }}>

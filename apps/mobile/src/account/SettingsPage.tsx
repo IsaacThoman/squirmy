@@ -1,22 +1,22 @@
 import {
-  Button, HStack, List, ProgressView, Section, Spacer, Text, TextField, Toggle, VStack, useNativeState,
+  Button, ColorPicker, HStack, List, Picker, ProgressView, Section, Spacer, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityElement, accessibilityLabel, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
-  listRowBackground, listRowInsets, onSubmit, submitLabel, textInputAutocapitalization, tint,
+  accessibilityAddTraits, accessibilityElement, accessibilityLabel, autocorrectionDisabled, background, disabled, font, foregroundStyle, frame,
+  listRowBackground, listRowInsets, onSubmit, pickerStyle, shapes, submitLabel, tag, textInputAutocapitalization, tint,
 } from '@expo/ui/swift-ui/modifiers';
-import { audioTierLabel, canFetch } from '@squirmy/client-core';
+import { artworkBackgrounds, audioTierLabel, backgroundFill, backgroundSwatches, canFetch, readBackgrounds, type ArtworkBackground } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useEffect, useState } from 'react';
 import {
-  backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
+  backdropStyleAvailable, backdropStyleNote, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
 import {
   acquireOnDemandNote, applyListMove, atmosCapable, audioFormatDetail, audioFormatOrderNote, audioFormatRules, audioFormatSpoken, audioFormatSummary,
   setAcquireOnDemand,
 } from '../audioFormats';
 import { useViewer } from '../downloads/DownloadsProvider';
-import { plainButton, Symbol } from '../native/Controls';
+import { hitShape, plainButton, Symbol } from '../native/Controls';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { supportedCodecs } from '../player/engine';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
@@ -36,7 +36,7 @@ import {
   mediaSuggestionsAvailable, mediaSuggestionsLabel, mediaSuggestionsNote, setMediaSuggestions, useMediaSuggestions,
 } from '../surfaces/mediaSuggestions';
 import { setTabBarMinimizes, tabBarMinimizeAvailable, tabBarMinimizeLabel, tabBarMinimizeNote, useTabBarMinimizes } from '../tabBarMinimize';
-import { useColors } from '../theme';
+import { useAppearance, useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
 import { WatchSection } from '../watch/WatchSection';
 import { useWatchSnapshot } from '../watch/store';
@@ -297,12 +297,48 @@ export function LibrarySettingsPage({ onClose }: { onClose?: () => void }) {
   </SheetPage>;
 }
 
+function BackgroundSettings() {
+  const colors = useColors();
+  const mode = useAppearance();
+  const { backgrounds, artwork, vibrant } = useBackdropStyle();
+  const pick = backgrounds?.[mode];
+  const choose = (color?: string) => setBackdropStyle({ backgrounds: readBackgrounds({ ...backgrounds, [mode]: color }) });
+  return <>
+    <Section title="Background Color" footer={<Footer>{`Applies in ${mode === 'dark' ? 'Dark' : 'Light'} Mode. Brightness adjusts for readability.`}</Footer>}>
+      <HStack spacing={0}>
+        {backgroundSwatches.map(swatch => {
+          const selected = pick === swatch[mode];
+          return <Button key={swatch.name} onPress={() => choose(swatch[mode])}
+            modifiers={[plainButton, accessibilityLabel(swatch.name), ...(selected ? [accessibilityAddTraits(['isSelected'])] : [])]}>
+            <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape]}>
+              <HStack modifiers={[frame({ width: 30, height: 30 }), background(backgroundFill(swatch[mode], mode), shapes.circle()),
+                frame({ width: 32, height: 32 }), background(colors.quiet, shapes.circle())]}>
+                {selected && <Symbol name="checkmark" size={16} color={colors.text} />}
+              </HStack>
+            </HStack>
+          </Button>;
+        })}
+      </HStack>
+      <ColorPicker label="Custom Color" supportsOpacity={false} selection={pick ?? colors.background} onSelectionChange={choose} />
+      {pick && <Button label="Reset Background Color" onPress={() => choose()} />}
+    </Section>
+    <Section title="Artwork Backgrounds" footer={<Footer>{backdropStyleNote(artwork)}</Footer>}>
+      <Picker selection={artwork} onSelectionChange={(value: ArtworkBackground) => setBackdropStyle({ artwork: value })}
+        modifiers={[pickerStyle('segmented'), accessibilityLabel('Artwork Backgrounds')]}>
+        {artworkBackgrounds.map(choice => <Text key={choice.value} modifiers={[tag(choice.value)]}>{choice.label}</Text>)}
+      </Picker>
+      {artwork === 'blurred' && <Toggle isOn={vibrant} onIsOnChange={value => setBackdropStyle({ vibrant: value })} modifiers={[tint(colors.accent)]}>
+        <Text>Vibrant</Text>
+      </Toggle>}
+    </Section>
+  </>;
+}
+
 /** Interface, pushed from Settings: device-local appearance, player controls, tab bar and lock screen suggestions. */
 export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
   const { state } = useAccount();
   const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
-  const backdropStyle = useBackdropStyle();
   const showTransportModes = useShowTransportModes();
   const visualizer = useVisualizerSettings();
   const outputButtonActions = useOutputButtonActions();
@@ -310,15 +346,7 @@ export function InterfaceSettingsPage({ onClose }: { onClose?: () => void }) {
   const mediaSuggestions = useMediaSuggestions();
   const toggle = [tint(colors.accent)];
   return <SheetPage title="Interface" onClose={onClose}>
-    {backdropStyleAvailable() && <Section title="Artwork Backdrop" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
-      <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
-        <Text>{backdropBlurLabel}</Text>
-      </Toggle>
-      {/* Only the blurred colours have a brighter way to draw. */}
-      {backdropStyle.blur && <Toggle isOn={backdropStyle.vibrant} onIsOnChange={vibrant => setBackdropStyle({ vibrant })} modifiers={toggle}>
-        <Text>{backdropVibrantLabel}</Text>
-      </Toggle>}
-    </Section>}
+    {backdropStyleAvailable() && <BackgroundSettings />}
     <Section title="Now Playing" footer={<Footer>{transportModesNote}</Footer>}>
       <Toggle isOn={showTransportModes} onIsOnChange={setShowTransportModes} modifiers={toggle}>
         <Text>{transportModesLabel}</Text>

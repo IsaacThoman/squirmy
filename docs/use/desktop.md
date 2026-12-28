@@ -34,6 +34,7 @@ To switch servers later, open the **Account** menu → **Switch server…**, ope
 
 The desktop client includes everything in the [web app](/use/web)—gapless playback, 10-band and parametric EQ, smart crossfade, synced lyrics, custom mixes, offline downloads, and Connect—plus native desktop integration:
 
+- In **Settings → Appearance**, choose a [background color and artwork style](./web.md#backgrounds). Squirmy remembers your choices on this computer. Choose **Off** under **Artwork backgrounds** to keep the same background on albums and in Now Playing.
 - **Native Mini Player:** open a compact, always-on-top floating window (`⌘⇧M` on macOS, `Ctrl+Shift+M` on Windows, or the pop-out button in the player bar) that stays synchronized with the main window and remembers its screen position.
 - **Background playback:** keep listening when you close the main window (**Settings → Desktop**). Reopen Squirmy from the Dock on macOS or the system tray on Windows, or choose **Quit** to exit completely.
 - **Native media controls:** hardware media keys work while Squirmy is in the background. On macOS, playback integrates with the menu bar, Dock menu, and Now Playing; on Windows, hover the taskbar icon for Previous / Play-Pause / Next controls or right-click the system tray icon.

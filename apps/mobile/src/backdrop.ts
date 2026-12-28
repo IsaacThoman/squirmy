@@ -120,17 +120,17 @@ export function backdropImage(thumbhash: string, appearance: BackdropAppearance,
 
 /**
  * How an iOS page is coloured from its cover, per appearance: the lightness the page sits at
- * (OKLab), how far the cover's light and shade may move it, and the most chroma it may carry.
+ * (OKLab) and the most chroma it may carry.
  * Dark pages stay deep and light ones pale, so the text over them is white or black at the
  * contrast client-core's `backdropBand` keeps, and a cover's colour tints the page rather than
  * painting it.
  */
 export const pageTone = {
-  dark: { lightness: 0.29, swing: 0.035, chroma: 0.075, warmChroma: 0.024 },
-  light: { lightness: 0.9, swing: 0.025, chroma: 0.06, warmChroma: 0.05 },
-} as const satisfies Record<BackdropAppearance, { lightness: number; swing: number; chroma: number; warmChroma: number }>;
+  dark: { lightness: 0.29, chroma: 0.075, warmChroma: 0.024 },
+  light: { lightness: 0.9, chroma: 0.06, warmChroma: 0.05 },
+} as const satisfies Record<BackdropAppearance, { lightness: number; chroma: number; warmChroma: number }>;
 
-/** Precomputed constants for evaluating `pagePixel` across all pixels of one cover. */
+/** The hue and chroma of the solid background. */
 type PageToneParams = { cos: number; sin: number; baseChroma: number; isDark: boolean; band: number };
 
 function pageToneParams(tone: CoverTone, appearance: BackdropAppearance): PageToneParams {
@@ -145,51 +145,6 @@ function pageToneParams(tone: CoverTone, appearance: BackdropAppearance): PageTo
     isDark,
     band: backdropBand[appearance],
   };
-}
-
-/** Writes one page pixel (linear sRGB -> sRGB bytes) at `rgba[out..out+3]` without allocations. */
-function writePagePixel(L: number, params: PageToneParams, rgba: Uint8Array, out: number): void {
-  let chroma = params.baseChroma;
-  const { cos, sin, isDark, band } = params;
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  for (let step = 0; step <= 12; step++) {
-    const a = chroma * cos;
-    const okB = chroma * sin;
-    const l0 = L + 0.3963377774 * a + 0.2158037573 * okB;
-    const m0 = L - 0.1055613458 * a - 0.0638541728 * okB;
-    const s0 = L - 0.0894841775 * a - 1.291485548 * okB;
-    const l = l0 * l0 * l0;
-    const m = m0 * m0 * m0;
-    const s = s0 * s0 * s0;
-    r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-    g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    b = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-    if (r >= -0.0005 && r <= 1.0005 && g >= -0.0005 && g <= 1.0005 && b >= -0.0005 && b <= 1.0005) break;
-    // Less chroma until the colour exists in sRGB: a page shows the hue weaker, never another one.
-    if (step < 12) chroma *= 0.8;
-  }
-  if (r < 0) r = 0; else if (r > 1) r = 1;
-  if (g < 0) g = 0; else if (g > 1) g = 1;
-  if (b < 0) b = 0; else if (b > 1) b = 1;
-  // The band client-core keeps text legible in: a dark page dims, a light one lightens toward white.
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  if (isDark && luminance > band) {
-    const scale = band / luminance;
-    r *= scale;
-    g *= scale;
-    b *= scale;
-  } else if (!isDark && luminance < band) {
-    const keep = (1 - band) / (1 - luminance);
-    r = 1 - (1 - r) * keep;
-    g = 1 - (1 - g) * keep;
-    b = 1 - (1 - b) * keep;
-  }
-  rgba[out] = toByte(r);
-  rgba[out + 1] = toByte(g);
-  rgba[out + 2] = toByte(b);
-  rgba[out + 3] = 255;
 }
 
 /** The page's flat colour at lightness `L` (linear sRGB), in gamut and inside the band its text needs. */
@@ -229,17 +184,11 @@ function pagePixel(L: number, params: PageToneParams): [number, number, number] 
   return [r, g, b];
 }
 
-const pages = new Map<string, Backdrop & { color: string }>();
+const pages = new Map<string, string>();
 
-/**
- * An iOS page's backdrop from its cover (Apple Music's album page: one colour from the cover,
- * deep in dark appearance and pale in light): one hue, the cover's, at a lightness and chroma
- * held per appearance (`pageTone`), shaded a little where the cover is lighter or darker. Never
- * several hues: a multi-colour cover gives its main one. `color` is its flat colour, drawn
- * first and for a cover with no ThumbHash; `uri` the shaded image (null without a ThumbHash).
- * `contrast`: as Increase Contrast draws it, further from its text (`contrastHold`).
- */
-export function pageBackdrop(artwork: { color?: string | null; thumbhash?: string | null }, appearance: BackdropAppearance, contrast = false): Backdrop & { color: string } {
+/** Solid uses the cover's dominant hue, held in the readable band for this appearance.
+ * Only Blurred needs a PNG. Cache the single color across pages and player changes. */
+export function pageBackdrop(artwork: { color?: string | null; thumbhash?: string | null }, appearance: BackdropAppearance, contrast = false): string {
   const color = /^#?[0-9a-f]{6}/i.test(artwork.color ?? '') ? artwork.color!.replace(/^#?/, '#').slice(0, 7) : '#3F4854';
   const key = `${appearance}:${contrast ? 'contrast:' : ''}${artwork.thumbhash ?? color}`;
   const cached = pages.get(key);
@@ -260,28 +209,9 @@ export function pageBackdrop(artwork: { color?: string | null; thumbhash?: strin
     linear[dst + 1] = toLinear(source.rgba[src + 1]!);
     linear[dst + 2] = toLinear(source.rgba[src + 2]!);
   }
-  const lightnesses = decoded ? new Float32Array(pixels) : undefined;
-  const tone = coverTone(linear, appearance, lightnesses);
-  const params = pageToneParams(tone, appearance);
-  const { lightness: baseL, swing } = pageTone[appearance];
-  const flatLinear = pagePixel(baseL, params);
-  let flat = linearHex(flatLinear);
-  if (contrast) flat = contrastBackdropColor(flat, appearance);
-  let made: Backdrop & { color: string };
-  if (decoded && lightnesses) {
-    const rgba = new Uint8Array(pixels * 4);
-    const meanL = tone.lightness;
-    for (let index = 0; index < pixels; index++) {
-      let delta = (lightnesses[index]! - meanL) * 0.25;
-      if (delta < -swing) delta = -swing; else if (delta > swing) delta = swing;
-      writePagePixel(baseL + delta, params, rgba, index * 4);
-    }
-    if (contrast) holdPixels(rgba, appearance);
-    const band = Math.max(1, Math.round(decoded.h * 0.12));
-    made = { color: flat, uri: rgbaToDataURL(decoded.w, decoded.h, rgba), top: bandColor(decoded.w, rgba, 0, band), bottom: bandColor(decoded.w, rgba, decoded.h - band, decoded.h) };
-  } else {
-    made = { color: flat, uri: '', top: flat, bottom: flat };
-  }
+  const params = pageToneParams(coverTone(linear, appearance), appearance);
+  const flat = linearHex(pagePixel(pageTone[appearance].lightness, params));
+  const made = contrast ? contrastBackdropColor(flat, appearance) : flat;
   pages.set(key, made);
   if (pages.size > keep) pages.delete(pages.keys().next().value!);
   return made;

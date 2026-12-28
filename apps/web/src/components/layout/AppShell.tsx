@@ -136,8 +136,8 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   // A page on a cover's colors (`usePageBackdrop`): the backdrop behind the pane, and the artwork
   // palette over it for the page and what floats over it (the phone's top bar and drawer button).
   const [backdropClaim, setBackdropClaim] = useState<BackdropClaim | null>(null)
-  const backdrop = backdropClaim?.artwork ?? null
-  const appearance = useAppearance().resolved
+  const { resolved: appearance, artwork } = useAppearance()
+  const backdrop = artwork === 'off' ? null : backdropClaim?.artwork ?? null
   const onArtwork = useMemo(() => (backdrop ? artworkVariables(appearance, backdropFlat(backdrop, appearance)) as CSSProperties : undefined), [backdrop, appearance])
   const topBar = useTopBar(mobile ? scroller : null, pathname)
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed)

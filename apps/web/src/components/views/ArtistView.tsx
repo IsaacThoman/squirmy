@@ -13,6 +13,7 @@ import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { GridSkeleton } from '@/components/music/Skeletons'
 import { TrackList } from '@/components/music/TrackList'
+import { useAppearancePreferences } from '@/lib/appearance'
 import { useArtworkTint } from '@/components/music/use-artwork-pixels'
 import { VirtualGrid } from '@/components/music/VirtualGrid'
 import { Button } from '@/components/ui/button'
@@ -247,7 +248,8 @@ function ArtistAbout({ artist }: { artist: ArtistDetail }) {
  * summary leaves it out. The disambiguation leads the line, so two artists of one name can be told apart.
  */
 export function ArtistHeader({ artist, blocked = false, line, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; blocked?: boolean; line?: string; actions?: ReactNode }) {
-  const tint = useArtworkTint(artist.image)
+  const { artwork } = useAppearancePreferences()
+  const tint = useArtworkTint(artwork === 'off' ? null : artist.image)
   return (
     <CollectionHeader
       kind={blocked ? 'Artist · Blocked' : artist.inLibrary ? 'Artist · In your library' : 'Artist'}

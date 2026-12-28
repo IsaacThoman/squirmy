@@ -164,7 +164,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const statusInToolbar = useMediaQuery('(orientation: landscape) and (max-height: 32rem)')
   const late = useStillLoading(item?.entry, state.waiting)
   const creditLine = useRef<HTMLParagraphElement>(null)
-  const { resolved } = useAppearance()
+  const { resolved, artwork: backgroundMode } = useAppearance()
   const visual = display.enabled
   const centered = display.artwork === 'center'
   const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, desktopPane, onPaneChange)
@@ -184,7 +184,8 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
     }
   }
   const appearance = visual ? 'dark' : resolved
-  const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
+  const useCoverColors = visual || backgroundMode !== 'off'
+  const onArtwork = useMemo(() => useCoverColors ? artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties : undefined, [appearance, artwork, useCoverColors])
   const setChrome = useDesktop()?.setChrome
   useLayoutEffect(() => {
     setChrome?.(value => value && { ...value, nowPlayingArtwork: onArtwork })
