@@ -1,3 +1,4 @@
+import { queryKeys } from '@squirmy/contracts'
 import { and, eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
@@ -6,6 +7,7 @@ import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { updateServerSettings } from '../../lib/settings.js'
+import * as realtime from '../../realtime/index.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createFile } from '../../test/catalog.js'
 import { createAlbum, createArtist, createLibraryRoot, createUser } from '../../test/factories.js'
@@ -451,5 +453,32 @@ describe('album detail for a page, stale-while-revalidate', () => {
     const again = Date.now()
     expect((await albumDetail(context.userId, albumId, { waitMs: 15_000 })).detailPending).toBeUndefined()
     expect(Date.now() - again).toBeLessThan(1000)
+  })
+})
+
+describe('album warm-up and bridging invalidations', () => {
+  useAlbumTests()
+
+  it('does not let a quick warm-up block subsequent MusicBrainz bridging and merging, and invalidates artist pages on merge', async () => {
+    const artistId = await artistStub({ name: 'Radiohead', mbid: radiohead })
+    const { albumId: existing } = await albumStub({ title: 'OK Computer', artist: 'Radiohead', artistId, mbid: okComputer })
+    const { albumId: stub } = await albumStub({ title: 'OK Computer (Special Store Subtitle)', artist: 'Radiohead', artistId, deezerId: 14879699 })
+
+    // Warm-up writes Deezer's track list quickly, leaving `fetchedAt` null so bridging is not suppressed for 24 hours.
+    expect(await hydrateAlbum(stub, { quick: true })).toBe(stub)
+    const warmed = await albumRow(stub)
+    expect(warmed).toMatchObject({ mbid: null, mergedIntoId: null, detailLevel: 1, fetchedAt: null })
+    expect(warmed.canonicalReleaseId).not.toBeNull()
+
+    // Full hydration immediately bridges to MusicBrainz, merges the warmed stub into the release group,
+    // and notifies clients' artist pages so the duplicate disappears without waiting for a reload.
+    const invalidated = vi.spyOn(realtime, 'invalidate')
+    try {
+      expect(await hydrateAlbum(stub)).toBe(existing)
+      expect((await albumRow(stub)).mergedIntoId).toBe(existing)
+      expect(invalidated).toHaveBeenCalledWith('all', expect.arrayContaining([queryKeys.artist(artistId), queryKeys.album(existing), queryKeys.album(stub)]))
+    } finally {
+      invalidated.mockRestore()
+    }
   })
 })

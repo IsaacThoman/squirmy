@@ -50,6 +50,8 @@ describe('prefixEnd', () => {
 describe('releaseKey', () => {
   it('drops store labels of what a release is or where it comes from', () => {
     expect(releaseKey('Just Keep Watching (From F1® The Movie)')).toBe(releaseKey('Just Keep Watching'))
+    expect(releaseKey("Shadowlands (Inspired by 'The Outlaw Ocean' a book by Ian Urbina)")).toBe('shadowlands')
+    expect(releaseKey('The Album (Music from and Inspired by the Motion Picture)')).toBe('the album')
     expect(releaseKey('TRON: Legacy (Original Motion Picture Soundtrack)')).toBe(releaseKey('TRON: Legacy'))
     expect(releaseKey('Dune: Part Two: Original Motion Picture Soundtrack')).toBe(releaseKey('Dune: Part Two (Original Motion Picture Soundtrack)'))
     expect(releaseKey('Dune: Original Motion Picture Soundtrack')).toBe('dune')
@@ -71,6 +73,7 @@ describe('releaseKey', () => {
 describe('labelFreeKey', () => {
   it('drops store labels but keeps edition words', () => {
     expect(labelFreeKey('Just Keep Watching (From F1® The Movie)')).toBe('just keep watching')
+    expect(labelFreeKey("Shadowlands (Inspired by 'The Outlaw Ocean' a book by Ian Urbina)")).toBe('shadowlands')
     expect(labelFreeKey('New Gold (feat. Tame Impala and Bootie Brown)')).toBe('new gold')
     expect(labelFreeKey('Miss Anthropocene (Deluxe Edition)')).toBe('miss anthropocene deluxe edition')
     expect(labelFreeKey('Midnights (3am Edition)')).not.toBe(labelFreeKey('Midnights'))

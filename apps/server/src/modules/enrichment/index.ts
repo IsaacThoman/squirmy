@@ -9,7 +9,7 @@ import { keepNamedEditions, type EditionsJob } from './named-editions.js'
 import { enrichAlbum } from './owned.js'
 import { foldArtistCopy } from './artist-copies.js'
 import { repairReleases, type RepairReport } from './repair.js'
-import { reconcileArtistAlbums } from './reconcile.js'
+import { queueSuspectedBridges, reconcileArtistAlbums } from './reconcile.js'
 import { refreshNewReleases } from './releases.js'
 import { sweep } from './sweep.js'
 
@@ -69,8 +69,10 @@ export const enrichmentModule: ServerModule = {
     })
     registry.define<ReconcileJob>('enrichment.reconcile', { retryLimit: 1, timeoutSeconds: 60 * 60 }, async ({ artistId, artistCopy }) => {
       if (artistCopy) await foldArtistCopy(artistCopy)
-      else if (artistId) await reconcileArtistAlbums(artistId)
-      else {
+      else if (artistId) {
+        await reconcileArtistAlbums(artistId)
+        await queueSuspectedBridges(artistId)
+      } else {
         const started = Date.now()
         logRepair(await repairReleases(), Date.now() - started)
       }

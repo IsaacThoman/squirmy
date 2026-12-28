@@ -144,7 +144,7 @@ async function deezerRecordingRow(tx: Transaction, track: DeezerTrack, artistRow
  * the album's other rows of the same songs are folded into one (`fit.ts`).
  * The album stays at `detail_level` 1, so a later run tries the MusicBrainz bridge again.
  */
-export async function buildFromDeezer(albumId: string, album: DeezerAlbum): Promise<void> {
+export async function buildFromDeezer(albumId: string, album: DeezerAlbum, { markFetched = true }: { markFetched?: boolean } = {}): Promise<void> {
   await db.transaction(async (tx) => {
     await lockUpserts(tx)
     const [row] = await tx.select({ primaryArtistId: albums.primaryArtistId, genres: albums.genres, mbid: albums.mbid, title: albums.title })
@@ -216,7 +216,7 @@ export async function buildFromDeezer(albumId: string, album: DeezerAlbum): Prom
       year: sql`coalesce(${albums.year}, ${album.releaseDate ? Number(album.releaseDate.slice(0, 4)) : null}::int)`,
       genres: row.genres.length > 0 ? row.genres : album.genres,
       detailLevel: sql`greatest(${albums.detailLevel}, 1)`,
-      fetchedAt: now,
+      ...(markFetched ? { fetchedAt: now } : {}),
       updatedAt: now,
     }).where(eq(albums.id, albumId))
     // A track list built from a delivery's tags may already list these songs under rows of
