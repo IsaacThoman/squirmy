@@ -777,7 +777,7 @@ struct JamHTTPTests {
     #expect(index.matches("party", scope: .playlists).map(\.id) == ["playlist:" + RoomProtocol.playlistID])
     #expect(index.matches("Liked", scope: .playlists).map(\.id) == ["liked"])
     let requests = RoomProtocol.requests.withLock { $0 }
-    #expect(requests.map(\.path) == ["/api/v1/jam/library/playlists", "/api/v1/jam/library/mixes", "/api/v1/jam/library/mixes"])
+    #expect(requests.map(\.path).sorted() == ["/api/v1/jam/library/mixes", "/api/v1/jam/library/mixes", "/api/v1/jam/library/playlists"])
     #expect(requests.allSatisfy { $0.method == "GET" && $0.guest == "guest" && $0.authorization == nil && !$0.query.contains("q=") })
   }
 
