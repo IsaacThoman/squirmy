@@ -1,6 +1,7 @@
-import { AlbumDetail, ArtistDetail } from '@squirmy/contracts'
+import { AlbumDetail, ArtistDetail, type EntityChange } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
+import sharp from 'sharp'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../app.js'
 import { resetConfig } from '../config.js'
@@ -58,6 +59,52 @@ describe('cached reads after background writes', () => {
     }
     return keys
   }
+
+  /** The entity changes published over NOTIFY while `run` runs. */
+  const notifiedChanges = async (run: () => Promise<unknown>) => {
+    const changes: EntityChange[] = []
+    const listener = await getSql().listen('squirmy_events', (payload) => {
+      const message = JSON.parse(payload) as { kind: string; changes?: EntityChange[] }
+      if (message.kind === 'changes' && message.changes) changes.push(...message.changes)
+    })
+    try {
+      await run()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    } finally {
+      await listener.unlisten()
+    }
+    return changes
+  }
+
+  it('drops cached pages and publishes updates when a lazy remote image downloads', async () => {
+    const bytes = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#aa2233' } }).jpeg().toBuffer()
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': 'image/jpeg' } }))
+    const album = await createAlbum({ title: 'After Hours', owned: true })
+    const artist = await createArtist({ name: 'The Weeknd' })
+    const cover = await remoteImage('https://cdn-images.dzcdn.net/images/cover/after-hours/500x500.jpg', { kind: 'cover' })
+    await db.update(albums).set({ artworkAssetId: cover.id }).where(eq(albums.id, album.albumId))
+    await db.update(artists).set({ imageAssetId: cover.id }).where(eq(artists.id, artist.id))
+
+    const beforeAlbum = body(await get(`/albums/${album.albumId}`), AlbumDetail)
+    const beforeArtist = body(await get(`/artists/${artist.id}`), ArtistDetail)
+    expect(beforeAlbum.artwork).toEqual({ id: cover.id, color: null, thumbhash: null })
+    expect(beforeArtist.image).toEqual({ id: cover.id, color: null, thumbhash: null })
+
+    const changes = await notifiedChanges(async () => {
+      expect((await app.inject({ url: `/api/v1/art/${cover.id}/300` })).statusCode).toBe(200)
+    })
+    expect(changes).toEqual(expect.arrayContaining([
+      { kind: 'updated', entity: 'album', ids: [album.albumId] },
+      { kind: 'updated', entity: 'artist', ids: [artist.id] },
+    ]))
+
+    const afterAlbum = body(await get(`/albums/${album.albumId}`), AlbumDetail)
+    const afterArtist = body(await get(`/artists/${artist.id}`), ArtistDetail)
+    expect(afterAlbum.artwork?.color).toMatch(/^#[0-9a-f]{6}$/)
+    expect(afterAlbum.artwork?.thumbhash).toBeTruthy()
+    expect(afterArtist.image?.color).toMatch(/^#[0-9a-f]{6}$/)
+    expect(afterArtist.image?.thumbhash).toBeTruthy()
+  })
 
   it('drops pages that show a cover once its source says it does not exist', async () => {
     vi.stubGlobal('fetch', async () => new Response('nope', { status: 404 }))

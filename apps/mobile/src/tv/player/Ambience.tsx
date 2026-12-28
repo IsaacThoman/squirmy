@@ -6,6 +6,7 @@ import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { backdropColor } from '@squirmy/client-core';
 import { backdropImage } from '../../backdrop';
+import { useArtworkPreview } from '../../data/artworkPreview';
 import { fallbackTint } from '../../data/color';
 import { useIsPlaying } from '../../playback';
 
@@ -26,8 +27,9 @@ const fadeMs = 900;
  * transforms on the native driver: nothing is redrawn while it moves.
  */
 export const Ambience = memo(function Ambience({ artwork }: { artwork: Artwork | null | undefined }) {
-  const tint = artwork?.color ?? fallbackTint;
-  const thumbhash = artwork?.thumbhash;
+  const preview = useArtworkPreview(artwork);
+  const tint = preview?.color ?? fallbackTint;
+  const thumbhash = preview?.thumbhash;
   const { color, uri } = useMemo(() => ({
     color: backdropColor(tint, 'dark'),
     uri: thumbhash ? backdropImage(thumbhash, 'dark')?.uri ?? null : null,
