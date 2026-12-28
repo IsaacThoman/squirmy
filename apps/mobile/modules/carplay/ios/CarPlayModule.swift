@@ -2,6 +2,25 @@ import ExpoModulesCore
 import Foundation
 
 public final class CarPlayModule: Module {
+  private static let disconnectedState: [String: Any] = [
+    "connected": false,
+    "active": false,
+    "generation": 0,
+    "maximumItems": 100,
+    "maximumSections": 10,
+    "maximumTabCount": 4,
+    "maximumImageRowItems": 0,
+    "listImagePixels": 120,
+    "chipImagePixels": 120,
+    "imageRowImagePixels": 240,
+    "headerImagePixels": 360,
+  ]
+
+  /// Single serial queue for JSON decoding + dispatch to MainActor so overlapping `setRoot`,
+  /// `push`, `update`, and `finishSelection` calls never execute out of order.
+  private let decodeQueue = DispatchQueue(label: "squirmy.carplay.decode", qos: .userInitiated)
+  private let decoder = JSONDecoder()
+
   private static var carPlayConfigured: Bool {
     guard let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any],
           let configs = manifest["UISceneConfigurations"] as? [String: Any],
@@ -29,85 +48,152 @@ public final class CarPlayModule: Module {
       DispatchQueue.main.async { CarPlayRuntime.shared.stopListening(self) }
     }
 
-    AsyncFunction("getState") {
-      MainActor.assumeIsolated { CarPlayRuntime.shared.state() }
+    Function("getInitialState") { () -> [String: Any] in
+      guard Self.carPlayConfigured else { return Self.disconnectedState }
+      return CarPlayRuntime.currentStateSnapshot()
+    }
+
+    AsyncFunction("getState") { () -> [String: Any] in
+      guard Self.carPlayConfigured else { return Self.disconnectedState }
+      return MainActor.assumeIsolated { CarPlayRuntime.shared.state() }
     }.runOnQueue(.main)
 
     AsyncFunction("setRoot") { (tabs: [[String: Any]], reset: Bool?, promise: Promise) in
-      let models = try Self.decode([CarPlayList].self, from: tabs)
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          CarPlayRuntime.shared.setRoot(models, reset: reset == true, completion: Self.resolve(promise))
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueDecode(promise: promise) {
+        let models = try self.decode([CarPlayList].self, from: tabs)
+        return { CarPlayRuntime.shared.setRoot(models, reset: reset == true, completion: Self.resolve(promise)) }
+      }
+    }
+
+    AsyncFunction("setRootJson") { (json: String, reset: Bool?, promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueDecode(promise: promise) {
+        let models = try self.decodeJson([CarPlayList].self, from: json)
+        return { CarPlayRuntime.shared.setRoot(models, reset: reset == true, completion: Self.resolve(promise)) }
+      }
+    }
+
+    AsyncFunction("push") { (list: [String: Any], finishRequestId: String?, promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueDecode(promise: promise) {
+        let model = try self.decode(CarPlayList.self, from: list)
+        return { CarPlayRuntime.shared.push(model, finishRequestId: finishRequestId, completion: Self.resolve(promise)) }
+      }
+    }
+
+    AsyncFunction("pushJson") { (json: String, finishRequestId: String?, promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueDecode(promise: promise) {
+        let model = try self.decodeJson(CarPlayList.self, from: json)
+        return { CarPlayRuntime.shared.push(model, finishRequestId: finishRequestId, completion: Self.resolve(promise)) }
+      }
+    }
+
+    AsyncFunction("update") { (list: [String: Any], promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(nil); return }
+      self.enqueueDecode(promise: promise) {
+        let model = try self.decode(CarPlayList.self, from: list)
+        return {
+          CarPlayRuntime.shared.update(model)
+          promise.resolve(nil)
         }
       }
     }
 
-    AsyncFunction("push") { (list: [String: Any], promise: Promise) in
-      let model = try Self.decode(CarPlayList.self, from: list)
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          CarPlayRuntime.shared.push(model, completion: Self.resolve(promise))
+    AsyncFunction("updateJson") { (json: String, promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(nil); return }
+      self.enqueueDecode(promise: promise) {
+        let model = try self.decodeJson(CarPlayList.self, from: json)
+        return {
+          CarPlayRuntime.shared.update(model)
+          promise.resolve(nil)
         }
-      }
-    }
-
-    AsyncFunction("update") { (list: [String: Any]) in
-      let model = try Self.decode(CarPlayList.self, from: list)
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { CarPlayRuntime.shared.update(model) }
       }
     }
 
     AsyncFunction("pop") { (promise: Promise) in
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { CarPlayRuntime.shared.pop(completion: Self.resolve(promise)) }
-      }
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueMain { CarPlayRuntime.shared.pop(completion: Self.resolve(promise)) }
     }
 
     AsyncFunction("popToRoot") { (promise: Promise) in
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { CarPlayRuntime.shared.popToRoot(completion: Self.resolve(promise)) }
-      }
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueMain { CarPlayRuntime.shared.popToRoot(completion: Self.resolve(promise)) }
     }
 
     AsyncFunction("showNowPlaying") { (promise: Promise) in
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { CarPlayRuntime.shared.showNowPlaying(completion: Self.resolve(promise)) }
-      }
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueMain { CarPlayRuntime.shared.showNowPlaying(completion: Self.resolve(promise)) }
     }
 
-    AsyncFunction("setNowPlaying") { (state: [String: Any]) in
-      let model = try Self.decode(CarPlayNowPlaying.self, from: state)
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { CarPlayRuntime.shared.setNowPlaying(model) }
-      }
-    }
-
-    AsyncFunction("showAlert") { (title: String, detail: String?, promise: Promise) in
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          CarPlayRuntime.shared.showAlert(title: title, detail: detail, completion: Self.resolve(promise))
+    AsyncFunction("setNowPlaying") { (state: [String: Any], promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(nil); return }
+      self.enqueueDecode(promise: promise) {
+        let model = try self.decode(CarPlayNowPlaying.self, from: state)
+        return {
+          CarPlayRuntime.shared.setNowPlaying(model)
+          promise.resolve(nil)
         }
       }
     }
 
-    AsyncFunction("finishSelection") { (requestId: String) in
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { CarPlayRuntime.shared.finishSelection(requestId) }
+    AsyncFunction("showAlert") { (title: String, detail: String?, promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueMain { CarPlayRuntime.shared.showAlert(title: title, detail: detail, completion: Self.resolve(promise)) }
+    }
+
+    AsyncFunction("dismissAlert") { (promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(false); return }
+      self.enqueueMain { CarPlayRuntime.shared.dismissAlert(completion: Self.resolve(promise)) }
+    }
+
+    AsyncFunction("finishSelection") { (requestId: String, promise: Promise) in
+      guard Self.carPlayConfigured else { promise.resolve(nil); return }
+      self.enqueueMain {
+        CarPlayRuntime.shared.finishSelection(requestId)
+        promise.resolve(nil)
       }
     }
 
-    AsyncFunction("takeMediaIntents") {
-      MainActor.assumeIsolated { CarPlayRuntime.shared.takeMediaIntents() }
+    AsyncFunction("takeMediaIntents") { () -> [[String: Any]] in
+      guard Self.carPlayConfigured else { return [] }
+      return MainActor.assumeIsolated { CarPlayRuntime.shared.takeMediaIntents() }
     }.runOnQueue(.main)
 
     AsyncFunction("completeMediaIntent") { (id: String, success: Bool, match: [String: Any]?) in
+      guard Self.carPlayConfigured else { return }
       MainActor.assumeIsolated { CarPlayRuntime.shared.completeMediaIntent(id, success: success, match: match) }
     }.runOnQueue(.main)
   }
 
-  private static func decode<T: Decodable>(_ type: T.Type, from value: Any) throws -> T {
-    try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value))
+  private func enqueueMain(_ work: @escaping @MainActor () -> Void) {
+    decodeQueue.async {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { work() }
+      }
+    }
+  }
+
+  private func enqueueDecode(promise: Promise, _ work: @escaping () throws -> (@MainActor () -> Void)) {
+    decodeQueue.async {
+      do {
+        let apply = try work()
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated { apply() }
+        }
+      } catch {
+        promise.reject(error)
+      }
+    }
+  }
+
+  private func decode<T: Decodable>(_ type: T.Type, from value: Any) throws -> T {
+    try decoder.decode(type, from: JSONSerialization.data(withJSONObject: value))
+  }
+
+  private func decodeJson<T: Decodable>(_ type: T.Type, from json: String) throws -> T {
+    try decoder.decode(type, from: Data(json.utf8))
   }
 
   private static func resolve(_ promise: Promise) -> (Bool, Error?) -> Void {

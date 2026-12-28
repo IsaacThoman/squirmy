@@ -198,6 +198,9 @@ async function download(assetId: string, url: string): Promise<StoredAsset> {
     .set({ ...inspected, status: 'ready', checkedAt: new Date() })
     .where(eq(assets.id, assetId))
     .returning()
+  // Prerender standard sizes in the background so other clients (such as CarPlay requesting 96/300
+  // after iOS requested 160/600) hit disk instead of blocking on synchronous Sharp encodes.
+  await enqueue('artwork.render', { assetId }, { singletonKey: assetId }).catch(() => {})
   return updated as StoredAsset
 }
 

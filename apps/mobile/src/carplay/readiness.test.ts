@@ -10,6 +10,8 @@ describe('isPlaybackReady', () => {
     expect(isPlaybackReady({ thisDeviceId: 'dev-1', connection: 'online', offline: false })).toBe(true);
     expect(isPlaybackReady({ thisDeviceId: 'dev-1', connection: 'offline', offline: true })).toBe(true);
     expect(isPlaybackReady({ thisDeviceId: 'dev-1', connection: 'connecting', offline: true })).toBe(true);
+    expect(isPlaybackReady({ thisDeviceId: 'dev-1', connection: 'connecting', offline: false, localReady: true })).toBe(true);
+    expect(isPlaybackReady({ thisDeviceId: '', connection: 'connecting', offline: false, localReady: true })).toBe(false);
   });
 });
 

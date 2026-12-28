@@ -51,6 +51,14 @@ export class NativeEngine implements PlayerEngine {
   private rate: number | undefined;
   /** What the engine last said, read or reported: the answer while it cannot be asked (`read`). */
   private last: NativeStatus = { entryId: null, state: 'idle', positionMs: 0, playing: false };
+  /**
+   * Snapshot reused across synchronous listeners of one engine event so each event reads
+   * synchronous native `getStatus()` at most once instead of once per subscriber. Cleared as
+   * soon as a command changes engine state or once the event finishes dispatching.
+   */
+  private eventStatus: NativeStatus | null = null;
+  private cacheEventStatus = false;
+  private emitToken: object | null = null;
   readonly androidNowPlaying?: AndroidNowPlaying;
 
   constructor(private readonly options: NativeEngineOptions) {
@@ -64,10 +72,12 @@ export class NativeEngine implements PlayerEngine {
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
       this.native.addListener('status', status => {
+        this.invalidateEventStatus();
         const { entryId, state, positionMs, airPlay, rate } = status;
         this.airPlay = airPlay;
         this.rate = rate;
-        if (entryId === this.read(status).entryId) {
+        const current = this.read(status);
+        if (entryId === current.entryId) {
           this.emit({
             type: 'status',
             status: {
@@ -77,14 +87,20 @@ export class NativeEngine implements PlayerEngine {
               ...(airPlay === undefined ? {} : { airPlay }),
               ...(rate === undefined ? {} : { rate }),
             },
-          });
+          }, current);
         }
       }),
-      this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
+      this.native.addListener('ended', ({ entryId }) => {
+        this.invalidateEventStatus();
+        this.emit({ type: 'ended', entryId });
+      }),
       this.native.addListener('error', ({ entryId, message }) => {
         // The bridge can also deliver unrelated errors while editing text. Only a failure
         // for an actual queue entry belongs in the playback session.
-        if (entryId && typeof message === 'string') this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) });
+        if (entryId && typeof message === 'string') {
+          this.invalidateEventStatus();
+          this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) });
+        }
       }),
       this.native.addListener('interrupted', ({ entryId }) => options.onInterrupted?.(entryId)),
       this.native.addListener('resumed', ({ entryId }) => options.onResumed?.(entryId)),
@@ -93,6 +109,7 @@ export class NativeEngine implements PlayerEngine {
   }
 
   load(request: EngineLoad): void {
+    this.invalidateEventStatus();
     const startMs = Math.max(0, request.startMs);
     this.native.load({ ...item(request), startMs, autoplay: request.autoplay });
     this.last = {
@@ -116,7 +133,7 @@ export class NativeEngine implements PlayerEngine {
         ...(airPlay === undefined ? {} : { airPlay }),
         ...(rate === undefined ? {} : { rate }),
       },
-    });
+    }, this.last);
   }
 
   preload(request: EnginePreload | null): void {
@@ -124,14 +141,17 @@ export class NativeEngine implements PlayerEngine {
   }
 
   play(): void {
+    this.invalidateEventStatus();
     this.native.play();
   }
 
   pause(): void {
+    this.invalidateEventStatus();
     this.native.pause();
   }
 
   seek(positionMs: number): void {
+    this.invalidateEventStatus();
     this.native.seek(positionMs);
   }
 
@@ -140,6 +160,7 @@ export class NativeEngine implements PlayerEngine {
   }
 
   setRate(rate: number): void {
+    this.invalidateEventStatus();
     this.native.setRate(rate);
   }
 
@@ -152,6 +173,7 @@ export class NativeEngine implements PlayerEngine {
   }
 
   stop(): void {
+    this.invalidateEventStatus();
     this.native.stop();
   }
 
@@ -205,8 +227,15 @@ export class NativeEngine implements PlayerEngine {
 
   /** Stops listening to the native engine, which carries on as the process's one engine. */
   dispose(): void {
+    this.invalidateEventStatus();
     for (const subscription of this.subscriptions) subscription.remove();
     this.listeners.clear();
+  }
+
+  private invalidateEventStatus(): void {
+    this.emitToken = null;
+    this.eventStatus = null;
+    this.cacheEventStatus = false;
   }
 
   /**
@@ -217,6 +246,7 @@ export class NativeEngine implements PlayerEngine {
    * instead, and the next read asks again.
    */
   private read(fallback?: NativeStatus): NativeStatus {
+    if (this.eventStatus) return this.eventStatus;
     try {
       this.last = this.native.getStatus();
     } catch (error) {
@@ -225,11 +255,20 @@ export class NativeEngine implements PlayerEngine {
       }
       this.options.log?.(`getStatus failed, using the last status: ${error instanceof Error ? error.message : String(error)}`);
     }
+    if (this.cacheEventStatus) this.eventStatus = this.last;
     return this.last;
   }
 
-  private emit(event: EngineEvent): void {
-    for (const listener of [...this.listeners]) listener(event);
+  private emit(event: EngineEvent, snapshot?: NativeStatus): void {
+    const token = {};
+    this.emitToken = token;
+    this.eventStatus = snapshot ?? null;
+    this.cacheEventStatus = true;
+    try {
+      for (const listener of [...this.listeners]) listener(event);
+    } finally {
+      if (this.emitToken === token) this.invalidateEventStatus();
+    }
   }
 }
 

@@ -14,6 +14,7 @@ import {
 import Constants from 'expo-constants';
 import { AppState, Keyboard, Platform } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
+import { getCarPlayState, subscribeCarPlay } from '../carplay/state';
 import { clearHandoffs } from '../data/handoff';
 import { clearPrefetchQueue } from '../data/prefetchQueue';
 import { installPlayedOrdering } from '../data/played';
@@ -36,10 +37,16 @@ const requestTimeoutMs = 15_000;
 /** Said on the account sheet (and sign-in) while the keychain refuses to keep the session. */
 export const unsavedSignIn = `This ${deviceNoun()} couldn’t save your sign-in. You’ll need to sign in again next time.`;
 
-// The app in the background counts as unfocused, so interval refetches pause there.
+// Both the phone app and an active CarPlay scene count as focused so interval refetches keep running while driving.
 focusManager.setEventListener(setFocused => {
-  const subscription = AppState.addEventListener('change', state => setFocused(state === 'active'));
-  return () => subscription.remove();
+  const sync = () => setFocused(AppState.currentState === 'active' || getCarPlayState().active);
+  sync();
+  const subscription = AppState.addEventListener('change', sync);
+  const stopCarPlay = subscribeCarPlay(sync);
+  return () => {
+    subscription.remove();
+    stopCarPlay();
+  };
 });
 
 export function createQueryClient() {
@@ -262,16 +269,27 @@ export function AccountProvider({ children }: PropsWithChildren) {
     dispatch({ type: 'unauthorized', token });
   } : undefined, reach, external), [current, external, reach, release, serverUrl, store, token, waitingForExternal]);
 
-  // Cached album pages may render immediately, before the first network response.
-  const [artworkFor, setArtworkFor] = useState<Api | null>(null);
-  useLayoutEffect(() => {
-    if (!api?.external || !serverUrl) {
-      setArtworkFor(null);
-      return;
+  // Register external artwork synchronously before children render so cached pages resolve covers
+  // immediately without unmounting the app tree (which would drop cold-start Siri/CarPlay intents).
+  const externalArt = useRef<{ api: Api; serverUrl: string; release: () => void } | null>(null);
+  const syncExternalArtwork = () => {
+    if (api?.external && serverUrl) {
+      if (externalArt.current?.api !== api || externalArt.current?.serverUrl !== serverUrl) {
+        externalArt.current?.release();
+        externalArt.current = { api, serverUrl, release: registerExternalArtwork(serverUrl, api.external) };
+      }
+    } else if (externalArt.current) {
+      externalArt.current.release();
+      externalArt.current = null;
     }
-    const release = registerExternalArtwork(serverUrl, api.external);
-    setArtworkFor(api);
-    return release;
+  };
+  syncExternalArtwork();
+  useEffect(() => {
+    syncExternalArtwork();
+    return () => {
+      externalArt.current?.release();
+      externalArt.current = null;
+    };
   }, [api, serverUrl]);
 
   // Keeps the user fresh and notices a revoked session (a 401 signs out through `onUnauthorized`).
@@ -393,7 +411,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     };
   }, [accounts, api, current, login, queryClient, reach, release, returnTo, server, setAddingFrom, state, store, token, unsaved]);
 
-  return <AccountContext.Provider value={value}>{api?.external && artworkFor !== api ? null : children}</AccountContext.Provider>;
+  return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
 
 // Back or sheet dismissal can win a race with an in-flight login. Each request closes

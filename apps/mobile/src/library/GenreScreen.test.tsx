@@ -41,7 +41,10 @@ vi.mock('expo-image', () => ({ Image: () => null }));
 vi.mock('expo-linking', () => ({ createURL: () => '' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({}),
+  useQueryClient: () => ({ setQueryData: vi.fn(), setQueriesData: vi.fn() }),
+}));
 vi.mock('../data/albums', () => ({ awaitsTrackList: () => false }));
 vi.mock('../data/artists', () => ({ isArtistSectionKey: () => false, releaseGroups: () => [] }));
 vi.mock('./BrowseControls', () => ({ TitleMenu: () => null }));

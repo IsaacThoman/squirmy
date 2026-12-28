@@ -6,6 +6,7 @@ import {
 import { relatedAlbums } from '@squirmy/client-core'
 import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
+import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
@@ -15,8 +16,8 @@ import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
 import { similarArtists } from '../radio/index.js'
 import { editionFreeTitle, labelFreeKey, prefixEnd, printedTitleKey, releaseKey } from '../search/keys.js'
-import { canonicalRelease, collectionCounts, collectionFile } from './availability.js'
-import { cleanTrackList, cleanTrackLists } from './explicit.js'
+import { canonicalRelease, collectionFile } from './availability.js'
+import { cleanTrackList, cleanTrackLists, viewerFlags, withViewerFlags } from './explicit.js'
 import { editionOf, shownVersion, shownVersions } from './versions.js'
 import { resolveMerged, resolveOne } from './redirects.js'
 import { topTrackIds } from './artist-songs.js'
@@ -150,7 +151,9 @@ const sameKind = (a: Pick<DiscographyRow, 'type' | 'typeGuessed'>, b: Pick<Disco
  * track list yet gives way to an edition row titled as it is without edition words; the
  * album itself stands for its own. The group's own row first, then by date.
  */
-export async function albumVersionIds(albumId: string): Promise<string[]> {
+type VersionStub = { id: string; title: string; year: number | null; type: string }
+
+async function albumVersionRows(albumId: string): Promise<VersionStub[]> {
   const [self] = await db.execute<{ group: string; groupTitle: string; title: string; primaryArtistId: string | null }>(sql`
     select coalesce(g.id, a.id) as group, coalesce(g.title, a.title) as "groupTitle", a.title, a.primary_artist_id as "primaryArtistId"
     from albums a left join albums g on g.id = a.edition_of_id and g.merged_into_id is null where a.id = ${albumId}`)
@@ -187,7 +190,11 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
   return candidates.filter((row) => shown.has(row.id))
     .sort((a, b) => Number(b.id === self.group) - Number(a.id === self.group))
     .slice(0, VERSIONS)
-    .map((row) => row.id)
+    .map(({ id, title, year, type }) => ({ id, title, year, type }))
+}
+
+export async function albumVersionIds(albumId: string): Promise<string[]> {
+  return (await albumVersionRows(albumId)).map((row) => row.id)
 }
 
 /**
@@ -199,12 +206,12 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
  */
 export async function albumDetail(userId: string, id: string, options: DetailOptions = {}): Promise<AlbumDetail> {
   const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'), options)
-  return albumPage(userId, id, { online: true, settled })
+  return withViewerFlags(() => albumPage(userId, id, { online: true, settled }))
 }
 
 /** Sync reads the same page without starting enrichment or acquisition. */
 export async function syncAlbumDetail(userId: string, id: string): Promise<AlbumDetail> {
-  return albumPage(userId, id, { online: false, settled: true })
+  return withViewerFlags(() => albumPage(userId, id, { online: false, settled: true }))
 }
 
 /**
@@ -212,9 +219,16 @@ export async function syncAlbumDetail(userId: string, id: string): Promise<Album
  * non-redirected album in `ids` in a fixed number of queries instead of per-album loops.
  */
 export async function syncAlbumDetails(userId: string, ids: readonly string[]): Promise<AlbumDetail[]> {
+  return withViewerFlags(() => loadSyncAlbumDetails(userId, ids))
+}
+
+async function loadSyncAlbumDetails(userId: string, ids: readonly string[]): Promise<AlbumDetail[]> {
   if (ids.length === 0) return []
   const unique = [...new Set(ids)]
-  const resolved = await resolveMerged('albums', unique)
+  const [resolved, viewer] = await Promise.all([
+    resolveMerged('albums', unique),
+    viewerFlags(userId),
+  ])
   const liveIds = unique.filter((id) => resolved.get(id) === id)
   if (liveIds.length === 0) return []
 
@@ -236,7 +250,7 @@ export async function syncAlbumDetails(userId: string, ids: readonly string[]): 
         exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'album' and l.entity_id = a.id) as liked,
         exists (select 1 from wants w where w.user_id = ${userId} and w.entity_type = 'album' and w.entity_id = a.id and w.fulfilled_at is null) as wanted,
         case
-          when ${collectionCounts(userId)} and exists (select 1 from media_files f where f.album_id = a.id and ${collectionFile('f')}) then 'collection'
+          when ${viewer.libraryIncludesServerMusic} and exists (select 1 from media_files f where f.album_id = a.id and ${collectionFile('f')}) then 'collection'
           when exists (select 1 from likes li where li.user_id = ${userId} and li.entity_type = 'album' and li.entity_id = a.id) then 'saved'
         end as library
       from unnest(${idArray}, ${editionArray}) as req(id, edition_id)
@@ -322,19 +336,26 @@ export async function syncAlbumDetails(userId: string, ids: readonly string[]): 
 
 async function albumPage(userId: string, id: string, { online, settled }: { online: boolean; settled: boolean }): Promise<AlbumDetail> {
   // Completing a stub may merge it into the album's existing row.
-  const albumId = await resolveOrThrow('albums', id, 'album')
-  const [viewerCanAcquire, hasProviders] = online
-    ? await Promise.all([
-        db.execute<{ mayAcquire: boolean }>(sql`select (role = 'admin' or can_acquire) as "mayAcquire" from users where id = ${userId}`).then(([row]) => Boolean(row?.mayAcquire)),
-        hasActiveAcquisitionProvider(),
-      ])
-    : [false, false]
-  const canAcquireFormats = online && viewerCanAcquire && hasProviders
-  // The edition whose songs the page lists: the viewer's pick, else the album's own.
-  const shown = await shownVersion(userId, albumId, { canAcquire: canAcquireFormats })
+  const [albumId, viewer, hasProviders] = await Promise.all([
+    resolveOrThrow('albums', id, 'album'),
+    viewerFlags(userId),
+    online ? hasActiveAcquisitionProvider() : Promise.resolve(false),
+  ])
+  const canAcquireFormats = online && viewer.mayAcquire && hasProviders
   const summaries = albumSummaries([albumId])
-  const [[summary], [extra], tracks, { wantlistEnabled }, related] = await Promise.all([
+  // The sync reads no other versions: its rows leave them to the page's own request.
+  const relatedPromise = online
+    ? Promise.all([summaries, albumVersionRows(albumId)])
+      .then(([[album], named]) => album ? relatedTo(album, named) : { versions: [], moreBy: null })
+    : Promise.resolve({ versions: [] as AlbumSummary[], moreBy: null as AlbumDetail['moreBy'] })
+  void relatedPromise.catch(() => {})
+  // The edition whose songs the page lists: the viewer's pick, else the album's own.
+  const [shown, [summary], { wantlistEnabled }] = await Promise.all([
+    shownVersion(userId, albumId, { canAcquire: canAcquireFormats }),
     summaries,
+    getServerSettings(),
+  ])
+  const [[extra], tracks, related] = await Promise.all([
     db.execute<{
       releaseDate: string | null; genres: string[]; description: string | null; label: string | null; liked: boolean; wanted: boolean
       library: 'collection' | 'saved' | null
@@ -345,18 +366,13 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
         -- A collection album is in the library of everyone the collection counts for; the
         -- heart (liked) shows the viewer's own save.
         case
-          when ${collectionCounts(userId)} and exists (select 1 from media_files f where f.album_id = a.id and ${collectionFile('f')}) then 'collection'
+          when ${viewer.libraryIncludesServerMusic} and exists (select 1 from media_files f where f.album_id = a.id and ${collectionFile('f')}) then 'collection'
           when exists (select 1 from likes li where li.user_id = ${userId} and li.entity_type = 'album' and li.entity_id = a.id) then 'saved'
         end as library
       from albums a left join releases rl on rl.id = coalesce(${shown.editionId}::uuid, ${canonicalRelease('a')})
       where a.id = ${albumId}`),
     albumTrackList(albumId, shown.editionId),
-    getServerSettings(),
-    // The sync reads no other versions: its rows leave them to the page's own request.
-    online
-      ? Promise.all([summaries, albumVersionIds(albumId).then(albumSummaries)])
-        .then(([[album], named]) => album ? relatedTo(album, named) : { versions: named, moreBy: null })
-      : { versions: [], moreBy: null },
+    relatedPromise,
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
   const details = extra
@@ -373,7 +389,8 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   ])
   // Clean versions stand in for explicit songs for a user who has explicit content off.
   const trackRows = await cleanTrackList(userId, rawTrackRows, albumId)
-  if (online) await queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
+  // Resolve on-demand availability in the background so opening an album doesn't block on offer/miss queries.
+  if (online) void queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId).catch(() => {})
   const discs: AlbumDisc[] = []
   for (const [index, track] of tracks.entries()) {
     const summary = trackRows[index]
@@ -427,42 +444,119 @@ async function artistSections(rows: readonly DiscographyRow[], section: (row: Di
 
 const VARIOUS_ARTISTS_MBID = '89ad4ac3-39f7-470e-963a-56509c546377'
 const albumSummaryTypes = new Set<AlbumSummary['type']>(['album', 'ep', 'single', 'compilation', 'live', 'soundtrack', 'other'])
+/**
+ * Maximum raw led releases read per section bucket for album-page `relatedTo`: leaves
+ * headroom past `ARTIST_SECTION_PREVIEW` (12) for duplicate-title deduping in `standingRows`
+ * without shipping or checking ownership on a prolific artist's entire discography.
+ */
+const RELATED_BUCKET_LIMIT = ARTIST_SECTION_PREVIEW * 4
+
+function albumStub(row: VersionStub, artistName = ''): AlbumSummary {
+  return {
+    id: row.id,
+    mbid: null,
+    title: row.title,
+    artistCredit: artistName,
+    artists: [],
+    year: row.year,
+    type: albumSummaryTypes.has(row.type as AlbumSummary['type']) ? row.type as AlbumSummary['type'] : 'other',
+    artwork: null,
+    availability: 'none',
+    trackCount: 0,
+    ownedTrackCount: 0,
+  }
+}
 
 /**
- * Only the releases an artist leads (skipping `appears_on` and track feature joins), for
- * album-page "More by" and related-version selection.
+ * Bounded preview of the releases an artist leads (skipping `appears_on`, track feature joins,
+ * non-soundtrack `soleCredit` probes, and per-row `media_files` ownership probes except for
+ * rows that actually collide in `standingRows`), for album-page "More by" and related-version
+ * selection.
  */
 async function ledDiscography(artistId: string, mbid: string | null): Promise<{ rows: DiscographyRow[]; section: (row: DiscographyRow) => ArtistSectionKey }> {
-  const rows = await db.execute<DiscographyRow>(sql`
-    select a.id, a.title, (select g.title from albums g where g.id = a.edition_of_id) as "releaseTitle",
-      a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes", a.mbid is not null as "hasMbid",
-      a.detail_level as "detailLevel", a.year, a.artwork_asset_id is not null as "hasArtwork",
-      exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) as owned,
-      true as led,
-      not exists (select 1 from album_artists other where other.album_id = a.id and other.artist_id <> ${artistId}) as "soleCredit"
-    from albums a
-    where a.merged_into_id is null
-      and a.id in (
-        select aa.album_id from album_artists aa where aa.artist_id = ${artistId} and aa.position = 0
-        union select led.id from albums led where led.primary_artist_id = ${artistId}
-      )
-    order by coalesce(a.release_date, a.year::text) desc nulls last, a.year desc nulls last, a.title_key, a.id`)
-  const standing = standingRows(rows, { fromMusicBrainz: Boolean(mbid) })
+  const rawRows = await db.execute<Omit<DiscographyRow, 'owned' | 'led'>>(sql`
+    with led_albums as (
+      select a.id, a.title, g.title as "releaseTitle", a.edition_of_id as "editionOfId",
+        a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes",
+        a.mbid is not null as "hasMbid", a.detail_level as "detailLevel", a.year,
+        a.artwork_asset_id is not null as "hasArtwork", a.release_date, a.title_key,
+        case
+          when a.type = 'album' and exists (
+            select 1 from unnest(a.secondary_types) st where lower(st) = 'mixtape/street'
+          ) then 'mixtape'
+          when a.type in ('album', 'ep', 'single', 'live', 'compilation', 'soundtrack') then a.type
+          else 'other'
+        end as bucket
+      from albums a
+      left join albums g on g.id = a.edition_of_id
+      where a.merged_into_id is null
+        and a.id in (
+          select aa.album_id from album_artists aa where aa.artist_id = ${artistId} and aa.position = 0
+          union select led.id from albums led where led.primary_artist_id = ${artistId}
+        )
+    ),
+    ranked as (
+      select *,
+        row_number() over (
+          partition by bucket
+          order by coalesce(release_date, year::text) desc nulls last, year desc nulls last, title_key, id
+        ) as rn
+      from led_albums
+    ),
+    selected as (
+      select id from ranked where rn <= ${RELATED_BUCKET_LIMIT}
+      union
+      select "editionOfId" as id from ranked where rn <= ${RELATED_BUCKET_LIMIT} and "editionOfId" is not null
+    )
+    select r.id, r.title, r."releaseTitle", r.type, r."typeGuessed", r."secondaryTypes",
+      r."hasMbid", r."detailLevel", r.year, r."hasArtwork",
+      (r.type = 'soundtrack'
+        and not exists (select 1 from unnest(r."secondaryTypes") st where lower(st) <> 'soundtrack')
+        and not exists (select 1 from album_artists other where other.album_id = r.id and other.artist_id <> ${artistId})
+      ) as "soleCredit"
+    from ranked r
+    where r.id in (select id from selected)
+    order by coalesce(r.release_date, r.year::text) desc nulls last, r.year desc nulls last, r.title_key, r.id`)
+
+  const fromMusicBrainz = Boolean(mbid)
+  const dedupeKey = (row: Pick<DiscographyRow, 'id' | 'title' | 'releaseTitle' | 'type' | 'typeGuessed'>) =>
+    `${releaseKey(row.releaseTitle ?? row.title) || row.id}|${row.typeGuessed ? '?' : row.type}`
+  const counts = new Map<string, number>()
+  for (const row of rawRows) {
+    const key = dedupeKey(row)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const needsOwnedIds = rawRows
+    .filter((row) => (counts.get(dedupeKey(row)) ?? 0) > 1 || (fromMusicBrainz && row.typeGuessed && !row.hasMbid))
+    .map((row) => row.id)
+  const ownedIds = needsOwnedIds.length > 0
+    ? new Set((await db.execute<{ id: string }>(sql`
+        select distinct f.album_id as id from media_files f
+        where f.album_id = any(${uuidArray(needsOwnedIds)}) and (f.missing_since is null or f.remote)`)).map((row) => row.id))
+    : new Set<string>()
+  const rows: DiscographyRow[] = rawRows.map((row) => ({
+    ...row,
+    releaseTitle: row.releaseTitle ?? undefined,
+    owned: ownedIds.has(row.id),
+    led: true,
+  }))
+  const standing = standingRows(rows, { fromMusicBrainz })
   return { rows: standing, section: sectionOf(standing, { placeholder: Boolean(mbid && specialPurposeArtists.has(mbid)) }) }
 }
 
 /**
  * What an album page shows after its songs (client-core's `relatedAlbums`): its other versions,
- * and more by its lead artist, from that artist's led releases only, hydrating summaries only
- * for the small candidate set actually returned.
+ * and more by its lead artist, from that artist's bounded led releases only, hydrating summaries
+ * once for the small candidate set actually returned.
  */
-async function relatedTo(album: AlbumSummary, named: AlbumSummary[]): Promise<Pick<AlbumDetail, 'versions' | 'moreBy'>> {
+async function relatedTo(album: AlbumSummary, named: VersionStub[]): Promise<Pick<AlbumDetail, 'versions' | 'moreBy'>> {
   const lead = album.artists[0]
-  if (!lead) return { versions: named, moreBy: null }
+  if (!lead) return { versions: named.length ? await albumSummaries(named.map((row) => row.id)) : [], moreBy: null }
   const [artist] = await db.execute<{ name: string; mbid: string | null }>(sql`select name, mbid::text as mbid from artists where id = ${lead.id}`)
-  if (!artist) return { versions: named, moreBy: null }
+  if (!artist) return { versions: named.length ? await albumSummaries(named.map((row) => row.id)) : [], moreBy: null }
   if (artist.mbid === VARIOUS_ARTISTS_MBID) {
-    return { versions: named.filter((other) => other.id !== album.id), moreBy: null }
+    const otherIds = named.filter((other) => other.id !== album.id).map((other) => other.id)
+    return { versions: otherIds.length ? await albumSummaries(otherIds) : [], moreBy: null }
   }
   const { rows, section } = await ledDiscography(lead.id, artist.mbid)
   const bySection = new Map<ArtistSectionKey, DiscographyRow[]>()
@@ -472,35 +566,24 @@ async function relatedTo(album: AlbumSummary, named: AlbumSummary[]): Promise<Pi
     if (list) list.push(row)
     else bySection.set(key, [row])
   }
-  const stub = (row: DiscographyRow): AlbumSummary => ({
-    id: row.id,
-    mbid: null,
-    title: row.title,
-    artistCredit: artist.name,
-    artists: [],
-    year: row.year,
-    type: albumSummaryTypes.has(row.type as AlbumSummary['type']) ? row.type as AlbumSummary['type'] : 'other',
-    artwork: null,
-    availability: 'none',
-    trackCount: 0,
-    ownedTrackCount: 0,
-  })
   const sections: ArtistSection[] = ARTIST_SECTION_KEYS
     .filter((key) => bySection.has(key))
     .map((key) => ({
       key,
       title: sectionTitles[key],
       total: bySection.get(key)!.length,
-      items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).map(stub),
+      items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).map((row) => albumStub(row, artist.name)),
     }))
-  const { versions: pickedVersions, more: pickedMore } = relatedAlbums({ ...album, versions: named }, { mbid: artist.mbid, sections })
-  const namedById = new Map(named.map((other) => [other.id, other]))
+  const { versions: pickedVersions, more: pickedMore } = relatedAlbums(
+    { ...album, versions: named.map((row) => albumStub(row)) },
+    { mbid: artist.mbid, sections },
+  )
   const neededIds = [...new Set([
-    ...pickedVersions.filter((other) => !namedById.has(other.id)).map((other) => other.id),
+    ...pickedVersions.map((other) => other.id),
     ...pickedMore.map((other) => other.id),
   ])]
   const hydrated = neededIds.length ? await albumSummaries(neededIds) : []
-  const byId = new Map([...namedById, ...hydrated.map((other) => [other.id, other] as const)])
+  const byId = new Map(hydrated.map((other) => [other.id, other] as const))
   const versions = pickedVersions.flatMap((other) => byId.get(other.id) ?? [])
   const more = pickedMore.flatMap((other) => byId.get(other.id) ?? [])
   return { versions, moreBy: more.length ? { artist: { id: lead.id, name: artist.name }, albums: more } : null }
@@ -551,14 +634,15 @@ export async function discography(artistId: string, knownMbid?: string | null): 
     ? knownMbid
     : (await db.execute<{ mbid: string | null }>(sql`select mbid::text as mbid from artists where id = ${artistId}`))[0]?.mbid ?? null
   const rows = await db.execute<DiscographyRow>(sql`
-    select a.id, a.title, (select g.title from albums g where g.id = a.edition_of_id) as "releaseTitle",
+    select a.id, a.title, g.title as "releaseTitle",
       a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes", a.mbid is not null as "hasMbid",
       a.detail_level as "detailLevel", a.year, a.artwork_asset_id is not null as "hasArtwork",
       exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) as owned,
       a.primary_artist_id = ${artistId} or exists (
         select 1 from album_artists lead where lead.album_id = a.id and lead.position = 0 and lead.artist_id = ${artistId}) as led,
-      not exists (select 1 from album_artists other where other.album_id = a.id and other.artist_id <> ${artistId}) as "soleCredit"
+      (a.type = 'soundtrack' and not exists (select 1 from album_artists other where other.album_id = a.id and other.artist_id <> ${artistId})) as "soleCredit"
     from albums a
+    left join albums g on g.id = a.edition_of_id
     where a.merged_into_id is null
       -- Credited, or led without credit rows (the summary then credits the primary artist),
       -- or featured on a track of one of its editions.
@@ -588,6 +672,25 @@ export async function discography(artistId: string, knownMbid?: string | null): 
  * server, then popularity. MusicBrainz's placeholders (Various Artists) have none, no
  * radio, no similar artists and no profile beyond the name: they stand for no one in particular.
  */
+const SIMILAR_INTERACTIVE_MS = 800
+
+function boundedSimilarArtists(artistId: string, userId: string): Promise<ArtistDetail['similar']> {
+  const work = similarArtists(artistId, { limit: SIMILAR })
+    .then((found) => artistSummaries(found.map((row) => row.artistId), userId))
+    .catch((): ArtistDetail['similar'] => [])
+  // Keep tests deterministic; in production bound external Deezer/ListenBrainz calls so
+  // opening an artist page never stalls 15–60s while letting `work` finish warming caches.
+  if (getConfig().NODE_ENV === 'test') return work
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve([]), SIMILAR_INTERACTIVE_MS)
+    timer.unref()
+    void work.then((result) => {
+      clearTimeout(timer)
+      resolve(result)
+    })
+  })
+}
+
 export async function artistDetail(userId: string, id: string, options: DetailOptions = {}): Promise<ArtistDetail> {
   const settled = await ensureArtistDetail(await resolveOrThrow('artists', id, 'artist'), options)
   const artistId = await resolveOrThrow('artists', id, 'artist')
@@ -601,7 +704,7 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
       from artists a where a.id = ${artistId}`),
     discography(artistId, artist?.mbid ?? null),
     placeholder ? [] : topTrackIds(artistId),
-    placeholder ? [] : similarArtists(artistId, { limit: SIMILAR }).then((found) => artistSummaries(found.map((row) => row.artistId), userId)),
+    placeholder ? [] : boundedSimilarArtists(artistId, userId),
     placeholder ? [] : composedOrProducedIds(artistId),
   ])
   if (!summary || !profile) throw notFound('No such artist', 'artist_not_found')

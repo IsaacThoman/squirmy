@@ -1,11 +1,12 @@
-import { isPlayable } from '@squirmy/client-core'
-import type { TrackSummary } from '@squirmy/contracts'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { canFetch, isPlayable } from '@squirmy/client-core'
+import { DEFAULT_MOST_PLAYED_WINDOW, parseUserSettings, type MostPlayedWindow, type TrackSummary, type UserRole } from '@squirmy/contracts'
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { recordings, users } from '../../database/schema.js'
+import { recordings } from '../../database/schema.js'
 import { forbidden } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
-import { editionFreeTitle } from '../search/keys.js'
+import { editionFreeTitle, prefixEnd, textArray } from '../search/keys.js'
 import { assertFileNotBlocked } from './blocked.js'
 import { trackExplicit } from './credits.js'
 import { uuidArray } from './sql.js'
@@ -21,6 +22,79 @@ import { trackSummaries } from './summaries.js'
  * catalog's flag (Deezer's). MusicBrainz carries no flag, so unknown is not explicit.
  */
 
+/** User flags read by hot catalog pages, loaded in one query and reused within `withViewerFlags`. */
+export type ViewerFlags = {
+  user: { role: UserRole; canAcquire: boolean } | null
+  mayAcquire: boolean
+  requester: boolean
+  allowsExplicit: boolean
+  libraryIncludesServerMusic: boolean
+  mostPlayedWindow: MostPlayedWindow
+}
+
+const viewerScope = new AsyncLocalStorage<Map<string, Promise<ViewerFlags>>>()
+
+async function loadViewerFlags(userId: string): Promise<ViewerFlags> {
+  const [row] = await db.execute<{
+    role: UserRole
+    canAcquire: boolean
+    disabledAt: Date | null
+    allowsExplicit: boolean
+    libraryIncludesServerMusic: boolean
+    settings: Record<string, unknown>
+  }>(sql`
+    select role,
+      can_acquire as "canAcquire",
+      disabled_at as "disabledAt",
+      not explicit_restricted and coalesce((settings ->> 'allowExplicit')::boolean, true) as "allowsExplicit",
+      settings @> '{"libraryIncludesServerMusic": true}'::jsonb as "libraryIncludesServerMusic",
+      settings
+    from users where id = ${userId}`)
+  if (!row) {
+    return {
+      user: null,
+      mayAcquire: false,
+      requester: false,
+      allowsExplicit: true,
+      libraryIncludesServerMusic: false,
+      mostPlayedWindow: DEFAULT_MOST_PLAYED_WINDOW,
+    }
+  }
+  const user = { role: row.role, canAcquire: row.canAcquire }
+  return {
+    user,
+    mayAcquire: row.role === 'admin' || row.canAcquire,
+    requester: !row.disabledAt && canFetch(user),
+    allowsExplicit: row.allowsExplicit,
+    libraryIncludesServerMusic: row.libraryIncludesServerMusic,
+    mostPlayedWindow: parseUserSettings(row.settings).mostPlayedWindow,
+  }
+}
+
+/**
+ * Loads `userId`'s read-path flags in one `users` query. Inside `withViewerFlags`, repeated
+ * calls for the same user reuse the in-flight or resolved result instead of hitting `users` again.
+ */
+export function viewerFlags(userId: string): Promise<ViewerFlags> {
+  const scope = viewerScope.getStore()
+  if (!scope) return loadViewerFlags(userId)
+  let pending = scope.get(userId)
+  if (!pending) {
+    pending = loadViewerFlags(userId).catch((error) => {
+      scope.delete(userId)
+      throw error
+    })
+    scope.set(userId, pending)
+  }
+  return pending
+}
+
+/** Scopes a request/page read so `viewerFlags` and `explicitAllowed` query `users` at most once per user. */
+export function withViewerFlags<T>(fn: () => T): T {
+  if (viewerScope.getStore()) return fn()
+  return viewerScope.run(new Map(), fn)
+}
+
 /**
  * Whether explicit songs play for a user: their own setting, unless an admin restricted it
  * (`User.allowsExplicit`, built by `auth/service.ts` with the same rule). No user (the
@@ -28,6 +102,7 @@ import { trackSummaries } from './summaries.js'
  */
 export async function explicitAllowed(userId: string | null): Promise<boolean> {
   if (!userId) return true
+  if (viewerScope.getStore()) return (await viewerFlags(userId)).allowsExplicit
   const [row] = await db.execute<{ allowed: boolean }>(sql`
     select not explicit_restricted and coalesce((settings ->> 'allowExplicit')::boolean, true) as allowed
     from users where id = ${userId}`)
@@ -62,6 +137,8 @@ export async function explicitBlockedFor(userId: string, recordingId: string): P
 /** A clean version may be this much shorter or longer than the explicit one: an edit mutes words, it does not cut verses. */
 const CLEAN_LENGTH_TOLERANCE_MS = 15_000
 
+const songKey = (title: string) => matchKey(editionFreeTitle(title))
+
 /**
  * Known clean versions of explicit recordings, best first: recordings of the same primary
  * artist with the same title once edition words ("(Clean)", "(Edited)", "Explicit") are
@@ -74,7 +151,6 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
   const unique = [...new Set(ids)]
   const result = new Map<string, string[]>()
   if (!unique.length) return result
-  const songKey = (title: string) => matchKey(editionFreeTitle(title))
   const originals = await db.execute<{ id: string; title: string; artistId: string; durationMs: number | null }>(sql`
     select id, title, primary_artist_id as "artistId", duration_ms as "durationMs" from recordings
     where id = any(${uuidArray(unique)}) and primary_artist_id is not null`)
@@ -105,6 +181,51 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
     .sort((a, b) => Number(b.owned) - Number(a.owned) || (b.popularity ?? -1) - (a.popularity ?? -1) || a.cleanId.localeCompare(b.cleanId))
   for (const row of ranked) result.set(row.explicitId, [...result.get(row.explicitId) ?? [], row.cleanId])
   return result
+}
+
+/**
+ * Explicit recordings that a known-clean recording in `ids` can substitute for under
+ * `cleanVersions` (same primary artist, same edition-free title, within length tolerance,
+ * and explicit via catalog flag or a held file advisory). Used by library sync when
+ * `allowExplicit` is off so a changed track only re-checks albums that can actually
+ * substitute it rather than every library album by that artist.
+ */
+export async function explicitTargetsOf(ids: readonly string[]): Promise<string[]> {
+  const unique = [...new Set(ids)]
+  if (!unique.length) return []
+  const clean = await db.execute<{ id: string; title: string; artistId: string; durationMs: number | null }>(sql`
+    select r.id, r.title, r.primary_artist_id as "artistId", r.duration_ms as "durationMs"
+    from recordings r
+    where r.id = any(${uuidArray(unique)})
+      and r.merged_into_id is null
+      and r.primary_artist_id is not null
+      and ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`null::uuid`)} is false`)
+  const wanted = clean.map((row) => ({ ...row, key: songKey(row.title) })).filter((row) => row.key)
+  if (!wanted.length) return []
+  const keys = textArray(wanted.map(({ key }) => key))
+  const prefixEnds = textArray(wanted.map(({ key }) => prefixEnd(key)))
+  const durations = `{${wanted.map(({ durationMs }) => durationMs ?? 'NULL').join(',')}}`
+  const rows = await db.execute<{ cleanId: string; explicitId: string; explicitTitle: string }>(sql`
+    select v.id as "cleanId", e.id as "explicitId", e.title as "explicitTitle"
+    from unnest(${uuidArray(wanted.map((row) => row.id))}, ${uuidArray(wanted.map((row) => row.artistId))},
+      ${keys}, ${prefixEnds}, ${durations}::int[]) v(id, artist_id, title_prefix, title_prefix_end, duration_ms)
+    join recordings e
+      on e.primary_artist_id = v.artist_id
+     and e.id <> v.id
+     and e.merged_into_id is null
+     and e.title_key collate "C" >= v.title_prefix collate "C"
+     and e.title_key collate "C" < v.title_prefix_end collate "C"
+     and (e.duration_ms is null or v.duration_ms is null or abs(e.duration_ms - v.duration_ms) <= ${CLEAN_LENGTH_TOLERANCE_MS})
+     and (
+       e.explicit is true
+       or exists (
+         select 1 from media_files f
+         where f.recording_id = e.id and (f.missing_since is null or f.remote)
+           and f.tags ? 'explicit' and (f.tags ->> 'explicit')::boolean is true
+       )
+     )`)
+  const titles = new Map(wanted.map(({ id, key }) => [id, key]))
+  return [...new Set(rows.filter((row) => songKey(row.explicitTitle) === titles.get(row.cleanId)).map((row) => row.explicitId))]
 }
 
 /** Whether a file is explicit: its own advisory tag, else its recording's flag. Unknown is not. */
@@ -140,15 +261,14 @@ export async function assertFileAllowed(
  */
 export async function cleanTrackList(userId: string, tracks: readonly (TrackSummary | null)[], albumId: string): Promise<(TrackSummary | null)[]> {
   const explicit = tracks.flatMap((track) => (track?.explicit ? [track.id] : []))
-  if (!explicit.length || await explicitAllowed(userId)) return [...tracks]
+  if (!explicit.length) return [...tracks]
+  const viewer = await viewerFlags(userId)
+  if (viewer.allowsExplicit) return [...tracks]
   const versions = await cleanVersions(explicit)
   if (!versions.size) return [...tracks]
-  const [[user], summaries] = await Promise.all([
-    db.select({ role: users.role, canAcquire: users.canAcquire }).from(users).where(eq(users.id, userId)),
-    trackSummaries(userId, [...new Set([...versions.values()].flat())].map((id) => ({ id, albumId }))),
-  ])
+  const summaries = await trackSummaries(userId, [...new Set([...versions.values()].flat())].map((id) => ({ id, albumId })))
   const byId = new Map(summaries.map((summary) => [summary.id, summary]))
-  const plays = (track: TrackSummary) => track.explicit !== true && isPlayable(track, user ?? null)
+  const plays = (track: TrackSummary) => track.explicit !== true && isPlayable(track, viewer.user)
   return tracks.map((track) => {
     const clean = track?.explicit ? versions.get(track.id)?.map((id) => byId.get(id)).find((one) => one && plays(one)) : undefined
     return clean ?? track
@@ -161,7 +281,9 @@ export async function cleanTrackLists(
   entries: readonly { albumId: string; tracks: readonly (TrackSummary | null)[] }[],
 ): Promise<(TrackSummary | null)[][]> {
   const explicit = entries.flatMap(({ tracks }) => tracks.flatMap((track) => (track?.explicit ? [track.id] : [])))
-  if (!explicit.length || await explicitAllowed(userId)) return entries.map(({ tracks }) => [...tracks])
+  if (!explicit.length) return entries.map(({ tracks }) => [...tracks])
+  const viewer = await viewerFlags(userId)
+  if (viewer.allowsExplicit) return entries.map(({ tracks }) => [...tracks])
   const versions = await cleanVersions(explicit)
   if (!versions.size) return entries.map(({ tracks }) => [...tracks])
   const refs: { id: string; albumId: string }[] = []
@@ -177,13 +299,10 @@ export async function cleanTrackLists(
       }
     }
   }
-  const [[user], summaries] = await Promise.all([
-    db.select({ role: users.role, canAcquire: users.canAcquire }).from(users).where(eq(users.id, userId)),
-    trackSummaries(userId, refs),
-  ])
+  const summaries = await trackSummaries(userId, refs)
   const byPair = new Map(summaries.map((summary) => [`${summary.id}|${summary.album?.id ?? ''}`, summary]))
   const byId = new Map(summaries.map((summary) => [summary.id, summary]))
-  const plays = (track: TrackSummary) => track.explicit !== true && isPlayable(track, user ?? null)
+  const plays = (track: TrackSummary) => track.explicit !== true && isPlayable(track, viewer.user)
   return entries.map(({ albumId, tracks }) => tracks.map((track) => {
     const clean = track?.explicit
       ? versions.get(track.id)?.map((id) => byPair.get(`${id}|${albumId}`) ?? byId.get(id)).find((one) => one && plays(one))

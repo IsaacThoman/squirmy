@@ -372,9 +372,12 @@ export function useAvailability(enabled = true) {
   const { manager } = useContext(DownloadsContext);
   const cache = useStreamingCache();
   const version = useFilesVersion(enabled ? manager : null);
+  // While online, streaming-cache completions never change whether a track is playable;
+  // only subscribe to cache writes when offline so prefetched songs don't re-render open lists.
+  const followCache = enabled && now.offline && Boolean(cache);
   const cacheVersion = useSyncExternalStore(
-    useShownSubscription(enabled && cache ? cache.subscribe : noSubscription),
-    enabled && cache ? cache.getFilesVersion : noVersion,
+    useShownSubscription(followCache && cache ? cache.subscribe : noSubscription),
+    followCache && cache ? cache.getFilesVersion : noVersion,
   );
   return useMemo(() => ({ ...now }), [cacheVersion, now, version]);
 }

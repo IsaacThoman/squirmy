@@ -2,12 +2,44 @@ import CarPlay
 import MediaPlayer
 import UIKit
 
+private final class CarPlayStateBox: @unchecked Sendable {
+  static let shared = CarPlayStateBox()
+  private let lock = NSLock()
+  private var snapshot: [String: Any] = [
+    "connected": false,
+    "active": false,
+    "generation": 0,
+    "maximumItems": 100,
+    "maximumSections": 10,
+    "maximumTabCount": 4,
+    "maximumImageRowItems": 0,
+    "listImagePixels": 120,
+    "chipImagePixels": 120,
+    "imageRowImagePixels": 240,
+    "headerImagePixels": 360,
+  ]
+
+  func read() -> [String: Any] {
+    lock.withLock { snapshot }
+  }
+
+  func write(_ next: [String: Any]) {
+    lock.withLock { snapshot = next }
+  }
+}
+
 /// The car scene can connect before React Native starts. It owns the interface and always
 /// installs a root, then the Expo module publishes app data into that same template stack.
 @MainActor
 public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @preconcurrency CPNowPlayingTemplateObserver,
                                   CPSessionConfigurationDelegate, CPTabBarTemplateDelegate {
   public static let shared = CarPlayRuntime()
+
+  /// Thread-safe snapshot for synchronous JS initialization without blocking on the main thread
+  /// or eagerly allocating `CarPlayRuntime.shared`.
+  public nonisolated static func currentStateSnapshot() -> [String: Any] {
+    CarPlayStateBox.shared.read()
+  }
 
   typealias EventSink = (String, [String: Any]) -> Void
   typealias NavigationCompletion = (Bool, Error?) -> Void
@@ -19,6 +51,7 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
 
   private var controller: CPInterfaceController?
   private weak var scene: CPTemplateApplicationScene?
+  private var artwork: CarPlayArtwork?
   private var renderer: CarPlayRenderer?
   private var carConfiguration: CPSessionConfiguration?
   private var tabBar: CPTabBarTemplate?
@@ -51,7 +84,9 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
     carConfiguration = CPSessionConfiguration(delegate: self)
     generation += 1
     active = scene.activationState == .foregroundActive
-    let renderer = makeRenderer(for: controller)
+    let artwork = CarPlayArtwork()
+    self.artwork = artwork
+    let renderer = makeRenderer(for: controller, artwork: artwork)
     self.renderer = renderer
 
     CPNowPlayingTemplate.shared.add(self)
@@ -82,7 +117,10 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
     scene = nil
     tabBar = nil
     renderer = nil
+    artwork?.resetInFlight()
+    artwork = nil
     carConfiguration = nil
+    nowPlayingState = CarPlayNowPlaying()
     active = false
     installingRoot = false
     let pending = afterRootInstalled
@@ -105,6 +143,13 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   func listen(_ listener: AnyObject, send: @escaping EventSink) {
     self.listener = listener
     emit = send
+    if controller != nil {
+      emitState()
+      if let top = controller?.topTemplate {
+        let visible = visibleTemplate(of: top)
+        emitTemplateAppearance(visible)
+      }
+    }
   }
 
   func stopListening(_ listener: AnyObject) {
@@ -114,7 +159,7 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   }
 
   func state() -> [String: Any] {
-    [
+    let current: [String: Any] = [
       "connected": controller != nil,
       "active": active,
       "generation": generation,
@@ -123,9 +168,12 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
       "maximumTabCount": CPTabBarTemplate.maximumTabCount,
       "maximumImageRowItems": renderer?.maximumImageRowItems ?? 0,
       "listImagePixels": renderer?.listImagePixels ?? 120,
+      "chipImagePixels": renderer?.chipImagePixels ?? 120,
       "imageRowImagePixels": renderer?.imageRowImagePixels ?? 240,
       "headerImagePixels": renderer?.headerImagePixels ?? 360,
     ]
+    CarPlayStateBox.shared.write(current)
+    return current
   }
 
   func setRoot(_ models: [CarPlayList], reset: Bool, completion: @escaping NavigationCompletion) {
@@ -147,12 +195,17 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
       }
       if tabs.count != oldTabs.count || !zip(tabs, oldTabs).allSatisfy({ $0 === $1 }) {
         tabBar.updateTemplates(tabs)
+        if controller.topTemplate === tabBar {
+          emitTemplateAppearance(visibleTemplate(of: tabBar))
+        }
       }
       completion(true, nil)
       return
     }
 
-    let nextRenderer = reset ? makeRenderer(for: controller) : renderer
+    let sharedArtwork = artwork ?? CarPlayArtwork()
+    artwork = sharedArtwork
+    let nextRenderer = reset ? makeRenderer(for: controller, artwork: sharedArtwork) : renderer
     if reset {
       self.renderer = nextRenderer
     }
@@ -171,21 +224,32 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   }
 
   func update(_ model: CarPlayList) {
+    if installingRoot {
+      afterRootInstalled.append { [weak self] in self?.update(model) }
+      return
+    }
     renderer?.update(model)
   }
 
-  func push(_ model: CarPlayList, completion: @escaping NavigationCompletion) {
-    guard let controller, let renderer else { completion(false, nil); return }
+  func push(_ model: CarPlayList, finishRequestId: String? = nil, completion: @escaping NavigationCompletion) {
+    guard let controller, let renderer else {
+      if let finishRequestId { finishSelection(finishRequestId) }
+      completion(false, nil)
+      return
+    }
     if installingRoot {
-      afterRootInstalled.append { [weak self] in self?.push(model, completion: completion) }
+      afterRootInstalled.append { [weak self] in self?.push(model, finishRequestId: finishRequestId, completion: completion) }
       return
     }
     if let existing = controller.templates.last(where: { renderer.id(of: $0) == model.id }) as? CPListTemplate {
       renderer.render(model, into: existing)
       reveal(existing, on: controller, completion: completion)
-      return
+    } else {
+      reveal(renderer.make(model), on: controller, completion: completion)
     }
-    reveal(renderer.make(model), on: controller, completion: completion)
+    // Complete the tapped row's spinner immediately after initiating the push, matching Apple's
+    // `CPListItem.handler` contract instead of holding the row spinner across the push animation.
+    if let finishRequestId { finishSelection(finishRequestId) }
   }
 
   func showNowPlaying(completion: @escaping NavigationCompletion) {
@@ -198,12 +262,22 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   }
 
   func pop(completion: @escaping NavigationCompletion) {
-    guard let controller, controller.templates.count > 1 else { completion(false, nil); return }
+    guard let controller else { completion(false, nil); return }
+    if installingRoot {
+      afterRootInstalled.append { [weak self] in self?.pop(completion: completion) }
+      return
+    }
+    guard controller.templates.count > 1 else { completion(false, nil); return }
     controller.popTemplate(animated: true, completion: completion)
   }
 
   func popToRoot(completion: @escaping NavigationCompletion) {
-    guard let controller, controller.templates.count > 1 else { completion(true, nil); return }
+    guard let controller else { completion(false, nil); return }
+    if installingRoot {
+      afterRootInstalled.append { [weak self] in self?.popToRoot(completion: completion) }
+      return
+    }
+    guard controller.templates.count > 1 else { completion(true, nil); return }
     controller.popToRootTemplate(animated: true, completion: completion)
   }
 
@@ -228,10 +302,22 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
       afterRootInstalled.append { [weak self] in self?.showAlert(title: title, detail: detail, completion: completion) }
       return
     }
-    let ok = CPAlertAction(title: NSLocalizedString("OK", comment: "Dismiss CarPlay alert"), style: .default) { _ in }
+    let ok = CPAlertAction(title: NSLocalizedString("OK", comment: "Dismiss CarPlay alert"), style: .default) { [weak controller] _ in
+      controller?.dismissTemplate(animated: true, completion: nil)
+    }
     let titles = Self.alertTitleVariants(title: title, detail: detail)
     let alert = CPAlertTemplate(titleVariants: titles, actions: [ok])
     controller.presentTemplate(alert, animated: true, completion: completion)
+  }
+
+  func dismissAlert(completion: @escaping NavigationCompletion) {
+    guard let controller else { completion(false, nil); return }
+    if installingRoot {
+      afterRootInstalled.append { [weak self] in self?.dismissAlert(completion: completion) }
+      return
+    }
+    guard controller.presentedTemplate != nil else { completion(true, nil); return }
+    controller.dismissTemplate(animated: true, completion: completion)
   }
 
   /// `CPAlertTemplate` strips newlines in `titleVariants`, so join title and detail with punctuation.
@@ -296,12 +382,15 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   }
 
   public func templateDidAppear(_ template: CPTemplate, animated: Bool) {
-    let visible = (template as? CPTabBarTemplate)?.selectedTemplate ?? template
-    emitTemplateAppearance(visible)
+    emitTemplateAppearance(visibleTemplate(of: template))
   }
 
   public func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectedTemplate: CPTemplate) {
-    // The controller may still be finishing the selected tab's navigation change.
+    // Emit immediately when topTemplate already matches so fast taps on the new tab aren't dropped.
+    if controller?.topTemplate === tabBarTemplate {
+      emitTemplateAppearance(selectedTemplate)
+    }
+    // Re-check on next turn in case the controller was still finishing a tab navigation transition.
     DispatchQueue.main.async { [weak self, weak tabBarTemplate] in
       guard let self, let tabBarTemplate, self.tabBar === tabBarTemplate,
             tabBarTemplate.selectedTemplate === selectedTemplate else { return }
@@ -309,8 +398,15 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
     }
   }
 
+  private func visibleTemplate(of template: CPTemplate) -> CPTemplate {
+    if let bar = template as? CPTabBarTemplate {
+      return bar.selectedTemplate ?? bar.templates.first ?? bar
+    }
+    return template
+  }
+
   private func templateId(of template: CPTemplate) -> String? {
-    let visible = (template as? CPTabBarTemplate)?.selectedTemplate ?? template
+    let visible = visibleTemplate(of: template)
     return visible === CPNowPlayingTemplate.shared ? "now-playing" : renderer?.id(of: visible)
   }
 
@@ -374,6 +470,9 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
         return
       }
       self.installingRoot = false
+      if success {
+        self.emitTemplateAppearance(self.visibleTemplate(of: root))
+      }
       completion(success, error)
       let pending = self.afterRootInstalled
       self.afterRootInstalled.removeAll()
@@ -381,8 +480,8 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
     }
   }
 
-  private func makeRenderer(for controller: CPInterfaceController) -> CarPlayRenderer {
-    let renderer = CarPlayRenderer(traits: controller.carTraitCollection)
+  private func makeRenderer(for controller: CPInterfaceController, artwork: CarPlayArtwork) -> CarPlayRenderer {
+    let renderer = CarPlayRenderer(traits: controller.carTraitCollection, artwork: artwork)
     renderer.select = { [weak self, weak renderer] templateId, itemId, completion in
       guard let self, self.renderer === renderer else { completion?(); return }
       self.select(templateId, itemId: itemId, completion: completion)
@@ -400,7 +499,7 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
 
   private func select(_ templateId: String, itemId: String, completion: (() -> Void)?) {
     guard controller != nil, listener != nil, let emit else { completion?(); return }
-    let requestId = UUID().uuidString
+    let requestId = completion != nil ? UUID().uuidString : ""
     if let completion {
       selections[requestId] = completion
       DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in self?.finishSelection(requestId) }

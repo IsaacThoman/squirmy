@@ -447,6 +447,8 @@ export class SessionClient {
   /** Command id the next `trackEnded` of this entry will use, fixed in advance so the preload predicts its entry ids. */
   private endCommand: { entryId: string; commandId: string } | null = null
   private readonly descriptors = new Map<string, ResolvedPlayback>()
+  /** In-flight `resolvePlayback` promises keyed by forget generation + descriptor key to avoid duplicate requests. */
+  private readonly describing = new Map<string, Promise<ResolvedPlayback>>()
   /**
    * What the engine's loaded and preloaded entries were resolved to, by entry id. Their gain
    * comes from here, so it holds while they play, whatever is forgotten meanwhile.
@@ -1935,18 +1937,31 @@ export class SessionClient {
     return this.endCommand.commandId
   }
 
-  private async describe(entry: QueueEntry): Promise<ResolvedPlayback> {
+  private describe(entry: QueueEntry): Promise<ResolvedPlayback> {
     const key = descriptorKey(entry)
     const cached = this.descriptors.get(key)
-    if (cached && Date.parse(cached.expiresAt) - DESCRIPTOR_MARGIN_MS > this.serverNow()) return cached
+    if (cached && Date.parse(cached.expiresAt) - DESCRIPTOR_MARGIN_MS > this.serverNow()) return Promise.resolve(cached)
     const begun = this.forgotten
-    const descriptor = await this.player!.resolvePlayback(entry)
-    // Where it plays from may have changed while it was asked: good for this load, not for the next.
-    if (this.allForgottenAt > begun || (this.forgottenAt.get(entry.trackId) ?? 0) > begun) return descriptor
-    this.descriptors.delete(key)
-    this.descriptors.set(key, descriptor)
-    if (this.descriptors.size > DESCRIPTOR_CACHE_SIZE) this.descriptors.delete(this.descriptors.keys().next().value!)
-    return descriptor
+    const flightKey = `${this.allForgottenAt}:${this.forgottenAt.get(entry.trackId) ?? 0}:${key}`
+    const existing = this.describing.get(flightKey)
+    if (existing) return existing
+    const run = this.player!.resolvePlayback(entry).then(
+      descriptor => {
+        if (this.describing.get(flightKey) === run) this.describing.delete(flightKey)
+        // Where it plays from may have changed while it was asked: good for this load, not for the next.
+        if (this.allForgottenAt > begun || (this.forgottenAt.get(entry.trackId) ?? 0) > begun) return descriptor
+        this.descriptors.delete(key)
+        this.descriptors.set(key, descriptor)
+        if (this.descriptors.size > DESCRIPTOR_CACHE_SIZE) this.descriptors.delete(this.descriptors.keys().next().value!)
+        return descriptor
+      },
+      error => {
+        if (this.describing.get(flightKey) === run) this.describing.delete(flightKey)
+        throw error
+      },
+    )
+    this.describing.set(flightKey, run)
+    return run
   }
 
   private gainOf(entry: QueueEntry, descriptor: PlaybackDescriptor | undefined, session: Session): number {

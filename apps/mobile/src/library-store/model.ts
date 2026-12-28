@@ -82,6 +82,42 @@ const noArtists: TrackSummary['artists'] = [];
 const maxDetailComposed = 64;
 
 /**
+ * Track map that notifies `LibraryIndex` on every key mutation (including direct test/caller
+ * `tracks.delete` / `tracks.set` / `tracks.clear`) so detail caches can invalidate per key
+ * without depending on global `tracks.size`.
+ */
+class TrackMap extends Map<string, TrackSummary> {
+  constructor(
+    private readonly onMutate: (key: string, prev: TrackSummary | undefined, next: TrackSummary | undefined) => void,
+    private readonly onClear: () => void,
+  ) {
+    super();
+  }
+
+  override set(key: string, value: TrackSummary): this {
+    const prev = super.get(key);
+    if (prev !== value) {
+      super.set(key, value);
+      this.onMutate(key, prev, value);
+    }
+    return this;
+  }
+
+  override delete(key: string): boolean {
+    const prev = super.get(key);
+    if (!super.delete(key)) return false;
+    this.onMutate(key, prev, undefined);
+    return true;
+  }
+
+  override clear(): void {
+    if (this.size === 0) return;
+    super.clear();
+    this.onClear();
+  }
+}
+
+/**
  * The user's library as the server synced it: library albums with their songs, library
  * artists, the playlists they can see with their items, liked songs, and the Library's
  * order. Pages are composed from rows (`album`, `playlist`, `likedTracks`, `libraryItems`)
@@ -96,6 +132,8 @@ export class LibraryIndex {
   library: SyncLibrary | null = null;
   /** A first snapshot is being read: the cursor of its next page, so a launch that ends meanwhile resumes it. */
   snapshotCursor: string | null = null;
+  /** When the index was last persisted as synced, in epoch milliseconds (`sync_state.synced_at`). */
+  syncedAt: number | null = null;
   readonly albums = new Map<string, SyncAlbum>();
   readonly artists = new Map<string, SyncArtist>();
   readonly playlists = new Map<string, PlaylistHead>();
@@ -103,7 +141,16 @@ export class LibraryIndex {
   /** Items of each playlist, read after the rest at launch. */
   readonly items = new Map<string, SyncPlaylist['items']>();
   /** Track rows by `syncTrackKey`. */
-  readonly tracks = new Map<string, TrackSummary>();
+  readonly tracks: Map<string, TrackSummary> = new TrackMap(
+    (key, prev, next) => {
+      if (prev) this.touchTrack(prev.id, key);
+      if (next && next.id !== prev?.id) this.touchTrack(next.id, key);
+    },
+    () => {
+      this.bulkTracksVersion += 1;
+      this.likedTracksVersion += 1;
+    },
+  );
   /** Row keys of each recording: a string for the common single-album case, promoted to a Set only when shared across albums. */
   private readonly keysOf = new Map<string, string | Set<string>>();
   /** Liked songs by recording id. */
@@ -159,14 +206,16 @@ export class LibraryIndex {
 
   /** Marks only cached compositions referencing `key` (and Liked Songs, if liked under `key`) dirty. */
   private touchTrack(trackId: string, key: string): void {
-    const affected = this.trackRefs.get(key);
-    if (affected) {
-      for (const detailKey of affected) {
-        const entry = this.detailComposed.get(detailKey);
-        if (entry) entry.trackDirty = true;
+    if (this.trackRefs.size > 0) {
+      const affected = this.trackRefs.get(key);
+      if (affected) {
+        for (const detailKey of affected) {
+          const entry = this.detailComposed.get(detailKey);
+          if (entry) entry.trackDirty = true;
+        }
       }
     }
-    if (this.likes.get(trackId)?.key === key) this.likedTracksVersion += 1;
+    if (this.likes.size > 0 && this.likes.get(trackId)?.key === key) this.likedTracksVersion += 1;
   }
 
   private linkDetail(detailKey: string, trackKeys: readonly string[] | undefined): void {
@@ -236,7 +285,6 @@ export class LibraryIndex {
     } else {
       prevKeys.add(key);
     }
-    this.touchTrack(track.id, key);
     if (markDirty) this.dirty.tracks.add(key);
   }
 
@@ -507,8 +555,6 @@ export class LibraryIndex {
       dropped = true;
     }
     if (dropped) {
-      this.bulkTracksVersion += 1;
-      this.likedTracksVersion += 1;
       this.albumCopies.clear();
       this.artistCopies.clear();
     }
@@ -566,7 +612,6 @@ export class LibraryIndex {
           if (next !== track) {
             this.tracks.set(keys, next);
             this.dirty.tracks.add(keys);
-            this.touchTrack(id, keys);
             changed = true;
           }
         } else {
@@ -576,7 +621,6 @@ export class LibraryIndex {
             if (next !== track) {
               this.tracks.set(key, next);
               this.dirty.tracks.add(key);
-              this.touchTrack(id, key);
               changed = true;
             }
           }
@@ -669,9 +713,8 @@ export class LibraryIndex {
     if (!row) return undefined;
     const key = `album:${id}`;
     const v1 = this.bulkTracksVersion;
-    const v2 = this.tracks.size;
     const cached = this.detailComposed.get(key) as Composed<AlbumDetail> | undefined;
-    if (cached && cached.from[0] === row && !cached.trackDirty && cached.v1 === v1 && cached.v2 === v2) return this.keepDetail(key, cached);
+    if (cached && cached.from[0] === row && !cached.trackDirty && cached.v1 === v1) return this.keepDetail(key, cached);
     const tracks: TrackSummary[] = [];
     const trackKeys: string[] = [];
     for (const disc of row.discs) {
@@ -682,7 +725,7 @@ export class LibraryIndex {
         trackKeys.push(entry.key);
       }
     }
-    return this.compose(key, [row, ...tracks], v1, v2, 0, 0, () => {
+    return this.compose(key, [row, ...tracks], v1, 0, 0, 0, () => {
       let index = 0;
       const { discs, ...head } = row;
       return {
@@ -706,9 +749,8 @@ export class LibraryIndex {
     if (!head || !items) return undefined;
     const key = `playlist:${id}`;
     const v1 = this.bulkTracksVersion;
-    const v2 = this.tracks.size;
     const cached = this.detailComposed.get(key) as Composed<PlaylistDetail> | undefined;
-    if (cached && cached.from[0] === head && cached.from[1] === items && !cached.trackDirty && cached.v1 === v1 && cached.v2 === v2) return this.keepDetail(key, cached);
+    if (cached && cached.from[0] === head && cached.from[1] === items && !cached.trackDirty && cached.v1 === v1) return this.keepDetail(key, cached);
     const tracks: TrackSummary[] = [];
     const trackKeys: string[] = [];
     for (const item of items) {
@@ -717,7 +759,7 @@ export class LibraryIndex {
       tracks.push(track);
       trackKeys.push(item.key);
     }
-    return this.compose(key, [head, items, ...tracks], v1, v2, 0, 0, () => ({
+    return this.compose(key, [head, items, ...tracks], v1, 0, 0, 0, () => ({
       ...head,
       items: items.map(({ key: _key, ...item }, index) => ({ ...item, track: tracks[index]! })),
     }), true, trackKeys);
@@ -730,16 +772,15 @@ export class LibraryIndex {
     if (!row) return undefined;
     const key = `mix:${id}`;
     const v1 = this.bulkTracksVersion;
-    const v2 = this.tracks.size;
     const cached = this.detailComposed.get(key) as Composed<MixDetail> | undefined;
-    if (cached && cached.from[0] === row && !cached.trackDirty && cached.v1 === v1 && cached.v2 === v2) return this.keepDetail(key, cached);
+    if (cached && cached.from[0] === row && !cached.trackDirty && cached.v1 === v1) return this.keepDetail(key, cached);
     const tracks: TrackSummary[] = [];
     for (const trackKey of row.tracks) {
       const track = this.tracks.get(trackKey);
       if (!track) return undefined;
       tracks.push(track);
     }
-    return this.compose(key, [row, ...tracks], v1, v2, 0, 0, () => {
+    return this.compose(key, [row, ...tracks], v1, 0, 0, 0, () => {
       const { tracks: _keys, ...head } = row;
       return { ...head, tracks };
     }, true, row.tracks);
@@ -751,9 +792,8 @@ export class LibraryIndex {
     const v1 = this.likesVersion;
     const v2 = this.likes.size;
     const v3 = this.likedTracksVersion;
-    const v4 = this.tracks.size;
     const cached = this.composed.get('liked') as Composed<readonly TrackSummary[]> | undefined;
-    if (cached && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3 && cached.v4 === v4) return cached.value;
+    if (cached && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3) return cached.value;
     if (!this.likedOrder || this.likedOrder.version !== v1 || this.likedOrder.size !== v2) {
       this.likedOrder = { version: v1, size: v2, value: [...this.likes.values()].sort(newestFirst) };
     }
@@ -763,7 +803,7 @@ export class LibraryIndex {
       if (!track) return undefined;
       tracks.push(track);
     }
-    return this.compose('liked', tracks, v1, v2, v3, v4, () => tracks);
+    return this.compose('liked', tracks, v1, v2, v3, 0, () => tracks);
   }
 
   /** The Library's All in `sort`'s order, pins first, as `GET /library/items` pages it. */
@@ -846,7 +886,7 @@ export class LibraryIndex {
 
   /** Visible playlists, newest updated first, as `GET /playlists` pages them. */
   playlistSummaries(): readonly PlaylistSummary[] | undefined {
-    if (!this.loaded || !this.synced) return undefined;
+    if (!this.synced) return undefined;
     const v1 = this.playlistsVersion;
     const v2 = this.playlists.size;
     const cached = this.composed.get('playlists') as Composed<readonly PlaylistSummary[]> | undefined;
@@ -863,17 +903,23 @@ export class LibraryIndex {
     const v2 = this.mixes.size;
     const v3 = this.libraryVersion;
     const cached = this.composed.get('mixes') as Composed<readonly MixSummary[]> | undefined;
-    if (cached && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3) return cached.value;
+    if (cached && cached.from[0] === this.localPins && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3) return cached.value;
+    let effectivePins = library.pins;
+    if (this.localPins.size) {
+      const keptPins = library.pins.filter(id => this.localPins.get(id) !== false);
+      const addedPins = [...this.localPins.entries()].filter(([, pinned]) => pinned).map(([id]) => id).reverse().filter(id => !keptPins.includes(id));
+      effectivePins = [...addedPins, ...keptPins];
+    }
     const seen = new Set<string>();
     const rows: SyncMix[] = [];
-    for (const id of [...library.pins, ...(library.order.recent ?? []), ...this.mixes.keys()]) {
+    for (const id of [...effectivePins, ...(library.order.recent ?? []), ...this.mixes.keys()]) {
       if (seen.has(id)) continue;
       const row = this.mixes.get(id);
       if (!row) continue;
       seen.add(id);
       rows.push(row);
     }
-    return this.compose('mixes', rows, v1, v2, v3, 0, () => rows.map(row => this.mixSummary(row)));
+    return this.compose('mixes', [this.localPins, ...rows], v1, v2, v3, 0, () => rows.map(row => this.mixSummary(row)));
   }
 
   /** Cached per-row playlist and mix summaries so unchanged entries keep object identity. */

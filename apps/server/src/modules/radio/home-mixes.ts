@@ -13,7 +13,7 @@ import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { homePicks, users } from '../../database/schema.js'
 import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
-import { explicitAllowed } from '../catalog/explicit.js'
+import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { artistLine } from './mix-shared.js'
@@ -89,9 +89,21 @@ export async function mostPlayedWindowFor(userId: string): Promise<MostPlayedWin
 }
 
 /** The user's most played tracks over `window` (90 days by default), with when the most recent play occurred. */
-export const homeMostPlayedQuery = (userId: string, window: MostPlayedWindow = DEFAULT_MOST_PLAYED_WINDOW) => {
+export const homeMostPlayedQuery = (
+  userId: string,
+  window: MostPlayedWindow = DEFAULT_MOST_PLAYED_WINDOW,
+  allowsExplicit?: boolean,
+) => {
   const days = mostPlayedWindowDays(window)
   const cutoff = days === null ? sql`` : sql`and p.started_at > now() - make_interval(days => ${days})`
+  const explicitFilter = allowsExplicit === true
+    ? sql``
+    : allowsExplicit === false
+      ? sql`and not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}`
+      : sql`and (
+          coalesce((select not u.explicit_restricted and coalesce((u.settings ->> 'allowExplicit')::boolean, true) from users u where u.id = ${userId}), true)
+          or not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}
+        )`
   return sql`
   with counts as (
     select p.recording_id as id,
@@ -107,6 +119,7 @@ export const homeMostPlayedQuery = (userId: string, window: MostPlayedWindow = D
     where exists (
       select 1 from recordings r
       where r.id = c.id and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+        ${explicitFilter}
     )
     order by c.plays desc, c."lastPlayed" desc
     limit ${HOME_MIX_LIMIT}
@@ -183,7 +196,9 @@ async function resolveTracks(
   mostPlayedWindow: MostPlayedWindow,
 ): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
   if (slug === 'most-played') {
-    const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(homeMostPlayedQuery(userId, mostPlayedWindow))
+    const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(
+      homeMostPlayedQuery(userId, mostPlayedWindow, allowsExplicit),
+    )
     const tracks = rows.length ? await trackSummaries(userId, rows) : []
     const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
     const latest = rows.reduce((max, row) => {

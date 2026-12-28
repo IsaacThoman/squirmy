@@ -458,4 +458,65 @@ describe('LibraryStore', () => {
     expect(store.index.playlist(id('pl1'))?.items.map(item => item.track.id)).toEqual([two.id, missingTrack.id]);
     store.stop();
   });
+
+  it('hydrates checkedAt from persisted syncedAt on cold launch before the first delta pull finishes', async () => {
+    vi.setSystemTime(10_000_000);
+    const persistedAt = 9_950_000;
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '20' })]);
+    const { storage } = memoryStorage(index => {
+      index.addSnapshotPage(firstPage);
+      index.addSnapshotPage(secondPage);
+      index.syncedAt = persistedAt;
+    });
+    const store = new LibraryStore(api, storage, timings);
+    // Even if the socket connected before start() finished, freshAt() must report the persisted timestamp
+    // (not now) until the startup catch-up pull completes.
+    store.setLive(true);
+    const observedFreshAt: number[] = [];
+    store.subscribe(() => observedFreshAt.push(store.freshAt()));
+
+    await store.start();
+    expect(calls).toEqual([]);
+    expect(store.checkedAt).toBe(persistedAt);
+    expect(store.freshAt()).toBe(persistedAt);
+    expect(observedFreshAt).toEqual([persistedAt]);
+
+    // Once the delta pull completes, checkedAt advances to the pull completion time and freshAt tracks now.
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toEqual(['changes 10']);
+    expect(store.checkedAt).toBe(10_000_000 + timings.pullDelayMs);
+    expect(store.index.syncedAt).toBe(10_000_000 + timings.pullDelayMs);
+    expect(store.freshAt()).toBe(Date.now());
+    store.stop();
+  });
+
+  it.each([null, 0, -100, Number.NaN, 20_000_000])('ignores invalid persisted syncedAt (%s) on cold launch', async syncedAt => {
+    vi.setSystemTime(10_000_000);
+    const { api } = fakeApi([firstPage, secondPage]);
+    const { storage } = memoryStorage(index => {
+      index.addSnapshotPage(firstPage);
+      index.addSnapshotPage(secondPage);
+      index.syncedAt = syncedAt;
+    });
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    expect(store.checkedAt).toBe(0);
+    expect(store.freshAt()).toBe(0);
+    store.stop();
+  });
+
+  it('does not hydrate checkedAt from syncedAt when a first snapshot is still incomplete', async () => {
+    vi.setSystemTime(10_000_000);
+    const { api } = fakeApi([firstPage, secondPage]);
+    const { storage } = memoryStorage(index => {
+      index.addSnapshotPage(firstPage);
+      index.snapshotCursor = '1';
+      index.syncedAt = 9_950_000;
+    });
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    expect(store.index.synced).toBe(false);
+    expect(store.checkedAt).toBe(0);
+    store.stop();
+  });
 });

@@ -446,7 +446,8 @@ export function mixMeta(mix: Pick<MixSummary, 'custom' | 'generatedAt' | 'schedu
 /** When a custom mix was last made, in words: "Updated today", "Updated yesterday", "Updated Mar 4". */
 export function updatedLabel(generatedAt: string, now = new Date()): string {
   const made = new Date(generatedAt);
-  if (Number.isNaN(made.getTime())) return '';
+  const time = made.getTime();
+  if (Number.isNaN(time) || time <= 0) return '';
   const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const days = Math.round((day(now) - day(made)) / 86_400_000);
   if (days <= 0) return 'Updated today';

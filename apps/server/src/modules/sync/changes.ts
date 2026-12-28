@@ -1,7 +1,7 @@
 import { syncTrackKey, type SyncChanges, type SyncChangesQuery, type SyncLikedSummary, type TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { explicitAllowed } from '../catalog/explicit.js'
+import { explicitAllowed, explicitTargetsOf, withViewerFlags } from '../catalog/explicit.js'
 import { albumIsMember } from '../catalog/library.js'
 import { isoTime, uuidArray } from '../catalog/sql.js'
 import { trackSummaries, type TrackRef } from '../catalog/summaries.js'
@@ -70,16 +70,15 @@ async function playlistContexts(userId: string, ids: string[]): Promise<TrackRef
 }
 
 async function albumContexts(userId: string, ids: string[], alreadyRead: string[]): Promise<TrackSummary[]> {
-  // Clean substitutions are selected from the same primary artist. Use that to find
-  // possible albums and let the album page choose the edition and substitutions.
+  // When explicit content is off, a clean recording in `ids` may substitute for an explicit
+  // recording on an album page (`cleanTrackLists`); narrow the expansion to only explicit
+  // recordings that can actually substitute to `ids` instead of every track by the artist.
   const allowExplicit = await explicitAllowed(userId)
+  const expanded = allowExplicit ? ids : [...new Set([...ids, ...(await explicitTargetsOf(ids))])]
   const candidates = await db.execute<{ id: string }>(sql`
     with candidates as (
-      select r.id from recordings r where r.id = any(${uuidArray(ids)})
-        or r.merged_into_id = any(${uuidArray(ids)})
-        ${allowExplicit ? sql`` : sql`or r.primary_artist_id in (
-          select primary_artist_id from recordings where id = any(${uuidArray(ids)})
-        )`}
+      select r.id from recordings r where r.id = any(${uuidArray(expanded)})
+        or r.merged_into_id = any(${uuidArray(expanded)})
     ), appearances as (
       select rl.album_id as id from release_tracks rt join releases rl on rl.id = rt.release_id
       where rt.recording_id in (select id from candidates)
@@ -131,6 +130,10 @@ function emptyChanges(seq: string, resync: boolean): SyncChanges {
 }
 
 export async function changes(userId: string, query: SyncChangesQuery): Promise<SyncChanges> {
+  return withViewerFlags(() => loadChanges(userId, query))
+}
+
+async function loadChanges(userId: string, query: SyncChangesQuery): Promise<SyncChanges> {
   const { seq, entries } = await readLog(userId, query.since)
   if (!entries) return emptyChanges(seq, true)
   if (entries.length === 0) return emptyChanges(seq, false)

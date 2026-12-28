@@ -160,7 +160,14 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       if (recovered) void refreshAfterReconnect(queryClient);
       if (unavailable && active() && !disconnected) retry = setTimeout(check, 15_000);
     };
-    const resume = () => { if (unavailable) check(); };
+    const resume = () => {
+      const { active: carActive } = getCarPlayState();
+      const becameActive = carActive && !wasCarPlayActive;
+      wasCarPlayActive = carActive;
+      if (unavailable) check();
+      else if (becameActive && !foreground) void refreshAfterReconnect(queryClient);
+    };
+    let wasCarPlayActive = getCarPlayState().active;
     resumeChecks.current = resume;
     const stopCarPlay = subscribeCarPlay(resume);
     const follow = () => update((reach.failedAt ?? -1) > (reach.answeredAt ?? -1));
@@ -209,7 +216,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     // pass on the upgrade. The web app gets the same fallback from socket.io's defaults. On
     // iOS the WebSocket is the app's own, off the main thread (`socketTransports`).
     const next: SquirmySocket = io(origin, {
-      path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
+      path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false, timeout: 6_000,
     });
     // Stale either way, so the next screen to show the data refetches it; only another
     // device's change is refetched at once.
@@ -319,8 +326,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
         releaseCarPlay = undefined;
       }
       if ((!becameConnected && !becameActive) || wasParked) return;
-      if (!next.connected) next.connect();
-      else if (Date.now() - lastHeard > staleAfterMs) renew();
+      if (!next.connected || Date.now() - lastHeard > staleAfterMs) renew();
     };
     const stopCarPlay = subscribeCarPlay(followCarPlay);
     followCarPlay();
@@ -332,17 +338,20 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       // Opens a socket it closed; one closed otherwise is opened, or renewed, here.
       parking.setForeground(true);
       if (wasParked) return;
-      if (!next.connected) next.connect();
-      else if (Date.now() - lastHeard > staleAfterMs) renew();
+      if (!next.connected || Date.now() - lastHeard > staleAfterMs) renew();
     });
     let networkType: Network.NetworkStateType | undefined;
+    let networkNotified = false;
     const network = Network.addNetworkStateListener(({ type, isConnected }) => {
+      networkNotified = true;
       const changed = networkType !== undefined && type !== networkType;
       networkType = type;
       if (!isConnected || parking.parked) return;
-      if (!next.connected) next.connect();
-      else if (changed) renew();
+      if (!next.connected || changed) renew();
     });
+    void Network.getNetworkStateAsync().then(({ type }) => {
+      if (!networkNotified && networkType === undefined) networkType = type;
+    }).catch(() => undefined);
 
     const answers = reach.subscribe(updateOffline);
     updateOffline();

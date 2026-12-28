@@ -23,12 +23,12 @@ const PickParams = z.object({ type: VersionPickType, id: Id })
 
 // What each cached read depends on (lib/read-cache.ts): an invalidation of any of these
 // key roots drops it. Track and album summaries carry availability, artwork and likes.
-const everything: CacheTag[] = ['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants', 'mixes', 'blocked-artists']
+const everything: CacheTag[] = ['home', 'library', 'library-items', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'playlists-list', 'history', 'wants', 'mixes', 'blocked-artists']
 const lists: CacheTag[] = ['library', 'album', 'artist', 'track', 'search', 'likes']
 // Recommended albums leave out the library's and blocked artists', and change with them; not with each play, as Home does.
 const recommended: CacheTag[] = ['library', 'likes', 'blocked-artists']
-// All also lists the playlists.
-const items: CacheTag[] = [...lists, 'playlists']
+// All also lists the playlists and moves on collection plays / pins (`library-items`).
+const items: CacheTag[] = [...lists, 'library-items', 'playlists', 'playlists-list']
 const albumPage: CacheTag[] = ['album', 'artist', 'track', 'library', 'search', 'likes', 'wants']
 // Top tracks are ranked by plays.
 const artistPage: CacheTag[] = ['artist', 'album', 'track', 'library', 'search', 'likes', 'history']
@@ -54,7 +54,8 @@ export async function catalogRoutes(app: FastifyInstance) {
   app.get('/library/items', async (request, reply) => {
     const userId = requireUser(request).id
     const query = LibraryItemsQuery.parse(request.query)
-    return cachedRead(request, reply, { userId, tags: items }, () => listLibraryItems(userId, query))
+    const rewarm = !query.cursor && query.sort === 'played' && !query.genre
+    return cachedRead(request, reply, { userId, tags: items, rewarm }, () => listLibraryItems(userId, query))
   })
   app.get('/library/albums', async (request, reply) => {
     const userId = requireUser(request).id

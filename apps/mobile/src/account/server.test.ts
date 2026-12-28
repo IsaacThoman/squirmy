@@ -1,6 +1,6 @@
 import type { FetchLike } from '@squirmy/client-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConnectError, externalServer, findServer, preferredResult, reachedRoot } from './server';
+import { ConnectError, externalServer, fetchWithTimeout, findServer, preferredResult, reachedRoot } from './server';
 
 /** `redirectedTo` is the root the answer finally came from; `afterMs` delays it, and `hang` never answers. */
 type Answer = { status: number; body: unknown; redirectedTo?: string; afterMs?: number } | 'unreachable' | 'hang';
@@ -207,5 +207,111 @@ describe('external music server addresses', () => {
   it('rejects embedded credentials and strips query secrets', () => {
     expect(() => externalServer('https://user:secret@music.example.com', 'subsonic')).toThrow(ConnectError);
     expect(externalServer('https://music.example.com/?api_key=secret', 'jellyfin').url).toBe('https://music.example.com');
+  });
+});
+
+describe('fetchWithTimeout', () => {
+  const init = { method: 'GET', headers: {}, credentials: 'omit' as const };
+
+  it('returns response metadata and body and clears timers on completion', async () => {
+    vi.useFakeTimers();
+    const outer = new AbortController();
+    const removeSpy = vi.spyOn(outer.signal, 'removeEventListener');
+    const base = vi.fn<typeof fetch>(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      url: 'https://music.example.com/api/v1/setup/status',
+      text: async () => '{"ok":true}',
+    }) as Response);
+
+    const response = await fetchWithTimeout(5000, base)('https://music.example.com/api/v1/setup/status', { ...init, signal: outer.signal });
+    expect(response.ok).toBe(true);
+    expect(response.status).toBe(200);
+    expect((response as { url?: string }).url).toBe('https://music.example.com/api/v1/setup/status');
+    await expect(response.text()).resolves.toBe('{"ok":true}');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('keeps the timeout armed through response.text() when a body stalls after headers arrive', async () => {
+    vi.useFakeTimers();
+    let seenSignal: AbortSignal | undefined;
+    const base = vi.fn<typeof fetch>(async (_url, reqInit) => {
+      seenSignal = reqInit?.signal ?? undefined;
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        url: 'https://music.example.com/api/v1/setup/status',
+        // Simulates a stalled cellular body read that never resolves on its own.
+        text: () => new Promise<string>(() => undefined),
+      } as Response;
+    });
+
+    const request = fetchWithTimeout(1000, base)('https://music.example.com/api/v1/setup/status', init);
+    const settled = request.then(() => 'resolved', () => 'rejected');
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(seenSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seenSignal?.aborted).toBe(true);
+    await expect(settled).resolves.toBe('rejected');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts a stalled response.text() immediately when the caller signal aborts', async () => {
+    vi.useFakeTimers();
+    const outer = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    const base = vi.fn<typeof fetch>(async (_url, reqInit) => {
+      seenSignal = reqInit?.signal ?? undefined;
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        url: 'https://music.example.com/api/v1/setup/status',
+        text: () => new Promise<string>((_resolve, reject) => {
+          reqInit?.signal?.addEventListener('abort', () => reject(new TypeError('Aborted')));
+        }),
+      } as Response;
+    });
+
+    const request = fetchWithTimeout(10_000, base)('https://music.example.com/api/v1/setup/status', { ...init, signal: outer.signal });
+    const settled = request.then(() => 'resolved', () => 'rejected');
+    await Promise.resolve();
+    outer.abort();
+
+    expect(seenSignal?.aborted).toBe(true);
+    await expect(settled).resolves.toBe('rejected');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects immediately without calling base when the caller signal is already aborted', async () => {
+    vi.useFakeTimers();
+    const outer = new AbortController();
+    outer.abort();
+    const base = vi.fn<typeof fetch>();
+
+    await expect(fetchWithTimeout(5000, base)('https://music.example.com', { ...init, signal: outer.signal })).rejects.toBeDefined();
+    expect(base).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails findServer as unreachable when a server sends headers and stalls the body', async () => {
+    vi.useFakeTimers();
+    const base = vi.fn<typeof fetch>(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      url: 'https://music.example.com/api/v1/setup/status',
+      text: () => new Promise<string>(() => undefined),
+    }) as Response);
+
+    const search = failure(findServer('https://music.example.com', fetchWithTimeout(500, base)));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await search).toMatchObject({ problem: 'unreachable' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

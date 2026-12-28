@@ -95,7 +95,7 @@ function createFakeSqlite(initialVersion = 2): FakeSqlite {
       if (sql.includes('FROM sync_state')) {
         const row = state.sync_state.get(flat[0] as string);
         if (!row) return null;
-        return { seq: row.seq, library: row.library, snapshot_cursor: row.snapshot_cursor } as T;
+        return { seq: row.seq, library: row.library, snapshot_cursor: row.snapshot_cursor, synced_at: row.synced_at } as T;
       }
       return null;
     },
@@ -252,17 +252,23 @@ describe('libraryStorage', () => {
     expect(source.dirty.tracks.size).toBe(0);
 
     const loaded = new LibraryIndex();
-    const changeSnapshots: { synced: boolean; albums: number; tracks: number }[] = [];
+    const changeSnapshots: { synced: boolean; albums: number; tracks: number; playlists: number | undefined }[] = [];
     loaded.subscribe(() => {
-      changeSnapshots.push({ synced: loaded.synced, albums: loaded.albums.size, tracks: loaded.tracks.size });
+      changeSnapshots.push({
+        synced: loaded.synced,
+        albums: loaded.albums.size,
+        tracks: loaded.tracks.size,
+        playlists: loaded.playlistSummaries()?.length,
+      });
     });
 
     const ok = await storage.load(loaded, () => false);
     expect(ok).toBe(true);
     loaded.loaded = true;
 
-    expect(changeSnapshots).toEqual([{ synced: true, albums: 1, tracks: 0 }]);
+    expect(changeSnapshots).toEqual([{ synced: true, albums: 1, tracks: 0, playlists: 1 }]);
     expect(loaded.seq).toBe('42');
+    expect(loaded.syncedAt).toBe(fakeDb.state.sync_state.get('acct:one')!.synced_at);
     expect(loaded.library).toEqual(source.library);
     expect(loaded.album(al.id)?.discs[0]?.tracks.map(t => t.id)).toEqual([t1.id, t2.id]);
     expect(loaded.playlist(pl.id)?.items.map(item => item.track.id)).toEqual([t1.id, t3.id]);
@@ -760,5 +766,38 @@ describe('libraryStorage', () => {
     await storage.load(reloaded, () => false);
     expect(reloaded.seq).toBe('12');
     expect(reloaded.library).toEqual(lib);
+  });
+
+  it('hydrates LibraryStore.checkedAt from SQLite sync_state.synced_at on cold launch', async () => {
+    const { libraryStorage } = await importDatabase();
+    const storage = libraryStorage('acct:cold-checked');
+    const source = new LibraryIndex();
+    const t1 = track('t1', 'al1');
+    const pl = playlist('pl1', [t1]);
+    source.putTrack(t1);
+    source.putPlaylist(pl);
+    source.setLibrary(library([pl.id, LIKED_SONGS_ID]));
+    source.setSeq('50');
+    await storage.replace(source);
+
+    const savedRow = fakeDb.state.sync_state.get('acct:cold-checked')!;
+    const persistedAt = Date.now() - 30_000;
+    fakeDb.state.sync_state.set('acct:cold-checked', { ...savedRow, synced_at: persistedAt });
+
+    const api = { snapshot: vi.fn(), changes: vi.fn(), rows: vi.fn(), tracks: vi.fn() };
+    const store = new LibraryStore(api, storage);
+    await store.start();
+    expect(store.checkedAt).toBe(persistedAt);
+    expect(store.freshAt()).toBe(persistedAt);
+    expect(store.index.syncedAt).toBe(persistedAt);
+    store.stop();
+
+    // Non-positive persisted synced_at maps to null and leaves checkedAt at 0.
+    fakeDb.state.sync_state.set('acct:cold-checked', { ...savedRow, synced_at: 0 });
+    const zeroStore = new LibraryStore(api, storage);
+    await zeroStore.start();
+    expect(zeroStore.index.syncedAt).toBeNull();
+    expect(zeroStore.checkedAt).toBe(0);
+    zeroStore.stop();
   });
 });

@@ -1,8 +1,9 @@
 import { requireOptionalNativeModule, type EventSubscription } from 'expo';
 import { useSyncExternalStore } from 'react';
-import type { CarPlayLimits, CarPlayList } from './templates';
+import { getCarPlayState, publishCarPlayState, setCarPlayBridge, subscribeCarPlay, type CarPlayState } from './state';
+import type { CarPlayList } from './templates';
 
-export type CarPlayState = CarPlayLimits & { connected: boolean; active: boolean; generation: number };
+export type { CarPlayState };
 export type CarPlaySelection = { templateId: string; itemId: string; requestId: string; generation: number };
 export type MediaIntent = {
   id: string; expiresAt: number; query?: string; mediaType?: string; mediaId?: string;
@@ -11,10 +12,14 @@ export type MediaIntent = {
 export type MediaMatch = { id: string; type: string; title: string };
 
 type CarPlayModule = {
+  getInitialState?(): CarPlayState;
   getState(): Promise<CarPlayState>;
   setRoot(tabs: CarPlayList[], reset?: boolean): Promise<boolean>;
-  push(list: CarPlayList): Promise<boolean>;
+  setRootJson?(json: string, reset?: boolean): Promise<boolean>;
+  push(list: CarPlayList, finishRequestId?: string): Promise<boolean>;
+  pushJson?(json: string, finishRequestId?: string): Promise<boolean>;
   update(list: CarPlayList): Promise<void>;
+  updateJson?(json: string): Promise<void>;
   showNowPlaying(): Promise<boolean>;
   finishSelection(requestId: string): Promise<void>;
   setNowPlaying(state: {
@@ -22,6 +27,7 @@ type CarPlayModule = {
     hasTrack: boolean; upNext: boolean; album: boolean;
   }): Promise<void>;
   showAlert(title: string, detail?: string): Promise<boolean>;
+  dismissAlert?(): Promise<boolean>;
   pop(): Promise<boolean>;
   popToRoot(): Promise<boolean>;
   takeMediaIntents(): Promise<MediaIntent[]>;
@@ -34,43 +40,31 @@ type CarPlayModule = {
 
 export const CarPlay = requireOptionalNativeModule<CarPlayModule>('SquirmyCarPlay');
 
-let state: CarPlayState = {
-  connected: false, active: false, generation: 0,
-  maximumItems: 100, maximumSections: 10, maximumTabCount: 4, maximumImageRowItems: 4,
-};
-const listeners = new Set<() => void>();
-let subscription: EventSubscription | undefined;
-
-function receive(next: CarPlayState) {
-  state = next;
-  for (const listener of listeners) listener();
-}
-
-export function getCarPlayState(): CarPlayState {
-  return state;
-}
-
-export function subscribeCarPlay(listener: () => void) {
-  if (!CarPlay) return () => undefined;
-  listeners.add(listener);
-  if (!subscription) {
-    let receivedEvent = false;
-    const initial = CarPlay.addListener('onStateChange', next => {
-      receivedEvent = true;
-      receive(next);
-    });
-    subscription = initial;
-    void CarPlay.getState().then(next => {
-      if (subscription === initial && !receivedEvent) receive(next);
-    }).catch(() => undefined);
+if (CarPlay) {
+  let initial = getCarPlayState();
+  try {
+    initial = CarPlay.getInitialState?.() ?? initial;
+  } catch {
+    // Keep default disconnected state if native module cannot answer synchronously.
   }
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size) return;
-    subscription?.remove();
-    subscription = undefined;
-  };
+  setCarPlayBridge(initial, () => {
+    let active = true;
+    let receivedEvent = false;
+    const subscription = CarPlay.addListener('onStateChange', next => {
+      receivedEvent = true;
+      publishCarPlayState(next);
+    });
+    void CarPlay.getState().then(next => {
+      if (active && !receivedEvent) publishCarPlayState(next);
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  });
 }
+
+export { getCarPlayState, subscribeCarPlay };
 
 export function useCarPlayState(): CarPlayState {
   return useSyncExternalStore(subscribeCarPlay, getCarPlayState);

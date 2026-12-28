@@ -51,7 +51,36 @@ const connectTimeoutMs = 5000;
 /** Once a less preferred address (http) answers, how much longer a preferred one (https) gets. */
 const preferredGraceMs = 1500;
 
-/** `fetch` that gives up after `timeoutMs` or when the caller's signal aborts, so an unreachable address fails quickly. */
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error('Aborted');
+}
+
+/** Rejects with `signal`'s abort error if `signal` aborts before `promise` settles. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => undefined);
+      reject(abortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** `fetch` that gives up after `timeoutMs` or when the caller's signal aborts, including while reading the response body. */
 export function fetchWithTimeout(timeoutMs: number, base: typeof fetch = fetch): FetchLike {
   return async (url, init) => {
     const controller = new AbortController();
@@ -61,7 +90,12 @@ export function fetchWithTimeout(timeoutMs: number, base: typeof fetch = fetch):
     if (outer?.aborted) controller.abort();
     else outer?.addEventListener?.('abort', abort);
     try {
-      return await base(url, { ...init, signal: controller.signal });
+      if (controller.signal.aborted) throw abortError(controller.signal);
+      const response = await raceAbort(base(url, { ...init, signal: controller.signal }), controller.signal);
+      if (controller.signal.aborted) throw abortError(controller.signal);
+      const body = await raceAbort(response.text(), controller.signal);
+      const { ok, status, statusText, url: responseUrl } = response;
+      return { ok, status, statusText, url: responseUrl, text: () => Promise.resolve(body) };
     } finally {
       clearTimeout(timer);
       outer?.removeEventListener?.('abort', abort);

@@ -5,7 +5,8 @@ type DehydratedQuery = DehydratedState['queries'][number];
 /** Pages one item opens, as opposed to lists every launch shows. Each is saved under its own key. */
 export function isDetailKey(key: readonly unknown[]): boolean {
   const [root, id] = key;
-  return root === 'album' || root === 'artist' || root === 'track' || (root === 'playlists' && id !== 'list')
+  return root === 'album' || root === 'artist' || root === 'track'
+    || (root === 'playlists' && id !== 'list' && id !== 'folders')
     || (root === 'home' && (id === 'mix' || id === 'similar'));
 }
 

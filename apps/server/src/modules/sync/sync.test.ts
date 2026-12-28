@@ -455,6 +455,75 @@ describe('library sync', () => {
     expect(pinnedPages.flatMap((page) => page.mixes).map((mix) => mix.id)).toContain(created.id)
   })
 
+  it('narrows explicit-off albumContexts to albums that can actually substitute the changed track', async () => {
+    const user = await signIn({ settings: { allowExplicit: false, libraryIncludesServerMusic: true } })
+    const artist = await createArtist({ name: 'Sync Clean Artist' })
+    const explicitAlbum = await createAlbum({
+      artist,
+      title: 'Explicit Album',
+      owned: true,
+      tracks: [{ title: 'Sharp Tongue', explicit: true }, { title: 'Quiet Interlude', explicit: false }],
+    })
+    const cleanAlbum = await createAlbum({
+      artist,
+      title: 'Clean Album',
+      owned: true,
+      tracks: [{ title: 'Sharp Tongue (Clean)', explicit: false }],
+    })
+    const unrelatedOne = await createAlbum({
+      artist,
+      title: 'Unrelated One',
+      owned: true,
+      tracks: [{ title: 'Different Song One', explicit: false }],
+    })
+    const unrelatedTwo = await createAlbum({
+      artist,
+      title: 'Unrelated Two',
+      owned: true,
+      tracks: [{ title: 'Different Song Two', explicit: true }],
+    })
+
+    const cleanTrackId = cleanAlbum.tracks[0]!.recordingId
+    const beforeClean = await currentSeq()
+    await setRating(user.id, 'track', cleanTrackId, 5)
+
+    const dialect = new PgDialect()
+    const readAlbumIds = (calls: readonly unknown[][]) => calls
+      .flatMap(([query]) => (query && typeof query === 'object' && 'getSQL' in query
+        ? [dialect.sqlToQuery((query as { getSQL: () => Parameters<PgDialect['sqlToQuery']>[0] }).getSQL())]
+        : []))
+      .filter(({ sql: text }) => text.includes('from unnest(') && text.includes('left join releases rl on rl.id = coalesce(req.edition_id'))
+      .flatMap(({ params }) => params.map(String))
+      .join('\n')
+
+    const execute = vi.spyOn(getDb(), 'execute')
+    try {
+      // Rating the clean substitute updates its substituted entry on Explicit Album without reading unrelated albums.
+      const cleanDelta = await getChanges(user.headers, beforeClean)
+      expect(cleanDelta.tracks.map(syncTrackKey)).toContain(`${cleanTrackId}|${explicitAlbum.albumId}`)
+      expect(cleanDelta.tracks.map(syncTrackKey)).toContain(`${cleanTrackId}|${cleanAlbum.albumId}`)
+      expect(cleanDelta.tracks.every((track) => track.rating === 5)).toBe(true)
+      const hydratedForClean = readAlbumIds(execute.mock.calls)
+      expect(hydratedForClean).toContain(explicitAlbum.albumId)
+      expect(hydratedForClean).not.toContain(unrelatedOne.albumId)
+      expect(hydratedForClean).not.toContain(unrelatedTwo.albumId)
+
+      // Rating an unrelated track only reads its own album, not any other album by the same artist.
+      execute.mockClear()
+      const unrelatedTrackId = unrelatedOne.tracks[0]!.recordingId
+      await setRating(user.id, 'track', unrelatedTrackId, 4)
+      const unrelatedDelta = await getChanges(user.headers, cleanDelta.seq)
+      expect(unrelatedDelta.tracks.map(syncTrackKey)).toEqual([`${unrelatedTrackId}|${unrelatedOne.albumId}`])
+      const hydratedForUnrelated = readAlbumIds(execute.mock.calls)
+      expect(hydratedForUnrelated).toContain(unrelatedOne.albumId)
+      expect(hydratedForUnrelated).not.toContain(explicitAlbum.albumId)
+      expect(hydratedForUnrelated).not.toContain(cleanAlbum.albumId)
+      expect(hydratedForUnrelated).not.toContain(unrelatedTwo.albumId)
+    } finally {
+      execute.mockRestore()
+    }
+  })
+
   it.skipIf(process.env.SQUIRMY_TEST_SYNC_TIMING !== '1')('times a 300-album, 10,000-like snapshot', async () => {
     const user = await signIn()
     const artist = await createArtist()

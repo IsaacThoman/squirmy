@@ -1412,4 +1412,160 @@ describe('DownloadManager lyrics', () => {
     await settle();
     expect(manager.track(id(1))?.state).toBe('done');
   });
+
+  it('narrows collection recomputation and listener notifications to affected collections on track state transitions', async () => {
+    const { manager, files, settle } = await setup();
+    const colA = playlistCollectionId(id(601));
+    const colB = playlistCollectionId(id(602));
+    const colC = playlistCollectionId(id(603));
+    manager.addCollection({ id: colA, kind: 'playlist', title: 'A', subtitle: '', artworks: [] }, [track(1), track(2)]);
+    manager.addCollection({ id: colB, kind: 'playlist', title: 'B', subtitle: '', artworks: [] }, [track(3)]);
+    manager.addCollection({ id: colC, kind: 'playlist', title: 'C', subtitle: '', artworks: [] }, [track(4)]);
+    await settle();
+    // Complete B and C first so only A continues transitioning.
+    files.transfers.find(t => t.url.includes(id(3)))!.complete();
+    await settle();
+    files.transfers.find(t => t.url.includes(id(4)))!.complete();
+    await settle();
+
+    const subA = vi.fn();
+    const subB = vi.fn();
+    const subC = vi.fn();
+    const marksSub = vi.fn();
+    const stops = [
+      manager.subscribeCollection(colA, subA),
+      manager.subscribeCollection(colB, subB),
+      manager.subscribeCollection(colC, subC),
+      manager.subscribeMarks(marksSub),
+    ];
+    const snapB = manager.collection(colB)!;
+    const snapC = manager.collection(colC)!;
+    const collectionSpy = vi.spyOn(manager, 'collection');
+
+    // Completing track 1 in colA only recomputes colA — never colB or colC.
+    files.transfers.find(t => t.url.includes(id(1)))!.complete();
+    await settle();
+    expect(collectionSpy.mock.calls.map(([cid]) => cid)).toEqual([colA]);
+    expect(subA).toHaveBeenCalled();
+    expect(subB).not.toHaveBeenCalled();
+    expect(subC).not.toHaveBeenCalled();
+
+    // Reading colB and colC hits collectionCache with the same object references.
+    collectionSpy.mockClear();
+    expect(manager.collection(colB)).toBe(snapB);
+    expect(manager.collection(colC)).toBe(snapC);
+
+    // Metadata-only updates (favorite / block) do not recompute collection status or notify collection listeners.
+    subB.mockClear();
+    collectionSpy.mockClear();
+    manager.keepFavorite(id(3), true);
+    manager.setBlocked(id(3), true);
+    expect(collectionSpy).not.toHaveBeenCalled();
+    expect(subB).not.toHaveBeenCalled();
+    expect(manager.collection(colB)).toBe(snapB);
+
+    // Reaching capBytes inside put() changes wait() globally, refreshing unrelated queued collections.
+    manager.setOptions({ capBytes: 3500 });
+    const colD = playlistCollectionId(id(604));
+    const colE = playlistCollectionId(id(605));
+    manager.addCollection({ id: colD, kind: 'playlist', title: 'D', subtitle: '', artworks: [] }, [track(5), track(6)]);
+    manager.addCollection({ id: colE, kind: 'playlist', title: 'E', subtitle: '', artworks: [] }, [track(7)]);
+    await settle();
+    expect(manager.collection(colE)).toMatchObject({ state: 'queued', wait: null });
+    // Completing track 2 in colA pushes usedBytes from 3000 to 4000 (>= 3500), flipping colE to wait: 'storage'.
+    files.transfers.find(t => t.url.includes(id(2)))!.complete();
+    await settle();
+    expect(manager.collection(colE)).toMatchObject({ state: 'queued', wait: 'storage' });
+    stops.forEach(stop => stop());
+  });
+
+  it('memoizes tracks() and collectionTracks() snapshots and invalidates them on relevant mutations', async () => {
+    const { manager, files, source, settle } = await setup();
+    const colA = playlistCollectionId(id(701));
+    const colB = playlistCollectionId(id(702));
+    manager.addCollection({ id: colA, kind: 'playlist', title: 'A', subtitle: '', artworks: [] }, [track(1), track(2, 'none')]);
+    manager.addCollection({ id: colB, kind: 'playlist', title: 'B', subtitle: '', artworks: [] }, [track(3)]);
+    await settle();
+
+    const tracksBefore = manager.tracks();
+    const colABefore = manager.collectionTracks(colA);
+    const colBBefore = manager.collectionTracks(colB);
+    expect(manager.tracks()).toBe(tracksBefore);
+    expect(manager.collectionTracks(colA)).toBe(colABefore);
+    expect(manager.collectionTracks(colB)).toBe(colBBefore);
+
+    // Completing track 1 changes download state/file only, keeping TrackSummary snapshots stable.
+    files.transfers.find(t => t.url.includes(id(1)))!.complete();
+    await settle();
+    expect(manager.tracks()).toBe(tracksBefore);
+    expect(manager.collectionTracks(colA)).toBe(colABefore);
+    expect(manager.collectionTracks(colB)).toBe(colBBefore);
+
+    // Mutating track 1 metadata invalidates tracks() and colA, leaving colB intact.
+    manager.keepFavorite(id(1), true);
+    const tracksAfterFav = manager.tracks();
+    const colAAfterFav = manager.collectionTracks(colA);
+    expect(tracksAfterFav).not.toBe(tracksBefore);
+    expect(colAAfterFav).not.toBe(colABefore);
+    expect(colAAfterFav[0]?.liked).toBe(true);
+    expect(manager.collectionTracks(colB)).toBe(colBBefore);
+
+    // Sync making previously unavailable track 2 available invalidates colA and tracks().
+    source.collections.set(id(701), { tracks: [track(1), track(2)] });
+    source.collections.set(id(702), { tracks: [track(3)] });
+    await manager.sync();
+    expect(manager.collectionTracks(colA).map(t => t.id)).toEqual([id(1), id(2)]);
+    expect(manager.tracks().map(t => t.id).sort()).toEqual([id(1), id(2), id(3)].sort());
+
+    // Removing a collection invalidates its snapshot and drops unreferenced tracks.
+    manager.removeCollection(colB);
+    expect(manager.collectionTracks(colB)).toEqual([]);
+    expect(manager.tracks().map(t => t.id).sort()).toEqual([id(1), id(2)].sort());
+  });
+
+  it('preserves pending progress notifications for another track when a sibling track finishes first', async () => {
+    const { manager, files, settle } = await setup();
+    const colA = playlistCollectionId(id(711));
+    const colB = playlistCollectionId(id(712));
+    manager.addCollection({ id: colA, kind: 'playlist', title: 'A', subtitle: '', artworks: [] }, [track(1)]);
+    manager.addCollection({ id: colB, kind: 'playlist', title: 'B', subtitle: '', artworks: [] }, [track(2)]);
+    await settle();
+
+    const subB = vi.fn();
+    const trackBSub = vi.fn();
+    const stopColB = manager.subscribeCollection(colB, subB);
+    const stopTrackB = manager.subscribeTrack(id(2), trackBSub);
+
+    const t1 = files.transfers.find(t => t.url.includes(id(1)))!;
+    const t2 = files.transfers.find(t => t.url.includes(id(2)))!;
+    // Report progress on track 2, then finish track 1 before the 250ms progress throttle fires.
+    t2.progress(500, 1000);
+    t1.complete();
+    await settle();
+    expect(subB).not.toHaveBeenCalled();
+    expect(trackBSub).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(trackBSub).toHaveBeenCalledTimes(1);
+    expect(subB).toHaveBeenCalledTimes(1);
+    expect(manager.collection(colB)?.progress).toBe(0.5);
+    stopColB();
+    stopTrackB();
+  });
+
+  it('supports async referencedFiles() when pruning stale cover art', async () => {
+    const { manager, index, files, settle, addAlbum } = await setup();
+    const syncRef = index.referencedFiles.bind(index);
+    (index as DownloadIndex).referencedFiles = async () => syncRef();
+    addAlbum(1);
+    await settle();
+    files.transfers[0]!.complete();
+    await settle();
+    const artFile = `art-${id(800)}.webp`;
+    expect(files.disk.has(artFile)).toBe(true);
+
+    manager.removeCollection(albumCollectionId(albumId));
+    await settle();
+    expect(files.disk.has(artFile)).toBe(false);
+  });
 });

@@ -31,7 +31,10 @@ vi.mock('../account/AccountProvider', () => ({
   useWantlistEnabled: () => false,
 }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
-vi.mock('expo-network', () => ({ addNetworkStateListener: () => ({ remove: () => undefined }) }));
+vi.mock('expo-network', () => ({
+  addNetworkStateListener: () => ({ remove: () => undefined }),
+  getNetworkStateAsync: () => Promise.resolve({ isConnected: true }),
+}));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
 vi.mock('./nativeSocket', () => ({ socketTransports: () => undefined }));
 vi.mock('../carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: () => () => undefined }));
@@ -718,6 +721,82 @@ describe('usePlaylistActions move serialization', () => {
       expect(ctx.cachedOrder()).toEqual(['b', 'c', 'a']);
     } finally {
       ctx.close();
+    }
+  });
+});
+
+describe('useTrack snapshot purity', () => {
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    mocks.library = null;
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('reads snapshots purely via peek during render and triggers batched fetches only from useEffect', async () => {
+    const reach = new HttpReach();
+    const socket = new Socket();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const fetched = track('missing-1', 'album-1', { title: 'Fetched Track' });
+    const trackSummaries = vi.fn(async () => ({ tracks: [fetched], requestedIds: [fetched.id] }));
+
+    mocks.account.mockReturnValue({ state: { status: 'signedIn', server: { url: 'http://localhost' }, token: 't1' }, reach });
+    mocks.signedInApi.mockReturnValue({
+      catalog: { trackSummaries, track: vi.fn() },
+      userdata: { like: vi.fn(), unlike: vi.fn(), wants: vi.fn(async () => ({ items: [], nextCursor: null })) },
+    });
+    mocks.io.mockReturnValue(socket);
+
+    const getCalledDuringRender: boolean[] = [];
+    let getSpy: ReturnType<typeof vi.spyOn> | undefined;
+    let latestTrack: ReturnType<typeof useTrack>;
+
+    function Probe({ trackId, albumId }: { trackId: string | null; albumId: string | null }) {
+      const store = useTrackStore();
+      if (!getSpy) getSpy = vi.spyOn(store, 'get');
+      const before = getSpy.mock.calls.length;
+      latestTrack = useTrack(trackId, albumId);
+      // `getSnapshot` must read via `peek` only and never invoke `store.get` synchronously during render.
+      getCalledDuringRender.push(getSpy.mock.calls.length > before);
+      return null;
+    }
+
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <RealtimeProvider>
+              <LibraryProvider>
+                <Probe trackId={fetched.id} albumId="album-1" />
+              </LibraryProvider>
+            </RealtimeProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      expect(getCalledDuringRender).toEqual([false]);
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith(fetched.id, 'album-1');
+
+      // Advance past TrackStore's batch delay and flush the batched fetch.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+        await Promise.resolve();
+      });
+
+      expect(trackSummaries).toHaveBeenCalledTimes(1);
+      expect(latestTrack).toEqual(fetched);
+      // Re-rendering with a cached track never calls `store.get` during render or in `useEffect`.
+      expect(getCalledDuringRender.every(called => called === false)).toBe(true);
+      expect(getSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
     }
   });
 });
