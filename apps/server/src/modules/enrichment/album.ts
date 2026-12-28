@@ -20,6 +20,7 @@ import { bridgeAlbum, type BridgedAlbum } from './bridge.js'
 import { chooseCanonicalRelease, standardRelease, type EditionHint } from './canonical.js'
 import { buildFromDeezer, creditDeezerTracks, linkDeezerAlbum } from './deezer-rows.js'
 import { fitStrayRecordings, standInsFor } from './fit.js'
+import { reconcileAlbumByRecordings } from './reconcile.js'
 import { adoptMbid, attempt, changed, currentId, day, linkExternalId } from './rows.js'
 
 /** A complete album is refreshed after this long. */
@@ -77,6 +78,7 @@ export async function hydrateAlbum(id: string, { force = false, usable, quick = 
   if (!deezerId && !(await hasTrackList(albumId))) deezerId = await deezerStandIn(albumId, album)
   let dz: DeezerAlbum | null | undefined
   let result = albumId
+  let editionOfId = album.editionOfId
   // Whether a source answered, so the run may have written something pages show. Announcing
   // a run that wrote nothing had every open page refetch, and the read ran it again.
   let answered = false
@@ -86,17 +88,31 @@ export async function hydrateAlbum(id: string, { force = false, usable, quick = 
     if (deezerId && !(await hasTrackList(albumId))) {
       // MusicBrainz takes a request a second and a bridge or release several, more than a
       // page waits; Deezer's track list stands in meanwhile and becomes the release later.
+      // Leave `fetched_at` unset so `quick` warm-ups (or a failed bridge) do not suppress
+      // MusicBrainz bridging for `bridgeRetryMs`.
       await attempt('Deezer track list', async () => {
         dz = await deezer.getAlbum(Number(deezerId))
         if (!dz) return
         answered = true
-        await buildFromDeezer(albumId, dz)
+        await buildFromDeezer(albumId, dz, { markFetched: false })
         usable?.()
       })
-      if (quick && await hasTrackList(albumId)) return albumId
+      if (!album.mbid && !editionOfId && dz) {
+        const reconciled = await reconcileAlbumByRecordings(albumId)
+        if (reconciled.merged) {
+          result = reconciled.albumId
+          await linkDeezerAlbum(result, dz)
+          return result
+        }
+        if (reconciled.attachedEdition) {
+          const [updated] = await db.select({ editionOfId: albums.editionOfId }).from(albums).where(eq(albums.id, albumId))
+          editionOfId = updated?.editionOfId ?? null
+        }
+      }
+      if (quick && await hasTrackList(albumId)) return result
     }
     // An edition row already knows its group; a store album is bridged to one.
-    const parentMbid = album.editionOfId ? await groupMbidOf(album.editionOfId) : null
+    const parentMbid = editionOfId ? await groupMbidOf(editionOfId) : null
     const bridged: BridgedAlbum | null = album.mbid || parentMbid || !deezerId ? null
       : await bridgeAlbum(deezerId, { title: album.title, artist: album.artistCredit, type: album.type as AlbumType })
     const groupMbid = album.mbid ?? parentMbid ?? bridged?.group ?? null
@@ -107,7 +123,7 @@ export async function hydrateAlbum(id: string, { force = false, usable, quick = 
       // A store album is one edition of the group, as far as the store says which; a row
       // that is the group itself shows the group's own choice.
       const edition: EditionHint | null = album.mbid || !dz ? null : { releaseMbid: bridged?.release ?? null, barcode: dz.upc, trackCount: dz.tracks.length }
-      if (group && (edition || !album.editionOfId)) result = await fromMusicBrainz(albumId, group, edition && { ...edition, title: album.title })
+      if (group && (edition || !editionOfId)) result = await fromMusicBrainz(albumId, group, edition && { ...edition, title: album.title })
     }
     const [after] = await db.select({ detailLevel: albums.detailLevel }).from(albums).where(eq(albums.id, result))
     if (dz === undefined) dz = deezerId ? await deezer.getAlbum(Number(deezerId)) : null
@@ -120,7 +136,26 @@ export async function hydrateAlbum(id: string, { force = false, usable, quick = 
     }
     if (dz) await linkDeezerAlbum(result, dz)
   } finally {
-    if (answered || result !== albumId) await changed([queryKeys.album(result), ...(result === albumId ? [] : [queryKeys.album(albumId)])])
+    const [current] = album.editionOfId === null
+      ? await db.select({ editionOfId: albums.editionOfId }).from(albums).where(eq(albums.id, result))
+      : []
+    const attachedParent = album.editionOfId === null ? (current?.editionOfId ?? null) : null
+    const mergedOrAttached = result !== albumId || attachedParent !== null
+    if (answered || mergedOrAttached) {
+      const artistKeys = mergedOrAttached
+        ? (await db.execute<{ id: string }>(sql`
+            select distinct id from (
+              select primary_artist_id as id from albums where id in (${albumId}, ${result})
+              union select artist_id as id from album_artists where album_id in (${albumId}, ${result})
+            ) affected where id is not null`)).map((row) => queryKeys.artist(row.id))
+        : []
+      await changed([
+        queryKeys.album(result),
+        ...(result === albumId ? [] : [queryKeys.album(albumId)]),
+        ...(attachedParent && attachedParent !== result ? [queryKeys.album(attachedParent)] : []),
+        ...artistKeys,
+      ])
+    }
   }
   return result
 }

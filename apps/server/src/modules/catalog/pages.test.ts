@@ -601,6 +601,33 @@ describe('standingRows', () => {
     // An artist only Deezer knows has no other discography.
     expect(standingRows([cyberpunk, visions]).map((one) => one.id)).toEqual(['a', 'b'])
   })
+
+  it('folds un-anchored stubs across compatible type families and appears_on anchors, while keeping distinct MB groups apart', () => {
+    const rows = [
+      // Deezer typed an EP as a single (or soundtrack as an album): the MB anchor stands for both.
+      row('s-mb', 'Shadowlands', 'single', { year: 2021 }),
+      row('s-dz', 'Shadowlands', 'ep', { hasMbid: false, year: 2021 }),
+      row('i-mb', 'Inception', 'soundtrack', { year: 2010 }),
+      row('i-dz', 'Inception (Deluxe Edition)', 'album', { hasMbid: false, year: 2010 }),
+      // Two anchored MB groups in the same family stay apart.
+      row('u-lp', 'Unplugged', 'album', { year: 1994 }),
+      row('u-live', 'Unplugged', 'live', { year: 1994 }),
+      // Years far apart stay apart even for a stub.
+      row('y-mb', 'Anthology', 'compilation', { year: 2001 }),
+      row('y-dz', 'Anthology', 'album', { hasMbid: false, year: 2016 }),
+      // Different families (album vs single) stay apart.
+      row('b-mb', 'Bottomless Pit', 'album', { year: 2016 }),
+      row('b-dz', 'Bottomless Pit', 'single', { hasMbid: false, year: 2016 }),
+      // Feature Deezer listed as led (`led: true`, no MBID) beside MusicBrainz's Appears on (`led: false`).
+      row('f-mb', 'Talk Ya Shit', 'single', { year: 2024, led: false }),
+      row('f-dz', 'Talk Ya Shit', 'single', { hasMbid: false, year: 2024, led: true }),
+    ]
+    expect(standingRows(rows, { fromMusicBrainz: true }).map((one) => one.id)).toEqual([
+      's-mb', 'i-mb', 'u-lp', 'u-live', 'y-mb', 'y-dz', 'b-mb', 'b-dz', 'f-mb',
+    ])
+    // Without MusicBrainz, the led stub is not suppressed by an appears_on row.
+    expect(standingRows([rows[10]!, rows[11]!], { fromMusicBrainz: false }).map((one) => one.id)).toEqual(['f-mb', 'f-dz'])
+  })
 })
 
 describe('sectionOf', () => {

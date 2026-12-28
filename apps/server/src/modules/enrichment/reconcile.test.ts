@@ -1,15 +1,20 @@
 import { readFileSync } from 'node:fs'
 import { eq, sql } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { albumArtists, albums, artists, externalIds, likes, mediaFiles, playlistItems, playlists, plays, recordings } from '../../database/schema.js'
+import { albumArtists, albums, artists, externalIds, likes, mediaFiles, playlistItems, playlists, plays, recordings, releases, releaseTracks } from '../../database/schema.js'
+import { startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { createFile } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createLibraryRoot, createUser } from '../../test/factories.js'
 import { mergeAlbum, mergeRecording } from '../matching/merge.js'
-import { foldTagBuiltArtists, planReleaseMerges, reconcileAllArtists, reconcileArtistAlbums, type ReleaseRow } from './reconcile.js'
+import {
+  foldTagBuiltArtists, planRecordingReconciliations, planReleaseMerges, queueSuspectedBridges,
+  reconcileAlbumByRecordings, reconcileAllArtists, reconcileArtistAlbums, suspectedDuplicateStubs,
+  type OverlapRow, type ReleaseRow, type TrackedReleaseRow,
+} from './reconcile.js'
 
 type Recorded = ReleaseRow & { deezerIds: string | null }
 
@@ -90,6 +95,57 @@ describe('release reconciliation plan, on recorded discographies', () => {
     ]
     expect(planReleaseMerges(rows).map(([from, into]) => [from.id, into.id])).toEqual([['a', 'b']])
   })
+
+  it('folds a loose feature stub into a credited appears_on MB anchor when no led anchor fits', () => {
+    const rows: ReleaseRow[] = [
+      { id: 'mb-feature', title: 'Talk Ya Shit', type: 'single', typeGuessed: false, mbid: 'm1', year: 2024, detailLevel: 1, hasFiles: false, hasArtwork: true, led: false },
+      { id: 'dz-stub', title: 'Talk Ya Shit', type: 'single', typeGuessed: false, mbid: null, year: 2024, detailLevel: 0, hasFiles: false, hasArtwork: true, led: true },
+    ]
+    expect(planReleaseMerges(rows).map(([from, into]) => [from.id, into.id])).toEqual([['dz-stub', 'mb-feature']])
+  })
+
+  it('reconciles hydrated stubs by shared recordings: exact matches merge, strict supersets attach as editions', () => {
+    const row = (id: string, title: string, recordingIds: string[], extra: Partial<TrackedReleaseRow> = {}): TrackedReleaseRow => ({
+      id, title, type: 'ep', typeGuessed: false, mbid: null, year: 2021, detailLevel: 1, hasFiles: false, hasArtwork: true,
+      trackCount: recordingIds.length, recordingIds, ...extra,
+    })
+    const plan = planRecordingReconciliations([
+      row('mb-ep', 'Shadowlands', ['r1', 'r2', 'r3', 'r4'], { mbid: 'g1' }),
+      // Different subtitle that keys couldn't strip, identical recordings -> merge.
+      row('dz-same', 'Shadowlands: Outlaw Ocean', ['r1', 'r2', 'r3', 'r4']),
+      // Single sharing 1 track of the EP -> subset, never merges or attaches.
+      row('dz-single', 'Thunder', ['r2'], { type: 'single' }),
+      // Studio album + deluxe superset with bonus tracks -> attaches edition_of_id.
+      row('mb-lp', 'SOS', ['a1', 'a2', 'a3'], { type: 'album', mbid: 'g2', year: 2022 }),
+      row('dz-lana', 'SOS Deluxe: LANA', ['a1', 'a2', 'a3', 'a4', 'a5'], { type: 'album', year: 2024 }),
+      // Compilation containing an album's tracks -> never attaches as an edition.
+      row('dz-comp', 'Greatest Hits', ['a1', 'a2', 'a3', 'a4'], { type: 'compilation', year: 2023 }),
+    ])
+    expect(plan.merges.map(([from, into]) => [from.id, into.id])).toEqual([['dz-same', 'mb-ep']])
+    expect(plan.editions.map(([edition, parent]) => [edition.id, parent.id])).toEqual([['dz-lana', 'mb-lp']])
+  })
+
+  it('selects only suspected duplicate or edition Deezer stubs for background bridging', () => {
+    const row = (id: string, title: string, extra: Partial<OverlapRow> = {}): OverlapRow => ({
+      id, title, type: 'album', typeGuessed: false, mbid: null, year: 2024, releaseDate: null,
+      hasFiles: false, hasDeezerId: true, isEdition: false, recentlyChecked: false, ...extra,
+    })
+    const rows: OverlapRow[] = [
+      row('mb-sos', 'SOS', { mbid: 'g1', year: 2022, releaseDate: '2022-12-09' }),
+      row('dz-lana', 'SOS Deluxe: LANA', { year: 2024, releaseDate: '2024-12-20' }),
+      row('mb-ttpd', 'The Tortured Poets Department', { mbid: 'g2', year: 2024, releaseDate: '2024-04-19' }),
+      row('dz-anthology', 'The Tortured Poets Department: The Anthology', { year: 2024, releaseDate: '2024-04-19' }),
+      row('mb-guts', 'GUTS', { mbid: 'g3', year: 2023, releaseDate: '2023-09-08' }),
+      row('dz-spilled', 'GUTS (spilled)', { year: 2024, releaseDate: '2024-03-22' }),
+      row('mb-inc', 'Inception', { mbid: 'g4', type: 'soundtrack', year: 2010 }),
+      row('dz-inc-dx', 'Inception (Deluxe Edition)', { type: 'album', year: 2010 }),
+      // Already checked, different family, or unrelated: skipped.
+      row('dz-checked', 'GUTS (alt)', { recentlyChecked: true }),
+      row('dz-single', 'SOS', { type: 'single', year: 2022 }),
+      row('dz-other', 'Brand New Record', { year: 2025 }),
+    ]
+    expect(suspectedDuplicateStubs(rows)).toEqual(['dz-lana', 'dz-anthology', 'dz-spilled', 'dz-inc-dx'])
+  })
 })
 
 describe('reconcileArtistAlbums', () => {
@@ -157,6 +213,60 @@ describe('reconcileArtistAlbums', () => {
     const [left] = await db.execute<{ count: number }>(sql`
       select count(*)::int as count from albums where primary_artist_id = ${grimes.id} and merged_into_id is null`)
     expect(left!.count).toBe(1)
+  })
+
+  it('merges exact recording matches and attaches superset editions in Postgres without external calls', async () => {
+    const artist = await createArtist({ name: 'Pegboard Nerds', mbid: newId() })
+    const mbEp = await createAlbum({
+      artist, title: 'Shadowlands', type: 'ep', year: 2021, mbid: newId(),
+      tracks: [{ title: 'Shadowlands' }, { title: 'Thunder' }, { title: 'Voids' }, { title: 'Insignificant' }],
+    })
+    const dzCopy = await album(artist, 'Shadowlands: Outlaw Ocean', { type: 'ep', year: 2021, detailLevel: 1 })
+    const copyRel = newId()
+    await db.insert(releases).values({ id: copyRel, albumId: dzCopy, title: 'Shadowlands: Outlaw Ocean', trackCount: 4, discCount: 1, detailLevel: 1 })
+    await db.update(albums).set({ canonicalReleaseId: copyRel }).where(eq(albums.id, dzCopy))
+    for (const [index, track] of mbEp.tracks.entries()) {
+      await db.insert(releaseTracks).values({ id: newId(), releaseId: copyRel, recordingId: track.recordingId, disc: 1, position: index + 1, title: track.title, artistCredit: artist.name })
+    }
+
+    expect(await reconcileAlbumByRecordings(dzCopy)).toEqual({ albumId: mbEp.albumId, merged: true, attachedEdition: false })
+    expect((await db.select({ into: albums.mergedIntoId }).from(albums).where(eq(albums.id, dzCopy)))[0]!.into).toBe(mbEp.albumId)
+
+    // Superset deluxe edition sharing all tracks of an MB album plus a bonus track attaches `edition_of_id`.
+    const bonus = await recording(artist, 'Bonus Track')
+    const deluxe = await album(artist, 'Shadowlands Deluxe: Extra', { type: 'ep', year: 2022, detailLevel: 1 })
+    const deluxeRel = newId()
+    await db.insert(releases).values({ id: deluxeRel, albumId: deluxe, title: 'Shadowlands Deluxe: Extra', trackCount: 5, discCount: 1, detailLevel: 1 })
+    await db.update(albums).set({ canonicalReleaseId: deluxeRel }).where(eq(albums.id, deluxe))
+    for (const [index, track] of mbEp.tracks.entries()) {
+      await db.insert(releaseTracks).values({ id: newId(), releaseId: deluxeRel, recordingId: track.recordingId, disc: 1, position: index + 1, title: track.title, artistCredit: artist.name })
+    }
+    await db.insert(releaseTracks).values({ id: newId(), releaseId: deluxeRel, recordingId: bonus, disc: 1, position: 5, title: 'Bonus Track', artistCredit: artist.name })
+
+    expect(await reconcileArtistAlbums(artist.id)).toEqual([])
+    const [attached] = await db.select({ editionOfId: albums.editionOfId, mergedIntoId: albums.mergedIntoId }).from(albums).where(eq(albums.id, deluxe))
+    expect(attached).toEqual({ editionOfId: mbEp.albumId, mergedIntoId: null })
+  })
+})
+
+describe('queueSuspectedBridges', () => {
+  useTestDatabase()
+  beforeAll(async () => { await startJobs({ work: false }) })
+  afterAll(stopJobs)
+
+  it('queues enrichment.album jobs for suspected overlapping Deezer stubs only', async () => {
+    const artist = await createArtist({ name: 'SZA', mbid: newId() })
+    await createAlbum({ artist, title: 'SOS', type: 'album', year: 2022, mbid: newId() })
+    const lana = await createAlbum({ artist, title: 'SOS Deluxe: LANA', type: 'album', year: 2024 })
+    const unrelated = await createAlbum({ artist, title: 'Ctrl', type: 'album', year: 2017 })
+    await db.insert(externalIds).values([
+      { provider: 'deezer', entityType: 'album', externalId: '686640951', entityId: lana.albumId },
+      { provider: 'deezer', entityType: 'album', externalId: '42913221', entityId: unrelated.albumId },
+    ])
+
+    expect(await queueSuspectedBridges(artist.id)).toBe(1)
+    const queued = await db.execute<{ albumId: string }>(sql`select data->>'albumId' as "albumId" from pgboss.job where name = 'enrichment.album'`)
+    expect(queued).toEqual([{ albumId: lana.albumId }])
   })
 })
 

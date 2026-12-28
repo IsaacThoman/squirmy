@@ -53,32 +53,55 @@ function standsBefore(a: DiscographyRow, b: DiscographyRow): number {
   return a.id < b.id ? -1 : 1
 }
 
+const releaseFamily = (type: string) => (type === 'single' || type === 'ep' ? 'short' : 'long')
+const yearsClose = (a: number | null, b: number | null) => a === null || b === null || Math.abs(a - b) <= 1
+
 /**
  * An artist's discography with each release once, in the given order. Rows of one release
  * (the same `releaseKey` and type: two MusicBrainz groups of one title, a deluxe group
  * beside the standard one) show as the row that stands for it; a row whose type is only a
- * guess gives way to any row of its title. The enrichment module merges such rows where it
- * can (`enrichment/reconcile.ts`); this keeps the page right meanwhile, and where two
+ * guess gives way to any row of its title, and an un-anchored stub (`!hasMbid && !owned`)
+ * gives way to an anchored row of the same release and compatible type family (`single`/`ep`
+ * or long-form, within a year), matching `enrichment/reconcile.ts`. The enrichment module
+ * merges such rows where it can; this keeps the page right meanwhile, and where two
  * MusicBrainz groups stay two rows.
  *
  * With `fromMusicBrainz` (the artist has an MBID, so its discography is MusicBrainz's
  * official one) a row known only as a popular song's album, with a guessed type and no
  * files, is left out altogether: it is a release MusicBrainz does not list for the artist,
- * mostly another artist's compilation or soundtrack. Its songs still show it.
+ * mostly another artist's compilation or soundtrack. Its songs still show it. A loose
+ * Deezer stub that duplicates an MB `appears_on` release of the same title, family and year
+ * also gives way to it.
  */
 export function standingRows(rows: readonly DiscographyRow[], { fromMusicBrainz = false } = {}): DiscographyRow[] {
   const best = new Map<string, DiscographyRow>()
   const stated = new Set<string>()
-  const keyOf = (row: DiscographyRow) => `${row.led}|${releaseKey(row.releaseTitle ?? row.title) || row.id}`
+  const baseKey = (row: DiscographyRow) => releaseKey(row.releaseTitle ?? row.title) || row.id
+  const keyOf = (row: DiscographyRow) => `${row.led}|${baseKey(row)}`
   for (const row of rows) {
     if (!row.typeGuessed) stated.add(keyOf(row))
     const key = `${keyOf(row)}|${row.typeGuessed ? '?' : row.type}`
     const current = best.get(key)
     if (!current || standsBefore(row, current) < 0) best.set(key, row)
   }
-  const shown = new Set([...best.values()]
+  const survivors = [...best.values()]
     .filter((row) => !row.typeGuessed || (!stated.has(keyOf(row)) && !(fromMusicBrainz && !row.hasMbid && !row.owned)))
-    .map((row) => row.id))
+  const anchorsByTitle = new Map<string, DiscographyRow[]>()
+  for (const row of survivors) {
+    if (!row.hasMbid && !row.owned) continue
+    const key = baseKey(row)
+    const list = anchorsByTitle.get(key)
+    if (list) list.push(row)
+    else anchorsByTitle.set(key, [row])
+  }
+  const shown = new Set(survivors.filter((row) => {
+    if (row.hasMbid || row.owned) return true
+    const anchors = anchorsByTitle.get(baseKey(row))
+    if (!anchors) return true
+    const family = releaseFamily(row.type)
+    return !anchors.some((anchor) => releaseFamily(anchor.type) === family && yearsClose(row.year, anchor.year)
+      && (anchor.led === row.led || (fromMusicBrainz && row.led && !anchor.led && anchor.hasMbid)))
+  }).map((row) => row.id))
   return rows.filter((row) => shown.has(row.id))
 }
 
@@ -520,7 +543,7 @@ async function ledDiscography(artistId: string, mbid: string | null): Promise<{ 
 
   const fromMusicBrainz = Boolean(mbid)
   const dedupeKey = (row: Pick<DiscographyRow, 'id' | 'title' | 'releaseTitle' | 'type' | 'typeGuessed'>) =>
-    `${releaseKey(row.releaseTitle ?? row.title) || row.id}|${row.typeGuessed ? '?' : row.type}`
+    `${releaseKey(row.releaseTitle ?? row.title) || row.id}|${row.typeGuessed ? '?' : releaseFamily(row.type)}`
   const counts = new Map<string, number>()
   for (const row of rawRows) {
     const key = dedupeKey(row)
