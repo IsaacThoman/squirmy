@@ -23,6 +23,7 @@
  */
 import { queryKeys, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts'
 import { and, eq, sql } from 'drizzle-orm'
+import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
@@ -411,18 +412,92 @@ function trackRefs(tracks: TrackSummary[]): MixTrack[] {
 
 /** Makes being made, by user and seed: a second open waits for the first rather than making the mix twice. */
 const making = new Map<string, Promise<SimilarMixRow>>()
+/** Caps background stale-while-revalidate refreshes so bursts cannot saturate the DB pool. */
+const MAX_BACKGROUND_REFRESHES = 2
+const activeRefreshes = new Set<Promise<void>>()
+const queuedRefreshes = new Map<string, () => Promise<unknown>>()
+
+function isShutdownError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if (error.message === 'The database is closed') return true
+  const code = (error as { code?: unknown }).code
+  if (code === 'CONNECTION_ENDED' || code === 'CONNECTION_CLOSED' || code === 'CONNECTION_DESTROYED' || code === '57P01' || code === '57P02' || code === '57P03') {
+    return true
+  }
+  return 'cause' in error && error.cause !== error ? isShutdownError(error.cause) : false
+}
+
+function handleRefreshError(name: string, error: unknown): void {
+  if (error instanceof AppError && error.status === 409) return
+  if (isShutdownError(error)) {
+    queuedRefreshes.clear()
+    return
+  }
+  if (getConfig().LOG_LEVEL !== 'silent') {
+    console.warn(`[radio] background similar mix refresh failed (${name})`, error)
+  }
+}
+
+function drainRefreshQueue(): void {
+  while (activeRefreshes.size < MAX_BACKGROUND_REFRESHES && queuedRefreshes.size > 0) {
+    const next = queuedRefreshes.entries().next().value
+    if (!next) break
+    const [lockKey, run] = next
+    queuedRefreshes.delete(lockKey)
+    if (making.has(lockKey)) continue
+    let promise: Promise<unknown>
+    try {
+      promise = run()
+    } catch (error) {
+      handleRefreshError(lockKey, error)
+      continue
+    }
+    const task = promise
+      .then(() => {})
+      .catch((error: unknown) => handleRefreshError(lockKey, error))
+      .finally(() => {
+        activeRefreshes.delete(task)
+        drainRefreshQueue()
+      })
+    activeRefreshes.add(task)
+  }
+}
+
+function scheduleSimilarRefresh(userId: string, key: SeedKey, day: string): void {
+  const lockKey = `${userId}:${key.type}:${key.id}`
+  if (making.has(lockKey) || queuedRefreshes.has(lockKey)) return
+  queuedRefreshes.set(lockKey, () => remake(userId, key, null, day, { invalidateRoute: true }))
+  drainRefreshQueue()
+}
+
+/** Waits for all in-flight and queued background Similar songs refreshes to settle (used by tests and shutdown). */
+export async function drainSimilarMixRefreshes(): Promise<void> {
+  while (activeRefreshes.size > 0 || queuedRefreshes.size > 0) {
+    if (activeRefreshes.size === 0) drainRefreshQueue()
+    await Promise.allSettled([...activeRefreshes])
+  }
+}
 
 /**
  * Makes the seed's mix for today and stores it, keeping the row's id. One process makes a
  * mix once at a time (`making`); between processes, the upsert keeps one row.
  */
-function remake(userId: string, key: SeedKey, seed: Seed, day: string): Promise<SimilarMixRow> {
+function remake(
+  userId: string,
+  key: SeedKey,
+  seed: Seed | null,
+  day: string,
+  options: { invalidateRoute?: boolean } = {},
+): Promise<SimilarMixRow> {
   const name = `${userId}:${key.type}:${key.id}`
+  queuedRefreshes.delete(name)
   const pending = making.get(name)
   if (pending) return pending
+  const invalidateRoute = options.invalidateRoute ?? false
   const made = (async () => {
-    const ordered = await makeList(userId, key, seed, day)
-    const artistIds = leadingArtists(ordered, seed.artistIds[0])
+    const resolvedSeed = seed ?? await seedOf(userId, key)
+    const ordered = await makeList(userId, key, resolvedSeed, day)
+    const artistIds = leadingArtists(ordered, resolvedSeed.artistIds[0])
     const tracks = trackRefs(ordered)
     const [row] = await db.insert(similarMixes).values({ id: newId(), userId, seedType: key.type, seedId: key.id, artistIds, tracks })
       .onConflictDoUpdate({
@@ -434,7 +509,12 @@ function remake(userId: string, key: SeedKey, seed: Seed, day: string): Promise<
       select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${row!.id}) as found`)
     if (saved?.found) {
       await publishChanges({ user: userId }, [{ kind: 'updated', entity: 'mix', ids: [row!.id] }])
-      await invalidate({ user: userId }, [queryKeys.libraryItems()])
+      await invalidate({ user: userId }, [
+        queryKeys.libraryItems(),
+        ...(invalidateRoute ? [queryKeys.similarMix(key.type, key.id)] : []),
+      ])
+    } else if (invalidateRoute) {
+      await invalidate({ user: userId }, [queryKeys.mix(row!.id), queryKeys.similarMix(key.type, key.id)])
     }
     return row!
   })().finally(() => making.delete(name))
@@ -497,28 +577,34 @@ export async function guestSimilarMix(
 
 /**
  * The user's Similar songs mix of a song, album or artist (`GET /mixes/track/:id`,
- * `/mixes/album/:id`, `/mixes/artist/:id`): today's when there is one, else made now. 404
- * for an unknown seed, 409 `not_playable` for one the user cannot start.
+ * `/mixes/album/:id`, `/mixes/artist/:id`): today's when there is one, stale-while-revalidate
+ * when an earlier day's row still has playable tracks, else made now. 404 for an unknown seed,
+ * 409 `not_playable` for one the user cannot start.
  */
 export async function openSimilarMix(userId: string, type: SeedKey['type'], seedId: string): Promise<MixDetail> {
   const key = await resolveSeed(type, seedId)
   const day = today()
   const [stored] = await db.update(similarMixes).set({ openedAt: sql`now()` })
-    .where(and(
-      eq(similarMixes.userId, userId), eq(similarMixes.seedType, type), eq(similarMixes.seedId, key.id),
-      sql`${similarMixes.generatedAt} >= ${`${day}T00:00:00Z`}::timestamptz`,
-    ))
+    .where(and(eq(similarMixes.userId, userId), eq(similarMixes.seedType, type), eq(similarMixes.seedId, key.id)))
     .returning()
-  if (stored) {
+  if (stored && stored.tracks.length > 0) {
     const detail = await mixDetailOf(userId, stored)
     await assertCachedSeedPlayable(userId, key, stored, detail)
-    return detail
+    if (dayOf(stored.generatedAt) >= day) return detail
+    if (detail.tracks.length > 0) {
+      scheduleSimilarRefresh(userId, key, day)
+      return detail
+    }
   }
   const seed = await seedOf(userId, key)
   return mixDetailOf(userId, await remake(userId, key, seed, day))
 }
 
-/** Refreshes a loaded Similar songs mix when it was made on an earlier day, keeping its id. */
+/**
+ * Refreshes a loaded Similar songs mix when it was made on an earlier UTC day, keeping its id.
+ * Existing mixes with tracks return immediately and refresh in the background
+ * (stale-while-revalidate); empty mixes regenerate synchronously.
+ */
 export async function refreshSimilarMix(userId: string, row: SimilarMixRow): Promise<SimilarMixRow> {
   const day = today()
   if (dayOf(row.generatedAt) >= day) return row
@@ -534,6 +620,10 @@ export async function refreshSimilarMix(userId: string, row: SimilarMixRow): Pro
         )`)
   }
   const key = { type: row.seedType, id: current }
+  if (row.tracks.length > 0) {
+    scheduleSimilarRefresh(userId, key, day)
+    return current !== row.seedId ? { ...row, seedId: current } : row
+  }
   try {
     return await remake(userId, key, await seedOf(userId, key), day)
   } catch (error) {

@@ -1,19 +1,22 @@
 import { MixDetail, MixDiscoverResponse, SearchResponse } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
+import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { albums, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
+import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
+import * as customMixesMod from './custom-mixes.js'
 import { CURATED_PRESETS, deduplicateMixSources, presetMixId } from './preset-catalog.js'
-import { buildMadeForYou, clearPresetSignalsCache, madeForYouMixes, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
+import { buildMadeForYou, clearPresetSignalsCache, drainPresetMixRefreshes, madeForYouMixes, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
 import { clearSonicQuantilesCache } from './sonic.js'
 
 const covered = vi.hoisted(() => new Set<string>())
@@ -65,7 +68,12 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     app = await buildApp()
   })
 
+  afterEach(async () => {
+    await drainPresetMixRefreshes()
+  })
+
   afterAll(async () => {
+    await drainPresetMixRefreshes()
     await app.close()
   })
 
@@ -469,5 +477,111 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     expect(popDetail.liked).toBe(true)
     expect(popDetail.tracks.some((t) => popAlb.tracks.some((p) => p.recordingId === t.id))).toBe(true)
     expect(popDetail.tracks.some((t) => technoAlb.tracks.some((p) => p.recordingId === t.id))).toBe(false)
+  })
+
+  it('serves stale preset mixes immediately while deduplicating background refreshes and regenerating empty ones synchronously', async () => {
+    const user = await signIn({ username: 'swr-preset-user', role: 'member' })
+    const { shoegazeAlbum } = await seedLibrary('Swr ')
+
+    // Initial open materializes the preset synchronously.
+    const initial = body(
+      await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/genre%3Ashoegaze', headers: user.headers }),
+      MixDetail,
+    )
+    expect(initial.tracks.length).toBeGreaterThanOrEqual(5)
+
+    // Age the preset to yesterday with a single stale track.
+    const staleDate = new Date(Date.now() - 2 * 86_400_000)
+    const staleTrack = { id: shoegazeAlbum.tracks[0]!.recordingId, albumId: shoegazeAlbum.albumId, durationMs: 210_000 }
+    await db.update(presetMixes)
+      .set({ generatedAt: staleDate, tracks: [staleTrack] })
+      .where(eq(presetMixes.id, initial.id))
+
+    // Gate background generation with a deferred promise to prove HTTP returns immediately
+    // and concurrent opens deduplicate into a single background refresh.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const realGenerate = customMixesMod.generateCustomMixTracks
+    const generateSpy = vi.spyOn(customMixesMod, 'generateCustomMixTracks').mockImplementation(async (...args) => {
+      await gate
+      return realGenerate(...args)
+    })
+    onTestFinished(() => {
+      release()
+      vi.restoreAllMocks()
+    })
+
+    const [first, second] = await Promise.all([
+      app.inject({ method: 'GET', url: '/api/v1/mixes/preset/genre%3Ashoegaze', headers: user.headers }),
+      app.inject({ method: 'GET', url: '/api/v1/mixes/preset/genre%3Ashoegaze', headers: user.headers }),
+    ])
+    const firstDetail = body(first, MixDetail)
+    const secondDetail = body(second, MixDetail)
+    expect(firstDetail.tracks.map((t) => t.id)).toEqual([staleTrack.id])
+    expect(secondDetail.tracks.map((t) => t.id)).toEqual([staleTrack.id])
+    expect(firstDetail.generatedAt).toBe(staleDate.toISOString())
+    const primaryCalls = () => generateSpy.mock.calls.filter(([, , opts]) => !opts?.seed?.endsWith(':fallback')).length
+    expect(primaryCalls()).toBe(1)
+
+    release()
+    await drainPresetMixRefreshes()
+    expect(primaryCalls()).toBe(1)
+    generateSpy.mockRestore()
+
+    // Once background refresh completes, the next open hits today's fresh mix.
+    const fresh = body(
+      await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/genre%3Ashoegaze', headers: user.headers }),
+      MixDetail,
+    )
+    expect(fresh.id).toBe(initial.id)
+    expect(fresh.tracks.length).toBeGreaterThanOrEqual(5)
+    expect(fresh.generatedAt > staleDate.toISOString()).toBe(true)
+
+    // Opening a stale preset via GET /mixes/:id (even with read cache enabled) returns stale tracks
+    // immediately and invalidates cached reads once background refresh finishes.
+    process.env.SQUIRMY_READ_CACHE_MB = '16'
+    resetConfig()
+    clearReadCache()
+    try {
+      await db.update(presetMixes)
+        .set({ generatedAt: staleDate, tracks: [staleTrack] })
+        .where(eq(presetMixes.id, initial.id))
+      const staleById = body(await app.inject({ method: 'GET', url: `/api/v1/mixes/${initial.id}`, headers: user.headers }), MixDetail)
+      expect(staleById.tracks.map((t) => t.id)).toEqual([staleTrack.id])
+      await drainPresetMixRefreshes()
+      const freshById = body(await app.inject({ method: 'GET', url: `/api/v1/mixes/${initial.id}`, headers: user.headers }), MixDetail)
+      expect(freshById.tracks.length).toBeGreaterThanOrEqual(5)
+      expect(freshById.generatedAt > staleDate.toISOString()).toBe(true)
+    } finally {
+      delete process.env.SQUIRMY_READ_CACHE_MB
+      resetConfig()
+      clearReadCache()
+    }
+
+    // Background refresh failure does not leak an unhandled rejection and preserves the stale row.
+    await db.update(presetMixes)
+      .set({ generatedAt: staleDate, tracks: [staleTrack] })
+      .where(eq(presetMixes.id, initial.id))
+    const failingSpy = vi.spyOn(customMixesMod, 'generateCustomMixTracks').mockRejectedValue(new Error('transient upstream failure'))
+    const resilient = body(
+      await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/genre%3Ashoegaze', headers: user.headers }),
+      MixDetail,
+    )
+    expect(resilient.tracks.map((t) => t.id)).toEqual([staleTrack.id])
+    await drainPresetMixRefreshes()
+    failingSpy.mockRestore()
+    const [afterFailure] = await db.select().from(presetMixes).where(eq(presetMixes.id, initial.id))
+    expect(afterFailure!.tracks).toHaveLength(1)
+
+    // An empty stale preset regenerates synchronously on open.
+    await db.update(presetMixes)
+      .set({ generatedAt: staleDate, tracks: [] })
+      .where(eq(presetMixes.id, initial.id))
+    const synced = body(
+      await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/genre%3Ashoegaze', headers: user.headers }),
+      MixDetail,
+    )
+    expect(synced.tracks.length).toBeGreaterThanOrEqual(5)
+    expect(synced.generatedAt > staleDate.toISOString()).toBe(true)
   })
 })
