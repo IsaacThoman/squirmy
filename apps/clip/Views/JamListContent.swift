@@ -33,12 +33,31 @@ struct JamListContent {
   func visibleItems(_ ranges: [String: [Int]]) -> [String: ItemContent] {
     var result = items
     if let windowedItems { result.merge(windowedItems(ranges)) { _, row in row } }
+    if !rowsEnabled {
+      for key in result.keys {
+        result[key] = Self.disabled(result[key]!)
+      }
+    }
     for group in collections { group.draw(ranges[group.id], enabled: rowsEnabled, into: &result) }
     for group in songs {
       let window = group.ids.count <= 100 ? group.ids.indices : JamBrowseLayout.window(ranges[group.section], count: group.ids.count)
-      for position in window { result[group.ids[position]] = group.row(position).item }
+      for position in window { result[group.ids[position]] = group.row(position).item(enabled: rowsEnabled) }
     }
     return result
+  }
+
+  private static func disabled(_ item: ItemContent) -> ItemContent {
+    var copy = item
+    if copy.menu == true { copy.menu = false }
+    if copy.heart != nil { copy.heart?.disabled = true }
+    if copy.leading != nil { copy.leading = [] }
+    if copy.trailing != nil { copy.trailing = [] }
+    if copy.browse?.row != nil { copy.browse?.row?.disabled = true }
+    if var tiles = copy.browse?.tiles {
+      for index in tiles.indices { tiles[index].disabled = true }
+      copy.browse?.tiles = tiles
+    }
+    return copy
   }
 
   private func song(_ id: String) -> JamSong? {
@@ -134,6 +153,7 @@ struct JamListContent {
     let columns = ranges.map { range in
       var column = JamListContent()
       column.bottomPadding = 0
+      column.rowsEnabled = rowsEnabled
       column.addSongs(selection, source: source, section: section, indices: Array(indices[range]),
                       ids: entryIDs.map { Array($0[range]) }, inset: 0, insetTrailing: 0, separatorTrailing: 16,
                       queued: entryIDs != nil, remaining: remaining)
@@ -254,7 +274,13 @@ struct JamListContent {
     for row in visible {
       var content = drawn[row] ?? drawRow(row)
       next[row] = content
-      if !enabled { content.browse?.row?.disabled = true }
+      if !enabled {
+        content.browse?.row?.disabled = true
+        if var tiles = content.browse?.tiles {
+          for index in tiles.indices { tiles[index].disabled = true }
+          content.browse?.tiles = tiles
+        }
+      }
       items[rows[row]] = content
     }
     drawn = next
