@@ -111,8 +111,15 @@ export async function jamRoutes(app: FastifyInstance) {
         file = direct ?? null
       }
       if (!file) file = await currentFile(userId, current)
+      guest.check()
       if (!file) throw notFound('No visualizer data available for this track', 'not_available')
       const result = await openVisualizerEnvelope(file)
+      try {
+        guest.check()
+      } catch (error) {
+        result.body.destroy()
+        throw error
+      }
       reply.type('application/octet-stream').header('x-content-type-options', 'nosniff')
       if (result.kind === 'stream') reply.header('x-accel-buffering', 'no')
       return reply.send(result.body)
@@ -159,12 +166,23 @@ export async function jamRoutes(app: FastifyInstance) {
 }
 
 async function guestCatalog(app: FastifyInstance) {
-  app.get('/search', async (request): Promise<SearchResponse> => browse(request, async (_hostId, show, guest) => {
-    const query = JamSearchQuery.parse(request.query)
-    const found = await searchMusic(guest.id, { ...query, scope: 'server' }, request.log, show.allowsExplicit)
-    const [library, catalog] = await Promise.all([show.results(found.library), found.catalog && show.results(found.catalog)])
-    return { library, catalog, catalogStatus: found.catalogStatus }
-  }))
+  app.get('/search', async (request, reply): Promise<SearchResponse> => {
+    const controller = new AbortController()
+    const onClose = () => {
+      if (!reply.raw.writableEnded) controller.abort()
+    }
+    reply.raw.once('close', onClose)
+    try {
+      return await browse(request, async (_hostId, show, guest) => {
+        const query = JamSearchQuery.parse(request.query)
+        const found = await searchMusic(guest.id, { ...query, scope: 'server' }, request.log, show.allowsExplicit, controller.signal)
+        const [library, catalog] = await Promise.all([show.results(found.library), found.catalog && show.results(found.catalog)])
+        return { library, catalog, catalogStatus: found.catalogStatus }
+      })
+    } finally {
+      reply.raw.off('close', onClose)
+    }
+  })
 
   app.get('/albums/:id', async request => browse(request, async (hostId, show) => {
     const page = await albumDetail(hostId, IdParams.parse(request.params).id, {

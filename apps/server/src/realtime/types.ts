@@ -1,4 +1,4 @@
-import type { ClientToServerEvents, ServerToClientEvents } from '@squirmy/contracts'
+import type { ClientToServerEvents, EntityChange, ServerToClientEvents } from '@squirmy/contracts'
 import type { Server, Socket } from 'socket.io'
 import type { UserRole } from '../database/schema.js'
 
@@ -18,4 +18,6 @@ export interface Realtime {
   onConnection(handler: (socket: RealtimeSocket) => void | Promise<void>): void
   /** Observe invalidations from this API or a worker without needing a socket. */
   onInvalidate(handler: (targets: readonly RealtimeTarget[], keys: readonly (readonly unknown[])[]) => void): void
+  /** Observe entity changes from this API or a worker without needing a socket. */
+  onChanges(handler: (targets: readonly RealtimeTarget[], changes: readonly EntityChange[]) => void): void
 }

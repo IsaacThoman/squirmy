@@ -307,6 +307,7 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
   const config = getConfig()
   const handlers: ((socket: RealtimeSocket) => void | Promise<void>)[] = []
   const invalidations: Parameters<Realtime['onInvalidate']>[0][] = []
+  const changesHandlers: Parameters<Realtime['onChanges']>[0][] = []
   const io: RealtimeServer = new Server(app.server, {
     path: '/socket.io',
     serveClient: false,
@@ -385,6 +386,9 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
       if (message.kind === 'invalidate' && message.keys.length) {
         const targets = Array.isArray(message.target) ? message.target : [message.target]
         for (const handler of invalidations) handler(targets, message.keys)
+      } else if (message.kind === 'changes' && message.changes.length) {
+        const targets = Array.isArray(message.target) ? message.target : [message.target]
+        for (const handler of changesHandlers) handler(targets, message.changes)
       }
     } catch (error) {
       app.log.error({ err: error }, 'Could not deliver a realtime message')
@@ -401,5 +405,6 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
     io,
     onConnection: (handler) => void handlers.push(handler),
     onInvalidate: (handler) => void invalidations.push(handler),
+    onChanges: (handler) => void changesHandlers.push(handler),
   }
 }

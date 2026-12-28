@@ -12,11 +12,10 @@ import { playlists } from '../../database/schema.js'
 import { decrypt, encrypt } from '../../lib/crypto.js'
 import { badRequest, conflict, notFound } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
-import { artistSongIds } from '../catalog/artist-songs.js'
+import { listArtistLikedTracks } from '../catalog/artist-songs.js'
 import { genreRecommendations } from '../catalog/genre-picks.js'
 import { listLibraryItems } from '../catalog/library-items.js'
 import { listLibraryAlbums, listLibraryArtists, listLibraryGenres, listLibraryTracks } from '../catalog/library.js'
-import { trackSummaries } from '../catalog/summaries.js'
 import { guestSimilarMix, storedMixDetails } from '../radio/index.js'
 import { empty, oncePerTitle, summaries, tooShort } from '../search/catalog.js'
 import { searchLibrary } from '../search/library.js'
@@ -98,7 +97,9 @@ export async function jamLibrary(app: FastifyInstance) {
       const { q } = JamLibrarySearchQuery.parse(request.query)
       const key = matchKey(q)
       if (!key || tooShort(q, key)) return empty
-      const ids = await searchLibrary(hostId, key, 50, { scope, includeHistory: false })
+      const ids = await searchLibrary(scope === 'server' ? guest.id : hostId, key, 50, {
+        scope, includeHistory: false, includeLikes: scope !== 'server',
+      })
       const found = await summaries(guest.id, ids, show.allowsExplicit)
       return show.results({ ...empty, ...found, albums: oncePerTitle(found.albums) })
     }))
@@ -115,15 +116,9 @@ export async function jamLibrary(app: FastifyInstance) {
   }))
   app.get('/artists/:id/liked', (request): Promise<TrackPage> => browse(request, async (hostId, show, guest) => {
     const { id } = IdParams.parse(request.params)
-    const { limit, cursor } = query(guest, PageQuery.parse(request.query))
     // A fixed lookup of shared hearts. Do not expose the account's Most Listened query.
-    const ids = await artistSongIds(hostId, id, 'liked')
-    const start = cursor ? ids.indexOf(cursor) + 1 : 0
-    if (cursor && !start) throw badRequest('The cursor is not valid for this artist.', 'invalid_cursor')
-    const page = ids.slice(start, start + limit)
-    const items = await trackSummaries(hostId, page.map(id => ({ id })))
-    const nextCursor = start + limit < ids.length ? page.at(-1)! : null
-    return { items: items.map(await show.tracks(items)), nextCursor: next(guest, { nextCursor }) }
+    const page = await listArtistLikedTracks(hostId, id, query(guest, PageQuery.parse(request.query)))
+    return { items: page.items.map(await show.tracks(page.items)), nextCursor: next(guest, page) }
   }))
   app.get('/items', (request): Promise<JamLibraryItemPage> => browse(request, async (hostId, show, guest) => {
     const page = await listLibraryItems(hostId, query(guest, JamLibraryItemsQuery.parse(request.query)))
@@ -180,13 +175,26 @@ export async function jamLibrary(app: FastifyInstance) {
     const { type, id } = SimilarParams.parse(request.params)
     // Rank anonymously, then apply the host's playback rules before choosing
     // the cover, artist line and duration. A guest never creates a saved mix.
-    const detail = await guestSimilarMix(guest.id, type, id, async (songs, seed) => {
-      const [allowed, { tracks }] = await Promise.all([show.allowsSeed(seed), show.results({ ...empty, tracks: songs })])
-      if (!allowed || !tracks[0] || tracks[0].availability === 'none') {
-        throw conflict('This music isn’t available to play.', 'nothing_playable')
-      }
-      return tracks.filter(track => track.availability !== 'none')
-    })
+    const detail = await guestSimilarMix(
+      guest.id,
+      type,
+      id,
+      async (songs, seed) => {
+        const [allowed, { tracks }] = await Promise.all([show.allowsSeed(seed), show.results({ ...empty, tracks: songs })])
+        if (!allowed || !tracks[0] || tracks[0].availability === 'none') {
+          throw conflict('This music isn’t available to play.', 'nothing_playable')
+        }
+        return tracks.filter(track => track.availability !== 'none')
+      },
+      {
+        allowsExplicit: show.allowsExplicit,
+        filterSeed: async (candidates, seed) => {
+          if (!(await show.allowsSeed(seed))) return []
+          const present = await show.tracks(candidates)
+          return candidates.filter(track => present(track).availability !== 'none').map(track => track.id)
+        },
+      },
+    )
     return { ...mix(detail), tracks: detail.tracks }
   }))
   app.get('/mixes/:id', (request): Promise<JamMixDetail> => browse(request, async (hostId, show) => {
